@@ -360,7 +360,7 @@ enum Commands {
         rescue: RescueArgs,
 
         #[command(flatten)]
-        multi: MultiArgs,
+        multi: Box<MultiArgs>,
 
         #[command(flatten)]
         placement: PlacementArgs,
@@ -1276,7 +1276,7 @@ pub fn run() -> Result<()> {
                 prompt,
                 setup,
                 rescue,
-                multi,
+                *multi,
                 layout,
                 continue_session,
                 fork,
@@ -1715,6 +1715,39 @@ mod tests {
             assert!(continue_session);
             assert_eq!(prompt.prompt_file, Some(PathBuf::from("followup.md")));
         }
+    }
+
+    #[test]
+    fn add_label_flag_parses() {
+        let label_of = |args: &[&str]| {
+            let Commands::Add { setup, .. } = Cli::try_parse_from(args).unwrap().command else {
+                panic!("expected add command");
+            };
+            setup.label
+        };
+        assert_eq!(
+            label_of(&[
+                "workmux",
+                "add",
+                "feat",
+                "--label",
+                "developer · sonnet/medium"
+            ]),
+            Some("developer · sonnet/medium".to_string())
+        );
+        assert_eq!(label_of(&["workmux", "add", "feat"]), None);
+    }
+
+    #[test]
+    fn add_help_documents_label_flag() {
+        use clap::CommandFactory;
+        let mut cmd = Cli::command();
+        let help = cmd
+            .find_subcommand_mut("add")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        assert!(help.contains("--label"), "{help}");
     }
 
     #[test]

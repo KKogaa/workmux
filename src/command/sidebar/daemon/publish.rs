@@ -724,6 +724,7 @@ mod tests {
 
         fn seed_agent(store: &StateStore, pane_id: &str, status_ts: u64, updated_ts: u64) {
             let state = crate::state::AgentState {
+                label: None,
                 pane_key: pane_key(pane_id),
                 workdir: PathBuf::from("/tmp"),
                 status: Some(AgentStatus::Working),

@@ -133,6 +133,13 @@ pub struct AgentState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_kind: Option<String>,
 
+    /// Free-form label the caller gave `workmux add --label`, shown next to
+    /// the agent in the dashboard and sidebar. Read from the pane's
+    /// `@workmux_label` option whenever state is written, because the agent
+    /// registers itself through status hooks after the window exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+
     /// Stable session identity reported by the agent's hook protocol.
     ///
     /// This binds pane-less hook events to a pane that an earlier event
@@ -188,6 +195,7 @@ impl AgentState {
             window_cmd: None,
             agent_command: Some(self.command.clone()),
             agent_kind: self.agent_kind.clone(),
+            label: self.label.clone(),
             prompt: self.prompt.clone(),
             remote: self.remote.clone().map(RemoteAgent::new),
         }
@@ -309,6 +317,24 @@ mod tests {
             "boot_id": null
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn label_round_trips_and_is_omitted_when_absent() {
+        let mut state = legacy_state(Some("working"), Some(100), 200);
+        assert_eq!(
+            state.label, None,
+            "state files from before labels still load"
+        );
+        let json = serde_json::to_value(&state).unwrap();
+        assert!(json.get("label").is_none());
+
+        state.label = Some("developer · sonnet/medium".to_string());
+        let json = serde_json::to_string(&state).unwrap();
+        let loaded: AgentState = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.label.as_deref(), Some("developer · sonnet/medium"));
+        let pane = loaded.to_agent_pane("main".into(), "wm-test".into());
+        assert_eq!(pane.label.as_deref(), Some("developer · sonnet/medium"));
     }
 
     #[test]

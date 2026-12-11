@@ -82,6 +82,7 @@ mod tests {
 
     fn agent(pane_id: &str, session: &str, path: &str, status_ts: Option<u64>) -> AgentPane {
         AgentPane {
+            label: None,
             session: session.to_string(),
             window_name: format!("wm-{pane_id}"),
             pane_id: pane_id.to_string(),

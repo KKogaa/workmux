@@ -830,6 +830,7 @@ mod tests {
 
     fn agent(pane_id: &str, status: AgentStatus) -> AgentPane {
         AgentPane {
+            label: None,
             session: String::new(),
             window_name: String::new(),
             pane_id: pane_id.into(),

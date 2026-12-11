@@ -245,6 +245,11 @@ pub fn setup_environment(
                     .context("Failed to attach worktree identity to window")?;
             }
 
+            if let Some(label) = options.label.as_deref() {
+                mux.set_window_label(&initial_pane_id, label)
+                    .context("Failed to attach label to window")?;
+            }
+
             let result = mux
                 .setup_panes(
                     &initial_pane_id,
@@ -824,6 +829,7 @@ mod tests {
 
     fn make_options_with_prompt(run_pane_commands: bool) -> crate::workflow::types::SetupOptions {
         crate::workflow::types::SetupOptions {
+            label: None,
             run_hooks: true,
             run_file_ops: true,
             run_pane_commands,

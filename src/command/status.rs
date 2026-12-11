@@ -30,6 +30,8 @@ struct StatusEntry {
     pane_id: String,
     workdir: PathBuf,
     agent_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
     session: Option<String>,
     window_name: Option<String>,
     updated_ts: Option<u64>,
@@ -214,6 +216,7 @@ fn status_entry(
         pane_id: agent.pane_id.clone(),
         workdir: agent.path.clone(),
         agent_kind: agent.agent_kind.clone(),
+        label: agent.label.clone(),
         session: optional_name(&agent.session),
         window_name: optional_name(&agent.window_name),
         updated_ts: agent.updated_ts,
@@ -678,6 +681,7 @@ mod tests {
 
     fn entry(project_path: &str) -> StatusEntry {
         StatusEntry {
+            label: None,
             worktree: "wt".to_string(),
             branch: "wt".to_string(),
             project: None,
@@ -694,6 +698,19 @@ mod tests {
             git: None,
             remote: None,
         }
+    }
+
+    #[test]
+    fn label_is_serialized_only_when_present() {
+        let without = serde_json::to_value(entry("/a")).unwrap();
+        assert!(without.get("label").is_none());
+
+        let with = serde_json::to_value(StatusEntry {
+            label: Some("developer · sonnet/medium".to_string()),
+            ..entry("/a")
+        })
+        .unwrap();
+        assert_eq!(with["label"], "developer · sonnet/medium");
     }
 
     #[test]

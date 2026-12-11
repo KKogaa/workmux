@@ -1765,6 +1765,7 @@ mod tests {
 
     fn test_agent_state(key: PaneKey) -> AgentState {
         AgentState {
+            label: None,
             pane_key: key,
             workdir: PathBuf::from("/home/user/project"),
             status: Some(AgentStatus::Working),

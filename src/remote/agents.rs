@@ -230,6 +230,7 @@ fn detached_row(
 ) -> AgentPane {
     let local_ts = |ts: u64| observation.map_or(ts, |o| o.local_ts(ts));
     AgentPane {
+        label: None,
         session: String::new(),
         window_name: record.window_name.clone(),
         pane_id: detached_pane_id(&record.ws_id, remote.at.pane),
@@ -679,6 +680,7 @@ mod tests {
         });
         remote.handle = String::new();
         AgentPane {
+            label: None,
             session: "main".into(),
             window_name: "wm-feat".into(),
             pane_id: "%7".into(),

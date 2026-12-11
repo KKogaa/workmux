@@ -265,9 +265,14 @@ fn run_headless(
     if prompt.has_any() || prompt.prompt_file_only {
         bail!("Prompt options cannot be used with --headless");
     }
-    if setup.no_pane_cmds || setup.background || setup.open_if_exists || setup.sandbox {
+    if setup.no_pane_cmds
+        || setup.background
+        || setup.open_if_exists
+        || setup.sandbox
+        || setup.label.is_some()
+    {
         bail!(
-            "Pane, background, open-existing, and sandbox options cannot be used with --headless"
+            "Pane, background, open-existing, sandbox, and label options cannot be used with --headless"
         );
     }
     if rescue.with_changes || rescue.patch || rescue.include_untracked {
@@ -462,6 +467,7 @@ pub fn run(
                 (continue_session, "--continue"),
                 (setup.open_if_exists, "--open-if-exists"),
                 (setup.sandbox, "--sandbox"),
+                (setup.label.is_some(), "--label"),
                 (target_name.is_some(), "--target-name"),
                 (mode_override == Some(MuxMode::Session), "Session mode"),
                 (dry_run, "--dry-run"),
@@ -601,6 +607,7 @@ pub fn run(
     let mut options = SetupOptions::new(!setup.no_hooks, !setup.no_file_ops, !setup.no_pane_cmds);
     options.focus_window = !setup.background;
     options.open_if_exists = setup.open_if_exists;
+    options.label = setup.label.clone();
     options.mode = mode;
     if continue_session {
         options.resume_mode = crate::multiplexer::types::ResumeMode::Continue;
@@ -1548,6 +1555,9 @@ fn run_add_via_rpc(
     }
     if prompt_args.prompt_file_only {
         bail!("--prompt-file-only is not supported from inside a sandbox");
+    }
+    if setup.label.is_some() {
+        bail!("--label is not supported from inside a sandbox");
     }
 
     // --- Resolve prompt via existing loader (handles -p, -P, -e) ---
