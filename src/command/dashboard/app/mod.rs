@@ -376,7 +376,14 @@ impl App {
                             boot_id.as_deref(),
                         )
                     })
-                    .map(|agents| crate::remote::agents::for_views(&self.config, agents, now_ts))
+                    .map(|mut agents| {
+                        crate::command::agent_scope::retain_workmux_agents(
+                            &self.config,
+                            self.mux.as_ref(),
+                            &mut agents,
+                        );
+                        crate::remote::agents::for_views(&self.config, agents, now_ts)
+                    })
                     .unwrap_or_default()
             }
             None => {

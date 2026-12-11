@@ -416,6 +416,17 @@ Supported tmux style attributes: `fg=`, `bg=`, `default`. Colors can be hex (`#a
 
 Set `status_format: false` to disable automatic tmux format modification.
 
+### Tracking only workmux agents
+
+By default, the status hooks installed by `workmux setup --hooks` register every agent session, including ones running in tmux windows you opened yourself. To track only agents in windows workmux created (via `workmux add`, `open`, etc.), set:
+
+```yaml
+# ~/.config/workmux/config.yaml
+track_agents: workmux-only # default: all
+```
+
+With `workmux-only`, the hooks do nothing in windows without a workmux ownership marker, and the dashboard, sidebar and `workmux status` hide agents already recorded in such windows. Backends without window ownership (everything except tmux) ignore this setting.
+
 ### Desktop notifications
 
 Show a desktop notification when an agent needs input or finishes:

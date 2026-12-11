@@ -91,6 +91,9 @@ pub fn run(cmd: SetWindowStatusCommand) -> Result<()> {
     let config = Config::load(None)?;
     let hook = read_hook_input();
     run_for_status_target(hook.as_ref(), |mux, pane_id| {
+        if skips_unowned_pane(config.workmux_only_agents(), mux, pane_id) {
+            return Ok(());
+        }
         apply_status_update(
             &cmd,
             &config,
@@ -122,6 +125,10 @@ pub fn register_agent() -> Result<()> {
         None => PromptUpdate::Clear,
     };
     run_for_status_target(hook.as_ref(), |mux, pane_id| {
+        let workmux_only = Config::load(None).is_ok_and(|config| config.workmux_only_agents());
+        if skips_unowned_pane(workmux_only, mux, pane_id) {
+            return Ok(());
+        }
         let _ = mux.clear_status(pane_id);
         crate::state::persist_agent_registration(
             mux,
@@ -134,6 +141,22 @@ pub fn register_agent() -> Result<()> {
         crate::command::sidebar::request_refresh_for(mux);
         Ok(())
     })
+}
+
+/// With `track_agents: workmux-only`, hooks ignore panes whose window workmux did
+/// not create. Backends without window ownership are never skipped.
+fn skips_unowned_pane(workmux_only: bool, mux: &dyn Multiplexer, pane_id: &str) -> bool {
+    should_skip_pane(workmux_only, mux.supports_window_ownership(), || {
+        mux.pane_window_owned(pane_id)
+    })
+}
+
+fn should_skip_pane(
+    workmux_only: bool,
+    supports_ownership: bool,
+    window_owned: impl FnOnce() -> bool,
+) -> bool {
+    workmux_only && supports_ownership && !window_owned()
 }
 
 fn status_tracking_disabled() -> bool {
@@ -1033,6 +1056,26 @@ mod tests {
             select_pane_for_process_ancestry(&panes, &parents, 900),
             Some("%1".to_string())
         );
+    }
+
+    #[test]
+    fn workmux_only_skips_hook_in_unowned_window() {
+        assert!(should_skip_pane(true, true, || false));
+    }
+
+    #[test]
+    fn workmux_only_runs_hook_in_owned_window() {
+        assert!(!should_skip_pane(true, true, || true));
+    }
+
+    #[test]
+    fn default_scope_never_skips_or_queries_the_window() {
+        assert!(!should_skip_pane(false, true, || panic!("queried window")));
+    }
+
+    #[test]
+    fn workmux_only_is_ignored_without_window_ownership() {
+        assert!(!should_skip_pane(true, false, || false));
     }
 
     #[test]

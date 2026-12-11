@@ -163,6 +163,10 @@ dashboard:
 
 Press `F` to toggle the session filter. When active, only agents in the current session are shown. This is useful for session-per-project workflows where each session maps to a repository. You can also start the dashboard with `--session` to default to session filtering. The preference persists across sessions.
 
+## Workmux-only agents
+
+By default the dashboard lists every agent session, including ones in tmux windows workmux did not create. Set `track_agents: workmux-only` to show only agents workmux started. See [configuration](/guide/configuration/#tracking-only-workmux-agents).
+
 ## Stale filter
 
 Press `f` to toggle between showing all agents or hiding stale ones. The filter state persists across dashboard sessions within the same tmux server.
