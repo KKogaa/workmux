@@ -2902,12 +2902,13 @@ fn merge_grouped_templates(
 }
 
 impl Config {
-    /// Whether status hooks store the latest user prompt. Prompts are kept
-    /// only while the dashboard or sidebar is configured to show them.
+    /// Whether only agents in workmux-created windows are tracked.
     pub fn workmux_only_agents(&self) -> bool {
         self.track_agents == Some(AgentScope::WorkmuxOnly)
     }
 
+    /// Whether status hooks store the latest user prompt. Prompts are kept
+    /// only while the dashboard or sidebar is configured to show them.
     pub fn prompt_capture_enabled(&self) -> bool {
         self.dashboard
             .agent_columns()
