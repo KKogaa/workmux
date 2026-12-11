@@ -117,6 +117,7 @@ pub fn run(dry_run: bool) -> Result<()> {
         }
 
         let options = SetupOptions {
+            label: None,
             run_hooks: false,
             run_file_ops: false,
             run_pane_commands: true,

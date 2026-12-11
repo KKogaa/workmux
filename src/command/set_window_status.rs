@@ -738,6 +738,7 @@ mod tests {
 
     fn agent_state(pane_id: &str, pane_pid: u32, agent_session_id: &str) -> AgentState {
         AgentState {
+            label: None,
             pane_key: crate::state::PaneKey {
                 backend: "tmux".to_string(),
                 instance: "default".to_string(),

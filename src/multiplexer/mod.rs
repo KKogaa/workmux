@@ -230,6 +230,20 @@ pub trait Multiplexer: Send + Sync {
         Ok(())
     }
 
+    /// Attach a caller-supplied label to the window holding `pane_id`, so
+    /// every pane in it (and the agent state written for them) can read it back.
+    /// Backends without per-window user options ignore it.
+    fn set_window_label(&self, pane_id: &str, label: &str) -> Result<()> {
+        let _ = (pane_id, label);
+        Ok(())
+    }
+
+    /// The label set by [`Multiplexer::set_window_label`] for the window of `pane_id`.
+    fn pane_label(&self, pane_id: &str) -> Option<String> {
+        let _ = pane_id;
+        None
+    }
+
     fn owned_window_targets(&self, token: &str) -> Result<Vec<OwnedWindowTarget>> {
         let _ = token;
         Ok(Vec::new())

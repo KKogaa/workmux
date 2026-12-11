@@ -163,6 +163,8 @@ pub struct SetupOptions {
     pub window_token: Option<String>,
     /// Whether the created window is the primary worktree window.
     pub primary_window: bool,
+    /// Caller-supplied label attached to the created window (`add --label`).
+    pub label: Option<String>,
     /// How to resume a conversation (continue last, fork specific session, or none).
     pub resume_mode: ResumeMode,
 }
@@ -186,6 +188,7 @@ impl SetupOptions {
             window_session_name: None,
             window_token: None,
             primary_window: true,
+            label: None,
             resume_mode: ResumeMode::default(),
         }
     }
@@ -207,6 +210,7 @@ impl SetupOptions {
             window_session_name: None,
             window_token: None,
             primary_window: true,
+            label: None,
             resume_mode: ResumeMode::default(),
         }
     }
@@ -234,6 +238,7 @@ impl SetupOptions {
             window_session_name: None,
             window_token: None,
             primary_window: true,
+            label: None,
             resume_mode: ResumeMode::default(),
         }
     }

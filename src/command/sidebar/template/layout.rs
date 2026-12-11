@@ -506,6 +506,7 @@ mod tests {
 
     fn test_agent(name: &str) -> AgentPane {
         AgentPane {
+            label: None,
             session: "session".to_string(),
             window_name: format!("wm-{}", name),
             pane_id: "%1".to_string(),
@@ -958,6 +959,30 @@ mod tests {
         ctx.status_icon_spans = vec![("✓".to_string(), Style::default())];
         let text = render_text(&ctx, &tokens("{status_icon} {primary}"), 20);
         assert!(text.starts_with("✓ feature-auth"), "{text:?}");
+    }
+
+    #[test]
+    fn label_token_renders_after_primary_and_collapses_when_absent() {
+        let mut agent = test_agent("foo");
+        let template = tokens("{primary} {label} {fill} {elapsed}");
+
+        let without = render_text(&make_context(&agent), &template, 40);
+        assert!(without.starts_with("feature-auth"), "{without:?}");
+        assert!(!without.contains("developer"), "{without:?}");
+        assert!(without.starts_with("feature-auth  "), "{without:?}");
+
+        agent.label = Some("developer · sonnet/medium".to_string());
+        let with = render_text(&make_context(&agent), &template, 60);
+        assert!(
+            with.starts_with("feature-auth developer · sonnet/medium"),
+            "{with:?}"
+        );
+
+        let long = "x".repeat(60);
+        agent.label = Some(long);
+        let capped = render_text(&make_context(&agent), &template, 60);
+        assert!(capped.contains('…'), "{capped:?}");
+        assert!(!capped.contains(&"x".repeat(30)), "{capped:?}");
     }
 
     #[test]

@@ -220,6 +220,7 @@ fn persist_agent_snapshot(
                     prompt.clone(),
                     preserve_existing,
                     remote.clone(),
+                    mux.pane_label(pane_id),
                 ))
             })? {
                 return Ok(transition);
@@ -245,6 +246,7 @@ fn persist_agent_snapshot_locked(
     prompt: PromptUpdate,
     preserve_existing: bool,
     remote: Option<RemoteUpdate>,
+    live_label: Option<String>,
 ) -> Option<StatusTransition> {
     let pane_id = &pane_key.pane_id;
     let now = SystemTime::now()
@@ -339,6 +341,7 @@ fn persist_agent_snapshot_locked(
 
     // Capture existing agent_kind before `existing` is consumed below.
     let existing_agent_kind = existing.as_ref().and_then(|e| e.agent_kind.clone());
+    let label = live_label.or_else(|| existing.as_ref().and_then(|e| e.label.clone()));
     let agent_session_id = agent_session_id.or_else(|| {
         existing
             .as_ref()
@@ -402,6 +405,7 @@ fn persist_agent_snapshot_locked(
         session_name: live_info.session,
         boot_id,
         agent_kind,
+        label,
         agent_session_id,
         prompt,
         remote,
@@ -506,7 +510,49 @@ mod tests {
             PromptUpdate::Keep,
             true,
             None,
+            None,
         )
+    }
+
+    fn report_with_label(store: &StateStore, live_label: Option<&str>) -> Option<StatusTransition> {
+        persist_agent_snapshot_locked(
+            store,
+            default_pane_key(),
+            snapshot(7),
+            Some(AgentStatus::Working),
+            None,
+            None,
+            PromptUpdate::Keep,
+            true,
+            None,
+            live_label.map(str::to_string),
+        )
+    }
+
+    fn stored_label(store: &StateStore) -> Option<String> {
+        store.get_agent(&default_pane_key()).unwrap().unwrap().label
+    }
+
+    #[test]
+    fn live_label_is_stored_and_kept_when_the_option_disappears() {
+        let (store, _dir) = temp_store();
+        report_with_label(&store, None);
+        assert_eq!(stored_label(&store), None);
+
+        report_with_label(&store, Some("developer · sonnet/medium"));
+        assert_eq!(
+            stored_label(&store).as_deref(),
+            Some("developer · sonnet/medium")
+        );
+
+        report_with_label(&store, None);
+        assert_eq!(
+            stored_label(&store).as_deref(),
+            Some("developer · sonnet/medium")
+        );
+
+        report_with_label(&store, Some("reviewer"));
+        assert_eq!(stored_label(&store).as_deref(), Some("reviewer"));
     }
 
     fn stored_token(store: &StateStore) -> Option<String> {
@@ -571,6 +617,7 @@ mod tests {
             PromptUpdate::Keep,
             true,
             None,
+            None,
         );
         assert_eq!(title_only, None);
         assert_eq!(stored_token(&store), token);
@@ -584,6 +631,7 @@ mod tests {
             None,
             PromptUpdate::Clear,
             false,
+            None,
             None,
         );
         assert_eq!(registration, None);

@@ -29,6 +29,7 @@ workmux add <branch-name> [flags]
 | `--target-name <name>`         | Override the workmux-managed tmux target name for this command. In window mode, creates or selects window `<window_prefix><name>`. In session mode, creates or selects session `<window_prefix><name>`. Cannot be used with multi-worktree generation.                                   |
 | `--parent-session <name>`      | Window mode only. Creates the workmux-managed window inside the named tmux session without applying `window_prefix` to that parent session. Cannot be used with session mode or multi-worktree generation.                                                                               |
 | `-b, --background`             | Create the tmux window in the background without switching to it. Useful with `--prompt-editor`.                                                                                                                                                                                         |
+| `--label <text>`               | Free-form label shown next to the agent in the dashboard and sidebar (e.g. `"developer · sonnet/medium"`). Stored with the agent state. tmux only.                                                                                                                                       |
 | `-w, --with-changes`           | Move uncommitted changes from the current worktree into the new worktree. The new branch starts from the current HEAD; prompt and agent options apply as usual. If the changes cannot be applied, the new worktree is removed and the changes are restored.                              |
 | `--patch`                      | Interactively select which hunks to move (requires `--with-changes`, can't be combined with `-u`). Hunks you leave out stay in the current worktree.                                                                                                                                     |
 | `-u, --include-untracked`      | Also move untracked files (requires `--with-changes`). By default, only staged and modified tracked files are moved.                                                                                                                                                                     |
@@ -84,7 +85,7 @@ File operations and `post_create` hooks run on the remote, and agent isolation f
 
 `--parent-session <name>` places the local relay window in that exact tmux session, creating it if needed. `--background` leaves focus unchanged. The parent is remembered for `open`, `close`, and `list`, including when run from another session.
 
-These options aren't available for remote workspaces: `--headless`, `--sandbox`, `--pr`, `--with-changes`, `--fork`, `--continue`, `--open-if-exists`, `--target-name`, `--dry-run`, session mode, and the `windows:` config. Remote workspaces need the tmux backend.
+These options aren't available for remote workspaces: `--headless`, `--sandbox`, `--pr`, `--with-changes`, `--fork`, `--continue`, `--label`, `--open-if-exists`, `--target-name`, `--dry-run`, session mode, and the `windows:` config. Remote workspaces need the tmux backend.
 
 ## Resume a session at a recreated worktree path
 

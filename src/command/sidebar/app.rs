@@ -166,12 +166,12 @@ impl ResolvedAgentIcons {
 
 const DEFAULT_COMPACT_TEMPLATE: &str = "{status_icon} {primary} {pane_suffix} {fill} {elapsed}";
 const DEFAULT_TILE_TEMPLATES: &[&str] = &[
-    "{primary} {pane_suffix} {fill} {elapsed}",
+    "{primary} {pane_suffix} {label} {fill} {elapsed}",
     "{secondary} {fill} {git_stats}",
     "{pane_title} {fill} {pr_number} {pr_checks}",
 ];
 const DEFAULT_HORIZONTAL_TEMPLATES: &[&str] = &[
-    "{status_icon} {primary} {pane_suffix} {fill} {elapsed}",
+    "{status_icon} {primary} {pane_suffix} {label} {fill} {elapsed}",
     "{secondary} {fill} {git_stats}",
     "{pane_title} {fill} {pr_number} {pr_checks}",
 ];
@@ -181,7 +181,7 @@ const DEFAULT_HORIZONTAL_TEMPLATES: &[&str] = &[
 /// carried moves up: git stats join the pane title, and the pull request the
 /// dropped row would have shown sits beside the identity line.
 const DEFAULT_GROUPED_TILE_TEMPLATES: &[&str] = &[
-    "{primary} {pane_suffix} {fill} {pr_number} {elapsed}",
+    "{primary} {pane_suffix} {label} {fill} {pr_number} {elapsed}",
     "{pane_title} {fill} {pr_checks} {git_stats}",
 ];
 
@@ -2082,6 +2082,7 @@ mod tests {
 
     fn selection_agent(pane_id: &str, window_id: &str) -> AgentPane {
         AgentPane {
+            label: None,
             session: "s".to_string(),
             window_name: window_id.to_string(),
             pane_id: pane_id.to_string(),
@@ -2304,6 +2305,7 @@ mod grouping_tests {
 
     fn agent(pane: &str, project: &str, session: &str) -> AgentPane {
         AgentPane {
+            label: None,
             session: session.to_string(),
             window_name: "w".to_string(),
             pane_id: pane.to_string(),
@@ -3068,6 +3070,7 @@ mod filter_tests {
     fn host_agent_index_prefers_active_pane() {
         let agents = vec![
             AgentPane {
+                label: None,
                 session: "s".to_string(),
                 window_name: "w".to_string(),
                 pane_id: "%1".to_string(),
@@ -3086,6 +3089,7 @@ mod filter_tests {
                 remote: None,
             },
             AgentPane {
+                label: None,
                 session: "s".to_string(),
                 window_name: "w".to_string(),
                 pane_id: "%2".to_string(),

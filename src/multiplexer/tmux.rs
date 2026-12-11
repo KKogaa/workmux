@@ -1018,6 +1018,25 @@ impl Multiplexer for TmuxBackend {
         ])
     }
 
+    fn set_window_label(&self, pane_id: &str, label: &str) -> Result<()> {
+        self.tmux_cmd(&[
+            "set-window-option",
+            "-q",
+            "-t",
+            pane_id,
+            "@workmux_label",
+            label,
+        ])
+    }
+
+    fn pane_label(&self, pane_id: &str) -> Option<String> {
+        let output = self
+            .tmux_query(&["display-message", "-t", pane_id, "-p", "#{@workmux_label}"])
+            .ok()?;
+        let label = output.trim();
+        (!label.is_empty()).then(|| label.to_string())
+    }
+
     fn owned_window_targets(&self, token: &str) -> Result<Vec<OwnedWindowTarget>> {
         let output = self.tmux_query(&[
             "list-windows",

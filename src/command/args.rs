@@ -58,6 +58,11 @@ pub struct SetupFlags {
     /// Enable sandbox mode even when disabled in config
     #[arg(short = 'S', long)]
     pub sandbox: bool,
+
+    /// Free-form label shown next to the agent in the dashboard and sidebar
+    /// (e.g. "developer · sonnet/medium"). tmux only.
+    #[arg(long, value_name = "TEXT")]
+    pub label: Option<String>,
 }
 
 #[derive(clap::Args, Debug)]

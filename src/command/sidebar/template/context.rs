@@ -16,6 +16,10 @@ use super::super::app::{ResolvedAgentIcons, SidebarApp};
 use super::TokenId;
 use crate::util::display_width;
 
+/// Widest the `{label}` token renders, so a long label cannot starve the
+/// worktree name on its row.
+const MAX_SIDEBAR_LABEL_WIDTH: usize = 28;
+
 /// Activity presentation without changing the agent's reported status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SidebarStatus {
@@ -244,6 +248,12 @@ impl<'a> RowContext<'a> {
             TokenId::PaneTitle => self.pane_title.clone().unwrap_or_default(),
             TokenId::Prompt => self.agent.prompt.clone().unwrap_or_default(),
             TokenId::AgentLabel => self.agent_label.clone(),
+            TokenId::Label => self
+                .agent
+                .label
+                .as_deref()
+                .map(|label| crate::util::truncate_with_ellipsis(label, MAX_SIDEBAR_LABEL_WIDTH))
+                .unwrap_or_default(),
             TokenId::StatusIcon => self
                 .status_icon_spans
                 .iter()
@@ -399,7 +409,9 @@ impl<'a> RowContext<'a> {
             TokenId::Secondary => Style::default()
                 .fg(self.palette.text)
                 .add_modifier(Modifier::DIM),
-            TokenId::PaneTitle | TokenId::Prompt => Style::default().fg(self.palette.dimmed),
+            TokenId::PaneTitle | TokenId::Prompt | TokenId::Label => {
+                Style::default().fg(self.palette.dimmed)
+            }
             TokenId::PaneSuffix => Style::default().fg(self.palette.dimmed),
             TokenId::Elapsed => Style::default()
                 .fg(self.palette.text)
@@ -709,6 +721,7 @@ mod tests {
 
     fn test_agent() -> AgentPane {
         AgentPane {
+            label: None,
             session: "s".to_string(),
             window_name: "w".to_string(),
             pane_id: "%1".to_string(),

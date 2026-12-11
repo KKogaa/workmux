@@ -156,6 +156,7 @@ struct AgentRowData {
     pr_title: String,
     pr_issues: String,
     window_index_label: String,
+    label: String,
     status_spans: Vec<(String, Style)>,
     duration_line: Line<'static>,
     title: String,
@@ -171,18 +172,21 @@ struct AgentColumnWidths {
     pr: u16,
     pr_title: u16,
     pr_issues: u16,
+    label: u16,
     title: u16,
     prompt: u16,
 }
 
 /// Columns to render, given the configured order. The PR column carries content
-/// only once an agent has GitHub status, and the Machine column only while an
-/// agent is remote, so each drops out until then, unless dropping them would
+/// only once an agent has GitHub status, the Machine column only while an
+/// agent is remote, and the Label column only while an agent has a label, so
+/// each drops out until then, unless dropping them would
 /// blank the table.
 fn visible_columns(
     configured: &[AgentColumn],
     show_pr_column: bool,
     show_machine_column: bool,
+    show_label_column: bool,
 ) -> Vec<AgentColumn> {
     let visible: Vec<AgentColumn> = configured
         .iter()
@@ -190,6 +194,7 @@ fn visible_columns(
         .filter(|column| match column {
             AgentColumn::Pr => show_pr_column,
             AgentColumn::Machine => show_machine_column,
+            AgentColumn::Label => show_label_column,
             _ => true,
         })
         .collect();
@@ -234,6 +239,7 @@ fn agent_cell(column: AgentColumn, row: &AgentRowData, palette: &ThemePalette) -
         AgentColumn::Window => {
             Cell::from(row.window_index_label.clone()).style(Style::default().fg(palette.dimmed))
         }
+        AgentColumn::Label => Cell::from(row.label.clone()),
         AgentColumn::Status => Cell::from(format::spans_to_line(row.status_spans.clone())),
         AgentColumn::Time => Cell::from(row.duration_line.clone()),
         AgentColumn::Title => Cell::from(row.title.clone()),
@@ -242,6 +248,9 @@ fn agent_cell(column: AgentColumn, row: &AgentRowData, palette: &ThemePalette) -
         }
     }
 }
+
+/// Longest label the agents table shows before cutting it with an ellipsis.
+const MAX_LABEL_WIDTH: usize = 32;
 
 /// Width of the highlight symbol the agents table reserves before its columns.
 const HIGHLIGHT_SYMBOL_WIDTH: u16 = 2;
@@ -291,6 +300,7 @@ fn agent_column_constraints(
             AgentColumn::PrIssues if index == last_column => Constraint::Fill(1),
             AgentColumn::PrIssues => Constraint::Length(widths.pr_issues),
             AgentColumn::Window => Constraint::Length(4), // window index
+            AgentColumn::Label => Constraint::Length(widths.label), // auto-sized
             AgentColumn::Status => Constraint::Length(8), // fixed (icons)
             AgentColumn::Time => Constraint::Length(10),  // HH:MM:SS + padding
             // A Fill column absorbs slack at its own position, which would
@@ -328,6 +338,7 @@ fn build_agent_table(
             AgentColumn::PrTitle => format::ResourceHeaderCell::Plain("PR Title"),
             AgentColumn::PrIssues => format::ResourceHeaderCell::Plain("PR Issues"),
             AgentColumn::Window => format::ResourceHeaderCell::Plain("Win"),
+            AgentColumn::Label => format::ResourceHeaderCell::Plain("Label"),
             AgentColumn::Status => format::ResourceHeaderCell::Plain("Status"),
             AgentColumn::Time => format::ResourceHeaderCell::Plain("Time"),
             AgentColumn::Title => format::ResourceHeaderCell::Plain("Title"),
@@ -374,10 +385,12 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     let show_check_counts = app.config.dashboard.show_check_counts();
     // Show the machine column when at least one listed agent is remote.
     let show_machine_column = app.agents.iter().any(|agent| agent.remote.is_some());
+    let show_label_column = app.agents.iter().any(|agent| agent.label.is_some());
     let columns = visible_columns(
         &app.config.dashboard.agent_columns(),
         show_pr_column,
         show_machine_column,
+        show_label_column,
     );
 
     // Group agents by (session, window_name) to detect multi-pane windows
@@ -516,6 +529,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                     .window_index
                     .map(|index| index.to_string())
                     .unwrap_or_default(),
+                label: truncate(agent.label.as_deref().unwrap_or_default(), MAX_LABEL_WIDTH),
                 status_spans,
                 duration_line,
                 title,
@@ -578,6 +592,8 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     // size to its content. Capped to leave room for the columns after it.
     let titles: Vec<String> = row_data.iter().map(|r| r.title.clone()).collect();
     let max_title_width = format::calc_column_width(&titles, 5, 60, 1);
+    let labels: Vec<String> = row_data.iter().map(|r| r.label.clone()).collect();
+    let max_label_width = format::calc_column_width(&labels, 5, MAX_LABEL_WIDTH, 1);
     let prompts: Vec<String> = row_data.iter().map(|r| r.prompt.clone()).collect();
     let max_prompt_width = format::calc_column_width(&prompts, 6, 60, 1);
 
@@ -589,6 +605,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         pr: max_pr_width as u16,
         pr_title: max_pr_title_width,
         pr_issues: max_pr_issues_width,
+        label: max_label_width,
         title: max_title_width,
         prompt: max_prompt_width,
     };
@@ -976,6 +993,7 @@ mod tests {
 
     fn row(palette: &ThemePalette) -> AgentRowData {
         AgentRowData {
+            label: "developer".to_string(),
             jump_key: "1".to_string(),
             project: "proj".to_string(),
             worktree_display: "wt".to_string(),
@@ -1003,6 +1021,7 @@ mod tests {
             columns,
             vec![row(&palette)],
             AgentColumnWidths {
+                label: 10,
                 project: 8,
                 worktree: 9,
                 machine: 8,
@@ -1130,6 +1149,7 @@ mod tests {
 
     fn widths() -> AgentColumnWidths {
         AgentColumnWidths {
+            label: 8,
             project: 8,
             worktree: 9,
             machine: 8,
@@ -1208,7 +1228,7 @@ mod tests {
 
     /// Default columns while every agent is local and has GitHub status.
     fn local_default_columns() -> Vec<AgentColumn> {
-        visible_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false)
+        visible_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false, false)
     }
 
     #[test]
@@ -1282,8 +1302,28 @@ mod tests {
     }
 
     #[test]
+    fn label_column_hidden_until_an_agent_has_a_label() {
+        let configured = crate::config::DEFAULT_AGENT_COLUMNS;
+        assert!(!visible_columns(&configured, true, false, false).contains(&AgentColumn::Label));
+        assert!(visible_columns(&configured, true, false, true).contains(&AgentColumn::Label));
+    }
+
+    #[test]
+    fn agents_table_shows_label_after_status() {
+        let columns = visible_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false, true);
+        assert_eq!(
+            render_line(&columns, 0),
+            "#  Project  Worktree  Git    PR    Status   Label      Time       Title"
+        );
+        assert_eq!(
+            render_line(&columns, 1),
+            "1  proj     wt        +1     #7    work     developer  00:42      the title"
+        );
+    }
+
+    #[test]
     fn agents_table_shows_machine_beside_worktree_by_default() {
-        let columns = visible_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, true);
+        let columns = visible_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, true, false);
         assert_eq!(
             render_line(&columns, 0),
             "#  Project  Worktree  Machine  Git    PR    Status   Time       Title"
@@ -1297,11 +1337,16 @@ mod tests {
     #[test]
     fn pr_column_hidden_until_an_agent_has_github_status() {
         assert_eq!(
-            visible_columns(&[AgentColumn::Worktree, AgentColumn::Pr], false, true),
+            visible_columns(
+                &[AgentColumn::Worktree, AgentColumn::Pr],
+                false,
+                true,
+                false
+            ),
             vec![AgentColumn::Worktree]
         );
         assert_eq!(
-            visible_columns(&[AgentColumn::Worktree, AgentColumn::Pr], true, true),
+            visible_columns(&[AgentColumn::Worktree, AgentColumn::Pr], true, true, false),
             vec![AgentColumn::Worktree, AgentColumn::Pr]
         );
     }
@@ -1310,16 +1355,16 @@ mod tests {
     fn machine_column_hidden_until_an_agent_is_remote() {
         let configured = [AgentColumn::Worktree, AgentColumn::Machine];
         assert_eq!(
-            visible_columns(&configured, true, false),
+            visible_columns(&configured, true, false, false),
             vec![AgentColumn::Worktree]
         );
         assert_eq!(
-            visible_columns(&configured, true, true),
+            visible_columns(&configured, true, true, false),
             vec![AgentColumn::Worktree, AgentColumn::Machine]
         );
         // Leaving machine out of the configured list keeps it hidden.
         assert_eq!(
-            visible_columns(&[AgentColumn::Worktree], true, true),
+            visible_columns(&[AgentColumn::Worktree], true, true, false),
             vec![AgentColumn::Worktree]
         );
     }
@@ -1327,11 +1372,11 @@ mod tests {
     #[test]
     fn hiding_conditional_columns_never_empties_the_table() {
         assert_eq!(
-            visible_columns(&[AgentColumn::Pr], false, false),
+            visible_columns(&[AgentColumn::Pr], false, false, false),
             vec![AgentColumn::Pr]
         );
         assert_eq!(
-            visible_columns(&[AgentColumn::Machine], false, false),
+            visible_columns(&[AgentColumn::Machine], false, false, false),
             vec![AgentColumn::Machine]
         );
     }

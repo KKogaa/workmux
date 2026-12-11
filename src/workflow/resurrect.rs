@@ -285,6 +285,7 @@ mod tests {
 
     fn test_agent_state(command: &str, agent_kind: Option<&str>, updated_ts: u64) -> AgentState {
         AgentState {
+            label: None,
             pane_key: PaneKey {
                 backend: "tmux".to_string(),
                 instance: "default".to_string(),

@@ -321,6 +321,9 @@ pub enum AgentColumn {
     PrIssues,
     /// Multiplexer window index, as shown in the tmux status bar.
     Window,
+    /// Free-form label from `workmux add --label`. Rendered only while at
+    /// least one agent has a label.
+    Label,
     /// Agent status (icons).
     Status,
     /// Time elapsed in the current status.
@@ -332,7 +335,7 @@ pub enum AgentColumn {
 }
 
 /// Columns used when the config does not set `dashboard.agent_columns`.
-pub const DEFAULT_AGENT_COLUMNS: [AgentColumn; 9] = [
+pub const DEFAULT_AGENT_COLUMNS: [AgentColumn; 10] = [
     AgentColumn::Number,
     AgentColumn::Project,
     AgentColumn::Worktree,
@@ -340,6 +343,7 @@ pub const DEFAULT_AGENT_COLUMNS: [AgentColumn; 9] = [
     AgentColumn::Git,
     AgentColumn::Pr,
     AgentColumn::Status,
+    AgentColumn::Label,
     AgentColumn::Time,
     AgentColumn::Title,
 ];
@@ -4300,6 +4304,7 @@ mod tests {
                 AgentColumn::Git,
                 AgentColumn::Pr,
                 AgentColumn::Status,
+                AgentColumn::Label,
                 AgentColumn::Time,
                 AgentColumn::Title
             ]

@@ -61,6 +61,7 @@ sidebars without a restart.
 | `{status_icon}`  | Status indicator (working spinner, waiting, done, quiet `○`, or sleeping).                                                                      |
 | `{agent_icon}`   | Per-agent icon based on the running agent's profile (see [Agent identity](#agent-identity)).                                                    |
 | `{agent_label}`  | Capitalized agent name (e.g. `Claude`, `Codex`).                                                                                                |
+| `{label}`        | Text passed with `workmux add --label`, cut at 28 characters. Empty without one. Shown after the worktree name in the default tile rows.        |
 | `{elapsed}`      | Elapsed time since the agent's last status change; empty while quiet.                                                                           |
 | `{git_stats}`    | Composite git diff stats: committed (`+1278 -400`), pen icon, uncommitted (`+21`). Self-degrades to fit the space it gets.                      |
 | `{git_branch}`   | Current branch name. Empty when detached HEAD or git status unavailable.                                                                        |
