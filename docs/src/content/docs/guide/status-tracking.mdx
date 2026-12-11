@@ -41,7 +41,7 @@ doing.
 - **Copilot CLI**: 💬 waiting state requires Copilot CLI 1.0.18 or later
 - **Pi**: No 💬 waiting state
 - **Codex**: Registration occurs when the first turn begins because its session hook is turn-bound
-- **Antigravity CLI (`agy`)**: No 💬 waiting state; registration occurs when agent execution begins
+- **Antigravity CLI (`agy`)**: 💬 waiting state covers `ask_question` prompts; tool permission prompts emit no hook and stay 🤖. Registration occurs when agent execution begins
 - **Kiro**: Hooks support is messy: requires a custom agent since the default can't be edited
 
 ## Status icons
@@ -194,7 +194,7 @@ curl -o "$grok_home/hooks/workmux-status.json" \
 
 ## Antigravity CLI (`agy`) setup
 
-`workmux setup` installs Antigravity lifecycle hooks in `~/.gemini/config/hooks.json`. The first `PreInvocation` handler registers the pane when agent execution begins, the second marks it working, and the terminal `Stop` event marks it done.
+`workmux setup` installs Antigravity lifecycle hooks in `~/.gemini/config/hooks.json`. The first `PreInvocation` handler registers the pane when agent execution begins, the second marks it working, and the terminal `Stop` event marks it done. A `PreToolUse` handler matching `ask_question` marks the pane waiting while the agent asks a question; the next `PreInvocation` marks it working again. The waiting handler prints nothing, so Antigravity keeps its normal tool approval.
 
 Antigravity loads hook configuration when a session starts, so restart existing `agy` sessions after setup.
 

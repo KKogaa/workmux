@@ -2,7 +2,8 @@
 //!
 //! Antigravity lifecycle hooks report when an invocation begins and when the
 //! agent loop becomes fully idle. Workmux maps those signals to working and
-//! done status.
+//! done status. A `PreToolUse` hook on `ask_question` marks the pane waiting
+//! while the question is shown; the next `PreInvocation` marks it working.
 
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -16,6 +17,8 @@ const REGISTER_COMMAND: &str = "workmux register-agent >/dev/null 2>&1 || true; 
 const WORKING_COMMAND: &str =
     "workmux set-window-status working >/dev/null 2>&1 || true; printf '{}\\n'";
 const STOP_COMMAND: &str = "workmux set-window-status done >/dev/null 2>&1 || true; printf '{}\\n'";
+const ASK_QUESTION_TOOL: &str = "ask_question";
+const WAITING_COMMAND: &str = "workmux set-window-status waiting >/dev/null 2>&1 || true";
 
 fn gemini_dir() -> Option<PathBuf> {
     home::home_dir().map(|home| home.join(".gemini"))
@@ -133,12 +136,23 @@ fn workmux_hooks() -> Value {
                 "type": "command",
                 "command": WORKING_COMMAND
             }],
+            "PreToolUse": pre_tool_use_hooks(),
             "Stop": [{
                 "type": "command",
                 "command": STOP_COMMAND
             }]
         }
     })
+}
+
+fn pre_tool_use_hooks() -> Value {
+    serde_json::json!([{
+        "matcher": ASK_QUESTION_TOOL,
+        "hooks": [{
+            "type": "command",
+            "command": WAITING_COMMAND
+        }]
+    }])
 }
 
 fn has_workmux_hooks(config: &Value) -> bool {
@@ -148,7 +162,7 @@ fn has_workmux_hooks(config: &Value) -> bool {
 
     plain_event_has_command(group, "PreInvocation", REGISTER_COMMAND)
         && plain_event_has_command(group, "PreInvocation", WORKING_COMMAND)
-        && group.get("PreToolUse").is_none()
+        && group.get("PreToolUse") == Some(&pre_tool_use_hooks())
         && plain_event_has_command(group, "Stop", STOP_COMMAND)
 }
 
@@ -262,20 +276,80 @@ mod tests {
             group["Stop"][0]["command"],
             Value::String(STOP_COMMAND.to_string())
         );
-        assert!(group.get("PreToolUse").is_none());
+        assert_eq!(
+            group["PreToolUse"],
+            json!([{
+                "matcher": "ask_question",
+                "hooks": [{
+                    "type": "command",
+                    "command": WAITING_COMMAND
+                }]
+            }])
+        );
         assert!(group.get("PostToolUse").is_none());
         assert!(group.get("PostInvocation").is_none());
         assert!(has_workmux_hooks(&hooks));
     }
 
     #[test]
-    fn hook_schema_uses_only_lifecycle_events() {
+    fn hook_schema_uses_lifecycle_events_and_ask_question_hook() {
         let hooks = workmux_hooks();
         let group = hooks[WORKMUX_GROUP].as_object().unwrap();
 
-        assert_eq!(group.len(), 2);
+        assert_eq!(group.len(), 3);
         assert!(group.contains_key("PreInvocation"));
+        assert!(group.contains_key("PreToolUse"));
         assert!(group.contains_key("Stop"));
+    }
+
+    #[cfg(unix)]
+    fn run_hook_command(command: &str) -> std::process::Output {
+        std::process::Command::new("/bin/sh")
+            .args(["-c", command])
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn waiting_hook_leaves_tool_authorization_to_antigravity() {
+        let output = run_hook_command(WAITING_COMMAND);
+
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lifecycle_hooks_emit_empty_json_object() {
+        for command in [REGISTER_COMMAND, WORKING_COMMAND, STOP_COMMAND] {
+            let output = run_hook_command(command);
+
+            assert!(output.status.success());
+            assert_eq!(output.stdout, b"{}\n");
+        }
+    }
+
+    #[test]
+    fn hooks_without_waiting_state_need_update() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("hooks.json");
+        let mut previous = workmux_hooks();
+        previous[WORKMUX_GROUP]
+            .as_object_mut()
+            .unwrap()
+            .remove("PreToolUse");
+        write_json(&path, &previous).unwrap();
+
+        assert!(matches!(
+            check_at(&path).unwrap(),
+            StatusCheck::UpdateAvailable
+        ));
+
+        install_at(&path).unwrap();
+
+        assert!(matches!(check_at(&path).unwrap(), StatusCheck::Installed));
     }
 
     #[test]
@@ -352,7 +426,7 @@ mod tests {
         install_at(&path).unwrap();
 
         let config = read_json(&path).unwrap();
-        assert!(config[WORKMUX_GROUP].get("PreToolUse").is_none());
+        assert_eq!(config[WORKMUX_GROUP]["PreToolUse"], pre_tool_use_hooks());
         assert!(matches!(check_at(&path).unwrap(), StatusCheck::Installed));
     }
 
