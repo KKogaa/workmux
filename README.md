@@ -2182,7 +2182,8 @@ at-a-glance visibility into what the agent in each window doing.
 
 - **Copilot CLI**: 💬 waiting state requires Copilot CLI 1.0.18 or later
 - **Pi**: No 💬 waiting state
-- **Antigravity CLI (`agy`)**: No 💬 waiting state
+- **Antigravity CLI (`agy`)**: 💬 waiting state covers `ask_question` prompts;
+  tool permission prompts emit no hook and stay 🤖
 - **Kiro**: Hooks support is messy: requires a custom agent since the default
   can't be edited
 
@@ -2236,8 +2237,10 @@ running both copies of the hook. The waiting state requires Copilot CLI 1.0.18
 or later.
 
 **Antigravity CLI (`agy`)**: `workmux setup` installs lifecycle hooks in
-`~/.gemini/config/hooks.json`. `PreInvocation` marks the pane working, and the
-terminal `Stop` event marks it done.
+`~/.gemini/config/hooks.json`. `PreInvocation` marks the pane working, a
+`PreToolUse` hook on `ask_question` marks it waiting, and the terminal `Stop`
+event marks it done. The waiting hook prints nothing, so Antigravity keeps its
+normal tool approval.
 
 **OpenCode**: run `workmux setup --hooks`. For manual installation, see the
 [OpenCode setup guide](https://workmux.dev/guide/status-tracking/#opencode-setup).
