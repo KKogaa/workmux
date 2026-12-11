@@ -249,6 +249,11 @@ pub fn run() -> Result<()> {
                             }
                             let agents = {
                                 let cfg = config.lock().unwrap();
+                                crate::command::agent_scope::retain_workmux_agents(
+                                    &cfg,
+                                    mux.as_ref(),
+                                    &mut agents,
+                                );
                                 let now_ts = SystemTime::now()
                                     .duration_since(UNIX_EPOCH)
                                     .unwrap_or_default()

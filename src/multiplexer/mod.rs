@@ -244,6 +244,13 @@ pub trait Multiplexer: Send + Sync {
         None
     }
 
+    /// Whether the window holding `pane_id` was created by workmux (carries an
+    /// ownership token). Backends without window ownership report true.
+    fn pane_window_owned(&self, pane_id: &str) -> bool {
+        let _ = pane_id;
+        true
+    }
+
     fn owned_window_targets(&self, token: &str) -> Result<Vec<OwnedWindowTarget>> {
         let _ = token;
         Ok(Vec::new())

@@ -286,6 +286,18 @@ pub struct DashboardConfig {
     pub close_on_jump: Option<bool>,
 }
 
+/// Which agent sessions workmux tracks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentScope {
+    /// Track every agent session in any pane.
+    #[default]
+    All,
+    /// Track only agents in windows workmux created. Ignored by backends
+    /// without window ownership.
+    WorkmuxOnly,
+}
+
 /// Arrangement of the dashboard table and preview.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -985,6 +997,10 @@ pub struct Config {
     /// Default: true
     #[serde(default)]
     pub status_format: Option<bool>,
+
+    /// Which agents workmux tracks: `all` (default) or `workmux-only`.
+    #[serde(default)]
+    pub track_agents: Option<AgentScope>,
 
     /// Custom icons for agent status display.
     #[serde(default)]
@@ -2888,6 +2904,10 @@ fn merge_grouped_templates(
 impl Config {
     /// Whether status hooks store the latest user prompt. Prompts are kept
     /// only while the dashboard or sidebar is configured to show them.
+    pub fn workmux_only_agents(&self) -> bool {
+        self.track_agents == Some(AgentScope::WorkmuxOnly)
+    }
+
     pub fn prompt_capture_enabled(&self) -> bool {
         self.dashboard
             .agent_columns()
@@ -3207,6 +3227,7 @@ impl Config {
             panes,
             windows,
             status_format,
+            track_agents,
             nerdfont,
             auto_update_check,
             prompt_file_only,
@@ -3798,6 +3819,10 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 # Auto-apply agent status icons to tmux window format.
 # Default: true
 # status_format: true
+
+# Which agents workmux tracks. "all" (default) tracks every agent session;
+# "workmux-only" tracks only agents in windows workmux created (tmux only).
+# track_agents: all
 
 # Custom icons for agent status display.
 # status_icons:

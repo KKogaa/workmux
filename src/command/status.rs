@@ -315,7 +315,12 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
         }
         Err(error) => return Err(error),
     };
-    let agent_panes = std::mem::take(&mut report.agents);
+    let mut agent_panes = std::mem::take(&mut report.agents);
+    crate::command::agent_scope::retain_workmux_agents(
+        &crate::config::Config::load(None).unwrap_or_default(),
+        mux.as_ref(),
+        &mut agent_panes,
+    );
     let attached = std::mem::take(&mut report.remote_agents);
     let invalid_state_failures =
         report.state_files_invalid_matching_context + report.state_files_invalid_unattributed;

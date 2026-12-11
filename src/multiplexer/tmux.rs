@@ -1037,6 +1037,11 @@ impl Multiplexer for TmuxBackend {
         (!label.is_empty()).then(|| label.to_string())
     }
 
+    fn pane_window_owned(&self, pane_id: &str) -> bool {
+        self.tmux_query(&["display-message", "-t", pane_id, "-p", "#{@workmux_token}"])
+            .map_or(true, |token| !token.trim().is_empty())
+    }
+
     fn owned_window_targets(&self, token: &str) -> Result<Vec<OwnedWindowTarget>> {
         let output = self.tmux_query(&[
             "list-windows",
