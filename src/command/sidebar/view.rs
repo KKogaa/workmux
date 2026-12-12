@@ -316,6 +316,7 @@ mod tests {
 
     fn agent(id: &str, window: &str, session: &str, path: &str) -> AgentPane {
         AgentPane {
+            waiting_reason: None,
             label: None,
             pane_id: id.into(),
             window_id: window.into(),

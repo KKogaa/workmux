@@ -1881,6 +1881,7 @@ mod tests {
         {
             let path = PathBuf::from(format!("/example/{project}/{name}"));
             app.agents.push(AgentPane {
+                waiting_reason: None,
                 label: None,
                 session: project.to_string(),
                 window_name: format!("wm-{name}"),
@@ -2409,6 +2410,7 @@ mod tests {
             .unwrap_or_else(|| std::env::current_dir().unwrap());
         app.agents = (0..64)
             .map(|idx| AgentPane {
+                waiting_reason: None,
                 label: None,
                 session: format!("session-{}", idx % 4),
                 window_name: format!("wm-feature-{idx}"),

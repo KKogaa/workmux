@@ -78,6 +78,7 @@ pub fn persist_agent_update(
     title_override: Option<String>,
     agent_session_id: Option<String>,
     prompt: PromptUpdate,
+    waiting_reason: Option<String>,
 ) -> Option<StatusTransition> {
     if status == Some(AgentStatus::Working) && mux.name() == "tmux" {
         let tmux = crate::multiplexer::TmuxBackend::for_socket(&mux.instance_id());
@@ -94,6 +95,7 @@ pub fn persist_agent_update(
         prompt,
         true,
         None,
+        waiting_reason,
     )
 }
 
@@ -106,7 +108,17 @@ pub fn persist_remote_update(
     update: RemoteUpdate,
     prompt: PromptUpdate,
 ) {
-    persist_agent_snapshot(mux, pane_id, status, None, None, prompt, true, Some(update));
+    persist_agent_snapshot(
+        mux,
+        pane_id,
+        status,
+        None,
+        None,
+        prompt,
+        true,
+        Some(update),
+        None,
+    );
 }
 
 /// Register a local pane relaying a remote workspace pane, with no status.
@@ -120,6 +132,7 @@ pub fn persist_remote_registration(mux: &dyn Multiplexer, pane_id: &str, update:
         PromptUpdate::Keep,
         false,
         Some(update),
+        None,
     );
 }
 
@@ -142,6 +155,7 @@ pub fn persist_agent_registration(
         agent_session_id,
         prompt,
         false,
+        None,
         None,
     );
 }
@@ -181,6 +195,7 @@ fn persist_agent_snapshot(
     prompt: PromptUpdate,
     preserve_existing: bool,
     remote: Option<RemoteUpdate>,
+    waiting_reason: Option<String>,
 ) -> Option<StatusTransition> {
     let Ok(store) = StateStore::new() else {
         return None;
@@ -221,6 +236,7 @@ fn persist_agent_snapshot(
                     preserve_existing,
                     remote.clone(),
                     mux.pane_label(pane_id),
+                    waiting_reason.clone(),
                 ))
             })? {
                 return Ok(transition);
@@ -247,6 +263,7 @@ fn persist_agent_snapshot_locked(
     preserve_existing: bool,
     remote: Option<RemoteUpdate>,
     live_label: Option<String>,
+    waiting_reason: Option<String>,
 ) -> Option<StatusTransition> {
     let pane_id = &pane_key.pane_id;
     let now = SystemTime::now()
@@ -350,6 +367,14 @@ fn persist_agent_snapshot_locked(
 
     let prompt = resolve_prompt(prompt, existing.as_ref());
 
+    // An explicit status carries its own reason; a write without one (such as
+    // a title update) keeps the stored reason while the agent still waits.
+    let waiting_reason = match status {
+        Some(_) => waiting_reason,
+        None => existing.as_ref().and_then(|e| e.waiting_reason.clone()),
+    }
+    .filter(|_| final_status == Some(AgentStatus::Waiting));
+
     // Snapshot the live title for classification before the resolved
     // `pane_title` consumes `live_info.title`.
     let live_title_for_classify = live_info.title.clone();
@@ -408,6 +433,7 @@ fn persist_agent_snapshot_locked(
         label,
         agent_session_id,
         prompt,
+        waiting_reason,
         remote,
         status_token,
     };
@@ -511,6 +537,7 @@ mod tests {
             true,
             None,
             None,
+            None,
         )
     }
 
@@ -526,6 +553,7 @@ mod tests {
             true,
             None,
             live_label.map(str::to_string),
+            None,
         )
     }
 
@@ -602,6 +630,61 @@ mod tests {
         assert_ne!(reused.token, old.token);
     }
 
+    fn report_waiting(store: &StateStore, reason: Option<&str>) {
+        persist_agent_snapshot_locked(
+            store,
+            default_pane_key(),
+            snapshot(7),
+            Some(AgentStatus::Waiting),
+            None,
+            None,
+            PromptUpdate::Keep,
+            true,
+            None,
+            None,
+            reason.map(str::to_string),
+        );
+    }
+
+    fn stored_reason(store: &StateStore) -> Option<String> {
+        store
+            .get_agent(&default_pane_key())
+            .unwrap()
+            .unwrap()
+            .waiting_reason
+    }
+
+    #[test]
+    fn waiting_reason_lives_only_while_waiting() {
+        let (store, _dir) = temp_store();
+        report_waiting(&store, Some("ship it?"));
+        assert_eq!(stored_reason(&store).as_deref(), Some("ship it?"));
+
+        // A metadata write keeps the question while the agent still waits.
+        persist_agent_snapshot_locked(
+            &store,
+            default_pane_key(),
+            snapshot(7),
+            None,
+            Some("title".into()),
+            None,
+            PromptUpdate::Keep,
+            true,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(stored_reason(&store).as_deref(), Some("ship it?"));
+
+        // A permission prompt records waiting without a question.
+        report_waiting(&store, None);
+        assert_eq!(stored_reason(&store), None);
+
+        report_waiting(&store, Some("again?"));
+        report(&store, 7, AgentStatus::Working);
+        assert_eq!(stored_reason(&store), None);
+    }
+
     #[test]
     fn metadata_and_registration_writes_commit_no_transition() {
         let (store, _dir) = temp_store();
@@ -618,6 +701,7 @@ mod tests {
             true,
             None,
             None,
+            None,
         );
         assert_eq!(title_only, None);
         assert_eq!(stored_token(&store), token);
@@ -631,6 +715,7 @@ mod tests {
             None,
             PromptUpdate::Clear,
             false,
+            None,
             None,
             None,
         );

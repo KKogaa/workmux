@@ -506,6 +506,7 @@ mod tests {
 
     fn test_agent(name: &str) -> AgentPane {
         AgentPane {
+            waiting_reason: None,
             label: None,
             session: "session".to_string(),
             window_name: format!("wm-{}", name),

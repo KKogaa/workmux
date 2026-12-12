@@ -35,6 +35,7 @@ mod tests {
 
     fn agent(pane_id: &str, window_id: &str) -> AgentPane {
         AgentPane {
+            waiting_reason: None,
             label: None,
             session: "main".to_string(),
             window_name: format!("wm-{pane_id}"),

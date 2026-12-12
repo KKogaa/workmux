@@ -152,6 +152,12 @@ pub struct AgentState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
 
+    /// Question the agent ended its turn with, recorded while the status is
+    /// waiting because the turn matched `approval.patterns`. Cleared by any
+    /// other status write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_reason: Option<String>,
+
     /// Set when the pane relays a remote workspace pane: `workdir` is then
     /// the workspace's display path, and status, title and kind come from
     /// the node.
@@ -197,6 +203,7 @@ impl AgentState {
             agent_kind: self.agent_kind.clone(),
             label: self.label.clone(),
             prompt: self.prompt.clone(),
+            waiting_reason: self.waiting_reason.clone(),
             remote: self.remote.clone().map(RemoteAgent::new),
         }
     }

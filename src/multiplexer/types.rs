@@ -138,6 +138,11 @@ pub struct AgentPane {
     /// Free-form caller label (`workmux add --label`), shown next to the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+
+    /// Question the agent is waiting on, when it ended its turn asking for approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_reason: Option<String>,
+
     /// Latest user prompt captured from the agent's hooks.
     #[serde(default)]
     pub prompt: Option<String>,

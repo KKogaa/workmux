@@ -162,6 +162,7 @@ mod tests {
 
     fn agent(pane_id: &str, updated_ts: Option<u64>, status_ts: Option<u64>) -> AgentPane {
         AgentPane {
+            waiting_reason: None,
             label: None,
             session: "session".to_string(),
             window_name: "window".to_string(),

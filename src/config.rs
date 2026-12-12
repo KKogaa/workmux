@@ -296,6 +296,38 @@ pub struct DashboardConfig {
     pub status_timeout: Option<u64>,
 }
 
+/// Turn-end approval detection. With no `patterns`, nothing changes.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct ApprovalConfig {
+    /// Regexes matched against the lines at the end of an agent's last
+    /// message. A match records the agent as waiting instead of done.
+    #[serde(default)]
+    pub patterns: Option<Vec<String>>,
+
+    /// Text the dashboard `a` key sends to a waiting agent.
+    /// Default: "approved, go ahead".
+    #[serde(default)]
+    pub approve_text: Option<String>,
+}
+
+impl ApprovalConfig {
+    pub const DEFAULT_APPROVE_TEXT: &str = "approved, go ahead";
+
+    /// Configured patterns; empty when unset.
+    pub fn patterns(&self) -> &[String] {
+        self.patterns.as_deref().unwrap_or_default()
+    }
+
+    /// Text sent on approval; blank falls back to the default.
+    pub fn approve_text(&self) -> &str {
+        self.approve_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or(Self::DEFAULT_APPROVE_TEXT)
+    }
+}
+
 /// Which agent sessions workmux tracks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1045,6 +1077,10 @@ pub struct Config {
     /// Sidebar configuration
     #[serde(default)]
     pub sidebar: SidebarConfig,
+
+    /// Detection of agents that end a turn by asking for approval
+    #[serde(default)]
+    pub approval: ApprovalConfig,
 
     /// Whether to use nerdfont icons (None = prompt user on first run)
     #[serde(default)]
@@ -3416,6 +3452,11 @@ impl Config {
                 .or(self.dashboard.status_timeout),
         };
 
+        merged.approval = ApprovalConfig {
+            patterns: project.approval.patterns.or(self.approval.patterns),
+            approve_text: project.approval.approve_text.or(self.approval.approve_text),
+        };
+
         // Sidebar config: per-field override
         merged.sidebar = SidebarConfig {
             views: self.sidebar.views.clone(),
@@ -3998,6 +4039,18 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   status_timeout: 10 # seconds before a run is killed
 
 #-------------------------------------------------------------------------------
+# Approval detection
+#-------------------------------------------------------------------------------
+
+# When an agent ends a turn with a line matching one of these regexes, the agent
+# is shown as waiting instead of done, and the dashboard `a` key can approve it.
+# Unset: turns always end as done.
+# approval:
+#   patterns:
+#     - '^⏸ Approval needed:'
+#   approve_text: "approved, go ahead"
+
+#-------------------------------------------------------------------------------
 # Sidebar
 #-------------------------------------------------------------------------------
 
@@ -4320,6 +4373,26 @@ mod tests {
 
         let blank: Config = serde_yaml::from_str("dashboard:\n  status_command: '  '\n").unwrap();
         assert_eq!(blank.dashboard.status_command(), None);
+    }
+
+    #[test]
+    fn approval_defaults_parse_and_merge() {
+        let config = Config::default();
+        assert!(config.approval.patterns().is_empty());
+        assert_eq!(config.approval.approve_text(), "approved, go ahead");
+
+        let global: Config = serde_yaml::from_str(
+            "approval:\n  patterns: ['^⏸ Approval needed:']\n  approve_text: 'yes'\n",
+        )
+        .unwrap();
+        assert_eq!(global.approval.patterns(), ["^⏸ Approval needed:"]);
+        assert_eq!(global.approval.approve_text(), "yes");
+
+        let project: Config = serde_yaml::from_str("approval:\n  approve_text: '  '\n").unwrap();
+        assert_eq!(project.approval.approve_text(), "approved, go ahead");
+
+        let merged = global.merge(project);
+        assert_eq!(merged.approval.patterns(), ["^⏸ Approval needed:"]);
     }
 
     #[test]

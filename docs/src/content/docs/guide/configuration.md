@@ -427,6 +427,22 @@ track_agents: workmux-only # default: all
 
 With `workmux-only`, the hooks do nothing in windows without a workmux ownership marker, and the dashboard, sidebar and `workmux status` hide agents already recorded in such windows. Backends without window ownership (everything except tmux) ignore this setting.
 
+### Approval detection
+
+Agents often end a turn by asking for approval in plain text, which the Stop hook records as done. Set `approval.patterns` to treat such turns as waiting instead:
+
+```yaml
+# ~/.config/workmux/config.yaml
+approval:
+  patterns:
+    - '^⏸ Approval needed:' # regexes, matched against the end of the agent's last message
+  approve_text: "approved, go ahead" # sent by the dashboard `a` key (default shown)
+```
+
+When a turn ends and one of the last 12 non-empty lines of the agent's last message matches, the agent shows 💬 instead of ✅ in the dashboard, sidebar and `workmux status`, and the matched line is kept as the reason: it replaces the title in the dashboard and appears as `reason` in `workmux status --json`. The next status change clears it. Press `a` in the dashboard to [approve](/guide/dashboard/#approving-a-waiting-agent).
+
+The message comes from the Stop hook payload (Claude Code, Codex). For agents that send none (agy, OpenCode, Copilot) workmux captures the last 50 lines of the pane instead, ignoring the input box. Invalid patterns are skipped, and any failure leaves the status as done. With no patterns set, nothing changes. Subagent turns and sandboxed agents are not checked.
+
 ### Desktop notifications
 
 Show a desktop notification when an agent needs input or finishes:

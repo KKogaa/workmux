@@ -390,6 +390,16 @@ fn handle_terminal_event(
         return;
     }
 
+    // Approve confirmation popup - y confirms, anything else cancels
+    if app.pending_approve.is_some() {
+        if key.code == crossterm::event::KeyCode::Char('y') {
+            app.confirm_approve();
+        } else {
+            app.pending_approve = None;
+        }
+        return;
+    }
+
     // Remove worktree confirmation modal
     if app.pending_remove.is_some() {
         match key.code {

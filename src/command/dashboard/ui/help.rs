@@ -57,6 +57,49 @@ pub fn render_confirm_kill(f: &mut Frame, app: &App) {
     render_popup(f, area, paragraph);
 }
 
+/// Render the approve confirmation popup: the agent's question and the text
+/// that will be sent.
+pub fn render_confirm_approve(f: &mut Frame, app: &App) {
+    let Some(ref pending) = app.pending_approve else {
+        return;
+    };
+    let palette = &app.palette;
+    let reason_width = pending
+        .reason
+        .chars()
+        .count()
+        .max(pending.text.chars().count() + 8);
+    let width = (reason_width + 4).clamp(36, 100) as u16;
+    let bold = Style::default()
+        .fg(palette.text)
+        .add_modifier(Modifier::BOLD);
+    let lines = vec![
+        Line::from(Span::styled(
+            format!(" {}", pending.reason),
+            Style::default().fg(palette.text),
+        )),
+        Line::from(vec![
+            Span::styled(" Send: ", Style::default().fg(palette.dimmed)),
+            Span::styled(
+                format!("\"{}\"", pending.text),
+                Style::default().fg(palette.text),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(" Approve? ", Style::default().fg(palette.text)),
+            Span::styled("y", bold),
+            Span::styled("es / ", Style::default().fg(palette.dimmed)),
+            Span::styled("n", bold),
+            Span::styled("o", Style::default().fg(palette.dimmed)),
+        ]),
+    ];
+    let area = centered_rect(f.area(), width, 5);
+    let paragraph = Paragraph::new(lines)
+        .wrap(ratatui::widgets::Wrap { trim: false })
+        .block(popup_block(None, palette));
+    render_popup(f, area, paragraph);
+}
+
 /// Render the remove worktree confirmation modal.
 pub fn render_confirm_remove(f: &mut Frame, app: &App) {
     let Some(ref plan) = app.pending_remove else {

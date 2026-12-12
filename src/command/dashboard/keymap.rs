@@ -71,6 +71,7 @@ fn dashboard_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('g') => Some(Action::OpenRemoteGuide),
         KeyCode::Char('x') => Some(Action::DismissRemoteTip),
         KeyCode::Char('X') => Some(Action::KillSelected),
+        KeyCode::Char('a') => Some(Action::ApproveSelected),
         KeyCode::Char('r') => Some(Action::RemoveSelectedWorktree),
         KeyCode::Char('R') => Some(Action::StartSweep),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
@@ -228,6 +229,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("b", "Change base branch"),
             ("o", "Open PR in browser"),
             ("O", "Open PR checks in browser"),
+            ("a", "Approve waiting agent"),
             ("X", "Kill agent"),
             ("r", "Remove worktree"),
             ("R", "Sweep cleanup"),
@@ -321,6 +323,11 @@ mod tests {
             Some(Action::DismissRemoteTip)
         );
         assert_eq!(dashboard_normal_key(key('X')), Some(Action::KillSelected));
+        assert_eq!(
+            dashboard_normal_key(key('a')),
+            Some(Action::ApproveSelected)
+        );
+        assert_eq!(worktree_normal_key(key('a')), Some(Action::AddWorktree));
         assert_eq!(worktree_normal_key(key('g')), None);
         assert_eq!(worktree_normal_key(key('x')), None);
     }

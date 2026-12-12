@@ -20,6 +20,32 @@ use super::super::spinner::SPINNER_FRAMES;
 use super::App;
 use crate::command::pane_history::pane_to_remember;
 
+/// An approval waiting for the human's confirmation.
+pub struct PendingApprove {
+    pub pane_id: String,
+    pub agent_kind: Option<String>,
+    /// The question the agent ended its turn with.
+    pub reason: String,
+    /// Text sent to the agent on confirmation.
+    pub text: String,
+}
+
+/// What `a` does for `agent`: a confirmation to show, or the hint to give.
+fn approval_request(agent: &AgentPane, text: &str) -> Result<PendingApprove, &'static str> {
+    match (agent.status, agent.waiting_reason.as_deref()) {
+        (Some(AgentStatus::Waiting), Some(reason)) => Ok(PendingApprove {
+            pane_id: agent.pane_id.clone(),
+            agent_kind: agent.agent_kind.clone(),
+            reason: reason.to_string(),
+            text: text.to_string(),
+        }),
+        (Some(AgentStatus::Waiting), None) => {
+            Err("Waiting on a dialog, not an approval; press i to answer it")
+        }
+        _ => Err("Nothing to approve: the agent is not waiting for approval"),
+    }
+}
+
 /// Selected agent pane target for multiplexer operations.
 pub(crate) struct PaneTarget {
     pub pane_id: String,
@@ -424,6 +450,42 @@ impl App {
         }
     }
 
+    /// Ask for confirmation to approve the selected waiting agent, or say why
+    /// there is nothing to approve.
+    pub fn approve_selected(&mut self) {
+        let Some(agent) = self
+            .table_state
+            .selected()
+            .and_then(|selected| self.agents.get(selected))
+        else {
+            return;
+        };
+        match approval_request(agent, self.config.approval.approve_text()) {
+            Ok(pending) => self.pending_approve = Some(pending),
+            Err(hint) => {
+                self.status_message = Some((hint.to_string(), std::time::Instant::now()));
+            }
+        }
+    }
+
+    /// Send the approval text to the agent. Its status moves on through the
+    /// agent's own hooks.
+    pub fn confirm_approve(&mut self) {
+        let Some(pending) = self.pending_approve.take() else {
+            return;
+        };
+        if let Err(error) = self.mux.send_prompt_to_agent(
+            &pending.pane_id,
+            &pending.text,
+            pending.agent_kind.as_deref(),
+        ) {
+            self.status_message = Some((
+                format!("Failed to send approval: {error}"),
+                std::time::Instant::now(),
+            ));
+        }
+    }
+
     /// Kill the selected agent's pane and remove it from the list.
     /// Shows a confirmation popup for working agents.
     pub fn kill_selected(&mut self) {
@@ -747,7 +809,55 @@ fn open_url(url: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::should_close_after_jump;
+    use super::{approval_request, should_close_after_jump};
+    use crate::multiplexer::{AgentPane, AgentStatus};
+
+    fn agent(status: Option<AgentStatus>, reason: Option<&str>) -> AgentPane {
+        AgentPane {
+            label: None,
+            session: String::new(),
+            window_name: "w".to_string(),
+            pane_id: "%1".to_string(),
+            window_id: String::new(),
+            window_index: None,
+            path: std::path::PathBuf::from("/tmp"),
+            pane_title: None,
+            status,
+            status_ts: None,
+            activity_ts: None,
+            updated_ts: None,
+            window_cmd: None,
+            agent_command: None,
+            agent_kind: Some("claude".to_string()),
+            prompt: None,
+            waiting_reason: reason.map(str::to_string),
+            remote: None,
+        }
+    }
+
+    #[test]
+    fn approve_confirms_a_waiting_agent_with_a_reason() {
+        let pending = approval_request(
+            &agent(Some(AgentStatus::Waiting), Some("ship it?")),
+            "approved, go ahead",
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(pending.pane_id, "%1");
+        assert_eq!(pending.reason, "ship it?");
+        assert_eq!(pending.text, "approved, go ahead");
+        assert_eq!(pending.agent_kind.as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn approve_hints_instead_on_dialogs_and_non_waiting_agents() {
+        let dialog = approval_request(&agent(Some(AgentStatus::Waiting), None), "ok");
+        assert!(dialog.err().unwrap().contains("press i"));
+        for status in [None, Some(AgentStatus::Working), Some(AgentStatus::Done)] {
+            let result = approval_request(&agent(status, Some("stale?")), "ok");
+            assert!(result.err().unwrap().contains("Nothing to approve"));
+        }
+    }
 
     #[test]
     fn jump_closes_only_when_config_and_multiplexer_allow_it() {

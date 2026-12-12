@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use crate::agent_display::strip_oc_title_prefix;
 use crate::config::AgentColumn;
+use crate::multiplexer::{AgentPane, AgentStatus};
 
 use super::super::app::{App, DashboardTab};
 use super::super::layout::{
@@ -276,6 +277,15 @@ fn agent_cell(column: AgentColumn, row: &AgentRowData, palette: &ThemePalette) -
     }
 }
 
+/// The question an agent is waiting on replaces its title, so the table shows
+/// what needs the human.
+fn title_or_question(title: String, agent: &AgentPane) -> String {
+    match (agent.status, agent.waiting_reason.as_ref()) {
+        (Some(AgentStatus::Waiting), Some(reason)) => reason.clone(),
+        _ => title,
+    }
+}
+
 /// Longest label the agents table shows before cutting it with an ellipsis.
 const MAX_LABEL_WIDTH: usize = 32;
 
@@ -498,6 +508,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 .as_ref()
                 .and_then(|remote| crate::remote::agents::row_title(remote, now, Some(&title)))
                 .unwrap_or(title);
+            let title = title_or_question(title, agent);
             let status_spans = app.get_status_display(agent);
             let elapsed = app.get_elapsed(agent);
             let duration = elapsed
@@ -917,6 +928,16 @@ fn render_agent_footer(
 
 /// Normal mode footer with right-pinned help. Returns whether the remote
 /// servers tip was drawn.
+/// Whether the selected agent ended its turn asking for approval.
+fn selected_agent_awaits_approval(app: &App) -> bool {
+    app.table_state
+        .selected()
+        .and_then(|selected| app.agents.get(selected))
+        .is_some_and(|agent| {
+            agent.status == Some(AgentStatus::Waiting) && agent.waiting_reason.is_some()
+        })
+}
+
 fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
     let p = &app.palette;
 
@@ -955,6 +976,9 @@ fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
             active_style,
         ),
     ];
+    if selected_agent_awaits_approval(app) {
+        items.insert(1, footer_cmd("a", "Approve", dimmed, bold_text));
+    }
     if !app.filter_text.is_empty() {
         items.push(footer_cmd("/", &app.filter_text, dimmed, bold_text));
     }
@@ -1013,6 +1037,39 @@ mod tests {
 
     use super::*;
     use crate::config::{ThemeConfig, ThemeMode};
+
+    fn pane(status: Option<AgentStatus>, reason: Option<&str>) -> AgentPane {
+        AgentPane {
+            label: None,
+            session: String::new(),
+            window_name: "w".to_string(),
+            pane_id: "%1".to_string(),
+            window_id: String::new(),
+            window_index: None,
+            path: std::path::PathBuf::from("/tmp"),
+            pane_title: Some("title".to_string()),
+            status,
+            status_ts: None,
+            activity_ts: None,
+            updated_ts: None,
+            window_cmd: None,
+            agent_command: None,
+            agent_kind: Some("claude".to_string()),
+            prompt: None,
+            waiting_reason: reason.map(str::to_string),
+            remote: None,
+        }
+    }
+
+    #[test]
+    fn waiting_question_replaces_the_title_only_while_waiting() {
+        let waiting = pane(Some(AgentStatus::Waiting), Some("ship it?"));
+        assert_eq!(title_or_question("t".into(), &waiting), "ship it?");
+        let done = pane(Some(AgentStatus::Done), Some("ship it?"));
+        assert_eq!(title_or_question("t".into(), &done), "t");
+        let dialog = pane(Some(AgentStatus::Waiting), None);
+        assert_eq!(title_or_question("t".into(), &dialog), "t");
+    }
 
     fn palette() -> ThemePalette {
         ThemePalette::from_config(&ThemeConfig::default(), ThemeMode::Dark)

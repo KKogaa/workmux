@@ -3,6 +3,7 @@ mod agent_error;
 mod agent_identity;
 mod agent_setup;
 mod agent_staleness;
+mod approval;
 mod claude;
 mod cli;
 mod cmd;

@@ -582,6 +582,7 @@ mod tests {
 
     pub(super) fn working_agent(pane_id: &str, updated_ts: u64) -> AgentPane {
         AgentPane {
+            waiting_reason: None,
             label: None,
             session: String::new(),
             window_name: String::new(),
