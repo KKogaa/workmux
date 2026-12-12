@@ -19,6 +19,7 @@ impl App {
     pub fn apply_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::Terminal(_) => {} // handled separately in main loop
+            AppEvent::StatusLine(line) => self.status_line = Some(line),
             AppEvent::RemotePreview(pane_id, capture) => {
                 if let Some((_, running)) = &mut self.remote_preview_fetch {
                     *running = false;

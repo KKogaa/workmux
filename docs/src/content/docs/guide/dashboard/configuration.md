@@ -16,6 +16,8 @@ dashboard:
   worktree_columns: [number, project, worktree, git, pr, mux, age, agent]
   close_on_jump: true
   input_exit_key: Esc
+  status_command: toktop status
+  status_interval: 60
 ```
 
 The `commit` and `merge` values are text sent to the agent's pane. Use the `!` prefix to run shell commands (supported by Claude, Gemini, and other agents).
@@ -31,7 +33,21 @@ The `commit` and `merge` values are text sent to the agent's pane. Use the `!` p
 | `agent_columns`    | `[number, project, worktree, machine, git, pr, status, time, title]` | Agents table columns, in display order                                        |
 | `worktree_columns` | `[number, project, worktree, git, pr, mux, age, agent]`              | Worktree table columns, in display order                                      |
 | `close_on_jump`    | `true`                                                               | Close the dashboard after a jump                                              |
+| `status_command`   | unset | Shell command whose first output line is shown right of the tabs |
+| `status_interval`  | `60` | Seconds between `status_command` runs (minimum 5) |
 | `input_exit_key`   | `Esc`                                                                | Key to exit input mode (`Esc` or `Ctrl+<letter>`)                             |
+
+## Status line
+
+Set `status_command` to show the first line of a command's output on the right of the `Agents │ Worktrees` row, for example an AI quota summary:
+
+```yaml
+dashboard:
+  status_command: toktop status
+  status_interval: 60
+```
+
+The command runs through `sh -c` on a background thread, at most once at a time and never blocks the dashboard. A run is killed after 10 seconds. ANSI codes are stripped, and the line is dimmed and cut with `…` to the free width (hidden on narrow terminals). If a run fails, times out or prints nothing, the last good line stays. Unset (the default), nothing runs.
 
 ## Input mode exit key
 
