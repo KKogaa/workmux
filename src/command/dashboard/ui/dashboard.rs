@@ -21,6 +21,7 @@ use super::format;
 use super::format::{format_git_status, format_pr_status, truncate};
 use super::theme::ThemePalette;
 use super::worktree::{render_worktree_preview, render_worktree_table};
+use crate::command::dashboard::app::status_line::fit_status;
 
 /// Render the tab header line showing Agents | Worktrees with active tab highlighted.
 fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
@@ -67,7 +68,33 @@ fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
         );
     } else {
         f.render_widget(Paragraph::new(vec![Line::from(tabs_spans), rule]), area);
+        render_status_line(
+            f,
+            app.status_line.as_deref(),
+            Style::default().fg(app.palette.dimmed),
+            Rect::new(area.x, area.y, area.width, 1),
+        );
     }
+}
+
+/// Columns the tab labels occupy on the header row.
+const TAB_LABELS_WIDTH: u16 = 20;
+/// Blank columns kept between the tabs and the status line, and at the right edge.
+const STATUS_GAP: u16 = 2;
+
+/// Draw `status` right-aligned on the header row, never over the tabs.
+fn render_status_line(f: &mut Frame, status: Option<&str>, style: Style, row: Rect) {
+    let Some(status) = status else { return };
+    let free = row.width.saturating_sub(TAB_LABELS_WIDTH + STATUS_GAP * 2) as usize;
+    let Some(text) = fit_status(status, free) else {
+        return;
+    };
+    let width = unicode_width::UnicodeWidthStr::width(text.as_str()) as u16;
+    let x = row.x + row.width - STATUS_GAP - width;
+    f.render_widget(
+        Paragraph::new(Span::styled(text, style)),
+        Rect::new(x, row.y, width, 1),
+    );
 }
 
 /// Render the dashboard view (table + preview + footer).
@@ -1012,6 +1039,49 @@ mod tests {
             title: "the title".to_string(),
             prompt: String::new(),
         }
+    }
+
+    /// Render the header row with a status line and return it as text.
+    fn render_status_row(width: u16, status: Option<&str>) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+        terminal
+            .draw(|f| {
+                let tabs = Paragraph::new("  Agents \u{2502} Worktrees");
+                f.render_widget(tabs, f.area());
+                render_status_line(f, status, Style::default(), f.area());
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..width).map(|x| buffer[(x, 0)].symbol()).collect()
+    }
+
+    #[test]
+    fn status_line_is_right_aligned_on_header_row() {
+        let row = render_status_row(60, Some("claude 34%"));
+        assert_eq!(
+            row,
+            format!("  Agents \u{2502} Worktrees{:28}claude 34%  ", "")
+        );
+    }
+
+    #[test]
+    fn status_line_absent_leaves_header_untouched() {
+        let row = render_status_row(60, None);
+        assert_eq!(row, format!("  Agents \u{2502} Worktrees{:40}", ""));
+    }
+
+    #[test]
+    fn status_line_is_truncated_and_never_covers_tabs() {
+        let row = render_status_row(40, Some("claude 34% \u{b7} agy 46% \u{b7} opencode 64%"));
+        assert!(row.starts_with("  Agents \u{2502} Worktrees"), "{row:?}");
+        assert!(row.contains('\u{2026}'), "{row:?}");
+        assert!(row.ends_with("  "), "{row:?}");
+    }
+
+    #[test]
+    fn status_line_hides_on_narrow_terminal() {
+        let row = render_status_row(30, Some("claude 34%"));
+        assert_eq!(row, format!("  Agents \u{2502} Worktrees{:10}", ""));
     }
 
     /// Render the agents table and return one line of the output buffer.

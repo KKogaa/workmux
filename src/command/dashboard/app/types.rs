@@ -13,6 +13,8 @@ use super::super::diff::DiffView;
 /// Unified event type for the dashboard event loop.
 /// All background threads and the input thread send events through a single channel.
 pub enum AppEvent {
+    /// Latest first line printed by `dashboard.status_command`
+    StatusLine(String),
     /// Terminal input event (from dedicated input thread)
     Terminal(crossterm::event::Event),
     /// Git status update for a worktree path

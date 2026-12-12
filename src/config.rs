@@ -284,6 +284,16 @@ pub struct DashboardConfig {
     /// Close the dashboard after jumping to an agent or worktree.
     /// Default: true.
     pub close_on_jump: Option<bool>,
+
+    /// Shell command whose first output line is shown right of the dashboard
+    /// tabs. Unset: nothing runs and nothing is shown.
+    pub status_command: Option<String>,
+
+    /// Seconds between runs of `status_command` (minimum 5). Default: 60.
+    pub status_interval: Option<u64>,
+
+    /// Seconds a `status_command` run may take before it is killed. Default: 10.
+    pub status_timeout: Option<u64>,
 }
 
 /// Which agent sessions workmux tracks.
@@ -447,6 +457,24 @@ impl DashboardConfig {
     /// Default: true.
     pub fn close_on_jump(&self) -> bool {
         self.close_on_jump.unwrap_or(true)
+    }
+
+    /// The status command, when set and not blank.
+    pub fn status_command(&self) -> Option<&str> {
+        self.status_command
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+    }
+
+    /// Seconds between status command runs. Default: 60, minimum 5.
+    pub fn status_interval(&self) -> u64 {
+        self.status_interval.unwrap_or(60).max(5)
+    }
+
+    /// Seconds a status command run may take before it is killed. Default: 10, minimum 1.
+    pub fn status_timeout(&self) -> u64 {
+        self.status_timeout.unwrap_or(10).max(1)
     }
 }
 
@@ -3374,6 +3402,18 @@ impl Config {
                 .dashboard
                 .close_on_jump
                 .or(self.dashboard.close_on_jump),
+            status_command: project
+                .dashboard
+                .status_command
+                .or(self.dashboard.status_command),
+            status_interval: project
+                .dashboard
+                .status_interval
+                .or(self.dashboard.status_interval),
+            status_timeout: project
+                .dashboard
+                .status_timeout
+                .or(self.dashboard.status_timeout),
         };
 
         // Sidebar config: per-field override
@@ -3953,6 +3993,9 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   sort_mode: priority
 #   close_on_jump: true
 #   input_exit_key: Esc # Esc or Ctrl+<letter> (a-z)
+#   status_command: toktop status # first output line shown right of the tabs
+#   status_interval: 60 # seconds between runs (minimum 5)
+#   status_timeout: 10 # seconds before a run is killed
 
 #-------------------------------------------------------------------------------
 # Sidebar
@@ -4259,6 +4302,35 @@ mod tests {
             global.merge(project).dashboard.input_exit_key(),
             InputExitKey::Escape
         );
+    }
+
+    #[test]
+    fn dashboard_status_command_defaults_and_parses() {
+        let config = Config::default();
+        assert_eq!(config.dashboard.status_command(), None);
+        assert_eq!(config.dashboard.status_interval(), 60);
+        assert_eq!(config.dashboard.status_timeout(), 10);
+
+        let config: Config = serde_yaml::from_str(
+            "dashboard:\n  status_command: toktop status\n  status_interval: 2\n",
+        )
+        .unwrap();
+        assert_eq!(config.dashboard.status_command(), Some("toktop status"));
+        assert_eq!(config.dashboard.status_interval(), 5);
+
+        let blank: Config = serde_yaml::from_str("dashboard:\n  status_command: '  '\n").unwrap();
+        assert_eq!(blank.dashboard.status_command(), None);
+    }
+
+    #[test]
+    fn dashboard_status_command_project_overrides_global() {
+        let global: Config =
+            serde_yaml::from_str("dashboard:\n  status_command: a\n  status_interval: 30\n")
+                .unwrap();
+        let project: Config = serde_yaml::from_str("dashboard:\n  status_command: b\n").unwrap();
+        let merged = global.merge(project).dashboard;
+        assert_eq!(merged.status_command(), Some("b"));
+        assert_eq!(merged.status_interval(), 30);
     }
 
     #[test]
