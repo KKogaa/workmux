@@ -291,6 +291,9 @@ pub struct DashboardConfig {
 
     /// Seconds between runs of `status_command` (minimum 5). Default: 60.
     pub status_interval: Option<u64>,
+
+    /// Seconds a `status_command` run may take before it is killed. Default: 10.
+    pub status_timeout: Option<u64>,
 }
 
 /// Which agent sessions workmux tracks.
@@ -467,6 +470,11 @@ impl DashboardConfig {
     /// Seconds between status command runs. Default: 60, minimum 5.
     pub fn status_interval(&self) -> u64 {
         self.status_interval.unwrap_or(60).max(5)
+    }
+
+    /// Seconds a status command run may take before it is killed. Default: 10, minimum 1.
+    pub fn status_timeout(&self) -> u64 {
+        self.status_timeout.unwrap_or(10).max(1)
     }
 }
 
@@ -3402,6 +3410,10 @@ impl Config {
                 .dashboard
                 .status_interval
                 .or(self.dashboard.status_interval),
+            status_timeout: project
+                .dashboard
+                .status_timeout
+                .or(self.dashboard.status_timeout),
         };
 
         // Sidebar config: per-field override
@@ -3983,6 +3995,7 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   input_exit_key: Esc # Esc or Ctrl+<letter> (a-z)
 #   status_command: toktop status # first output line shown right of the tabs
 #   status_interval: 60 # seconds between runs (minimum 5)
+#   status_timeout: 10 # seconds before a run is killed
 
 #-------------------------------------------------------------------------------
 # Sidebar
@@ -4296,6 +4309,7 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.dashboard.status_command(), None);
         assert_eq!(config.dashboard.status_interval(), 60);
+        assert_eq!(config.dashboard.status_timeout(), 10);
 
         let config: Config = serde_yaml::from_str(
             "dashboard:\n  status_command: toktop status\n  status_interval: 2\n",

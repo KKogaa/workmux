@@ -18,6 +18,7 @@ dashboard:
   input_exit_key: Esc
   status_command: toktop status
   status_interval: 60
+  status_timeout: 10
 ```
 
 The `commit` and `merge` values are text sent to the agent's pane. Use the `!` prefix to run shell commands (supported by Claude, Gemini, and other agents).
@@ -35,6 +36,7 @@ The `commit` and `merge` values are text sent to the agent's pane. Use the `!` p
 | `close_on_jump`    | `true`                                                               | Close the dashboard after a jump                                              |
 | `status_command`   | unset | Shell command whose first output line is shown right of the tabs |
 | `status_interval`  | `60` | Seconds between `status_command` runs (minimum 5) |
+| `status_timeout`   | `10` | Seconds before a `status_command` run is killed |
 | `input_exit_key`   | `Esc`                                                                | Key to exit input mode (`Esc` or `Ctrl+<letter>`)                             |
 
 ## Status line
@@ -47,7 +49,7 @@ dashboard:
   status_interval: 60
 ```
 
-The command runs through `sh -c` on a background thread, at most once at a time and never blocks the dashboard. A run is killed after 10 seconds. ANSI codes are stripped, and the line is dimmed and cut with `…` to the free width (hidden on narrow terminals). If a run fails, times out or prints nothing, the last good line stays. Unset (the default), nothing runs.
+The command runs through `sh -c` on a background thread, at most once at a time and never blocks the dashboard. A run is killed after `status_timeout` seconds (default 10). The line is not drawn while the "New: workmux sidebar" tip is showing. ANSI codes are stripped, and the line is dimmed and cut with `…` to the free width (hidden on narrow terminals). If a run fails, times out or prints nothing, the last good line stays. Unset (the default), nothing runs.
 
 ## Input mode exit key
 

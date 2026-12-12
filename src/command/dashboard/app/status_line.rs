@@ -11,8 +11,6 @@ use super::App;
 use super::types::AppEvent;
 use crate::command::dashboard::ansi::strip_ansi_escapes;
 
-/// How long a single run may take before it is killed.
-const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 /// Upper bound on the output read from the command.
 const MAX_OUTPUT_BYTES: u64 = 64 * 1024;
 
@@ -104,6 +102,7 @@ impl App {
         self.last_status_run = Some(Instant::now());
 
         let command = command.to_string();
+        let timeout = Duration::from_secs(self.config.dashboard.status_timeout());
         let tx = self.event_tx.clone();
         let running = self.is_status_running.clone();
         std::thread::spawn(move || {
@@ -114,7 +113,7 @@ impl App {
                 }
             }
             let _reset = ResetFlag(running);
-            if let Some(line) = run_status_command(&command, RUN_TIMEOUT) {
+            if let Some(line) = run_status_command(&command, timeout) {
                 let _ = tx.send(AppEvent::StatusLine(line));
             }
         });
