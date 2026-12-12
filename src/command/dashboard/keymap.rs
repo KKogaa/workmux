@@ -274,7 +274,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("q", "Quit"),
             ("j/k/C-n/C-p", "Navigate up/down"),
             ("Enter", "Jump to worktree"),
-            ("Tab", "Switch to agents"),
+            ("Tab", "Switch view"),
             ("o", "Open PR in browser"),
             ("O", "Open PR checks in browser"),
             ("a", "Add worktree"),

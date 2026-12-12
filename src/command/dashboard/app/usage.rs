@@ -13,6 +13,7 @@ use crate::command::dashboard::ansi::{parse_ansi_to_lines, strip_ansi_escapes};
 
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024;
 const MAX_STDERR_BYTES: u64 = 4 * 1024;
+const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 #[derive(Default)]
 pub struct UsageState {
@@ -142,7 +143,40 @@ fn format_exit_error(status: ExitStatus, stderr_line: Option<String>) -> String 
     }
 }
 
+fn wait_with_deadline(
+    child: &mut std::process::Child,
+    deadline: Instant,
+    timeout: Duration,
+) -> Result<ExitStatus, String> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let poll_ms = WAIT_POLL_INTERVAL.as_millis().max(1);
+    let max_polls = ((remaining.as_millis() / poll_ms).max(1) as usize) + 1;
+    for _ in 0..max_polls {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|err| format!("failed waiting for command: {err}"))?
+        {
+            return Ok(status);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(WAIT_POLL_INTERVAL));
+    }
+    if let Some(status) = child
+        .try_wait()
+        .map_err(|err| format!("failed waiting for command: {err}"))?
+    {
+        return Ok(status);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(format_timeout_error(timeout))
+}
+
 pub(super) fn run_usage_command(command: &str, timeout: Duration) -> Result<String, String> {
+    let deadline = Instant::now() + timeout;
     let mut child = Command::new("sh")
         .args(["-c", command])
         .stdin(Stdio::null())
@@ -161,15 +195,13 @@ pub(super) fn run_usage_command(command: &str, timeout: Duration) -> Result<Stri
         .take()
         .map(|stderr| spawn_capped_reader(stderr, MAX_STDERR_BYTES));
 
-    let Ok(buf) = stdout_rx.recv_timeout(timeout) else {
+    let Ok(buf) = stdout_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
         let _ = child.kill();
         let _ = child.wait();
         return Err(format_timeout_error(timeout));
     };
 
-    let status = child
-        .wait()
-        .map_err(|err| format!("failed waiting for command: {err}"))?;
+    let status = wait_with_deadline(&mut child, deadline, timeout)?;
     if !status.success() {
         let stderr_line = stderr_rx
             .and_then(|rx| rx.recv_timeout(Duration::from_millis(50)).ok())
@@ -262,6 +294,13 @@ mod tests {
         let start = Instant::now();
         let timeout_err = run_usage_command("sleep 5", Duration::from_millis(200)).unwrap_err();
         assert!(timeout_err.contains("timed out"), "{timeout_err}");
+        assert!(start.elapsed() < Duration::from_secs(3));
+
+        let start = Instant::now();
+        let early_eof_err =
+            run_usage_command("echo ok; exec 1>&-; sleep 5", Duration::from_millis(200))
+                .unwrap_err();
+        assert!(early_eof_err.contains("timed out"), "{early_eof_err}");
         assert!(start.elapsed() < Duration::from_secs(3));
     }
 
