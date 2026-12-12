@@ -441,7 +441,7 @@ approval:
 
 When a turn ends and one of the last 12 non-empty lines of the agent's last message matches, the agent shows 💬 instead of ✅ in the dashboard, sidebar and `workmux status`, and the matched line is kept as the reason: it replaces the title in the dashboard and appears as `reason` in `workmux status --json`. The next status change clears it. Press `a` in the dashboard to [approve](/guide/dashboard/#approving-a-waiting-agent).
 
-The message comes from the Stop hook payload (Claude Code, Codex). For agents that send none (agy, OpenCode, Copilot) workmux captures the last 50 lines of the pane instead, ignoring the input box. Invalid patterns are skipped, and any failure leaves the status as done. With no patterns set, nothing changes. Subagent turns and sandboxed agents are not checked.
+The message comes from the Stop hook payload (Claude Code, Codex). For agents that send none (agy, OpenCode, Copilot) workmux captures the last 50 lines of the pane instead, ignoring the input box. Invalid patterns are skipped, and any failure leaves the status as done. Detection is best-effort for agents that send no message, since the pane may not be fully drawn when the hook runs. With no patterns set, nothing changes. Subagent turns and sandboxed agents are not checked.
 
 ### Desktop notifications
 

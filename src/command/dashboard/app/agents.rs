@@ -474,6 +474,18 @@ impl App {
         let Some(pending) = self.pending_approve.take() else {
             return;
         };
+        let still_waiting = self.agents.iter().any(|agent| {
+            agent.pane_id == pending.pane_id
+                && agent.status == Some(AgentStatus::Waiting)
+                && agent.waiting_reason.is_some()
+        });
+        if !still_waiting {
+            self.status_message = Some((
+                "Not sent: the agent is no longer waiting".to_string(),
+                std::time::Instant::now(),
+            ));
+            return;
+        }
         if let Err(error) = self.mux.send_prompt_to_agent(
             &pending.pane_id,
             &pending.text,
