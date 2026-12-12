@@ -148,6 +148,7 @@ pub(super) fn include_unregistered_zellij_agents(
             agent_command: Some(command.to_string()),
             agent_kind: Some(agent_kind),
             prompt: None,
+            waiting_reason: None,
             remote: None,
         });
     }
@@ -772,6 +773,7 @@ mod tests {
             window_index: Some(1),
         };
         let mut agents = vec![AgentPane {
+            waiting_reason: None,
             label: None,
             session: "zellij-session".to_string(),
             window_name: "feature".to_string(),

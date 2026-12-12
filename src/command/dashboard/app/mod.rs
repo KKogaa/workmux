@@ -1,6 +1,7 @@
 //! Application state and business logic for the dashboard TUI.
 
 mod agents;
+pub use agents::PendingApprove;
 mod appearance;
 mod background;
 mod events;
@@ -133,6 +134,8 @@ pub struct App {
     pub filter_text: String,
     /// Pane ID awaiting kill confirmation (set when pressing x on a working agent)
     pub pending_kill_pane_id: Option<String>,
+    /// Approval awaiting confirmation (set when pressing a on a waiting agent)
+    pub pending_approve: Option<PendingApprove>,
     /// Which tab is active (Agents or Worktrees)
     pub active_tab: DashboardTab,
     /// Full worktree list from background fetch (baseline for filtering/sorting)
@@ -310,6 +313,7 @@ impl App {
             filter_active: false,
             filter_text: String::new(),
             pending_kill_pane_id: None,
+            pending_approve: None,
             active_tab: DashboardTab::Agents,
             all_worktrees: Vec::new(),
             worktrees: Vec::new(),

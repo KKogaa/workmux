@@ -101,6 +101,7 @@ pub fn run(cmd: SetWindowStatusCommand) -> Result<()> {
             pane_id,
             hook.as_ref().and_then(HookInput::session_id),
             hook.as_ref().and_then(HookInput::prompt),
+            hook.as_ref(),
         )
     })
 }
@@ -219,6 +220,7 @@ fn apply_status_update(
     pane_id: &str,
     agent_session_id: Option<&str>,
     prompt: Option<&str>,
+    hook: Option<&HookInput>,
 ) -> Result<()> {
     let change = match cmd {
         SetWindowStatusCommand::Working => Some(AgentStatus::Working),
@@ -226,12 +228,53 @@ fn apply_status_update(
         SetWindowStatusCommand::Done => Some(AgentStatus::Done),
         SetWindowStatusCommand::Clear => None,
     };
-    apply_status(config, mux, pane_id, change, agent_session_id, prompt, None)
+    let waiting_reason = match cmd {
+        SetWindowStatusCommand::Done => approval_reason(config, mux, pane_id, hook),
+        _ => None,
+    };
+    let change = match (&change, &waiting_reason) {
+        (Some(AgentStatus::Done), Some(_)) => Some(AgentStatus::Waiting),
+        _ => change,
+    };
+    apply_status(
+        config,
+        mux,
+        pane_id,
+        change,
+        agent_session_id,
+        prompt,
+        None,
+        waiting_reason,
+    )
 }
+
+/// The question a finished top-level turn ended with, when it matches
+/// `approval.patterns`. Takes the hook's last message, or one pane capture for
+/// harnesses that send none. Any failure means no reason: the turn stays done.
+fn approval_reason(
+    config: &Config,
+    mux: &dyn Multiplexer,
+    pane_id: &str,
+    hook: Option<&HookInput>,
+) -> Option<String> {
+    let patterns = config.approval.patterns();
+    if patterns.is_empty() || hook.is_some_and(HookInput::is_delegated) {
+        return None;
+    }
+    crate::approval::decide_turn_end(
+        patterns,
+        hook.and_then(|hook| hook.last_assistant_message.as_deref()),
+        || mux.capture_pane(pane_id, CAPTURE_LINES),
+    )
+}
+
+/// Pane lines captured when the hook payload has no last message.
+const CAPTURE_LINES: u16 = 50;
 
 /// Show `status` on `pane_id` (`None` clears it): the multiplexer's status
 /// icon, the state store and the sidebar. Status hooks and panes relaying a
 /// remote agent (`remote`) both come through here.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_status(
     config: &Config,
     mux: &dyn Multiplexer,
@@ -240,6 +283,7 @@ pub(crate) fn apply_status(
     agent_session_id: Option<&str>,
     prompt: Option<&str>,
     remote: Option<RemoteUpdate>,
+    waiting_reason: Option<String>,
 ) -> Result<()> {
     match status {
         None => {
@@ -277,6 +321,7 @@ pub(crate) fn apply_status(
                         None,
                         agent_session_id.map(str::to_string),
                         prompt,
+                        waiting_reason,
                     ) {
                         crate::notifications::schedule_status(&config.notifications, &transition);
                     }
@@ -360,6 +405,14 @@ struct HookInput {
         deserialize_with = "lenient_string"
     )]
     initial_prompt: Option<String>,
+    /// The agent's final message of the turn, sent with Stop hooks by Claude
+    /// Code and Codex (`prompt_response` in Codex's older payloads).
+    #[serde(
+        default,
+        alias = "prompt_response",
+        deserialize_with = "lenient_string"
+    )]
+    last_assistant_message: Option<String>,
 }
 
 fn lenient_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -388,11 +441,14 @@ impl HookInput {
         self.top_level(&self.initial_prompt)
     }
 
-    fn top_level<'a>(&self, value: &'a Option<String>) -> Option<&'a str> {
-        let delegated = [&self.agent_id, &self.subagent_type]
+    fn is_delegated(&self) -> bool {
+        [&self.agent_id, &self.subagent_type]
             .iter()
-            .any(|value| value.as_deref().is_some_and(|value| !value.is_empty()));
-        if delegated {
+            .any(|value| value.as_deref().is_some_and(|value| !value.is_empty()))
+    }
+
+    fn top_level<'a>(&self, value: &'a Option<String>) -> Option<&'a str> {
+        if self.is_delegated() {
             return None;
         }
         value.as_deref()
@@ -761,6 +817,7 @@ mod tests {
 
     fn agent_state(pane_id: &str, pane_pid: u32, agent_session_id: &str) -> AgentState {
         AgentState {
+            waiting_reason: None,
             label: None,
             pane_key: crate::state::PaneKey {
                 backend: "tmux".to_string(),
@@ -1184,6 +1241,30 @@ mod tests {
     }
 
     #[test]
+    fn last_assistant_message_parses_from_claude_and_codex_payloads() {
+        let claude = parse_hook_input(
+            r#"{"session_id":"s","last_assistant_message":"⏸ Approval needed: ok?"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            claude.last_assistant_message.as_deref(),
+            Some("⏸ Approval needed: ok?")
+        );
+        let codex = parse_hook_input(r#"{"prompt_response":"done"}"#).unwrap();
+        assert_eq!(codex.last_assistant_message.as_deref(), Some("done"));
+        let odd = parse_hook_input(r#"{"last_assistant_message":{"x":1}}"#).unwrap();
+        assert_eq!(odd.last_assistant_message, None);
+    }
+
+    #[test]
+    fn delegated_turns_are_not_top_level() {
+        let sub = parse_hook_input(r#"{"agent_id":"a1","last_assistant_message":"x"}"#).unwrap();
+        assert!(sub.is_delegated());
+        let top = parse_hook_input(r#"{"last_assistant_message":"x"}"#).unwrap();
+        assert!(!top.is_delegated());
+    }
+
+    #[test]
     fn ancestry_candidate_requires_continuation_for_background_hook() {
         let dir = tempfile::tempdir().unwrap();
         let old_transcript = dir.path().join("session-old.jsonl");
@@ -1201,6 +1282,7 @@ mod tests {
         let agents = vec![agent_state("%1", 100, "session-old")];
         let panes = HashMap::from([("%1".to_string(), live_pane(100, "claude"))]);
         let hook = HookInput {
+            last_assistant_message: None,
             session_id: Some("session-new".to_string()),
             transcript_path: Some(new_transcript.display().to_string()),
             prompt: None,
@@ -1220,6 +1302,7 @@ mod tests {
         ));
 
         let unrelated = HookInput {
+            last_assistant_message: None,
             session_id: Some("unrelated-session".to_string()),
             transcript_path: Some(
                 dir.path()

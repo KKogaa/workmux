@@ -459,6 +459,7 @@ mod tests {
 
     fn agent(path: &str) -> AgentPane {
         AgentPane {
+            waiting_reason: None,
             label: None,
             session: "s".to_string(),
             window_name: "w".to_string(),

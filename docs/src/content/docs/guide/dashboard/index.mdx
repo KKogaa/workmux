@@ -62,6 +62,7 @@ The dashboard has two views, toggled with `Tab`:
 | `F`      | Toggle session filter                 |
 | `f`      | Toggle stale filter (show/hide stale) |
 | `i`      | Enter input mode (type to agent)      |
+| `a`      | Approve a waiting agent (asks first)  |
 | `X`      | Kill selected agent                   |
 | `R`      | Sweep (bulk remove merged/gone)       |
 | `Ctrl+u` | Scroll preview up                     |
@@ -138,6 +139,12 @@ its columns, including Mux, Age, and Agent.
 ## Live preview
 
 The bottom half of the dashboard shows a live preview of the selected agent's terminal output. The preview auto-scrolls to show the latest output, but you can scroll through history with `Ctrl+u`/`Ctrl+d`.
+
+## Approving a waiting agent
+
+With [`approval.patterns`](/guide/configuration/#approval-detection) configured, an agent whose turn ends by asking for approval shows 💬 with its question in the Title column. Press `a` to see the question and the text that will be sent, then `y` to send it (and Enter) to the agent's pane, or any other key to cancel. The text is `approval.approve_text` (default `approved, go ahead`). The status moves on through the agent's own hooks once it starts working.
+
+`a` does nothing on agents that are not waiting, and on permission or dialog prompts (no recorded question) it points you to input mode, since text plus Enter could pick a dialog default. Use `i` to give any other answer.
 
 ## Input mode
 

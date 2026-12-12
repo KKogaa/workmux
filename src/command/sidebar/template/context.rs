@@ -721,6 +721,7 @@ mod tests {
 
     fn test_agent() -> AgentPane {
         AgentPane {
+            waiting_reason: None,
             label: None,
             session: "s".to_string(),
             window_name: "w".to_string(),

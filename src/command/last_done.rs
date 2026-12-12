@@ -157,6 +157,7 @@ mod tests {
         updated_ts: u64,
     ) -> AgentState {
         AgentState {
+            waiting_reason: None,
             label: None,
             pane_key: PaneKey {
                 backend: "tmux".to_string(),

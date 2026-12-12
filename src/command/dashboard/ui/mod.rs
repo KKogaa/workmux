@@ -29,9 +29,9 @@ fn dim_buffer(f: &mut Frame) {
 pub use self::dashboard::render_dashboard;
 pub use self::diff::render_diff_view;
 pub use self::help::{
-    render_add_worktree, render_base_picker, render_command_palette, render_confirm_kill,
-    render_confirm_remove, render_help, render_project_picker, render_row_context, render_sweep,
-    render_sweep_progress,
+    render_add_worktree, render_base_picker, render_command_palette, render_confirm_approve,
+    render_confirm_kill, render_confirm_remove, render_help, render_project_picker,
+    render_row_context, render_sweep, render_sweep_progress,
 };
 
 /// Main UI entry point - renders the appropriate view based on app state.
@@ -48,6 +48,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     let has_modal = app.sweep_progress.is_some()
         || app.show_help
         || app.pending_kill_pane_id.is_some()
+        || app.pending_approve.is_some()
         || app.pending_remove.is_some()
         || app.pending_base_picker.is_some()
         || app.pending_project_picker.is_some()
@@ -66,6 +67,8 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         render_help(f, app);
     } else if app.pending_kill_pane_id.is_some() {
         render_confirm_kill(f, app);
+    } else if app.pending_approve.is_some() {
+        render_confirm_approve(f, app);
     } else if app.pending_remove.is_some() {
         render_confirm_remove(f, app);
     } else if app.pending_row_context.is_some() {

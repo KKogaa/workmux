@@ -39,6 +39,7 @@ pub enum Action {
     SendCommitDashboard,
     TriggerMergeDashboard,
     KillSelected,
+    ApproveSelected,
 
     // Input mode
     SendKey(String),
@@ -110,6 +111,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             | Action::SendCommitDashboard
             | Action::TriggerMergeDashboard
             | Action::KillSelected
+            | Action::ApproveSelected
     ) && app.active_tab == DashboardTab::Agents
         && let Some(remote) = app.selected_detached()
     {
@@ -227,6 +229,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
         Action::KillSelected => {
             app.kill_selected();
+            false
+        }
+        Action::ApproveSelected => {
+            app.approve_selected();
             false
         }
         Action::OpenRemoteGuide => {

@@ -246,6 +246,7 @@ fn detached_row(
         agent_command: None,
         agent_kind: agent.and_then(|agent| agent.agent_kind.clone()),
         prompt: agent.and_then(|agent| agent.prompt.clone()),
+        waiting_reason: None,
         remote: Some(remote),
     }
 }
@@ -680,6 +681,7 @@ mod tests {
         });
         remote.handle = String::new();
         AgentPane {
+            waiting_reason: None,
             label: None,
             session: "main".into(),
             window_name: "wm-feat".into(),

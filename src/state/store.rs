@@ -679,6 +679,7 @@ impl StateStore {
         state.status = None;
         state.status_ts = None;
         state.status_token = None;
+        state.waiting_reason = None;
         if clear_prompt {
             state.prompt = None;
         }
@@ -1765,6 +1766,7 @@ mod tests {
 
     fn test_agent_state(key: PaneKey) -> AgentState {
         AgentState {
+            waiting_reason: None,
             label: None,
             pane_key: key,
             workdir: PathBuf::from("/home/user/project"),

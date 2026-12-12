@@ -32,6 +32,9 @@ struct StatusEntry {
     agent_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    /// Question the agent is waiting on, when it ended its turn asking for approval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
     session: Option<String>,
     window_name: Option<String>,
     updated_ts: Option<u64>,
@@ -217,6 +220,7 @@ fn status_entry(
         workdir: agent.path.clone(),
         agent_kind: agent.agent_kind.clone(),
         label: agent.label.clone(),
+        reason: agent.waiting_reason.clone(),
         session: optional_name(&agent.session),
         window_name: optional_name(&agent.window_name),
         updated_ts: agent.updated_ts,
@@ -576,7 +580,11 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
                             .map(util::format_elapsed_secs)
                             .unwrap_or("-".to_string()),
                         git: git_label(&e.git),
-                        title: e.title.clone().unwrap_or("-".to_string()),
+                        title: e
+                            .reason
+                            .clone()
+                            .or_else(|| e.title.clone())
+                            .unwrap_or("-".to_string()),
                     }
                 })
                 .collect();
@@ -687,6 +695,7 @@ mod tests {
     fn entry(project_path: &str) -> StatusEntry {
         StatusEntry {
             label: None,
+            reason: None,
             worktree: "wt".to_string(),
             branch: "wt".to_string(),
             project: None,
@@ -703,6 +712,19 @@ mod tests {
             git: None,
             remote: None,
         }
+    }
+
+    #[test]
+    fn reason_is_serialized_only_when_present() {
+        let without = serde_json::to_value(entry("/a")).unwrap();
+        assert!(without.get("reason").is_none());
+
+        let with = serde_json::to_value(StatusEntry {
+            reason: Some("⏸ Approval needed: ship it?".to_string()),
+            ..entry("/a")
+        })
+        .unwrap();
+        assert_eq!(with["reason"], "⏸ Approval needed: ship it?");
     }
 
     #[test]
