@@ -161,6 +161,7 @@ pub struct StatusIcons {
     pub waiting: Option<String>,
     /// Icon shown when agent is done. Default: ✅
     pub done: Option<String>,
+    pub check: Option<String>,
 }
 
 impl StatusIcons {
@@ -174,6 +175,10 @@ impl StatusIcons {
 
     pub fn done(&self) -> &str {
         self.done.as_deref().unwrap_or("✅")
+    }
+
+    pub fn check(&self) -> &str {
+        self.check.as_deref().unwrap_or("⚠")
     }
 }
 
@@ -369,6 +374,43 @@ impl ApprovalConfig {
             .unwrap_or(Self::DEFAULT_APPROVE_TEXT)
     }
 }
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct LimitsConfig {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+
+    #[serde(default)]
+    pub patterns: Option<Vec<String>>,
+}
+
+impl LimitsConfig {
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    pub fn patterns(&self) -> Vec<String> {
+        self.patterns.clone().unwrap_or_else(|| {
+            DEFAULT_LIMIT_PATTERNS
+                .iter()
+                .map(|pattern| (*pattern).to_string())
+                .collect()
+        })
+    }
+}
+
+const DEFAULT_LIMIT_PATTERNS: &[&str] = &[
+    r"(?i)usage limit reached for",
+    r"(?i)rate limit reached for requests?",
+    r"(?i)(?:you(?:'|’)ve|you have) (?:hit|reached) your (?:(?:\d+[- ]hour |usage ))?limit",
+    r"(?i)out of (?:extra )?usage",
+    r"(?i)(?:too many requests|HTTP\s*429\b)",
+    r"(?i)(?:quota.*(?:exceeded|exhausted|reached|limit)|(?:exceeded|exhausted|reached).*quota)",
+    r"(?i)(?:exceeded|exhausted).*premium request allowance",
+    r"(?i)(?:premium )?requests? (?:limit|allowance) (?:reached|exceeded|exhausted)",
+    r"(?i)resource[_ ]exhausted",
+    r"(?i)rate limit exceeded",
+];
 
 /// Which agent sessions workmux tracks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -1127,6 +1169,9 @@ pub struct Config {
     /// Detection of agents that end a turn by asking for approval
     #[serde(default)]
     pub approval: ApprovalConfig,
+
+    #[serde(default)]
+    pub limits: LimitsConfig,
 
     #[serde(default)]
     pub costs: CostsConfig,
@@ -3454,6 +3499,7 @@ impl Config {
         merged.status_icons = StatusIcons {
             working: project.status_icons.working.or(self.status_icons.working),
             waiting: project.status_icons.waiting.or(self.status_icons.waiting),
+            check: project.status_icons.check.or(self.status_icons.check),
             done: project.status_icons.done.or(self.status_icons.done),
         };
 
@@ -3513,6 +3559,11 @@ impl Config {
         merged.approval = ApprovalConfig {
             patterns: project.approval.patterns.or(self.approval.patterns),
             approve_text: project.approval.approve_text.or(self.approval.approve_text),
+        };
+
+        merged.limits = LimitsConfig {
+            enabled: project.limits.enabled.or(self.limits.enabled),
+            patterns: project.limits.patterns.or(self.limits.patterns),
         };
 
         merged.costs = CostsConfig {
@@ -3987,6 +4038,7 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   working: "🤖"
 #   waiting: "💬"
 #   done: "✅"
+#   check: "⚠"
 
 # Desktop notifications when an agent needs input or finishes (global only).
 # The agent must stay in the state for delay_seconds first. Default delay: 1
@@ -4126,6 +4178,11 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   patterns:
 #     - '^⏸ Approval needed:'
 #   approve_text: "approved, go ahead"
+
+#   enabled: true
+#   patterns:
+#     - '(?i)usage limit reached for'
+#     - '(?i)rate limit reached for requests?'
 
 #-------------------------------------------------------------------------------
 # Sidebar
@@ -4490,6 +4547,31 @@ mod tests {
 
         let merged = global.merge(project);
         assert_eq!(merged.approval.patterns(), ["^⏸ Approval needed:"]);
+    }
+
+    #[test]
+    fn limits_default_to_builtins_and_project_settings_override_global() {
+        let defaults = Config::default();
+        assert!(defaults.limits.enabled());
+        assert!(
+            defaults
+                .limits
+                .patterns()
+                .iter()
+                .any(|pattern| pattern.contains("usage limit reached"))
+        );
+
+        let global: Config =
+            serde_yaml::from_str("limits:\n  enabled: false\n  patterns: ['global']\n").unwrap();
+        let inherited = global.clone().merge(Config::default());
+        assert!(!inherited.limits.enabled());
+        assert_eq!(inherited.limits.patterns(), ["global"]);
+
+        let project: Config =
+            serde_yaml::from_str("limits:\n  enabled: true\n  patterns: ['project']\n").unwrap();
+        let merged = global.merge(project);
+        assert!(merged.limits.enabled());
+        assert_eq!(merged.limits.patterns(), ["project"]);
     }
 
     #[test]

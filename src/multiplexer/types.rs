@@ -72,6 +72,7 @@ pub enum AgentStatus {
     Working,
     /// Agent needs user input
     Waiting,
+    Check,
     /// Agent has finished
     Done,
 }
@@ -82,6 +83,7 @@ impl AgentStatus {
         match self {
             Self::Working => "working",
             Self::Waiting => "waiting",
+            Self::Check => "check",
             Self::Done => "done",
         }
     }
@@ -139,7 +141,6 @@ pub struct AgentPane {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 
-    /// Question the agent is waiting on, when it ended its turn asking for approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_reason: Option<String>,
 

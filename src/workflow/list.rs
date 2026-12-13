@@ -138,7 +138,7 @@ pub fn list_in(
     // Pre-calculate canonical paths for agents to avoid repeated syscalls
     let agent_panes_canon: Vec<_> = agent_panes
         .iter()
-        .map(|a| (canon_or_self(&a.path), a.status))
+        .map(|a| (canon_or_self(&a.path), a.status, a.waiting_reason.clone()))
         .collect();
 
     // Batch-load all worktree modes in a single git config call
@@ -232,17 +232,33 @@ pub fn list_in(
             let canon_wt_path = canon_or_self(&path);
             let matching_statuses: Vec<_> = agent_panes_canon
                 .iter()
-                .filter(|(canon_agent_path, _)| {
+                .filter(|(canon_agent_path, _, _)| {
                     owning_worktree(canon_agent_path, &worktree_paths) == Some(&canon_wt_path)
                 })
-                .filter_map(|(_, status)| *status)
+                .filter_map(|(_, status, detail)| {
+                    status.map(|status| {
+                        (
+                            status,
+                            (status == crate::multiplexer::AgentStatus::Check)
+                                .then(|| detail.clone())
+                                .flatten(),
+                        )
+                    })
+                })
                 .collect();
 
             let agent_status = if matching_statuses.is_empty() {
                 None
             } else {
                 Some(AgentStatusSummary {
-                    statuses: matching_statuses,
+                    statuses: matching_statuses
+                        .iter()
+                        .map(|(status, _)| *status)
+                        .collect(),
+                    details: matching_statuses
+                        .into_iter()
+                        .map(|(_, detail)| detail)
+                        .collect(),
                 })
             };
 

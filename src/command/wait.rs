@@ -39,9 +39,10 @@ pub fn parse_status(s: &str) -> Result<AgentStatus> {
     match s {
         "working" => Ok(AgentStatus::Working),
         "waiting" => Ok(AgentStatus::Waiting),
+        "check" => Ok(AgentStatus::Check),
         "done" => Ok(AgentStatus::Done),
         _ => Err(anyhow!(
-            "Invalid status '{}'. Must be: working, waiting, done",
+            "Invalid status '{}'. Must be: working, waiting, check, done",
             s
         )),
     }
@@ -285,5 +286,16 @@ fn remote_progress(record: &WorkspaceRecord, target: AgentStatus) -> RemoteProgr
         RemoteProgress::Gone
     } else {
         RemoteProgress::Running
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_is_a_distinct_wait_target() {
+        assert_eq!(parse_status("check").unwrap(), AgentStatus::Check);
+        assert_ne!(parse_status("done").unwrap(), AgentStatus::Check);
     }
 }

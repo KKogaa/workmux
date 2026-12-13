@@ -35,6 +35,8 @@ struct StatusEntry {
     /// Question the agent is waiting on, when it ended its turn asking for approval.
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
     session: Option<String>,
     window_name: Option<String>,
     updated_ts: Option<u64>,
@@ -182,6 +184,7 @@ fn status_label(status: Option<AgentStatus>) -> String {
     match status {
         Some(AgentStatus::Working) => "working".to_string(),
         Some(AgentStatus::Waiting) => "waiting".to_string(),
+        Some(AgentStatus::Check) => "check".to_string(),
         Some(AgentStatus::Done) => "done".to_string(),
         None => "-".to_string(),
     }
@@ -220,7 +223,14 @@ fn status_entry(
         workdir: agent.path.clone(),
         agent_kind: agent.agent_kind.clone(),
         label: agent.label.clone(),
-        reason: agent.waiting_reason.clone(),
+        reason: agent
+            .waiting_reason
+            .clone()
+            .filter(|_| agent.status == Some(AgentStatus::Waiting)),
+        detail: agent
+            .waiting_reason
+            .clone()
+            .filter(|_| agent.status == Some(AgentStatus::Check)),
         session: optional_name(&agent.session),
         window_name: optional_name(&agent.window_name),
         updated_ts: agent.updated_ts,
@@ -583,6 +593,7 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
                         title: e
                             .reason
                             .clone()
+                            .or_else(|| e.detail.clone())
                             .or_else(|| e.title.clone())
                             .unwrap_or("-".to_string()),
                     }
@@ -696,6 +707,7 @@ mod tests {
         StatusEntry {
             label: None,
             reason: None,
+            detail: None,
             worktree: "wt".to_string(),
             branch: "wt".to_string(),
             project: None,
@@ -725,6 +737,21 @@ mod tests {
         })
         .unwrap();
         assert_eq!(with["reason"], "⏸ Approval needed: ship it?");
+    }
+
+    #[test]
+    fn check_detail_is_serialized_only_when_present() {
+        let without = serde_json::to_value(entry("/a")).unwrap();
+        assert!(without.get("detail").is_none());
+
+        let with = serde_json::to_value(StatusEntry {
+            status: "check".to_string(),
+            detail: Some("Usage limit reached for 5 hour".to_string()),
+            ..entry("/a")
+        })
+        .unwrap();
+        assert_eq!(with["status"], "check");
+        assert_eq!(with["detail"], "Usage limit reached for 5 hour");
     }
 
     #[test]

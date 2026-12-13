@@ -1,41 +1,26 @@
-//! Detect agents that end a turn by asking the human for approval.
-//!
-//! The Stop hook records `done` when a turn ends. With `approval.patterns`
-//! configured, a last message whose closing lines match one of them is
-//! recorded as `waiting` instead, with the matched line as the reason.
-
 use regex::Regex;
 use std::sync::OnceLock;
 use tracing::warn;
 
-/// Closing lines of a message that are checked, counted from the bottom.
 const SCAN_LINES: usize = 12;
 
-/// Longest stored reason, in characters.
 const MAX_REASON_CHARS: usize = 200;
 
-/// Leading glyphs that agents put before a message.
 const MESSAGE_MARKERS: [char; 3] = ['⏺', '●', '✦'];
 
-/// Compile `patterns`, skipping any that is not a valid regex.
 pub fn compile(patterns: &[String]) -> Vec<Regex> {
     patterns
         .iter()
         .filter_map(|pattern| match Regex::new(pattern) {
             Ok(regex) => Some(regex),
             Err(error) => {
-                warn!(%pattern, %error, "ignoring invalid approval pattern");
+                warn!(%pattern, %error, "ignoring invalid turn-end pattern");
                 None
             }
         })
         .collect()
 }
 
-/// The reason to record when a turn ends, or `None` for a plain `done`.
-///
-/// `hook_message` is the last assistant message from the hook payload. When it
-/// is missing or blank, `capture` supplies the pane's text instead. Nothing is
-/// captured when no pattern is configured.
 pub fn decide_turn_end(
     patterns: &[String],
     hook_message: Option<&str>,
@@ -51,8 +36,6 @@ pub fn decide_turn_end(
     }
 }
 
-/// The first matching line among the last non-empty lines of `text`, from the
-/// bottom up, normalised for display.
 pub fn find_reason(text: &str, regexes: &[Regex]) -> Option<String> {
     text.lines()
         .map(|line| clean_line(&strip_ansi(line)))
@@ -89,8 +72,6 @@ fn truncate(line: &str) -> String {
     cut
 }
 
-/// Drop the agent's input box and everything below it: the last horizontal
-/// rule that is followed by a prompt line.
 pub fn strip_input_box(capture: &str) -> String {
     let capture = strip_ansi(capture);
     let lines: Vec<&str> = capture.lines().collect();
@@ -126,6 +107,7 @@ fn next_is_prompt(rest: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::LimitsConfig;
 
     fn marker() -> Vec<String> {
         vec!["^⏸ Approval needed:".to_string()]
@@ -237,5 +219,37 @@ mod tests {
         let reason = decide_turn_end(&marker(), Some(&message), || None).unwrap();
         assert_eq!(reason.chars().count(), MAX_REASON_CHARS);
         assert!(reason.ends_with('…'));
+    }
+
+    #[test]
+    fn built_in_limit_patterns_match_common_harness_messages() {
+        let patterns = LimitsConfig::default().patterns();
+        let messages = [
+            "Usage limit reached for 5 hour. Your limit will reset at 2026-12-13 12:30:27",
+            "Rate limit reached for requests",
+            "You've hit your limit · resets at 3pm",
+            "You've reached your usage limit · resets at 3pm",
+            "HTTP 429: Too many requests",
+            "You have exceeded your current quota",
+            "Quota exhausted",
+            "Quota is exhausted",
+            "Quota reached. Please upgrade your subscription to increase your limits.",
+            "RESOURCE_EXHAUSTED (code 429): Individual quota reached.",
+            "You have exceeded your premium request allowance",
+            "RESOURCE_EXHAUSTED: quota reached",
+        ];
+
+        for message in messages {
+            assert_eq!(
+                decide_turn_end(&patterns, Some(message), || None).as_deref(),
+                Some(message),
+                "did not recognize: {message}"
+            );
+        }
+
+        assert_eq!(
+            decide_turn_end(&patterns, Some("Task finished successfully."), || None),
+            None
+        );
     }
 }

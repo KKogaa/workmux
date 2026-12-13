@@ -158,6 +158,7 @@ fn status_label(status: Option<AgentStatus>) -> &'static str {
     match status {
         Some(AgentStatus::Working) => "working",
         Some(AgentStatus::Waiting) => "waiting",
+        Some(AgentStatus::Check) => "check",
         Some(AgentStatus::Done) => "done",
         None => "unknown",
     }

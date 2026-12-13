@@ -354,7 +354,7 @@ mod tests {
         crate::agent_error::kind_of(&result.unwrap_err()).unwrap()
     }
 
-    const SETTLED: &[AgentStatus] = &[AgentStatus::Done, AgentStatus::Waiting];
+    const SETTLED: &[AgentStatus] = &[AgentStatus::Done, AgentStatus::Waiting, AgentStatus::Check];
 
     #[test]
     fn a_skill_is_sent_in_the_agents_syntax() {

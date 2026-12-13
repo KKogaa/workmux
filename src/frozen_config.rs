@@ -209,6 +209,7 @@ mod tests {
             status_icons: StatusIcons {
                 working: Some("work".to_string()),
                 waiting: Some("wait".to_string()),
+                check: Some("check".to_string()),
                 done: Some("done".to_string()),
             },
             ..Default::default()

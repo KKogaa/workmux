@@ -955,7 +955,9 @@ fn status_icon_overhang(status: SidebarStatus, is_stale: bool) -> usize {
     if is_stale
         || matches!(
             status,
-            SidebarStatus::Reported(Some(AgentStatus::Waiting | AgentStatus::Done))
+            SidebarStatus::Reported(Some(
+                AgentStatus::Waiting | AgentStatus::Check | AgentStatus::Done
+            ))
         )
     {
         1
@@ -1064,20 +1066,21 @@ fn group_status_counts(app: &SidebarApp, label: &str) -> Vec<GroupStatusCount> {
     };
     // An agent with no status and no staleness has no icon of its own, so it
     // is left out rather than tallied behind a blank.
-    let mut counts: Vec<usize> = vec![0; 5];
+    let mut counts: Vec<usize> = vec![0; 6];
     for agent in &app.agents {
         if group_label(agent, group_by) != label {
             continue;
         }
         let bucket = if app.stale_pane_ids.contains(&agent.pane_id) {
-            Some(4)
+            Some(5)
         } else {
             match SidebarStatus::for_agent(agent, app.interrupted_pane_ids.contains(&agent.pane_id))
             {
                 SidebarStatus::Reported(Some(AgentStatus::Waiting)) => Some(0),
-                SidebarStatus::Reported(Some(AgentStatus::Done)) => Some(1),
-                SidebarStatus::Reported(Some(AgentStatus::Working)) => Some(2),
-                SidebarStatus::Quiet => Some(3),
+                SidebarStatus::Reported(Some(AgentStatus::Check)) => Some(1),
+                SidebarStatus::Reported(Some(AgentStatus::Done)) => Some(2),
+                SidebarStatus::Reported(Some(AgentStatus::Working)) => Some(3),
+                SidebarStatus::Quiet => Some(4),
                 SidebarStatus::Reported(None) => None,
             }
         };
@@ -1088,6 +1091,7 @@ fn group_status_counts(app: &SidebarApp, label: &str) -> Vec<GroupStatusCount> {
 
     let buckets = [
         (SidebarStatus::Reported(Some(AgentStatus::Waiting)), false),
+        (SidebarStatus::Reported(Some(AgentStatus::Check)), false),
         (SidebarStatus::Reported(Some(AgentStatus::Done)), false),
         (SidebarStatus::Reported(Some(AgentStatus::Working)), false),
         (SidebarStatus::Quiet, false),
@@ -1775,6 +1779,15 @@ pub(crate) fn status_icon_and_style(
                 vec![("\u{f075}".to_string(), base_style)] //  nf-fa-comment
             } else {
                 tmux_style::parse_tmux_styles(app.status_icons.waiting(), base_style)
+            };
+            (spans, base_style)
+        }
+        Some(AgentStatus::Check) => {
+            let base_style = Style::default().fg(app.palette.warning);
+            let spans = if use_nf && app.status_icons.check.is_none() {
+                vec![("⚠".to_string(), base_style)]
+            } else {
+                tmux_style::parse_tmux_styles(app.status_icons.check(), base_style)
             };
             (spans, base_style)
         }

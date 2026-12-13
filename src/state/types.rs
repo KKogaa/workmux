@@ -152,9 +152,6 @@ pub struct AgentState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
 
-    /// Question the agent ended its turn with, recorded while the status is
-    /// waiting because the turn matched `approval.patterns`. Cleared by any
-    /// other status write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_reason: Option<String>,
 

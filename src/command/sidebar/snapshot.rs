@@ -170,7 +170,7 @@ fn priority_category(agent: &AgentPane, now: u64, staleness: &StalenessContext<'
         return 5;
     }
     match agent.status {
-        Some(AgentStatus::Waiting) => 0,
+        Some(AgentStatus::Waiting | AgentStatus::Check) => 0,
         Some(AgentStatus::Done) => 1,
         Some(AgentStatus::Working) => {
             if staleness.interrupted.contains(&agent.pane_id) {
@@ -716,6 +716,25 @@ mod tests {
         let order = ordered(NOW, None, SidebarSort::Priority, &[], &[]);
         assert_eq!(order[0], "%1");
         assert_eq!(order[1], "%3");
+    }
+
+    #[test]
+    fn check_status_has_waiting_priority() {
+        let mut check = grouped_agent("api", "alpha", 1, 10_000, NOW);
+        check.status = Some(AgentStatus::Check);
+        let mut waiting = grouped_agent("api", "alpha", 2, 10_000, NOW);
+        waiting.status = Some(AgentStatus::Waiting);
+        let empty = HashSet::new();
+        let staleness = StalenessContext {
+            sleeping: &empty,
+            interrupted: &empty,
+            stale_threshold_secs: STALE_THRESHOLD_SECS,
+        };
+
+        assert_eq!(
+            priority_category(&check, NOW, &staleness),
+            priority_category(&waiting, NOW, &staleness)
+        );
     }
 
     #[test]

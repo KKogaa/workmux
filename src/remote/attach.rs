@@ -235,6 +235,7 @@ pub(super) fn register(
             status_ts: None,
             title: None,
             agent_kind: None,
+            detail: None,
         },
     );
 }
@@ -291,6 +292,7 @@ impl StatusMirror {
                 .map(|(ts, observation)| observation.local_ts(ts)),
             title: agent.and_then(|agent| agent.title.clone()),
             agent_kind: agent.and_then(|agent| agent.agent_kind.clone()),
+            detail: agent.and_then(|agent| agent.detail.clone()),
         }
     }
 
@@ -911,6 +913,7 @@ mod tests {
             title: Some(title.into()),
             agent_kind: Some("claude".into()),
             prompt: None,
+            detail: None,
         }
     }
 

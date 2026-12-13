@@ -117,6 +117,8 @@ pub struct ObservedAgent {
     pub title: Option<String>,
     pub agent_kind: Option<String>,
     pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// `send`: type `text` into an agent. Without `pane`, the only pane of the
@@ -401,6 +403,7 @@ fn build_snapshot(
                                 .or_else(|| execution.agent_kind.clone())
                                 .or_else(|| ws.agent.clone()),
                             prompt: agent.prompt.as_deref().and_then(clean_text),
+                            detail: agent.waiting_reason.clone(),
                         });
                     ObservedPane {
                         index: pane.index,

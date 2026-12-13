@@ -189,6 +189,7 @@ impl App {
 
             match agent.status {
                 Some(AgentStatus::Waiting) => 0, // Waiting: needs input
+                Some(AgentStatus::Check) => 0,
                 Some(AgentStatus::Done) => 1,    // Done: needs review
                 Some(AgentStatus::Working) => 2, // Working: no action needed
                 None => 3,                       // Unknown/other: lowest priority
@@ -609,6 +610,11 @@ impl App {
             Some(AgentStatus::Waiting) => (
                 self.config.status_icons.waiting(),
                 self.palette.accent,
+                false,
+            ),
+            Some(AgentStatus::Check) => (
+                self.config.status_icons.check(),
+                self.palette.warning,
                 false,
             ),
             Some(AgentStatus::Done) => {

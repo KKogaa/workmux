@@ -45,6 +45,7 @@ impl SidebarStatus {
             Self::Quiet => "Quiet",
             Self::Reported(Some(AgentStatus::Working)) => "Working",
             Self::Reported(Some(AgentStatus::Waiting)) => "Waiting",
+            Self::Reported(Some(AgentStatus::Check)) => "Check",
             Self::Reported(Some(AgentStatus::Done)) => "Done",
             Self::Reported(None) => "",
         }
@@ -488,6 +489,9 @@ fn build_pane_title(
     worktree: &str,
     project: &str,
 ) -> Option<String> {
+    if agent.status == Some(AgentStatus::Check) {
+        return agent.waiting_reason.clone();
+    }
     sanitize_pane_title(agent.pane_title.as_deref(), worktree, project)
         .filter(|t| *t != primary && *t != secondary)
         .filter(|t| !is_hostname_title(t))
@@ -803,6 +807,7 @@ mod tests {
         let suffixes = vec![String::new()];
         for (status, label) in [
             (AgentStatus::Waiting, "Waiting"),
+            (AgentStatus::Check, "Check"),
             (AgentStatus::Done, "Done"),
         ] {
             agent.status = Some(status);

@@ -400,6 +400,7 @@ mod tests {
                         title: None,
                         agent_kind: Some("claude".into()),
                         prompt: None,
+                        detail: None,
                     }),
                 }],
                 git: None,
@@ -489,7 +490,10 @@ mod tests {
         // it drop the whole file.
         let variants = |status: AgentStatus, reason: EndReason| {
             let status = match status {
-                AgentStatus::Working | AgentStatus::Waiting | AgentStatus::Done => 3,
+                AgentStatus::Working
+                | AgentStatus::Waiting
+                | AgentStatus::Check
+                | AgentStatus::Done => 3,
             };
             let reason = match reason {
                 EndReason::HostReboot => 1,
