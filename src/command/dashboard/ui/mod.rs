@@ -6,6 +6,7 @@ mod diff;
 mod format;
 mod help;
 mod popup;
+mod quota;
 pub mod theme;
 pub mod worktree;
 

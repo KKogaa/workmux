@@ -618,6 +618,15 @@ impl DashboardConfig {
             .max(5)
     }
 
+    /// Timeout for the built-in `toktop` view. The default leaves room for
+    /// toktop's own 10 s limit on each vendor fetch.
+    pub fn toktop_timeout(&self) -> u64 {
+        self.usage_timeout
+            .or(self.status_timeout)
+            .unwrap_or(30)
+            .max(1)
+    }
+
     pub fn usage_timeout(&self) -> u64 {
         self.usage_timeout
             .or(self.status_timeout)
@@ -4205,9 +4214,9 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   sort_mode: priority
 #   close_on_jump: true
 #   input_exit_key: Esc # Esc or Ctrl+<letter> (a-z)
-#   usage_command: toktop quota # command shown in the dashboard Usage tab
+#   usage_command: my-quota-report # text shown in the Usage tab; unset draws toktop's quotas if installed
 #   usage_interval: 60 # seconds between runs (minimum 5)
-#   usage_timeout: 10 # seconds before a run is killed
+#   usage_timeout: 10 # seconds before a run is killed (default 30 for the built-in toktop view)
 
 
 #-------------------------------------------------------------------------------

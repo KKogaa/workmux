@@ -9,12 +9,13 @@ use ratatui::{
     widgets::{Block, Cell, Paragraph, Row, Table},
 };
 use std::collections::{BTreeMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::agent_display::strip_oc_title_prefix;
 use crate::config::AgentColumn;
 use crate::multiplexer::{AgentPane, AgentStatus};
 
-use super::super::app::usage::{UsageState, format_elapsed_since};
+use super::super::app::usage::{TOKTOP_LABEL, UsageSource, UsageState, format_elapsed_since};
 use super::super::app::{App, DashboardTab};
 use super::super::layout::{
     FOOTER_HELP_WIDTH, dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
@@ -23,6 +24,7 @@ use super::super::spinner::SPINNER_FRAMES;
 use super::costs::{render_costs_preview, render_costs_table};
 use super::format;
 use super::format::{format_git_status, format_pr_status, truncate};
+use super::quota::quota_lines;
 use super::theme::ThemePalette;
 use super::worktree::{render_worktree_preview, render_worktree_table};
 
@@ -99,11 +101,14 @@ fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_usage_panel(f: &mut Frame, app: &mut App, area: Rect) {
-    let command = app.config.dashboard.usage_command().unwrap_or_default();
+    let command = match app.usage_source() {
+        Some(UsageSource::Command(command)) => command.to_string(),
+        _ => TOKTOP_LABEL.to_string(),
+    };
     render_usage_view(
         f,
         &mut app.usage,
-        command,
+        &command,
         app.spinner_frame,
         &app.palette,
         area,
@@ -176,6 +181,22 @@ fn render_usage_view(
         inner
     };
 
+    let pad_rect = |rect: Rect| {
+        if rect.width > 2 {
+            Rect::new(rect.x + 1, rect.y, rect.width - 2, rect.height)
+        } else {
+            rect
+        }
+    };
+
+    if let Some(pools) = &usage.pools {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        usage.parsed_lines = quota_lines(pools, now, pad_rect(output_area).width, palette);
+    }
+
     usage.viewport_height = output_area.height;
     let total_lines = usage.parsed_lines.len();
     let max_scroll = usage.max_scroll();
@@ -194,14 +215,6 @@ fn render_usage_view(
     }
 
     f.render_widget(block, area);
-
-    let pad_rect = |rect: Rect| {
-        if rect.width > 2 {
-            Rect::new(rect.x + 1, rect.y, rect.width - 2, rect.height)
-        } else {
-            rect
-        }
-    };
 
     if show_error_banner && let Some(err) = &usage.last_error {
         let banner_area = pad_rect(Rect::new(inner.x, inner.y, inner.width, 1));
@@ -1369,6 +1382,31 @@ mod tests {
         assert!(rendered[3].contains("Line 3"), "{rendered:?}");
         assert!(rendered[4].contains("Line 4"), "{rendered:?}");
         assert!(rendered[5].contains("2-4/5"), "{rendered:?}");
+    }
+
+    #[test]
+    fn usage_view_draws_native_gauges_and_scrolls() {
+        let palette = palette();
+        let mut usage = UsageState::default();
+        usage.apply_quota(crate::command::dashboard::app::quota::parse_quota_report(
+            include_str!("../testdata/quota.json"),
+        ));
+        usage.scroll = usize::MAX;
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 7)).unwrap();
+        terminal
+            .draw(|f| render_usage_view(f, &mut usage, TOKTOP_LABEL, 0, &palette, f.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let rendered: Vec<String> = (0..7)
+            .map(|y| (0..60).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        let text = rendered.join("\n");
+
+        assert!(text.contains("toktop quota"), "{text}");
+        assert!(text.contains("monthly"), "{text}");
+        assert!(text.contains("disabled"), "{text}");
+        assert!(usage.scroll > 0 && usage.scroll == usage.max_scroll());
     }
 
     /// Render the agents table and return one line of the output buffer.

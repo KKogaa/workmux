@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "offline": true,
+  "quotas": [
+    {
+      "harness": "claude-code",
+      "group": "all",
+      "window": "five_hour",
+      "used_pct": 49,
+      "left_pct": 51,
+      "resets_at": "2026-12-13T18:10:00Z",
+      "fetched_at": "2026-12-13T16:00:00Z",
+      "pace": 0.5,
+      "disabled": false,
+      "stale": false,
+      "error": null,
+      "source": "fixture",
+      "plan": "max"
+    },
+    {
+      "harness": "claude-code",
+      "group": "all",
+      "window": "weekly",
+      "used_pct": 85,
+      "left_pct": 51,
+      "resets_at": "2026-12-15T01:00:00Z",
+      "fetched_at": "2026-12-13T16:00:00Z",
+      "pace": 1.25,
+      "disabled": false,
+      "stale": false,
+      "error": null,
+      "source": "fixture",
+      "plan": "max"
+    },
+    {
+      "harness": "agy",
+      "group": "Gemini Models",
+      "window": "five_hour",
+      "used_pct": null,
+      "left_pct": 51,
+      "resets_at": null,
+      "fetched_at": "2026-12-13T16:00:00Z",
+      "pace": null,
+      "disabled": false,
+      "stale": true,
+      "error": "agy timed out",
+      "source": "fixture"
+    },
+    {
+      "harness": "copilot",
+      "group": "premium",
+      "window": "monthly",
+      "used_pct": null,
+      "left_pct": 51,
+      "resets_at": "2027-01-01T00:00:00Z",
+      "fetched_at": "2026-12-13T16:00:00Z",
+      "pace": null,
+      "disabled": true,
+      "stale": false,
+      "error": null,
+      "source": "fixture"
+    }
+  ]
+}
