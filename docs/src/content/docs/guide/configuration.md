@@ -436,7 +436,7 @@ Agents often end a turn by asking for approval in plain text, which the Stop hoo
 # ~/.config/workmux/config.yaml
 approval:
   patterns:
-    - '^⏸ Approval needed:' # regexes, matched against the end of the agent's last message
+    - "^⏸ Approval needed:" # regexes, matched against the end of the agent's last message
   approve_text: "approved, go ahead" # sent by the dashboard `a` key (default shown)
 ```
 
@@ -471,8 +471,8 @@ the feature off regardless of patterns:
 limits:
   enabled: true
   patterns:
-    - '(?i)usage limit reached for'
-    - '(?i)rate limit reached for requests?'
+    - "(?i)usage limit reached for"
+    - "(?i)rate limit reached for requests?"
 ```
 
 The patterns are checked against the closing lines of the hook's last assistant
