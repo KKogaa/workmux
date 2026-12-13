@@ -11,7 +11,8 @@ use crate::state::StateStore;
 
 pub use aggregate::{
     CostSummary, CostView, GroupBy, GroupCostRow, RunCostRow, SubagentBreakdown, TokenTotals,
-    aggregate_costs, format_duration_compact, format_tokens_compact, format_tokens_triple,
+    UnassignedCost, aggregate_costs, format_duration_compact, format_tokens_compact,
+    format_tokens_triple, format_usd,
 };
 pub use ledger::{
     RunLedger, RunRecord, RunStartInput, canonical_ledger_path, default_fleet_route_path,

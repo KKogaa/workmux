@@ -26,13 +26,18 @@ costs:
   command: toktop cost --json
   interval: 60
   timeout: 10
+  output_limit_bytes: 4194304
+  stderr_limit_bytes: 4096
+  poll_interval_ms: 10
 ```
 
 The cost command must print a JSON object with `schema_version: 1` and an `entries` array. Each entry has a canonical `cwd` and may include `harness`, `model`, `subagent`, `sessions`, `first_at`, `last_at`, token counts (`input`, `output`, `cache_read`, `cache_write`), and `cost_usd`. Unknown fields are ignored. Entries with unknown model prices have a null `cost_usd` and are reported as `n/a`, not as zero.
 
+When an entry could match more than one run in a reused worktree, it is kept unassigned instead of being charged to an arbitrary run. Unassigned usage is included in the overall totals and exposed separately in JSON output.
+
 Without a configured cost source, the Costs dashboard tab is hidden. The CLI still lists recorded runs, with zero tokens and `n/a` costs until a source is configured.
 
-The JSON output includes the selected `by` and `window`, total runs, token totals, `total_cost_usd`, whether any prices are unknown, and the result rows. For example:
+The JSON output includes the selected `by` and `window`, total runs, token totals, `total_cost_usd`, whether any prices are unknown, a separate `unassigned` aggregate, and the result rows. For example:
 
 ```bash
 workmux costs --by agent --window 7d --json

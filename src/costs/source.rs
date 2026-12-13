@@ -8,9 +8,7 @@ use clap::ValueEnum;
 use console::strip_ansi_codes;
 use serde::Deserialize;
 
-const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_STDERR_BYTES: u64 = 4 * 1024;
-const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+use crate::config::CostsConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, ValueEnum)]
 pub enum CostWindow {
@@ -248,9 +246,10 @@ fn wait_with_deadline(
     child: &mut std::process::Child,
     deadline: Instant,
     timeout: Duration,
+    poll_interval: Duration,
 ) -> Result<ExitStatus, String> {
     let remaining = deadline.saturating_duration_since(Instant::now());
-    let poll_ms = WAIT_POLL_INTERVAL.as_millis().max(1);
+    let poll_ms = poll_interval.as_millis().max(1);
     let max_polls = ((remaining.as_millis() / poll_ms).max(1) as usize) + 1;
     for _ in 0..max_polls {
         if let Some(status) = child
@@ -263,7 +262,7 @@ fn wait_with_deadline(
         if left.is_zero() {
             break;
         }
-        std::thread::sleep(left.min(WAIT_POLL_INTERVAL));
+        std::thread::sleep(left.min(poll_interval));
     }
     if let Some(status) = child
         .try_wait()
@@ -279,8 +278,10 @@ fn wait_with_deadline(
 pub fn run_cost_command(
     template: &str,
     window: CostWindow,
-    timeout: Duration,
+    config: &CostsConfig,
 ) -> Result<CostReport, String> {
+    let timeout = Duration::from_secs(config.timeout());
+    let poll_interval = Duration::from_millis(config.poll_interval_ms());
     let command = build_cost_command(template, window);
     let deadline = Instant::now() + timeout;
     let mut child = Command::new("sh")
@@ -296,11 +297,11 @@ pub fn run_cost_command(
         .stdout
         .take()
         .ok_or_else(|| "failed to capture cost command stdout".to_string())?;
-    let stdout_rx = spawn_capped_reader(stdout, MAX_OUTPUT_BYTES);
+    let stdout_rx = spawn_capped_reader(stdout, config.output_limit_bytes());
     let stderr_rx = child
         .stderr
         .take()
-        .map(|stderr| spawn_capped_reader(stderr, MAX_STDERR_BYTES));
+        .map(|stderr| spawn_capped_reader(stderr, config.stderr_limit_bytes()));
 
     let Ok(buf) = stdout_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
         let _ = child.kill();
@@ -308,7 +309,7 @@ pub fn run_cost_command(
         return Err(format_timeout_error(timeout));
     };
 
-    let status = wait_with_deadline(&mut child, deadline, timeout)?;
+    let status = wait_with_deadline(&mut child, deadline, timeout, poll_interval)?;
     if !status.success() {
         let stderr_line = stderr_rx
             .and_then(|rx| rx.recv_timeout(Duration::from_millis(50)).ok())
@@ -412,25 +413,25 @@ mod tests {
     #[test]
     fn runs_fixture_command_and_enforces_timeout() {
         let ok_cmd = r#"printf '{"schema_version":1,"window":"30d","entries":[{"cwd":"/tmp/a","input":10,"output":5,"cost_usd":0.12}]}'"#;
-        let report = run_cost_command(ok_cmd, CostWindow::Month, Duration::from_secs(5)).unwrap();
+        let config = CostsConfig {
+            timeout: Some(5),
+            ..CostsConfig::default()
+        };
+        let report = run_cost_command(ok_cmd, CostWindow::Month, &config).unwrap();
         assert_eq!(report.entries.len(), 1);
         assert_eq!(report.entries[0].cost_usd, Some(0.12));
 
-        let err = run_cost_command(
-            "echo boom >&2; exit 2",
-            CostWindow::Month,
-            Duration::from_secs(5),
-        )
-        .unwrap_err();
+        let err =
+            run_cost_command("echo boom >&2; exit 2", CostWindow::Month, &config).unwrap_err();
         assert!(err.contains("2") && err.contains("boom"), "{err}");
 
         let start = Instant::now();
-        let timeout_err = run_cost_command(
-            "sleep 5; true",
-            CostWindow::Month,
-            Duration::from_millis(200),
-        )
-        .unwrap_err();
+        let quick_timeout = CostsConfig {
+            timeout: Some(1),
+            ..CostsConfig::default()
+        };
+        let timeout_err =
+            run_cost_command("sleep 5; true", CostWindow::Month, &quick_timeout).unwrap_err();
         assert!(timeout_err.contains("timed out"), "{timeout_err}");
         assert!(start.elapsed() < Duration::from_secs(3));
 
@@ -438,7 +439,7 @@ mod tests {
         let early_eof_err = run_cost_command(
             "echo '{}'; exec 1>&-; sleep 5",
             CostWindow::Month,
-            Duration::from_millis(200),
+            &quick_timeout,
         )
         .unwrap_err();
         assert!(early_eof_err.contains("timed out"), "{early_eof_err}");

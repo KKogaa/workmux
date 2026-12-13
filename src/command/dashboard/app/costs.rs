@@ -8,8 +8,8 @@ use ratatui::widgets::TableState;
 
 use crate::costs::{
     CostReport, CostSummary, CostView, CostWindow, GroupBy, GroupCostRow, RunCostRow, RunRecord,
-    TokenTotals, aggregate_costs, canonical_ledger_path, load_ledger_with_backfill, now_unix_secs,
-    run_cost_command,
+    TokenTotals, UnassignedCost, aggregate_costs, canonical_ledger_path, load_ledger_with_backfill,
+    now_unix_secs, run_cost_command,
 };
 use crate::multiplexer::AgentStatus;
 
@@ -61,6 +61,7 @@ impl Default for CostsState {
                 total_runs: 0,
                 total_tokens: TokenTotals::default(),
                 total_cost: CostSummary::Known(0.0),
+                unassigned: UnassignedCost::default(),
             },
             table_state: TableState::default(),
             selected_key: None,
@@ -353,21 +354,27 @@ impl App {
         self.costs.pending_refresh = false;
 
         let command = command.to_string();
-        let timeout = Duration::from_secs(self.config.costs.timeout());
+        let costs_config = self.config.costs.clone();
         let tx = self.event_tx.clone();
         let running = self.costs.is_running.clone();
         let last_runs = self.costs.runs.clone();
         std::thread::spawn(move || {
             struct ResetFlag(Arc<AtomicBool>);
+            impl ResetFlag {
+                fn clear(&self) {
+                    self.0.store(false, Ordering::SeqCst);
+                }
+            }
             impl Drop for ResetFlag {
                 fn drop(&mut self) {
-                    self.0.store(false, Ordering::SeqCst);
+                    self.clear();
                 }
             }
             let _reset = ResetFlag(running);
             let runs = match load_ledger_with_backfill() {
                 Ok(runs) => runs,
                 Err(error) => {
+                    _reset.clear();
                     let _ = tx.send(AppEvent::CostsData(CostsFetchResult {
                         window,
                         runs: last_runs,
@@ -376,7 +383,8 @@ impl App {
                     return;
                 }
             };
-            let report = run_cost_command(&command, window, timeout);
+            let report = run_cost_command(&command, window, &costs_config);
+            _reset.clear();
             let _ = tx.send(AppEvent::CostsData(CostsFetchResult {
                 window,
                 runs,

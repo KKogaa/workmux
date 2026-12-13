@@ -257,14 +257,72 @@ pub struct CostView {
     pub total_runs: usize,
     pub total_tokens: TokenTotals,
     pub total_cost: CostSummary,
+    pub unassigned: UnassignedCost,
 }
 
-struct PreparedEntry<'a> {
-    entry: &'a CostEntry,
+#[derive(Debug, Clone, Serialize)]
+pub struct UnassignedCost {
+    pub entries: usize,
+    pub sessions: u64,
+    pub tokens: TokenTotals,
+    pub cost_usd: Option<f64>,
+    pub has_unknown_price: bool,
+    #[serde(skip_serializing)]
+    cost_acc: CostAccumulator,
+}
+
+impl Default for UnassignedCost {
+    fn default() -> Self {
+        Self {
+            entries: 0,
+            sessions: 0,
+            tokens: TokenTotals::default(),
+            cost_usd: Some(0.0),
+            has_unknown_price: false,
+            cost_acc: CostAccumulator::default(),
+        }
+    }
+}
+
+struct PreparedEntry {
     canon_cwd: PathBuf,
-    harness: Option<String>,
     first_at: Option<u64>,
     last_at: Option<u64>,
+}
+
+enum EntryMatch {
+    Unmatched,
+    Matched(usize),
+    Ambiguous,
+}
+
+#[derive(Default)]
+struct UnassignedAcc {
+    entries: usize,
+    sessions: u64,
+    tokens: TokenTotals,
+    cost_acc: CostAccumulator,
+}
+
+impl UnassignedAcc {
+    fn add_entry(&mut self, entry: &CostEntry) {
+        self.entries += 1;
+        self.sessions = self.sessions.saturating_add(entry.sessions);
+        self.tokens.add(entry_tokens(entry));
+        self.cost_acc.add_entry(entry.cost_usd);
+    }
+
+    fn finish(self) -> UnassignedCost {
+        let cost = self.cost_acc.finish();
+        UnassignedCost {
+            entries: self.entries,
+            sessions: self.sessions,
+            tokens: self.tokens,
+            cost_usd: cost.cost_usd(),
+            has_unknown_price: cost.has_unknown_price(),
+            cost_acc: self.cost_acc,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -339,11 +397,14 @@ pub fn aggregate_costs(
     let unique_paths: Vec<&PathBuf> = collect_unique_paths(&norm_paths);
 
     let mut entries_by_run: Vec<Vec<&CostEntry>> = vec![Vec::new(); runs.len()];
+    let mut unassigned_acc = UnassignedAcc::default();
     if let Some(report) = report {
         for entry in &report.entries {
             let prepared = prepare_entry(entry);
-            if let Some(run_idx) = match_entry_to_run(&prepared, runs, &norm_paths, &unique_paths) {
-                entries_by_run[run_idx].push(entry);
+            match match_entry_to_run(&prepared, runs, &norm_paths, &unique_paths) {
+                EntryMatch::Matched(run_idx) => entries_by_run[run_idx].push(entry),
+                EntryMatch::Ambiguous => unassigned_acc.add_entry(entry),
+                EntryMatch::Unmatched => {}
             }
         }
     }
@@ -371,6 +432,10 @@ pub fn aggregate_costs(
         run_rows.push(row);
     }
 
+    let unassigned = unassigned_acc.finish();
+    total_tokens.add(unassigned.tokens);
+    total_cost_acc.merge(unassigned.cost_acc);
+
     run_rows.sort_by(|a, b| {
         a.cost
             .sort_key(a.tokens.total())
@@ -389,6 +454,7 @@ pub fn aggregate_costs(
         total_runs: run_rows.len(),
         total_tokens,
         total_cost: total_cost_acc.finish(),
+        unassigned,
         runs: run_rows,
         groups,
     }
@@ -405,44 +471,45 @@ fn collect_unique_paths(paths: &[PathBuf]) -> Vec<&PathBuf> {
     unique
 }
 
-fn prepare_entry(entry: &CostEntry) -> PreparedEntry<'_> {
+fn prepare_entry(entry: &CostEntry) -> PreparedEntry {
     PreparedEntry {
-        entry,
         canon_cwd: canonical_ledger_path(&entry.cwd),
-        harness: entry
-            .harness
-            .as_deref()
-            .and_then(|h| normalize_harness(h).or_else(|| Some(h.to_ascii_lowercase()))),
         first_at: entry.first_at.as_deref().and_then(parse_iso8601_secs),
         last_at: entry.last_at.as_deref().and_then(parse_iso8601_secs),
     }
 }
 
 fn match_entry_to_run(
-    prepared: &PreparedEntry<'_>,
+    prepared: &PreparedEntry,
     runs: &[RunRecord],
     norm_paths: &[PathBuf],
     unique_paths: &[&PathBuf],
-) -> Option<usize> {
+) -> EntryMatch {
     let deepest_path = unique_paths
         .iter()
         .copied()
         .filter(|wt| prepared.canon_cwd.starts_with(wt))
-        .max_by_key(|wt| wt.components().count())?;
+        .max_by_key(|wt| wt.components().count());
+    let Some(deepest_path) = deepest_path else {
+        return EntryMatch::Unmatched;
+    };
 
-    runs.iter()
+    let mut candidates = runs
+        .iter()
         .enumerate()
         .filter(|(idx, _)| norm_paths[*idx] == *deepest_path)
-        .filter_map(|(idx, run)| {
-            let overlap = entry_time_overlap(prepared, run)?;
-            let score = candidate_score(prepared, run, overlap);
-            Some((score, idx))
-        })
-        .max_by_key(|(score, _)| *score)
-        .map(|(_, idx)| idx)
+        .filter_map(|(idx, run)| entry_time_overlap(prepared, run).map(|_| idx));
+    let Some(run_idx) = candidates.next() else {
+        return EntryMatch::Unmatched;
+    };
+    if candidates.next().is_some() {
+        EntryMatch::Ambiguous
+    } else {
+        EntryMatch::Matched(run_idx)
+    }
 }
 
-fn entry_time_overlap(prepared: &PreparedEntry<'_>, run: &RunRecord) -> Option<u64> {
+fn entry_time_overlap(prepared: &PreparedEntry, run: &RunRecord) -> Option<u64> {
     let entry_start = prepared.first_at.or(prepared.last_at);
     let entry_end = prepared.last_at.or(prepared.first_at);
     let (Some(e_start), Some(e_end)) = (entry_start, entry_end) else {
@@ -461,30 +528,6 @@ fn entry_time_overlap(prepared: &PreparedEntry<'_>, run: &RunRecord) -> Option<u
     let overlap_start = e_start.max(run_start);
     let overlap_end = e_end.min(run_end);
     Some(overlap_end.saturating_sub(overlap_start).saturating_add(1))
-}
-
-fn candidate_score(
-    prepared: &PreparedEntry<'_>,
-    run: &RunRecord,
-    overlap: u64,
-) -> (u8, u8, u64, u64) {
-    let harness_rank = match (&prepared.harness, &run.harness) {
-        (Some(entry_h), Some(run_h)) if entry_h == run_h => 2,
-        (None, _) | (_, None) => 1,
-        _ => 0,
-    };
-    let model_rank = match (&prepared.entry.model, &run.model) {
-        (Some(entry_m), Some(run_m))
-            if entry_m.eq_ignore_ascii_case(run_m)
-                || entry_m
-                    .to_ascii_lowercase()
-                    .contains(&run_m.to_ascii_lowercase()) =>
-        {
-            1
-        }
-        _ => 0,
-    };
-    (harness_rank, model_rank, overlap, run.started_at)
 }
 
 fn run_in_window(run: &RunRecord, matched_entries: usize, cutoff: Option<u64>) -> bool {
@@ -683,12 +726,7 @@ fn build_group_rows(runs: &[RunCostRow], group_by: GroupBy) -> Vec<GroupCostRow>
         acc.sessions = acc.sessions.saturating_add(run.sessions);
         acc.tokens.add(run.tokens);
         acc.cost_acc.merge(run.cost_acc);
-        for sub in &run.subagents {
-            acc.subagents
-                .entry(sub.name.clone())
-                .or_default()
-                .merge(sub);
-        }
+        merge_subagents(&mut acc.subagents, &run.subagents);
         if acc.top_runs.len() < 8 {
             acc.top_runs.push(GroupRunRef {
                 project: run.project.clone(),
@@ -732,6 +770,15 @@ fn build_group_rows(runs: &[RunCostRow], group_by: GroupBy) -> Vec<GroupCostRow>
             .then_with(|| a.key.cmp(&b.key))
     });
     rows
+}
+
+fn merge_subagents(aggregate: &mut BTreeMap<String, SubagentAcc>, subagents: &[SubagentBreakdown]) {
+    for subagent in subagents {
+        aggregate
+            .entry(subagent.name.clone())
+            .or_default()
+            .merge(subagent);
+    }
 }
 
 pub fn format_usd(usd: f64) -> String {
@@ -971,11 +1018,64 @@ mod tests {
         assert_eq!(by_id["r-nested"].cost, CostSummary::Known(0.50));
         assert_eq!(by_id["r-parent"].cost, CostSummary::Known(0.0));
         assert_eq!(by_id["r-parent"].tokens.total(), 0);
+        assert_eq!(view.unassigned.entries, 0);
 
         assert_eq!(view.runs[0].id, "r2");
         assert_eq!(view.runs[1].id, "r1");
         assert_eq!(view.runs[2].id, "r-nested");
         assert_eq!(view.runs[3].id, "r-parent");
+    }
+
+    #[test]
+    fn keeps_usage_spanning_reused_worktree_runs_unassigned() {
+        let runs = vec![
+            make_run(
+                "r1",
+                "app",
+                "feat-1",
+                "/repos/app__worktrees/shared",
+                (Some("developer"), Some("claude-code"), Some("sonnet"), None),
+                (1_700_000_000, Some(1_700_000_200)),
+            ),
+            make_run(
+                "r2",
+                "app",
+                "feat-2",
+                "/repos/app__worktrees/shared",
+                (Some("developer"), Some("claude-code"), Some("sonnet"), None),
+                (1_700_000_300, Some(1_700_000_500)),
+            ),
+        ];
+        let report = CostReport {
+            schema_version: 1,
+            entries: vec![make_entry(
+                "/repos/app__worktrees/shared",
+                (Some("claude-code"), Some("sonnet"), None),
+                (Some("2023-11-14T22:15:00Z"), Some("2023-11-14T22:20:00Z")),
+                (1000, 500, 200),
+                Some(1.50),
+            )],
+        };
+
+        let view = aggregate_costs(
+            &runs,
+            Some(&report),
+            &HashMap::new(),
+            CostWindow::All,
+            GroupBy::Run,
+            1_700_000_500,
+        );
+
+        assert!(view.runs.iter().all(|run| run.tokens.total() == 0));
+        assert_eq!(view.unassigned.entries, 1);
+        assert_eq!(view.unassigned.tokens.input, 1000);
+        assert_eq!(view.unassigned.cost_usd, Some(1.50));
+        assert_eq!(view.total_tokens.input, 1000);
+        assert_eq!(view.total_cost, CostSummary::Known(1.50));
+        let serialized = serde_json::to_value(&view.unassigned).unwrap();
+        assert_eq!(serialized["entries"], 1);
+        assert_eq!(serialized["tokens"]["input"], 1000);
+        assert_eq!(serialized["cost_usd"], 1.50);
     }
 
     #[test]

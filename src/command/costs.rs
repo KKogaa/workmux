@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use serde::Serialize;
@@ -10,9 +9,9 @@ use tabled::{
 
 use crate::config::Config;
 use crate::costs::{
-    CostView, CostWindow, GroupBy, GroupCostRow, RunCostRow, TokenTotals, aggregate_costs,
-    format_duration_compact, format_tokens_triple, load_ledger_with_backfill, load_live_status_map,
-    now_unix_secs, run_cost_command,
+    CostView, CostWindow, GroupBy, GroupCostRow, RunCostRow, TokenTotals, UnassignedCost,
+    aggregate_costs, format_duration_compact, format_tokens_triple, load_ledger_with_backfill,
+    load_live_status_map, now_unix_secs, run_cost_command,
 };
 
 #[derive(Serialize)]
@@ -45,6 +44,7 @@ struct CostsJsonOutput<'a, T: Serialize> {
     total_tokens: JsonTokens,
     total_cost_usd: Option<f64>,
     has_unknown_price: bool,
+    unassigned: &'a UnassignedCost,
     rows: &'a [T],
 }
 
@@ -134,8 +134,8 @@ pub fn run(by: GroupBy, window: CostWindow, json: bool) -> Result<()> {
 
     let (report, cost_source_configured) = match config.costs.command() {
         Some(cmd) => {
-            let timeout = Duration::from_secs(config.costs.timeout());
-            let report = run_cost_command(cmd, window, timeout).map_err(|err| anyhow!("{err}"))?;
+            let report =
+                run_cost_command(cmd, window, &config.costs).map_err(|err| anyhow!("{err}"))?;
             (Some(report), true)
         }
         None => {
@@ -171,7 +171,7 @@ pub fn render_costs_output(
     if json {
         return render_json(view, by, window, cost_source_configured);
     }
-    if view.total_runs == 0 {
+    if view.total_runs == 0 && view.unassigned.entries == 0 {
         return Ok(format!(
             "No agent runs recorded in window {}.",
             window.as_str()
@@ -203,6 +203,7 @@ fn render_json(
             total_tokens: view.total_tokens.into(),
             total_cost_usd: view.total_cost.cost_usd(),
             has_unknown_price: view.total_cost.has_unknown_price(),
+            unassigned: &view.unassigned,
             rows: &view.runs,
         };
         return Ok(serde_json::to_string_pretty(&payload)?);
@@ -215,6 +216,7 @@ fn render_json(
         total_tokens: view.total_tokens.into(),
         total_cost_usd: view.total_cost.cost_usd(),
         has_unknown_price: view.total_cost.has_unknown_price(),
+        unassigned: &view.unassigned,
         rows: &view.groups,
     };
     Ok(serde_json::to_string_pretty(&payload)?)
@@ -267,12 +269,26 @@ fn group_to_table_row(group: &GroupCostRow) -> GroupTableRow {
 
 fn render_summary_line(view: &CostView, window: CostWindow) -> String {
     let noun = if view.total_runs == 1 { "run" } else { "runs" };
+    let unassigned = if view.unassigned.entries > 0 {
+        format!(
+            "; {} unassigned entries: {} tokens, {}",
+            view.unassigned.entries,
+            format_tokens_triple(&view.unassigned.tokens),
+            view.unassigned
+                .cost_usd
+                .map(crate::costs::format_usd)
+                .unwrap_or_else(|| "n/a".to_string()),
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "Total ({}): {} {noun}, {} tokens (in/out/cache), {}",
+        "Total ({}): {} {noun}, {} tokens (in/out/cache), {}{}",
         window.as_str(),
         view.total_runs,
         format_tokens_triple(&view.total_tokens),
         view.total_cost.format_display(),
+        unassigned,
     )
 }
 
@@ -393,6 +409,7 @@ mod tests {
         assert_eq!(value["by"], "agent");
         assert_eq!(value["window"], "30d");
         assert_eq!(value["total_runs"], 3);
+        assert_eq!(value["unassigned"]["entries"], 0);
         assert_eq!(value["rows"][0]["key"], "developer");
         assert_eq!(value["rows"][0]["runs"], 2);
         assert_eq!(value["rows"][0]["cost_usd"], 1.8);

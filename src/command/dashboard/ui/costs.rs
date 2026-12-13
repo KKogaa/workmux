@@ -96,6 +96,14 @@ fn render_costs_summary_bar(
         .fg(palette.accent)
         .add_modifier(Modifier::BOLD);
     let cost_style = cost_text_style(costs.view.total_cost, palette);
+    let unassigned = if costs.view.unassigned.entries == 0 {
+        String::new()
+    } else {
+        format!(
+            " \u{b7} {} unassigned (included)",
+            costs.view.unassigned.entries
+        )
+    };
 
     let mut left = vec![
         Span::raw("  "),
@@ -104,8 +112,9 @@ fn render_costs_summary_bar(
         Span::styled(costs.window.as_str().to_string(), accent),
         Span::styled(
             format!(
-                " \u{b7} {} runs \u{b7} {} tok \u{b7} ",
+                " \u{b7} {} runs{} \u{b7} {} tok \u{b7} ",
                 costs.view.total_runs,
+                unassigned,
                 format_tokens_triple(&costs.view.total_tokens),
             ),
             dimmed,

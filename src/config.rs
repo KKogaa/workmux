@@ -301,6 +301,12 @@ pub struct CostsConfig {
     pub interval: Option<u64>,
     #[serde(default)]
     pub timeout: Option<u64>,
+    #[serde(default)]
+    pub output_limit_bytes: Option<u64>,
+    #[serde(default)]
+    pub stderr_limit_bytes: Option<u64>,
+    #[serde(default)]
+    pub poll_interval_ms: Option<u64>,
 }
 
 impl CostsConfig {
@@ -317,6 +323,18 @@ impl CostsConfig {
 
     pub fn timeout(&self) -> u64 {
         self.timeout.unwrap_or(10).max(1)
+    }
+
+    pub fn output_limit_bytes(&self) -> u64 {
+        self.output_limit_bytes.unwrap_or(4 * 1024 * 1024).max(1)
+    }
+
+    pub fn stderr_limit_bytes(&self) -> u64 {
+        self.stderr_limit_bytes.unwrap_or(4 * 1024).max(1)
+    }
+
+    pub fn poll_interval_ms(&self) -> u64 {
+        self.poll_interval_ms.unwrap_or(10).max(1)
     }
 }
 
@@ -3501,6 +3519,18 @@ impl Config {
             command: project.costs.command.or(self.costs.command),
             interval: project.costs.interval.or(self.costs.interval),
             timeout: project.costs.timeout.or(self.costs.timeout),
+            output_limit_bytes: project
+                .costs
+                .output_limit_bytes
+                .or(self.costs.output_limit_bytes),
+            stderr_limit_bytes: project
+                .costs
+                .stderr_limit_bytes
+                .or(self.costs.stderr_limit_bytes),
+            poll_interval_ms: project
+                .costs
+                .poll_interval_ms
+                .or(self.costs.poll_interval_ms),
         };
 
         // Sidebar config: per-field override
@@ -4502,23 +4532,38 @@ mod tests {
         assert_eq!(default_cfg.costs.command(), None);
         assert_eq!(default_cfg.costs.interval(), 60);
         assert_eq!(default_cfg.costs.timeout(), 10);
+        assert_eq!(default_cfg.costs.output_limit_bytes(), 4 * 1024 * 1024);
+        assert_eq!(default_cfg.costs.stderr_limit_bytes(), 4 * 1024);
+        assert_eq!(default_cfg.costs.poll_interval_ms(), 10);
 
         let global: Config = serde_yaml::from_str(
-            "costs:\n  command: toktop cost --json\n  interval: 2\n  timeout: 0\n",
+            "costs:\n  command: toktop cost --json\n  interval: 2\n  timeout: 0\n  output_limit_bytes: 512\n  stderr_limit_bytes: 1024\n  poll_interval_ms: 15\n",
         )
         .unwrap();
         assert_eq!(global.costs.command(), Some("toktop cost --json"));
         assert_eq!(global.costs.interval(), 5);
         assert_eq!(global.costs.timeout(), 1);
+        assert_eq!(global.costs.output_limit_bytes(), 512);
+        assert_eq!(global.costs.stderr_limit_bytes(), 1024);
+        assert_eq!(global.costs.poll_interval_ms(), 15);
 
-        let project: Config = serde_yaml::from_str("costs:\n  timeout: 20\n").unwrap();
+        let project: Config =
+            serde_yaml::from_str("costs:\n  timeout: 20\n  output_limit_bytes: 2048\n").unwrap();
         let merged = global.clone().merge(project).costs;
         assert_eq!(merged.command(), Some("toktop cost --json"));
         assert_eq!(merged.interval(), 5);
         assert_eq!(merged.timeout(), 20);
+        assert_eq!(merged.output_limit_bytes(), 2048);
+        assert_eq!(merged.stderr_limit_bytes(), 1024);
+        assert_eq!(merged.poll_interval_ms(), 15);
 
         let disable: Config = serde_yaml::from_str("costs:\n  command: '  '\n").unwrap();
         assert_eq!(global.merge(disable).costs.command(), None);
+        let minimum: Config =
+            serde_yaml::from_str("costs:\n  output_limit_bytes: 0\n  poll_interval_ms: 0\n")
+                .unwrap();
+        assert_eq!(minimum.costs.output_limit_bytes(), 1);
+        assert_eq!(minimum.costs.poll_interval_ms(), 1);
     }
 
     #[test]
