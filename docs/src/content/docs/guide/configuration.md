@@ -444,6 +444,17 @@ When a turn ends and one of the last 12 non-empty lines of the agent's last mess
 
 The message comes from the Stop hook payload (Claude Code, Codex). For agents that send none (agy, OpenCode, Copilot) workmux captures the last 50 lines of the pane instead, ignoring the input box. Invalid patterns are skipped, and any failure leaves the status as done. Detection is best-effort for agents that send no message, since the pane may not be fully drawn when the hook runs. With no patterns set, nothing changes. Subagent turns and sandboxed agents are not checked.
 
+Approval and usage-limit detection share configurable scan and detail bounds.
+The defaults scan the final 12 non-empty lines, keep details up to 200
+characters, and strip these leading agent markers:
+
+```yaml
+turn_end:
+  scan_lines: 12
+  max_reason_chars: 200
+  message_markers: ["⏺", "●", "✦"]
+```
+
 ### Usage-limit detection
 
 When an agent ends a turn with a usage or rate-limit message, workmux can show a

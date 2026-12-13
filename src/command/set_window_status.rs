@@ -276,6 +276,7 @@ fn approval_reason(
     }
     crate::turn_end::decide_turn_end(
         patterns,
+        &config.turn_end,
         hook.and_then(|hook| hook.last_assistant_message.as_deref()),
         || mux.capture_pane(pane_id, CAPTURE_LINES),
     )
@@ -293,6 +294,7 @@ fn limit_reason(
     let patterns = config.limits.patterns();
     crate::turn_end::decide_turn_end(
         &patterns,
+        &config.turn_end,
         hook.and_then(|hook| hook.last_assistant_message.as_deref()),
         || mux.capture_pane(pane_id, CAPTURE_LINES),
     )
