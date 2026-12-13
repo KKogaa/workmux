@@ -1,43 +1,25 @@
-//! Detect agents that end a turn by asking the human for approval.
-//!
-//! The Stop hook records `done` when a turn ends. With `approval.patterns`
-//! configured, a last message whose closing lines match one of them is
-//! recorded as `waiting` instead, with the matched line as the reason.
-
 use regex::Regex;
 use std::sync::OnceLock;
 use tracing::warn;
 
-/// Closing lines of a message that are checked, counted from the bottom.
-const SCAN_LINES: usize = 12;
+use crate::config::TurnEndConfig;
 
-/// Longest stored reason, in characters.
-const MAX_REASON_CHARS: usize = 200;
-
-/// Leading glyphs that agents put before a message.
-const MESSAGE_MARKERS: [char; 3] = ['⏺', '●', '✦'];
-
-/// Compile `patterns`, skipping any that is not a valid regex.
 pub fn compile(patterns: &[String]) -> Vec<Regex> {
     patterns
         .iter()
         .filter_map(|pattern| match Regex::new(pattern) {
             Ok(regex) => Some(regex),
             Err(error) => {
-                warn!(%pattern, %error, "ignoring invalid approval pattern");
+                warn!(%pattern, %error, "ignoring invalid turn-end pattern");
                 None
             }
         })
         .collect()
 }
 
-/// The reason to record when a turn ends, or `None` for a plain `done`.
-///
-/// `hook_message` is the last assistant message from the hook payload. When it
-/// is missing or blank, `capture` supplies the pane's text instead. Nothing is
-/// captured when no pattern is configured.
 pub fn decide_turn_end(
     patterns: &[String],
+    config: &TurnEndConfig,
     hook_message: Option<&str>,
     capture: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
@@ -46,28 +28,35 @@ pub fn decide_turn_end(
         return None;
     }
     match hook_message.filter(|message| !message.trim().is_empty()) {
-        Some(message) => find_reason(message, &regexes),
-        None => find_reason(&strip_input_box(&capture()?), &regexes),
+        Some(message) => find_reason(message, &regexes, config),
+        None => find_reason(&strip_input_box(&capture()?), &regexes, config),
     }
 }
 
-/// The first matching line among the last non-empty lines of `text`, from the
-/// bottom up, normalised for display.
-pub fn find_reason(text: &str, regexes: &[Regex]) -> Option<String> {
+pub fn find_reason(text: &str, regexes: &[Regex], config: &TurnEndConfig) -> Option<String> {
+    let message_markers = config.message_markers();
     text.lines()
         .map(|line| clean_line(&strip_ansi(line)))
         .filter(|line| !line.is_empty())
         .rev()
-        .take(SCAN_LINES)
+        .take(config.scan_lines())
+        .map(|line| strip_message_marker(line, &message_markers))
         .find(|line| regexes.iter().any(|regex| regex.is_match(line)))
-        .map(|line| truncate(&line))
+        .map(|line| truncate(&line, config.max_reason_chars()))
 }
 
 fn clean_line(line: &str) -> String {
     let line: String = line.chars().filter(|c| !c.is_control()).collect();
     let line = line.trim();
-    let line = line.strip_prefix(MESSAGE_MARKERS).unwrap_or(line);
     line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_message_marker(line: String, markers: &[String]) -> String {
+    let line = markers
+        .iter()
+        .find_map(|marker| line.strip_prefix(marker))
+        .unwrap_or(&line);
+    line.trim_start().to_string()
 }
 
 fn strip_ansi(text: &str) -> String {
@@ -80,17 +69,15 @@ fn strip_ansi(text: &str) -> String {
     console::strip_ansi_codes(&without_osc).into_owned()
 }
 
-fn truncate(line: &str) -> String {
-    if line.chars().count() <= MAX_REASON_CHARS {
+fn truncate(line: &str, max_chars: usize) -> String {
+    if line.chars().count() <= max_chars {
         return line.to_string();
     }
-    let mut cut: String = line.chars().take(MAX_REASON_CHARS - 1).collect();
+    let mut cut: String = line.chars().take(max_chars - 1).collect();
     cut.push('…');
     cut
 }
 
-/// Drop the agent's input box and everything below it: the last horizontal
-/// rule that is followed by a prompt line.
 pub fn strip_input_box(capture: &str) -> String {
     let capture = strip_ansi(capture);
     let lines: Vec<&str> = capture.lines().collect();
@@ -126,6 +113,15 @@ fn next_is_prompt(rest: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::LimitsConfig;
+
+    fn decide(
+        patterns: &[String],
+        hook_message: Option<&str>,
+        capture: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        decide_turn_end(patterns, &TurnEndConfig::default(), hook_message, capture)
+    }
 
     fn marker() -> Vec<String> {
         vec!["^⏸ Approval needed:".to_string()]
@@ -133,7 +129,7 @@ mod tests {
 
     #[test]
     fn no_patterns_never_captures() {
-        let reason = decide_turn_end(&[], Some("⏸ Approval needed: ok?"), || {
+        let reason = decide(&[], Some("⏸ Approval needed: ok?"), || {
             panic!("must not capture")
         });
         assert_eq!(reason, None);
@@ -143,22 +139,19 @@ mod tests {
     fn invalid_patterns_are_skipped() {
         let patterns = vec!["(".to_string(), "^ok$".to_string()];
         assert_eq!(compile(&patterns).len(), 1);
-        assert_eq!(
-            decide_turn_end(&["(".to_string()], Some("x"), || None),
-            None
-        );
+        assert_eq!(decide(&["(".to_string()], Some("x"), || None), None);
     }
 
     #[test]
     fn hook_message_marker_matches() {
         let message = "Plan below.\n\n⏸ Approval needed:   ship it?\n";
-        let reason = decide_turn_end(&marker(), Some(message), || None);
+        let reason = decide(&marker(), Some(message), || None);
         assert_eq!(reason.as_deref(), Some("⏸ Approval needed: ship it?"));
     }
 
     #[test]
     fn plain_message_stays_done() {
-        assert_eq!(decide_turn_end(&marker(), Some("All done."), || None), None);
+        assert_eq!(decide(&marker(), Some("All done."), || None), None);
     }
 
     #[test]
@@ -167,13 +160,13 @@ mod tests {
         for i in 0..20 {
             message.push_str(&format!("line {i}\n"));
         }
-        assert_eq!(decide_turn_end(&marker(), Some(&message), || None), None);
+        assert_eq!(decide(&marker(), Some(&message), || None), None);
     }
 
     #[test]
     fn free_form_pattern_matches() {
         let patterns = vec!["(?i)shall I proceed\\?$".to_string()];
-        let reason = decide_turn_end(&patterns, Some("Done.\nShall I proceed?"), || None);
+        let reason = decide(&patterns, Some("Done.\nShall I proceed?"), || None);
         assert_eq!(reason.as_deref(), Some("Shall I proceed?"));
     }
 
@@ -182,7 +175,7 @@ mod tests {
         let patterns = vec![r"\?\s*$".to_string()];
         let message = "\x1b]0;title\x07Shall I proceed?\x1b]0;\x07";
         assert_eq!(
-            decide_turn_end(&patterns, Some(message), || None),
+            decide(&patterns, Some(message), || None),
             Some("Shall I proceed?".to_string())
         );
     }
@@ -190,7 +183,7 @@ mod tests {
     #[test]
     fn blank_hook_message_falls_back_to_capture() {
         let capture = "⏺ ⏸ Approval needed: test?\n\n────────\n❯ \n────────\n  ? for shortcuts\n";
-        let reason = decide_turn_end(&marker(), Some("  "), || Some(capture.to_string()));
+        let reason = decide(&marker(), Some("  "), || Some(capture.to_string()));
         assert_eq!(reason.as_deref(), Some("⏸ Approval needed: test?"));
     }
 
@@ -205,24 +198,21 @@ mod tests {
         let patterns = vec![r"\?\s*$".to_string()];
 
         assert_eq!(
-            decide_turn_end(&patterns, None, || Some(capture)),
+            decide(&patterns, None, || Some(capture)),
             Some("branch, ... after re-review?".to_string())
         );
     }
 
     #[test]
     fn capture_failure_is_done() {
-        assert_eq!(decide_turn_end(&marker(), None, || None), None);
+        assert_eq!(decide(&marker(), None, || None), None);
     }
 
     #[test]
     fn input_box_text_is_not_scanned() {
         let capture = "answer\n────────\n❯ ⏸ Approval needed: typed by human\n────────\n  footer";
         assert_eq!(strip_input_box(capture), "answer");
-        assert_eq!(
-            decide_turn_end(&marker(), None, || Some(capture.to_string())),
-            None
-        );
+        assert_eq!(decide(&marker(), None, || Some(capture.to_string())), None);
     }
 
     #[test]
@@ -234,8 +224,64 @@ mod tests {
     #[test]
     fn long_reason_is_truncated() {
         let message = format!("⏸ Approval needed: {}", "x".repeat(400));
-        let reason = decide_turn_end(&marker(), Some(&message), || None).unwrap();
-        assert_eq!(reason.chars().count(), MAX_REASON_CHARS);
+        let reason = decide(&marker(), Some(&message), || None).unwrap();
+        assert_eq!(
+            reason.chars().count(),
+            TurnEndConfig::default().max_reason_chars()
+        );
         assert!(reason.ends_with('…'));
+    }
+
+    #[test]
+    fn built_in_limit_patterns_match_common_harness_messages() {
+        let patterns = LimitsConfig::default().patterns();
+        let messages = [
+            "Usage limit reached for 5 hour. Your limit will reset at 2026-12-13 12:30:27",
+            "Rate limit reached for requests",
+            "You've hit your limit · resets at 3pm",
+            "You've reached your usage limit · resets at 3pm",
+            "HTTP 429: Too many requests",
+            "You have exceeded your current quota",
+            "Quota exhausted",
+            "Quota is exhausted",
+            "Quota reached. Please upgrade your subscription to increase your limits.",
+            "RESOURCE_EXHAUSTED (code 429): Individual quota reached.",
+            "You have exceeded your premium request allowance",
+            "RESOURCE_EXHAUSTED: quota reached",
+        ];
+
+        for message in messages {
+            assert_eq!(
+                decide(&patterns, Some(message), || None).as_deref(),
+                Some(message),
+                "did not recognize: {message}"
+            );
+        }
+
+        assert_eq!(
+            decide(&patterns, Some("Task finished successfully."), || None),
+            None
+        );
+    }
+
+    #[test]
+    fn turn_end_config_controls_scan_markers_and_detail_length() {
+        let config = TurnEndConfig {
+            scan_lines: Some(1),
+            max_reason_chars: Some(8),
+            message_markers: Some(vec!["⚠".to_string()]),
+        };
+        let patterns = vec!["^limit".to_string()];
+
+        assert_eq!(
+            decide_turn_end(
+                &patterns,
+                &config,
+                Some("old match\n⚠ limit reached"),
+                || None
+            )
+            .as_deref(),
+            Some("limit r…")
+        );
     }
 }

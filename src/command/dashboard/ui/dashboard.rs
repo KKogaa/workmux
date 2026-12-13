@@ -428,11 +428,9 @@ fn agent_cell(column: AgentColumn, row: &AgentRowData, palette: &ThemePalette) -
     }
 }
 
-/// The question an agent is waiting on replaces its title, so the table shows
-/// what needs the human.
-fn title_or_question(title: String, agent: &AgentPane) -> String {
+fn title_or_detail(title: String, agent: &AgentPane) -> String {
     match (agent.status, agent.waiting_reason.as_ref()) {
-        (Some(AgentStatus::Waiting), Some(reason)) => reason.clone(),
+        (Some(AgentStatus::Waiting | AgentStatus::Check), Some(reason)) => reason.clone(),
         _ => title,
     }
 }
@@ -659,7 +657,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 .as_ref()
                 .and_then(|remote| crate::remote::agents::row_title(remote, now, Some(&title)))
                 .unwrap_or(title);
-            let title = title_or_question(title, agent);
+            let title = title_or_detail(title, agent);
             let status_spans = app.get_status_display(agent);
             let elapsed = app.get_elapsed(agent);
             let duration = elapsed
@@ -1259,13 +1257,15 @@ mod tests {
     }
 
     #[test]
-    fn waiting_question_replaces_the_title_only_while_waiting() {
+    fn turn_end_detail_replaces_the_title_only_for_actionable_statuses() {
         let waiting = pane(Some(AgentStatus::Waiting), Some("ship it?"));
-        assert_eq!(title_or_question("t".into(), &waiting), "ship it?");
+        assert_eq!(title_or_detail("t".into(), &waiting), "ship it?");
+        let check = pane(Some(AgentStatus::Check), Some("Usage limit reached"));
+        assert_eq!(title_or_detail("t".into(), &check), "Usage limit reached");
         let done = pane(Some(AgentStatus::Done), Some("ship it?"));
-        assert_eq!(title_or_question("t".into(), &done), "t");
+        assert_eq!(title_or_detail("t".into(), &done), "t");
         let dialog = pane(Some(AgentStatus::Waiting), None);
-        assert_eq!(title_or_question("t".into(), &dialog), "t");
+        assert_eq!(title_or_detail("t".into(), &dialog), "t");
     }
 
     fn palette() -> ThemePalette {

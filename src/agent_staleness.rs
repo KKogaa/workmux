@@ -19,7 +19,12 @@ pub(crate) fn is_stale(
     if !is_interrupted
         && matches!(
             status,
-            Some(AgentStatus::Working | AgentStatus::Waiting | AgentStatus::Done)
+            Some(
+                AgentStatus::Working
+                    | AgentStatus::Waiting
+                    | AgentStatus::Check
+                    | AgentStatus::Done
+            )
         )
     {
         return false;
@@ -67,6 +72,14 @@ mod tests {
             assert!(!is_stale(
                 activity_ts,
                 Some(AgentStatus::Done),
+                10_000,
+                60,
+                false,
+                false,
+            ));
+            assert!(!is_stale(
+                activity_ts,
+                Some(AgentStatus::Check),
                 10_000,
                 60,
                 false,

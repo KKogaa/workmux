@@ -82,15 +82,28 @@ fn format_status_label(status: AgentStatus, config: &config::Config, use_icons: 
         match status {
             AgentStatus::Working => config.status_icons.working().to_string(),
             AgentStatus::Waiting => config.status_icons.waiting().to_string(),
+            AgentStatus::Check => config.status_icons.check().to_string(),
             AgentStatus::Done => config.status_icons.done().to_string(),
         }
     } else {
         match status {
             AgentStatus::Working => "working".to_string(),
             AgentStatus::Waiting => "waiting".to_string(),
+            AgentStatus::Check => "check".to_string(),
             AgentStatus::Done => "done".to_string(),
         }
     }
+}
+
+fn check_details(summary: &AgentStatusSummary) -> Option<String> {
+    let details: Vec<_> = summary
+        .statuses
+        .iter()
+        .zip(&summary.details)
+        .filter(|(status, detail)| **status == AgentStatus::Check && detail.is_some())
+        .filter_map(|(_, detail)| detail.as_deref())
+        .collect();
+    (!details.is_empty()).then(|| details.join("; "))
 }
 
 fn format_agent_status(
@@ -104,7 +117,7 @@ fn format_agent_status(
     };
 
     let total = summary.statuses.len();
-    if total == 1 {
+    let label = if total == 1 {
         format_status_label(summary.statuses[0], config, use_icons)
     } else {
         // Multiple agents: show breakdown
@@ -123,6 +136,11 @@ fn format_agent_status(
             .iter()
             .filter(|s| matches!(s, AgentStatus::Done))
             .count();
+        let check = summary
+            .statuses
+            .iter()
+            .filter(|s| matches!(s, AgentStatus::Check))
+            .count();
 
         let mut parts = Vec::new();
         if working > 0 {
@@ -133,11 +151,19 @@ fn format_agent_status(
             let label = format_status_label(AgentStatus::Waiting, config, use_icons);
             parts.push(format!("{}{}", waiting, label));
         }
+        if check > 0 {
+            let label = format_status_label(AgentStatus::Check, config, use_icons);
+            parts.push(format!("{}{}", check, label));
+        }
         if done > 0 {
             let label = format_status_label(AgentStatus::Done, config, use_icons);
             parts.push(format!("{}{}", done, label));
         }
         parts.join(" ")
+    };
+    match check_details(summary) {
+        Some(detail) => format!("{label} — {detail}"),
+        None => label,
     }
 }
 
@@ -153,6 +179,8 @@ struct JsonWorktree {
     has_uncommitted_changes: bool,
     is_open: bool,
     agent_statuses: Vec<AgentStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
     created_at: Option<u64>,
     /// The remote a remote workspace lives on.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,6 +192,7 @@ struct JsonWorktree {
 #[derive(Default)]
 struct RemoteRow {
     statuses: Vec<AgentStatus>,
+    details: Vec<Option<String>>,
     ended: Option<EndReason>,
     unmerged: bool,
     dirty: bool,
@@ -192,11 +221,26 @@ fn remote_records(
             .git
             .as_ref()
             .filter(|_| record.homecoming.is_none());
+        let statuses_and_details: Vec<_> = observed
+            .panes
+            .iter()
+            .filter_map(|pane| {
+                let agent = pane.agent.as_ref()?;
+                let status = agent.status?;
+                let detail = (status == AgentStatus::Check)
+                    .then(|| agent.detail.clone())
+                    .flatten();
+                Some((status, detail))
+            })
+            .collect();
         Some(RemoteRow {
-            statuses: observed
-                .panes
+            statuses: statuses_and_details
                 .iter()
-                .filter_map(|pane| pane.agent.as_ref()?.status)
+                .map(|(status, _)| *status)
+                .collect(),
+            details: statuses_and_details
+                .into_iter()
+                .map(|(_, detail)| detail)
                 .collect(),
             ended: observed.ended,
             unmerged: git.is_some_and(|git| git.ahead > 0),
@@ -319,8 +363,10 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
                     is_open: wt.has_mux_window,
                     agent_statuses: wt
                         .agent_status
-                        .map(|summary| summary.statuses)
+                        .as_ref()
+                        .map(|summary| summary.statuses.clone())
                         .unwrap_or_default(),
+                    detail: wt.agent_status.as_ref().and_then(check_details),
                     created_at: wt.created_at,
                     remote: None,
                 }
@@ -336,6 +382,10 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
                 has_uncommitted_changes: row.dirty,
                 is_open: remote_open(record),
                 agent_statuses: row.statuses.clone(),
+                detail: check_details(&AgentStatusSummary {
+                    statuses: row.statuses.clone(),
+                    details: row.details.clone(),
+                }),
                 created_at: Some(record.created_at),
                 remote: Some(record.remote.clone()),
             }))
@@ -404,6 +454,7 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
                 None => format_agent_status(
                     Some(&AgentStatusSummary {
                         statuses: row.statuses.clone(),
+                        details: row.details.clone(),
                     }),
                     &display_config,
                     use_icons,
@@ -453,4 +504,50 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
     println!("{table}");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_status_and_detail_are_shown_in_list_format() {
+        let summary = AgentStatusSummary {
+            statuses: vec![AgentStatus::Check],
+            details: vec![Some("Usage limit reached for 5 hour".to_string())],
+        };
+        assert_eq!(
+            format_agent_status(Some(&summary), &config::Config::default(), false),
+            "check — Usage limit reached for 5 hour"
+        );
+    }
+
+    #[test]
+    fn check_detail_is_optional_in_list_json() {
+        let entry = |status, detail| JsonWorktree {
+            project: "proj".to_string(),
+            project_path: "/repo".to_string(),
+            handle: "feature".to_string(),
+            branch: "feature".to_string(),
+            path: "/repo/feature".to_string(),
+            is_main: false,
+            mode: "window".to_string(),
+            has_uncommitted_changes: false,
+            is_open: true,
+            agent_statuses: vec![status],
+            detail,
+            created_at: None,
+            remote: None,
+        };
+        let without = serde_json::to_value(entry(AgentStatus::Done, None)).unwrap();
+        assert!(without.get("detail").is_none());
+
+        let with = serde_json::to_value(entry(
+            AgentStatus::Check,
+            Some("Rate limit reached for requests".to_string()),
+        ))
+        .unwrap();
+        assert_eq!(with["agent_statuses"][0], "check");
+        assert_eq!(with["detail"], "Rate limit reached for requests");
+    }
 }

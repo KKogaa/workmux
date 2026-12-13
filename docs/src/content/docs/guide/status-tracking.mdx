@@ -48,7 +48,11 @@ doing.
 
 - 🤖 = agent is working
 - 💬 = agent is waiting for user input, including a finished turn that asks for approval when [`approval.patterns`](/guide/configuration/#approval-detection) is set
+- ⚠ = agent stopped at a usage or rate limit; inspect the matched message and resume when the limit clears
 - ✅ = agent finished (auto-clears on window focus in tmux)
+
+Use `workmux wait --status check` to wait for a limit stop. `workmux wait --status done`
+matches only `done`; it does not match `check`.
 
 ## Automated setup
 
@@ -321,9 +325,9 @@ When an agent is in "working" status but its pane output hasn't changed for 10 s
 
 The detection runs in the sidebar daemon. If the agent resumes producing output, the interrupted indicator clears automatically. The dashboard reads the detection results from a shared runtime file, so both views stay in sync.
 
-## Jump to completed or waiting agents
+## Jump to completed, waiting, or check agents
 
-Use `workmux last-done` to quickly switch to the agent that most recently finished its task or is waiting for user input. Repeated invocations cycle through all completed and waiting agents in reverse chronological order (most recent first).
+Use `workmux last-done` to quickly switch to the agent that most recently finished its task or needs attention. Repeated invocations cycle through completed, waiting, and check agents in reverse chronological order (most recent first).
 
 Add a tmux keybinding for quick access:
 
@@ -332,7 +336,7 @@ Add a tmux keybinding for quick access:
 bind l run-shell "workmux last-done"
 ```
 
-Then press `prefix + l` to jump to the last completed or waiting agent, press again to cycle to the next oldest, and so on. This is useful when you have multiple agents running and want to quickly attend to agents that need your attention.
+Then press `prefix + l` to jump to the last completed, waiting, or check agent, press again to cycle to the next oldest, and so on. This is useful when you have multiple agents running and want to quickly attend to agents that need your attention.
 
 ## Toggle between agents
 

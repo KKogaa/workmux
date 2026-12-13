@@ -689,7 +689,7 @@ enum Commands {
         #[arg(required = true, value_parser = AgentTargetParser::new())]
         worktrees: Vec<String>,
 
-        /// Target status to wait for
+        /// Target status to wait for (working, waiting, check, or done; done does not match check)
         #[arg(long, default_value = "done")]
         status: String,
 
@@ -1405,7 +1405,7 @@ pub fn run() -> Result<()> {
             let wait = if wait {
                 Some(command::send::WaitFor {
                     until: if until.is_empty() {
-                        vec![AgentStatus::Done, AgentStatus::Waiting]
+                        vec![AgentStatus::Done, AgentStatus::Waiting, AgentStatus::Check]
                     } else {
                         until
                             .iter()

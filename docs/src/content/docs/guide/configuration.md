@@ -402,6 +402,7 @@ Customize the icons shown in tmux window names:
 status_icons:
   working: "🤖" # Agent is processing
   waiting: "💬" # Agent needs input (auto-clears on focus)
+  check: "⚠" # Agent stopped at a usage or rate limit
   done: "✅" # Agent finished (auto-clears on focus)
 ```
 
@@ -442,6 +443,44 @@ approval:
 When a turn ends and one of the last 12 non-empty lines of the agent's last message matches, the agent shows 💬 instead of ✅ in the dashboard, sidebar and `workmux status`, and the matched line is kept as the reason: it replaces the title in the dashboard and appears as `reason` in `workmux status --json`. The next status change clears it. Press `a` in the dashboard to [approve](/guide/dashboard/#approving-a-waiting-agent).
 
 The message comes from the Stop hook payload (Claude Code, Codex). For agents that send none (agy, OpenCode, Copilot) workmux captures the last 50 lines of the pane instead, ignoring the input box. Invalid patterns are skipped, and any failure leaves the status as done. Detection is best-effort for agents that send no message, since the pane may not be fully drawn when the hook runs. With no patterns set, nothing changes. Subagent turns and sandboxed agents are not checked.
+
+Approval and usage-limit detection share configurable scan and detail bounds.
+The defaults scan the final 12 non-empty lines, keep details up to 200
+characters, and strip these leading agent markers:
+
+```yaml
+turn_end:
+  scan_lines: 12
+  max_reason_chars: 200
+  message_markers: ["⏺", "●", "✦"]
+```
+
+### Usage-limit detection
+
+When an agent ends a turn with a usage or rate-limit message, workmux can show a
+distinct `check` status instead of `done`. Detection is enabled by default and
+uses built-in patterns for common messages such as OpenCode/z.ai rate limits,
+Claude Code usage limits, HTTP 429 responses, quota errors, and exhausted
+Copilot/Antigravity requests. The matching line is retained as the status detail.
+
+Customize the regexes globally or per project; project values override global
+values. An empty `patterns` list disables matching, and `enabled: false` turns
+the feature off regardless of patterns:
+
+```yaml
+limits:
+  enabled: true
+  patterns:
+    - '(?i)usage limit reached for'
+    - '(?i)rate limit reached for requests?'
+```
+
+The patterns are checked against the closing lines of the hook's last assistant
+message, or the last 50 pane lines when the hook provides no message. The
+matched line appears in the dashboard, sidebar, `workmux list`, and as `detail`
+in `workmux status --json`. A new turn clears the detail. Use
+`workmux wait --status check` to wait for quota stops; `--status done` does not
+match `check`.
 
 ### Desktop notifications
 

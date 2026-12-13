@@ -161,6 +161,7 @@ pub struct StatusIcons {
     pub waiting: Option<String>,
     /// Icon shown when agent is done. Default: ✅
     pub done: Option<String>,
+    pub check: Option<String>,
 }
 
 impl StatusIcons {
@@ -174,6 +175,10 @@ impl StatusIcons {
 
     pub fn done(&self) -> &str {
         self.done.as_deref().unwrap_or("✅")
+    }
+
+    pub fn check(&self) -> &str {
+        self.check.as_deref().unwrap_or("⚠")
     }
 }
 
@@ -369,6 +374,71 @@ impl ApprovalConfig {
             .unwrap_or(Self::DEFAULT_APPROVE_TEXT)
     }
 }
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct LimitsConfig {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+
+    #[serde(default)]
+    pub patterns: Option<Vec<String>>,
+}
+
+impl LimitsConfig {
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    pub fn patterns(&self) -> Vec<String> {
+        self.patterns.clone().unwrap_or_else(|| {
+            DEFAULT_LIMIT_PATTERNS
+                .iter()
+                .map(|pattern| (*pattern).to_string())
+                .collect()
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct TurnEndConfig {
+    #[serde(default)]
+    pub scan_lines: Option<usize>,
+
+    #[serde(default)]
+    pub max_reason_chars: Option<usize>,
+
+    #[serde(default)]
+    pub message_markers: Option<Vec<String>>,
+}
+
+impl TurnEndConfig {
+    pub fn scan_lines(&self) -> usize {
+        self.scan_lines.unwrap_or(12).max(1)
+    }
+
+    pub fn max_reason_chars(&self) -> usize {
+        self.max_reason_chars.unwrap_or(200).max(1)
+    }
+
+    pub fn message_markers(&self) -> Vec<String> {
+        self.message_markers
+            .clone()
+            .unwrap_or_else(|| ["⏺", "●", "✦"].into_iter().map(str::to_string).collect())
+    }
+}
+
+const DEFAULT_LIMIT_PATTERNS: &[&str] = &[
+    r"(?i)usage limit reached for",
+    r"(?i)rate limit reached for requests?",
+    r"(?i)(?:you(?:'|’)ve|you have) (?:hit|reached) your (?:(?:\d+[- ]hour |usage ))?limit",
+    r"(?i)out of (?:extra )?usage",
+    r"(?i)(?:too many requests|HTTP\s*429\b)",
+    r"(?i)(?:quota.*(?:exceeded|exhausted|reached|limit)|(?:exceeded|exhausted|reached).*quota)",
+    r"(?i)(?:exceeded|exhausted).*premium request allowance",
+    r"(?i)(?:premium )?requests? (?:limit|allowance) (?:reached|exceeded|exhausted)",
+    r"(?i)resource[_ ]exhausted",
+    r"(?i)rate limit exceeded",
+];
 
 /// Which agent sessions workmux tracks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -1127,6 +1197,12 @@ pub struct Config {
     /// Detection of agents that end a turn by asking for approval
     #[serde(default)]
     pub approval: ApprovalConfig,
+
+    #[serde(default)]
+    pub limits: LimitsConfig,
+
+    #[serde(default)]
+    pub turn_end: TurnEndConfig,
 
     #[serde(default)]
     pub costs: CostsConfig,
@@ -3454,6 +3530,7 @@ impl Config {
         merged.status_icons = StatusIcons {
             working: project.status_icons.working.or(self.status_icons.working),
             waiting: project.status_icons.waiting.or(self.status_icons.waiting),
+            check: project.status_icons.check.or(self.status_icons.check),
             done: project.status_icons.done.or(self.status_icons.done),
         };
 
@@ -3513,6 +3590,23 @@ impl Config {
         merged.approval = ApprovalConfig {
             patterns: project.approval.patterns.or(self.approval.patterns),
             approve_text: project.approval.approve_text.or(self.approval.approve_text),
+        };
+
+        merged.limits = LimitsConfig {
+            enabled: project.limits.enabled.or(self.limits.enabled),
+            patterns: project.limits.patterns.or(self.limits.patterns),
+        };
+
+        merged.turn_end = TurnEndConfig {
+            scan_lines: project.turn_end.scan_lines.or(self.turn_end.scan_lines),
+            max_reason_chars: project
+                .turn_end
+                .max_reason_chars
+                .or(self.turn_end.max_reason_chars),
+            message_markers: project
+                .turn_end
+                .message_markers
+                .or(self.turn_end.message_markers),
         };
 
         merged.costs = CostsConfig {
@@ -3987,6 +4081,7 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   working: "🤖"
 #   waiting: "💬"
 #   done: "✅"
+#   check: "⚠"
 
 # Desktop notifications when an agent needs input or finishes (global only).
 # The agent must stay in the state for delay_seconds first. Default delay: 1
@@ -4126,6 +4221,17 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   patterns:
 #     - '^⏸ Approval needed:'
 #   approve_text: "approved, go ahead"
+
+#   enabled: true
+#   patterns:
+#     - '(?i)usage limit reached for'
+#     - '(?i)rate limit reached for requests?'
+
+# Shared settings for approval and usage-limit message matching.
+# turn_end:
+#   scan_lines: 12
+#   max_reason_chars: 200
+#   message_markers: ["⏺", "●", "✦"]
 
 #-------------------------------------------------------------------------------
 # Sidebar
@@ -4490,6 +4596,54 @@ mod tests {
 
         let merged = global.merge(project);
         assert_eq!(merged.approval.patterns(), ["^⏸ Approval needed:"]);
+    }
+
+    #[test]
+    fn limits_default_to_builtins_and_project_settings_override_global() {
+        let defaults = Config::default();
+        assert!(defaults.limits.enabled());
+        assert!(
+            defaults
+                .limits
+                .patterns()
+                .iter()
+                .any(|pattern| pattern.contains("usage limit reached"))
+        );
+
+        let global: Config =
+            serde_yaml::from_str("limits:\n  enabled: false\n  patterns: ['global']\n").unwrap();
+        let inherited = global.clone().merge(Config::default());
+        assert!(!inherited.limits.enabled());
+        assert_eq!(inherited.limits.patterns(), ["global"]);
+
+        let project: Config =
+            serde_yaml::from_str("limits:\n  enabled: true\n  patterns: ['project']\n").unwrap();
+        let merged = global.merge(project);
+        assert!(merged.limits.enabled());
+        assert_eq!(merged.limits.patterns(), ["project"]);
+    }
+
+    #[test]
+    fn turn_end_matching_settings_have_defaults_and_project_overrides() {
+        let defaults = Config::default();
+        assert_eq!(defaults.turn_end.scan_lines(), 12);
+        assert_eq!(defaults.turn_end.max_reason_chars(), 200);
+        assert_eq!(
+            defaults.turn_end.message_markers(),
+            ["⏺", "●", "✦"].map(str::to_string)
+        );
+
+        let global: Config = serde_yaml::from_str(
+            "turn_end:\n  scan_lines: 20\n  max_reason_chars: 300\n  message_markers: ['!']\n",
+        )
+        .unwrap();
+        let project: Config =
+            serde_yaml::from_str("turn_end:\n  scan_lines: 4\n  message_markers: []\n").unwrap();
+        let merged = global.merge(project);
+
+        assert_eq!(merged.turn_end.scan_lines(), 4);
+        assert_eq!(merged.turn_end.max_reason_chars(), 300);
+        assert!(merged.turn_end.message_markers().is_empty());
     }
 
     #[test]

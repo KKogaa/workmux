@@ -272,6 +272,7 @@ pub struct ForkSource {
 #[derive(Clone)]
 pub struct AgentStatusSummary {
     pub statuses: Vec<AgentStatus>,
+    pub details: Vec<Option<String>>,
 }
 
 /// List all worktrees with their status

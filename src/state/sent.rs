@@ -52,8 +52,10 @@ impl TurnFence {
 /// second as the agent's state before it, which would make the change
 /// indistinguishable from it in whole-second timestamps.
 pub fn same_second(status: Option<AgentStatus>, status_ts: Option<u64>, now: u64) -> bool {
-    matches!(status, Some(AgentStatus::Done | AgentStatus::Waiting))
-        && status_ts.is_some_and(|ts| ts >= now)
+    matches!(
+        status,
+        Some(AgentStatus::Done | AgentStatus::Waiting | AgentStatus::Check)
+    ) && status_ts.is_some_and(|ts| ts >= now)
 }
 
 /// Sleep until the next whole second of the clock.

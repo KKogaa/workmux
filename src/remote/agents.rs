@@ -179,6 +179,7 @@ pub fn rows(
                 // has the agent's title without it.
                 Some(row) => AgentPane {
                     pane_title: agent.title.clone(),
+                    waiting_reason: agent.detail.clone(),
                     agent_kind: agent.agent_kind.clone().or_else(|| row.agent_kind.clone()),
                     remote: Some(remote(pane.index, true)),
                     ..row.clone()
@@ -246,7 +247,7 @@ fn detached_row(
         agent_command: None,
         agent_kind: agent.and_then(|agent| agent.agent_kind.clone()),
         prompt: agent.and_then(|agent| agent.prompt.clone()),
-        waiting_reason: None,
+        waiting_reason: agent.and_then(|agent| agent.detail.clone()),
         remote: Some(remote),
     }
 }
@@ -668,6 +669,7 @@ mod tests {
                 title: Some("Fixing".into()),
                 agent_kind: Some("claude".into()),
                 prompt: None,
+                detail: None,
             }),
         }
     }

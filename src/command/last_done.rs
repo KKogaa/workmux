@@ -19,7 +19,6 @@ pub fn run() -> Result<()> {
     // This avoids O(n) tmux queries. Dead panes are handled during switch.
     let agents = store.list_all_agents()?;
 
-    // Filter to done/waiting agents for current backend/instance
     let backend_name = mux.name();
     let instance_id = mux.instance_id();
     let mut done_agents: Vec<_> = agents
@@ -27,16 +26,16 @@ pub fn run() -> Result<()> {
         .filter(|a| {
             matches!(
                 a.status,
-                Some(AgentStatus::Done) | Some(AgentStatus::Waiting)
+                Some(AgentStatus::Done) | Some(AgentStatus::Waiting) | Some(AgentStatus::Check)
             ) && a.pane_key.backend == backend_name
                 && a.pane_key.instance == instance_id
         })
         .collect();
 
-    debug!(count = done_agents.len(), "done/waiting agents");
+    debug!(count = done_agents.len(), "finished/actionable agents");
 
     if done_agents.is_empty() {
-        println!("No completed or waiting agents found");
+        println!("No completed, waiting, or check agents found");
         return Ok(());
     }
 
@@ -91,7 +90,7 @@ pub fn run() -> Result<()> {
         }
     }
 
-    println!("No active completed or waiting agents found");
+    println!("No active completed, waiting, or check agents found");
     Ok(())
 }
 

@@ -37,7 +37,7 @@ const TAKEOVER_INTERVAL: Duration = Duration::from_secs(3);
 /// Format of the observation file and scope of the observer election. Bump
 /// it whenever [`Observation`] or anything it contains changes shape, so
 /// builds that disagree never share a file (`format_is_pinned` checks).
-const GENERATION: u32 = 3;
+const GENERATION: u32 = 4;
 
 /// Contents of `observed.v<N>.json`. Node timestamps in `workspaces` are raw;
 /// [`Observation::local_ts`] moves them to the laptop clock.
@@ -400,6 +400,7 @@ mod tests {
                         title: None,
                         agent_kind: Some("claude".into()),
                         prompt: None,
+                        detail: None,
                     }),
                 }],
                 git: None,
@@ -489,7 +490,10 @@ mod tests {
         // it drop the whole file.
         let variants = |status: AgentStatus, reason: EndReason| {
             let status = match status {
-                AgentStatus::Working | AgentStatus::Waiting | AgentStatus::Done => 3,
+                AgentStatus::Working
+                | AgentStatus::Waiting
+                | AgentStatus::Check
+                | AgentStatus::Done => 3,
             };
             let reason = match reason {
                 EndReason::HostReboot => 1,
@@ -498,12 +502,13 @@ mod tests {
         };
         assert_eq!(variants(AgentStatus::Done, EndReason::HostReboot), (3, 1));
 
-        let mut full = snapshot(90, AgentStatus::Done);
+        let mut full = snapshot(90, AgentStatus::Check);
         if let WatchFrame::Snapshot(snapshot) = &mut full {
             let ws = &mut snapshot.workspaces[0];
             if let Some(agent) = ws.panes[0].agent.as_mut() {
                 agent.title = Some("t".into());
                 agent.prompt = Some("p".into());
+                agent.detail = Some("d".into());
             }
             ws.git = Some(GitStatus {
                 cached_at: Some(1),
@@ -579,6 +584,7 @@ mod tests {
             ".workspaces[].panes",
             ".workspaces[].panes[].agent",
             ".workspaces[].panes[].agent.agent_kind",
+            ".workspaces[].panes[].agent.detail",
             ".workspaces[].panes[].agent.prompt",
             ".workspaces[].panes[].agent.status",
             ".workspaces[].panes[].agent.status_ts",
@@ -612,7 +618,7 @@ mod tests {
             ".workspaces[].ws_id",
         ];
         assert_eq!(paths, expected, "bump GENERATION, then update this list");
-        assert_eq!(GENERATION, 3);
+        assert_eq!(GENERATION, 4);
     }
 
     #[test]

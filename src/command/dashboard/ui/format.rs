@@ -37,6 +37,7 @@ pub enum AgentStatusFormat {
 struct AgentStatusCounts {
     working: usize,
     waiting: usize,
+    check: usize,
     done: usize,
 }
 
@@ -51,6 +52,11 @@ fn count_agent_statuses(summary: &AgentStatusSummary) -> AgentStatusCounts {
             .statuses
             .iter()
             .filter(|s| **s == AgentStatus::Waiting)
+            .count(),
+        check: summary
+            .statuses
+            .iter()
+            .filter(|s| **s == AgentStatus::Check)
             .count(),
         done: summary
             .statuses
@@ -105,6 +111,19 @@ pub fn format_agent_status_summary(
         parts.extend(ansi::parse_tmux_styles(icon, base_style));
         if matches!(mode, AgentStatusFormat::TableCell) {
             parts.push((" ".to_string(), base_style));
+        }
+        has_prior = true;
+    }
+    if counts.check > 0 {
+        if matches!(mode, AgentStatusFormat::DetailLine) && has_prior {
+            parts.push((" ".to_string(), separator_style));
+        }
+        parts.extend(ansi::parse_tmux_styles(
+            icons.check(),
+            Style::default().fg(palette.warning),
+        ));
+        if matches!(mode, AgentStatusFormat::TableCell) {
+            parts.push((" ".to_string(), Style::default().fg(palette.warning)));
         }
         has_prior = true;
     }

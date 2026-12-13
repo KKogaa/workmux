@@ -228,13 +228,17 @@ fn apply_status_update(
         SetWindowStatusCommand::Done => Some(AgentStatus::Done),
         SetWindowStatusCommand::Clear => None,
     };
-    let waiting_reason = match cmd {
-        SetWindowStatusCommand::Done => approval_reason(config, mux, pane_id, hook),
-        _ => None,
-    };
-    let change = match (&change, &waiting_reason) {
-        (Some(AgentStatus::Done), Some(_)) => Some(AgentStatus::Waiting),
-        _ => change,
+    let (change, waiting_reason) = match cmd {
+        SetWindowStatusCommand::Done => {
+            let limit_reason = limit_reason(config, mux, pane_id, hook);
+            let approval_reason = limit_reason
+                .is_none()
+                .then(|| approval_reason(config, mux, pane_id, hook))
+                .flatten();
+            let (status, detail) = detected_turn_end_status(limit_reason, approval_reason);
+            (Some(status), detail)
+        }
+        _ => (change, None),
     };
     apply_status(
         config,
@@ -248,9 +252,18 @@ fn apply_status_update(
     )
 }
 
+fn detected_turn_end_status(
+    limit_reason: Option<String>,
+    approval_reason: Option<String>,
+) -> (AgentStatus, Option<String>) {
+    match (limit_reason, approval_reason) {
+        (Some(reason), _) => (AgentStatus::Check, Some(reason)),
+        (None, Some(reason)) => (AgentStatus::Waiting, Some(reason)),
+        (None, None) => (AgentStatus::Done, None),
+    }
+}
+
 /// The question a finished top-level turn ended with, when it matches
-/// `approval.patterns`. Takes the hook's last message, or one pane capture for
-/// harnesses that send none. Any failure means no reason: the turn stays done.
 fn approval_reason(
     config: &Config,
     mux: &dyn Multiplexer,
@@ -261,8 +274,27 @@ fn approval_reason(
     if patterns.is_empty() || hook.is_some_and(HookInput::is_delegated) {
         return None;
     }
-    crate::approval::decide_turn_end(
+    crate::turn_end::decide_turn_end(
         patterns,
+        &config.turn_end,
+        hook.and_then(|hook| hook.last_assistant_message.as_deref()),
+        || mux.capture_pane(pane_id, CAPTURE_LINES),
+    )
+}
+
+fn limit_reason(
+    config: &Config,
+    mux: &dyn Multiplexer,
+    pane_id: &str,
+    hook: Option<&HookInput>,
+) -> Option<String> {
+    if !config.limits.enabled() || hook.is_some_and(HookInput::is_delegated) {
+        return None;
+    }
+    let patterns = config.limits.patterns();
+    crate::turn_end::decide_turn_end(
+        &patterns,
+        &config.turn_end,
         hook.and_then(|hook| hook.last_assistant_message.as_deref()),
         || mux.capture_pane(pane_id, CAPTURE_LINES),
     )
@@ -294,6 +326,7 @@ pub(crate) fn apply_status(
             let (icon, auto_clear) = match status {
                 AgentStatus::Working => (config.status_icons.working(), false),
                 AgentStatus::Waiting => (config.status_icons.waiting(), true),
+                AgentStatus::Check => (config.status_icons.check(), false),
                 AgentStatus::Done => (config.status_icons.done(), true),
             };
 
@@ -845,6 +878,31 @@ mod tests {
 
     fn no_backend_signals() -> StatusBackendSignals {
         StatusBackendSignals::default()
+    }
+
+    #[test]
+    fn detected_limit_takes_precedence_over_approval_and_normal_end() {
+        assert_eq!(
+            detected_turn_end_status(
+                Some("Rate limit reached for requests".to_string()),
+                Some("⏸ Approval needed: proceed?".to_string())
+            ),
+            (
+                AgentStatus::Check,
+                Some("Rate limit reached for requests".to_string())
+            )
+        );
+        assert_eq!(
+            detected_turn_end_status(None, Some("⏸ Approval needed: proceed?".to_string())),
+            (
+                AgentStatus::Waiting,
+                Some("⏸ Approval needed: proceed?".to_string())
+            )
+        );
+        assert_eq!(
+            detected_turn_end_status(None, None),
+            (AgentStatus::Done, None)
+        );
     }
 
     #[test]

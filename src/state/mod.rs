@@ -42,6 +42,7 @@ pub struct RemoteUpdate {
     pub status_ts: Option<u64>,
     pub title: Option<String>,
     pub agent_kind: Option<String>,
+    pub detail: Option<String>,
 }
 
 /// A status change committed to the state store by one write.
@@ -367,13 +368,18 @@ fn persist_agent_snapshot_locked(
 
     let prompt = resolve_prompt(prompt, existing.as_ref());
 
-    // An explicit status carries its own reason; a write without one (such as
-    // a title update) keeps the stored reason while the agent still waits.
     let waiting_reason = match status {
-        Some(_) => waiting_reason,
+        Some(_) => {
+            waiting_reason.or_else(|| remote.as_ref().and_then(|update| update.detail.clone()))
+        }
         None => existing.as_ref().and_then(|e| e.waiting_reason.clone()),
     }
-    .filter(|_| final_status == Some(AgentStatus::Waiting));
+    .filter(|_| {
+        matches!(
+            final_status,
+            Some(AgentStatus::Waiting | AgentStatus::Check)
+        )
+    });
 
     // Snapshot the live title for classification before the resolved
     // `pane_title` consumes `live_info.title`.
@@ -691,6 +697,31 @@ mod tests {
         assert_eq!(stored_reason(&store), None);
 
         report_waiting(&store, Some("again?"));
+        report(&store, 7, AgentStatus::Working);
+        assert_eq!(stored_reason(&store), None);
+    }
+
+    #[test]
+    fn check_detail_clears_when_the_next_turn_starts() {
+        let (store, _dir) = temp_store();
+        persist_agent_snapshot_locked(
+            &store,
+            default_pane_key(),
+            snapshot(7),
+            Some(AgentStatus::Check),
+            None,
+            None,
+            PromptUpdate::Keep,
+            true,
+            None,
+            None,
+            Some("Usage limit reached for 5 hour".to_string()),
+        );
+        assert_eq!(
+            stored_reason(&store).as_deref(),
+            Some("Usage limit reached for 5 hour")
+        );
+
         report(&store, 7, AgentStatus::Working);
         assert_eq!(stored_reason(&store), None);
     }
