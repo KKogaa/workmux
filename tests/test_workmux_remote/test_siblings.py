@@ -211,7 +211,7 @@ def test_agent_spawns_sibling(
     # observer lock also makes commands read the supplied file, not the node.
     wm(mux_server, workmux_exe_path, repo, "close sib")
     wm(mux_server, workmux_exe_path, repo, "close feat")
-    with (observed.parent / "observer.v3.lock").open("a") as lock:
+    with (observed.parent / "observer.v4.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         removed = wm(mux_server, workmux_exe_path, repo, "remove --force sib")
         assert "Removed remote workspace 'sib'" in removed.stdout, removed.stderr

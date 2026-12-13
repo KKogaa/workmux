@@ -11,11 +11,11 @@ workmux costs [--by run|task|project|agent|model|effort] [--window 30d] [--json]
 
 ## Options
 
-| Flag | Description |
-| --- | --- |
-| `--by <dimension>` | Group rows by `run` (default), `task`, `project`, `agent`, `model`, or `effort` |
-| `--window <window>` | Select `5h`, `24h`, `7d`, `30d` (default), or `all` |
-| `--json` | Print machine-readable output |
+| Flag                | Description                                                                     |
+| ------------------- | ------------------------------------------------------------------------------- |
+| `--by <dimension>`  | Group rows by `run` (default), `task`, `project`, `agent`, `model`, or `effort` |
+| `--window <window>` | Select `5h`, `24h`, `7d`, `30d` (default), or `all`                             |
+| `--json`            | Print machine-readable output                                                   |
 
 Agent runs are recorded when workmux creates a worktree and retained in the workmux state directory after the worktree is removed. When `costs.command` is configured, workmux runs it to retrieve usage and cost data and joins entries to runs by working directory and, when available, activity timestamps.
 
