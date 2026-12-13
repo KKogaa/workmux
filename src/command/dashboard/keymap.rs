@@ -14,6 +14,7 @@ pub enum Context {
     WorktreeNormal,
     WorktreeFilter,
     UsageNormal,
+    CostsNormal,
     DiffNormal,
     Patch,
     Comment,
@@ -28,6 +29,7 @@ pub fn action_for_key(ctx: Context, key: KeyEvent, exit_key: InputExitKey) -> Op
         Context::WorktreeNormal => worktree_normal_key(key),
         Context::WorktreeFilter => dashboard_filter_key(key),
         Context::UsageNormal => usage_normal_key(key),
+        Context::CostsNormal => costs_normal_key(key),
         Context::DiffNormal => diff_normal_key(key),
         Context::Patch => patch_key(key),
         Context::Comment => comment_key(key),
@@ -144,6 +146,31 @@ fn usage_normal_key(key: KeyEvent) -> Option<Action> {
             Some(Action::ScrollPageUp)
         }
         KeyCode::Char('r') => Some(Action::RefreshUsage),
+        KeyCode::Char('T') => Some(Action::CycleColorScheme),
+        KeyCode::Char(':') => Some(Action::ShowCommandPalette),
+        _ => None,
+    }
+}
+
+fn costs_normal_key(key: KeyEvent) -> Option<Action> {
+    match key.code {
+        KeyCode::Char('?') => Some(Action::ShowHelp),
+        KeyCode::Char('q') => Some(Action::Quit),
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Action::Quit),
+        KeyCode::Tab => Some(Action::SwitchTab),
+        KeyCode::Char('j') | KeyCode::Down => Some(Action::CostsNext),
+        KeyCode::Char('k') | KeyCode::Up => Some(Action::CostsPrevious),
+        KeyCode::PageDown => Some(Action::ScrollPageDown),
+        KeyCode::PageUp => Some(Action::ScrollPageUp),
+        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Some(Action::ScrollPageDown)
+        }
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Some(Action::ScrollPageUp)
+        }
+        KeyCode::Char('g') => Some(Action::CycleCostsGroupBy),
+        KeyCode::Char('w') => Some(Action::CycleCostsWindow),
+        KeyCode::Char('r') => Some(Action::RefreshCosts),
         KeyCode::Char('T') => Some(Action::CycleColorScheme),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
         _ => None,
@@ -299,6 +326,18 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("T", "Cycle theme"),
             (":", "Command palette"),
         ],
+        Context::CostsNormal => vec![
+            ("?", "Show help"),
+            ("q", "Quit"),
+            ("j/k", "Select run"),
+            ("PgUp/PgDn", "Scroll detail"),
+            ("g", "Cycle grouping"),
+            ("w", "Cycle time window"),
+            ("r", "Refresh now"),
+            ("Tab", "Switch view"),
+            ("T", "Cycle theme"),
+            (":", "Command palette"),
+        ],
         Context::DiffNormal => vec![
             ("?", "Show help"),
             ("q/Esc", "Close diff"),
@@ -432,6 +471,7 @@ mod tests {
         assert!(!help_rows(Context::WorktreeNormal, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::WorktreeFilter, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::UsageNormal, InputExitKey::default()).is_empty());
+        assert!(!help_rows(Context::CostsNormal, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::DiffNormal, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::Patch, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::Comment, InputExitKey::default()).is_empty());
@@ -446,6 +486,7 @@ mod tests {
             Context::WorktreeNormal,
             Context::WorktreeFilter,
             Context::UsageNormal,
+            Context::CostsNormal,
             Context::DiffNormal,
             Context::Patch,
             Context::Comment,
@@ -471,6 +512,7 @@ mod tests {
             Context::DashboardNormal,
             Context::WorktreeNormal,
             Context::UsageNormal,
+            Context::CostsNormal,
         ] {
             for key in [q, ctrl_c] {
                 assert_eq!(
@@ -490,6 +532,7 @@ mod tests {
             (Context::DashboardNormal, None),
             (Context::WorktreeNormal, None),
             (Context::UsageNormal, None),
+            (Context::CostsNormal, None),
             (Context::DashboardInput, Some(Action::ExitInputMode)),
             (Context::DashboardFilter, Some(Action::ClearFilter)),
             (Context::WorktreeFilter, Some(Action::ClearFilter)),
@@ -573,5 +616,26 @@ mod tests {
             ),
             Some(Action::SwitchTab)
         );
+    }
+
+    #[test]
+    fn costs_context_maps_group_window_refresh_and_selection_keys() {
+        let exit = InputExitKey::default();
+        for (key, action) in [
+            ('g', Action::CycleCostsGroupBy),
+            ('w', Action::CycleCostsWindow),
+            ('r', Action::RefreshCosts),
+            ('j', Action::CostsNext),
+            ('k', Action::CostsPrevious),
+        ] {
+            assert_eq!(
+                action_for_key(
+                    Context::CostsNormal,
+                    KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE),
+                    exit
+                ),
+                Some(action)
+            );
+        }
     }
 }

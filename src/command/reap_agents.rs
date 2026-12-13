@@ -43,10 +43,18 @@ pub fn run(older_than_secs: u64, force: bool) -> Result<()> {
                         pane_id: agent.pane_id.clone(),
                     };
                     match store.delete_agent(&key) {
-                        Ok(()) => println!(
-                            "Exited {} in {} ({}, {}, {})",
-                            agent.pane_id, worktree, age, status, title
-                        ),
+                        Ok(()) => {
+                            crate::costs::record_run_end_at_best_effort(
+                                store.base_path(),
+                                &agent.path,
+                                now,
+                                agent.status.map(AgentStatus::name),
+                            );
+                            println!(
+                                "Exited {} in {} ({}, {}, {})",
+                                agent.pane_id, worktree, age, status, title
+                            );
+                        }
                         Err(error) => {
                             println!(
                                 "Exited {} in {} but failed to remove state: {}",

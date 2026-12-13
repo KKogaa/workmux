@@ -1,0 +1,39 @@
+---
+title: "costs"
+description: Show recorded agent runs and token/cost totals
+---
+
+Lists recorded agent runs with token usage and estimated costs, or groups totals by task, project, agent, model, or effort.
+
+```bash
+workmux costs [--by run|task|project|agent|model|effort] [--window 30d] [--json]
+```
+
+## Options
+
+| Flag | Description |
+| --- | --- |
+| `--by <dimension>` | Group rows by `run` (default), `task`, `project`, `agent`, `model`, or `effort` |
+| `--window <window>` | Select `5h`, `24h`, `7d`, `30d` (default), or `all` |
+| `--json` | Print machine-readable output |
+
+Agent runs are recorded when workmux creates a worktree and retained in the workmux state directory after the worktree is removed. When `costs.command` is configured, workmux runs it to retrieve usage and cost data and joins entries to runs by working directory and, when available, activity timestamps.
+
+Configure a compatible cost source in `.workmux.yaml` or the global config:
+
+```yaml
+costs:
+  command: toktop cost --json
+  interval: 60
+  timeout: 10
+```
+
+The cost command must print a JSON object with `schema_version: 1` and an `entries` array. Each entry has a canonical `cwd` and may include `harness`, `model`, `subagent`, `sessions`, `first_at`, `last_at`, token counts (`input`, `output`, `cache_read`, `cache_write`), and `cost_usd`. Unknown fields are ignored. Entries with unknown model prices have a null `cost_usd` and are reported as `n/a`, not as zero.
+
+Without a configured cost source, the Costs dashboard tab is hidden. The CLI still lists recorded runs, with zero tokens and `n/a` costs until a source is configured.
+
+The JSON output includes the selected `by` and `window`, total runs, token totals, `total_cost_usd`, whether any prices are unknown, and the result rows. For example:
+
+```bash
+workmux costs --by agent --window 7d --json
+```

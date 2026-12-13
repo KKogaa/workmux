@@ -293,6 +293,33 @@ pub struct DashboardConfig {
     pub status_timeout: Option<u64>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct CostsConfig {
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub interval: Option<u64>,
+    #[serde(default)]
+    pub timeout: Option<u64>,
+}
+
+impl CostsConfig {
+    pub fn command(&self) -> Option<&str> {
+        self.command
+            .as_deref()
+            .map(str::trim)
+            .filter(|cmd| !cmd.is_empty())
+    }
+
+    pub fn interval(&self) -> u64 {
+        self.interval.unwrap_or(60).max(5)
+    }
+
+    pub fn timeout(&self) -> u64 {
+        self.timeout.unwrap_or(10).max(1)
+    }
+}
+
 /// Turn-end approval detection. With no `patterns`, nothing changes.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct ApprovalConfig {
@@ -1082,6 +1109,9 @@ pub struct Config {
     /// Detection of agents that end a turn by asking for approval
     #[serde(default)]
     pub approval: ApprovalConfig,
+
+    #[serde(default)]
+    pub costs: CostsConfig,
 
     /// Whether to use nerdfont icons (None = prompt user on first run)
     #[serde(default)]
@@ -3467,6 +3497,12 @@ impl Config {
             approve_text: project.approval.approve_text.or(self.approval.approve_text),
         };
 
+        merged.costs = CostsConfig {
+            command: project.costs.command.or(self.costs.command),
+            interval: project.costs.interval.or(self.costs.interval),
+            timeout: project.costs.timeout.or(self.costs.timeout),
+        };
+
         // Sidebar config: per-field override
         merged.sidebar = SidebarConfig {
             views: self.sidebar.views.clone(),
@@ -4048,6 +4084,7 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   usage_interval: 60 # seconds between runs (minimum 5)
 #   usage_timeout: 10 # seconds before a run is killed
 
+
 #-------------------------------------------------------------------------------
 # Approval detection
 #-------------------------------------------------------------------------------
@@ -4457,6 +4494,31 @@ mod tests {
             global.merge(project_disable).dashboard.usage_command(),
             None
         );
+    }
+
+    #[test]
+    fn costs_config_defaults_parses_and_merges() {
+        let default_cfg = Config::default();
+        assert_eq!(default_cfg.costs.command(), None);
+        assert_eq!(default_cfg.costs.interval(), 60);
+        assert_eq!(default_cfg.costs.timeout(), 10);
+
+        let global: Config = serde_yaml::from_str(
+            "costs:\n  command: toktop cost --json\n  interval: 2\n  timeout: 0\n",
+        )
+        .unwrap();
+        assert_eq!(global.costs.command(), Some("toktop cost --json"));
+        assert_eq!(global.costs.interval(), 5);
+        assert_eq!(global.costs.timeout(), 1);
+
+        let project: Config = serde_yaml::from_str("costs:\n  timeout: 20\n").unwrap();
+        let merged = global.clone().merge(project).costs;
+        assert_eq!(merged.command(), Some("toktop cost --json"));
+        assert_eq!(merged.interval(), 5);
+        assert_eq!(merged.timeout(), 20);
+
+        let disable: Config = serde_yaml::from_str("costs:\n  command: '  '\n").unwrap();
+        assert_eq!(global.merge(disable).costs.command(), None);
     }
 
     #[test]

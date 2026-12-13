@@ -14,6 +14,7 @@ use super::super::diff::DiffView;
 /// All background threads and the input thread send events through a single channel.
 pub enum AppEvent {
     UsageOutput(Result<String, String>),
+    CostsData(super::costs::CostsFetchResult),
     /// Terminal input event (from dedicated input thread)
     Terminal(crossterm::event::Event),
     /// Git status update for a worktree path
@@ -64,14 +65,18 @@ pub enum DashboardTab {
     Agents,
     Worktrees,
     Usage,
+    Costs,
 }
 
 impl DashboardTab {
-    pub fn next(self, has_usage: bool) -> Self {
+    pub fn next(self, has_usage: bool, has_costs: bool) -> Self {
         match self {
             DashboardTab::Agents => DashboardTab::Worktrees,
             DashboardTab::Worktrees if has_usage => DashboardTab::Usage,
-            DashboardTab::Worktrees | DashboardTab::Usage => DashboardTab::Agents,
+            DashboardTab::Worktrees if has_costs => DashboardTab::Costs,
+            DashboardTab::Worktrees => DashboardTab::Agents,
+            DashboardTab::Usage if has_costs => DashboardTab::Costs,
+            DashboardTab::Usage | DashboardTab::Costs => DashboardTab::Agents,
         }
     }
 
@@ -80,6 +85,7 @@ impl DashboardTab {
             DashboardTab::Agents => "Agents",
             DashboardTab::Worktrees => "Worktrees",
             DashboardTab::Usage => "Usage",
+            DashboardTab::Costs => "Costs",
         }
     }
 }
@@ -88,6 +94,7 @@ impl DashboardTab {
 pub enum MouseRowId {
     Agent(String),
     Worktree(PathBuf),
+    Cost(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -708,13 +715,35 @@ mod removal_tests {
     }
 
     #[test]
-    fn dashboard_tab_cycles_with_and_without_usage_tab() {
-        assert_eq!(DashboardTab::Agents.next(false), DashboardTab::Worktrees);
-        assert_eq!(DashboardTab::Worktrees.next(false), DashboardTab::Agents);
-        assert_eq!(DashboardTab::Usage.next(false), DashboardTab::Agents);
+    fn dashboard_tab_cycles_with_and_without_usage_and_costs_tabs() {
+        assert_eq!(
+            DashboardTab::Agents.next(false, false),
+            DashboardTab::Worktrees
+        );
+        assert_eq!(
+            DashboardTab::Worktrees.next(false, false),
+            DashboardTab::Agents
+        );
+        assert_eq!(DashboardTab::Usage.next(false, false), DashboardTab::Agents);
+        assert_eq!(DashboardTab::Costs.next(false, false), DashboardTab::Agents);
 
-        assert_eq!(DashboardTab::Agents.next(true), DashboardTab::Worktrees);
-        assert_eq!(DashboardTab::Worktrees.next(true), DashboardTab::Usage);
-        assert_eq!(DashboardTab::Usage.next(true), DashboardTab::Agents);
+        assert_eq!(
+            DashboardTab::Worktrees.next(true, false),
+            DashboardTab::Usage
+        );
+        assert_eq!(DashboardTab::Usage.next(true, false), DashboardTab::Agents);
+
+        assert_eq!(
+            DashboardTab::Worktrees.next(false, true),
+            DashboardTab::Costs
+        );
+        assert_eq!(DashboardTab::Costs.next(false, true), DashboardTab::Agents);
+
+        assert_eq!(
+            DashboardTab::Worktrees.next(true, true),
+            DashboardTab::Usage
+        );
+        assert_eq!(DashboardTab::Usage.next(true, true), DashboardTab::Costs);
+        assert_eq!(DashboardTab::Costs.next(true, true), DashboardTab::Agents);
     }
 }

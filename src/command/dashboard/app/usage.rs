@@ -95,7 +95,7 @@ pub(in crate::command::dashboard) fn format_elapsed_since(elapsed: Duration) -> 
     }
 }
 
-fn format_local_hhmmss(now: SystemTime) -> String {
+pub(super) fn format_local_hhmmss(now: SystemTime) -> String {
     let secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let ptr = unsafe { libc::localtime_r(&secs, &mut tm) };

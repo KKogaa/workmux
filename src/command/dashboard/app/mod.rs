@@ -4,6 +4,7 @@ mod agents;
 pub use agents::PendingApprove;
 mod appearance;
 mod background;
+pub(super) mod costs;
 mod events;
 mod preview;
 mod types;
@@ -95,6 +96,7 @@ pub struct App {
     /// Flag to prevent concurrent PR fetches
     is_pr_fetching: Arc<AtomicBool>,
     pub usage: usage::UsageState,
+    pub costs: costs::CostsState,
     /// Unified event sender (cloned by all background threads)
     pub event_tx: mpsc::Sender<AppEvent>,
     /// Cache of repo roots for agent paths
@@ -289,6 +291,7 @@ impl App {
             last_pr_fetch: std::time::Instant::now() - PR_FETCH_INTERVAL,
             is_pr_fetching: Arc::new(AtomicBool::new(false)),
             usage: usage::UsageState::default(),
+            costs: costs::CostsState::default(),
             event_tx,
             repo_roots: HashMap::new(),
             repo_keys: HashMap::new(),
@@ -471,6 +474,10 @@ impl App {
         }
 
         self.maybe_spawn_usage_command();
+        if self.active_tab == DashboardTab::Costs {
+            self.refresh_costs_live_statuses();
+            self.maybe_spawn_costs_fetch();
+        }
 
         // Trigger PR fetch every 30 seconds (only update timer if fetch actually started)
         if self.last_pr_fetch.elapsed() >= PR_FETCH_INTERVAL && self.spawn_pr_status_fetch() {
@@ -516,6 +523,7 @@ impl App {
                     }
                 }
                 DashboardTab::Usage => Context::UsageNormal,
+                DashboardTab::Costs => Context::CostsNormal,
             },
             ViewMode::Diff(diff) => {
                 if diff.patch_mode {

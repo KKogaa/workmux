@@ -442,12 +442,22 @@ fn persist_agent_snapshot_locked(
         warn!(%error, "failed to persist agent state");
         return None;
     }
-    Some(StatusTransition {
+    let committed = StatusTransition {
         pane_key: state.pane_key,
         previous: previous_status,
         status: transition?,
         token: state.status_token?,
-    })
+    };
+    if state.remote.is_none() {
+        crate::costs::record_run_status_at_best_effort(
+            store.base_path(),
+            &state.workdir,
+            committed.status.name(),
+            state.agent_kind.as_deref().or(Some(&state.command)),
+            state.label.as_deref(),
+        );
+    }
+    Some(committed)
 }
 
 fn new_status_token() -> String {

@@ -188,6 +188,7 @@ pub fn run(name: Option<&str>) -> Result<()> {
 
     // Stop any running containers for this worktree before killing the target.
     sandbox::stop_containers_for_handle(&resolved_handle);
+    crate::costs::record_run_end_best_effort(&worktree_path, None);
 
     if is_current_target {
         let delay = std::time::Duration::from_millis(100);

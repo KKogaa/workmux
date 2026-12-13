@@ -270,9 +270,10 @@ fn run_headless(
         || setup.open_if_exists
         || setup.sandbox
         || setup.label.is_some()
+        || !setup.meta.is_empty()
     {
         bail!(
-            "Pane, background, open-existing, sandbox, and label options cannot be used with --headless"
+            "Pane, background, open-existing, sandbox, label, and meta options cannot be used with --headless"
         );
     }
     if rescue.with_changes || rescue.patch || rescue.include_untracked {
@@ -468,6 +469,7 @@ pub fn run(
                 (setup.open_if_exists, "--open-if-exists"),
                 (setup.sandbox, "--sandbox"),
                 (setup.label.is_some(), "--label"),
+                (!setup.meta.is_empty(), "--meta"),
                 (target_name.is_some(), "--target-name"),
                 (mode_override == Some(MuxMode::Session), "Session mode"),
                 (dry_run, "--dry-run"),
@@ -608,6 +610,7 @@ pub fn run(
     options.focus_window = !setup.background;
     options.open_if_exists = setup.open_if_exists;
     options.label = setup.label.clone();
+    options.run_meta = crate::costs::RunMetaOverrides::from_pairs(&setup.meta)?;
     options.mode = mode;
     if continue_session {
         options.resume_mode = crate::multiplexer::types::ResumeMode::Continue;
@@ -1558,6 +1561,9 @@ fn run_add_via_rpc(
     }
     if setup.label.is_some() {
         bail!("--label is not supported from inside a sandbox");
+    }
+    if !setup.meta.is_empty() {
+        bail!("--meta is not supported from inside a sandbox");
     }
 
     // --- Resolve prompt via existing loader (handles -p, -P, -e) ---

@@ -231,7 +231,9 @@ impl App {
     }
 
     pub fn select_tab(&mut self, tab: DashboardTab) {
-        if tab == DashboardTab::Usage && !self.has_usage_tab() {
+        if (tab == DashboardTab::Usage && !self.has_usage_tab())
+            || (tab == DashboardTab::Costs && !self.has_costs_tab())
+        {
             return;
         }
         self.active_tab = tab;
@@ -243,12 +245,18 @@ impl App {
             DashboardTab::Usage => {
                 self.maybe_spawn_usage_command();
             }
+            DashboardTab::Costs => {
+                self.refresh_costs_live_statuses();
+                self.maybe_spawn_costs_fetch();
+            }
             DashboardTab::Agents => {}
         }
     }
 
     pub fn switch_tab(&mut self) {
-        let next = self.active_tab.next(self.has_usage_tab());
+        let next = self
+            .active_tab
+            .next(self.has_usage_tab(), self.has_costs_tab());
         self.select_tab(next);
     }
 
@@ -426,6 +434,7 @@ impl App {
                     .cloned()
             }
             DashboardTab::Usage => None,
+            DashboardTab::Costs => None,
         };
 
         let Some(worktree) = worktree else {
@@ -856,6 +865,7 @@ impl App {
                 (path, branch, base)
             }
             DashboardTab::Usage => return,
+            DashboardTab::Costs => return,
         };
 
         // List local branches, excluding the worktree's own branch
