@@ -522,6 +522,14 @@ impl App {
 
     /// Kill a pane and remove it from the agent list.
     fn do_kill(&mut self, pane_id: &str) {
+        if let Some(agent) = self.all_agents.iter().find(|a| a.pane_id == pane_id)
+            && agent.remote.is_none()
+        {
+            crate::costs::record_run_end_best_effort(
+                &agent.path,
+                agent.status.map(AgentStatus::name),
+            );
+        }
         let _ = self.mux.kill_pane(pane_id);
 
         let selected = self.table_state.selected().unwrap_or(0);
@@ -737,6 +745,7 @@ impl App {
                 .and_then(|i| self.worktrees.get(i))
                 .and_then(|wt| wt.pr_info.clone()),
             DashboardTab::Usage => None,
+            DashboardTab::Costs => None,
         };
 
         match pr {

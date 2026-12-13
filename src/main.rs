@@ -9,6 +9,7 @@ mod cli;
 mod cmd;
 mod command;
 mod config;
+mod costs;
 mod creation_time;
 mod frozen_config;
 mod git;

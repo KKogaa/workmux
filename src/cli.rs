@@ -204,6 +204,7 @@ Worktree lifecycle:
 
 Monitoring:
   dashboard    Show a TUI dashboard of all active workmux agents
+  costs        Show recorded agent runs and token/cost totals
   sidebar      Toggle a live agent status sidebar in tmux or Zellij
   list         List all worktrees [ls]
   path         Get the filesystem path of a worktree
@@ -836,6 +837,28 @@ enum Commands {
         /// Open directly on the specified tab
         #[arg(long, short = 't', value_enum)]
         tab: Option<command::dashboard::DashboardTab>,
+    },
+
+    #[command(about = "Show recorded agent runs and token/cost totals grouped by dimension")]
+    Costs {
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = crate::costs::GroupBy::Run,
+            help = "Dimension to group costs by"
+        )]
+        by: crate::costs::GroupBy,
+
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = crate::costs::CostWindow::Month,
+            help = "Time window for cost aggregation (5h, 24h, 7d, 30d, all)"
+        )]
+        window: crate::costs::CostWindow,
+
+        #[arg(long, help = "Output machine-readable JSON")]
+        json: bool,
     },
 
     /// Manage global configuration
@@ -1517,6 +1540,7 @@ pub fn run() -> Result<()> {
             session,
             tab,
         } => command::dashboard::run(preview_size, diff, session, tab),
+        Commands::Costs { by, window, json } => command::costs::run(by, window, json),
         Commands::Config(args) => command::config::run(args),
         Commands::Claude { command } => match command {
             ClaudeCommands::Prune => prune_claude_config(),

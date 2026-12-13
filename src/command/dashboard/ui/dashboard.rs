@@ -20,6 +20,7 @@ use super::super::layout::{
     FOOTER_HELP_WIDTH, dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
 };
 use super::super::spinner::SPINNER_FRAMES;
+use super::costs::{render_costs_preview, render_costs_table};
 use super::format;
 use super::format::{format_git_status, format_pr_status, truncate};
 use super::theme::ThemePalette;
@@ -28,6 +29,7 @@ use super::worktree::{render_worktree_preview, render_worktree_table};
 fn tab_header_spans(
     active_tab: DashboardTab,
     has_usage_tab: bool,
+    has_costs_tab: bool,
     palette: &ThemePalette,
 ) -> Vec<Span<'static>> {
     let active_style = Style::default()
@@ -53,12 +55,21 @@ fn tab_header_spans(
         spans.push(Span::styled(" \u{2502} ", pipe_style));
         spans.push(Span::styled("Usage", tab_style(DashboardTab::Usage)));
     }
+    if has_costs_tab {
+        spans.push(Span::styled(" \u{2502} ", pipe_style));
+        spans.push(Span::styled("Costs", tab_style(DashboardTab::Costs)));
+    }
     spans
 }
 
 fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
     let rule_style = Style::default().fg(app.palette.border);
-    let tabs_spans = tab_header_spans(app.active_tab, app.has_usage_tab(), &app.palette);
+    let tabs_spans = tab_header_spans(
+        app.active_tab,
+        app.has_usage_tab(),
+        app.has_costs_tab(),
+        &app.palette,
+    );
     let rule = Line::from(Span::styled(
         "\u{2500}".repeat(area.width as usize),
         rule_style,
@@ -262,6 +273,12 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
             }
         }
         DashboardTab::Usage => render_usage_panel(f, app, outer[1]),
+        DashboardTab::Costs => {
+            render_costs_table(f, app, table_area);
+            if let Some(preview) = preview_area {
+                render_costs_preview(f, app, preview);
+            }
+        }
     }
 
     // Footer - show status message if active, otherwise mode-specific help
@@ -294,6 +311,7 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
                 }
             }
             DashboardTab::Usage => render_usage_footer_normal(f, app, footer_area),
+            DashboardTab::Costs => render_costs_footer_normal(f, app, footer_area),
         }
     }
     if remote_tip_drawn {
@@ -1156,7 +1174,9 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
             bold_text,
         ));
     }
-    let next_tab = DashboardTab::Worktrees.next(app.has_usage_tab()).label();
+    let next_tab = DashboardTab::Worktrees
+        .next(app.has_usage_tab(), app.has_costs_tab())
+        .label();
     items.push(footer_cmd("Tab", next_tab, dimmed, bold_text));
     items.push(footer_cmd("q", "Quit", dimmed, bold_text));
 
@@ -1169,17 +1189,43 @@ fn render_usage_footer_normal(f: &mut Frame, app: &App, area: Rect) {
     let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
     let pipe_style = Style::default().fg(p.border);
 
+    let next_tab = DashboardTab::Usage
+        .next(app.has_usage_tab(), app.has_costs_tab())
+        .label();
     let items = vec![
         footer_cmd("j/k", "Scroll", dimmed, bold_text),
         footer_cmd("PgUp/PgDn", "Page", dimmed, bold_text),
         footer_cmd("r", "Refresh", dimmed, bold_text),
-        footer_cmd("Tab", "Agents", dimmed, bold_text),
+        footer_cmd("Tab", next_tab, dimmed, bold_text),
         footer_cmd("q", "Quit", dimmed, bold_text),
     ];
 
     render_pinned_footer(f, area, &items, dimmed, bold_text, pipe_style);
 }
 
+fn render_costs_footer_normal(f: &mut Frame, app: &App, area: Rect) {
+    let p = &app.palette;
+    let dimmed = Style::default().fg(p.dimmed);
+    let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
+    let pipe_style = Style::default().fg(p.border);
+    let items = vec![
+        footer_cmd("j/k", "Select", dimmed, bold_text),
+        footer_cmd("PgUp/PgDn", "Detail", dimmed, bold_text),
+        footer_cmd("g", "Group", dimmed, bold_text),
+        footer_cmd("w", "Window", dimmed, bold_text),
+        footer_cmd("r", "Refresh", dimmed, bold_text),
+        footer_cmd(
+            "Tab",
+            DashboardTab::Costs
+                .next(app.has_usage_tab(), app.has_costs_tab())
+                .label(),
+            dimmed,
+            bold_text,
+        ),
+        footer_cmd("q", "Quit", dimmed, bold_text),
+    ];
+    render_pinned_footer(f, area, &items, dimmed, bold_text, pipe_style);
+}
 #[cfg(test)]
 mod tests {
     use ratatui::Terminal;
@@ -1249,12 +1295,17 @@ mod tests {
         }
     }
 
-    fn render_header_row(width: u16, active: DashboardTab, has_usage: bool) -> String {
+    fn render_header_row(
+        width: u16,
+        active: DashboardTab,
+        has_usage: bool,
+        has_costs: bool,
+    ) -> String {
         let palette = palette();
         let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
         terminal
             .draw(|f| {
-                let spans = tab_header_spans(active, has_usage, &palette);
+                let spans = tab_header_spans(active, has_usage, has_costs, &palette);
                 f.render_widget(Paragraph::new(Line::from(spans)), f.area());
             })
             .unwrap();
@@ -1264,13 +1315,28 @@ mod tests {
 
     #[test]
     fn tab_header_renders_only_tabs_with_and_without_usage() {
-        let without = render_header_row(60, DashboardTab::Agents, false);
+        let without = render_header_row(60, DashboardTab::Agents, false, false);
         assert_eq!(without, format!("  Agents \u{2502} Worktrees{:40}", ""));
 
-        let with = render_header_row(60, DashboardTab::Usage, true);
+        let with = render_header_row(60, DashboardTab::Usage, true, false);
         assert_eq!(
             with,
             format!("  Agents \u{2502} Worktrees \u{2502} Usage{:32}", "")
+        );
+
+        let with_costs = render_header_row(60, DashboardTab::Costs, true, true);
+        assert_eq!(
+            with_costs,
+            format!(
+                "  Agents \u{2502} Worktrees \u{2502} Usage \u{2502} Costs{:24}",
+                ""
+            )
+        );
+
+        let costs_only = render_header_row(60, DashboardTab::Costs, false, true);
+        assert_eq!(
+            costs_only,
+            format!("  Agents \u{2502} Worktrees \u{2502} Costs{:32}", "")
         );
     }
 

@@ -1,5 +1,6 @@
 //! TUI rendering logic for the dashboard.
 
+mod costs;
 mod dashboard;
 mod diff;
 mod format;

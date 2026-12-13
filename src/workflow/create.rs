@@ -227,6 +227,7 @@ fn create_impl(
                 window_token: options.window_token.clone(),
                 primary_window: options.primary_window,
                 label: options.label.clone(),
+                run_meta: options.run_meta.clone(),
                 resume_mode: options.resume_mode.clone(),
             };
             let file_only_prompt = if prompt_file_only { prompt } else { None };

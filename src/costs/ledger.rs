@@ -1,0 +1,774 @@
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use nix::fcntl::{Flock, FlockArg};
+use serde::{Deserialize, Serialize};
+use tracing::warn;
+
+use crate::agent_display::extract_project_name;
+use crate::git;
+use crate::state::AgentState;
+use crate::util::{normalize_path, write_atomic};
+use crate::workflow::find_worktree_root;
+
+use super::parse::{
+    RunMetaOverrides, normalize_harness, parse_iso8601_secs, parse_label_meta, resolve_run_meta,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunRecord {
+    pub id: String,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<PathBuf>,
+    pub worktree_path: PathBuf,
+    pub branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    pub started_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_status: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RunStartInput {
+    pub id: Option<String>,
+    pub project: String,
+    pub repo: Option<PathBuf>,
+    pub worktree_path: PathBuf,
+    pub branch: String,
+    pub handle: Option<String>,
+    pub label: Option<String>,
+    pub agent_command: Option<String>,
+    pub overrides: RunMetaOverrides,
+    pub started_at: u64,
+}
+
+struct LedgerLock {
+    _lock: Flock<File>,
+}
+
+impl LedgerLock {
+    fn acquire(base_path: &Path) -> Result<Self> {
+        fs::create_dir_all(base_path)
+            .with_context(|| format!("Failed to create state dir {}", base_path.display()))?;
+        let path = base_path.join("runs.lock");
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .with_context(|| format!("Failed to open run ledger lock {}", path.display()))?;
+        let lock = Flock::lock(file, FlockArg::LockExclusive)
+            .map_err(|(_file, errno)| errno)
+            .with_context(|| format!("Failed to lock run ledger {}", path.display()))?;
+        Ok(Self { _lock: lock })
+    }
+}
+
+pub struct RunLedger {
+    base_path: PathBuf,
+}
+
+impl RunLedger {
+    pub fn open_default() -> Result<Self> {
+        Ok(Self {
+            base_path: crate::xdg::state_dir()?,
+        })
+    }
+
+    pub fn at(base_path: PathBuf) -> Self {
+        Self { base_path }
+    }
+
+    pub fn runs_path(&self) -> PathBuf {
+        self.base_path.join("runs.jsonl")
+    }
+
+    fn backfill_marker_path(&self) -> PathBuf {
+        self.base_path.join(".runs-backfilled")
+    }
+
+    pub fn load(&self) -> Result<Vec<RunRecord>> {
+        read_runs_file(&self.runs_path())
+    }
+
+    pub fn record_start(&self, input: RunStartInput) -> Result<RunRecord> {
+        let _lock = LedgerLock::acquire(&self.base_path)?;
+        let mut runs = read_runs_file(&self.runs_path())?;
+        let worktree_path = canonical_ledger_path(&input.worktree_path);
+        let repo = input.repo.as_deref().map(canonical_ledger_path);
+
+        for existing in &mut runs {
+            if existing.ended_at.is_none() && existing.worktree_path == worktree_path {
+                existing.ended_at = Some(input.started_at.max(existing.started_at));
+            }
+        }
+
+        let parsed = resolve_run_meta(
+            input.agent_command.as_deref(),
+            input.label.as_deref(),
+            &input.overrides,
+        );
+        let record = RunRecord {
+            id: input.id.unwrap_or_else(new_run_id),
+            project: input.project,
+            repo,
+            worktree_path,
+            branch: input.branch,
+            handle: input.handle,
+            label: input.label,
+            agent_command: input.agent_command,
+            harness: parsed.harness,
+            model: parsed.model,
+            effort: parsed.effort,
+            agent: parsed.agent,
+            started_at: input.started_at,
+            ended_at: None,
+            last_status: None,
+        };
+        runs.push(record.clone());
+        write_runs_file(&self.runs_path(), &runs)?;
+        Ok(record)
+    }
+
+    pub fn record_status(
+        &self,
+        workdir: &Path,
+        status: &str,
+        harness_hint: Option<&str>,
+        label_hint: Option<&str>,
+    ) -> Result<bool> {
+        let _lock = LedgerLock::acquire(&self.base_path)?;
+        let mut runs = read_runs_file(&self.runs_path())?;
+        let canon = canonical_ledger_path(workdir);
+        let Some(index) = find_open_run_index(&runs, &canon) else {
+            return Ok(false);
+        };
+
+        let run = &mut runs[index];
+        let mut changed = false;
+        if run.last_status.as_deref() != Some(status) {
+            run.last_status = Some(status.to_string());
+            changed = true;
+        }
+        if run.harness.is_none()
+            && let Some(harness) = harness_hint.and_then(normalize_harness)
+        {
+            run.harness = Some(harness);
+            changed = true;
+        }
+        if run.label.is_none()
+            && let Some(label) = label_hint.map(str::trim).filter(|s| !s.is_empty())
+        {
+            run.label = Some(label.to_string());
+            let from_label = parse_label_meta(label);
+            if run.agent.is_none() {
+                run.agent = from_label.agent;
+            }
+            if run.model.is_none() {
+                run.model = from_label.model;
+            }
+            if run.effort.is_none() {
+                run.effort = from_label.effort;
+            }
+            changed = true;
+        }
+
+        if changed {
+            write_runs_file(&self.runs_path(), &runs)?;
+        }
+        Ok(changed)
+    }
+
+    pub fn record_end(
+        &self,
+        workdir: &Path,
+        ended_at: u64,
+        final_status: Option<&str>,
+    ) -> Result<bool> {
+        let _lock = LedgerLock::acquire(&self.base_path)?;
+        let mut runs = read_runs_file(&self.runs_path())?;
+        let canon = canonical_ledger_path(workdir);
+        let Some(index) = find_open_run_index(&runs, &canon) else {
+            return Ok(false);
+        };
+
+        let run = &mut runs[index];
+        run.ended_at = Some(ended_at.max(run.started_at));
+        if let Some(status) = final_status {
+            run.last_status = Some(status.to_string());
+        }
+        write_runs_file(&self.runs_path(), &runs)?;
+        Ok(true)
+    }
+
+    pub fn backfill_once(
+        &self,
+        live_agents: &[AgentState],
+        fleet_route_path: Option<&Path>,
+    ) -> Result<usize> {
+        let _lock = LedgerLock::acquire(&self.base_path)?;
+        let marker = self.backfill_marker_path();
+        if marker.exists() {
+            return Ok(0);
+        }
+
+        let mut runs = read_runs_file(&self.runs_path())?;
+        let before = runs.len();
+
+        if let Some(path) = fleet_route_path {
+            import_fleet_route_workers(path, &mut runs);
+        }
+        import_live_agents(live_agents, &mut runs);
+
+        let added = runs.len().saturating_sub(before);
+        if added > 0 || !self.runs_path().exists() {
+            write_runs_file(&self.runs_path(), &runs)?;
+        }
+        write_atomic(&marker, b"1\n")?;
+        Ok(added)
+    }
+}
+
+pub fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn canonical_ledger_path(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| normalize_path(path))
+}
+
+pub fn default_fleet_route_path() -> Option<PathBuf> {
+    let state_base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|val| !val.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| home::home_dir().map(|h| h.join(".local/state")))?;
+    Some(state_base.join("dotagents").join("fleet-route.json"))
+}
+
+pub fn record_run_start_best_effort(input: RunStartInput) {
+    #[cfg(test)]
+    if std::env::var_os("XDG_STATE_HOME").is_none() {
+        return;
+    }
+    let result = RunLedger::open_default().and_then(|ledger| ledger.record_start(input));
+    if let Err(error) = result {
+        warn!(%error, "failed to record run start in ledger");
+    }
+}
+
+pub fn record_run_end_best_effort(workdir: &Path, final_status: Option<&str>) {
+    #[cfg(test)]
+    if std::env::var_os("XDG_STATE_HOME").is_none() {
+        return;
+    }
+    let result = RunLedger::open_default()
+        .and_then(|ledger| ledger.record_end(workdir, now_unix_secs(), final_status));
+    if let Err(error) = result {
+        warn!(%error, "failed to record run end in ledger");
+    }
+}
+
+pub fn record_run_status_at_best_effort(
+    state_base: &Path,
+    workdir: &Path,
+    status: &str,
+    harness_hint: Option<&str>,
+    label_hint: Option<&str>,
+) {
+    let ledger = RunLedger::at(state_base.to_path_buf());
+    if let Err(error) = ledger.record_status(workdir, status, harness_hint, label_hint) {
+        warn!(%error, "failed to record run status in ledger");
+    }
+}
+
+pub fn record_run_end_at_best_effort(
+    state_base: &Path,
+    workdir: &Path,
+    ended_at: u64,
+    final_status: Option<&str>,
+) {
+    let ledger = RunLedger::at(state_base.to_path_buf());
+    if let Err(error) = ledger.record_end(workdir, ended_at, final_status) {
+        warn!(%error, "failed to record run end in ledger");
+    }
+}
+
+fn new_run_id() -> String {
+    let mut bytes = [0u8; 8];
+    if getrandom::fill(&mut bytes).is_err() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let fallback = (nanos as u64) ^ u64::from(std::process::id());
+        bytes = fallback.to_le_bytes();
+    }
+    let rand_hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{:x}-{rand_hex}", now_unix_secs())
+}
+
+fn find_open_run_index(runs: &[RunRecord], canon_workdir: &Path) -> Option<usize> {
+    runs.iter()
+        .enumerate()
+        .filter(|(_, run)| run.ended_at.is_none() && canon_workdir.starts_with(&run.worktree_path))
+        .max_by_key(|(_, run)| (run.worktree_path.components().count(), run.started_at))
+        .map(|(index, _)| index)
+}
+
+fn read_runs_file(path: &Path) -> Result<Vec<RunRecord>> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("Failed to read run ledger {}", path.display()));
+        }
+    };
+
+    let mut ordered_ids: Vec<String> = Vec::new();
+    let mut by_id: HashMap<String, RunRecord> = HashMap::new();
+
+    for (line_no, raw_line) in content.lines().enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<RunRecord>(trimmed) {
+            Ok(mut record) => {
+                record.worktree_path = normalize_path(&record.worktree_path);
+                if !by_id.contains_key(&record.id) {
+                    ordered_ids.push(record.id.clone());
+                }
+                by_id.insert(record.id.clone(), record);
+            }
+            Err(error) => {
+                warn!(path = %path.display(), line = line_no + 1, %error, "skipping malformed ledger line");
+            }
+        }
+    }
+
+    Ok(ordered_ids
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id))
+        .collect())
+}
+
+fn write_runs_file(path: &Path, runs: &[RunRecord]) -> Result<()> {
+    let mut out = String::new();
+    for run in runs {
+        let line = serde_json::to_string(run).context("Failed to serialize run record")?;
+        out.push_str(&line);
+        out.push('\n');
+    }
+    write_atomic(path, out.as_bytes())
+}
+
+#[derive(Debug, Deserialize)]
+struct FleetRouteState {
+    #[serde(default)]
+    workers: FleetWorkersField,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(untagged)]
+enum FleetWorkersField {
+    #[default]
+    Empty,
+    Map(HashMap<String, FleetRouteWorker>),
+    List(Vec<FleetRouteWorker>),
+}
+
+impl FleetWorkersField {
+    fn into_vec(self) -> Vec<(Option<String>, FleetRouteWorker)> {
+        match self {
+            FleetWorkersField::Empty => Vec::new(),
+            FleetWorkersField::Map(map) => {
+                let mut pairs: Vec<_> = map.into_iter().map(|(k, v)| (Some(k), v)).collect();
+                pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                pairs
+            }
+            FleetWorkersField::List(list) => list.into_iter().map(|v| (None, v)).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct FleetRouteWorker {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    repo: Option<PathBuf>,
+    #[serde(default)]
+    path: Option<PathBuf>,
+    #[serde(default)]
+    branch: Option<String>,
+    #[serde(default)]
+    harness: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default, rename = "spawnedAt")]
+    spawned_at: Option<String>,
+}
+
+fn import_fleet_route_workers(path: &Path, runs: &mut Vec<RunRecord>) {
+    let Ok(content) = fs::read_to_string(path) else {
+        return;
+    };
+    let parsed: FleetRouteState = match serde_json::from_str(&content) {
+        Ok(state) => state,
+        Err(error) => {
+            warn!(path = %path.display(), %error, "failed to parse fleet-route.json during backfill");
+            return;
+        }
+    };
+
+    for (key, worker) in parsed.workers.into_vec() {
+        let Some(raw_path) = worker.path.filter(|p| !p.as_os_str().is_empty()) else {
+            continue;
+        };
+        let worktree_path = canonical_ledger_path(&raw_path);
+        let started_at = worker
+            .spawned_at
+            .as_deref()
+            .and_then(parse_iso8601_secs)
+            .unwrap_or_else(now_unix_secs);
+
+        if has_matching_run(runs, &worktree_path, started_at) {
+            continue;
+        }
+
+        let project = worker
+            .project
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| extract_project_name(&worktree_path));
+        let branch = worker
+            .branch
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| worker.name.clone())
+            .unwrap_or_else(|| fallback_dir_name(&worktree_path));
+        let harness = worker
+            .harness
+            .as_deref()
+            .and_then(|h| normalize_harness(h).or_else(|| Some(h.to_string())));
+        let agent = worker
+            .agent
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| worker.role.filter(|s| !s.trim().is_empty()));
+        let key_slug = key
+            .or_else(|| worker.name.clone())
+            .unwrap_or_else(|| branch.clone());
+
+        runs.push(RunRecord {
+            id: format!("fleet:{key_slug}:{started_at}"),
+            project,
+            repo: worker.repo.as_deref().map(canonical_ledger_path),
+            worktree_path,
+            branch,
+            handle: worker.name,
+            label: None,
+            agent_command: None,
+            harness,
+            model: worker.model.filter(|s| !s.trim().is_empty()),
+            effort: worker.effort.filter(|s| !s.trim().is_empty()),
+            agent,
+            started_at,
+            ended_at: None,
+            last_status: None,
+        });
+    }
+}
+
+fn import_live_agents(live_agents: &[AgentState], runs: &mut Vec<RunRecord>) {
+    for state in live_agents {
+        if state.remote.is_some() {
+            continue;
+        }
+        let root = find_worktree_root(&state.workdir).unwrap_or_else(|| state.workdir.clone());
+        let worktree_path = canonical_ledger_path(&root);
+        let started_at = state
+            .activity_ts
+            .or(state.status_ts)
+            .unwrap_or(state.updated_ts);
+        let status = state.status.map(|s| s.name().to_string());
+        let label = state.label.clone();
+        let label_meta = label.as_deref().map(parse_label_meta).unwrap_or_default();
+        let harness = state
+            .agent_kind
+            .as_deref()
+            .and_then(normalize_harness)
+            .or_else(|| normalize_harness(&state.command));
+
+        if let Some(existing) = runs
+            .iter_mut()
+            .rev()
+            .find(|run| run.ended_at.is_none() && run.worktree_path == worktree_path)
+        {
+            if existing.last_status.is_none() {
+                existing.last_status = status;
+            }
+            if existing.label.is_none() {
+                existing.label = label;
+            }
+            if existing.harness.is_none() {
+                existing.harness = harness;
+            }
+            if existing.agent.is_none() {
+                existing.agent = label_meta.agent;
+            }
+            if existing.model.is_none() {
+                existing.model = label_meta.model;
+            }
+            if existing.effort.is_none() {
+                existing.effort = label_meta.effort;
+            }
+            continue;
+        }
+
+        let project = git::project_identity(&worktree_path)
+            .0
+            .unwrap_or_else(|| extract_project_name(&worktree_path));
+        let repo = git::get_main_worktree_root_in(Some(&worktree_path))
+            .ok()
+            .map(|p| canonical_ledger_path(&p));
+        let branch = git::worktree_branch_in(&worktree_path, &worktree_path)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| fallback_dir_name(&worktree_path));
+        let handle = worktree_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+
+        runs.push(RunRecord {
+            id: format!("live:{}:{started_at}", state.pane_key.pane_id),
+            project,
+            repo,
+            worktree_path,
+            branch,
+            handle,
+            label,
+            agent_command: None,
+            harness,
+            model: label_meta.model,
+            effort: label_meta.effort,
+            agent: label_meta.agent,
+            started_at,
+            ended_at: None,
+            last_status: status,
+        });
+    }
+}
+
+fn has_matching_run(runs: &[RunRecord], worktree_path: &Path, started_at: u64) -> bool {
+    runs.iter().any(|run| {
+        run.worktree_path == worktree_path
+            && (run.ended_at.is_none() || run.started_at.abs_diff(started_at) <= 120)
+    })
+}
+
+fn fallback_dir_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::multiplexer::AgentStatus;
+    use crate::state::PaneKey;
+
+    fn sample_agent(
+        workdir: PathBuf,
+        label: Option<&str>,
+        status: Option<AgentStatus>,
+    ) -> AgentState {
+        AgentState {
+            pane_key: PaneKey {
+                backend: "tmux".into(),
+                instance: "default".into(),
+                pane_id: "%7".into(),
+            },
+            workdir,
+            status,
+            status_ts: Some(1_700_000_200),
+            activity_ts: Some(1_700_000_100),
+            pane_title: None,
+            pane_pid: 42,
+            command: "claude".into(),
+            updated_ts: 1_700_000_300,
+            window_name: Some("wm-feat".into()),
+            session_name: Some("main".into()),
+            boot_id: Some("1:1".into()),
+            agent_kind: Some("claude".into()),
+            label: label.map(str::to_string),
+            agent_session_id: None,
+            prompt: None,
+            waiting_reason: None,
+            remote: None,
+            status_token: None,
+        }
+    }
+
+    #[test]
+    fn records_start_status_end_and_closes_reused_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+        let wt = dir.path().join("repo__worktrees/feat-a");
+        fs::create_dir_all(&wt).unwrap();
+
+        let first = ledger
+            .record_start(RunStartInput {
+                id: Some("run-1".into()),
+                project: "repo".into(),
+                repo: Some(dir.path().join("repo")),
+                worktree_path: wt.clone(),
+                branch: "feat/a".into(),
+                handle: Some("feat-a".into()),
+                label: Some("developer · sonnet/medium".into()),
+                agent_command: Some("claude --model sonnet --effort medium".into()),
+                overrides: RunMetaOverrides::default(),
+                started_at: 1000,
+            })
+            .unwrap();
+        assert_eq!(first.harness.as_deref(), Some("claude-code"));
+        assert_eq!(first.model.as_deref(), Some("sonnet"));
+        assert_eq!(first.effort.as_deref(), Some("medium"));
+        assert_eq!(first.agent.as_deref(), Some("developer"));
+
+        let sub = wt.join("src");
+        fs::create_dir_all(&sub).unwrap();
+        assert!(ledger.record_status(&sub, "working", None, None).unwrap());
+        assert!(!ledger.record_status(&sub, "working", None, None).unwrap());
+
+        let second = ledger
+            .record_start(RunStartInput {
+                id: Some("run-2".into()),
+                project: "repo".into(),
+                repo: Some(dir.path().join("repo")),
+                worktree_path: wt.clone(),
+                branch: "feat/a".into(),
+                handle: Some("feat-a".into()),
+                label: Some("reviewer · opus/high".into()),
+                agent_command: Some("claude --model opus --effort high".into()),
+                overrides: RunMetaOverrides::default(),
+                started_at: 2000,
+            })
+            .unwrap();
+        assert_eq!(second.agent.as_deref(), Some("reviewer"));
+
+        assert!(ledger.record_end(&wt, 2500, Some("done")).unwrap());
+
+        let runs = ledger.load().unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].id, "run-1");
+        assert_eq!(runs[0].ended_at, Some(2000));
+        assert_eq!(runs[0].last_status.as_deref(), Some("working"));
+        assert_eq!(runs[1].id, "run-2");
+        assert_eq!(runs[1].ended_at, Some(2500));
+        assert_eq!(runs[1].last_status.as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn backfills_once_from_fleet_route_and_live_agents_without_modifying_fleet_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+        let wt_fleet = dir.path().join("proj__worktrees/task-1");
+        let wt_live = dir.path().join("proj__worktrees/task-2");
+        fs::create_dir_all(&wt_fleet).unwrap();
+        fs::create_dir_all(&wt_live).unwrap();
+
+        let fleet_path = dir.path().join("fleet-route.json");
+        let fleet_json = serde_json::json!({
+            "workers": {
+                "proj:task-1": {
+                    "name": "task-1",
+                    "project": "proj",
+                    "repo": dir.path().join("proj"),
+                    "path": wt_fleet,
+                    "branch": "feat/task-1",
+                    "harness": "claude-code",
+                    "model": "sonnet",
+                    "effort": "medium",
+                    "agent": "developer",
+                    "role": "implement",
+                    "spawnedAt": "2026-12-12T10:00:00Z"
+                }
+            }
+        });
+        let fleet_bytes = serde_json::to_string_pretty(&fleet_json).unwrap();
+        fs::write(&fleet_path, &fleet_bytes).unwrap();
+
+        let live = vec![
+            sample_agent(
+                wt_fleet.clone(),
+                Some("developer · sonnet/medium"),
+                Some(AgentStatus::Working),
+            ),
+            sample_agent(
+                wt_live.clone(),
+                Some("reviewer · opus/high"),
+                Some(AgentStatus::Done),
+            ),
+        ];
+
+        let added = ledger.backfill_once(&live, Some(&fleet_path)).unwrap();
+        assert_eq!(added, 2);
+
+        let added_again = ledger.backfill_once(&live, Some(&fleet_path)).unwrap();
+        assert_eq!(added_again, 0);
+
+        assert_eq!(fs::read_to_string(&fleet_path).unwrap(), fleet_bytes);
+
+        let runs = ledger.load().unwrap();
+        assert_eq!(runs.len(), 2);
+        let fleet_run = runs.iter().find(|r| r.branch == "feat/task-1").unwrap();
+        assert_eq!(fleet_run.project, "proj");
+        assert_eq!(fleet_run.agent.as_deref(), Some("developer"));
+        assert_eq!(fleet_run.harness.as_deref(), Some("claude-code"));
+        assert_eq!(fleet_run.model.as_deref(), Some("sonnet"));
+        assert_eq!(fleet_run.effort.as_deref(), Some("medium"));
+        assert_eq!(fleet_run.last_status.as_deref(), Some("working"));
+
+        let live_run = runs
+            .iter()
+            .find(|r| r.worktree_path == canonical_ledger_path(&wt_live))
+            .unwrap();
+        assert_eq!(live_run.agent.as_deref(), Some("reviewer"));
+        assert_eq!(live_run.model.as_deref(), Some("opus"));
+        assert_eq!(live_run.effort.as_deref(), Some("high"));
+        assert_eq!(live_run.last_status.as_deref(), Some("done"));
+    }
+}

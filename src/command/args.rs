@@ -63,6 +63,13 @@ pub struct SetupFlags {
     /// (e.g. "developer · sonnet/medium"). tmux only.
     #[arg(long, value_name = "TEXT")]
     pub label: Option<String>,
+
+    #[arg(
+        long = "meta",
+        value_name = "KEY=VALUE",
+        help = "Explicit run metadata overrides for the cost ledger (KEY=VALUE: agent, harness, model, effort)"
+    )]
+    pub meta: Vec<String>,
 }
 
 #[derive(clap::Args, Debug)]

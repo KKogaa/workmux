@@ -293,6 +293,51 @@ pub struct DashboardConfig {
     pub status_timeout: Option<u64>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct CostsConfig {
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub interval: Option<u64>,
+    #[serde(default)]
+    pub timeout: Option<u64>,
+    #[serde(default)]
+    pub output_limit_bytes: Option<u64>,
+    #[serde(default)]
+    pub stderr_limit_bytes: Option<u64>,
+    #[serde(default)]
+    pub poll_interval_ms: Option<u64>,
+}
+
+impl CostsConfig {
+    pub fn command(&self) -> Option<&str> {
+        self.command
+            .as_deref()
+            .map(str::trim)
+            .filter(|cmd| !cmd.is_empty())
+    }
+
+    pub fn interval(&self) -> u64 {
+        self.interval.unwrap_or(60).max(5)
+    }
+
+    pub fn timeout(&self) -> u64 {
+        self.timeout.unwrap_or(10).max(1)
+    }
+
+    pub fn output_limit_bytes(&self) -> u64 {
+        self.output_limit_bytes.unwrap_or(4 * 1024 * 1024).max(1)
+    }
+
+    pub fn stderr_limit_bytes(&self) -> u64 {
+        self.stderr_limit_bytes.unwrap_or(4 * 1024).max(1)
+    }
+
+    pub fn poll_interval_ms(&self) -> u64 {
+        self.poll_interval_ms.unwrap_or(10).max(1)
+    }
+}
+
 /// Turn-end approval detection. With no `patterns`, nothing changes.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct ApprovalConfig {
@@ -1082,6 +1127,9 @@ pub struct Config {
     /// Detection of agents that end a turn by asking for approval
     #[serde(default)]
     pub approval: ApprovalConfig,
+
+    #[serde(default)]
+    pub costs: CostsConfig,
 
     /// Whether to use nerdfont icons (None = prompt user on first run)
     #[serde(default)]
@@ -3467,6 +3515,24 @@ impl Config {
             approve_text: project.approval.approve_text.or(self.approval.approve_text),
         };
 
+        merged.costs = CostsConfig {
+            command: project.costs.command.or(self.costs.command),
+            interval: project.costs.interval.or(self.costs.interval),
+            timeout: project.costs.timeout.or(self.costs.timeout),
+            output_limit_bytes: project
+                .costs
+                .output_limit_bytes
+                .or(self.costs.output_limit_bytes),
+            stderr_limit_bytes: project
+                .costs
+                .stderr_limit_bytes
+                .or(self.costs.stderr_limit_bytes),
+            poll_interval_ms: project
+                .costs
+                .poll_interval_ms
+                .or(self.costs.poll_interval_ms),
+        };
+
         // Sidebar config: per-field override
         merged.sidebar = SidebarConfig {
             views: self.sidebar.views.clone(),
@@ -4048,6 +4114,7 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   usage_interval: 60 # seconds between runs (minimum 5)
 #   usage_timeout: 10 # seconds before a run is killed
 
+
 #-------------------------------------------------------------------------------
 # Approval detection
 #-------------------------------------------------------------------------------
@@ -4457,6 +4524,46 @@ mod tests {
             global.merge(project_disable).dashboard.usage_command(),
             None
         );
+    }
+
+    #[test]
+    fn costs_config_defaults_parses_and_merges() {
+        let default_cfg = Config::default();
+        assert_eq!(default_cfg.costs.command(), None);
+        assert_eq!(default_cfg.costs.interval(), 60);
+        assert_eq!(default_cfg.costs.timeout(), 10);
+        assert_eq!(default_cfg.costs.output_limit_bytes(), 4 * 1024 * 1024);
+        assert_eq!(default_cfg.costs.stderr_limit_bytes(), 4 * 1024);
+        assert_eq!(default_cfg.costs.poll_interval_ms(), 10);
+
+        let global: Config = serde_yaml::from_str(
+            "costs:\n  command: toktop cost --json\n  interval: 2\n  timeout: 0\n  output_limit_bytes: 512\n  stderr_limit_bytes: 1024\n  poll_interval_ms: 15\n",
+        )
+        .unwrap();
+        assert_eq!(global.costs.command(), Some("toktop cost --json"));
+        assert_eq!(global.costs.interval(), 5);
+        assert_eq!(global.costs.timeout(), 1);
+        assert_eq!(global.costs.output_limit_bytes(), 512);
+        assert_eq!(global.costs.stderr_limit_bytes(), 1024);
+        assert_eq!(global.costs.poll_interval_ms(), 15);
+
+        let project: Config =
+            serde_yaml::from_str("costs:\n  timeout: 20\n  output_limit_bytes: 2048\n").unwrap();
+        let merged = global.clone().merge(project).costs;
+        assert_eq!(merged.command(), Some("toktop cost --json"));
+        assert_eq!(merged.interval(), 5);
+        assert_eq!(merged.timeout(), 20);
+        assert_eq!(merged.output_limit_bytes(), 2048);
+        assert_eq!(merged.stderr_limit_bytes(), 1024);
+        assert_eq!(merged.poll_interval_ms(), 15);
+
+        let disable: Config = serde_yaml::from_str("costs:\n  command: '  '\n").unwrap();
+        assert_eq!(global.merge(disable).costs.command(), None);
+        let minimum: Config =
+            serde_yaml::from_str("costs:\n  output_limit_bytes: 0\n  poll_interval_ms: 0\n")
+                .unwrap();
+        assert_eq!(minimum.costs.output_limit_bytes(), 1);
+        assert_eq!(minimum.costs.poll_interval_ms(), 1);
     }
 
     #[test]

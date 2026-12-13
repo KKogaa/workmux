@@ -367,6 +367,25 @@ pub fn setup_environment(
         mux.zoom_pane(zoom_id)?;
     }
 
+    let project = project_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::agent_display::extract_project_name(worktree_path));
+    let recorded_agent_cmd = resolve_recorded_agent_command(&all_resolved_panes, config, agent);
+    crate::costs::record_run_start_best_effort(crate::costs::RunStartInput {
+        id: None,
+        project,
+        repo: Some(project_root.to_path_buf()),
+        worktree_path: worktree_path.to_path_buf(),
+        branch: branch_name.to_string(),
+        handle: Some(handle.to_string()),
+        label: options.label.clone(),
+        agent_command: recorded_agent_cmd,
+        overrides: options.run_meta.clone(),
+        started_at: crate::costs::now_unix_secs(),
+    });
+
     Ok(CreateResult {
         worktree_path: worktree_path.to_path_buf(),
         branch_name: branch_name.to_string(),
@@ -448,6 +467,21 @@ fn resolve_effective_agent(config: &config::Config, cli_agent: Option<&str>) -> 
                 .unwrap_or_else(|| agent.to_string())
         })
         .or_else(|| config.agent.clone())
+}
+
+fn resolve_recorded_agent_command(
+    panes: &[config::PaneConfig],
+    config: &config::Config,
+    cli_agent: Option<&str>,
+) -> Option<String> {
+    if let Some(effective) = resolve_effective_agent(config, cli_agent) {
+        return Some(effective);
+    }
+    panes
+        .iter()
+        .filter_map(|pane| pane.command.as_deref())
+        .find(|cmd| crate::multiplexer::agent::is_known_agent(cmd))
+        .map(str::to_string)
 }
 
 fn pane_runs_agent(command: &str, agent_command: &str, agent_type: Option<&str>) -> bool {
@@ -830,6 +864,7 @@ mod tests {
     fn make_options_with_prompt(run_pane_commands: bool) -> crate::workflow::types::SetupOptions {
         crate::workflow::types::SetupOptions {
             label: None,
+            run_meta: crate::costs::RunMetaOverrides::default(),
             run_hooks: true,
             run_file_ops: true,
             run_pane_commands,

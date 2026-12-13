@@ -22,6 +22,11 @@ pub enum Action {
     // Tab switching
     SwitchTab,
     RefreshUsage,
+    RefreshCosts,
+    CycleCostsGroupBy,
+    CycleCostsWindow,
+    CostsNext,
+    CostsPrevious,
 
     // Dashboard commands
     CycleColorScheme,
@@ -146,6 +151,9 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                 DashboardTab::Usage => {
                     app.should_quit = true;
                 }
+                DashboardTab::Costs => {
+                    app.should_quit = true;
+                }
             }
             false
         }
@@ -267,6 +275,26 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             app.refresh_usage_now();
             false
         }
+        Action::RefreshCosts => {
+            app.refresh_costs_now();
+            false
+        }
+        Action::CycleCostsGroupBy => {
+            app.cycle_costs_group_by();
+            false
+        }
+        Action::CycleCostsWindow => {
+            app.cycle_costs_window();
+            false
+        }
+        Action::CostsNext => {
+            app.costs_next();
+            false
+        }
+        Action::CostsPrevious => {
+            app.costs_previous();
+            false
+        }
 
         // Worktree view
         Action::WorktreeNext => {
@@ -320,6 +348,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                 DashboardTab::Agents => app.filter_active = true,
                 DashboardTab::Worktrees => app.worktree_filter_active = true,
                 DashboardTab::Usage => {}
+                DashboardTab::Costs => {}
             }
             false
         }
@@ -328,6 +357,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                 DashboardTab::Agents => app.filter_active = false,
                 DashboardTab::Worktrees => app.worktree_filter_active = false,
                 DashboardTab::Usage => {}
+                DashboardTab::Costs => {}
             }
             false
         }
@@ -345,6 +375,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.trigger_worktree_refetch();
                 }
                 DashboardTab::Usage => {}
+                DashboardTab::Costs => {}
             }
             false
         }
@@ -360,6 +391,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.trigger_worktree_refetch();
                 }
                 DashboardTab::Usage => {}
+                DashboardTab::Costs => {}
             }
             false
         }
@@ -375,6 +407,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.trigger_worktree_refetch();
                 }
                 DashboardTab::Usage => {}
+                DashboardTab::Costs => {}
             }
             false
         }
@@ -521,7 +554,20 @@ fn scroll_active_view(app: &mut App, direction: ScrollDirection) {
         ViewMode::Dashboard if app.active_tab == DashboardTab::Usage => {
             scroll_usage_view(&mut app.usage, direction);
         }
+        ViewMode::Dashboard if app.active_tab == DashboardTab::Costs => {
+            scroll_costs_view(&mut app.costs, direction);
+        }
         ViewMode::Dashboard => {}
+    }
+}
+
+fn scroll_costs_view(costs: &mut super::app::costs::CostsState, direction: ScrollDirection) {
+    let page = costs.detail_viewport_height as usize;
+    match direction {
+        ScrollDirection::Up => costs.scroll_detail_up(1),
+        ScrollDirection::Down => costs.scroll_detail_down(1),
+        ScrollDirection::PageUp => costs.scroll_detail_up(page),
+        ScrollDirection::PageDown => costs.scroll_detail_down(page),
     }
 }
 
@@ -678,6 +724,8 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
             PaletteCommand {
                 label: if app.has_usage_tab() {
                     "Switch to usage"
+                } else if app.has_costs_tab() {
+                    "Switch to costs"
                 } else {
                     "Switch to agents"
                 },
@@ -757,7 +805,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 action: Action::Quit,
             },
             PaletteCommand {
-                label: "Switch to agents",
+                label: if app.has_costs_tab() {
+                    "Switch to costs"
+                } else {
+                    "Switch to agents"
+                },
                 key_hint: "Tab",
                 action: Action::SwitchTab,
             },
@@ -765,6 +817,43 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 label: "Refresh usage",
                 key_hint: "r",
                 action: Action::RefreshUsage,
+            },
+            PaletteCommand {
+                label: "Cycle theme",
+                key_hint: "T",
+                action: Action::CycleColorScheme,
+            },
+        ],
+        Context::CostsNormal => vec![
+            PaletteCommand {
+                label: "Show help",
+                key_hint: "?",
+                action: Action::ShowHelp,
+            },
+            PaletteCommand {
+                label: "Quit",
+                key_hint: "q",
+                action: Action::Quit,
+            },
+            PaletteCommand {
+                label: "Switch view",
+                key_hint: "Tab",
+                action: Action::SwitchTab,
+            },
+            PaletteCommand {
+                label: "Cycle grouping",
+                key_hint: "g",
+                action: Action::CycleCostsGroupBy,
+            },
+            PaletteCommand {
+                label: "Cycle time window",
+                key_hint: "w",
+                action: Action::CycleCostsWindow,
+            },
+            PaletteCommand {
+                label: "Refresh costs",
+                key_hint: "r",
+                action: Action::RefreshCosts,
             },
             PaletteCommand {
                 label: "Cycle theme",

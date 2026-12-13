@@ -56,6 +56,24 @@ The command runs through `sh -c` on a background thread, at most once at a time,
 
 The older `status_command`, `status_interval`, and `status_timeout` options are deprecated and kept as fallbacks for the Usage tab when the corresponding `usage_*` keys are unset.
 
+## Costs tab
+
+Set the top-level `costs.command` to show token usage and estimated costs for recorded agent runs. The command must print the `toktop cost --json` schema:
+
+```yaml
+costs:
+  command: toktop cost --json
+  interval: 60
+  timeout: 10
+  output_limit_bytes: 4194304
+  stderr_limit_bytes: 4096
+  poll_interval_ms: 10
+```
+
+The **Costs** tab appears after the other enabled dashboard tabs. Runs are recorded in the workmux state directory and remain available after their worktrees are removed. The configured command runs in the background with the `timeout` limit, so a slow or failing command does not block the dashboard. `output_limit_bytes`, `stderr_limit_bytes`, and `poll_interval_ms` bound output capture and process polling; their defaults are shown above. Press `r` to refresh, `g` to cycle between runs and totals by task, project, agent, model, or effort, and `w` to cycle the 24-hour, 7-day, 30-day, and all-time windows. Select a row to see its subagent breakdown in the preview.
+
+Unknown model pricing is shown as `n/a`; missing usage is shown as zero tokens. See the [`costs` command reference](/reference/commands/costs/) for CLI output and options.
+
 ## Input mode exit key
 
 `input_exit_key` accepts `Esc` (the default) or `Ctrl+<letter>` (`a`–`z`), case-insensitively. For example, to exit input mode with `Ctrl+q` and send `Esc` to the agent:

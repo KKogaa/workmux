@@ -400,6 +400,10 @@ impl StateStore {
         Ok(Self { base_path })
     }
 
+    pub(crate) fn base_path(&self) -> &Path {
+        &self.base_path
+    }
+
     /// Path to agents directory.
     fn agents_dir(&self) -> PathBuf {
         self.base_path.join("agents")
@@ -1561,6 +1565,14 @@ impl StateStore {
                     } else {
                         info!(pane_id, "reconcile: agent pane no longer exists");
                         if prune_stale {
+                            if state.remote.is_none() {
+                                crate::costs::record_run_end_at_best_effort(
+                                    &self.base_path,
+                                    &state.workdir,
+                                    crate::costs::now_unix_secs(),
+                                    state.status.map(crate::multiplexer::AgentStatus::name),
+                                );
+                            }
                             self.delete_agent(&state.pane_key)?;
                             let _ = mux.clear_status(&state.pane_key.pane_id);
                         }
@@ -1582,6 +1594,14 @@ impl StateStore {
                             "reconcile: pane PID changed (pane ID recycled)"
                         );
                         if prune_stale {
+                            if state.remote.is_none() {
+                                crate::costs::record_run_end_at_best_effort(
+                                    &self.base_path,
+                                    &state.workdir,
+                                    crate::costs::now_unix_secs(),
+                                    state.status.map(crate::multiplexer::AgentStatus::name),
+                                );
+                            }
                             self.delete_agent(&state.pane_key)?;
                             let _ = mux.clear_status(&state.pane_key.pane_id);
                         }
@@ -1608,6 +1628,14 @@ impl StateStore {
                             "reconcile: foreground command changed"
                         );
                         if prune_stale {
+                            if state.remote.is_none() {
+                                crate::costs::record_run_end_at_best_effort(
+                                    &self.base_path,
+                                    &state.workdir,
+                                    crate::costs::now_unix_secs(),
+                                    state.status.map(crate::multiplexer::AgentStatus::name),
+                                );
+                            }
                             self.delete_agent(&state.pane_key)?;
                             let _ = mux.clear_status(&state.pane_key.pane_id);
                         }

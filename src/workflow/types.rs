@@ -165,6 +165,7 @@ pub struct SetupOptions {
     pub primary_window: bool,
     /// Caller-supplied label attached to the created window (`add --label`).
     pub label: Option<String>,
+    pub run_meta: crate::costs::RunMetaOverrides,
     /// How to resume a conversation (continue last, fork specific session, or none).
     pub resume_mode: ResumeMode,
 }
@@ -189,6 +190,7 @@ impl SetupOptions {
             window_token: None,
             primary_window: true,
             label: None,
+            run_meta: crate::costs::RunMetaOverrides::default(),
             resume_mode: ResumeMode::default(),
         }
     }
@@ -211,6 +213,7 @@ impl SetupOptions {
             window_token: None,
             primary_window: true,
             label: None,
+            run_meta: crate::costs::RunMetaOverrides::default(),
             resume_mode: ResumeMode::default(),
         }
     }
@@ -239,6 +242,7 @@ impl SetupOptions {
             window_token: None,
             primary_window: true,
             label: None,
+            run_meta: crate::costs::RunMetaOverrides::default(),
             resume_mode: ResumeMode::default(),
         }
     }
