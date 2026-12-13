@@ -7,6 +7,7 @@ mod background;
 pub(super) mod costs;
 mod events;
 mod preview;
+pub(super) mod quota;
 mod types;
 pub(super) mod usage;
 mod worktrees;
@@ -290,7 +291,7 @@ impl App {
             // Set to past to trigger immediate fetch on first refresh
             last_pr_fetch: std::time::Instant::now() - PR_FETCH_INTERVAL,
             is_pr_fetching: Arc::new(AtomicBool::new(false)),
-            usage: usage::UsageState::default(),
+            usage: usage::UsageState::detect(),
             costs: costs::CostsState::default(),
             event_tx,
             repo_roots: HashMap::new(),

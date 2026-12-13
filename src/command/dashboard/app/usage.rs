@@ -8,16 +8,40 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ratatui::text::Line;
 
 use super::App;
+use super::quota::{QuotaPool, parse_quota_report};
 use super::types::AppEvent;
 use crate::command::dashboard::ansi::{parse_ansi_to_lines, strip_ansi_escapes};
 
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024;
 const MAX_STDERR_BYTES: u64 = 4 * 1024;
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const TOKTOP_PROGRAM: &str = "toktop";
+pub const TOKTOP_LABEL: &str = "toktop quota";
+const TOKTOP_CACHED_COMMAND: &str = "toktop quota --json --offline";
+const TOKTOP_REFRESH_COMMAND: &str = "toktop quota --json";
+
+/// Where the Usage tab gets its content.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UsageSource<'a> {
+    /// The configured `usage_command`, shown as text.
+    Command(&'a str),
+    /// The installed `toktop`, drawn as gauges.
+    Toktop,
+}
+
+pub fn usage_source(command: Option<&str>, has_toktop: bool) -> Option<UsageSource<'_>> {
+    command
+        .map(UsageSource::Command)
+        .or_else(|| has_toktop.then_some(UsageSource::Toktop))
+}
 
 #[derive(Default)]
 pub struct UsageState {
     pub parsed_lines: Vec<Line<'static>>,
+    /// Native gauges; `parsed_lines` is rebuilt from these on each draw.
+    pub pools: Option<Vec<QuotaPool>>,
+    /// Whether `toktop` is on `PATH`.
+    pub has_toktop: bool,
     pub has_output: bool,
     pub last_updated: Option<(String, Instant)>,
     pub last_error: Option<String>,
@@ -28,6 +52,14 @@ pub struct UsageState {
 }
 
 impl UsageState {
+    /// State for a new dashboard, noting whether `toktop` is installed.
+    pub fn detect() -> Self {
+        Self {
+            has_toktop: which::which(TOKTOP_PROGRAM).is_ok(),
+            ..Self::default()
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         self.is_running.load(Ordering::Relaxed)
     }
@@ -40,6 +72,20 @@ impl UsageState {
                 self.last_updated = Some((format_local_hhmmss(SystemTime::now()), Instant::now()));
                 self.last_error = None;
                 self.scroll = self.scroll.min(self.max_scroll());
+            }
+            Err(err) => {
+                self.last_error = Some(err);
+            }
+        }
+    }
+
+    pub fn apply_quota(&mut self, result: Result<Vec<QuotaPool>, String>) {
+        match result {
+            Ok(pools) => {
+                self.pools = Some(pools);
+                self.has_output = true;
+                self.last_updated = Some((format_local_hhmmss(SystemTime::now()), Instant::now()));
+                self.last_error = None;
             }
             Err(err) => {
                 self.last_error = Some(err);
@@ -95,14 +141,18 @@ pub(in crate::command::dashboard) fn format_elapsed_since(elapsed: Duration) -> 
     }
 }
 
-pub(super) fn format_local_hhmmss(now: SystemTime) -> String {
-    let secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as libc::time_t;
+pub(in crate::command::dashboard) fn local_time(epoch_secs: i64) -> Option<libc::tm> {
+    let secs = epoch_secs as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let ptr = unsafe { libc::localtime_r(&secs, &mut tm) };
-    if ptr.is_null() {
-        return String::new();
-    }
-    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+    (!ptr.is_null()).then_some(tm)
+}
+
+pub(super) fn format_local_hhmmss(now: SystemTime) -> String {
+    let secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    local_time(secs).map_or_else(String::new, |tm| {
+        format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+    })
 }
 
 fn spawn_capped_reader<R: Read + Send + 'static>(reader: R, limit: u64) -> mpsc::Receiver<Vec<u8>> {
@@ -218,8 +268,16 @@ pub(super) fn run_usage_command(command: &str, timeout: Duration) -> Result<Stri
 }
 
 impl App {
+    pub fn usage_source(&self) -> Option<UsageSource<'_>> {
+        let dashboard = &self.config.dashboard;
+        usage_source(
+            dashboard.usage_command(),
+            self.usage.has_toktop && !dashboard.usage_disabled(),
+        )
+    }
+
     pub fn has_usage_tab(&self) -> bool {
-        self.config.dashboard.usage_command().is_some()
+        self.usage_source().is_some()
     }
 
     pub(super) fn maybe_spawn_usage_command(&mut self) {
@@ -234,9 +292,15 @@ impl App {
     }
 
     fn spawn_usage_command(&mut self) {
-        let Some(command) = self.config.dashboard.usage_command() else {
-            return;
+        let dashboard = &self.config.dashboard;
+        let (command, timeout) = match self.usage_source() {
+            Some(UsageSource::Command(command)) => {
+                (Some(command.to_string()), dashboard.usage_timeout())
+            }
+            Some(UsageSource::Toktop) => (None, dashboard.toktop_timeout()),
+            None => return,
         };
+        let timeout = Duration::from_secs(timeout);
         if self
             .usage
             .is_running
@@ -247,8 +311,8 @@ impl App {
         }
         self.usage.last_run = Some(Instant::now());
 
-        let command = command.to_string();
-        let timeout = Duration::from_secs(self.config.dashboard.usage_timeout());
+        // Show what toktop already has cached before the first, slower fetch.
+        let load_cached = self.usage.pools.is_none();
         let tx = self.event_tx.clone();
         let running = self.usage.is_running.clone();
         std::thread::spawn(move || {
@@ -259,8 +323,18 @@ impl App {
                 }
             }
             let _reset = ResetFlag(running);
-            let result = run_usage_command(&command, timeout);
-            let _ = tx.send(AppEvent::UsageOutput(result));
+            if let Some(command) = command {
+                let result = run_usage_command(&command, timeout);
+                let _ = tx.send(AppEvent::UsageOutput(result));
+                return;
+            }
+            let load = |command| {
+                run_usage_command(command, timeout).and_then(|json| parse_quota_report(&json))
+            };
+            if load_cached {
+                let _ = tx.send(AppEvent::UsageQuota(load(TOKTOP_CACHED_COMMAND)));
+            }
+            let _ = tx.send(AppEvent::UsageQuota(load(TOKTOP_REFRESH_COMMAND)));
         });
     }
 }
@@ -353,6 +427,26 @@ mod tests {
         state.scroll_down(6);
         state.apply_result(Ok("short".to_string()));
         assert_eq!(state.scroll, 0);
+    }
+
+    #[test]
+    fn explicit_command_wins_over_toktop() {
+        assert_eq!(
+            usage_source(Some("my quota"), true),
+            Some(UsageSource::Command("my quota"))
+        );
+        assert_eq!(usage_source(None, true), Some(UsageSource::Toktop));
+        assert_eq!(usage_source(None, false), None);
+    }
+
+    #[test]
+    fn quota_state_keeps_last_good_pools_on_error() {
+        let mut state = UsageState::default();
+        state.apply_quota(Ok(Vec::new()));
+        state.apply_quota(Err("timed out after 30s".to_string()));
+        assert!(state.has_output);
+        assert_eq!(state.pools, Some(Vec::new()));
+        assert_eq!(state.last_error.as_deref(), Some("timed out after 30s"));
     }
 
     #[test]

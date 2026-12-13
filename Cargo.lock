@@ -3413,6 +3413,7 @@ dependencies = [
  "terminal-light",
  "textwrap",
  "thiserror 2.0.18",
+ "time",
  "toml_edit",
  "tracing",
  "tracing-appender",

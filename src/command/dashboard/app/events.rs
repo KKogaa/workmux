@@ -20,6 +20,7 @@ impl App {
         match event {
             AppEvent::Terminal(_) => {} // handled separately in main loop
             AppEvent::UsageOutput(result) => self.usage.apply_result(result),
+            AppEvent::UsageQuota(result) => self.usage.apply_quota(result),
             AppEvent::CostsData(result) => self.apply_costs_event(result),
             AppEvent::RemotePreview(pane_id, capture) => {
                 if let Some((_, running)) = &mut self.remote_preview_fetch {

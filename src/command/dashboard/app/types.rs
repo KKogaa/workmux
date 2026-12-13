@@ -14,6 +14,7 @@ use super::super::diff::DiffView;
 /// All background threads and the input thread send events through a single channel.
 pub enum AppEvent {
     UsageOutput(Result<String, String>),
+    UsageQuota(Result<Vec<super::quota::QuotaPool>, String>),
     CostsData(super::costs::CostsFetchResult),
     /// Terminal input event (from dedicated input thread)
     Terminal(crossterm::event::Event),

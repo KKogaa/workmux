@@ -16,9 +16,7 @@ dashboard:
   worktree_columns: [number, project, worktree, git, pr, mux, age, agent]
   close_on_jump: true
   input_exit_key: Esc
-  usage_command: toktop quota
   usage_interval: 60
-  usage_timeout: 10
 ```
 
 The `commit` and `merge` values are text sent to the agent's pane. Use the `!` prefix to run shell commands (supported by Claude, Gemini, and other agents).
@@ -34,25 +32,29 @@ The `commit` and `merge` values are text sent to the agent's pane. Use the `!` p
 | `agent_columns`    | `[number, project, worktree, machine, git, pr, status, time, title]` | Agents table columns, in display order                                        |
 | `worktree_columns` | `[number, project, worktree, git, pr, mux, age, agent]`              | Worktree table columns, in display order                                      |
 | `close_on_jump`    | `true`                                                               | Close the dashboard after a jump                                              |
-| `usage_command`    | unset                                                                | Shell command whose output is shown in the dashboard Usage tab                |
-| `usage_interval`   | `60`                                                                 | Seconds between `usage_command` runs (minimum 5)                              |
-| `usage_timeout`    | `10`                                                                 | Seconds before a `usage_command` run is killed                                |
+| `usage_command`    | unset                                                                | Shell command whose output replaces the built-in Usage tab view               |
+| `usage_interval`   | `60`                                                                 | Seconds between Usage tab refreshes (minimum 5)                               |
+| `usage_timeout`    | `10`                                                                 | Seconds before a run is killed (60 for the built-in view)                     |
 | `input_exit_key`   | `Esc`                                                                | Key to exit input mode (`Esc` or `Ctrl+<letter>`)                             |
 
 ## Usage tab
 
-Set `usage_command` to add a **Usage** tab after **Agents** and **Worktrees**, for example to show AI quota details:
+When [toktop](https://github.com/KKogaa/toktop) is on your `PATH`, the dashboard adds a **Usage** tab after **Agents** and **Worktrees** that shows your AI quotas. Each harness and quota pool gets one gauge per window (5h, weekly, monthly) with the share used and left, the pace, and the reset time with a countdown. Pools with old data are marked `stale`, and windows without data `unknown`. A pace above 1.00 means the quota runs out before it resets.
+
+The view reads `toktop quota --json`: cached data (`--offline`) when the dashboard opens, then a fresh run every `usage_interval` seconds. toktop decides when to query each vendor again.
+
+To show the output of your own command instead, set `usage_command`:
 
 ```yaml
 dashboard:
-  usage_command: toktop quota
+  usage_command: my-quota-report
   usage_interval: 60
   usage_timeout: 10
 ```
 
-When `usage_command` is unset (the default), the Usage tab is hidden and `Tab` toggles between Agents and Worktrees as usual.
+An explicit `usage_command` takes priority over the built-in view, so remove `usage_command: toktop quota` to get the gauges. Set `usage_command: ""` to hide the tab. When `usage_command` is unset and `toktop` is not installed, the Usage tab is hidden and `Tab` toggles between Agents and Worktrees as usual.
 
-The command runs through `sh -c` on a background thread, at most once at a time, and never blocks the dashboard. A run is killed after `usage_timeout` seconds (default 10). Full multi-line stdout is rendered in a scrollable panel with ANSI colors preserved (`j`/`k`, arrows, `PgUp`/`PgDn`, `Ctrl+u`/`Ctrl+d`, or mouse wheel). Press `r` on the Usage tab to refresh immediately. The panel header shows when the last run succeeded; if a refresh fails, times out, or prints nothing, the error is shown without dropping the last good output. Project configuration overrides the global settings.
+The command runs through `sh -c` on a background thread, at most once at a time, and never blocks the dashboard. A run is killed after `usage_timeout` seconds (default 10, or 60 for the built-in view). Full multi-line stdout is rendered in a scrollable panel with ANSI colors preserved (`j`/`k`, arrows, `PgUp`/`PgDn`, `Ctrl+u`/`Ctrl+d`, or mouse wheel). Press `r` on the Usage tab to refresh immediately. The panel header shows when the last run succeeded; if a refresh fails, times out, or prints nothing, the error is shown without dropping the last good output. Project configuration overrides the global settings.
 
 The older `status_command`, `status_interval`, and `status_timeout` options are deprecated and kept as fallbacks for the Usage tab when the corresponding `usage_*` keys are unset.
 
