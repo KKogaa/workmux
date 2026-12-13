@@ -269,7 +269,11 @@ pub(super) fn run_usage_command(command: &str, timeout: Duration) -> Result<Stri
 
 impl App {
     pub fn usage_source(&self) -> Option<UsageSource<'_>> {
-        usage_source(self.config.dashboard.usage_command(), self.usage.has_toktop)
+        let dashboard = &self.config.dashboard;
+        usage_source(
+            dashboard.usage_command(),
+            self.usage.has_toktop && !dashboard.usage_disabled(),
+        )
     }
 
     pub fn has_usage_tab(&self) -> bool {

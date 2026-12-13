@@ -33,16 +33,25 @@ pub fn quota_lines(
             Style::default().fg(palette.dimmed),
         )];
     }
-    let mut lines = Vec::new();
-    for pool in pools {
-        if !lines.is_empty() {
-            lines.push(Line::default());
-        }
-        lines.extend(header_lines(pool, now, width, palette));
-        for gauge in &pool.windows {
-            lines.extend(gauge_lines(gauge, now, width, palette));
-        }
-    }
+    let blocks: Vec<_> = pools
+        .iter()
+        .map(|pool| pool_lines(pool, now, width, palette))
+        .collect();
+    blocks.join(&Line::default())
+}
+
+fn pool_lines(
+    pool: &QuotaPool,
+    now: i64,
+    width: usize,
+    palette: &ThemePalette,
+) -> Vec<Line<'static>> {
+    let gauges = pool
+        .windows
+        .iter()
+        .flat_map(|gauge| gauge_lines(gauge, now, width, palette));
+    let mut lines = header_lines(pool, now, width, palette);
+    lines.extend(gauges);
     lines
 }
 
@@ -53,16 +62,14 @@ fn header_lines(
     palette: &ThemePalette,
 ) -> Vec<Line<'static>> {
     let title = match &pool.plan {
-        Some(plan) => format!("{} ({plan}){SEPARATOR}{}", pool.harness, pool.group),
-        None => format!("{}{SEPARATOR}{}", pool.harness, pool.group),
+        Some(plan) => format!("{} ({plan})", pool.harness),
+        None => pool.harness.clone(),
     };
-    let head = vec![Span::styled(
-        title,
-        Style::default()
-            .fg(palette.header)
-            .add_modifier(Modifier::BOLD),
-    )];
-    let mut notes = Vec::new();
+    let bold = Style::default()
+        .fg(palette.header)
+        .add_modifier(Modifier::BOLD);
+    let head = vec![Span::styled(title, bold)];
+    let mut notes = vec![Span::styled(pool.group.clone(), bold)];
     if pool.stale {
         let note = match pool.fetched_at {
             Some(at) => {
@@ -73,13 +80,19 @@ fn header_lines(
         };
         notes.push(Span::styled(note, Style::default().fg(palette.warning)));
     }
+    let mut lines = wrap(head, notes, 2, width, palette);
     if let Some(error) = &pool.error {
-        notes.push(Span::styled(
-            error.clone(),
-            Style::default().fg(palette.danger),
-        ));
+        let options = textwrap::Options::new(width)
+            .initial_indent("  ")
+            .subsequent_indent("  ");
+        let style = Style::default().fg(palette.danger);
+        lines.extend(
+            textwrap::wrap(error, options)
+                .into_iter()
+                .map(|part| Line::styled(part.into_owned(), style)),
+        );
     }
-    wrap(head, notes, 2, width, palette)
+    lines
 }
 
 fn gauge_lines(
@@ -95,7 +108,8 @@ fn gauge_lines(
         .clamp(MIN_BAR_WIDTH, MAX_BAR_WIDTH);
     let used = gauge.used_pct.filter(|_| !gauge.disabled);
     let color = match used {
-        Some(used) if used >= 100.0 => palette.danger,
+        // Matches the rounded percentage shown beside the bar.
+        Some(used) if used.round() >= 100.0 => palette.danger,
         Some(_) if gauge.pace.is_some_and(|pace| pace > 1.0) => palette.warning,
         Some(_) => palette.success,
         None => palette.dimmed,
@@ -256,5 +270,32 @@ mod tests {
             text.contains("51% left") && text.contains("in 9m"),
             "{text}"
         );
+    }
+    #[test]
+    fn long_titles_and_errors_wrap_instead_of_being_cut() {
+        let pools = [QuotaPool {
+            harness: "GitHub Copilot".to_string(),
+            group: "premium requests".to_string(),
+            plan: Some("business".to_string()),
+            stale: false,
+            error: Some(
+                "request to https://api.github.com/copilot_internal/user failed: \
+                 401 Unauthorized, run gh auth login"
+                    .to_string(),
+            ),
+            fetched_at: None,
+            windows: Vec::new(),
+        }];
+        let palette = ThemePalette::from_config(&ThemeConfig::default(), ThemeMode::Dark);
+        let lines: Vec<String> = quota_lines(&pools, NOW, 34, &palette)
+            .iter()
+            .map(Line::to_string)
+            .collect();
+        for line in &lines {
+            assert!(line.width() <= 34, "{line:?}");
+        }
+        let text = lines.join("\n");
+        assert!(text.contains("premium requests"), "{text}");
+        assert!(text.contains("gh auth login"), "{text}");
     }
 }

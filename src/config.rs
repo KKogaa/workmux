@@ -611,6 +611,14 @@ impl DashboardConfig {
             .filter(|c| !c.is_empty())
     }
 
+    /// A command set to blank turns the Usage tab off, including the built-in view.
+    pub fn usage_disabled(&self) -> bool {
+        self.usage_command
+            .as_deref()
+            .or(self.status_command.as_deref())
+            .is_some_and(|c| c.trim().is_empty())
+    }
+
     pub fn usage_interval(&self) -> u64 {
         self.usage_interval
             .or(self.status_interval)
@@ -619,11 +627,11 @@ impl DashboardConfig {
     }
 
     /// Timeout for the built-in `toktop` view. The default leaves room for
-    /// toktop's own 10 s limit on each vendor fetch.
+    /// toktop's vendor fetches, which run one at a time with a 10 s limit each.
     pub fn toktop_timeout(&self) -> u64 {
         self.usage_timeout
             .or(self.status_timeout)
-            .unwrap_or(30)
+            .unwrap_or(60)
             .max(1)
     }
 
@@ -4214,9 +4222,9 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   sort_mode: priority
 #   close_on_jump: true
 #   input_exit_key: Esc # Esc or Ctrl+<letter> (a-z)
-#   usage_command: my-quota-report # text shown in the Usage tab; unset draws toktop's quotas if installed
+#   usage_command: my-quota-report # text shown in the Usage tab; unset draws toktop's quotas if installed, "" hides the tab
 #   usage_interval: 60 # seconds between runs (minimum 5)
-#   usage_timeout: 10 # seconds before a run is killed (default 30 for the built-in toktop view)
+#   usage_timeout: 10 # seconds before a run is killed (default 60 for the built-in toktop view)
 
 
 #-------------------------------------------------------------------------------
@@ -4564,7 +4572,9 @@ mod tests {
         assert_eq!(config.dashboard.usage_interval(), 5);
         assert_eq!(config.dashboard.usage_timeout(), 1);
 
+        assert!(!config.dashboard.usage_disabled());
         let blank: Config = serde_yaml::from_str("dashboard:\n  usage_command: '  '\n").unwrap();
+        assert!(blank.dashboard.usage_disabled());
         assert_eq!(blank.dashboard.usage_command(), None);
     }
 

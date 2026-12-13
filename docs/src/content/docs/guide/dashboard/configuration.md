@@ -34,7 +34,7 @@ The `commit` and `merge` values are text sent to the agent's pane. Use the `!` p
 | `close_on_jump`    | `true`                                                               | Close the dashboard after a jump                                              |
 | `usage_command`    | unset                                                                | Shell command whose output replaces the built-in Usage tab view               |
 | `usage_interval`   | `60`                                                                 | Seconds between Usage tab refreshes (minimum 5)                               |
-| `usage_timeout`    | `10`                                                                 | Seconds before a run is killed (30 for the built-in view)                     |
+| `usage_timeout`    | `10`                                                                 | Seconds before a run is killed (60 for the built-in view)                     |
 | `input_exit_key`   | `Esc`                                                                | Key to exit input mode (`Esc` or `Ctrl+<letter>`)                             |
 
 ## Usage tab
@@ -52,9 +52,9 @@ dashboard:
   usage_timeout: 10
 ```
 
-An explicit `usage_command` takes priority over the built-in view, so remove `usage_command: toktop quota` to get the gauges. When `usage_command` is unset and `toktop` is not installed, the Usage tab is hidden and `Tab` toggles between Agents and Worktrees as usual.
+An explicit `usage_command` takes priority over the built-in view, so remove `usage_command: toktop quota` to get the gauges. Set `usage_command: ""` to hide the tab. When `usage_command` is unset and `toktop` is not installed, the Usage tab is hidden and `Tab` toggles between Agents and Worktrees as usual.
 
-The command runs through `sh -c` on a background thread, at most once at a time, and never blocks the dashboard. A run is killed after `usage_timeout` seconds (default 10, or 30 for the built-in view). Full multi-line stdout is rendered in a scrollable panel with ANSI colors preserved (`j`/`k`, arrows, `PgUp`/`PgDn`, `Ctrl+u`/`Ctrl+d`, or mouse wheel). Press `r` on the Usage tab to refresh immediately. The panel header shows when the last run succeeded; if a refresh fails, times out, or prints nothing, the error is shown without dropping the last good output. Project configuration overrides the global settings.
+The command runs through `sh -c` on a background thread, at most once at a time, and never blocks the dashboard. A run is killed after `usage_timeout` seconds (default 10, or 60 for the built-in view). Full multi-line stdout is rendered in a scrollable panel with ANSI colors preserved (`j`/`k`, arrows, `PgUp`/`PgDn`, `Ctrl+u`/`Ctrl+d`, or mouse wheel). Press `r` on the Usage tab to refresh immediately. The panel header shows when the last run succeeded; if a refresh fails, times out, or prints nothing, the error is shown without dropping the last good output. Project configuration overrides the global settings.
 
 The older `status_command`, `status_interval`, and `status_timeout` options are deprecated and kept as fallbacks for the Usage tab when the corresponding `usage_*` keys are unset.
 
