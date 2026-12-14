@@ -32,6 +32,7 @@ mod diff_ops;
 mod keymap;
 mod layout;
 mod mouse;
+pub(crate) mod orchestrator_picker;
 mod scope;
 mod settings;
 mod sort;
@@ -407,6 +408,12 @@ fn handle_terminal_event(
             crossterm::event::KeyCode::Char('f') => app.arm_remove_force(),
             _ => app.pending_remove = None, // n, Esc, or any other key cancels
         }
+        return;
+    }
+
+    // Orchestrator picker modal
+    if app.pending_orchestrator_picker.is_some() {
+        app.handle_orchestrator_picker_key(key);
         return;
     }
 

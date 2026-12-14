@@ -976,3 +976,169 @@ pub fn render_add_worktree(f: &mut Frame, app: &App) {
 
     render_popup(f, popup_area, paragraph);
 }
+
+/// Render the orchestrator picker modal (harness -> model -> effort).
+pub fn render_orchestrator_picker(f: &mut Frame, app: &App) {
+    use super::super::orchestrator_picker::PickerStep;
+
+    let Some(ref picker) = app.pending_orchestrator_picker else {
+        return;
+    };
+    let palette = &app.palette;
+
+    let mut lines: Vec<Line> = Vec::new();
+    let total_steps = match picker.selected_harness() {
+        Some(h) if !h.has_effort && picker.step != PickerStep::Harness => 2,
+        _ => 3,
+    };
+
+    let header = match picker.step {
+        PickerStep::Harness => " Step 1/3: Select harness".to_string(),
+        PickerStep::Model => {
+            let harness = picker
+                .selected_harness()
+                .map(|h| h.name.as_str())
+                .unwrap_or("");
+            format!(" Step 2/{total_steps}: Select or type model ({harness})")
+        }
+        PickerStep::Effort => {
+            let harness = picker
+                .selected_harness()
+                .map(|h| h.name.as_str())
+                .unwrap_or("");
+            let model = picker.selected_model_preview().unwrap_or("");
+            format!(" Step 3/3: Select effort ({harness} / {model})")
+        }
+    };
+    lines.push(Line::from(Span::styled(
+        header,
+        Style::default().fg(palette.dimmed),
+    )));
+    lines.push(Line::from(""));
+
+    match picker.step {
+        PickerStep::Harness => {
+            for (i, harness) in picker.harnesses.iter().enumerate() {
+                let cursor = if i == picker.harness_cursor {
+                    "> "
+                } else {
+                    "  "
+                };
+                let mut spans = vec![Span::styled(cursor, Style::default().fg(palette.text))];
+                let name_style = if !harness.installed {
+                    Style::default().fg(palette.dimmed)
+                } else if i == picker.harness_cursor {
+                    Style::default()
+                        .fg(palette.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(palette.text)
+                };
+                spans.push(Span::styled(harness.name.clone(), name_style));
+                if !harness.installed {
+                    spans.push(Span::styled(
+                        format!(" ({} not installed)", harness.command),
+                        Style::default().fg(palette.danger),
+                    ));
+                }
+                lines.push(Line::from(spans));
+            }
+        }
+        PickerStep::Model => {
+            let input_line = if picker.model_input.is_empty() {
+                Line::from(vec![
+                    Span::styled(" Custom: ", Style::default().fg(palette.dimmed)),
+                    Span::styled(
+                        "(type to override, or pick below)",
+                        Style::default().fg(palette.dimmed),
+                    ),
+                ])
+            } else {
+                Line::from(vec![
+                    Span::styled(" Custom: ", Style::default().fg(palette.dimmed)),
+                    Span::styled(
+                        picker.model_input.clone(),
+                        Style::default()
+                            .fg(palette.accent)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled("_", Style::default().fg(palette.accent)),
+                ])
+            };
+            lines.push(input_line);
+            lines.push(Line::from(""));
+
+            let models = picker.current_models();
+            if models.is_empty() {
+                lines.push(render_empty_state(
+                    " No preset models; type a model name.",
+                    palette,
+                ));
+            } else {
+                let using_preset = picker.model_input.trim().is_empty();
+                for (i, model) in models.iter().enumerate() {
+                    let selected = using_preset && i == picker.model_cursor;
+                    let cursor = if selected { "> " } else { "  " };
+                    let style = if selected {
+                        Style::default()
+                            .fg(palette.accent)
+                            .add_modifier(Modifier::BOLD)
+                    } else if using_preset {
+                        Style::default().fg(palette.text)
+                    } else {
+                        Style::default().fg(palette.dimmed)
+                    };
+                    lines.push(Line::from(vec![
+                        Span::styled(cursor, Style::default().fg(palette.text)),
+                        Span::styled(model.clone(), style),
+                    ]));
+                }
+            }
+        }
+        PickerStep::Effort => {
+            for (i, effort) in picker.efforts.iter().enumerate() {
+                let selected = i == picker.effort_cursor;
+                let cursor = if selected { "> " } else { "  " };
+                let style = if selected {
+                    Style::default()
+                        .fg(palette.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(palette.text)
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(cursor, Style::default().fg(palette.text)),
+                    Span::styled(effort.clone(), style),
+                ]));
+            }
+        }
+    }
+
+    if let Some(ref error) = picker.error {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!(" {error}"),
+            Style::default().fg(palette.danger),
+        )));
+    }
+
+    lines.push(Line::from(""));
+    let confirm_label = match picker.step {
+        PickerStep::Effort => " start  ",
+        PickerStep::Model if picker.selected_harness().is_some_and(|h| !h.has_effort) => " start  ",
+        _ => " next  ",
+    };
+    lines.push(render_modal_footer_row(
+        palette,
+        &[("Enter", confirm_label), ("Esc", " cancel")],
+    ));
+
+    let height = (lines.len() as u16 + 2).min(f.area().height);
+    let content_width = lines.iter().map(Line::width).max().unwrap_or(36);
+    let width = (content_width as u16 + 4).clamp(44, 68);
+    let popup_area = centered_rect(f.area(), width, height);
+    let block = popup_block(Some("Start Orchestrator"), palette);
+    let paragraph = Paragraph::new(Text::from(lines)).block(block);
+
+    render_popup(f, popup_area, paragraph);
+}

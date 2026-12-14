@@ -159,6 +159,8 @@ pub struct App {
     pub pending_project_picker: Option<ProjectPicker>,
     /// Pending base branch picker state (shown in base picker modal)
     pub pending_base_picker: Option<BaseBranchPicker>,
+    /// Pending orchestrator picker state (shown in orchestrator modal)
+    pub pending_orchestrator_picker: Option<super::orchestrator_picker::OrchestratorPicker>,
     /// Pending add-worktree modal state
     pub pending_add_worktree: Option<AddWorktreeState>,
     /// Active sweep progress overlay (blocks input while removing worktrees)
@@ -324,6 +326,7 @@ impl App {
             pending_sweep: None,
             pending_project_picker: None,
             pending_base_picker: None,
+            pending_orchestrator_picker: None,
             pending_add_worktree: None,
             worktree_project_override: None,
             is_worktree_fetching: Arc::new(AtomicBool::new(false)),

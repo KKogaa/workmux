@@ -21,6 +21,7 @@ description: Complete reference for all workmux commands
 | [`path`](/reference/commands/path/)               | Get the filesystem path of a worktree               |
 | [`shell`](/reference/commands/shell/)             | Open a shell in a remote workspace                  |
 | [`dashboard`](/reference/commands/dashboard/)     | TUI dashboard for monitoring agents                 |
+| [`orchestrator`](/reference/commands/orchestrator/) | Start or focus an interactive fleet orchestrator    |
 | [`costs`](/reference/commands/costs/)             | Show recorded agent runs and token/cost totals      |
 | [`sidebar`](/reference/commands/sidebar/)         | Live agent status sidebar in tmux                   |
 | [`reap-agents`](/reference/commands/reap-agents/) | Exit tracked agent processes older than a threshold |

@@ -74,6 +74,7 @@ pub enum Action {
     // Shared (both tabs)
     OpenPr,
     OpenPrChecks,
+    LaunchOrchestrator,
 
     // Worktree view
     WorktreeNext,
@@ -263,6 +264,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
         Action::OpenPrChecks => {
             app.open_pr_checks_for_selected();
+            false
+        }
+        Action::LaunchOrchestrator => {
+            app.trigger_orchestrator();
             false
         }
 
@@ -653,6 +658,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     label: "Open PR checks",
                     key_hint: "O",
                     action: Action::OpenPrChecks,
+                },
+                PaletteCommand {
+                    label: "Start/focus orchestrator",
+                    key_hint: "n",
+                    action: Action::LaunchOrchestrator,
                 },
                 PaletteCommand {
                     label: "Kill agent",

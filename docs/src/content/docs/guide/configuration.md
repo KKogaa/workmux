@@ -564,3 +564,40 @@ panes:
     split: horizontal
     focus: true
 ```
+
+## Orchestrator (global config)
+
+Configure the fleet orchestrator launcher used by `workmux orchestrator` and the dashboard's `n` key in `~/.config/workmux/config.yaml`. For security, `orchestrator` is global-only and ignored in project `.workmux.yaml`.
+
+Built-in defaults (`claude`, `agy`, `copilot`, `opencode`, defaulting to `claude` / `sonnet` / `high`) work without any config:
+
+```yaml
+orchestrator:
+  window_name: orchestrator
+  default:
+    harness: claude
+    model: sonnet
+    effort: high
+  harnesses:
+    claude:
+      command: claude
+      model_flag: --model
+      effort_flag: --effort
+      extra_args: ["--autocompact", "120k"]
+      env: {}
+      models: ["sonnet", "opus"]
+    agy:
+      command: agy
+      model_flag: --model
+      effort_flag: --effort
+      models: ["gemini-4-neon-high", "gemini-4-neon-medium", "claude-opus-5-5-high"]
+    copilot:
+      command: copilot-fleet
+      model_flag: --model
+      effort_flag: --reasoning-effort
+      models: ["auto"]
+    opencode:
+      command: opencode
+      model_flag: --model
+      models: ["zai-coding-plan/glm-5.4", "zai-coding-plan/glm-5.3-flash"]
+```
