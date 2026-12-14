@@ -293,6 +293,9 @@ pub struct DashboardConfig {
     pub usage_command: Option<String>,
     pub usage_interval: Option<u64>,
     pub usage_timeout: Option<u64>,
+    /// Used percentage at which the built-in Usage view marks a quota pool as blocked.
+    /// Default: 80.
+    pub usage_block_at_pct: Option<u8>,
     pub status_command: Option<String>,
     pub status_interval: Option<u64>,
     pub status_timeout: Option<u64>,
@@ -617,6 +620,10 @@ impl DashboardConfig {
             .as_deref()
             .or(self.status_command.as_deref())
             .is_some_and(|c| c.trim().is_empty())
+    }
+
+    pub fn usage_block_at_pct(&self) -> u8 {
+        self.usage_block_at_pct.unwrap_or(80).clamp(1, 100)
     }
 
     pub fn usage_interval(&self) -> u64 {
@@ -3599,6 +3606,10 @@ impl Config {
                 .or(project.dashboard.status_timeout)
                 .or(self.dashboard.usage_timeout)
                 .or(self.dashboard.status_timeout),
+            usage_block_at_pct: project
+                .dashboard
+                .usage_block_at_pct
+                .or(self.dashboard.usage_block_at_pct),
             status_command: None,
             status_interval: None,
             status_timeout: None,
@@ -4225,6 +4236,7 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   usage_command: my-quota-report # text shown in the Usage tab; unset draws toktop's quotas if installed, "" hides the tab
 #   usage_interval: 60 # seconds between runs (minimum 5)
 #   usage_timeout: 10 # seconds before a run is killed (default 60 for the built-in toktop view)
+#   usage_block_at_pct: 80 # used % at which the built-in view marks a pool as blocked
 
 
 #-------------------------------------------------------------------------------
@@ -4555,6 +4567,19 @@ mod tests {
             global.merge(project).dashboard.input_exit_key(),
             InputExitKey::Escape
         );
+    }
+
+    #[test]
+    fn dashboard_usage_block_at_pct_defaults_clamps_and_merges() {
+        assert_eq!(Config::default().dashboard.usage_block_at_pct(), 80);
+
+        let global: Config =
+            serde_yaml::from_str("dashboard:\n  usage_block_at_pct: 90\n").unwrap();
+        let project: Config =
+            serde_yaml::from_str("dashboard:\n  usage_block_at_pct: 200\n").unwrap();
+        let kept = global.clone().merge(Config::default()).dashboard;
+        assert_eq!(kept.usage_block_at_pct(), 90);
+        assert_eq!(global.merge(project).dashboard.usage_block_at_pct(), 100);
     }
 
     #[test]
