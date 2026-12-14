@@ -592,7 +592,8 @@ orchestrator:
       command: agy
       model_flag: --model
       effort_flag: --effort
-      models: ["gemini-4-neon-high", "gemini-4-neon-medium", "claude-opus-5-5-high"]
+      models:
+        ["gemini-4-neon-high", "gemini-4-neon-medium", "claude-opus-5-5-high"]
     copilot:
       command: copilot-fleet
       model_flag: --model
