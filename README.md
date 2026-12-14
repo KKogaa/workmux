@@ -1908,10 +1908,17 @@ Press `d` to view the diff for the selected agent. The diff view has two modes:
 Press `Tab` to toggle between modes. The footer displays which mode is active
 along with diff statistics showing lines added (+) and removed (-).
 
+The diff is shown side by side, the old file on the left and the new file on the
+right, each with its own line numbers, tinted backgrounds for removed and added
+lines and a stronger highlight on the words that changed. Long lines wrap. When
+the diff pane is narrower than 100 columns it falls back to a single unified
+column; press `v` to switch between the two. No external diff tool is needed.
+
 | Key       | Action                           |
 | --------- | -------------------------------- |
 | `Tab`     | Toggle WIP / review              |
 | `a`       | Enter patch mode (WIP only)      |
+| `v`       | Toggle side-by-side / unified    |
 | `j`/`k`   | Scroll down/up                   |
 | `Ctrl+d`  | Page down                        |
 | `Ctrl+u`  | Page up                          |
@@ -1925,9 +1932,6 @@ along with diff statistics showing lines added (+) and removed (-).
 Patch mode (`a` from WIP diff) allows staging individual hunks like
 `git add -p`. This is useful for selectively staging parts of an agent's work.
 
-When [delta](https://github.com/dandavison/delta) is installed, hunks are
-rendered with syntax highlighting for better readability.
-
 | Key       | Action                           |
 | --------- | -------------------------------- |
 | `y`       | Stage current hunk               |
@@ -1936,6 +1940,7 @@ rendered with syntax highlighting for better readability.
 | `s`       | Split hunk (if splittable)       |
 | `o`       | Comment on hunk (sends to agent) |
 | `j`/`k`   | Navigate to next/previous hunk   |
+| `v`       | Toggle side-by-side / unified    |
 | `:`       | Open command palette             |
 | `q`/`Esc` | Exit patch mode                  |
 

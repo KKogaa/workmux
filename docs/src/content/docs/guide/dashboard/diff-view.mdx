@@ -13,7 +13,7 @@ Press `d` to view the diff for the selected agent. The diff view has two modes:
 
 Press `Tab` while in diff view to toggle between modes. The footer displays which mode is active along with diff statistics showing lines added (+) and removed (-).
 
-When [delta](https://github.com/dandavison/delta) is installed, diffs are rendered with syntax highlighting for better readability. Without delta, basic diff coloring is used as a fallback.
+The diff is shown side by side, the old file on the left and the new file on the right, each with its own line numbers, tinted backgrounds for removed and added lines and a stronger highlight on the words that changed. Long lines wrap. When the diff pane is narrower than 100 columns it falls back to a single unified column; press `v` to switch between the two. No external diff tool is needed.
 
 <p>
 
@@ -33,6 +33,7 @@ If there are no changes to show, a message is displayed instead:
 | --------- | --------------------------- |
 | `Tab`     | Toggle WIP / review         |
 | `a`       | Enter patch mode (WIP only) |
+| `v`       | Toggle layout               |
 | `j`/`k`   | Scroll down/up              |
 | `Ctrl+d`  | Page down                   |
 | `Ctrl+u`  | Page up                     |

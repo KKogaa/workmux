@@ -29,6 +29,7 @@ mod ansi;
 mod app;
 pub(crate) mod diff;
 mod diff_ops;
+mod diff_render;
 mod keymap;
 mod layout;
 mod mouse;

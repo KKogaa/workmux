@@ -43,7 +43,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     // Render either dashboard or diff view based on view mode
     match &mut app.view_mode {
         ViewMode::Dashboard => render_dashboard(f, app),
-        ViewMode::Diff(diff_view) => render_diff_view(f, diff_view, &app.palette),
+        ViewMode::Diff(diff_view) => render_diff_view(f, diff_view, app.diff_layout, &app.palette),
     }
 
     // Render overlays on top
