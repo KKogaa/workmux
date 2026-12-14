@@ -140,6 +140,10 @@ pub struct AgentState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 
+    /// Whether this agent pane was launched with codemaxxing (skip-permissions flag).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codemaxxing: bool,
+
     /// Stable session identity reported by the agent's hook protocol.
     ///
     /// This binds pane-less hook events to a pane that an earlier event
@@ -199,6 +203,7 @@ impl AgentState {
             agent_command: Some(self.command.clone()),
             agent_kind: self.agent_kind.clone(),
             label: self.label.clone(),
+            codemaxxing: self.codemaxxing,
             prompt: self.prompt.clone(),
             waiting_reason: self.waiting_reason.clone(),
             remote: self.remote.clone().map(RemoteAgent::new),
@@ -339,6 +344,21 @@ mod tests {
         assert_eq!(loaded.label.as_deref(), Some("developer · sonnet/medium"));
         let pane = loaded.to_agent_pane("main".into(), "wm-test".into());
         assert_eq!(pane.label.as_deref(), Some("developer · sonnet/medium"));
+    }
+
+    #[test]
+    fn codemaxxing_round_trips_and_is_omitted_when_false() {
+        let mut state = legacy_state(Some("working"), Some(100), 200);
+        assert!(!state.codemaxxing);
+        let json = serde_json::to_value(&state).unwrap();
+        assert!(json.get("codemaxxing").is_none());
+
+        state.codemaxxing = true;
+        let json = serde_json::to_string(&state).unwrap();
+        let loaded: AgentState = serde_json::from_str(&json).unwrap();
+        assert!(loaded.codemaxxing);
+        let pane = loaded.to_agent_pane("main".into(), "wm-test".into());
+        assert!(pane.codemaxxing);
     }
 
     #[test]

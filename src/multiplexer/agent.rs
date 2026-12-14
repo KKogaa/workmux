@@ -710,6 +710,17 @@ impl SelectedAgent {
         );
     }
 
+    /// Add only the agent's skip-permissions flag (codemaxxing mode), skipping
+    /// it if already present or aliased. Returns `false` if this agent has no
+    /// skip-permissions flag.
+    pub fn add_skip_permissions_flag(&mut self) -> bool {
+        let Some(flag) = self.profile.skip_permissions_flag() else {
+            return false;
+        };
+        self.prepend_missing(std::iter::once(flag));
+        true
+    }
+
     fn prepend_missing<'a>(&mut self, flags: impl DoubleEndedIterator<Item = &'a str>) {
         for flag in flags.rev() {
             self.command
@@ -944,6 +955,57 @@ mod tests {
             "codex -m o3 --no-daemon"
         );
         assert_eq!(launched(&ClaudeProfile, "claude", false), "claude");
+    }
+
+    #[test]
+    fn add_skip_permissions_flag_injects_without_sandbox_flags_and_dedupes() {
+        let mut claude = SelectedAgent {
+            command: AgentCommand::parse("claude").unwrap(),
+            profile: &ClaudeProfile,
+        };
+        assert!(claude.add_skip_permissions_flag());
+        assert_eq!(
+            claude.shell_command(),
+            "claude --dangerously-skip-permissions"
+        );
+
+        let mut already_set = SelectedAgent {
+            command: AgentCommand::parse("claude --dangerously-skip-permissions -p hi").unwrap(),
+            profile: &ClaudeProfile,
+        };
+        assert!(already_set.add_skip_permissions_flag());
+        assert_eq!(
+            already_set.shell_command(),
+            "claude --dangerously-skip-permissions -p hi"
+        );
+
+        let mut aliased = SelectedAgent {
+            command: AgentCommand::parse("codex --dangerously-bypass-approvals-and-sandbox")
+                .unwrap(),
+            profile: &CodexProfile,
+        };
+        assert!(aliased.add_skip_permissions_flag());
+        assert_eq!(
+            aliased.shell_command(),
+            "codex --dangerously-bypass-approvals-and-sandbox"
+        );
+
+        let mut codex = SelectedAgent {
+            command: AgentCommand::parse("codex").unwrap(),
+            profile: &CodexProfile,
+        };
+        assert!(codex.add_skip_permissions_flag());
+        assert_eq!(codex.shell_command(), "codex --yolo");
+    }
+
+    #[test]
+    fn add_skip_permissions_flag_returns_false_for_unsupported_agent() {
+        let mut opencode = SelectedAgent {
+            command: AgentCommand::parse("opencode --model foo").unwrap(),
+            profile: &OpenCodeProfile,
+        };
+        assert!(!opencode.add_skip_permissions_flag());
+        assert_eq!(opencode.shell_command(), "opencode --model foo");
     }
 
     #[test]

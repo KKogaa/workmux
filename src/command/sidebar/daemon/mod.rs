@@ -584,6 +584,7 @@ mod tests {
         AgentPane {
             waiting_reason: None,
             label: None,
+            codemaxxing: false,
             session: String::new(),
             window_name: String::new(),
             pane_id: pane_id.to_string(),

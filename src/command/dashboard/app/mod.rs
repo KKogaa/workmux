@@ -104,6 +104,8 @@ pub struct App {
     repo_roots: HashMap<PathBuf, PathBuf>,
     /// Common Git directory keys for agent paths, separate from checkout roots.
     repo_keys: HashMap<PathBuf, PathBuf>,
+    /// Cached per-project codemaxxing status keyed by project/worktree path.
+    codemaxxing_projects: HashMap<PathBuf, bool>,
     /// Frame counter for spinner animation (increments each tick)
     pub spinner_frame: u8,
     /// Whether to hide stale agents from the list
@@ -298,6 +300,7 @@ impl App {
             event_tx,
             repo_roots: HashMap::new(),
             repo_keys: HashMap::new(),
+            codemaxxing_projects: HashMap::new(),
             spinner_frame: 0,
             hide_stale,
             show_help: false,
@@ -469,6 +472,7 @@ impl App {
                 }
             }
         }
+        self.refresh_codemaxxing_projects();
 
         // Apply session scope filter after caching repo roots
         self.scope_mode
@@ -508,6 +512,106 @@ impl App {
 
         // Apply name filter, stale filter, sort, and restore selection
         self.apply_filters();
+    }
+
+    pub fn is_project_codemaxxing(&self, path: &std::path::Path) -> bool {
+        let key = self
+            .repo_roots
+            .get(path)
+            .map(|p| p.as_path())
+            .unwrap_or(path);
+        self.codemaxxing_projects
+            .get(key)
+            .or_else(|| self.codemaxxing_projects.get(path))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub fn refresh_codemaxxing_projects(&mut self) {
+        let mut paths: HashSet<PathBuf> = HashSet::new();
+        for agent in &self.all_agents {
+            if agent.remote.is_none() {
+                let key = self
+                    .repo_roots
+                    .get(&agent.path)
+                    .cloned()
+                    .unwrap_or_else(|| agent.path.clone());
+                paths.insert(key);
+            }
+        }
+        for wt in &self.all_worktrees {
+            let key = self
+                .repo_roots
+                .get(&wt.path)
+                .cloned()
+                .unwrap_or_else(|| wt.path.clone());
+            paths.insert(key);
+        }
+        if let Some((_, root)) = &self.worktree_project_override {
+            paths.insert(root.clone());
+        }
+        if let Some(cwd) = &self.current_worktree {
+            paths.insert(cwd.clone());
+        }
+        self.codemaxxing_projects.clear();
+        for path in paths {
+            let enabled = crate::config::project_codemaxxing_enabled(&path);
+            self.codemaxxing_projects.insert(path, enabled);
+        }
+    }
+
+    pub fn toggle_codemaxxing(&mut self) {
+        let target_path = match self.active_tab {
+            DashboardTab::Worktrees => self
+                .worktree_table_state
+                .selected()
+                .and_then(|idx| self.worktrees.get(idx))
+                .map(|wt| wt.path.clone())
+                .or_else(|| {
+                    self.worktree_project_override
+                        .as_ref()
+                        .map(|(_, path)| path.clone())
+                })
+                .or_else(|| self.current_worktree.clone()),
+            _ => self
+                .table_state
+                .selected()
+                .and_then(|idx| self.agents.get(idx))
+                .filter(|agent| agent.remote.is_none())
+                .map(|agent| agent.path.clone())
+                .or_else(|| self.current_worktree.clone()),
+        };
+
+        let Some(target_path) = target_path else {
+            self.status_message = Some((
+                "No local project selected to toggle codemaxxing".to_string(),
+                std::time::Instant::now(),
+            ));
+            return;
+        };
+
+        let currently_enabled = crate::config::project_codemaxxing_enabled(&target_path);
+        let next = !currently_enabled;
+        match crate::config::set_project_codemaxxing(&target_path, next) {
+            Ok(_) => {
+                let project = super::agent::extract_project_name(&target_path);
+                self.refresh_codemaxxing_projects();
+                let msg = if next {
+                    format!(
+                        "⚡ Codemaxxing ON for {project} (new agents only; running agents unchanged)"
+                    )
+                } else {
+                    format!("Codemaxxing OFF for {project} (running agents unchanged)")
+                };
+                self.status_message = Some((msg, std::time::Instant::now()));
+            }
+            Err(err) => {
+                self.status_message = Some((
+                    format!("Failed to toggle codemaxxing: {err}"),
+                    std::time::Instant::now(),
+                ));
+            }
+        }
     }
 
     pub(crate) fn keymap_context(&self) -> Context {

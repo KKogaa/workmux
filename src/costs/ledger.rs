@@ -653,6 +653,7 @@ mod tests {
             boot_id: Some("1:1".into()),
             agent_kind: Some("claude".into()),
             label: label.map(str::to_string),
+            codemaxxing: false,
             agent_session_id: None,
             prompt: None,
             waiting_reason: None,

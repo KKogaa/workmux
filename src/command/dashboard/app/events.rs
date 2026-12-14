@@ -68,6 +68,7 @@ impl App {
                 self.removals.filter_snapshot(&mut worktrees);
                 let needs_pr_fetch = self.all_worktrees.is_empty() && !worktrees.is_empty();
                 self.all_worktrees = worktrees;
+                self.refresh_codemaxxing_projects();
                 self.apply_worktree_filters();
 
                 // Force a PR re-fetch on initial load or after project switch

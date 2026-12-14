@@ -198,6 +198,7 @@ pub fn setup_environment(
             (RUN_ID_ENV, run_id.clone()),
             (HANDLE_ENV, handle.to_string()),
         ],
+        codemaxxing: options.codemaxxing || config.is_codemaxxing(),
     };
 
     let target_window_name = options.target_window_name.as_deref().unwrap_or(handle);
@@ -873,6 +874,7 @@ mod tests {
     fn make_options_with_prompt(run_pane_commands: bool) -> crate::workflow::types::SetupOptions {
         crate::workflow::types::SetupOptions {
             label: None,
+            codemaxxing: false,
             run_meta: crate::costs::RunMetaOverrides::default(),
             run_hooks: true,
             run_file_ops: true,

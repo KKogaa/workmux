@@ -1796,6 +1796,7 @@ mod tests {
         AgentState {
             waiting_reason: None,
             label: None,
+            codemaxxing: false,
             pane_key: key,
             workdir: PathBuf::from("/home/user/project"),
             status: Some(AgentStatus::Working),

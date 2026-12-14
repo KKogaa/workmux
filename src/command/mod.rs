@@ -5,6 +5,7 @@ pub mod capture;
 pub mod changelog;
 pub mod clipboard_read;
 pub mod close;
+pub mod codemaxxing;
 pub mod config;
 pub mod costs;
 pub mod dashboard;

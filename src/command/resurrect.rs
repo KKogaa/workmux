@@ -118,6 +118,7 @@ pub fn run(dry_run: bool) -> Result<()> {
 
         let options = SetupOptions {
             label: None,
+            codemaxxing: false,
             run_meta: crate::costs::RunMetaOverrides::default(),
             run_hooks: false,
             run_file_ops: false,

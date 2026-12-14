@@ -30,6 +30,7 @@ pub enum Action {
 
     // Dashboard commands
     CycleColorScheme,
+    ToggleCodemaxxing,
     CycleSortMode,
     ToggleScopeFilter,
     ToggleStaleFilter,
@@ -190,6 +191,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         // Dashboard commands
         Action::CycleColorScheme => {
             app.cycle_color_scheme();
+            false
+        }
+        Action::ToggleCodemaxxing => {
+            app.toggle_codemaxxing();
             false
         }
         Action::CycleSortMode => {
@@ -716,6 +721,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     action: Action::CycleColorScheme,
                 },
                 PaletteCommand {
+                    label: "Toggle codemaxxing",
+                    key_hint: "C",
+                    action: Action::ToggleCodemaxxing,
+                },
+                PaletteCommand {
                     label: "Filter agents",
                     key_hint: "/",
                     action: Action::EnterFilterMode,
@@ -818,6 +828,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 key_hint: "T",
                 action: Action::CycleColorScheme,
             },
+            PaletteCommand {
+                label: "Toggle codemaxxing",
+                key_hint: "C",
+                action: Action::ToggleCodemaxxing,
+            },
         ],
         Context::UsageNormal => vec![
             PaletteCommand {
@@ -848,6 +863,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 label: "Cycle theme",
                 key_hint: "T",
                 action: Action::CycleColorScheme,
+            },
+            PaletteCommand {
+                label: "Toggle codemaxxing",
+                key_hint: "C",
+                action: Action::ToggleCodemaxxing,
             },
         ],
         Context::CostsNormal => vec![
@@ -885,6 +905,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 label: "Cycle theme",
                 key_hint: "T",
                 action: Action::CycleColorScheme,
+            },
+            PaletteCommand {
+                label: "Toggle codemaxxing",
+                key_hint: "C",
+                action: Action::ToggleCodemaxxing,
             },
         ],
         Context::DiffNormal => {

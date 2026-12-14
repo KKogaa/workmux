@@ -257,6 +257,19 @@ pub trait Multiplexer: Send + Sync {
         None
     }
 
+    /// Record whether `pane_id` was launched with codemaxxing (skip-permissions flag).
+    /// Backends without per-pane user options ignore it.
+    fn set_pane_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
+        let _ = (pane_id, enabled);
+        Ok(())
+    }
+
+    /// Whether `pane_id` was recorded as launched with codemaxxing.
+    fn pane_codemaxxing(&self, pane_id: &str) -> bool {
+        let _ = pane_id;
+        false
+    }
+
     /// Whether the window holding `pane_id` was created by workmux (carries an
     /// ownership token). Backends without window ownership report true.
     fn pane_window_owned(&self, pane_id: &str) -> bool {
@@ -814,6 +827,24 @@ pub trait Multiplexer: Send + Sync {
                     selected_agent.add_launch_flags();
                 }
 
+                let mut launched_codemaxxing = false;
+                if options.codemaxxing
+                    && let Some(selected_agent) = resolved.selected_agent.as_mut()
+                {
+                    if selected_agent.add_skip_permissions_flag() {
+                        launched_codemaxxing = true;
+                    } else {
+                        tracing::warn!(
+                            agent = selected_agent.kind(),
+                            "codemaxxing enabled but agent has no skip-permissions flag"
+                        );
+                        eprintln!(
+                            "Warning: codemaxxing is enabled, but agent '{}' has no skip-permissions flag; launching unchanged",
+                            selected_agent.kind()
+                        );
+                    }
+                }
+
                 let agent_env: &[(&str, String)] = if is_agent_pane {
                     &options.agent_env
                 } else {
@@ -914,6 +945,16 @@ pub trait Multiplexer: Send + Sync {
                 } else {
                     final_command
                 };
+
+                if launched_codemaxxing
+                    && let Err(err) = self.set_pane_codemaxxing(&spawned_id, true)
+                {
+                    tracing::warn!(
+                        pane = %spawned_id,
+                        %err,
+                        "failed to record codemaxxing pane option"
+                    );
+                }
 
                 let _ = self.clear_pane(&spawned_id);
                 self.send_keys(&spawned_id, &final_command)?;

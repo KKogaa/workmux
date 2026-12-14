@@ -286,6 +286,8 @@ pub struct SidebarApp {
     /// Groups whose stale agents are currently shown. Shared through tmux, so
     /// every sidebar pane expands and collapses together.
     pub expanded_groups: std::collections::HashSet<String>,
+    /// Project names whose `.workmux.yaml` has `codemaxxing: true`.
+    pub codemaxxing_projects: std::collections::HashSet<String>,
     /// Pane IDs the daemon judged stale, so clients and the published pane
     /// list fold the same agents.
     pub stale_pane_ids: std::collections::HashSet<String>,
@@ -395,6 +397,7 @@ impl SidebarApp {
             group_by: None,
             configured_group_by: None,
             expanded_groups: std::collections::HashSet::new(),
+            codemaxxing_projects: std::collections::HashSet::new(),
             stale_pane_ids: std::collections::HashSet::new(),
             jump_numbers: Vec::new(),
             list_state: ListState::default(),
@@ -490,6 +493,7 @@ impl SidebarApp {
             group_by: None,
             configured_group_by: config.sidebar.group_by(),
             expanded_groups: std::collections::HashSet::new(),
+            codemaxxing_projects: std::collections::HashSet::new(),
             stale_pane_ids: std::collections::HashSet::new(),
             jump_numbers: Vec::new(),
             list_state: ListState::default(),
@@ -605,6 +609,7 @@ impl SidebarApp {
         self.refresh_templates();
         self.collapse_stale = snapshot.collapse_stale;
         self.expanded_groups = snapshot.expanded_groups.into_iter().collect();
+        self.codemaxxing_projects = snapshot.codemaxxing_projects;
         self.stale_pane_ids = snapshot.stale_pane_ids;
         self.agents = snapshot.agents;
 
@@ -2084,6 +2089,7 @@ mod tests {
         AgentPane {
             waiting_reason: None,
             label: None,
+            codemaxxing: false,
             session: "s".to_string(),
             window_name: window_id.to_string(),
             pane_id: pane_id.to_string(),
@@ -2111,6 +2117,7 @@ mod tests {
             filter_mode: SidebarFilterMode::None,
             group_by: None,
             expanded_groups: Vec::new(),
+            codemaxxing_projects: std::collections::HashSet::new(),
             stale_pane_ids: std::collections::HashSet::new(),
             collapse_stale: false,
             stale_threshold_secs: crate::command::sidebar::snapshot::STALE_THRESHOLD_SECS,
@@ -2308,6 +2315,7 @@ mod grouping_tests {
         AgentPane {
             waiting_reason: None,
             label: None,
+            codemaxxing: false,
             session: session.to_string(),
             window_name: "w".to_string(),
             pane_id: pane.to_string(),
@@ -2373,6 +2381,7 @@ mod grouping_tests {
             interrupted_pane_ids: std::collections::HashSet::new(),
             sleeping_pane_ids: std::collections::HashSet::new(),
             agents,
+            codemaxxing_projects: std::collections::HashSet::new(),
             config_version: 0,
         }
     }
@@ -3074,6 +3083,7 @@ mod filter_tests {
             AgentPane {
                 waiting_reason: None,
                 label: None,
+                codemaxxing: false,
                 session: "s".to_string(),
                 window_name: "w".to_string(),
                 pane_id: "%1".to_string(),
@@ -3094,6 +3104,7 @@ mod filter_tests {
             AgentPane {
                 waiting_reason: None,
                 label: None,
+                codemaxxing: false,
                 session: "s".to_string(),
                 window_name: "w".to_string(),
                 pane_id: "%2".to_string(),

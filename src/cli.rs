@@ -885,6 +885,9 @@ enum Commands {
     },
 
     /// Manage global configuration
+    /// Manage per-project codemaxxing mode (launch agents with skip-permissions flag)
+    Codemaxxing(command::codemaxxing::CodemaxxingArgs),
+
     Config(command::config::ConfigArgs),
 
     /// Claude Code integration commands
@@ -1571,6 +1574,7 @@ pub fn run() -> Result<()> {
             dry_run,
         } => command::orchestrator::run(harness, model, effort, dir, dry_run),
         Commands::Costs { by, window, json } => command::costs::run(by, window, json),
+        Commands::Codemaxxing(args) => command::codemaxxing::run(args),
         Commands::Config(args) => command::config::run(args),
         Commands::Claude { command } => match command {
             ClaudeCommands::Prune => prune_claude_config(),

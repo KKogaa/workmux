@@ -1048,8 +1048,15 @@ fn header_spans(app: &SidebarApp, label: &str, count: usize, width: usize) -> Ve
     } else {
         Vec::new()
     };
+    let display_label = if app.group_by == Some(crate::config::SidebarGroupBy::Project)
+        && app.codemaxxing_projects.contains(label)
+    {
+        format!("{label} ⚡")
+    } else {
+        label.to_string()
+    };
     let ctx = HeaderContext {
-        label: label.to_string(),
+        label: display_label,
         count,
         statuses,
         palette: &app.palette,
@@ -1896,6 +1903,7 @@ mod tests {
             app.agents.push(AgentPane {
                 waiting_reason: None,
                 label: None,
+                codemaxxing: false,
                 session: project.to_string(),
                 window_name: format!("wm-{name}"),
                 pane_id: format!("%{idx}"),
@@ -2425,6 +2433,7 @@ mod tests {
             .map(|idx| AgentPane {
                 waiting_reason: None,
                 label: None,
+                codemaxxing: false,
                 session: format!("session-{}", idx % 4),
                 window_name: format!("wm-feature-{idx}"),
                 pane_id: format!("%{idx}"),

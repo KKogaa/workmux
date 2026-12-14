@@ -1037,6 +1037,41 @@ impl Multiplexer for TmuxBackend {
         (!label.is_empty()).then(|| label.to_string())
     }
 
+    fn set_pane_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
+        if enabled {
+            self.tmux_cmd(&[
+                "set-option",
+                "-p",
+                "-q",
+                "-t",
+                pane_id,
+                "@workmux_codemaxxing",
+                "1",
+            ])
+        } else {
+            self.tmux_cmd(&[
+                "set-option",
+                "-pu",
+                "-q",
+                "-t",
+                pane_id,
+                "@workmux_codemaxxing",
+            ])
+        }
+    }
+
+    fn pane_codemaxxing(&self, pane_id: &str) -> bool {
+        self.tmux_query(&[
+            "display-message",
+            "-t",
+            pane_id,
+            "-p",
+            "#{@workmux_codemaxxing}",
+        ])
+        .ok()
+        .is_some_and(|output| output.trim() == "1")
+    }
+
     fn pane_window_owned(&self, pane_id: &str) -> bool {
         self.tmux_query(&["display-message", "-t", pane_id, "-p", "#{@workmux_token}"])
             .map_or(true, |token| !token.trim().is_empty())

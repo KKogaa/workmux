@@ -227,6 +227,7 @@ fn create_impl(
                 window_token: options.window_token.clone(),
                 primary_window: options.primary_window,
                 label: options.label.clone(),
+                codemaxxing: options.codemaxxing,
                 run_meta: options.run_meta.clone(),
                 resume_mode: options.resume_mode.clone(),
             };

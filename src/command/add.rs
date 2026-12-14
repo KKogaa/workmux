@@ -269,11 +269,12 @@ fn run_headless(
         || setup.background
         || setup.open_if_exists
         || setup.sandbox
+        || setup.codemaxxing
         || setup.label.is_some()
         || !setup.meta.is_empty()
     {
         bail!(
-            "Pane, background, open-existing, sandbox, label, and meta options cannot be used with --headless"
+            "Pane, background, open-existing, sandbox, codemaxxing, label, and meta options cannot be used with --headless"
         );
     }
     if rescue.with_changes || rescue.patch || rescue.include_untracked {
@@ -610,6 +611,7 @@ pub fn run(
     options.focus_window = !setup.background;
     options.open_if_exists = setup.open_if_exists;
     options.label = setup.label.clone();
+    options.codemaxxing = setup.codemaxxing;
     options.run_meta = crate::costs::RunMetaOverrides::from_pairs(&setup.meta)?;
     if let Some(run_id) = options.run_meta.run_id.as_deref() {
         crate::costs::RunLedger::open_default()?.ensure_unused_id(run_id)?;

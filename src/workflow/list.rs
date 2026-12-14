@@ -138,7 +138,14 @@ pub fn list_in(
     // Pre-calculate canonical paths for agents to avoid repeated syscalls
     let agent_panes_canon: Vec<_> = agent_panes
         .iter()
-        .map(|a| (canon_or_self(&a.path), a.status, a.waiting_reason.clone()))
+        .map(|a| {
+            (
+                canon_or_self(&a.path),
+                a.status,
+                a.waiting_reason.clone(),
+                a.codemaxxing,
+            )
+        })
         .collect();
 
     // Batch-load all worktree modes in a single git config call
@@ -230,12 +237,16 @@ pub fn list_in(
             // Match agents to this worktree by comparing canonicalized paths.
             // An agent's workdir should be within the worktree directory.
             let canon_wt_path = canon_or_self(&path);
-            let matching_statuses: Vec<_> = agent_panes_canon
+            let matching_agents: Vec<_> = agent_panes_canon
                 .iter()
-                .filter(|(canon_agent_path, _, _)| {
+                .filter(|(canon_agent_path, _, _, _)| {
                     owning_worktree(canon_agent_path, &worktree_paths) == Some(&canon_wt_path)
                 })
-                .filter_map(|(_, status, detail)| {
+                .collect();
+            let codemaxxing = matching_agents.iter().any(|(_, _, _, cm)| *cm);
+            let matching_statuses: Vec<_> = matching_agents
+                .into_iter()
+                .filter_map(|(_, status, detail, _)| {
                     status.map(|status| {
                         (
                             status,
@@ -259,6 +270,7 @@ pub fn list_in(
                         .into_iter()
                         .map(|(_, detail)| detail)
                         .collect(),
+                    codemaxxing,
                 })
             };
 

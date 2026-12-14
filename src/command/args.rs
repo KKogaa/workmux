@@ -59,6 +59,10 @@ pub struct SetupFlags {
     #[arg(short = 'S', long)]
     pub sandbox: bool,
 
+    /// Launch the agent with its skip-permissions flag for this worker only
+    #[arg(long)]
+    pub codemaxxing: bool,
+
     /// Free-form label shown next to the agent in the dashboard and sidebar
     /// (e.g. "developer · sonnet/medium"). tmux only.
     #[arg(long, value_name = "TEXT")]

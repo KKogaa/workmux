@@ -508,6 +508,7 @@ mod tests {
         AgentPane {
             waiting_reason: None,
             label: None,
+            codemaxxing: false,
             session: "session".to_string(),
             window_name: format!("wm-{}", name),
             pane_id: "%1".to_string(),

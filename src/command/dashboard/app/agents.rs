@@ -1107,6 +1107,7 @@ mod tests {
     fn agent(status: Option<AgentStatus>, reason: Option<&str>) -> AgentPane {
         AgentPane {
             label: None,
+            codemaxxing: false,
             session: String::new(),
             window_name: "w".to_string(),
             pane_id: "%1".to_string(),
