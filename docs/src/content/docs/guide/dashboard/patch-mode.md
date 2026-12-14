@@ -5,7 +5,7 @@ description: Selectively stage individual hunks like git add -p
 
 Patch mode (`a` from WIP diff) allows staging individual hunks like `git add -p`. This is useful for selectively staging parts of an agent's work.
 
-When [delta](https://github.com/dandavison/delta) is installed, hunks are rendered with syntax highlighting for better readability.
+Hunks use the same side-by-side or unified layout as the [diff view](/guide/dashboard/diff-view/).
 
 ## Keybindings
 
@@ -17,6 +17,7 @@ When [delta](https://github.com/dandavison/delta) is installed, hunks are render
 | `s`       | Split hunk (if splittable)       |
 | `o`       | Comment on hunk (sends to agent) |
 | `j`/`k`   | Navigate to next/previous hunk   |
+| `v`       | Toggle side-by-side / unified    |
 | `:`       | Open command palette             |
 | `q`/`Esc` | Exit patch mode                  |
 | `Ctrl+c`  | Quit dashboard                   |

@@ -58,6 +58,7 @@ pub enum Action {
     ScrollPageUp,
     ScrollPageDown,
     ToggleDiffType,
+    ToggleDiffLayout,
     EnterPatchMode,
     SendCommitDiff,
     TriggerMergeDiff,
@@ -449,6 +450,12 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
         Action::ScrollPageDown => {
             scroll_active_view(app, ScrollDirection::PageDown);
+            false
+        }
+        Action::ToggleDiffLayout => {
+            if let ViewMode::Diff(ref diff) = app.view_mode {
+                app.diff_layout = Some(diff.canvas.layout().flipped());
+            }
             false
         }
         Action::ToggleDiffType => {
@@ -900,6 +907,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     action: Action::ToggleDiffType,
                 },
                 PaletteCommand {
+                    label: "Toggle side-by-side/unified",
+                    key_hint: "v",
+                    action: Action::ToggleDiffLayout,
+                },
+                PaletteCommand {
                     label: "Commit changes",
                     key_hint: "c",
                     action: Action::SendCommitDiff,
@@ -927,6 +939,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 label: "Stage hunk",
                 key_hint: "y",
                 action: Action::StageAndNext,
+            },
+            PaletteCommand {
+                label: "Toggle side-by-side/unified",
+                key_hint: "v",
+                action: Action::ToggleDiffLayout,
             },
             PaletteCommand {
                 label: "Skip hunk",

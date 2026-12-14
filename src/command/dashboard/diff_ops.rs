@@ -8,11 +8,10 @@
 
 use std::io::Write;
 
-use super::ansi::parse_ansi_to_lines;
 use super::app::{App, ViewMode};
 use super::diff::{
     DiffView, RemoteDiff, extract_file_list, get_diff_content, get_file_list_numstat,
-    map_file_offsets, parse_hunk_header, render_diff,
+    parse_hunk_header, summarize_diff,
 };
 use crate::remote::agents::CachedDiff;
 use crate::remote::protocol::DiffMode;
@@ -107,7 +106,7 @@ pub(super) fn apply_remote_diff(
             }
         }
     };
-    next.scroll = scroll.min(next.line_count.saturating_sub(1));
+    next.scroll = scroll;
     app.view_mode = ViewMode::Diff(Box::new(next));
 }
 
@@ -128,24 +127,21 @@ fn remote_diff_view(
     };
     let (mut content, lines_added, lines_removed, hunks) = match diff {
         Ok(diff) if diff.text.trim().is_empty() => (empty.to_string(), 0, 0, Vec::new()),
-        Ok(diff) => render_diff(diff.text.clone().into_bytes(), true)
-            .unwrap_or_else(|err| (err, 0, 0, Vec::new())),
+        Ok(diff) => summarize_diff(diff.text.as_bytes(), true),
         Err(message) => (message.to_string(), 0, 0, Vec::new()),
     };
     if diff.is_ok_and(|diff| diff.truncated) {
         content.push_str("\n(the node cut this diff short)\n");
     }
-    let parsed_lines = parse_ansi_to_lines(&content);
-    let mut file_list = extract_file_list(&hunks);
-    map_file_offsets(&mut file_list, &parsed_lines);
+    let file_list = extract_file_list(&hunks);
     let title = match note {
         Some(note) => format!("{} ({note})", remote.title),
         None => remote.title.clone(),
     };
     DiffView {
-        line_count: parsed_lines.len().max(1),
+        line_count: content.lines().count().max(1),
         content,
-        parsed_lines,
+        canvas: Default::default(),
         scroll: 0,
         viewport_height: 0,
         title,
@@ -212,13 +208,11 @@ fn reload_unstaged_diff(app: &mut App) {
                 let count = content.lines().count();
                 (content, count)
             };
-            let parsed_lines = parse_ansi_to_lines(&content);
-            let mut file_list = extract_file_list(&hunks);
-            map_file_offsets(&mut file_list, &parsed_lines);
+            let file_list = extract_file_list(&hunks);
 
             app.view_mode = ViewMode::Diff(Box::new(DiffView {
                 content,
-                parsed_lines,
+                canvas: Default::default(),
                 scroll: 0,
                 line_count,
                 viewport_height: 0,
@@ -240,10 +234,9 @@ fn reload_unstaged_diff(app: &mut App) {
             }));
         }
         Err(e) => {
-            let parsed_lines = parse_ansi_to_lines(&e);
             app.view_mode = ViewMode::Diff(Box::new(DiffView {
                 content: e,
-                parsed_lines,
+                canvas: Default::default(),
                 scroll: 0,
                 line_count: 1,
                 viewport_height: 0,
@@ -641,19 +634,17 @@ impl DiffOps for App {
                     let count = content.lines().count();
                     (content, count)
                 };
-                let parsed_lines = parse_ansi_to_lines(&content);
 
                 // Get file list: from hunks for WIP, or via numstat for review mode
-                let mut file_list = if !hunks.is_empty() {
+                let file_list = if !hunks.is_empty() {
                     extract_file_list(&hunks)
                 } else {
                     get_file_list_numstat(path, &diff_arg, include_untracked)
                 };
-                map_file_offsets(&mut file_list, &parsed_lines);
 
                 self.view_mode = ViewMode::Diff(Box::new(DiffView {
                     content,
-                    parsed_lines,
+                    canvas: Default::default(),
                     scroll: 0,
                     line_count,
                     viewport_height: 0, // Will be set by UI
@@ -676,10 +667,9 @@ impl DiffOps for App {
             }
             Err(e) => {
                 // Show error in diff view
-                let parsed_lines = parse_ansi_to_lines(&e);
                 self.view_mode = ViewMode::Diff(Box::new(DiffView {
                     content: e,
-                    parsed_lines,
+                    canvas: Default::default(),
                     scroll: 0,
                     line_count: 1,
                     viewport_height: 0,
@@ -705,6 +695,7 @@ impl DiffOps for App {
 
     /// Close the diff modal and return to dashboard view
     fn close_diff(&mut self) {
+        self.diff_layout = None;
         self.view_mode = ViewMode::Dashboard;
     }
 

@@ -405,14 +405,7 @@ fn scroll_diff(app: &mut App, down: bool) {
     let ViewMode::Diff(diff) = &mut app.view_mode else {
         return;
     };
-    let total_lines = if diff.patch_mode {
-        diff.hunks
-            .get(diff.current_hunk)
-            .map(|hunk| hunk.parsed_lines.len())
-            .unwrap_or(0)
-    } else {
-        diff.line_count
-    };
+    let total_lines = diff.line_count;
     if down {
         let max_scroll = total_lines.saturating_sub(diff.viewport_height as usize);
         diff.scroll = (diff.scroll + SCROLL_LINES).min(max_scroll);
@@ -781,6 +774,10 @@ fn diff_target_at(area: Rect, diff: &super::diff::DiffView, column: u16, row: u1
 }
 
 fn diff_footer_items(diff: &super::diff::DiffView) -> Vec<FooterItem> {
+    let toggle = FooterItem::action(
+        format!("v {}", diff.canvas.toggle_label()),
+        Action::ToggleDiffLayout,
+    );
     if diff.patch_mode {
         if diff.comment_input.is_some() {
             return vec![
@@ -799,6 +796,7 @@ fn diff_footer_items(diff: &super::diff::DiffView) -> Vec<FooterItem> {
             FooterItem::action("s Split", Action::SplitHunk),
             FooterItem::action("o Comment", Action::StartComment),
             FooterItem::label("j/k Nav"),
+            toggle,
             FooterItem::action("q Quit", Action::ExitPatchMode),
         ]);
         return items;
@@ -813,6 +811,7 @@ fn diff_footer_items(diff: &super::diff::DiffView) -> Vec<FooterItem> {
     }
     items.extend([
         FooterItem::label("j/k Scroll"),
+        toggle,
         FooterItem::action("c Commit", Action::SendCommitDiff),
         FooterItem::action("m Merge", Action::TriggerMergeDiff),
         FooterItem::action("q Close", Action::CloseDiff),
@@ -852,7 +851,7 @@ mod tests {
     fn diff_view() -> DiffView {
         DiffView {
             content: String::new(),
-            parsed_lines: Vec::new(),
+            canvas: Default::default(),
             scroll: 0,
             line_count: 0,
             viewport_height: 20,
