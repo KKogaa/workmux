@@ -528,7 +528,7 @@ impl App {
     }
 
     pub fn refresh_codemaxxing_projects(&mut self) {
-        let mut paths: HashSet<PathBuf> = HashSet::new();
+        let mut paths: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
         for agent in &self.all_agents {
             if agent.remote.is_none() {
                 let key = self
@@ -536,7 +536,12 @@ impl App {
                     .get(&agent.path)
                     .cloned()
                     .unwrap_or_else(|| agent.path.clone());
-                paths.insert(key);
+                let main_root = self
+                    .repo_keys
+                    .get(&agent.path)
+                    .and_then(|common| common.parent())
+                    .map(std::path::Path::to_path_buf);
+                paths.entry(key).or_insert(main_root);
             }
         }
         for wt in &self.all_worktrees {
@@ -545,10 +550,11 @@ impl App {
                 .get(&wt.path)
                 .cloned()
                 .unwrap_or_else(|| wt.path.clone());
-            paths.insert(key);
+            let main_root = wt.repo_key.parent().map(std::path::Path::to_path_buf);
+            paths.entry(key).or_insert(main_root);
         }
         if let Some((_, root)) = &self.worktree_project_override {
-            paths.insert(root.clone());
+            paths.entry(root.clone()).or_insert(None);
         }
         if let Some(cwd) = &self.current_worktree {
             let key = self
@@ -556,11 +562,19 @@ impl App {
                 .get(cwd)
                 .cloned()
                 .unwrap_or_else(|| cwd.clone());
-            paths.insert(key);
+            let main_root = self
+                .repo_keys
+                .get(cwd)
+                .and_then(|common| common.parent())
+                .map(std::path::Path::to_path_buf);
+            paths.entry(key).or_insert(main_root);
         }
         self.codemaxxing_projects.clear();
-        for path in paths {
-            let enabled = crate::config::project_codemaxxing_in_dir(&path);
+        for (path, main_root) in paths {
+            let enabled = crate::config::project_codemaxxing_in_dir(&path)
+                || main_root
+                    .as_deref()
+                    .is_some_and(crate::config::project_codemaxxing_in_dir);
             self.codemaxxing_projects.insert(path, enabled);
         }
     }
