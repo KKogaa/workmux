@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{MuxMode, WindowConfig};
 use crate::multiplexer::{
-    CreateSessionParams, CreateWindowInSessionParams, CreateWindowParams, Multiplexer,
-    PaneSetupOptions,
+    CreateSessionParams, CreateWindowInSessionParams, CreateWindowParams, HANDLE_ENV, Multiplexer,
+    PaneSetupOptions, RUN_ID_ENV,
 };
 use crate::{cmd, config, prompt::Prompt};
 use tracing::{debug, info};
@@ -181,6 +181,11 @@ pub fn setup_environment(
         agent,
     )?;
 
+    let run_id = options
+        .run_meta
+        .run_id
+        .clone()
+        .unwrap_or_else(crate::costs::new_run_id);
     let pane_setup_options = PaneSetupOptions {
         run_commands: options.run_pane_commands,
         prompt_file_path: options.prompt_file_path.as_deref(),
@@ -189,6 +194,10 @@ pub fn setup_environment(
         resume_mode: options.resume_mode.clone(),
         sandbox_supervisor: None,
         path_prefix: None,
+        agent_env: vec![
+            (RUN_ID_ENV, run_id.clone()),
+            (HANDLE_ENV, handle.to_string()),
+        ],
     };
 
     let target_window_name = options.target_window_name.as_deref().unwrap_or(handle);
@@ -374,7 +383,7 @@ pub fn setup_environment(
         .unwrap_or_else(|| crate::agent_display::extract_project_name(worktree_path));
     let recorded_agent_cmd = resolve_recorded_agent_command(&all_resolved_panes, config, agent);
     crate::costs::record_run_start_best_effort(crate::costs::RunStartInput {
-        id: None,
+        id: Some(run_id),
         project,
         repo: Some(project_root.to_path_buf()),
         worktree_path: worktree_path.to_path_buf(),

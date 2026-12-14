@@ -299,6 +299,7 @@ pub struct PaneSetupOptions<'a> {
     /// Directory put first on every pane shell's `PATH`, so commands typed
     /// in the pane find it too.
     pub path_prefix: Option<&'a std::path::Path>,
+    pub agent_env: Vec<(&'static str, String)>,
 }
 
 /// Backend type for multiplexer selection

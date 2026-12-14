@@ -611,6 +611,9 @@ pub fn run(
     options.open_if_exists = setup.open_if_exists;
     options.label = setup.label.clone();
     options.run_meta = crate::costs::RunMetaOverrides::from_pairs(&setup.meta)?;
+    if let Some(run_id) = options.run_meta.run_id.as_deref() {
+        crate::costs::RunLedger::open_default()?.ensure_unused_id(run_id)?;
+    }
     options.mode = mode;
     if continue_session {
         options.resume_mode = crate::multiplexer::types::ResumeMode::Continue;
@@ -875,6 +878,12 @@ pub fn run(
 
     if specs.is_empty() {
         return Err(anyhow!("No worktree specifications were generated"));
+    }
+    if options.run_meta.run_id.is_some() && specs.len() > 1 {
+        return Err(anyhow!(
+            "--meta run_id names a single run, but this command would create {} worktrees",
+            specs.len()
+        ));
     }
 
     let prompt_template_enabled =

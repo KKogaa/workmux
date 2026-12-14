@@ -861,6 +861,7 @@ mod tests {
         let (started_at, ended_at) = times;
         RunRecord {
             id: id.into(),
+            parent_run_id: None,
             project: project.into(),
             repo: None,
             worktree_path: PathBuf::from(path),
