@@ -30,6 +30,7 @@ use crate::multiplexer::{AgentPane, LivePaneInfo, Multiplexer};
 use crate::state::StateStore;
 use crate::workflow::types::WorktreeInfo;
 
+use super::diff_render::DiffLayout;
 use super::keymap::Context;
 use super::ui::theme::ThemePalette;
 
@@ -63,6 +64,7 @@ pub struct App {
     pub sort_mode: SortMode,
     /// Current view mode (Dashboard or Diff modal)
     pub view_mode: ViewMode,
+    pub diff_layout: Option<DiffLayout>,
     /// Cached preview of the currently selected agent's terminal output
     pub preview: Option<String>,
     /// Track which pane_id the preview was captured from (to detect selection changes)
@@ -273,6 +275,7 @@ impl App {
             should_quit: false,
             sort_mode,
             view_mode: ViewMode::default(),
+            diff_layout: None,
             preview: None,
             preview_pane_id: None,
             remote_previews: HashMap::new(),

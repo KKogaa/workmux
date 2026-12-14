@@ -9,11 +9,17 @@ use ratatui::{
 };
 
 use super::super::diff::DiffView;
+use super::super::diff_render::{DiffLayout, DiffSource};
 use super::theme::ThemePalette;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Render the diff view (replaces the entire dashboard).
-pub fn render_diff_view(f: &mut Frame, diff: &mut DiffView, palette: &ThemePalette) {
+pub fn render_diff_view(
+    f: &mut Frame,
+    diff: &mut DiffView,
+    layout: Option<DiffLayout>,
+    palette: &ThemePalette,
+) {
     let area = f.area();
 
     // Layout: content area + footer
@@ -46,6 +52,12 @@ pub fn render_diff_view(f: &mut Frame, diff: &mut DiffView, palette: &ThemePalet
 
     // Update viewport height for scroll calculations (subtract 2 for borders)
     diff.viewport_height = diff_area.height.saturating_sub(2);
+    update_canvas(
+        diff,
+        diff_area.width.saturating_sub(2) as usize,
+        layout,
+        palette,
+    );
 
     if diff.patch_mode {
         // Patch mode with optional file list sidebar
@@ -60,6 +72,39 @@ pub fn render_diff_view(f: &mut Frame, diff: &mut DiffView, palette: &ThemePalet
             render_file_list(f, diff, file_area, palette);
         }
     }
+}
+
+fn update_canvas(
+    diff: &mut DiffView,
+    width: usize,
+    layout: Option<DiffLayout>,
+    palette: &ThemePalette,
+) {
+    let hunk = diff.patch_mode.then(|| &diff.hunks[diff.current_hunk]);
+    let source = match hunk {
+        Some(hunk) => DiffSource::Hunk {
+            file_header: &hunk.file_header,
+            body: &hunk.hunk_body,
+        },
+        None => DiffSource::Full(&diff.content),
+    };
+    let rebuilt = diff.canvas.update(
+        source,
+        width,
+        layout,
+        palette.diff_colors(),
+        &mut diff.scroll,
+    );
+    if rebuilt && !diff.patch_mode {
+        diff.canvas.place_files(&mut diff.file_list);
+    }
+    diff.line_count = diff.canvas.lines.len().max(1);
+}
+
+fn visible_rows(diff: &DiffView, height: usize) -> Text<'static> {
+    let start = diff.scroll.min(diff.canvas.lines.len().saturating_sub(1));
+    let end = (start + height).min(diff.canvas.lines.len());
+    Text::from(diff.canvas.lines[start..end].to_vec())
 }
 
 /// Determine which file is currently visible based on scroll position or current hunk.
@@ -278,12 +323,7 @@ fn render_normal_diff(
     // Calculate inner area (content area minus borders)
     let inner_height = content_area.height.saturating_sub(2) as usize;
 
-    // Virtualize: slice only the visible lines from cached parsed_lines
-    let max_start = diff.parsed_lines.len().saturating_sub(1);
-    let start = diff.scroll.min(max_start);
-    let end = (start + inner_height).min(diff.parsed_lines.len());
-    let visible_lines: Vec<Line> = diff.parsed_lines[start..end].to_vec();
-    let text = Text::from(visible_lines);
+    let text = visible_rows(diff, inner_height);
 
     // Render without scroll offset (already sliced to visible portion)
     let paragraph = Paragraph::new(text).block(block);
@@ -328,6 +368,12 @@ fn render_normal_diff(
     footer_spans.push(pipe());
     footer_spans.push(Span::styled("j/k", dimmed));
     footer_spans.push(Span::styled(" Scroll", bold_text));
+    footer_spans.push(pipe());
+    footer_spans.push(Span::styled("v", dimmed));
+    footer_spans.push(Span::styled(
+        format!(" {}", diff.canvas.toggle_label()),
+        bold_text,
+    ));
     footer_spans.push(pipe());
     footer_spans.push(Span::styled("c", dimmed));
     footer_spans.push(Span::styled(" Commit", bold_text));
@@ -397,12 +443,7 @@ fn render_patch_mode(
     // Calculate inner area (content area minus borders)
     let inner_height = content_area.height.saturating_sub(2) as usize;
 
-    // Virtualize: slice only the visible lines from cached parsed_lines
-    let max_start = hunk.parsed_lines.len().saturating_sub(1);
-    let start = diff.scroll.min(max_start);
-    let end = (start + inner_height).min(hunk.parsed_lines.len());
-    let visible_lines: Vec<Line> = hunk.parsed_lines[start..end].to_vec();
-    let text = Text::from(visible_lines);
+    let text = visible_rows(diff, inner_height);
 
     // Render without scroll offset (already sliced to visible portion)
     let paragraph = Paragraph::new(text).block(block);
@@ -467,6 +508,12 @@ fn render_patch_mode(
         footer_spans.push(pipe());
         footer_spans.push(Span::styled("j/k", dimmed));
         footer_spans.push(Span::styled(" Nav", bold_text));
+        footer_spans.push(pipe());
+        footer_spans.push(Span::styled("v", dimmed));
+        footer_spans.push(Span::styled(
+            format!(" {}", diff.canvas.toggle_label()),
+            bold_text,
+        ));
         footer_spans.push(pipe());
         footer_spans.push(Span::styled("q", dimmed));
         footer_spans.push(Span::styled(" Quit", bold_text));

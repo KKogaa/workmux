@@ -4,6 +4,36 @@ use ratatui::style::Color;
 
 use crate::config::{CustomThemeColors, ThemeConfig, ThemeMode, ThemeScheme};
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiffColors {
+    pub removed_bg: Color,
+    pub removed_word_bg: Color,
+    pub added_bg: Color,
+    pub added_word_bg: Color,
+    pub header_bg: Color,
+    pub header: Color,
+    pub text: Color,
+    pub dimmed: Color,
+    pub border: Color,
+    pub success: Color,
+    pub danger: Color,
+}
+
+const DARK_DIFF_TINTS: [Color; 4] = [
+    Color::Rgb(63, 29, 35),
+    Color::Rgb(112, 41, 52),
+    Color::Rgb(30, 52, 38),
+    Color::Rgb(47, 98, 58),
+];
+const LIGHT_DIFF_TINTS: [Color; 4] = [
+    Color::Rgb(255, 220, 224),
+    Color::Rgb(250, 170, 178),
+    Color::Rgb(214, 245, 219),
+    Color::Rgb(160, 225, 172),
+];
+
+const LIGHT_TEXT_LUMINANCE: u32 = 128;
+
 /// All customizable colors used in the UI.
 pub struct ThemePalette {
     // --- Base UI elements ---
@@ -42,6 +72,36 @@ pub struct ThemePalette {
 }
 
 impl ThemePalette {
+    pub fn diff_colors(&self) -> DiffColors {
+        let dark = match self.text {
+            Color::Rgb(r, g, b) => {
+                let luminance =
+                    (299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)) / 1000;
+                luminance >= LIGHT_TEXT_LUMINANCE
+            }
+            Color::Black => false,
+            _ => true,
+        };
+        let [removed_bg, removed_word_bg, added_bg, added_word_bg] = if dark {
+            DARK_DIFF_TINTS
+        } else {
+            LIGHT_DIFF_TINTS
+        };
+        DiffColors {
+            removed_bg,
+            removed_word_bg,
+            added_bg,
+            added_word_bg,
+            header_bg: self.current_row_bg,
+            header: self.header,
+            text: self.text,
+            dimmed: self.dimmed,
+            border: self.border,
+            success: self.success,
+            danger: self.danger,
+        }
+    }
+
     /// Build a palette from a full theme config, applying custom overrides if present.
     pub fn from_config(config: &ThemeConfig, mode: ThemeMode) -> Self {
         let mut palette = Self::for_scheme(config.scheme, mode);
