@@ -14,8 +14,13 @@ use super::ledger::{RunLedger, canonical_ledger_path};
 
 const EVENTS_FILE: &str = "run-events.jsonl";
 const SCHEMA_VERSION: u32 = 1;
-const STATUS_EVENT: &str = "status";
 const MAX_ROW_BYTES: usize = 4096;
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum EventType {
+    Status,
+}
 
 #[derive(Serialize)]
 struct StatusEvent<'a> {
@@ -23,7 +28,7 @@ struct StatusEvent<'a> {
     run_id: &'a str,
     at: String,
     #[serde(rename = "type")]
-    kind: &'static str,
+    kind: EventType,
     from: Option<&'static str>,
     to: &'static str,
 }
@@ -58,7 +63,7 @@ fn append_status_event(
         schema_version: SCHEMA_VERSION,
         run_id: &run_id,
         at,
-        kind: STATUS_EVENT,
+        kind: EventType::Status,
         from: from.map(AgentStatus::name),
         to: to.name(),
     };
@@ -145,6 +150,10 @@ mod tests {
         );
     }
 
+    fn record_repeatedly(state_base: &Path, times: usize) {
+        (0..times).for_each(|_| record(state_base, "/repo"));
+    }
+
     #[test]
     fn row_has_the_contract_fields_only() {
         let dir = tempfile::tempdir().unwrap();
@@ -209,7 +218,7 @@ mod tests {
 
         thread::scope(|scope| {
             for _ in 0..8 {
-                scope.spawn(|| (0..25).for_each(|_| record(dir.path(), "/repo")));
+                scope.spawn(|| record_repeatedly(dir.path(), 25));
             }
         });
 
