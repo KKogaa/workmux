@@ -3033,14 +3033,36 @@ pub fn find_project_config(start_dir: &Path) -> anyhow::Result<Option<ConfigLoca
     }
 }
 
-pub fn project_codemaxxing_enabled(start_dir: &Path) -> bool {
-    let Ok(Some(location)) = find_project_config(start_dir) else {
-        return false;
+pub fn try_project_codemaxxing_enabled(
+    start_dir: &Path,
+) -> anyhow::Result<(bool, Option<PathBuf>)> {
+    let Some(location) = find_project_config(start_dir)? else {
+        return Ok((false, None));
     };
-    Config::load_from_path(&location.config_path)
-        .ok()
-        .flatten()
-        .is_some_and(|cfg| cfg.is_codemaxxing())
+    let enabled =
+        Config::load_from_path(&location.config_path)?.is_some_and(|cfg| cfg.is_codemaxxing());
+    Ok((enabled, Some(location.config_path)))
+}
+
+pub fn project_codemaxxing_enabled(start_dir: &Path) -> bool {
+    try_project_codemaxxing_enabled(start_dir)
+        .map(|(enabled, _)| enabled)
+        .unwrap_or(false)
+}
+
+/// Fast, subprocess-free check of `.workmux.yaml`/`.workmux.yml` directly in
+/// a known project/worktree directory (for UI refresh loops).
+pub fn project_codemaxxing_in_dir(dir: &Path) -> bool {
+    for name in [".workmux.yaml", ".workmux.yml"] {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Config::load_from_path(&candidate)
+                .ok()
+                .flatten()
+                .is_some_and(|cfg| cfg.is_codemaxxing());
+        }
+    }
+    false
 }
 
 pub fn set_project_codemaxxing(start_dir: &Path, enabled: bool) -> anyhow::Result<PathBuf> {
@@ -3075,9 +3097,11 @@ pub(crate) fn update_codemaxxing_yaml(content: &str, enabled: bool) -> String {
         let is_top_level_key = line.strip_prefix("codemaxxing:").is_some_and(|rest| {
             rest.is_empty() || rest.starts_with(char::is_whitespace) || rest.starts_with('#')
         });
-        if is_top_level_key && !replaced {
-            lines.push(new_line.clone());
-            replaced = true;
+        if is_top_level_key {
+            if !replaced {
+                lines.push(new_line.clone());
+                replaced = true;
+            }
         } else {
             lines.push(line.to_string());
         }
@@ -8955,6 +8979,12 @@ orchestrator:
         assert_eq!(
             disabled,
             "# comment\nagent: claude\n# codemaxxing: false\ncodemaxxing: false\n"
+        );
+
+        let duplicated = "codemaxxing: true\nagent: claude\ncodemaxxing: true\n";
+        assert_eq!(
+            super::update_codemaxxing_yaml(duplicated, false),
+            "codemaxxing: false\nagent: claude\n"
         );
     }
 

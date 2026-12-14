@@ -551,11 +551,16 @@ impl App {
             paths.insert(root.clone());
         }
         if let Some(cwd) = &self.current_worktree {
-            paths.insert(cwd.clone());
+            let key = self
+                .repo_roots
+                .get(cwd)
+                .cloned()
+                .unwrap_or_else(|| cwd.clone());
+            paths.insert(key);
         }
         self.codemaxxing_projects.clear();
         for path in paths {
-            let enabled = crate::config::project_codemaxxing_enabled(&path);
+            let enabled = crate::config::project_codemaxxing_in_dir(&path);
             self.codemaxxing_projects.insert(path, enabled);
         }
     }
@@ -573,13 +578,22 @@ impl App {
                         .map(|(_, path)| path.clone())
                 })
                 .or_else(|| self.current_worktree.clone()),
-            _ => self
+            DashboardTab::Agents => match self
                 .table_state
                 .selected()
                 .and_then(|idx| self.agents.get(idx))
-                .filter(|agent| agent.remote.is_none())
-                .map(|agent| agent.path.clone())
-                .or_else(|| self.current_worktree.clone()),
+            {
+                Some(agent) if agent.remote.is_some() => {
+                    self.status_message = Some((
+                        "Codemaxxing toggle is not supported for remote agents".to_string(),
+                        std::time::Instant::now(),
+                    ));
+                    return;
+                }
+                Some(agent) => Some(agent.path.clone()),
+                None => self.current_worktree.clone(),
+            },
+            DashboardTab::Usage | DashboardTab::Costs => return,
         };
 
         let Some(target_path) = target_path else {

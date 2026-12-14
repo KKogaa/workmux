@@ -838,10 +838,12 @@ pub trait Multiplexer: Send + Sync {
                             agent = selected_agent.kind(),
                             "codemaxxing enabled but agent has no skip-permissions flag"
                         );
-                        eprintln!(
-                            "Warning: codemaxxing is enabled, but agent '{}' has no skip-permissions flag; launching unchanged",
-                            selected_agent.kind()
-                        );
+                        if !crossterm::terminal::is_raw_mode_enabled().unwrap_or(false) {
+                            eprintln!(
+                                "Warning: codemaxxing is enabled, but agent '{}' has no skip-permissions flag; launching unchanged",
+                                selected_agent.kind()
+                            );
+                        }
                     }
                 }
 

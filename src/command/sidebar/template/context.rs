@@ -189,7 +189,7 @@ impl<'a> RowContext<'a> {
             };
             status_icon_spans.push((badge, Style::default().fg(app.palette.warning)));
         }
-        let project = if app.codemaxxing_projects.contains(&project) {
+        let project = if agent.remote.is_none() && app.codemaxxing_projects.contains(&project) {
             format!("{project} ⚡")
         } else {
             project

@@ -152,7 +152,6 @@ fn usage_normal_key(key: KeyEvent) -> Option<Action> {
         }
         KeyCode::Char('r') => Some(Action::RefreshUsage),
         KeyCode::Char('T') => Some(Action::CycleColorScheme),
-        KeyCode::Char('C') => Some(Action::ToggleCodemaxxing),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
         _ => None,
     }
@@ -178,7 +177,6 @@ fn costs_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('w') => Some(Action::CycleCostsWindow),
         KeyCode::Char('r') => Some(Action::RefreshCosts),
         KeyCode::Char('T') => Some(Action::CycleColorScheme),
-        KeyCode::Char('C') => Some(Action::ToggleCodemaxxing),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
         _ => None,
     }

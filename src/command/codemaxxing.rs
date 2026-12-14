@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::Result;
 use clap::{Args, Subcommand};
 
@@ -22,49 +24,41 @@ pub enum CodemaxxingAction {
 pub fn run(args: CodemaxxingArgs) -> Result<()> {
     let cwd = std::env::current_dir()?;
     match args.action.unwrap_or(CodemaxxingAction::Status) {
-        CodemaxxingAction::On => {
-            let path = config::set_project_codemaxxing(&cwd, true)?;
-            println!(
-                "⚡ Codemaxxing enabled for this project ({})",
-                path.display()
-            );
-            println!(
-                "Only agents launched from now on will use codemaxxing; running agents are not restarted."
-            );
-            Ok(())
-        }
-        CodemaxxingAction::Off => {
-            let path = config::set_project_codemaxxing(&cwd, false)?;
-            println!("Codemaxxing disabled for this project ({})", path.display());
-            println!(
-                "Only agents launched from now on will be affected; running agents are not restarted."
-            );
-            Ok(())
-        }
-        CodemaxxingAction::Status => {
-            let location = config::find_project_config(&cwd)?;
-            let enabled = config::project_codemaxxing_enabled(&cwd);
-            match (enabled, location) {
-                (true, Some(loc)) => {
-                    println!(
-                        "⚡ Codemaxxing is ON for this project ({})",
-                        loc.config_path.display()
-                    );
-                }
-                (true, None) => {
-                    println!("⚡ Codemaxxing is ON for this project");
-                }
-                (false, Some(loc)) => {
-                    println!(
-                        "Codemaxxing is OFF for this project ({})",
-                        loc.config_path.display()
-                    );
-                }
-                (false, None) => {
-                    println!("Codemaxxing is OFF for this project (no .workmux.yaml found)");
-                }
-            }
-            Ok(())
-        }
+        CodemaxxingAction::On => run_set(&cwd, true),
+        CodemaxxingAction::Off => run_set(&cwd, false),
+        CodemaxxingAction::Status => run_status(&cwd),
     }
+}
+
+fn run_set(cwd: &Path, enabled: bool) -> Result<()> {
+    let path = config::set_project_codemaxxing(cwd, enabled)?;
+    if enabled {
+        println!(
+            "⚡ Codemaxxing enabled for this project ({})",
+            path.display()
+        );
+        println!(
+            "Only agents launched from now on will use codemaxxing; running agents are not restarted."
+        );
+    } else {
+        println!("Codemaxxing disabled for this project ({})", path.display());
+        println!(
+            "Only agents launched from now on will be affected; running agents are not restarted."
+        );
+    }
+    Ok(())
+}
+
+fn run_status(cwd: &Path) -> Result<()> {
+    let (enabled, config_path) = config::try_project_codemaxxing_enabled(cwd)?;
+    let Some(path) = config_path else {
+        println!("Codemaxxing is OFF for this project (no .workmux.yaml found)");
+        return Ok(());
+    };
+    if enabled {
+        println!("⚡ Codemaxxing is ON for this project ({})", path.display());
+    } else {
+        println!("Codemaxxing is OFF for this project ({})", path.display());
+    }
+    Ok(())
 }

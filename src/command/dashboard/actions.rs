@@ -864,11 +864,6 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 key_hint: "T",
                 action: Action::CycleColorScheme,
             },
-            PaletteCommand {
-                label: "Toggle codemaxxing",
-                key_hint: "C",
-                action: Action::ToggleCodemaxxing,
-            },
         ],
         Context::CostsNormal => vec![
             PaletteCommand {
@@ -905,11 +900,6 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 label: "Cycle theme",
                 key_hint: "T",
                 action: Action::CycleColorScheme,
-            },
-            PaletteCommand {
-                label: "Toggle codemaxxing",
-                key_hint: "C",
-                action: Action::ToggleCodemaxxing,
             },
         ],
         Context::DiffNormal => {

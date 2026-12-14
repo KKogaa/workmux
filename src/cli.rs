@@ -885,10 +885,10 @@ enum Commands {
     },
 
     /// Manage global configuration
+    Config(command::config::ConfigArgs),
+
     /// Manage per-project codemaxxing mode (launch agents with skip-permissions flag)
     Codemaxxing(command::codemaxxing::CodemaxxingArgs),
-
-    Config(command::config::ConfigArgs),
 
     /// Claude Code integration commands
     Claude {
