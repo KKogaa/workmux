@@ -325,6 +325,7 @@ customize.
 | `window_prefix`    | Prefix for tmux window/session names. Supports `{project}`.                                           | `wm-`                       |
 | `mode`             | Tmux mode (`window` or `session`)                                                                     | `window`                    |
 | `default_session`  | Session to return to when a workmux session closes (session mode)                                     | Previous session            |
+| `parent_session`   | Session for new window-mode agent windows ([docs](https://workmux.dev/reference/commands/add/))       | Current session             |
 | `window_placement` | New tmux window placement (`after_current` or `rightmost`)                                            | `after_current`             |
 | `agent`            | Default agent for `<agent>` placeholder                                                               | `claude`                    |
 | `agents`         | Named agent commands ([docs](https://workmux.dev/guide/agents#named-agents), global-only)       | `{}`                        |
@@ -764,6 +765,17 @@ workmux uses live pane working directories when their closest matches identify
 one session. A tmux server with one session is the final fallback. Remaining
 ambiguity requires `--parent-session <name>`. The working directory selects the
 Git repository and only provides conservative evidence for tmux placement.
+
+To keep agent windows out of the session you work in, set `parent_session` in the
+global or project config:
+
+```yaml
+parent_session: agents
+```
+
+Window-mode `workmux add` then creates windows in that session, creating it if
+needed. `--parent-session` overrides it, and session mode ignores it.
+`workmux open` uses it only for worktrees with no remembered parent session.
 
 #### Headless provisioning
 

@@ -77,6 +77,22 @@ one session. A tmux server with one session is the final fallback. Remaining
 ambiguity requires `--parent-session <name>`. The working directory selects the
 Git repository and only provides conservative evidence for tmux placement.
 
+### Default parent session
+
+To keep agent windows out of the session you work in, set `parent_session` in the
+global or project config. The project value wins, and a blank value counts as
+unset.
+
+```yaml
+parent_session: agents
+```
+
+Window-mode `add` then behaves as if you passed `--parent-session agents`, and
+the flag overrides the config. Session mode ignores the key. Unlike the flag, the
+config value also applies to multi-worktree generation, where all windows share
+that session. For remote workspaces it places the local relay window.
+`--headless` creates no window, so the key has no effect there.
+
 ## Remote workspaces
 
 With `--remote`, or when `placement` names a remote, the worktree, its panes and the agent are created on a [remote server](/guide/remote/). The tmux window opens locally and relays to the remote session. The workspace starts from a local commit, so remote branch references aren't accepted: fetch the branch, then pass a new branch name with `--base origin/<branch>`. Unpushed local commits are sent along.

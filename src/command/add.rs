@@ -1,6 +1,6 @@
 use crate::config::MuxMode;
 use crate::multiplexer::handle::mode_label;
-use crate::multiplexer::{BackendType, MuxHandle, create_backend, detect_backend};
+use crate::multiplexer::{BackendType, MuxHandle, WindowTarget, create_backend, detect_backend};
 use crate::prompt::{Prompt, PromptDocument, foreach_from_frontmatter};
 use crate::remote::{Placement, RemoteSpec};
 use crate::spinner;
@@ -1097,9 +1097,10 @@ impl<'a> CreationPlan<'a> {
 
         // Track targets for --wait (all created windows/sessions)
         let mut created_targets = Vec::new();
-        let mut remote_wait_targets = Vec::new();
+        let mut targeted_waits = Vec::new();
         // Track currently active targets for --max-concurrent
         let mut active_targets: Vec<String> = Vec::new();
+        let mut active_in_parent: Vec<WindowTarget> = Vec::new();
         let mode = self.options.mode;
         let mode_override = self.mode_override;
 
@@ -1108,7 +1109,7 @@ impl<'a> CreationPlan<'a> {
             if let Some(limit) = self.max_concurrent {
                 let limit = limit as usize;
                 // Only enter polling loop if we're at capacity
-                if active_targets.len() >= limit {
+                if active_targets.len() + active_in_parent.len() >= limit {
                     loop {
                         // Filter to only targets that still exist
                         if mode == MuxMode::Session {
@@ -1117,7 +1118,14 @@ impl<'a> CreationPlan<'a> {
                         } else {
                             active_targets = mux.filter_active_windows(&active_targets)?;
                         }
-                        if active_targets.len() < limit {
+                        let mut live = Vec::new();
+                        for target in active_in_parent.drain(..) {
+                            if mux.window_target_exists(&target)? {
+                                live.push(target);
+                            }
+                        }
+                        active_in_parent = live;
+                        if active_targets.len() + active_in_parent.len() < limit {
                             break;
                         }
                         std::thread::sleep(std::time::Duration::from_millis(WORKER_POOL_POLL_MS));
@@ -1261,14 +1269,17 @@ impl<'a> CreationPlan<'a> {
                         final_branch_name, remote.name
                     )
                 })?;
+                let target = crate::remote::lifecycle::window_target(mux.as_ref(), &record)?;
                 if self.wait
-                    && let Some(target) =
-                        crate::remote::lifecycle::window_target(mux.as_ref(), &record)?
+                    && let Some(target) = &target
                 {
-                    remote_wait_targets.push(target);
+                    targeted_waits.push(target.clone());
                 }
                 if self.max_concurrent.is_some() {
-                    active_targets.push(record.window_name.clone());
+                    match target.filter(|_| record.window_session.is_some()) {
+                        Some(target) => active_in_parent.push(target),
+                        None => active_targets.push(record.window_name.clone()),
+                    }
                 }
                 println!(
                     "✓ Successfully created remote workspace and tmux window for '{}' on '{}'",
@@ -1334,13 +1345,29 @@ impl<'a> CreationPlan<'a> {
 
             let full_window_name = result.mux_target_full_name.clone();
 
+            let parent_target = (result.mode == MuxMode::Window)
+                .then(|| {
+                    git::get_worktree_window_session_in(
+                        &result.resolved_handle,
+                        Some(&context.execution_dir),
+                    )
+                })
+                .flatten()
+                .map(|session| WindowTarget::new(full_window_name.clone(), Some(session)));
+
             if self.wait {
-                created_targets.push(full_window_name.clone());
+                match &parent_target {
+                    Some(target) => targeted_waits.push(target.clone()),
+                    None => created_targets.push(full_window_name.clone()),
+                }
             }
 
             // Track for concurrency control
             if self.max_concurrent.is_some() {
-                active_targets.push(full_window_name);
+                match parent_target {
+                    Some(target) => active_in_parent.push(target),
+                    None => active_targets.push(full_window_name),
+                }
             }
 
             if result.post_create_hooks_run > 0 {
@@ -1369,7 +1396,7 @@ impl<'a> CreationPlan<'a> {
             }
         }
 
-        for target in remote_wait_targets {
+        for target in targeted_waits {
             println!("Waiting for window '{}' to close...", target.full_name);
             while mux.is_running()? && mux.window_target_exists(&target)? {
                 std::thread::sleep(std::time::Duration::from_millis(500));

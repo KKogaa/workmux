@@ -1477,6 +1477,9 @@ pub struct Config {
     #[serde(default)]
     pub default_session: Option<String>,
 
+    #[serde(default)]
+    pub parent_session: Option<String>,
+
     /// Placement for new tmux windows in window mode.
     #[serde(default)]
     pub window_placement: Option<WindowPlacement>,
@@ -3745,6 +3748,7 @@ impl Config {
 
         // Special case: default_session (project wins if explicitly set)
         merged.default_session = project.default_session.or(self.default_session);
+        merged.parent_session = project.parent_session.or(self.parent_session);
 
         // Special case: window_placement (project wins if explicitly set)
         merged.window_placement = project.window_placement.or(self.window_placement);
@@ -4169,6 +4173,18 @@ impl Config {
             .filter(|name| !name.is_empty())
     }
 
+    pub fn parent_session(&self) -> anyhow::Result<Option<String>> {
+        self.parent_session
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                crate::naming::validate_parent_session(name)
+                    .context("Invalid 'parent_session' in config")
+            })
+            .transpose()
+    }
+
     /// Get the window placement strategy.
     pub fn window_placement(&self) -> WindowPlacement {
         self.window_placement.unwrap_or_default()
@@ -4289,6 +4305,10 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 # removed, instead of whichever session the client was in previously.
 # Not prefixed with window_prefix. Default: the client's previous session.
 # default_session: main
+
+# Window mode only. Tmux session that new worktree windows go into, created if
+# missing. `--parent-session` overrides it; session mode ignores it.
+# parent_session: agents
 
 # Placement for new tmux windows in window mode.
 # Options: after_current (default), rightmost
@@ -4740,6 +4760,40 @@ mod tests {
             global.merge(Config::default()).default_session(),
             Some("global-main")
         );
+    }
+
+    #[test]
+    fn parent_session_parses_and_treats_blank_as_unset() {
+        for (yaml, expected) in [
+            ("parent_session: agents", Some("agents")),
+            ("parent_session: '  agents  '", Some("agents")),
+            ("parent_session: '  '", None),
+            ("{}", None),
+        ] {
+            let config: Config = serde_yaml::from_str(yaml).unwrap();
+            assert_eq!(
+                config.parent_session().unwrap().as_deref(),
+                expected,
+                "{yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn parent_session_rejects_tmux_target_syntax() {
+        let config: Config = serde_yaml::from_str("parent_session: 'a:b'").unwrap();
+        let error = config.parent_session().unwrap_err();
+        assert!(format!("{error:#}").contains("parent_session"), "{error:#}");
+    }
+
+    #[test]
+    fn parent_session_project_overrides_global() {
+        let global: Config = serde_yaml::from_str("parent_session: global").unwrap();
+        let project: Config = serde_yaml::from_str("parent_session: project").unwrap();
+        let merged = global.clone().merge(project);
+        assert_eq!(merged.parent_session().unwrap().as_deref(), Some("project"));
+        let merged = global.merge(Config::default());
+        assert_eq!(merged.parent_session().unwrap().as_deref(), Some("global"));
     }
 
     #[test]

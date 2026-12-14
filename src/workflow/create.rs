@@ -258,6 +258,10 @@ fn create_impl(
                 .full_name()
             ));
         }
+
+        if options.mode == MuxMode::Window && options.window_session_name.is_none() {
+            options.window_session_name = context.config.parent_session()?;
+        }
     }
 
     // Check if branch already has a worktree
