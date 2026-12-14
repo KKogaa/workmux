@@ -14,7 +14,6 @@ dashboard:
   agent_columns:
     [number, project, worktree, git, pr, window, status, time, title]
   worktree_columns: [number, project, worktree, git, pr, mux, age, agent]
-  close_on_jump: true
   input_exit_key: Esc
   usage_interval: 60
 ```
@@ -31,7 +30,6 @@ The `commit` and `merge` values are text sent to the agent's pane. Use the `!` p
 | `preview_size`       | `60`                                                                 | Preview height or width as percentage (10-90)                                 |
 | `agent_columns`      | `[number, project, worktree, machine, git, pr, status, time, title]` | Agents table columns, in display order                                        |
 | `worktree_columns`   | `[number, project, worktree, git, pr, mux, age, agent]`              | Worktree table columns, in display order                                      |
-| `close_on_jump`      | `true`                                                               | Close the dashboard after a jump                                              |
 | `usage_command`      | unset                                                                | Shell command whose output replaces the built-in Usage tab view               |
 | `usage_interval`     | `60`                                                                 | Seconds between Usage tab refreshes (minimum 5)                               |
 | `usage_timeout`      | `10`                                                                 | Seconds before a run is killed (60 for the built-in view)                     |
@@ -102,17 +100,6 @@ The exit key is consumed by the dashboard, not sent to the agent. Escape binding
 
 Choose a key your terminal delivers distinctly. Some Ctrl-letter keys are indistinguishable from Tab, Enter, or Backspace, and terminal flow control can intercept `Ctrl+q` or `Ctrl+s`.
 
-## Staying open after a jump
-
-Jumping to an agent or worktree closes the dashboard. This includes `Enter`, `1`-`9`, `Bksp`, command-palette jumps, and double-clicking a row. Set `close_on_jump: false` to keep the dashboard open while moving between agents and worktrees:
-
-```yaml
-dashboard:
-  close_on_jump: false
-```
-
-The jump still updates the pane history used by `Bksp`. The `p` peek action always keeps the dashboard open and does not update pane history. Multiplexers such as Zellij that keep the dashboard open after jumps retain that behavior regardless of this setting.
-
 ## Columns
 
 `agent_columns` sets which columns the agents table shows and in what order. For example, to read the title first and keep the elapsed time out of the way:
@@ -123,26 +110,26 @@ dashboard:
     [number, window, status, title, project, worktree, git, pr, time]
 ```
 
-| Column      | Content                                          |
-| ----------- | ------------------------------------------------ |
-| `number`    | Jump key of the row, shown under the `#` header  |
-| `project`   | Project name                                     |
-| `worktree`  | Worktree name, with a pane number when it splits |
-| `machine`   | Remote server the agent runs on, or `local`      |
-| `git`       | Branch state, staged and unstaged changes        |
-| `pr`        | Pull request number and check status             |
-| `pr_title`  | Pull request title                               |
-| `pr_issues` | Issues closed by the pull request                |
-| `window`    | Multiplexer window index                         |
-| `label`     | Label passed with `workmux add --label`          |
-| `status`    | Agent status icons                               |
-| `time`      | Time since the last status change                |
-| `title`     | Agent session title                              |
-| `prompt`    | Latest prompt you sent to the agent              |
+| Column      | Content                                           |
+| ----------- | ------------------------------------------------- |
+| `number`    | Select key of the row, shown under the `#` header |
+| `project`   | Project name                                      |
+| `worktree`  | Worktree name, with a pane number when it splits  |
+| `machine`   | Remote server the agent runs on, or `local`       |
+| `git`       | Branch state, staged and unstaged changes         |
+| `pr`        | Pull request number and check status              |
+| `pr_title`  | Pull request title                                |
+| `pr_issues` | Issues closed by the pull request                 |
+| `window`    | Multiplexer window index                          |
+| `label`     | Label passed with `workmux add --label`           |
+| `status`    | Agent status icons                                |
+| `time`      | Time since the last status change                 |
+| `title`     | Agent session title                               |
+| `prompt`    | Latest prompt you sent to the agent               |
 
 A column left out of the list is not rendered, so `agent_columns: [worktree, status, title]` gives a table of just those three. Repeating a column has no effect, and an empty list falls back to the default order.
 
-Dropping `number` hides the jump key, and `1`-`9` still jump to the first nine rows. The `pr` column appears only while at least one agent has a pull request or checks to report, wherever it is placed in the list. The `label` column shows the text given to `workmux add --label` (cut with `…` at 32 characters) and, like `pr`, appears only while at least one agent has a label. Likewise, `machine` appears only while the table lists at least one [remote agent](/guide/remote/), showing the remote's name from `remotes:` and `local` for agents on this machine. The opt-in `pr_title` and `pr_issues` columns stay visible and leave the cell blank when the branch has no pull request or closing issues. `pr_issues` uses GitHub's closing issue references, not arbitrary issue mentions in pull request text. Same-repository issues appear as `#123`; cross-repository issues include the repository, such as `owner/repo#123`. The opt-in `window` column shows the tmux window index used by `prefix + <n>`; backends without window indexes leave the cell blank. A trailing `title`, `prompt`, `pr_title`, or `pr_issues` takes the width left over by the other columns; anywhere else it sizes to its content, and the leftover width sits at the right edge of the table.
+Dropping `number` hides the select key, and `1`-`9` still select the first nine rows. The `pr` column appears only while at least one agent has a pull request or checks to report, wherever it is placed in the list. The `label` column shows the text given to `workmux add --label` (cut with `…` at 32 characters) and, like `pr`, appears only while at least one agent has a label. Likewise, `machine` appears only while the table lists at least one [remote agent](/guide/remote/), showing the remote's name from `remotes:` and `local` for agents on this machine. The opt-in `pr_title` and `pr_issues` columns stay visible and leave the cell blank when the branch has no pull request or closing issues. `pr_issues` uses GitHub's closing issue references, not arbitrary issue mentions in pull request text. Same-repository issues appear as `#123`; cross-repository issues include the repository, such as `owner/repo#123`. The opt-in `window` column shows the tmux window index used by `prefix + <n>`; backends without window indexes leave the cell blank. A trailing `title`, `prompt`, `pr_title`, or `pr_issues` takes the width left over by the other columns; anywhere else it sizes to its content, and the leftover width sits at the right edge of the table.
 
 #### Prompt column
 
@@ -159,24 +146,24 @@ dashboard:
   worktree_columns: [number, project, worktree, pr, mux, age, agent]
 ```
 
-| Column      | Content                                         |
-| ----------- | ----------------------------------------------- |
-| `number`    | Jump key of the row, shown under the `#` header |
-| `project`   | Project name                                    |
-| `worktree`  | Worktree name, with the branch when different   |
-| `git`       | Branch state and uncommitted changes            |
-| `pr`        | Pull request number and check status            |
-| `pr_title`  | Pull request title                              |
-| `pr_issues` | Issues closed by the pull request               |
-| `mux`       | Whether a multiplexer window is open            |
-| `age`       | Time since worktree creation                    |
-| `agent`     | Agent status summary                            |
+| Column      | Content                                           |
+| ----------- | ------------------------------------------------- |
+| `number`    | Select key of the row, shown under the `#` header |
+| `project`   | Project name                                      |
+| `worktree`  | Worktree name, with the branch when different     |
+| `git`       | Branch state and uncommitted changes              |
+| `pr`        | Pull request number and check status              |
+| `pr_title`  | Pull request title                                |
+| `pr_issues` | Issues closed by the pull request                 |
+| `mux`       | Whether a multiplexer window is open              |
+| `age`       | Time since worktree creation                      |
+| `agent`     | Agent status summary                              |
 
 The list sets display order; omitted columns are hidden and duplicates are ignored. An absent or empty list uses the default order. Project configuration overrides the global list, and an explicit empty project list resets it to defaults.
 
 A trailing `agent`, `pr_title`, or `pr_issues` fills the remaining width. Elsewhere it sizes to its content, leaving extra space at the right edge. The `pr` column is hidden until a worktree has a pull request or checks, except when it is the only configured column: like the agents table, it stays visible to avoid an empty table. The opt-in PR metadata columns use the same closing-reference and blank-cell behavior as the Agents table.
 
-Hiding `number` does not disable `1`-`9` jumps. Hiding `git` does not disable Git status updates or remove the selected worktree's Git details from the preview.
+Hiding `number` does not disable selecting with `1`-`9`. Hiding `git` does not disable Git status updates or remove the selected worktree's Git details from the preview.
 
 ## Layout
 

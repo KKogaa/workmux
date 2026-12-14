@@ -61,7 +61,7 @@ Without this configuration, panes created via keybindings may connect to a diffe
 
 ## Cross-workspace navigation
 
-The dashboard can show agents from all workspaces with `--all` (or pressing `a`). However, WezTerm's CLI cannot directly switch workspaces. To enable jumping to tabs in other workspaces, add this to your `wezterm.lua`:
+The dashboard can show agents from all workspaces with `--all` (or pressing `a`). However, WezTerm's CLI cannot directly switch workspaces. To enable switching to tabs in other workspaces (for example with `workmux last-done`), add this to your `wezterm.lua`:
 
 ```lua
 local wezterm = require("wezterm")
@@ -91,7 +91,7 @@ wezterm.on("user-var-changed", function(window, pane, name, value)
 end)
 ```
 
-Without this configuration, the dashboard can display agents from all workspaces but jumping to panes in other workspaces will not work.
+Without this configuration, the dashboard can display agents from all workspaces but switching to panes in other workspaces will not work.
 
 ## Known limitations
 

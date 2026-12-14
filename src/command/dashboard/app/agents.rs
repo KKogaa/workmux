@@ -15,11 +15,19 @@ use super::DashboardTab;
 
 use super::super::agent;
 use super::super::ansi;
-use super::super::settings::{load_last_pane_id, save_hide_stale, save_last_pane_id};
+use super::super::scope::ScopeMode;
+use super::super::settings::save_hide_stale;
 use super::super::sort::SortMode;
 use super::super::spinner::SPINNER_FRAMES;
 use super::App;
-use crate::command::pane_history::pane_to_remember;
+use crate::command::orchestrator::is_shell_command;
+
+/// The orchestrator pane `n` will select and type into.
+#[derive(Clone)]
+pub struct PendingOrchestrator {
+    pane_id: String,
+    seen_command: Option<String>,
+}
 
 pub struct PendingApprove {
     pub pane_id: String,
@@ -111,10 +119,6 @@ fn merge_request(
 pub(crate) struct PaneTarget {
     pub pane_id: String,
     pub window_name: String,
-}
-
-fn should_close_after_jump(mux_exits_on_jump: bool, close_on_jump: bool) -> bool {
-    mux_exits_on_jump && close_on_jump
 }
 
 impl App {
@@ -355,56 +359,6 @@ impl App {
         self.select_agent(i);
     }
 
-    /// Switch to a pane and track the previous pane for toggle feature.
-    /// This is the single source of truth for all pane switching.
-    pub(crate) fn switch_to_pane_and_track(&mut self, target_pane_id: &str) {
-        // Get the REAL current pane from the multiplexer (not UI state)
-        let current_pane = self.mux.active_pane_id();
-
-        // Attempt the switch first - only update state on success
-        // Look up window_name for the target pane (needed by Zellij)
-        let window_hint = self
-            .agents
-            .iter()
-            .find(|a| a.pane_id == target_pane_id)
-            .map(|a| a.window_name.as_str());
-        if self
-            .mux
-            .switch_to_pane(target_pane_id, window_hint)
-            .is_err()
-        {
-            return;
-        }
-
-        if self.should_close_after_jump() {
-            self.should_jump = true;
-        }
-
-        if let Some(current) = pane_to_remember(current_pane.as_deref(), target_pane_id) {
-            self.last_pane_id = Some(current.to_string());
-            save_last_pane_id(current);
-        }
-    }
-
-    pub(crate) fn should_close_after_jump(&self) -> bool {
-        should_close_after_jump(
-            self.mux.should_exit_on_jump(),
-            self.config.dashboard.close_on_jump(),
-        )
-    }
-
-    pub fn jump_to_selected(&mut self) {
-        if let Some(remote) = self.selected_detached() {
-            if self.open_detached(&remote) && self.should_close_after_jump() {
-                self.should_jump = true;
-            }
-            return;
-        }
-        if let Some(target) = self.selected_agent_target() {
-            self.switch_to_pane_and_track(&target.pane_id);
-        }
-    }
-
     /// The selected remote agent, when no local pane relays it.
     pub(crate) fn selected_detached(&self) -> Option<RemoteAgent> {
         let agent = self.agents.get(self.table_state.selected()?)?;
@@ -414,19 +368,15 @@ impl App {
         agent.remote.clone()
     }
 
-    /// Open a window relaying a detached remote agent, reporting failure.
-    fn open_detached(&mut self, remote: &RemoteAgent) -> bool {
-        match crate::remote::agents::open_window(remote) {
-            Ok(()) => {
-                self.refresh();
-                true
-            }
+    /// Open a background window relaying a detached remote agent, reporting failure.
+    pub(crate) fn open_detached(&mut self, remote: &RemoteAgent) {
+        match crate::remote::agents::open_window(remote, false) {
+            Ok(()) => self.refresh(),
             Err(err) => {
                 self.status_message = Some((
                     format!("open {}: {err:#}", remote.handle),
                     std::time::Instant::now(),
                 ));
-                false
             }
         }
     }
@@ -435,7 +385,7 @@ impl App {
     pub(crate) fn report_detached(&mut self, remote: &RemoteAgent) {
         self.status_message = Some((
             format!(
-                "{} is not attached here; Enter opens it",
+                "{} is not attached here; Enter attaches it",
                 crate::remote::agents::label(&remote.handle, &remote.at.remote)
             ),
             std::time::Instant::now(),
@@ -465,51 +415,6 @@ impl App {
         let _ = self
             .mux
             .send_keys_to_agent(&target.pane_id, keys, self.config.agent.as_deref());
-    }
-
-    pub fn jump_to_index(&mut self, index: usize) {
-        if index < self.agents.len() {
-            self.table_state.select(Some(index));
-            self.selected_pane_id = self.agents.get(index).map(|a| a.pane_id.clone());
-            self.jump_to_selected();
-        }
-    }
-
-    /// Jump to the last visited agent (toggle behavior).
-    /// Reloads from settings to pick up changes from CLI command.
-    pub fn jump_to_last(&mut self) {
-        // Reload from settings to handle CLI/dashboard interop
-        self.last_pane_id = load_last_pane_id();
-
-        let Some(ref last_id) = self.last_pane_id else {
-            return;
-        };
-        let last_id = last_id.clone();
-
-        // Update table selection if the pane exists in current list
-        // (handles filtered/hidden agents gracefully - still switches even if not visible)
-        if let Some(idx) = self.agents.iter().position(|a| a.pane_id == last_id) {
-            self.table_state.select(Some(idx));
-        }
-
-        // Switch to the pane (works even if agent is filtered out of dashboard)
-        self.switch_to_pane_and_track(&last_id);
-    }
-
-    pub fn peek_selected(&mut self) {
-        if let Some(remote) = self.selected_detached() {
-            self.open_detached(&remote);
-            return;
-        }
-        // Switch to pane but keep popup open
-        if let Some(selected) = self.table_state.selected()
-            && let Some(agent) = self.agents.get(selected)
-        {
-            let _ = self
-                .mux
-                .switch_to_pane(&agent.pane_id, Some(&agent.window_name));
-            // Don't set should_jump - popup stays open
-        }
     }
 
     fn selected_agent(&self) -> Option<&AgentPane> {
@@ -974,11 +879,11 @@ impl App {
             window_name,
             self.launch_session.as_deref(),
         ) {
-            self.switch_to_pane_and_track(&pane_id);
             self.status_message = Some((
-                format!("Focused running orchestrator ({window_name})"),
+                format!("Selected running orchestrator ({window_name})"),
                 std::time::Instant::now(),
             ));
+            self.select_orchestrator(pane_id);
             return;
         }
 
@@ -1063,8 +968,13 @@ impl App {
             &selection,
             &dir,
             self.launch_session.as_deref(),
+            false,
         ) {
-            Ok(OrchestratorLaunchOutcome::Started { window_name, .. }) => {
+            Ok(OrchestratorLaunchOutcome::Started {
+                pane_id,
+                window_name,
+                ..
+            }) => {
                 self.status_message = Some((
                     format!(
                         "Started orchestrator ({} / {}) in {}",
@@ -1072,10 +982,7 @@ impl App {
                     ),
                     std::time::Instant::now(),
                 ));
-                self.refresh();
-                if self.should_close_after_jump() {
-                    self.should_jump = true;
-                }
+                self.select_orchestrator(pane_id);
             }
             Err(err) => {
                 self.status_message = Some((
@@ -1085,6 +992,73 @@ impl App {
             }
         }
     }
+
+    fn select_orchestrator(&mut self, pane_id: String) {
+        self.filter_text.clear();
+        self.select_tab(DashboardTab::Agents);
+        self.pending_orchestrator = Some(PendingOrchestrator {
+            pane_id,
+            seen_command: None,
+        });
+        self.refresh();
+    }
+
+    /// Select the pane awaited by `n` and type into it once it is listed.
+    ///
+    /// A new harness is listed only after its first hook, if it has one, so the
+    /// pane is registered here once the same non-shell command is seen twice.
+    /// One sighting could be a command run by the shell while it starts.
+    pub(crate) fn resolve_pending_orchestrator(&mut self) {
+        let Some(pending) = self.pending_orchestrator.clone() else {
+            return;
+        };
+        if let Some(index) = self
+            .agents
+            .iter()
+            .position(|a| a.pane_id == pending.pane_id)
+        {
+            self.pending_orchestrator = None;
+            self.select_agent(index);
+            self.input_mode = true;
+            return;
+        }
+        if self.all_agents.iter().any(|a| a.pane_id == pending.pane_id) {
+            self.hide_stale = false;
+            self.apply_filters();
+            return;
+        }
+        let Some(pane) = self.live_panes.get(&pending.pane_id) else {
+            return;
+        };
+        if self.scope_mode == ScopeMode::Session
+            && pane.session.as_deref() != self.launch_session.as_deref()
+        {
+            self.scope_mode = ScopeMode::All;
+        }
+        let (command, register) = harness_sighting(
+            pane.current_command.as_deref(),
+            pending.seen_command.as_deref(),
+        );
+        if register {
+            crate::state::persist_agent_registration(
+                self.mux.as_ref(),
+                &pending.pane_id,
+                None,
+                crate::state::PromptUpdate::Clear,
+            );
+        }
+        self.pending_orchestrator = Some(PendingOrchestrator {
+            seen_command: command,
+            ..pending
+        });
+    }
+}
+
+/// The pane's command unless it is a shell, and whether it was already seen.
+fn harness_sighting(current: Option<&str>, seen: Option<&str>) -> (Option<String>, bool) {
+    let command = current.filter(|command| !is_shell_command(Some(command)));
+    let register = command.is_some() && command == seen;
+    (command.map(str::to_string), register)
 }
 
 /// Open `url` in the default browser.
@@ -1099,7 +1073,7 @@ fn open_url(url: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PendingKind, approval_request, merge_request, should_close_after_jump};
+    use super::{PendingKind, approval_request, harness_sighting, merge_request};
     use crate::dialog::Dialog;
     use crate::github::PrSummary;
     use crate::multiplexer::{AgentPane, AgentStatus};
@@ -1231,10 +1205,22 @@ mod tests {
     }
 
     #[test]
-    fn jump_closes_only_when_config_and_multiplexer_allow_it() {
-        assert!(should_close_after_jump(true, true));
-        assert!(!should_close_after_jump(true, false));
-        assert!(!should_close_after_jump(false, true));
-        assert!(!should_close_after_jump(false, false));
+    fn orchestrator_is_registered_on_the_second_sighting_of_a_harness() {
+        let claude = Some("claude".to_string());
+        assert_eq!(harness_sighting(Some("zsh"), None), (None, false));
+        assert_eq!(harness_sighting(Some("zsh"), Some("zsh")), (None, false));
+        assert_eq!(harness_sighting(None, None), (None, false));
+        assert_eq!(
+            harness_sighting(Some("claude"), None),
+            (claude.clone(), false)
+        );
+        assert_eq!(
+            harness_sighting(Some("claude"), Some("git")),
+            (claude.clone(), false)
+        );
+        assert_eq!(
+            harness_sighting(Some("claude"), Some("claude")),
+            (claude, true)
+        );
     }
 }

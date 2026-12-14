@@ -929,7 +929,7 @@ fn rollback_transfer(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::Config;
     use crate::multiplexer::types::{
@@ -942,9 +942,21 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    struct TestMux;
+    /// Multiplexer double that counts the calls which move the client's focus.
+    #[derive(Default)]
+    pub(crate) struct TestMux {
+        pub(crate) focus_calls: AtomicUsize,
+    }
+
+    impl TestMux {
+        fn record_focus(&self) -> Result<()> {
+            self.focus_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
 
     impl Multiplexer for TestMux {
         fn name(&self) -> &'static str {
@@ -980,7 +992,7 @@ mod tests {
         }
 
         fn switch_to_session(&self, _prefix: &str, _name: &str) -> Result<()> {
-            Ok(())
+            self.record_focus()
         }
 
         fn session_exists(&self, _full_name: &str) -> Result<bool> {
@@ -1024,7 +1036,7 @@ mod tests {
         }
 
         fn select_window(&self, _prefix: &str, _name: &str) -> Result<()> {
-            Ok(())
+            self.record_focus()
         }
 
         fn window_exists(&self, _prefix: &str, _name: &str) -> Result<bool> {
@@ -1060,11 +1072,11 @@ mod tests {
         }
 
         fn select_pane(&self, _pane_id: &str) -> Result<()> {
-            Ok(())
+            self.record_focus()
         }
 
         fn switch_to_pane(&self, _pane_id: &str, _window_hint: Option<&str>) -> Result<()> {
-            Ok(())
+            self.record_focus()
         }
 
         fn kill_pane(&self, _pane_id: &str) -> Result<()> {
@@ -1188,7 +1200,8 @@ mod tests {
         );
 
         let ctx =
-            WorkflowContext::new_in(&repo, Config::default(), Arc::new(TestMux), None).unwrap();
+            WorkflowContext::new_in(&repo, Config::default(), Arc::new(TestMux::default()), None)
+                .unwrap();
         let mut options = SetupOptions::new(false, false, false);
         options.focus_window = false;
         let result = create(
@@ -1248,7 +1261,8 @@ mod tests {
         test_support::run_git(&source, &["branch", "-D", "review-source"]);
 
         let ctx =
-            WorkflowContext::new_in(&repo, Config::default(), Arc::new(TestMux), None).unwrap();
+            WorkflowContext::new_in(&repo, Config::default(), Arc::new(TestMux::default()), None)
+                .unwrap();
         let mut options = SetupOptions::new(false, false, false);
         options.focus_window = false;
         let error = match create(
@@ -1314,7 +1328,8 @@ mod tests {
         assert!(!git::branch_exists_in("origin/main", Some(&repo)).unwrap());
 
         let ctx =
-            WorkflowContext::new_in(&repo, Config::default(), Arc::new(TestMux), None).unwrap();
+            WorkflowContext::new_in(&repo, Config::default(), Arc::new(TestMux::default()), None)
+                .unwrap();
         let mut options = SetupOptions::new(false, false, false);
         options.focus_window = false;
         let result = create(
@@ -1388,7 +1403,8 @@ mod tests {
         );
 
         let ctx =
-            WorkflowContext::new_in(&repo, Config::default(), Arc::new(TestMux), None).unwrap();
+            WorkflowContext::new_in(&repo, Config::default(), Arc::new(TestMux::default()), None)
+                .unwrap();
         let mut options = SetupOptions::new(false, false, false);
         options.focus_window = false;
         let error = match create(
@@ -1454,7 +1470,8 @@ mod tests {
 
         let config = Config::default();
         let ctx =
-            WorkflowContext::new_in(&repo_b, config.clone(), Arc::new(TestMux), None).unwrap();
+            WorkflowContext::new_in(&repo_b, config.clone(), Arc::new(TestMux::default()), None)
+                .unwrap();
         let mut options = SetupOptions::new(false, false, false);
         options.focus_window = false;
         let result = create(
@@ -1557,7 +1574,8 @@ mod tests {
         test_support::run_git(&repo, &["branch", "foo"]);
         std::fs::write(repo.join("README.md"), "changed\n").unwrap();
         let ctx =
-            WorkflowContext::new_in(&repo, Config::default(), Arc::new(TestMux), None).unwrap();
+            WorkflowContext::new_in(&repo, Config::default(), Arc::new(TestMux::default()), None)
+                .unwrap();
 
         let error = create_moving_changes(&ctx, "foo", quiet_options(false, false), false)
             .err()
@@ -1579,7 +1597,8 @@ mod tests {
             return;
         };
         let ctx =
-            WorkflowContext::new_in(&repo, Config::default(), Arc::new(TestMux), None).unwrap();
+            WorkflowContext::new_in(&repo, Config::default(), Arc::new(TestMux::default()), None)
+                .unwrap();
 
         let error = create_moving_changes(&ctx, "foo", quiet_options(false, false), true)
             .err()
@@ -1605,7 +1624,8 @@ mod tests {
             post_create: Some(vec!["cp README.md hook_seen.txt".to_string()]),
             ..Config::default()
         };
-        let ctx = WorkflowContext::new_in(&repo, config, Arc::new(TestMux), None).unwrap();
+        let ctx =
+            WorkflowContext::new_in(&repo, config, Arc::new(TestMux::default()), None).unwrap();
 
         let result = create_moving_changes(&ctx, "foo", quiet_options(true, true), true).unwrap();
 
@@ -1662,7 +1682,8 @@ mod tests {
         std::fs::write(source.join("local.cfg"), "source cfg\n").unwrap();
         let mut config = Config::default();
         config.files.copy = Some(vec!["local.cfg".to_string()]);
-        let ctx = WorkflowContext::new_in(&source, config, Arc::new(TestMux), None).unwrap();
+        let ctx =
+            WorkflowContext::new_in(&source, config, Arc::new(TestMux::default()), None).unwrap();
 
         let error = create_moving_changes(&ctx, "foo", quiet_options(false, true), true)
             .err()
@@ -1700,7 +1721,8 @@ mod tests {
             post_create: Some(vec!["exit 1".to_string()]),
             ..Config::default()
         };
-        let ctx = WorkflowContext::new_in(&repo, config, Arc::new(TestMux), None).unwrap();
+        let ctx =
+            WorkflowContext::new_in(&repo, config, Arc::new(TestMux::default()), None).unwrap();
 
         let error = create_moving_changes(&ctx, "foo", quiet_options(true, true), false)
             .err()
@@ -1727,7 +1749,8 @@ mod tests {
         test_support::run_git(&repo, &["checkout", "-q", "--detach"]);
         std::fs::write(repo.join("README.md"), "changed\n").unwrap();
         let ctx =
-            WorkflowContext::new_in(&repo, Config::default(), Arc::new(TestMux), None).unwrap();
+            WorkflowContext::new_in(&repo, Config::default(), Arc::new(TestMux::default()), None)
+                .unwrap();
 
         let error = create_moving_changes(&ctx, "foo", quiet_options(false, false), false)
             .err()

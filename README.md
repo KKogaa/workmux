@@ -1793,7 +1793,7 @@ cp config.json "$(workmux path feature-branch)/"
 ### `workmux dashboard`
 
 Opens a TUI dashboard showing all active AI agents across all tmux sessions.
-Useful for monitoring multiple parallel agents and quickly jumping between them.
+Useful for monitoring multiple parallel agents and talking to them.
 
 #### Options
 
@@ -1818,30 +1818,31 @@ Useful for monitoring multiple parallel agents and quickly jumping between them.
 
 | Key       | Action                                  |
 | --------- | --------------------------------------- |
-| `1`-`9`   | Quick jump to agent (closes dashboard)  |
-| `Tab`     | Toggle between current and last agent   |
+| `1`-`9`   | Select agent by number                  |
+| `Tab`     | Switch view                             |
 | `d`       | View diff (opens WIP view)              |
 | `o`       | Open PR in browser                      |
-| `n`       | Start or focus fleet orchestrator       |
-| `p`       | Peek at agent (dashboard stays open)    |
+| `n`       | Start or select fleet orchestrator      |
 | `s`       | Cycle sort mode                         |
 | `/`       | Filter agents by name                   |
 | `F`       | Toggle session filter                   |
 | `f`       | Toggle stale filter (show/hide stale)   |
-| `i`       | Enter input mode (type to agent)        |
 | `Ctrl+u`  | Scroll preview up                       |
 | `Ctrl+d`  | Scroll preview down                     |
 | `+`/`-`   | Resize preview pane                     |
-| `Enter`   | Go to selected agent (closes dashboard) |
+| `Enter`/`i` | Enter input mode (type to agent)      |
 | `j`/`k`   | Navigate up/down                        |
 | `:`       | Open command palette                    |
 | `q`       | Quit                                    |
+
+The dashboard never switches your multiplexer to another window; watch and talk
+to agents through the preview pane.
 
 #### Mouse controls
 
 The dashboard captures mouse input while it is open. Click the **Agents** and
 **Worktrees** tabs to switch views, click a table row to select it, and
-double-click a row to jump to its agent or worktree. Right-click a row to open
+double-click an agent row to enter input mode. Right-click a row to open
 its action menu, then click an action or use `j`/`k` and `Enter`. Click a footer
 command to run it. Use the mouse wheel over a table to change the selection
 without wrapping, or over the live preview to scroll its output.
@@ -1854,12 +1855,12 @@ released when the dashboard exits.
 
 The bottom half shows a live preview of the selected agent's terminal output.
 The preview auto-scrolls to show the latest output, but you can scroll through
-history with `Ctrl+u`/`Ctrl+d`. Press `i` to enter input mode and type directly
+history with `Ctrl+u`/`Ctrl+d`. Press `Enter` or `i` to enter input mode and type directly
 to the agent without leaving the dashboard.
 
 #### Columns
 
-- **#**: Quick jump key (1-9)
+- **#**: Quick select key (1-9)
 - **Project**: Project name (from `__worktrees` path or directory name)
 - **Agent**: Worktree/window name
 - **Git**: Diff stats showing branch changes (dim) and uncommitted changes
@@ -1988,10 +1989,12 @@ workmux orchestrator --dry-run                             # Print resolved wind
 ```
 
 You can also trigger this from the dashboard with `n` (Agents or Worktrees
-view): if an orchestrator is already running in the current session it focuses
-it immediately; otherwise it opens a 3-step picker modal (`harness` → `model` →
+view): if an orchestrator is already running in the current session it is
+selected; otherwise a 3-step picker modal opens (`harness` → `model` →
 `effort`, skipping effort for harnesses without an `effort_flag`, with free-text
-model entry and PATH availability checks).
+model entry and PATH availability checks) and the new window is started in the
+background. Either way the dashboard stays open in input mode on the
+orchestrator.
 
 #### Global configuration (`~/.config/workmux/config.yaml`)
 

@@ -155,16 +155,6 @@ fn open_row_context(app: &mut App, target: MouseTarget, column: u16, row: u16) -
 fn agent_context_commands() -> Vec<PaletteCommand> {
     vec![
         PaletteCommand {
-            label: "Jump to agent",
-            key_hint: "Enter",
-            action: Action::JumpToSelected,
-        },
-        PaletteCommand {
-            label: "Peek agent",
-            key_hint: "p",
-            action: Action::PeekSelected,
-        },
-        PaletteCommand {
             label: "View diff",
             key_hint: "d",
             action: Action::LoadWipDiff,
@@ -204,11 +194,6 @@ fn agent_context_commands() -> Vec<PaletteCommand> {
 
 fn worktree_context_commands() -> Vec<PaletteCommand> {
     vec![
-        PaletteCommand {
-            label: "Jump to worktree",
-            key_hint: "Enter",
-            action: Action::JumpToSelectedWorktree,
-        },
         PaletteCommand {
             label: "Open PR",
             key_hint: "o",
@@ -267,15 +252,10 @@ fn activate_target(app: &mut App, target: MouseTarget) -> bool {
                 DashboardTab::Agents => {
                     app.select_agent(index);
                     if double_click {
-                        return apply_action(app, Action::JumpToSelected);
+                        return apply_action(app, Action::EnterInputMode);
                     }
                 }
-                DashboardTab::Worktrees => {
-                    app.select_worktree(index);
-                    if double_click {
-                        return apply_action(app, Action::JumpToSelectedWorktree);
-                    }
-                }
+                DashboardTab::Worktrees => app.select_worktree(index),
                 DashboardTab::Costs => app.select_costs_row(index),
                 DashboardTab::Usage => {}
             }
@@ -669,7 +649,7 @@ fn agent_footer_items(app: &App) -> Vec<FooterItem> {
         FooterItem::action("d Diff", Action::LoadWipDiff),
         FooterItem::action("o PR", Action::OpenPr),
         FooterItem::action("n Orchestrator", Action::LaunchOrchestrator),
-        FooterItem::label("1-9 Jump"),
+        FooterItem::label("1-9 Select"),
         FooterItem::action(
             format!("s Sort ({})", app.sort_mode.label()),
             Action::CycleSortMode,
@@ -700,7 +680,7 @@ fn worktree_footer_items(app: &App) -> Vec<FooterItem> {
         FooterItem::action("R Sweep", Action::StartSweep),
         FooterItem::action("c Close", Action::CloseSelectedWorktreeWindow),
         FooterItem::action("o PR", Action::OpenPr),
-        FooterItem::label("1-9 Jump"),
+        FooterItem::label("1-9 Select"),
         FooterItem::action(
             format!("s Sort ({})", app.worktree_sort_mode.label()),
             Action::CycleWorktreeSortMode,
@@ -1114,7 +1094,7 @@ mod tests {
     fn footer_targets_actions_and_ignores_labels() {
         let items = vec![
             FooterItem::action("a Add", Action::AddWorktree),
-            FooterItem::label("1-9 Jump"),
+            FooterItem::label("1-9 Select"),
             FooterItem::action("q Quit", Action::Quit),
         ];
 
@@ -1124,7 +1104,7 @@ mod tests {
         );
         assert_eq!(footer_target_at(2, 12, &items), MouseTarget::None);
         assert_eq!(
-            footer_target_at(2, 22, &items),
+            footer_target_at(2, 24, &items),
             MouseTarget::Action(Action::Quit)
         );
     }
@@ -1138,7 +1118,7 @@ mod tests {
             FooterItem::action("d Diff", Action::LoadWipDiff),
             FooterItem::action("o PR", Action::OpenPr),
             FooterItem::action("n Orchestrator", Action::LaunchOrchestrator),
-            FooterItem::label("1-9 Jump"),
+            FooterItem::label("1-9 Select"),
             FooterItem::action("s Sort (priority)", Action::CycleSortMode),
             FooterItem::action("F Scope (all)", Action::ToggleScopeFilter),
             FooterItem::action("f Stale (shown)", Action::ToggleStaleFilter),
@@ -1183,7 +1163,7 @@ mod tests {
             tip_target(80, 2 + 13 + 3),
             MouseTarget::Action(Action::Quit)
         );
-        // At 120 columns Jump, Sort, Scope and Stale give way; Tab follows Orchestrator.
+        // At 120 columns Select, Sort, Scope and Stale give way; Tab follows Orchestrator.
         let tab = 2 + 7 + 3 + 6 + 3 + 4 + 3 + 14 + 3;
         assert_eq!(tip_target(120, tab), MouseTarget::Action(Action::SwitchTab));
     }

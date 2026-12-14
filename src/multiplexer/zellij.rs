@@ -870,10 +870,6 @@ impl Multiplexer for ZellijBackend {
         true // Zellij's write-chars with --pane-id works, but tab must be active
     }
 
-    fn should_exit_on_jump(&self) -> bool {
-        false // Dashboard runs in a persistent tab; keep it alive when switching to agent tabs
-    }
-
     // === Server/Session ===
 
     fn is_running(&self) -> Result<bool> {

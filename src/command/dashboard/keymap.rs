@@ -47,10 +47,8 @@ fn dashboard_normal_key(key: KeyEvent) -> Option<Action> {
         }
         KeyCode::Char('j') | KeyCode::Down => Some(Action::Next),
         KeyCode::Char('k') | KeyCode::Up => Some(Action::Previous),
-        KeyCode::Enter => Some(Action::JumpToSelected),
+        KeyCode::Enter => Some(Action::EnterInputMode),
         KeyCode::Tab => Some(Action::SwitchTab),
-        KeyCode::Backspace => Some(Action::JumpToLast),
-        KeyCode::Char('p') => Some(Action::PeekSelected),
         KeyCode::Char('s') => Some(Action::CycleSortMode),
         KeyCode::Char('F') => Some(Action::ToggleScopeFilter),
         KeyCode::Char('f') => Some(Action::ToggleStaleFilter),
@@ -81,7 +79,7 @@ fn dashboard_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('r') => Some(Action::RemoveSelectedWorktree),
         KeyCode::Char('R') => Some(Action::StartSweep),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
-        KeyCode::Char(c @ '1'..='9') => Some(Action::JumpToIndex((c as u8 - b'1') as usize)),
+        KeyCode::Char(c @ '1'..='9') => Some(Action::SelectIndex((c as u8 - b'1') as usize)),
         _ => None,
     }
 }
@@ -111,7 +109,6 @@ fn worktree_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             Some(Action::WorktreePrevious)
         }
-        KeyCode::Enter => Some(Action::JumpToSelectedWorktree),
         KeyCode::Char('o') => Some(Action::OpenPr),
         KeyCode::Char('O') => Some(Action::OpenPrChecks),
         KeyCode::Char('n') => Some(Action::LaunchOrchestrator),
@@ -126,7 +123,7 @@ fn worktree_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('T') => Some(Action::CycleColorScheme),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
         KeyCode::Char(c @ '1'..='9') => {
-            Some(Action::WorktreeJumpToIndex((c as u8 - b'1') as usize))
+            Some(Action::WorktreeSelectIndex((c as u8 - b'1') as usize))
         }
         _ => None,
     }
@@ -270,14 +267,11 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("?", "Show help"),
             ("q", "Quit"),
             ("j/k/C-n/C-p", "Navigate up/down"),
-            ("Enter", "Jump to agent"),
             ("Tab", "Switch view"),
-            ("Bksp", "Last agent"),
-            ("p", "Peek agent (keep popup)"),
             ("s", "Cycle sort mode"),
             ("F", "Toggle session filter"),
             ("f", "Toggle stale filter"),
-            ("i", "Enter input mode"),
+            ("Enter/i", "Enter input mode"),
             ("Ctrl+u/d", "Scroll preview"),
             ("+/-", "Resize preview"),
             ("d", "View diff"),
@@ -286,7 +280,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("b", "Change base branch"),
             ("o", "Open PR in browser"),
             ("O", "Open PR checks in browser"),
-            ("n", "Start/focus orchestrator"),
+            ("n", "Start/select orchestrator"),
             ("a", "Approve waiting agent"),
             ("M", "Ask agent to merge PR"),
             ("X", "Kill agent"),
@@ -295,7 +289,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("/", "Filter agents"),
             ("T", "Cycle theme"),
             (":", "Command palette"),
-            ("1-9", "Quick jump"),
+            ("1-9", "Quick select"),
         ],
         Context::DashboardInput => vec![("Esc", "Exit input mode"), ("<keys>", "Send to agent")],
         Context::DashboardFilter | Context::WorktreeFilter => vec![
@@ -307,11 +301,10 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("?", "Show help"),
             ("q", "Quit"),
             ("j/k/C-n/C-p", "Navigate up/down"),
-            ("Enter", "Jump to worktree"),
             ("Tab", "Switch view"),
             ("o", "Open PR in browser"),
             ("O", "Open PR checks in browser"),
-            ("n", "Start/focus orchestrator"),
+            ("n", "Start/select orchestrator"),
             ("a", "Add worktree"),
             ("r", "Remove worktree"),
             ("c", "Close mux window"),
@@ -322,7 +315,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("/", "Filter worktrees"),
             ("T", "Cycle theme"),
             (":", "Command palette"),
-            ("1-9", "Quick jump"),
+            ("1-9", "Quick select"),
         ],
         Context::UsageNormal => vec![
             ("?", "Show help"),
@@ -419,6 +412,26 @@ mod tests {
         assert_eq!(worktree_normal_key(key('a')), Some(Action::AddWorktree));
         assert_eq!(worktree_normal_key(key('g')), None);
         assert_eq!(worktree_normal_key(key('x')), None);
+    }
+
+    #[test]
+    fn enter_and_number_keys_never_leave_the_dashboard() {
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert_eq!(
+            dashboard_normal_key(key(KeyCode::Enter)),
+            Some(Action::EnterInputMode)
+        );
+        assert_eq!(dashboard_normal_key(key(KeyCode::Backspace)), None);
+        assert_eq!(dashboard_normal_key(key(KeyCode::Char('p'))), None);
+        assert_eq!(
+            dashboard_normal_key(key(KeyCode::Char('2'))),
+            Some(Action::SelectIndex(1))
+        );
+        assert_eq!(worktree_normal_key(key(KeyCode::Enter)), None);
+        assert_eq!(
+            worktree_normal_key(key(KeyCode::Char('2'))),
+            Some(Action::WorktreeSelectIndex(1))
+        );
     }
 
     #[test]

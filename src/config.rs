@@ -286,10 +286,6 @@ pub struct DashboardConfig {
     #[serde(default)]
     pub sort_mode: Option<String>,
 
-    /// Close the dashboard after jumping to an agent or worktree.
-    /// Default: true.
-    pub close_on_jump: Option<bool>,
-
     pub usage_command: Option<String>,
     pub usage_interval: Option<u64>,
     pub usage_timeout: Option<u64>,
@@ -610,12 +606,6 @@ impl DashboardConfig {
     /// Default: false
     pub fn show_check_counts(&self) -> bool {
         self.show_check_counts.unwrap_or(false)
-    }
-
-    /// Whether the dashboard closes after jumping to an agent or worktree.
-    /// Default: true.
-    pub fn close_on_jump(&self) -> bool {
-        self.close_on_jump.unwrap_or(true)
     }
 
     pub fn usage_command(&self) -> Option<&str> {
@@ -3806,10 +3796,6 @@ impl Config {
                 .worktree_columns
                 .or(self.dashboard.worktree_columns),
             sort_mode: project.dashboard.sort_mode.or(self.dashboard.sort_mode),
-            close_on_jump: project
-                .dashboard
-                .close_on_jump
-                .or(self.dashboard.close_on_jump),
             usage_command: project
                 .dashboard
                 .usage_command
@@ -4478,7 +4464,6 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   agent_columns: [number, project, worktree, git, pr, status, time, title]
 #   worktree_columns: [number, project, worktree, git, pr, mux, age, agent]
 #   sort_mode: priority
-#   close_on_jump: true
 #   input_exit_key: Esc # Esc or Ctrl+<letter> (a-z)
 #   usage_command: my-quota-report # text shown in the Usage tab; unset draws toktop's quotas if installed, "" hides the tab
 #   usage_interval: 60 # seconds between runs (minimum 5)
@@ -5076,34 +5061,6 @@ mod tests {
             Some(DashboardLayout::SideBySide)
         );
         assert!(serde_yaml::from_str::<Config>("dashboard:\n  layout: sideways\n").is_err());
-    }
-
-    #[test]
-    fn dashboard_closes_on_jump_by_default() {
-        assert!(Config::default().dashboard.close_on_jump());
-    }
-
-    #[test]
-    fn dashboard_close_on_jump_can_be_disabled() {
-        let config: Config =
-            serde_yaml::from_str("dashboard:\n  close_on_jump: false\n").expect("config parses");
-        assert!(!config.dashboard.close_on_jump());
-    }
-
-    #[test]
-    fn dashboard_close_on_jump_project_value_overrides_global() {
-        let global: Config = serde_yaml::from_str("dashboard:\n  close_on_jump: false\n")
-            .expect("global config parses");
-        let project: Config = serde_yaml::from_str("dashboard:\n  close_on_jump: true\n")
-            .expect("project config parses");
-        assert!(global.merge(project).dashboard.close_on_jump());
-    }
-
-    #[test]
-    fn dashboard_close_on_jump_inherits_global_value() {
-        let global: Config = serde_yaml::from_str("dashboard:\n  close_on_jump: false\n")
-            .expect("global config parses");
-        assert!(!global.merge(Config::default()).dashboard.close_on_jump());
     }
 
     #[test]

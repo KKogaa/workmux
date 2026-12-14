@@ -268,7 +268,7 @@ pub fn run(
             last_preview_refresh = std::time::Instant::now();
         }
 
-        if app.should_quit || app.should_jump {
+        if app.should_quit {
             break;
         }
     }
@@ -313,6 +313,23 @@ fn handle_terminal_event(
             app.should_quit = true;
         }
         return;
+    }
+
+    // Input mode must not switch on once the user has moved on to something else.
+    if matches!(
+        &event,
+        Event::Key(crossterm::event::KeyEvent {
+            kind: KeyEventKind::Press,
+            ..
+        }) | Event::Paste(_)
+            | Event::Mouse(crossterm::event::MouseEvent {
+                kind: crossterm::event::MouseEventKind::Down(_)
+                    | crossterm::event::MouseEventKind::ScrollUp
+                    | crossterm::event::MouseEventKind::ScrollDown,
+                ..
+            })
+    ) {
+        app.pending_orchestrator = None;
     }
 
     // Mouse input is routed against the most recently rendered frame.

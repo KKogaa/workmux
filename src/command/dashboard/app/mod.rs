@@ -1,7 +1,7 @@
 //! Application state and business logic for the dashboard TUI.
 
 mod agents;
-pub use agents::{PendingApprove, PendingKind};
+pub use agents::{PendingApprove, PendingKind, PendingOrchestrator};
 mod appearance;
 mod background;
 pub(super) mod costs;
@@ -37,7 +37,7 @@ use super::ui::theme::ThemePalette;
 const PR_FETCH_INTERVAL: Duration = Duration::from_secs(30);
 
 use super::scope::ScopeMode;
-use super::settings::{load_hide_stale, load_last_pane_id, load_preview_size};
+use super::settings::{load_hide_stale, load_preview_size};
 use super::sort::{SortMode, WorktreeSortMode};
 
 /// App state for the TUI
@@ -61,7 +61,6 @@ pub struct App {
     pub sleeping_pane_ids: HashSet<String>,
     pub config: Config,
     pub should_quit: bool,
-    pub should_jump: bool,
     pub sort_mode: SortMode,
     /// Current view mode (Dashboard or Diff modal)
     pub view_mode: ViewMode,
@@ -114,8 +113,6 @@ pub struct App {
     pub show_help: bool,
     /// Preview pane size as percentage (1-90). Higher = larger preview.
     pub preview_size: u8,
-    /// Last jumped-to pane_id for quick toggle (cached from settings)
-    last_pane_id: Option<String>,
     /// Color palette based on the configured theme
     pub palette: ThemePalette,
     /// Current color scheme
@@ -163,6 +160,8 @@ pub struct App {
     pub pending_base_picker: Option<BaseBranchPicker>,
     /// Pending orchestrator picker state (shown in orchestrator modal)
     pub pending_orchestrator_picker: Option<super::orchestrator_picker::OrchestratorPicker>,
+    /// Orchestrator to select once it shows up as an agent; any input drops it
+    pub pending_orchestrator: Option<PendingOrchestrator>,
     /// Pending add-worktree modal state
     pub pending_add_worktree: Option<AddWorktreeState>,
     /// Active sweep progress overlay (blocks input while removing worktrees)
@@ -257,7 +256,6 @@ impl App {
         let pr_statuses = crate::github::load_pr_cache();
         let check_statuses = crate::github::load_check_cache();
         let hide_stale = load_hide_stale();
-        let last_pane_id = load_last_pane_id();
         // One feature tip at a time: the remote tip waits for the sidebar tip.
         let show_sidebar_tip = crate::tips::should_show_sidebar_tip();
         let show_remote_tip = !show_sidebar_tip && should_show_remote_tip(mux.as_ref(), &config);
@@ -275,7 +273,6 @@ impl App {
             sleeping_pane_ids: HashSet::new(),
             config,
             should_quit: false,
-            should_jump: false,
             sort_mode,
             view_mode: ViewMode::default(),
             diff_layout: None,
@@ -305,7 +302,6 @@ impl App {
             hide_stale,
             show_help: false,
             preview_size,
-            last_pane_id,
             palette,
             scheme,
             theme_mode,
@@ -331,6 +327,7 @@ impl App {
             pending_project_picker: None,
             pending_base_picker: None,
             pending_orchestrator_picker: None,
+            pending_orchestrator: None,
             pending_add_worktree: None,
             worktree_project_override: None,
             is_worktree_fetching: Arc::new(AtomicBool::new(false)),
@@ -511,6 +508,7 @@ impl App {
 
         // Apply name filter, stale filter, sort, and restore selection
         self.apply_filters();
+        self.resolve_pending_orchestrator();
     }
 
     pub(crate) fn keymap_context(&self) -> Context {
