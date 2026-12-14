@@ -462,6 +462,12 @@ fn persist_agent_snapshot_locked(
             state.agent_kind.as_deref().or(Some(&state.command)),
             state.label.as_deref(),
         );
+        crate::costs::record_status_event_at_best_effort(
+            store.base_path(),
+            &state.workdir,
+            committed.previous,
+            committed.status,
+        );
     }
     Some(committed)
 }
@@ -575,6 +581,67 @@ mod tests {
 
     fn stored_label(store: &StateStore) -> Option<String> {
         store.get_agent(&default_pane_key()).unwrap().unwrap().label
+    }
+
+    fn start_run(store: &StateStore) -> crate::costs::RunLedger {
+        let ledger = crate::costs::RunLedger::at(store.base_path().to_path_buf());
+        ledger
+            .record_start(crate::costs::RunStartInput {
+                id: Some("run-1".into()),
+                project: "repo".into(),
+                repo: None,
+                worktree_path: "/repo".into(),
+                branch: "feat/a".into(),
+                handle: None,
+                label: None,
+                agent_command: None,
+                overrides: Default::default(),
+                started_at: 100,
+            })
+            .unwrap();
+        ledger
+    }
+
+    #[test]
+    fn each_committed_status_change_appends_one_event_row() {
+        let (store, dir) = temp_store();
+        let ledger = start_run(&store);
+
+        report(&store, 7, AgentStatus::Working);
+        report(&store, 7, AgentStatus::Working);
+        report(&store, 7, AgentStatus::Waiting);
+
+        let events = std::fs::read_to_string(dir.path().join("run-events.jsonl")).unwrap();
+        let changes: Vec<(serde_json::Value, serde_json::Value)> = events
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .map(|row| (row["from"].clone(), row["to"].clone()))
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (serde_json::Value::Null, "working".into()),
+                ("working".into(), "waiting".into()),
+            ]
+        );
+        assert_eq!(
+            ledger.load().unwrap()[0].last_status.as_deref(),
+            Some("waiting")
+        );
+    }
+
+    #[test]
+    fn unwritable_events_file_does_not_block_the_status_change() {
+        let (store, dir) = temp_store();
+        let ledger = start_run(&store);
+        std::fs::create_dir(dir.path().join("run-events.jsonl")).unwrap();
+
+        assert!(report(&store, 7, AgentStatus::Working).is_some());
+
+        assert_eq!(
+            ledger.load().unwrap()[0].last_status.as_deref(),
+            Some("working")
+        );
     }
 
     #[test]
