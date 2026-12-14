@@ -1035,11 +1035,11 @@ impl App {
         {
             self.scope_mode = ScopeMode::All;
         }
-        let command = pane
-            .current_command
-            .clone()
-            .filter(|command| !is_shell_command(Some(command)));
-        if command.is_some() && command == pending.seen_command {
+        let (command, register) = harness_sighting(
+            pane.current_command.as_deref(),
+            pending.seen_command.as_deref(),
+        );
+        if register {
             crate::state::persist_agent_registration(
                 self.mux.as_ref(),
                 &pending.pane_id,
@@ -1054,6 +1054,13 @@ impl App {
     }
 }
 
+/// The pane's command unless it is a shell, and whether it was already seen.
+fn harness_sighting(current: Option<&str>, seen: Option<&str>) -> (Option<String>, bool) {
+    let command = current.filter(|command| !is_shell_command(Some(command)));
+    let register = command.is_some() && command == seen;
+    (command.map(str::to_string), register)
+}
+
 /// Open `url` in the default browser.
 fn open_url(url: &str) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
@@ -1066,7 +1073,7 @@ fn open_url(url: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PendingKind, approval_request, merge_request};
+    use super::{PendingKind, approval_request, harness_sighting, merge_request};
     use crate::dialog::Dialog;
     use crate::github::PrSummary;
     use crate::multiplexer::{AgentPane, AgentStatus};
@@ -1195,5 +1202,25 @@ mod tests {
             let result = merge_request(&agent, Some(&open), dialog_open, "merge");
             assert!(result.err().unwrap().contains("dialog"));
         }
+    }
+
+    #[test]
+    fn orchestrator_is_registered_on_the_second_sighting_of_a_harness() {
+        let claude = Some("claude".to_string());
+        assert_eq!(harness_sighting(Some("zsh"), None), (None, false));
+        assert_eq!(harness_sighting(Some("zsh"), Some("zsh")), (None, false));
+        assert_eq!(harness_sighting(None, None), (None, false));
+        assert_eq!(
+            harness_sighting(Some("claude"), None),
+            (claude.clone(), false)
+        );
+        assert_eq!(
+            harness_sighting(Some("claude"), Some("git")),
+            (claude.clone(), false)
+        );
+        assert_eq!(
+            harness_sighting(Some("claude"), Some("claude")),
+            (claude, true)
+        );
     }
 }
