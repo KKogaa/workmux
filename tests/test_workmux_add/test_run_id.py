@@ -1,6 +1,7 @@
 """Tests for --meta run_id / parent_run_id and the WORKMUX_RUN_ID agent variable."""
 
 import json
+import re
 from pathlib import Path
 
 from ..conftest import (
@@ -30,6 +31,22 @@ def ledger_rows(env):
     return [json.loads(line) for line in path.read_text().splitlines() if line]
 
 
+def install_env_recording_claude(installer: FakeAgentInstaller, repo: Path):
+    installer.install(
+        "claude",
+        """#!/bin/sh
+printf '%s %s' "$WORKMUX_RUN_ID" "$WORKMUX_HANDLE" > agent_env.txt
+""",
+    )
+    write_workmux_config(repo, agent="claude", panes=[{"command": "<agent>"}])
+
+
+def recorded_agent_env(repo: Path, branch: str) -> str:
+    agent_env = get_worktree_path(repo, branch) / "agent_env.txt"
+    assert poll_until_file_has_content(agent_env, timeout=10.0)
+    return agent_env.read_text()
+
+
 def test_meta_run_id_names_the_row_and_reaches_the_agent(
     mux_server: MuxEnvironment,
     workmux_exe_path: Path,
@@ -37,13 +54,7 @@ def test_meta_run_id_names_the_row_and_reaches_the_agent(
     fake_agent_installer: FakeAgentInstaller,
 ):
     env = mux_server
-    fake_agent_installer.install(
-        "claude",
-        """#!/bin/sh
-printf '%s %s' "$WORKMUX_RUN_ID" "$WORKMUX_HANDLE" > agent_env.txt
-""",
-    )
-    write_workmux_config(mux_repo_path, agent="claude", panes=[{"command": "<agent>"}])
+    install_env_recording_claude(fake_agent_installer, mux_repo_path)
 
     run_add(
         env,
@@ -52,12 +63,28 @@ printf '%s %s' "$WORKMUX_RUN_ID" "$WORKMUX_HANDLE" > agent_env.txt
         f"feature-run-id --meta run_id={RUN_ID} --meta parent_run_id={PARENT_RUN_ID}",
     )
 
-    agent_env = get_worktree_path(mux_repo_path, "feature-run-id") / "agent_env.txt"
-    assert poll_until_file_has_content(agent_env, timeout=10.0)
-    assert agent_env.read_text() == f"{RUN_ID} feature-run-id"
+    agent_env = recorded_agent_env(mux_repo_path, "feature-run-id")
+    assert agent_env == f"{RUN_ID} feature-run-id"
     [row] = ledger_rows(env)
     assert row["id"] == RUN_ID
     assert row["parent_run_id"] == PARENT_RUN_ID
+
+
+def test_generated_run_id_names_the_row_and_reaches_the_agent(
+    mux_server: MuxEnvironment,
+    workmux_exe_path: Path,
+    mux_repo_path: Path,
+    fake_agent_installer: FakeAgentInstaller,
+):
+    env = mux_server
+    install_env_recording_claude(fake_agent_installer, mux_repo_path)
+
+    run_add(env, workmux_exe_path, mux_repo_path, "feature-generated-id")
+
+    agent_env = recorded_agent_env(mux_repo_path, "feature-generated-id")
+    [row] = ledger_rows(env)
+    assert re.fullmatch(r"[0-9a-f]+-[0-9a-f]{16}", row["id"])
+    assert agent_env == f"{row['id']} feature-generated-id"
 
 
 def test_invalid_or_used_run_id_creates_nothing(
