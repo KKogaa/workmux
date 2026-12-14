@@ -10,6 +10,7 @@ mod command;
 mod config;
 mod costs;
 mod creation_time;
+mod dialog;
 mod frozen_config;
 mod git;
 mod github;

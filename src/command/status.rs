@@ -335,6 +335,7 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
         mux.as_ref(),
         &mut agent_panes,
     );
+    crate::dialog::overlay(&mut agent_panes, mux.as_ref());
     let attached = std::mem::take(&mut report.remote_agents);
     let invalid_state_failures =
         report.state_files_invalid_matching_context + report.state_files_invalid_unattributed;

@@ -8,7 +8,7 @@ use ratatui::{
     widgets::{Cell, Paragraph, Row, Table},
 };
 
-use super::super::app::{App, RowContextKind};
+use super::super::app::{App, PendingKind, RowContextKind};
 use super::super::keymap::{Context, help_rows};
 use super::popup::{centered_rect, popup_block, render_popup};
 use super::theme::ThemePalette;
@@ -59,46 +59,90 @@ pub fn render_confirm_kill(f: &mut Frame, app: &App) {
     render_popup(f, area, paragraph);
 }
 
-/// Render the approve confirmation popup: the agent's question and the text
-/// that will be sent.
+const MAX_DIALOG_LINES: usize = 12;
+const POPUP_HORIZONTAL_PADDING: usize = 4;
+
 pub fn render_confirm_approve(f: &mut Frame, app: &App) {
     let Some(ref pending) = app.pending_approve else {
         return;
     };
     let palette = &app.palette;
-    let reason_width = pending
-        .reason
-        .chars()
-        .count()
-        .max(pending.text.chars().count() + 8);
-    let width = (reason_width + 4).clamp(36, 100) as u16;
-    let bold = Style::default()
-        .fg(palette.text)
-        .add_modifier(Modifier::BOLD);
-    let lines = vec![
-        Line::from(Span::styled(
-            format!(" {}", pending.reason),
-            Style::default().fg(palette.text),
-        )),
-        Line::from(vec![
-            Span::styled(" Send: ", Style::default().fg(palette.dimmed)),
-            Span::styled(
-                format!("\"{}\"", pending.text),
-                Style::default().fg(palette.text),
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled(" Approve? ", Style::default().fg(palette.text)),
-            Span::styled("y", bold),
-            Span::styled("es / ", Style::default().fg(palette.dimmed)),
-            Span::styled("n", bold),
-            Span::styled("o", Style::default().fg(palette.dimmed)),
-        ]),
-    ];
-    let area = centered_rect(f.area(), width, 5);
-    let paragraph = Paragraph::new(lines)
-        .wrap(ratatui::widgets::Wrap { trim: false })
-        .block(popup_block(None, palette));
+    let dimmed = Style::default().fg(palette.dimmed);
+    let text_style = Style::default().fg(palette.text);
+    let bold = text_style.add_modifier(Modifier::BOLD);
+
+    let (content, prompt): (Vec<(String, Style)>, &str) = match &pending.kind {
+        PendingKind::Text { reason, text } => (
+            vec![
+                (reason.clone(), text_style),
+                (format!("Send: \"{text}\""), text_style),
+            ],
+            "Approve?",
+        ),
+        PendingKind::Dialog(dialog) => {
+            let mut content = vec![(dialog.question.clone(), text_style)];
+            content.extend(
+                dialog
+                    .detail
+                    .iter()
+                    .take(MAX_DIALOG_LINES)
+                    .map(|line| (format!("  {line}"), bold)),
+            );
+            let hidden = dialog.detail.len().saturating_sub(MAX_DIALOG_LINES);
+            if hidden > 0 {
+                content.push((format!("  … {hidden} more lines in the pane"), dimmed));
+            }
+            content.push(("Answers \"Yes\" once".to_string(), dimmed));
+            (content, "Approve?")
+        }
+        PendingKind::MergePr {
+            number,
+            title,
+            text,
+        } => (
+            vec![
+                (format!("PR #{number}: {title}"), text_style),
+                (format!("Send: \"{text}\""), text_style),
+            ],
+            "Merge?",
+        ),
+    };
+
+    let longest = content
+        .iter()
+        .map(|(line, _)| line.chars().count())
+        .max()
+        .unwrap_or(0);
+    let width = (longest + POPUP_HORIZONTAL_PADDING)
+        .clamp(36, 100)
+        .min(f.area().width as usize);
+    let inner = width.saturating_sub(POPUP_HORIZONTAL_PADDING).max(1);
+    let mut lines: Vec<Line> = Vec::new();
+    for (content, style) in content {
+        let chars: Vec<char> = content.chars().collect();
+        lines.extend(chars.chunks(inner).map(|chunk| {
+            let chunk: String = chunk.iter().collect();
+            Line::from(Span::styled(format!(" {chunk}"), style))
+        }));
+    }
+    let max_rows = f.area().height.saturating_sub(3) as usize;
+    if lines.len() > max_rows {
+        lines.truncate(max_rows.saturating_sub(1));
+        lines.push(Line::from(Span::styled(
+            " … cut off, check the pane",
+            dimmed,
+        )));
+    }
+    lines.push(Line::from(vec![
+        Span::styled(format!(" {prompt} "), text_style),
+        Span::styled("y", bold),
+        Span::styled("es / ", dimmed),
+        Span::styled("n", bold),
+        Span::styled("o", dimmed),
+    ]));
+
+    let area = centered_rect(f.area(), width as u16, lines.len() as u16 + 2);
+    let paragraph = Paragraph::new(lines).block(popup_block(None, palette));
     render_popup(f, area, paragraph);
 }
 

@@ -358,10 +358,14 @@ pub struct ApprovalConfig {
     /// Default: "approved, go ahead".
     #[serde(default)]
     pub approve_text: Option<String>,
+
+    #[serde(default)]
+    pub merge_text: Option<String>,
 }
 
 impl ApprovalConfig {
     pub const DEFAULT_APPROVE_TEXT: &str = "approved, go ahead";
+    pub const DEFAULT_MERGE_TEXT: &str = "merge the PR and delete the branch";
 
     /// Configured patterns; empty when unset.
     pub fn patterns(&self) -> &[String] {
@@ -375,6 +379,14 @@ impl ApprovalConfig {
             .map(str::trim)
             .filter(|text| !text.is_empty())
             .unwrap_or(Self::DEFAULT_APPROVE_TEXT)
+    }
+
+    pub fn merge_text(&self) -> &str {
+        self.merge_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or(Self::DEFAULT_MERGE_TEXT)
     }
 }
 
@@ -3824,6 +3836,7 @@ impl Config {
         merged.approval = ApprovalConfig {
             patterns: project.approval.patterns.or(self.approval.patterns),
             approve_text: project.approval.approve_text.or(self.approval.approve_text),
+            merge_text: project.approval.merge_text.or(self.approval.merge_text),
         };
 
         merged.limits = LimitsConfig {
@@ -4464,6 +4477,7 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   patterns:
 #     - '^⏸ Approval needed:'
 #   approve_text: "approved, go ahead"
+#   merge_text: "merge the PR and delete the branch"
 
 #   enabled: true
 #   patterns:
@@ -4841,6 +4855,10 @@ mod tests {
         let config = Config::default();
         assert!(config.approval.patterns().is_empty());
         assert_eq!(config.approval.approve_text(), "approved, go ahead");
+        assert_eq!(
+            config.approval.merge_text(),
+            "merge the PR and delete the branch"
+        );
 
         let global: Config = serde_yaml::from_str(
             "approval:\n  patterns: ['^⏸ Approval needed:']\n  approve_text: 'yes'\n",

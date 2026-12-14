@@ -41,7 +41,7 @@ doing.
 - **Copilot CLI**: 💬 waiting state requires Copilot CLI 1.0.18 or later
 - **Pi**: No 💬 waiting state
 - **Codex**: Registration occurs when the first turn begins because its session hook is turn-bound
-- **Antigravity CLI (`agy`)**: 💬 waiting state covers `ask_question` prompts; tool permission prompts emit no hook and stay 🤖. Registration occurs when agent execution begins
+- **Antigravity CLI (`agy`)**: 💬 waiting state covers `ask_question` prompts; tool permission prompts emit no hook, so only the dashboard and `workmux status` show them as 💬, by reading the pane; the sidebar, window icon and `workmux wait` stay 🤖. Registration occurs when agent execution begins
 - **Kiro**: Hooks support is messy: requires a custom agent since the default can't be edited
 
 ## Status icons

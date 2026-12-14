@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ratatui::style::Style;
 
+use crate::dialog::{self, Dialog};
 use crate::github::{CheckSummary, PrSummary};
 use crate::multiplexer::{AgentPane, AgentStatus, RemoteAgent};
 
@@ -20,30 +21,90 @@ use super::super::spinner::SPINNER_FRAMES;
 use super::App;
 use crate::command::pane_history::pane_to_remember;
 
-/// An approval waiting for the human's confirmation.
 pub struct PendingApprove {
     pub pane_id: String,
     pub agent_kind: Option<String>,
-    /// The question the agent ended its turn with.
-    pub reason: String,
-    /// Text sent to the agent on confirmation.
-    pub text: String,
+    pub kind: PendingKind,
 }
 
-/// What `a` does for `agent`: a confirmation to show, or the hint to give.
-fn approval_request(agent: &AgentPane, text: &str) -> Result<PendingApprove, &'static str> {
-    match (agent.status, agent.waiting_reason.as_deref()) {
-        (Some(AgentStatus::Waiting), Some(reason)) => Ok(PendingApprove {
+pub enum PendingKind {
+    Text {
+        reason: String,
+        text: String,
+    },
+    Dialog(Dialog),
+    MergePr {
+        number: u32,
+        title: String,
+        text: String,
+    },
+}
+
+impl PendingApprove {
+    fn new(agent: &AgentPane, kind: PendingKind) -> Self {
+        Self {
             pane_id: agent.pane_id.clone(),
             agent_kind: agent.agent_kind.clone(),
-            reason: reason.to_string(),
-            text: text.to_string(),
-        }),
+            kind,
+        }
+    }
+}
+
+fn approval_request(
+    agent: &AgentPane,
+    dialog: Option<Dialog>,
+    was_dialog: bool,
+    text: &str,
+) -> Result<PendingApprove, &'static str> {
+    if let Some(dialog) = dialog {
+        return Ok(PendingApprove::new(agent, PendingKind::Dialog(dialog)));
+    }
+    if was_dialog {
+        return Err("Nothing to approve: the dialog is gone");
+    }
+    match (agent.status, agent.waiting_reason.as_deref()) {
+        (Some(AgentStatus::Waiting), Some(reason)) => Ok(PendingApprove::new(
+            agent,
+            PendingKind::Text {
+                reason: reason.to_string(),
+                text: text.to_string(),
+            },
+        )),
         (Some(AgentStatus::Waiting), None) => {
             Err("Waiting on a dialog, not an approval; press i to answer it")
         }
         _ => Err("Nothing to approve: the agent is not waiting for approval"),
     }
+}
+
+fn merge_request(
+    agent: &AgentPane,
+    pr: Option<&PrSummary>,
+    dialog_open: bool,
+    text: &str,
+) -> Result<PendingApprove, &'static str> {
+    if agent.remote.is_some() {
+        return Err("Merge PR is not available for remote agents");
+    }
+    match (agent.status, agent.waiting_reason.as_deref()) {
+        _ if dialog_open => return Err("A dialog is open; press i to answer it"),
+        (Some(AgentStatus::Waiting), None) => {
+            return Err("A dialog is open; press i to answer it");
+        }
+        (Some(AgentStatus::Done | AgentStatus::Waiting), _) => {}
+        _ => return Err("Nothing to merge: the agent is not done or waiting"),
+    }
+    let Some(pr) = pr.filter(|pr| pr.state == "OPEN") else {
+        return Err("No open PR for this branch");
+    };
+    Ok(PendingApprove::new(
+        agent,
+        PendingKind::MergePr {
+            number: pr.number,
+            title: pr.title.clone(),
+            text: text.to_string(),
+        },
+    ))
 }
 
 /// Selected agent pane target for multiplexer operations.
@@ -451,51 +512,128 @@ impl App {
         }
     }
 
-    /// Ask for confirmation to approve the selected waiting agent, or say why
-    /// there is nothing to approve.
-    pub fn approve_selected(&mut self) {
-        let Some(agent) = self
-            .table_state
+    fn selected_agent(&self) -> Option<&AgentPane> {
+        self.table_state
             .selected()
             .and_then(|selected| self.agents.get(selected))
-        else {
-            return;
-        };
-        match approval_request(agent, self.config.approval.approve_text()) {
+    }
+
+    fn hint(&mut self, message: impl Into<String>) {
+        self.status_message = Some((message.into(), std::time::Instant::now()));
+    }
+
+    fn confirm_or_hint(&mut self, request: Result<PendingApprove, &'static str>) {
+        match request {
             Ok(pending) => self.pending_approve = Some(pending),
-            Err(hint) => {
-                self.status_message = Some((hint.to_string(), std::time::Instant::now()));
-            }
+            Err(hint) => self.hint(hint),
         }
     }
 
-    /// Send the approval text to the agent. Its status moves on through the
-    /// agent's own hooks.
+    /// Ask for confirmation to approve the selected waiting agent, or say why
+    /// there is nothing to approve.
+    pub fn approve_selected(&mut self) {
+        let Some(agent) = self.selected_agent() else {
+            return;
+        };
+        let request = approval_request(
+            agent,
+            dialog::read(self.mux.as_ref(), agent),
+            self.dialog_panes.contains(&agent.pane_id),
+            self.config.approval.approve_text(),
+        );
+        self.confirm_or_hint(request);
+    }
+
+    pub fn merge_pr_selected(&mut self) {
+        let Some(agent) = self.selected_agent() else {
+            return;
+        };
+        let dialog_open = self.dialog_panes.contains(&agent.pane_id)
+            || dialog::read(self.mux.as_ref(), agent).is_some();
+        let request = merge_request(
+            agent,
+            self.get_pr_for_agent(agent),
+            dialog_open,
+            self.config.approval.merge_text(),
+        );
+        self.confirm_or_hint(request);
+    }
+
+    pub fn selected_agent_can_approve(&self) -> bool {
+        self.selected_agent().is_some_and(|agent| {
+            (agent.status == Some(AgentStatus::Waiting) && agent.waiting_reason.is_some())
+                || self.preview_shows_dialog(agent)
+        })
+    }
+
+    pub fn selected_agent_can_merge(&self) -> bool {
+        self.selected_agent().is_some_and(|agent| {
+            merge_request(
+                agent,
+                self.get_pr_for_agent(agent),
+                self.dialog_panes.contains(&agent.pane_id) || self.preview_shows_dialog(agent),
+                self.config.approval.merge_text(),
+            )
+            .is_ok()
+        })
+    }
+
+    fn preview_shows_dialog(&self, agent: &AgentPane) -> bool {
+        self.preview_pane_id.as_deref() == Some(agent.pane_id.as_str())
+            && dialog::supports(agent)
+            && self.preview.as_deref().and_then(dialog::parse).is_some()
+    }
+
     pub fn confirm_approve(&mut self) {
         let Some(pending) = self.pending_approve.take() else {
             return;
         };
-        let still_waiting = self.agents.iter().any(|agent| {
-            agent.pane_id == pending.pane_id
-                && agent.status == Some(AgentStatus::Waiting)
-                && agent.waiting_reason.is_some()
-        });
-        if !still_waiting {
-            self.status_message = Some((
-                "Not sent: the agent is no longer waiting".to_string(),
-                std::time::Instant::now(),
-            ));
+        let Some(agent) = self
+            .agents
+            .iter()
+            .find(|agent| agent.pane_id == pending.pane_id)
+        else {
+            self.hint("Not sent: the agent is gone");
             return;
-        }
-        if let Err(error) = self.mux.send_prompt_to_agent(
-            &pending.pane_id,
-            &pending.text,
-            pending.agent_kind.as_deref(),
-        ) {
-            self.status_message = Some((
-                format!("Failed to send approval: {error}"),
-                std::time::Instant::now(),
-            ));
+        };
+        let dialog = dialog::read(self.mux.as_ref(), agent);
+        let sent = match &pending.kind {
+            PendingKind::Dialog(confirmed) => {
+                if dialog.as_ref() != Some(confirmed) {
+                    self.hint("Not sent: the dialog changed or closed");
+                    return;
+                }
+                self.mux.send_key(&pending.pane_id, &confirmed.yes_key)
+            }
+            PendingKind::Text { text, .. } => {
+                if dialog.is_some()
+                    || agent.status != Some(AgentStatus::Waiting)
+                    || agent.waiting_reason.is_none()
+                {
+                    self.hint("Not sent: the agent is no longer waiting");
+                    return;
+                }
+                self.mux
+                    .send_prompt_to_agent(&pending.pane_id, text, pending.agent_kind.as_deref())
+            }
+            PendingKind::MergePr { number, text, .. } => {
+                let still_applies = merge_request(
+                    agent,
+                    self.get_pr_for_agent(agent)
+                        .filter(|pr| pr.number == *number),
+                    dialog.is_some() || self.dialog_panes.contains(&pending.pane_id),
+                    text,
+                );
+                if let Err(reason) = still_applies {
+                    self.hint(format!("Not sent: {reason}"));
+                    return;
+                }
+                self.mux
+                    .send_prompt_to_agent(&pending.pane_id, text, pending.agent_kind.as_deref())
+            }
+        };
+        if let Err(error) = sent {
+            self.hint(format!("Failed to send: {error}"));
         }
     }
 
@@ -961,7 +1099,9 @@ fn open_url(url: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{approval_request, should_close_after_jump};
+    use super::{PendingKind, approval_request, merge_request, should_close_after_jump};
+    use crate::dialog::Dialog;
+    use crate::github::PrSummary;
     use crate::multiplexer::{AgentPane, AgentStatus};
 
     fn agent(status: Option<AgentStatus>, reason: Option<&str>) -> AgentPane {
@@ -987,27 +1127,106 @@ mod tests {
         }
     }
 
+    fn pr(state: &str) -> PrSummary {
+        PrSummary {
+            number: 13,
+            title: "feat: thing".to_string(),
+            state: state.to_string(),
+            is_draft: false,
+            checks: None,
+            check_meta: None,
+            url: None,
+            closing_issues: Vec::new(),
+        }
+    }
+
+    fn dialog() -> Dialog {
+        crate::dialog::parse(crate::dialog::tests::AGY_DIALOG).unwrap()
+    }
+
     #[test]
     fn approve_confirms_a_waiting_agent_with_a_reason() {
         let pending = approval_request(
             &agent(Some(AgentStatus::Waiting), Some("ship it?")),
+            None,
+            false,
             "approved, go ahead",
         )
         .ok()
         .unwrap();
         assert_eq!(pending.pane_id, "%1");
-        assert_eq!(pending.reason, "ship it?");
-        assert_eq!(pending.text, "approved, go ahead");
         assert_eq!(pending.agent_kind.as_deref(), Some("claude"));
+        assert!(matches!(
+            pending.kind,
+            PendingKind::Text { reason, text }
+                if reason == "ship it?" && text == "approved, go ahead"
+        ));
+    }
+
+    #[test]
+    fn approve_answers_a_dialog_on_screen() {
+        let pending = approval_request(
+            &agent(Some(AgentStatus::Waiting), None),
+            Some(dialog()),
+            false,
+            "ok",
+        )
+        .ok()
+        .unwrap();
+        assert!(matches!(pending.kind, PendingKind::Dialog(found) if found == dialog()));
     }
 
     #[test]
     fn approve_hints_instead_on_dialogs_and_non_waiting_agents() {
-        let dialog = approval_request(&agent(Some(AgentStatus::Waiting), None), "ok");
-        assert!(dialog.err().unwrap().contains("press i"));
+        let unknown = approval_request(&agent(Some(AgentStatus::Waiting), None), None, false, "ok");
+        assert!(unknown.err().unwrap().contains("press i"));
+        let gone = approval_request(
+            &agent(Some(AgentStatus::Waiting), Some("touch x")),
+            None,
+            true,
+            "ok",
+        );
+        assert!(gone.err().unwrap().contains("dialog is gone"));
         for status in [None, Some(AgentStatus::Working), Some(AgentStatus::Done)] {
-            let result = approval_request(&agent(status, Some("stale?")), "ok");
+            let result = approval_request(&agent(status, Some("stale?")), None, false, "ok");
             assert!(result.err().unwrap().contains("Nothing to approve"));
+        }
+    }
+
+    #[test]
+    fn merge_needs_an_open_pr_and_a_done_or_asking_agent() {
+        let open = pr("OPEN");
+        for (status, reason) in [
+            (AgentStatus::Done, None),
+            (AgentStatus::Waiting, Some("merge?")),
+        ] {
+            let pending = merge_request(&agent(Some(status), reason), Some(&open), false, "merge")
+                .ok()
+                .unwrap();
+            assert!(matches!(
+                pending.kind,
+                PendingKind::MergePr { number: 13, text, .. } if text == "merge"
+            ));
+        }
+        let done = agent(Some(AgentStatus::Done), None);
+        for pr in [None, Some(&pr("MERGED"))] {
+            let result = merge_request(&done, pr, false, "merge");
+            assert!(result.err().unwrap().contains("No open PR"));
+        }
+        let working = agent(Some(AgentStatus::Working), None);
+        assert!(merge_request(&working, Some(&open), false, "merge").is_err());
+    }
+
+    #[test]
+    fn merge_never_types_into_a_dialog() {
+        let open = pr("OPEN");
+        for (agent, dialog_open) in [
+            (agent(Some(AgentStatus::Done), None), true),
+            (agent(Some(AgentStatus::Waiting), Some("touch x")), true),
+            (agent(Some(AgentStatus::Waiting), None), false),
+        ] {
+            let result = merge_request(&agent, Some(&open), dialog_open, "merge");
+            assert!(result.err().unwrap().contains("dialog"));
         }
     }
 

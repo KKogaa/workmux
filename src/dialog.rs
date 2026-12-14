@@ -1,0 +1,273 @@
+use std::sync::OnceLock;
+
+use regex::Regex;
+
+use crate::multiplexer::{AgentPane, AgentStatus, Multiplexer};
+
+const ONE_TIME_LABELS: [&str; 2] = ["Yes", "Yes, run command"];
+
+const CAPTURE_LINES: u16 = 200;
+const MAX_HINT_LINES: usize = 4;
+const MAX_REASON_CHARS: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dialog {
+    pub question: String,
+    pub detail: Vec<String>,
+    pub yes_key: String,
+}
+
+impl Dialog {
+    pub fn reason(&self) -> String {
+        let reason = if self.detail.is_empty() {
+            self.question.clone()
+        } else {
+            self.detail.join(" · ")
+        };
+        if reason.chars().count() <= MAX_REASON_CHARS {
+            return reason;
+        }
+        let mut cut: String = reason.chars().take(MAX_REASON_CHARS - 1).collect();
+        cut.push('…');
+        cut
+    }
+}
+
+struct DialogOption {
+    number: String,
+    label: String,
+    wrapped: bool,
+}
+
+pub fn supports(agent: &AgentPane) -> bool {
+    agent.remote.is_none() && matches!(agent.agent_kind.as_deref(), Some("claude" | "agy"))
+}
+
+pub fn read(mux: &dyn Multiplexer, agent: &AgentPane) -> Option<Dialog> {
+    if !mux.supports_preview() || !supports(agent) {
+        return None;
+    }
+    parse(&mux.capture_pane(&agent.pane_id, CAPTURE_LINES)?)
+}
+
+/// agy reports nothing while its permission dialog is open.
+pub fn overlay(agents: &mut [AgentPane], mux: &dyn Multiplexer) -> Vec<String> {
+    let mut panes = Vec::new();
+    for agent in agents {
+        let may_be_blocked = agent.status == Some(AgentStatus::Working)
+            || (agent.status == Some(AgentStatus::Waiting) && agent.waiting_reason.is_none());
+        if agent.agent_kind.as_deref() != Some("agy") || !may_be_blocked {
+            continue;
+        }
+        if let Some(dialog) = read(mux, agent) {
+            agent.status = Some(AgentStatus::Waiting);
+            agent.waiting_reason = Some(dialog.reason());
+            panes.push(agent.pane_id.clone());
+        }
+    }
+    panes
+}
+
+pub fn parse(pane: &str) -> Option<Dialog> {
+    static OPTION: OnceLock<Regex> = OnceLock::new();
+    let option = OPTION.get_or_init(|| {
+        Regex::new(r"^\s*(?:[>❯]\s*)?([0-9])\.\s+(.*\S)\s*$").expect("static option regex is valid")
+    });
+
+    let plain = console::strip_ansi_codes(pane);
+    let lines: Vec<&str> = plain.lines().map(str::trim_end).collect();
+
+    let first = lines.iter().rposition(|line| {
+        option
+            .captures(line)
+            .is_some_and(|captures| &captures[1] == "1")
+    })?;
+
+    let block: Vec<&str> = lines[first..]
+        .iter()
+        .take_while(|line| !line.is_empty())
+        .copied()
+        .collect();
+    let end = first + block.len();
+    let mut options: Vec<DialogOption> = Vec::new();
+    for line in block {
+        match option.captures(line) {
+            Some(captures) if captures[1] == (options.len() + 1).to_string() => {
+                options.push(DialogOption {
+                    number: captures[1].to_string(),
+                    label: captures[2].to_string(),
+                    wrapped: false,
+                });
+            }
+            _ => options.last_mut()?.wrapped = true,
+        }
+    }
+    let yes = options
+        .iter()
+        .find(|option| !option.wrapped && ONE_TIME_LABELS.contains(&option.label.as_str()))?;
+    if !options.iter().any(|option| option.label.starts_with("No")) {
+        return None;
+    }
+
+    let hints: Vec<&str> = lines[end..]
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .collect();
+    let is_screen_content = |line: &&str| line.starts_with(['─', '>', '❯']);
+    if hints.len() > MAX_HINT_LINES
+        || hints.iter().any(is_screen_content)
+        || !hints.join(" ").to_lowercase().contains("esc to cancel")
+    {
+        return None;
+    }
+
+    let question_at = lines[..first].iter().rposition(|line| !line.is_empty())?;
+    let question = lines[question_at].trim();
+    if !question.ends_with('?') {
+        return None;
+    }
+
+    let rule_at = lines[..question_at]
+        .iter()
+        .rposition(|line| line.starts_with('─'))?;
+    let body: Vec<&str> = lines[rule_at + 1..question_at]
+        .iter()
+        .map(|line| line.trim())
+        .collect();
+    let body = match body
+        .iter()
+        .position(|line| *line == "Requesting permission for:")
+    {
+        Some(header) => body[header + 1..].to_vec(),
+        None => body,
+    };
+    let detail = body
+        .into_iter()
+        .filter(|line| !line.is_empty() && !line.starts_with('╌'))
+        .map(str::to_string)
+        .collect();
+
+    Some(Dialog {
+        question: question.to_string(),
+        detail,
+        yes_key: yes.number.clone(),
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) const AGY_DIALOG: &str = "\
+● Ran (touch second.txt) (ctrl+o to expand)
+
+Command
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Requesting permission for:
+   touch second.txt
+
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with 'touch'
+  3. Yes, and always allow for commands that start with 'touch' (Persist to settings.json)
+  4. No, cancel
+
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+esc to cancel                                                                           Gemini 4 Neon · medium
+
+";
+
+    pub(crate) const CLAUDE_DIALOG: &str = "\
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Create empty probe file
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch probe-file.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to /tmp/scratch/dlg-claude from this project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
+";
+
+    #[test]
+    fn parses_an_agy_dialog() {
+        let dialog = parse(AGY_DIALOG).unwrap();
+        assert_eq!(dialog.question, "Run this command?");
+        assert_eq!(dialog.detail, ["touch second.txt"]);
+        assert_eq!(dialog.yes_key, "1");
+        assert_eq!(dialog.reason(), "touch second.txt");
+    }
+
+    #[test]
+    fn keeps_an_agy_command_with_a_blank_line_whole() {
+        let pane = AGY_DIALOG.replace(
+            "   touch second.txt\n",
+            "   touch second.txt\n\n   rm other.txt\n",
+        );
+        assert_eq!(
+            parse(&pane).unwrap().detail,
+            ["touch second.txt", "rm other.txt"]
+        );
+    }
+
+    #[test]
+    fn parses_a_claude_dialog() {
+        let dialog = parse(CLAUDE_DIALOG).unwrap();
+        assert_eq!(dialog.question, "Do you want to proceed?");
+        assert_eq!(
+            dialog.detail,
+            [
+                "Bash command",
+                "Create empty probe file",
+                "touch probe-file.txt"
+            ]
+        );
+        assert_eq!(dialog.yes_key, "1");
+    }
+
+    #[test]
+    fn selects_only_a_one_time_yes() {
+        for dialog in [AGY_DIALOG, CLAUDE_DIALOG] {
+            let without_one_time = dialog
+                .replace("1. Yes, run command", "1. Yes, and always allow")
+                .replace("1. Yes\n", "1. Yes, and don't ask again\n");
+            assert_eq!(parse(&without_one_time), None);
+        }
+        let reordered = CLAUDE_DIALOG
+            .replace("❯ 1. Yes\n", "❯ 1. Yes, and don't ask again\n")
+            .replace("4. No", "4. Yes\n   5. No");
+        assert_eq!(parse(&reordered).unwrap().yes_key, "4");
+    }
+
+    #[test]
+    fn ignores_a_wrapped_option_that_starts_like_a_one_time_yes() {
+        let wrapped = CLAUDE_DIALOG.replace("❯ 1. Yes\n", "❯ 1. Yes\n      to all of them\n");
+        assert_eq!(parse(&wrapped), None);
+    }
+
+    #[test]
+    fn ignores_a_dialog_that_is_only_scrollback() {
+        for dialog in [AGY_DIALOG, CLAUDE_DIALOG] {
+            let scrolled = format!("{dialog}\n────────\n> \n────────\n? for shortcuts\n");
+            assert_eq!(parse(&scrolled), None);
+            let followed = format!("{dialog}\n$ ls\na\nb\nc\nd\n");
+            assert_eq!(parse(&followed), None);
+        }
+    }
+
+    #[test]
+    fn ignores_trust_prompts_and_plain_lists() {
+        let trust = "──────\nDo you trust this folder?\n> Yes, I trust this folder\n  No, exit\n\nesc to cancel\n";
+        assert_eq!(parse(trust), None);
+        let list = "──────\nWhich one?\n1. Yes\n2. No\n";
+        assert_eq!(parse(list), None);
+    }
+}
