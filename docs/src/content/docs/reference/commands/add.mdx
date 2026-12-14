@@ -93,6 +93,10 @@ config value also applies to multi-worktree generation, where all windows share
 that session. For remote workspaces it places the local relay window.
 `--headless` creates no window, so the key has no effect there.
 
+With `parent_session` set, `workmux add` leaves focus in your current session.
+Reach the agent through the [dashboard](/reference/commands/dashboard/) or
+[sidebar](/guide/sidebar/).
+
 ## Remote workspaces
 
 With `--remote`, or when `placement` names a remote, the worktree, its panes and the agent are created on a [remote server](/guide/remote/). The tmux window opens locally and relays to the remote session. The workspace starts from a local commit, so remote branch references aren't accepted: fetch the branch, then pass a new branch name with `--base origin/<branch>`. Unpushed local commits are sent along.
