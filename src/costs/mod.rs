@@ -1,4 +1,5 @@
 pub mod aggregate;
+pub mod events;
 pub mod ledger;
 pub mod parse;
 pub mod source;
@@ -14,6 +15,7 @@ pub use aggregate::{
     UnassignedCost, aggregate_costs, format_duration_compact, format_tokens_compact,
     format_tokens_triple, format_usd,
 };
+pub use events::record_status_event_at_best_effort;
 pub use ledger::{
     RunLedger, RunRecord, RunStartInput, canonical_ledger_path, default_fleet_route_path,
     new_run_id, now_unix_secs, record_run_end_at_best_effort, record_run_end_best_effort,
