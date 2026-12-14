@@ -23,23 +23,36 @@ The `commit` and `merge` values are text sent to the agent's pane. Use the `!` p
 
 ## Defaults
 
-| Option             | Default value                                                        | Description                                                                   |
-| ------------------ | -------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `commit`           | `Commit staged changes with a descriptive message`                   | Natural language prompt                                                       |
-| `merge`            | `!workmux merge`                                                     | Shell command via agent                                                       |
-| `layout`           | `stacked`                                                            | `stacked` (table above preview) or `side_by_side` (preview left, table right) |
-| `preview_size`     | `60`                                                                 | Preview height or width as percentage (10-90)                                 |
-| `agent_columns`    | `[number, project, worktree, machine, git, pr, status, time, title]` | Agents table columns, in display order                                        |
-| `worktree_columns` | `[number, project, worktree, git, pr, mux, age, agent]`              | Worktree table columns, in display order                                      |
-| `close_on_jump`    | `true`                                                               | Close the dashboard after a jump                                              |
-| `usage_command`    | unset                                                                | Shell command whose output replaces the built-in Usage tab view               |
-| `usage_interval`   | `60`                                                                 | Seconds between Usage tab refreshes (minimum 5)                               |
-| `usage_timeout`    | `10`                                                                 | Seconds before a run is killed (60 for the built-in view)                     |
-| `input_exit_key`   | `Esc`                                                                | Key to exit input mode (`Esc` or `Ctrl+<letter>`)                             |
+| Option               | Default value                                                        | Description                                                                   |
+| -------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `commit`             | `Commit staged changes with a descriptive message`                   | Natural language prompt                                                       |
+| `merge`              | `!workmux merge`                                                     | Shell command via agent                                                       |
+| `layout`             | `stacked`                                                            | `stacked` (table above preview) or `side_by_side` (preview left, table right) |
+| `preview_size`       | `60`                                                                 | Preview height or width as percentage (10-90)                                 |
+| `agent_columns`      | `[number, project, worktree, machine, git, pr, status, time, title]` | Agents table columns, in display order                                        |
+| `worktree_columns`   | `[number, project, worktree, git, pr, mux, age, agent]`              | Worktree table columns, in display order                                      |
+| `close_on_jump`      | `true`                                                               | Close the dashboard after a jump                                              |
+| `usage_command`      | unset                                                                | Shell command whose output replaces the built-in Usage tab view               |
+| `usage_interval`     | `60`                                                                 | Seconds between Usage tab refreshes (minimum 5)                               |
+| `usage_timeout`      | `10`                                                                 | Seconds before a run is killed (60 for the built-in view)                     |
+| `usage_block_at_pct` | `80`                                                                 | Used percentage at which the built-in view marks a quota pool as blocked      |
+| `input_exit_key`     | `Esc`                                                                | Key to exit input mode (`Esc` or `Ctrl+<letter>`)                             |
 
 ## Usage tab
 
-When [toktop](https://github.com/KKogaa/toktop) is on your `PATH`, the dashboard adds a **Usage** tab after **Agents** and **Worktrees** that shows your AI quotas. Each harness and quota pool gets one gauge per window (5h, weekly, monthly) with the share used and left, the pace, and the reset time with a countdown. Pools with old data are marked `stale`, and windows without data `unknown`. A pace above 1.00 means the quota runs out before it resets.
+When [toktop](https://github.com/KKogaa/toktop) is on your `PATH`, the dashboard adds a **Usage** tab after **Agents** and **Worktrees** that shows your AI quotas. A summary at the top names the pools that are free and those that are blocked, with the next unblock or reset. Below it, each harness and quota pool gets one gauge per window (5h, weekly, monthly) with the share used, a `│` marker at the block threshold, and the reset time with a countdown.
+
+Each pool carries a status taken from its worst window:
+
+| Status      | Meaning                                                                                |
+| ----------- | -------------------------------------------------------------------------------------- |
+| `✓ free`    | Every window is below the warning level                                                |
+| `! tight`   | A window is within 10 points of `usage_block_at_pct`, or will run out before it resets |
+| `✗ blocked` | A window has reached `usage_block_at_pct` (default 80)                                 |
+| `? stale`   | The data is old; the pool is not counted as free                                       |
+| `? unknown` | No window has a reading                                                                |
+
+A window that will fill up before it resets, at its average rate so far, shows `runs out ~` and the time; this is projected once 10% of the window has passed, and `on track` is only shown after that. Disabled or unknown windows are noted on the pool's title line. Panels narrower than 94 columns drop the reset clock and the `on track` note.
 
 The view reads `toktop quota --json`: cached data (`--offline`) when the dashboard opens, then a fresh run every `usage_interval` seconds. toktop decides when to query each vendor again.
 
