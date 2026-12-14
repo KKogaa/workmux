@@ -693,6 +693,7 @@ mod tests {
         let runs = vec![
             RunRecord {
                 id: "r1".into(),
+                parent_run_id: None,
                 project: "workmux".into(),
                 repo: None,
                 worktree_path: PathBuf::from("/w/1"),
@@ -710,6 +711,7 @@ mod tests {
             },
             RunRecord {
                 id: "r2".into(),
+                parent_run_id: None,
                 project: "toktop".into(),
                 repo: None,
                 worktree_path: PathBuf::from("/w/2"),

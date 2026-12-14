@@ -67,7 +67,7 @@ pub struct SetupFlags {
     #[arg(
         long = "meta",
         value_name = "KEY=VALUE",
-        help = "Explicit run metadata overrides for the cost ledger (KEY=VALUE: agent, harness, model, effort)"
+        help = "Explicit run metadata overrides for the cost ledger (KEY=VALUE: agent, harness, model, effort, run_id, parent_run_id)"
     )]
     pub meta: Vec<String>,
 }

@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -22,6 +22,8 @@ use super::parse::{
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RunRecord {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_run_id: Option<String>,
     pub project: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<PathBuf>,
@@ -112,9 +114,16 @@ impl RunLedger {
         read_runs_file(&self.runs_path())
     }
 
+    pub fn ensure_unused_id(&self, id: &str) -> Result<()> {
+        ensure_unused_id(&self.load()?, id)
+    }
+
     pub fn record_start(&self, input: RunStartInput) -> Result<RunRecord> {
         let _lock = LedgerLock::acquire(&self.base_path)?;
         let mut runs = read_runs_file(&self.runs_path())?;
+        if let Some(id) = input.id.as_deref() {
+            ensure_unused_id(&runs, id)?;
+        }
         let worktree_path = canonical_ledger_path(&input.worktree_path);
         let repo = input.repo.as_deref().map(canonical_ledger_path);
 
@@ -131,6 +140,7 @@ impl RunLedger {
         );
         let record = RunRecord {
             id: input.id.unwrap_or_else(new_run_id),
+            parent_run_id: input.overrides.parent_run_id.clone(),
             project: input.project,
             repo,
             worktree_path,
@@ -318,7 +328,14 @@ pub fn record_run_end_at_best_effort(
     }
 }
 
-fn new_run_id() -> String {
+fn ensure_unused_id(runs: &[RunRecord], id: &str) -> Result<()> {
+    if runs.iter().any(|run| run.id == id) {
+        bail!("run_id '{id}' is already used by another run");
+    }
+    Ok(())
+}
+
+pub fn new_run_id() -> String {
     let mut bytes = [0u8; 8];
     if getrandom::fill(&mut bytes).is_err() {
         let nanos = SystemTime::now()
@@ -493,6 +510,7 @@ fn import_fleet_route_workers(path: &Path, runs: &mut Vec<RunRecord>) {
 
         runs.push(RunRecord {
             id: format!("fleet:{key_slug}:{started_at}"),
+            parent_run_id: None,
             project,
             repo: worker.repo.as_deref().map(canonical_ledger_path),
             worktree_path,
@@ -573,6 +591,7 @@ fn import_live_agents(live_agents: &[AgentState], runs: &mut Vec<RunRecord>) {
 
         runs.push(RunRecord {
             id: format!("live:{}:{started_at}", state.pane_key.pane_id),
+            parent_run_id: None,
             project,
             repo,
             worktree_path,
@@ -770,5 +789,41 @@ mod tests {
         assert_eq!(live_run.model.as_deref(), Some("opus"));
         assert_eq!(live_run.effort.as_deref(), Some("high"));
         assert_eq!(live_run.last_status.as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn record_start_rejects_a_used_id_without_touching_the_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+        let wt = dir.path().join("repo__worktrees/feat-a");
+        fs::create_dir_all(&wt).unwrap();
+        let input = RunStartInput {
+            id: Some("run-1".into()),
+            project: "repo".into(),
+            repo: None,
+            worktree_path: wt,
+            branch: "feat/a".into(),
+            handle: None,
+            label: None,
+            agent_command: None,
+            overrides: RunMetaOverrides {
+                parent_run_id: Some("parent-1".into()),
+                ..Default::default()
+            },
+            started_at: 1_700_000_000,
+        };
+
+        let first = ledger.record_start(input.clone()).unwrap();
+        assert_eq!(first.parent_run_id.as_deref(), Some("parent-1"));
+
+        let error = ledger.record_start(input).unwrap_err().to_string();
+        assert!(error.contains("run-1"), "{error}");
+        assert!(ledger.ensure_unused_id("run-1").is_err());
+        assert!(ledger.ensure_unused_id("run-2").is_ok());
+
+        let runs = ledger.load().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].ended_at, None);
+        assert_eq!(runs[0].parent_run_id.as_deref(), Some("parent-1"));
     }
 }

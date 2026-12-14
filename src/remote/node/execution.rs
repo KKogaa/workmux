@@ -397,6 +397,7 @@ pub fn start(root: &NodeRoot, request: StartRequest) -> Result<StartResponse> {
                     resume_mode: resume_mode.clone(),
                     sandbox_supervisor: Some(&supervisor),
                     path_prefix: status_bin.as_deref(),
+                    agent_env: Vec::new(),
                 },
                 &config,
                 workspace.agent.as_deref(),

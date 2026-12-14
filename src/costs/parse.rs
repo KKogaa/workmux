@@ -14,6 +14,8 @@ pub struct RunMetaOverrides {
     pub harness: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub run_id: Option<String>,
+    pub parent_run_id: Option<String>,
 }
 
 impl RunMetaOverrides {
@@ -42,10 +44,26 @@ impl RunMetaOverrides {
             }
             "model" => self.model = Some(value.to_string()),
             "effort" => self.effort = Some(value.to_string()),
-            _ => bail!("Unknown --meta key '{key}': expected agent, harness, model, or effort"),
+            "run_id" if is_run_id(value) => self.run_id = Some(value.to_string()),
+            "run_id" => bail!(
+                "Invalid --meta run_id '{value}': expected <lowercase hex unix seconds>-<16 lowercase hex digits>"
+            ),
+            "parent_run_id" => self.parent_run_id = Some(value.to_string()),
+            _ => bail!(
+                "Unknown --meta key '{key}': expected agent, harness, model, effort, run_id, or parent_run_id"
+            ),
         }
         Ok(())
     }
+}
+
+fn is_run_id(value: &str) -> bool {
+    let is_lower_hex = |part: &str| {
+        !part.is_empty() && part.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    value.split_once('-').is_some_and(|(seconds, random)| {
+        is_lower_hex(seconds) && random.len() == 16 && is_lower_hex(random)
+    })
 }
 
 pub fn normalize_harness(raw: &str) -> Option<String> {
@@ -523,6 +541,45 @@ mod tests {
         assert!(RunMetaOverrides::from_pairs(&["invalid".into()]).is_err());
         assert!(RunMetaOverrides::from_pairs(&["unknown=val".into()]).is_err());
         assert!(RunMetaOverrides::from_pairs(&["agent= ".into()]).is_err());
+    }
+
+    #[test]
+    fn accepts_run_id_and_parent_run_id() {
+        let overrides = RunMetaOverrides::from_pairs(&[
+            "run_id=6750c2a1-0123456789abcdef".into(),
+            "parent_run_id=parent-7".into(),
+        ])
+        .unwrap();
+        assert_eq!(
+            overrides.run_id.as_deref(),
+            Some("6750c2a1-0123456789abcdef")
+        );
+        assert_eq!(overrides.parent_run_id.as_deref(), Some("parent-7"));
+    }
+
+    #[test]
+    fn rejects_malformed_run_ids() {
+        let malformed = [
+            "run-1",
+            "6750c2a1",
+            "-0123456789abcdef",
+            "6750c2a1-0123456789abcde",
+            "6750c2a1-0123456789abcdef0",
+            "6750C2A1-0123456789abcdef",
+            "6750c2a1-0123456789abcdeg",
+        ];
+        assert!(malformed.iter().all(|id| {
+            RunMetaOverrides::from_pairs(&[format!("run_id={id}")])
+                .is_err_and(|error| error.to_string().contains("run_id"))
+        }));
+    }
+
+    #[test]
+    fn unknown_key_error_lists_accepted_keys() {
+        let error = RunMetaOverrides::from_pairs(&["colour=red".into()])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("run_id") && error.contains("parent_run_id"));
     }
 
     #[test]

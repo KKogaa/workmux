@@ -32,6 +32,19 @@ use crate::config::{Config, PaneConfig, SplitDirection, WindowPlacement};
 pub const STATUS_TARGET_BACKEND_ENV: &str = "WORKMUX_STATUS_BACKEND";
 pub const STATUS_TARGET_INSTANCE_ENV: &str = "WORKMUX_STATUS_INSTANCE";
 pub const STATUS_TARGET_PANE_ENV: &str = "WORKMUX_STATUS_PANE_ID";
+pub const RUN_ID_ENV: &str = "WORKMUX_RUN_ID";
+pub const HANDLE_ENV: &str = "WORKMUX_HANDLE";
+
+fn command_with_agent_env(command: &str, vars: &[(&str, String)]) -> String {
+    let assignments: String = vars
+        .iter()
+        .map(|(key, value)| format!("{key}={} ", agent::shell_quote(value)))
+        .collect();
+    match command.strip_prefix(' ') {
+        Some(rest) => format!(" {assignments}{rest}"),
+        None => format!("{assignments}{command}"),
+    }
+}
 
 /// A shell statement that puts `dir` first on the pane shell's `PATH`.
 fn export_path_prefix(dir: &Path) -> String {
@@ -801,6 +814,12 @@ pub trait Multiplexer: Send + Sync {
                     selected_agent.add_launch_flags();
                 }
 
+                let agent_env: &[(&str, String)] = if is_agent_pane {
+                    &options.agent_env
+                } else {
+                    &[]
+                };
+
                 // Apply sandbox wrapping if enabled for this pane type
                 let final_command = if config.sandbox.is_enabled() {
                     let should_wrap = match config.sandbox.target() {
@@ -820,7 +839,7 @@ pub trait Multiplexer: Send + Sync {
                         let command_to_wrap =
                             if let Some(selected_agent) = resolved.selected_agent.as_mut() {
                                 selected_agent.add_sandbox_flags();
-                                resolved.render_command()
+                                command_with_agent_env(&resolved.render_command(), agent_env)
                             } else {
                                 resolved.command.clone()
                             };
@@ -863,10 +882,10 @@ pub trait Multiplexer: Send + Sync {
                             }
                         }
                     } else {
-                        resolved.render_command()
+                        command_with_agent_env(&resolved.render_command(), agent_env)
                     }
                 } else {
-                    resolved.render_command()
+                    command_with_agent_env(&resolved.render_command(), agent_env)
                 };
 
                 let final_command = match options.path_prefix {
@@ -1496,6 +1515,24 @@ mod tests {
                 ..Default::default()
             }),
             BackendType::Zellij
+        );
+    }
+
+    #[test]
+    fn agent_env_prefixes_quoted_assignments_after_the_history_space() {
+        let vars = [("A", "1".to_string()), ("B", "two words".to_string())];
+        assert_eq!(command_with_agent_env("claude", &[]), "claude");
+        assert_eq!(
+            command_with_agent_env("claude", &vars),
+            format!(
+                "A={} B={} claude",
+                agent::shell_quote("1"),
+                agent::shell_quote("two words")
+            )
+        );
+        assert_eq!(
+            command_with_agent_env(" claude", &vars[..1]),
+            format!(" A={} claude", agent::shell_quote("1"))
         );
     }
 }
