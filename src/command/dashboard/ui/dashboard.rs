@@ -110,6 +110,7 @@ fn render_usage_panel(f: &mut Frame, app: &mut App, area: Rect) {
         &mut app.usage,
         &command,
         app.spinner_frame,
+        app.config.dashboard.usage_block_at_pct(),
         &app.palette,
         area,
     );
@@ -120,6 +121,7 @@ fn render_usage_view(
     usage: &mut UsageState,
     command: &str,
     spinner_frame: u8,
+    block_at_pct: u8,
     palette: &ThemePalette,
     area: Rect,
 ) {
@@ -194,7 +196,13 @@ fn render_usage_view(
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        usage.parsed_lines = quota_lines(pools, now, pad_rect(output_area).width, palette);
+        usage.parsed_lines = quota_lines(
+            pools,
+            now,
+            pad_rect(output_area).width,
+            block_at_pct,
+            palette,
+        );
     }
 
     usage.viewport_height = output_area.height;
@@ -1365,7 +1373,7 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(60, 6)).unwrap();
         terminal
-            .draw(|f| render_usage_view(f, &mut usage, "toktop quota", 0, &palette, f.area()))
+            .draw(|f| render_usage_view(f, &mut usage, "toktop quota", 0, 80, &palette, f.area()))
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         let rendered: Vec<String> = (0..6)
@@ -1395,7 +1403,7 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(60, 7)).unwrap();
         terminal
-            .draw(|f| render_usage_view(f, &mut usage, TOKTOP_LABEL, 0, &palette, f.area()))
+            .draw(|f| render_usage_view(f, &mut usage, TOKTOP_LABEL, 0, 80, &palette, f.area()))
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         let rendered: Vec<String> = (0..7)
