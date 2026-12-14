@@ -1377,7 +1377,7 @@ impl SidebarApp {
         let host = self.host.clone();
         // `workmux open` contacts the node; the sidebar keeps drawing.
         std::thread::spawn(move || {
-            if let Err(err) = crate::remote::agents::open_window(&remote) {
+            if let Err(err) = crate::remote::agents::open_window(&remote, true) {
                 tracing::warn!(handle = remote.handle, "sidebar open: {err:#}");
                 host.notify_error(&format!("workmux: open {}: {err:#}", remote.handle));
             }

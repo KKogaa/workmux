@@ -324,10 +324,11 @@ pub fn row_title(remote: &RemoteAgent, now: u64, title: Option<&str>) -> Option<
 
 /// Open a window relaying the workspace of `remote` with `workmux open`,
 /// which attaches to its running agents.
-pub fn open_window(remote: &RemoteAgent) -> Result<()> {
+pub fn open_window(remote: &RemoteAgent, focus: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
     let output = std::process::Command::new(exe)
         .args(["open", &remote.handle])
+        .args((!focus).then_some("--background"))
         .current_dir(&remote.project_root)
         .stdin(std::process::Stdio::null())
         .output()?;

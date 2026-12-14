@@ -551,12 +551,6 @@ pub trait Multiplexer: Send + Sync {
     /// switch by pane ID directly (tmux, WezTerm) ignore this parameter.
     fn switch_to_pane(&self, pane_id: &str, window_hint: Option<&str>) -> Result<()>;
 
-    /// Whether jumping to a pane should exit the dashboard.
-    /// Defaults to true. Override to return false to keep the dashboard open after jumping.
-    fn should_exit_on_jump(&self) -> bool {
-        true
-    }
-
     /// Kill a pane by its ID. If this is the last pane in a window/tab,
     /// the window closes automatically.
     fn kill_pane(&self, pane_id: &str) -> Result<()>;

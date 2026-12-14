@@ -400,14 +400,6 @@ impl App {
         self.select_worktree(prev);
     }
 
-    pub fn worktree_jump_to_index(&mut self, index: usize) {
-        if index < self.worktrees.len() {
-            self.worktree_table_state.select(Some(index));
-            self.selected_worktree_path = self.worktrees.get(index).map(|w| w.path.clone());
-            self.jump_to_selected_worktree();
-        }
-    }
-
     /// Show the remove confirmation modal for the selected worktree.
     /// Always shows the modal (even for clean worktrees). Skips main worktree.
     /// Works from both the worktrees tab (uses selected worktree) and agents tab
@@ -976,68 +968,6 @@ impl App {
         ));
 
         self.trigger_worktree_refetch();
-    }
-
-    /// Open a multiplexer window or session for the selected worktree.
-    pub fn open_selected_worktree(&mut self) {
-        let Some(selected) = self.worktree_table_state.selected() else {
-            return;
-        };
-        let Some(worktree) = self.worktrees.get(selected) else {
-            return;
-        };
-
-        if self.removals.contains(&worktree.path) {
-            return;
-        }
-
-        let result = (|| -> anyhow::Result<_> {
-            let ctx = worktree_context(&worktree.path, self.mux.clone())?;
-            let mut options = workflow::types::SetupOptions::new(false, false, true);
-            options.mode = ctx.config.mode();
-            workflow::open(&worktree.handle, &ctx, options, false, None, None, None)
-        })();
-
-        match result {
-            Ok(_) => {
-                self.trigger_worktree_refetch();
-                if self.should_close_after_jump() {
-                    self.should_jump = true;
-                }
-            }
-            Err(e) => {
-                self.status_message = Some((
-                    format!("Failed to open worktree: {e:#}"),
-                    std::time::Instant::now(),
-                ));
-            }
-        }
-    }
-
-    /// Jump to the selected worktree's agent or mux window.
-    /// Tries the agent pane first, then falls back to workflow::open
-    /// which switches to an existing window/session or creates one.
-    pub fn jump_to_selected_worktree(&mut self) {
-        let Some(selected) = self.worktree_table_state.selected() else {
-            return;
-        };
-        let Some(worktree) = self.worktrees.get(selected) else {
-            return;
-        };
-
-        if self.removals.contains(&worktree.path) {
-            return;
-        }
-
-        // Try agent pane first for direct pane targeting
-        if let Some(agent) = self.all_agents.iter().find(|a| a.path == worktree.path) {
-            let target = agent.pane_id.clone();
-            self.switch_to_pane_and_track(&target);
-            return;
-        }
-
-        // Fall back to workflow::open (switches to existing or creates new)
-        self.open_selected_worktree();
     }
 
     // ── Add worktree methods ───────────────────────────────────────

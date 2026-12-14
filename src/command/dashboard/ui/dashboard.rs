@@ -1116,7 +1116,7 @@ fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
         footer_cmd("d", "Diff", dimmed, bold_text),
         footer_cmd("o", "PR", dimmed, bold_text),
         footer_cmd("n", "Orchestrator", dimmed, bold_text),
-        footer_cmd("1-9", "Jump", dimmed, bold_text),
+        footer_cmd("1-9", "Select", dimmed, bold_text),
         footer_toggle("s", "Sort", sort, true, dimmed, bold_text, active_style),
         footer_toggle(
             "F",
@@ -1169,13 +1169,12 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
     let sort = app.worktree_sort_mode.label();
 
     let mut items: Vec<Vec<Span<'static>>> = vec![
-        footer_cmd("Enter", "Open", dimmed, bold_text),
         footer_cmd("a", "Add", dimmed, bold_text),
         footer_cmd("r", "Remove", dimmed, bold_text),
         footer_cmd("R", "Sweep", dimmed, bold_text),
         footer_cmd("c", "Close", dimmed, bold_text),
         footer_cmd("o", "PR", dimmed, bold_text),
-        footer_cmd("1-9", "Jump", dimmed, bold_text),
+        footer_cmd("1-9", "Select", dimmed, bold_text),
         footer_toggle("s", "Sort", sort, true, dimmed, bold_text, active_style),
         footer_cmd("p", "Project", dimmed, bold_text),
     ];
@@ -1462,7 +1461,7 @@ mod tests {
             footer_cmd("d", "Diff", dimmed, bold),
             footer_cmd("o", "PR", dimmed, bold),
             footer_cmd("n", "Orchestrator", dimmed, bold),
-            footer_cmd("1-9", "Jump", dimmed, bold),
+            footer_cmd("1-9", "Select", dimmed, bold),
             footer_toggle("s", "Sort", "priority", true, dimmed, bold, dimmed),
             footer_toggle("F", "Scope", "all", false, dimmed, bold, dimmed),
             footer_toggle("f", "Stale", "shown", false, dimmed, bold, dimmed),

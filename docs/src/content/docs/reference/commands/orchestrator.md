@@ -25,7 +25,7 @@ workmux orchestrator [options]
 
 - If a window matching `orchestrator.window_name` (default: `orchestrator`) exists in the current session and its foreground command is not a shell, `workmux orchestrator` focuses that pane.
 - If no such window exists, or the agent has exited back to a shell, a new tmux window is created in the current session with `@workmux_token` set (so `track_agents: workmux-only` shows it) and `@workmux_label` set to `orchestrator`.
-- Triggering the same flow from `workmux dashboard` with `n` focuses a running orchestrator immediately or opens the 3-step picker modal (`harness` -> `model` -> `effort`).
+- Triggering the same flow from `workmux dashboard` with `n` selects a running orchestrator, or opens the 3-step picker modal (`harness` -> `model` -> `effort`) and starts it in the background. Either way the dashboard stays open in input mode on the orchestrator, and your tmux client is not switched.
 
 ## Examples
 

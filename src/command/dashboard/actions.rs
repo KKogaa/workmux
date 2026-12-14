@@ -14,10 +14,7 @@ pub enum Action {
     // Dashboard navigation
     Next,
     Previous,
-    JumpToSelected,
-    JumpToIndex(usize),
-    JumpToLast,
-    PeekSelected,
+    SelectIndex(usize),
 
     // Tab switching
     SwitchTab,
@@ -80,12 +77,11 @@ pub enum Action {
     // Worktree view
     WorktreeNext,
     WorktreePrevious,
-    WorktreeJumpToIndex(usize),
+    WorktreeSelectIndex(usize),
     RemoveSelectedWorktree,
     CloseSelectedWorktreeWindow,
     StartSweep,
     CycleWorktreeSortMode,
-    JumpToSelectedWorktree,
     ShowProjectPicker,
     ShowBaseBranchPicker,
     AddWorktree,
@@ -124,7 +120,11 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
     ) && app.active_tab == DashboardTab::Agents
         && let Some(remote) = app.selected_detached()
     {
-        app.report_detached(&remote);
+        if action == Action::EnterInputMode {
+            app.open_detached(&remote);
+        } else {
+            app.report_detached(&remote);
+        }
         return false;
     }
     match action {
@@ -170,20 +170,8 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             app.previous();
             false
         }
-        Action::JumpToSelected => {
-            app.jump_to_selected();
-            false
-        }
-        Action::JumpToIndex(idx) => {
-            app.jump_to_index(idx);
-            false
-        }
-        Action::JumpToLast => {
-            app.jump_to_last();
-            false
-        }
-        Action::PeekSelected => {
-            app.peek_selected();
+        Action::SelectIndex(idx) => {
+            app.select_agent(idx);
             false
         }
 
@@ -316,8 +304,8 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             app.worktree_previous();
             false
         }
-        Action::WorktreeJumpToIndex(idx) => {
-            app.worktree_jump_to_index(idx);
+        Action::WorktreeSelectIndex(idx) => {
+            app.select_worktree(idx);
             false
         }
         Action::RemoveSelectedWorktree => {
@@ -334,10 +322,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
         Action::CycleWorktreeSortMode => {
             app.cycle_worktree_sort_mode();
-            false
-        }
-        Action::JumpToSelectedWorktree => {
-            app.jump_to_selected_worktree();
             false
         }
         Action::ShowProjectPicker => {
@@ -621,21 +605,6 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     action: Action::SwitchTab,
                 },
                 PaletteCommand {
-                    label: "Jump to agent",
-                    key_hint: "Enter",
-                    action: Action::JumpToSelected,
-                },
-                PaletteCommand {
-                    label: "Last agent",
-                    key_hint: "Bksp",
-                    action: Action::JumpToLast,
-                },
-                PaletteCommand {
-                    label: "Peek agent",
-                    key_hint: "p",
-                    action: Action::PeekSelected,
-                },
-                PaletteCommand {
                     label: "View diff",
                     key_hint: "d",
                     action: Action::LoadWipDiff,
@@ -671,7 +640,7 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     action: Action::OpenPrChecks,
                 },
                 PaletteCommand {
-                    label: "Start/focus orchestrator",
+                    label: "Start/select orchestrator",
                     key_hint: "n",
                     action: Action::LaunchOrchestrator,
                 },
@@ -707,7 +676,7 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 },
                 PaletteCommand {
                     label: "Enter input mode",
-                    key_hint: "i",
+                    key_hint: "Enter",
                     action: Action::EnterInputMode,
                 },
                 PaletteCommand {
@@ -754,11 +723,6 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 action: Action::SwitchTab,
             },
             PaletteCommand {
-                label: "Jump to worktree",
-                key_hint: "Enter",
-                action: Action::JumpToSelectedWorktree,
-            },
-            PaletteCommand {
                 label: "Open PR in browser",
                 key_hint: "o",
                 action: Action::OpenPr,
@@ -769,7 +733,7 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 action: Action::OpenPrChecks,
             },
             PaletteCommand {
-                label: "Start/focus orchestrator",
+                label: "Start/select orchestrator",
                 key_hint: "n",
                 action: Action::LaunchOrchestrator,
             },

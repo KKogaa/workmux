@@ -252,6 +252,7 @@ pub fn start_orchestrator(
     selection: &OrchestratorSelection,
     dir: &Path,
     session: Option<&str>,
+    focus: bool,
 ) -> Result<OrchestratorLaunchOutcome> {
     let harness_cfg = config
         .harness(&selection.harness)
@@ -305,7 +306,9 @@ pub fn start_orchestrator(
     mux.send_keys(&pane_id, &command)
         .context("Failed to launch orchestrator command")?;
 
-    focus_orchestrator_pane(mux, &pane_id, window_name)?;
+    if focus {
+        focus_orchestrator_pane(mux, &pane_id, window_name)?;
+    }
 
     Ok(OrchestratorLaunchOutcome::Started {
         pane_id,
@@ -372,6 +375,7 @@ pub fn run(
                 &selection,
                 &target_dir,
                 session.as_deref(),
+                true,
             )?;
             println!(
                 "Started orchestrator ({} / {}) in window '{}' ({})",
@@ -385,7 +389,9 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workflow::create::tests::TestMux;
     use std::collections::BTreeMap;
+    use std::sync::atomic::Ordering;
 
     fn make_pane(session: &str, window: &str, current_command: Option<&str>) -> LivePaneInfo {
         LivePaneInfo {
@@ -398,6 +404,38 @@ mod tests {
             session_id: Some("$1".to_string()),
             window_id: Some("@1".to_string()),
             window_index: Some(1),
+        }
+    }
+
+    #[test]
+    fn start_orchestrator_moves_focus_only_when_asked() {
+        let mut config = OrchestratorConfig::default();
+        config.default.harness = Some("shell".to_string());
+        config.harnesses.insert(
+            "shell".to_string(),
+            OrchestratorHarnessConfig {
+                command: "sh".to_string(),
+                model_flag: "--model".to_string(),
+                effort_flag: None,
+                extra_args: Vec::new(),
+                env: BTreeMap::new(),
+                models: vec!["m1".to_string()],
+            },
+        );
+        let (selection, _) = resolve_selection(&config, None, None, None).unwrap();
+
+        for (focus, expected_focus_calls) in [(false, 0), (true, 1)] {
+            let mux = TestMux::default();
+            start_orchestrator(
+                &mux,
+                &config,
+                &selection,
+                Path::new("/tmp/repo"),
+                Some("main"),
+                focus,
+            )
+            .unwrap();
+            assert_eq!(mux.focus_calls.load(Ordering::SeqCst), expected_focus_calls);
         }
     }
 
