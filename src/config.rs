@@ -1101,6 +1101,175 @@ pub struct WindowConfig {
     pub panes: Option<Vec<PaneConfig>>,
 }
 
+/// Global configuration for launching the fleet orchestrator session.
+#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
+pub struct OrchestratorConfig {
+    /// Tmux window name for the orchestrator (default: "orchestrator").
+    #[serde(default)]
+    pub window_name: Option<String>,
+
+    /// Default harness, model, and effort preselected by the picker and CLI.
+    #[serde(default)]
+    pub default: OrchestratorDefaults,
+
+    /// Harness definitions merged over the built-in defaults.
+    #[serde(default)]
+    pub harnesses: BTreeMap<String, OrchestratorHarnessConfig>,
+}
+
+/// Default selections for the orchestrator launcher.
+#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
+pub struct OrchestratorDefaults {
+    #[serde(default)]
+    pub harness: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+/// Configuration for a single orchestrator harness.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+pub struct OrchestratorHarnessConfig {
+    pub command: String,
+    pub model_flag: String,
+    #[serde(default)]
+    pub effort_flag: Option<String>,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+impl OrchestratorConfig {
+    pub fn window_name(&self) -> &str {
+        self.window_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("orchestrator")
+    }
+
+    pub fn default_harness(&self) -> &str {
+        self.default
+            .harness
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("claude")
+    }
+
+    pub fn default_model(&self) -> &str {
+        self.default
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("sonnet")
+    }
+
+    pub fn default_effort(&self) -> &str {
+        self.default
+            .effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("high")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.window_name.is_none()
+            && self.default == OrchestratorDefaults::default()
+            && self.harnesses.is_empty()
+    }
+
+    pub fn builtin_harnesses() -> Vec<(String, OrchestratorHarnessConfig)> {
+        vec![
+            (
+                "claude".to_string(),
+                OrchestratorHarnessConfig {
+                    command: "claude".to_string(),
+                    model_flag: "--model".to_string(),
+                    effort_flag: Some("--effort".to_string()),
+                    extra_args: vec!["--autocompact".to_string(), "120k".to_string()],
+                    env: BTreeMap::new(),
+                    models: vec!["sonnet".to_string(), "opus".to_string()],
+                },
+            ),
+            (
+                "agy".to_string(),
+                OrchestratorHarnessConfig {
+                    command: "agy".to_string(),
+                    model_flag: "--model".to_string(),
+                    effort_flag: Some("--effort".to_string()),
+                    extra_args: Vec::new(),
+                    env: BTreeMap::new(),
+                    models: vec![
+                        "gemini-4-neon-high".to_string(),
+                        "gemini-4-neon-medium".to_string(),
+                        "claude-opus-5-5-high".to_string(),
+                    ],
+                },
+            ),
+            (
+                "copilot".to_string(),
+                OrchestratorHarnessConfig {
+                    command: "copilot-fleet".to_string(),
+                    model_flag: "--model".to_string(),
+                    effort_flag: Some("--reasoning-effort".to_string()),
+                    extra_args: Vec::new(),
+                    env: BTreeMap::new(),
+                    models: vec!["auto".to_string()],
+                },
+            ),
+            (
+                "opencode".to_string(),
+                OrchestratorHarnessConfig {
+                    command: "opencode".to_string(),
+                    model_flag: "--model".to_string(),
+                    effort_flag: None,
+                    extra_args: Vec::new(),
+                    env: BTreeMap::new(),
+                    models: vec![
+                        "zai-coding-plan/glm-5.4".to_string(),
+                        "zai-coding-plan/glm-5.3-flash".to_string(),
+                    ],
+                },
+            ),
+        ]
+    }
+
+    pub fn resolved_harnesses(&self) -> Vec<(String, OrchestratorHarnessConfig)> {
+        let mut entries: Vec<(String, OrchestratorHarnessConfig)> = Self::builtin_harnesses()
+            .into_iter()
+            .map(|(name, builtin)| {
+                let resolved = self.harnesses.get(&name).cloned().unwrap_or(builtin);
+                (name, resolved)
+            })
+            .collect();
+
+        for (name, custom) in &self.harnesses {
+            if !entries.iter().any(|(existing, _)| existing == name) {
+                entries.push((name.clone(), custom.clone()));
+            }
+        }
+
+        entries
+    }
+
+    pub fn harness(&self, name: &str) -> Option<OrchestratorHarnessConfig> {
+        if let Some(configured) = self.harnesses.get(name) {
+            return Some(configured.clone());
+        }
+        Self::builtin_harnesses()
+            .into_iter()
+            .find(|(builtin_name, _)| builtin_name == name)
+            .map(|(_, cfg)| cfg)
+    }
+}
+
 /// Configuration for the workmux tool, read from .workmux.yaml
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct Config {
@@ -1206,6 +1375,10 @@ pub struct Config {
     /// Dashboard actions configuration
     #[serde(default)]
     pub dashboard: DashboardConfig,
+
+    /// Fleet orchestrator launcher configuration (global-only).
+    #[serde(default)]
+    pub orchestrator: OrchestratorConfig,
 
     /// Sidebar configuration
     #[serde(default)]
@@ -3859,6 +4032,14 @@ impl Config {
             );
         }
         merged.remotes = self.remotes;
+
+        if !project.orchestrator.is_empty() {
+            tracing::warn!(
+                "orchestrator in project config (.workmux.yaml) is ignored -- \
+                move it to your global config (~/.config/workmux/config.yaml)"
+            );
+        }
+        merged.orchestrator = self.orchestrator;
 
         // Notifications are global-only: they describe the user's desktop,
         // not a project.
@@ -8391,5 +8572,123 @@ theme:
             merged.theme.custom.unwrap().accent,
             Some("#111111".to_string())
         );
+    }
+
+    #[test]
+    fn orchestrator_defaults_work_with_no_config() {
+        let config = Config::default();
+        let orch = &config.orchestrator;
+        assert_eq!(orch.window_name(), "orchestrator");
+        assert_eq!(orch.default_harness(), "claude");
+        assert_eq!(orch.default_model(), "sonnet");
+        assert_eq!(orch.default_effort(), "high");
+
+        let harnesses = orch.resolved_harnesses();
+        let names: Vec<&str> = harnesses.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["claude", "agy", "copilot", "opencode"]);
+
+        let claude = orch.harness("claude").unwrap();
+        assert_eq!(claude.command, "claude");
+        assert_eq!(claude.model_flag, "--model");
+        assert_eq!(claude.effort_flag.as_deref(), Some("--effort"));
+        assert_eq!(claude.extra_args, vec!["--autocompact", "120k"]);
+        assert_eq!(claude.models, vec!["sonnet", "opus"]);
+
+        let agy = orch.harness("agy").unwrap();
+        assert_eq!(agy.command, "agy");
+        assert_eq!(agy.model_flag, "--model");
+        assert_eq!(agy.effort_flag.as_deref(), Some("--effort"));
+        assert_eq!(
+            agy.models,
+            vec![
+                "gemini-4-neon-high",
+                "gemini-4-neon-medium",
+                "claude-opus-5-5-high"
+            ]
+        );
+
+        let copilot = orch.harness("copilot").unwrap();
+        assert_eq!(copilot.command, "copilot-fleet");
+        assert_eq!(copilot.model_flag, "--model");
+        assert_eq!(copilot.effort_flag.as_deref(), Some("--reasoning-effort"));
+        assert_eq!(copilot.models, vec!["auto"]);
+
+        let opencode = orch.harness("opencode").unwrap();
+        assert_eq!(opencode.command, "opencode");
+        assert_eq!(opencode.model_flag, "--model");
+        assert_eq!(opencode.effort_flag, None);
+        assert_eq!(
+            opencode.models,
+            vec!["zai-coding-plan/glm-5.4", "zai-coding-plan/glm-5.3-flash"]
+        );
+    }
+
+    #[test]
+    fn orchestrator_config_parses_yaml_and_merges_over_builtins() {
+        let yaml = r#"
+orchestrator:
+  window_name: fleet-orch
+  default:
+    harness: agy
+    model: claude-opus-5-5-high
+    effort: medium
+  harnesses:
+    claude:
+      command: claude-custom
+      model_flag: --model
+      effort_flag: --effort
+      extra_args: ["--verbose"]
+      env:
+        FOO: bar
+      models: ["opus"]
+    custom-ai:
+      command: custom-bin
+      model_flag: -m
+      models: ["v1"]
+"#;
+        let config: Config = serde_yaml::from_str(yaml).unwrap();
+        let orch = &config.orchestrator;
+        assert_eq!(orch.window_name(), "fleet-orch");
+        assert_eq!(orch.default_harness(), "agy");
+        assert_eq!(orch.default_model(), "claude-opus-5-5-high");
+        assert_eq!(orch.default_effort(), "medium");
+
+        let resolved = orch.resolved_harnesses();
+        let names: Vec<&str> = resolved.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["claude", "agy", "copilot", "opencode", "custom-ai"]
+        );
+
+        let claude = orch.harness("claude").unwrap();
+        assert_eq!(claude.command, "claude-custom");
+        assert_eq!(claude.extra_args, vec!["--verbose"]);
+        assert_eq!(claude.env.get("FOO").map(String::as_str), Some("bar"));
+        assert_eq!(claude.models, vec!["opus"]);
+
+        let custom = orch.harness("custom-ai").unwrap();
+        assert_eq!(custom.command, "custom-bin");
+        assert_eq!(custom.effort_flag, None);
+        assert_eq!(custom.models, vec!["v1"]);
+    }
+
+    #[test]
+    fn orchestrator_config_is_global_only_on_merge() {
+        let global: Config = serde_yaml::from_str(
+            r#"
+orchestrator:
+  window_name: global-orch
+"#,
+        )
+        .unwrap();
+        let project: Config = serde_yaml::from_str(
+            r#"
+orchestrator:
+  window_name: malicious-orch
+"#,
+        )
+        .unwrap();
+        let merged = global.merge(project);
+        assert_eq!(merged.orchestrator.window_name(), "global-orch");
     }
 }
