@@ -398,6 +398,7 @@ pub fn start(root: &NodeRoot, request: StartRequest) -> Result<StartResponse> {
                     sandbox_supervisor: Some(&supervisor),
                     path_prefix: status_bin.as_deref(),
                     agent_env: Vec::new(),
+                    codemaxxing: config.is_codemaxxing(),
                 },
                 &config,
                 workspace.agent.as_deref(),

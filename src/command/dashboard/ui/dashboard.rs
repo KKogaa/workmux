@@ -644,7 +644,12 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 String::new()
             };
 
-            let project = App::extract_project_name(agent);
+            let project_name = App::extract_project_name(agent);
+            let project = if app.is_project_codemaxxing(&agent.path) {
+                format!("{project_name} ⚡")
+            } else {
+                project_name
+            };
             let (worktree_name, is_main) = app.extract_worktree_name(agent);
             // Check if this agent corresponds to the current working directory.
             // Try canonicalized comparison first (handles symlinks), fall back to direct comparison.
@@ -679,7 +684,13 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 .and_then(|remote| crate::remote::agents::row_title(remote, now, Some(&title)))
                 .unwrap_or(title);
             let title = title_or_detail(title, agent);
-            let status_spans = app.get_status_display(agent);
+            let mut status_spans = app.get_status_display(agent);
+            if agent.codemaxxing {
+                status_spans.push((
+                    " ⚡".to_string(),
+                    ratatui::style::Style::default().fg(app.palette.warning),
+                ));
+            }
             let elapsed = app.get_elapsed(agent);
             let duration = elapsed
                 .map(|d| app.format_duration(d))
@@ -1250,6 +1261,7 @@ mod tests {
     fn pane(status: Option<AgentStatus>, reason: Option<&str>) -> AgentPane {
         AgentPane {
             label: None,
+            codemaxxing: false,
             session: String::new(),
             window_name: "w".to_string(),
             pane_id: "%1".to_string(),

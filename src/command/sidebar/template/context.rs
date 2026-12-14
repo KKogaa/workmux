@@ -181,6 +181,19 @@ impl<'a> RowContext<'a> {
                 *style = style.fg(app.palette.dimmed);
             }
         }
+        if agent.codemaxxing {
+            let badge = if status_icon_spans.is_empty() {
+                "⚡".to_string()
+            } else {
+                " ⚡".to_string()
+            };
+            status_icon_spans.push((badge, Style::default().fg(app.palette.warning)));
+        }
+        let project = if agent.remote.is_none() && app.codemaxxing_projects.contains(&project) {
+            format!("{project} ⚡")
+        } else {
+            project
+        };
         let status_color = status_icon_style.fg.unwrap_or(Color::Reset);
 
         let elapsed = if sidebar_status == SidebarStatus::Quiet {
@@ -727,6 +740,7 @@ mod tests {
         AgentPane {
             waiting_reason: None,
             label: None,
+            codemaxxing: false,
             session: "s".to_string(),
             window_name: "w".to_string(),
             pane_id: "%1".to_string(),

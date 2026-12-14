@@ -51,7 +51,12 @@ pub fn render_worktree_table(f: &mut Frame, app: &mut App, area: Rect) {
                 String::new()
             };
 
-            let project = agent::extract_project_name(&wt.path);
+            let project_name = agent::extract_project_name(&wt.path);
+            let project = if app.is_project_codemaxxing(&wt.path) {
+                format!("{project_name} ⚡")
+            } else {
+                project_name
+            };
 
             // Main worktree: show branch name (handle is just the repo dir name)
             // Other worktrees: show branch inline when it differs from the handle

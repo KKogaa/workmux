@@ -161,9 +161,14 @@ fn format_agent_status(
         }
         parts.join(" ")
     };
-    match check_details(summary) {
+    let formatted = match check_details(summary) {
         Some(detail) => format!("{label} — {detail}"),
         None => label,
+    };
+    if summary.codemaxxing {
+        format!("{formatted} ⚡")
+    } else {
+        formatted
     }
 }
 
@@ -179,6 +184,8 @@ struct JsonWorktree {
     has_uncommitted_changes: bool,
     is_open: bool,
     agent_statuses: Vec<AgentStatus>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    codemaxxing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
     created_at: Option<u64>,
@@ -366,6 +373,7 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
                         .as_ref()
                         .map(|summary| summary.statuses.clone())
                         .unwrap_or_default(),
+                    codemaxxing: wt.agent_status.as_ref().is_some_and(|s| s.codemaxxing),
                     detail: wt.agent_status.as_ref().and_then(check_details),
                     created_at: wt.created_at,
                     remote: None,
@@ -382,9 +390,11 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
                 has_uncommitted_changes: row.dirty,
                 is_open: remote_open(record),
                 agent_statuses: row.statuses.clone(),
+                codemaxxing: false,
                 detail: check_details(&AgentStatusSummary {
                     statuses: row.statuses.clone(),
                     details: row.details.clone(),
+                    codemaxxing: false,
                 }),
                 created_at: Some(record.created_at),
                 remote: Some(record.remote.clone()),
@@ -455,6 +465,7 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
                     Some(&AgentStatusSummary {
                         statuses: row.statuses.clone(),
                         details: row.details.clone(),
+                        codemaxxing: false,
                     }),
                     &display_config,
                     use_icons,
@@ -515,6 +526,7 @@ mod tests {
         let summary = AgentStatusSummary {
             statuses: vec![AgentStatus::Check],
             details: vec![Some("Usage limit reached for 5 hour".to_string())],
+            codemaxxing: false,
         };
         assert_eq!(
             format_agent_status(Some(&summary), &config::Config::default(), false),
@@ -535,6 +547,7 @@ mod tests {
             has_uncommitted_changes: false,
             is_open: true,
             agent_statuses: vec![status],
+            codemaxxing: false,
             detail,
             created_at: None,
             remote: None,
@@ -549,5 +562,28 @@ mod tests {
         .unwrap();
         assert_eq!(with["agent_statuses"][0], "check");
         assert_eq!(with["detail"], "Rate limit reached for requests");
+    }
+
+    #[test]
+    fn codemaxxing_badge_shown_in_list_format_only_when_enabled() {
+        let off = AgentStatusSummary {
+            statuses: vec![AgentStatus::Working],
+            details: vec![None],
+            codemaxxing: false,
+        };
+        assert_eq!(
+            format_agent_status(Some(&off), &config::Config::default(), false),
+            "working"
+        );
+
+        let on = AgentStatusSummary {
+            statuses: vec![AgentStatus::Working],
+            details: vec![None],
+            codemaxxing: true,
+        };
+        assert_eq!(
+            format_agent_status(Some(&on), &config::Config::default(), false),
+            "working ⚡"
+        );
     }
 }

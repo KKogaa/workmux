@@ -852,6 +852,7 @@ mod tests {
         AgentState {
             waiting_reason: None,
             label: None,
+            codemaxxing: false,
             pane_key: crate::state::PaneKey {
                 backend: "tmux".to_string(),
                 instance: "default".to_string(),

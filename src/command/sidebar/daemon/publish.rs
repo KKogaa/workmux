@@ -66,6 +66,7 @@ fn snapshots_equal(left: &SidebarSnapshot, right: &SidebarSnapshot) -> bool {
         collapse_stale: _,
         stale_threshold_secs: _,
         agents: _,
+        codemaxxing_projects: _,
         config_version: _,
     } = left;
 
@@ -83,6 +84,7 @@ fn snapshots_equal(left: &SidebarSnapshot, right: &SidebarSnapshot) -> bool {
         && left.sleeping_pane_ids == right.sleeping_pane_ids
         && left.group_by == right.group_by
         && left.expanded_groups == right.expanded_groups
+        && left.codemaxxing_projects == right.codemaxxing_projects
         && left.stale_pane_ids == right.stale_pane_ids
         && left.collapse_stale == right.collapse_stale
         && left.stale_threshold_secs == right.stale_threshold_secs
@@ -432,6 +434,7 @@ mod tests {
             interrupted_pane_ids: HashSet::new(),
             sleeping_pane_ids: HashSet::new(),
             agents: Vec::new(),
+            codemaxxing_projects: std::collections::HashSet::new(),
             config_version: 0,
         }
     }
@@ -726,6 +729,7 @@ mod tests {
             let state = crate::state::AgentState {
                 waiting_reason: None,
                 label: None,
+                codemaxxing: false,
                 pane_key: pane_key(pane_id),
                 workdir: PathBuf::from("/tmp"),
                 status: Some(AgentStatus::Working),

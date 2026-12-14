@@ -318,6 +318,7 @@ mod tests {
         AgentPane {
             waiting_reason: None,
             label: None,
+            codemaxxing: false,
             pane_id: id.into(),
             window_id: window.into(),
             session: session.into(),

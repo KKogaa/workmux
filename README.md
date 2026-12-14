@@ -2453,6 +2453,44 @@ Both backends support:
 See the [sandbox guide](https://workmux.dev/guide/sandbox/) for full
 setup, configuration, and security details.
 
+## Codemaxxing mode
+
+> [!WARNING]
+> **Unsandboxed full autonomy:** When codemaxxing mode is enabled, workmux
+> launches agents with their skip-permissions flag (for example
+> `--dangerously-skip-permissions` or `--yolo`) directly on your host. Agents
+> will run commands and edit files without asking for approval. Only enable it
+> for projects where you accept that risk, or use [Sandbox](#sandbox) if you
+> want container/VM isolation.
+
+Codemaxxing mode is **off by default** and strictly **per-project** (setting
+`codemaxxing: true` in `~/.config/workmux/config.yaml` is ignored with a
+warning so it can never accidentally apply to every repository).
+
+### Enabling per project
+
+Toggle it from the CLI without hand-editing `.workmux.yaml`:
+
+```bash
+workmux codemaxxing on      # persists codemaxxing: true in .workmux.yaml
+workmux codemaxxing off     # persists codemaxxing: false in .workmux.yaml
+workmux codemaxxing status  # check current project setting
+```
+
+Or press `C` in `workmux dashboard` (on the Agents or Worktrees tab) to toggle
+it for the selected project. Toggling only affects agents launched afterwards;
+already-running agents are not restarted.
+
+For a single worker in a project where codemaxxing is off:
+
+```bash
+workmux add feat/my-task --codemaxxing
+```
+
+Agents without a known skip-permissions flag launch unchanged with a one-line
+warning. Active codemaxxing projects and agents launched with the flag display a
+`⚡` badge in the dashboard, sidebar, `workmux status`, and `workmux list`.
+
 ## Session mode
 
 By default, workmux creates tmux **windows** within your current session. With

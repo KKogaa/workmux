@@ -76,6 +76,9 @@ pub struct SidebarSnapshot {
     #[serde(default = "default_stale_threshold_secs")]
     pub stale_threshold_secs: u64,
     pub agents: Vec<AgentPane>,
+    /// Project names whose `.workmux.yaml` has `codemaxxing: true`.
+    #[serde(default)]
+    pub codemaxxing_projects: HashSet<String>,
     /// Increments whenever the daemon reloads the merged config.
     /// Clients use this to trigger their own per-project config reload.
     #[serde(default)]
@@ -430,6 +433,20 @@ pub(crate) fn build_snapshot(input: SnapshotInputs) -> SidebarSnapshot {
         })
         .collect();
 
+    let mut checked_paths: HashMap<PathBuf, bool> = HashMap::new();
+    let mut codemaxxing_projects: HashSet<String> = HashSet::new();
+    for agent in &agents {
+        if agent.remote.is_some() {
+            continue;
+        }
+        let enabled = *checked_paths
+            .entry(agent.path.clone())
+            .or_insert_with(|| crate::config::project_codemaxxing_enabled(&agent.path));
+        if enabled {
+            codemaxxing_projects.insert(extract_project_name(&agent.path));
+        }
+    }
+
     SidebarSnapshot {
         window_views: HashMap::new(),
         position,
@@ -449,6 +466,7 @@ pub(crate) fn build_snapshot(input: SnapshotInputs) -> SidebarSnapshot {
         collapse_stale,
         stale_threshold_secs,
         agents,
+        codemaxxing_projects,
         config_version: 0,
     }
 }
@@ -461,6 +479,7 @@ mod tests {
         AgentPane {
             waiting_reason: None,
             label: None,
+            codemaxxing: false,
             session: "s".to_string(),
             window_name: "w".to_string(),
             pane_id: "%1".to_string(),

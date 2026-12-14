@@ -32,6 +32,8 @@ struct StatusEntry {
     agent_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    codemaxxing: bool,
     /// Question the agent is waiting on, when it ended its turn asking for approval.
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
@@ -223,6 +225,7 @@ fn status_entry(
         workdir: agent.path.clone(),
         agent_kind: agent.agent_kind.clone(),
         label: agent.label.clone(),
+        codemaxxing: agent.codemaxxing,
         reason: agent
             .waiting_reason
             .clone()
@@ -581,6 +584,11 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
                         }) => reason.label().to_string(),
                         _ => e.status.clone(),
                     };
+                    let status = if e.codemaxxing {
+                        format!("{status} ⚡")
+                    } else {
+                        status
+                    };
                     StatusRow {
                         project: e.project.clone().unwrap_or("-".to_string()),
                         session: e.session.clone().unwrap_or("-".to_string()),
@@ -707,6 +715,7 @@ mod tests {
     fn entry(project_path: &str) -> StatusEntry {
         StatusEntry {
             label: None,
+            codemaxxing: false,
             reason: None,
             detail: None,
             worktree: "wt".to_string(),

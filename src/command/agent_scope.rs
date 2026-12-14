@@ -37,6 +37,7 @@ mod tests {
         AgentPane {
             waiting_reason: None,
             label: None,
+            codemaxxing: false,
             session: "main".to_string(),
             window_name: format!("wm-{pane_id}"),
             pane_id: pane_id.to_string(),

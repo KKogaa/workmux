@@ -141,6 +141,10 @@ pub struct AgentPane {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 
+    /// Whether this agent pane was launched with codemaxxing (skip-permissions flag).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codemaxxing: bool,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_reason: Option<String>,
 
@@ -300,6 +304,8 @@ pub struct PaneSetupOptions<'a> {
     /// in the pane find it too.
     pub path_prefix: Option<&'a std::path::Path>,
     pub agent_env: Vec<(&'static str, String)>,
+    /// Launch agent panes with their skip-permissions flag (codemaxxing mode).
+    pub codemaxxing: bool,
 }
 
 /// Backend type for multiplexer selection

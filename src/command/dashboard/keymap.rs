@@ -65,6 +65,7 @@ fn dashboard_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('c') => Some(Action::SendCommitDashboard),
         KeyCode::Char('m') => Some(Action::TriggerMergeDashboard),
         KeyCode::Char('T') => Some(Action::CycleColorScheme),
+        KeyCode::Char('C') => Some(Action::ToggleCodemaxxing),
         KeyCode::Char('/') => Some(Action::EnterFilterMode),
         KeyCode::Char('o') => Some(Action::OpenPr),
         KeyCode::Char('O') => Some(Action::OpenPrChecks),
@@ -121,6 +122,7 @@ fn worktree_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('b') => Some(Action::ShowBaseBranchPicker),
         KeyCode::Char('/') => Some(Action::EnterFilterMode),
         KeyCode::Char('T') => Some(Action::CycleColorScheme),
+        KeyCode::Char('C') => Some(Action::ToggleCodemaxxing),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
         KeyCode::Char(c @ '1'..='9') => {
             Some(Action::WorktreeSelectIndex((c as u8 - b'1') as usize))
@@ -288,6 +290,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("R", "Sweep cleanup"),
             ("/", "Filter agents"),
             ("T", "Cycle theme"),
+            ("C", "Toggle codemaxxing"),
             (":", "Command palette"),
             ("1-9", "Quick select"),
         ],
@@ -314,6 +317,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("p", "Switch project"),
             ("/", "Filter worktrees"),
             ("T", "Cycle theme"),
+            ("C", "Toggle codemaxxing"),
             (":", "Command palette"),
             ("1-9", "Quick select"),
         ],

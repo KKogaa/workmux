@@ -237,6 +237,7 @@ fn persist_agent_snapshot(
                     preserve_existing,
                     remote.clone(),
                     mux.pane_label(pane_id),
+                    mux.pane_codemaxxing(pane_id),
                     waiting_reason.clone(),
                 ))
             })? {
@@ -264,6 +265,7 @@ fn persist_agent_snapshot_locked(
     preserve_existing: bool,
     remote: Option<RemoteUpdate>,
     live_label: Option<String>,
+    live_codemaxxing: bool,
     waiting_reason: Option<String>,
 ) -> Option<StatusTransition> {
     let pane_id = &pane_key.pane_id;
@@ -360,6 +362,7 @@ fn persist_agent_snapshot_locked(
     // Capture existing agent_kind before `existing` is consumed below.
     let existing_agent_kind = existing.as_ref().and_then(|e| e.agent_kind.clone());
     let label = live_label.or_else(|| existing.as_ref().and_then(|e| e.label.clone()));
+    let codemaxxing = live_codemaxxing || existing.as_ref().is_some_and(|e| e.codemaxxing);
     let agent_session_id = agent_session_id.or_else(|| {
         existing
             .as_ref()
@@ -437,6 +440,7 @@ fn persist_agent_snapshot_locked(
         boot_id,
         agent_kind,
         label,
+        codemaxxing,
         agent_session_id,
         prompt,
         waiting_reason,
@@ -559,6 +563,7 @@ mod tests {
             true,
             None,
             None,
+            false,
             None,
         )
     }
@@ -575,6 +580,7 @@ mod tests {
             true,
             None,
             live_label.map(str::to_string),
+            false,
             None,
         )
     }
@@ -666,6 +672,43 @@ mod tests {
         assert_eq!(stored_label(&store).as_deref(), Some("reviewer"));
     }
 
+    #[test]
+    fn live_codemaxxing_is_stored_and_kept_when_option_disappears() {
+        let (store, _dir) = temp_store();
+        let report_cm = |live_cm: bool| {
+            persist_agent_snapshot_locked(
+                &store,
+                default_pane_key(),
+                snapshot(7),
+                Some(AgentStatus::Working),
+                None,
+                None,
+                PromptUpdate::Keep,
+                true,
+                None,
+                None,
+                live_cm,
+                None,
+            );
+        };
+        let stored_cm = || {
+            store
+                .get_agent(&default_pane_key())
+                .unwrap()
+                .unwrap()
+                .codemaxxing
+        };
+
+        report_cm(false);
+        assert!(!stored_cm());
+
+        report_cm(true);
+        assert!(stored_cm());
+
+        report_cm(false);
+        assert!(stored_cm());
+    }
+
     fn stored_token(store: &StateStore) -> Option<String> {
         store
             .get_agent(&default_pane_key())
@@ -725,6 +768,7 @@ mod tests {
             true,
             None,
             None,
+            false,
             reason.map(str::to_string),
         );
     }
@@ -755,6 +799,7 @@ mod tests {
             true,
             None,
             None,
+            false,
             None,
         );
         assert_eq!(stored_reason(&store).as_deref(), Some("ship it?"));
@@ -782,6 +827,7 @@ mod tests {
             true,
             None,
             None,
+            false,
             Some("Usage limit reached for 5 hour".to_string()),
         );
         assert_eq!(
@@ -809,6 +855,7 @@ mod tests {
             true,
             None,
             None,
+            false,
             None,
         );
         assert_eq!(title_only, None);
@@ -825,6 +872,7 @@ mod tests {
             false,
             None,
             None,
+            false,
             None,
         );
         assert_eq!(registration, None);

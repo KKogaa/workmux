@@ -139,6 +139,10 @@ pub fn format_agent_status_summary(
         }
     }
 
+    if summary.codemaxxing && !parts.is_empty() {
+        parts.push((" ⚡".to_string(), Style::default().fg(palette.warning)));
+    }
+
     if parts.is_empty() && matches!(mode, AgentStatusFormat::TableCell) {
         parts.push(("-".to_string(), Style::default().fg(palette.dimmed)));
     }

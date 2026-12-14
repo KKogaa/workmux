@@ -168,6 +168,8 @@ pub struct SetupOptions {
     pub run_meta: crate::costs::RunMetaOverrides,
     /// How to resume a conversation (continue last, fork specific session, or none).
     pub resume_mode: ResumeMode,
+    /// One-off codemaxxing override (`add --codemaxxing`) even if the project config is off.
+    pub codemaxxing: bool,
 }
 
 impl SetupOptions {
@@ -192,6 +194,7 @@ impl SetupOptions {
             label: None,
             run_meta: crate::costs::RunMetaOverrides::default(),
             resume_mode: ResumeMode::default(),
+            codemaxxing: false,
         }
     }
 
@@ -215,6 +218,7 @@ impl SetupOptions {
             label: None,
             run_meta: crate::costs::RunMetaOverrides::default(),
             resume_mode: ResumeMode::default(),
+            codemaxxing: false,
         }
     }
 
@@ -244,6 +248,7 @@ impl SetupOptions {
             label: None,
             run_meta: crate::costs::RunMetaOverrides::default(),
             resume_mode: ResumeMode::default(),
+            codemaxxing: false,
         }
     }
 
@@ -273,6 +278,7 @@ pub struct ForkSource {
 pub struct AgentStatusSummary {
     pub statuses: Vec<AgentStatus>,
     pub details: Vec<Option<String>>,
+    pub codemaxxing: bool,
 }
 
 /// List all worktrees with their status
