@@ -138,7 +138,11 @@ pub fn build_command(
         parts.push(quote_arg(arg)?);
     }
 
-    parts.push(quote_arg(harness.model_flag.trim())?);
+    let model_flag = harness.model_flag.trim();
+    if model_flag.is_empty() {
+        bail!("Orchestrator harness model_flag cannot be empty");
+    }
+    parts.push(quote_arg(model_flag)?);
     parts.push(quote_arg(model)?);
 
     if let (Some(flag), Some(eff)) = (harness.effort_flag.as_deref(), effort) {
@@ -180,7 +184,16 @@ pub fn resolve_selection(
 
     let model = match model_override.map(str::trim).filter(|s| !s.is_empty()) {
         Some(explicit) => explicit.to_string(),
-        None if harness_name == config.default_harness() => config.default_model().to_string(),
+        None if harness_name == config.default_harness() => config
+            .explicit_default_model()
+            .map(str::to_string)
+            .or_else(|| harness_cfg.models.first().cloned())
+            .ok_or_else(|| {
+                anyhow!(
+                    "Harness '{}' has no default models configured; pass --model",
+                    harness_name
+                )
+            })?,
         None => harness_cfg.models.first().cloned().ok_or_else(|| {
             anyhow!(
                 "Harness '{}' has no default models configured; pass --model",
@@ -228,8 +241,8 @@ fn focus_orchestrator_pane(mux: &dyn Multiplexer, pane_id: &str, window_name: &s
     if mux.switch_to_pane(pane_id, Some(window_name)).is_ok() {
         return Ok(());
     }
-    mux.select_window("", window_name)
-        .or_else(|_| mux.select_pane(pane_id))
+    mux.select_pane(pane_id)
+        .or_else(|_| mux.select_window("", window_name))
         .context("Failed to focus orchestrator window")
 }
 
@@ -262,7 +275,15 @@ pub fn start_orchestrator(
                 name: Some(window_name),
                 cwd: dir,
             })
-            .context("Failed to create orchestrator window in current session")?,
+            .or_else(|_| {
+                mux.create_window(CreateWindowParams {
+                    prefix: "",
+                    name: window_name,
+                    cwd: dir,
+                    after_window: None,
+                })
+            })
+            .context("Failed to create orchestrator window")?,
         None => mux
             .create_window(CreateWindowParams {
                 prefix: "",
@@ -442,6 +463,30 @@ mod tests {
             models: vec!["sonnet".to_string()],
         };
         assert!(build_command(&harness, "sonnet", None).is_err());
+    }
+
+    #[test]
+    fn build_command_rejects_empty_model_flag() {
+        let harness = OrchestratorHarnessConfig {
+            command: "claude".to_string(),
+            model_flag: "   ".to_string(),
+            effort_flag: None,
+            extra_args: Vec::new(),
+            env: BTreeMap::new(),
+            models: vec!["sonnet".to_string()],
+        };
+        assert!(build_command(&harness, "sonnet", None).is_err());
+    }
+
+    #[test]
+    fn resolve_selection_falls_back_to_harness_first_model_when_default_model_unset() {
+        let mut cfg = OrchestratorConfig::default();
+        cfg.default.harness = Some("agy".to_string());
+
+        let (sel, _) = resolve_selection(&cfg, None, None, None).unwrap();
+        assert_eq!(sel.harness, "agy");
+        assert_eq!(sel.model, "gemini-4-neon-high");
+        assert_eq!(sel.effort.as_deref(), Some("high"));
     }
 
     #[test]

@@ -38,7 +38,7 @@ pub struct OrchestratorPicker {
     pub efforts: Vec<String>,
     pub effort_cursor: usize,
     pub default_harness: String,
-    pub default_model: String,
+    pub default_model: Option<String>,
     pub error: Option<String>,
 }
 
@@ -67,7 +67,7 @@ impl OrchestratorPicker {
             .collect();
 
         let default_harness = config.default_harness().to_string();
-        let default_model = config.default_model().to_string();
+        let default_model = config.explicit_default_model().map(str::to_string);
         let default_effort = config.default_effort().to_string();
 
         let harness_cursor = harnesses
@@ -256,14 +256,14 @@ impl OrchestratorPicker {
             self.model_cursor = 0;
             return;
         };
-        if harness.name == self.default_harness {
-            if let Some(pos) = harness.models.iter().position(|m| m == &self.default_model) {
+        if harness.name == self.default_harness
+            && let Some(ref default_model) = self.default_model
+        {
+            if let Some(pos) = harness.models.iter().position(|m| m == default_model) {
                 self.model_cursor = pos;
                 return;
             }
-            if harness.models.is_empty() {
-                self.model_input = self.default_model.clone();
-            }
+            self.model_input = default_model.clone();
         }
         self.model_cursor = 0;
     }
@@ -371,5 +371,18 @@ mod tests {
         picker.confirm();
         assert_eq!(picker.step, PickerStep::Model);
         assert_eq!(picker.cancel(), PickerOutcome::Cancelled);
+    }
+
+    #[test]
+    fn custom_default_model_outside_presets_prefills_input() {
+        let mut cfg = OrchestratorConfig::default();
+        cfg.default.harness = Some("claude".to_string());
+        cfg.default.model = Some("claude-opus-4-6".to_string());
+
+        let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, |_| true);
+        picker.confirm();
+        assert_eq!(picker.step, PickerStep::Model);
+        assert_eq!(picker.model_input, "claude-opus-4-6");
+        assert_eq!(picker.selected_model_preview(), Some("claude-opus-4-6"));
     }
 }

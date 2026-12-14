@@ -1129,9 +1129,11 @@ pub struct OrchestratorDefaults {
 }
 
 /// Configuration for a single orchestrator harness.
-#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
 pub struct OrchestratorHarnessConfig {
+    #[serde(default)]
     pub command: String,
+    #[serde(default)]
     pub model_flag: String,
     #[serde(default)]
     pub effort_flag: Option<String>,
@@ -1141,6 +1143,30 @@ pub struct OrchestratorHarnessConfig {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub models: Vec<String>,
+}
+
+impl OrchestratorHarnessConfig {
+    fn merged_over(&self, mut base: Self) -> Self {
+        if !self.command.trim().is_empty() {
+            base.command = self.command.clone();
+        }
+        if !self.model_flag.trim().is_empty() {
+            base.model_flag = self.model_flag.clone();
+        }
+        if self.effort_flag.is_some() {
+            base.effort_flag = self.effort_flag.clone();
+        }
+        if !self.extra_args.is_empty() {
+            base.extra_args = self.extra_args.clone();
+        }
+        for (k, v) in &self.env {
+            base.env.insert(k.clone(), v.clone());
+        }
+        if !self.models.is_empty() {
+            base.models = self.models.clone();
+        }
+        base
+    }
 }
 
 impl OrchestratorConfig {
@@ -1161,13 +1187,12 @@ impl OrchestratorConfig {
             .unwrap_or("claude")
     }
 
-    pub fn default_model(&self) -> &str {
+    pub fn explicit_default_model(&self) -> Option<&str> {
         self.default
             .model
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("sonnet")
     }
 
     pub fn default_effort(&self) -> &str {
@@ -1245,7 +1270,11 @@ impl OrchestratorConfig {
         let mut entries: Vec<(String, OrchestratorHarnessConfig)> = Self::builtin_harnesses()
             .into_iter()
             .map(|(name, builtin)| {
-                let resolved = self.harnesses.get(&name).cloned().unwrap_or(builtin);
+                let resolved = self
+                    .harnesses
+                    .get(&name)
+                    .map(|override_cfg| override_cfg.merged_over(builtin.clone()))
+                    .unwrap_or(builtin);
                 (name, resolved)
             })
             .collect();
@@ -1260,13 +1289,17 @@ impl OrchestratorConfig {
     }
 
     pub fn harness(&self, name: &str) -> Option<OrchestratorHarnessConfig> {
-        if let Some(configured) = self.harnesses.get(name) {
-            return Some(configured.clone());
-        }
-        Self::builtin_harnesses()
+        let builtin = Self::builtin_harnesses()
             .into_iter()
             .find(|(builtin_name, _)| builtin_name == name)
-            .map(|(_, cfg)| cfg)
+            .map(|(_, cfg)| cfg);
+
+        match (builtin, self.harnesses.get(name)) {
+            (Some(base), Some(override_cfg)) => Some(override_cfg.merged_over(base)),
+            (Some(base), None) => Some(base),
+            (None, Some(custom)) => Some(custom.clone()),
+            (None, None) => None,
+        }
     }
 }
 
@@ -8580,7 +8613,7 @@ theme:
         let orch = &config.orchestrator;
         assert_eq!(orch.window_name(), "orchestrator");
         assert_eq!(orch.default_harness(), "claude");
-        assert_eq!(orch.default_model(), "sonnet");
+        assert_eq!(orch.explicit_default_model(), None);
         assert_eq!(orch.default_effort(), "high");
 
         let harnesses = orch.resolved_harnesses();
@@ -8650,7 +8683,7 @@ orchestrator:
         let orch = &config.orchestrator;
         assert_eq!(orch.window_name(), "fleet-orch");
         assert_eq!(orch.default_harness(), "agy");
-        assert_eq!(orch.default_model(), "claude-opus-5-5-high");
+        assert_eq!(orch.explicit_default_model(), Some("claude-opus-5-5-high"));
         assert_eq!(orch.default_effort(), "medium");
 
         let resolved = orch.resolved_harnesses();
@@ -8690,5 +8723,25 @@ orchestrator:
         .unwrap();
         let merged = global.merge(project);
         assert_eq!(merged.orchestrator.window_name(), "global-orch");
+    }
+
+    #[test]
+    fn orchestrator_partial_harness_override_preserves_builtin_fields() {
+        let yaml = r#"
+orchestrator:
+  harnesses:
+    claude:
+      env:
+        API_TIER: max
+      models: ["opus"]
+"#;
+        let config: Config = serde_yaml::from_str(yaml).unwrap();
+        let claude = config.orchestrator.harness("claude").unwrap();
+        assert_eq!(claude.command, "claude");
+        assert_eq!(claude.model_flag, "--model");
+        assert_eq!(claude.effort_flag.as_deref(), Some("--effort"));
+        assert_eq!(claude.extra_args, vec!["--autocompact", "120k"]);
+        assert_eq!(claude.env.get("API_TIER").map(String::as_str), Some("max"));
+        assert_eq!(claude.models, vec!["opus"]);
     }
 }

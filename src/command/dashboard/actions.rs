@@ -758,6 +758,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 action: Action::OpenPrChecks,
             },
             PaletteCommand {
+                label: "Start/focus orchestrator",
+                key_hint: "n",
+                action: Action::LaunchOrchestrator,
+            },
+            PaletteCommand {
                 label: "Add worktree",
                 key_hint: "a",
                 action: Action::AddWorktree,
