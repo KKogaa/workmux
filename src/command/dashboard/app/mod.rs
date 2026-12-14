@@ -1,7 +1,7 @@
 //! Application state and business logic for the dashboard TUI.
 
 mod agents;
-pub use agents::PendingApprove;
+pub use agents::{PendingApprove, PendingKind};
 mod appearance;
 mod background;
 pub(super) mod costs;
@@ -132,8 +132,8 @@ pub struct App {
     pub filter_text: String,
     /// Pane ID awaiting kill confirmation (set when pressing x on a working agent)
     pub pending_kill_pane_id: Option<String>,
-    /// Approval awaiting confirmation (set when pressing a on a waiting agent)
     pub pending_approve: Option<PendingApprove>,
+    dialog_panes: Vec<String>,
     /// Which tab is active (Agents or Worktrees)
     pub active_tab: DashboardTab,
     /// Full worktree list from background fetch (baseline for filtering/sorting)
@@ -311,6 +311,7 @@ impl App {
             filter_text: String::new(),
             pending_kill_pane_id: None,
             pending_approve: None,
+            dialog_panes: Vec::new(),
             active_tab: DashboardTab::Agents,
             all_worktrees: Vec::new(),
             worktrees: Vec::new(),
@@ -402,6 +403,8 @@ impl App {
                 Vec::new()
             }
         };
+
+        self.dialog_panes = crate::dialog::overlay(&mut self.all_agents, self.mux.as_ref());
 
         // Load interrupted pane IDs from daemon runtime state
         if let Ok(store) = StateStore::new() {

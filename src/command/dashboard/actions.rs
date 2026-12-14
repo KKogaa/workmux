@@ -46,6 +46,7 @@ pub enum Action {
     TriggerMergeDashboard,
     KillSelected,
     ApproveSelected,
+    MergePr,
 
     // Input mode
     SendKey(String),
@@ -118,6 +119,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             | Action::TriggerMergeDashboard
             | Action::KillSelected
             | Action::ApproveSelected
+            | Action::MergePr
     ) && app.active_tab == DashboardTab::Agents
         && let Some(remote) = app.selected_detached()
     {
@@ -245,6 +247,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
         Action::ApproveSelected => {
             app.approve_selected();
+            false
+        }
+        Action::MergePr => {
+            app.merge_pr_selected();
             false
         }
         Action::OpenRemoteGuide => {
@@ -638,6 +644,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     label: "Merge branch",
                     key_hint: "m",
                     action: Action::TriggerMergeDashboard,
+                },
+                PaletteCommand {
+                    label: "Merge PR",
+                    key_hint: "M",
+                    action: Action::MergePr,
                 },
                 PaletteCommand {
                     label: "Change base branch",

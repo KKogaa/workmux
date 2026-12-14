@@ -438,6 +438,7 @@ approval:
   patterns:
     - "^⏸ Approval needed:" # regexes, matched against the end of the agent's last message
   approve_text: "approved, go ahead" # sent by the dashboard `a` key (default shown)
+  merge_text: "merge the PR and delete the branch" # sent by the dashboard `M` key (default shown)
 ```
 
 When a turn ends and one of the last 12 non-empty lines of the agent's last message matches, the agent shows 💬 instead of ✅ in the dashboard, sidebar and `workmux status`, and the matched line is kept as the reason: it replaces the title in the dashboard and appears as `reason` in `workmux status --json`. The next status change clears it. Press `a` in the dashboard to [approve](/guide/dashboard/#approving-a-waiting-agent).

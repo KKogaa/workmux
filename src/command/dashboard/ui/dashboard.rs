@@ -1098,16 +1098,6 @@ fn render_agent_footer(
 
 /// Normal mode footer with right-pinned help. Returns whether the remote
 /// servers tip was drawn.
-/// Whether the selected agent ended its turn asking for approval.
-fn selected_agent_awaits_approval(app: &App) -> bool {
-    app.table_state
-        .selected()
-        .and_then(|selected| app.agents.get(selected))
-        .is_some_and(|agent| {
-            agent.status == Some(AgentStatus::Waiting) && agent.waiting_reason.is_some()
-        })
-}
-
 fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
     let p = &app.palette;
 
@@ -1146,7 +1136,10 @@ fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
             active_style,
         ),
     ];
-    if selected_agent_awaits_approval(app) {
+    if app.selected_agent_can_merge() {
+        items.insert(1, footer_cmd("M", "Merge PR", dimmed, bold_text));
+    }
+    if app.selected_agent_can_approve() {
         items.insert(1, footer_cmd("a", "Approve", dimmed, bold_text));
     }
     if !app.filter_text.is_empty() {
