@@ -262,6 +262,136 @@ class TestTargetNameOptions:
         assert f"{DEFAULT_WINDOW_PREFIX}feature-parent-session-a" in windows
         assert f"{DEFAULT_WINDOW_PREFIX}feature-parent-session-b" in windows
 
+    def test_add_uses_parent_session_from_config(
+        self,
+        mux_server: TmuxEnvironment,
+        workmux_exe_path: Path,
+        mux_repo_path: Path,
+    ):
+        env = mux_server
+        first = f"{DEFAULT_WINDOW_PREFIX}feature-config-parent-a"
+        second = f"{DEFAULT_WINDOW_PREFIX}feature-config-parent-b"
+
+        write_workmux_config(mux_repo_path, parent_session="Agents")
+        run_workmux_command(
+            env,
+            workmux_exe_path,
+            mux_repo_path,
+            "add feature/config-parent-a --background",
+        )
+        run_workmux_command(
+            env,
+            workmux_exe_path,
+            mux_repo_path,
+            "add feature/config-parent-b --parent-session FlagParent --background",
+        )
+
+        configured = env.list_windows_in_session("Agents")
+        assert first in configured
+        assert second not in configured
+        assert second in env.list_windows_in_session("FlagParent")
+
+    def test_add_session_mode_ignores_parent_session_from_config(
+        self,
+        mux_server: TmuxEnvironment,
+        workmux_exe_path: Path,
+        mux_repo_path: Path,
+    ):
+        env = mux_server
+        session_name = f"{DEFAULT_WINDOW_PREFIX}feature-config-session"
+
+        write_workmux_config(mux_repo_path, parent_session="Agents")
+        run_workmux_command(
+            env,
+            workmux_exe_path,
+            mux_repo_path,
+            "add feature/config-session --session --background",
+        )
+
+        assert_session_exists(env, session_name)
+        assert_session_not_exists(env, "Agents")
+
+    def test_add_count_uses_parent_session_from_config(
+        self,
+        mux_server: TmuxEnvironment,
+        workmux_exe_path: Path,
+        mux_repo_path: Path,
+    ):
+        env = mux_server
+
+        write_workmux_config(mux_repo_path, parent_session="Agents")
+        run_workmux_command(
+            env,
+            workmux_exe_path,
+            mux_repo_path,
+            "add feature/config-multi -n 2 --background",
+        )
+
+        windows = env.list_windows_in_session("Agents")
+        assert f"{DEFAULT_WINDOW_PREFIX}feature-config-multi-1" in windows
+        assert f"{DEFAULT_WINDOW_PREFIX}feature-config-multi-2" in windows
+
+    def test_open_uses_config_parent_session_unless_one_is_remembered(
+        self,
+        mux_server: TmuxEnvironment,
+        workmux_exe_path: Path,
+        mux_repo_path: Path,
+    ):
+        env = mux_server
+        fresh = f"{DEFAULT_WINDOW_PREFIX}feature-open-fresh"
+        remembered = f"{DEFAULT_WINDOW_PREFIX}feature-open-remembered"
+
+        write_workmux_config(mux_repo_path)
+        run_workmux_command(
+            env,
+            workmux_exe_path,
+            mux_repo_path,
+            "add feature/open-fresh --background",
+        )
+        run_workmux_command(
+            env,
+            workmux_exe_path,
+            mux_repo_path,
+            "add feature/open-remembered --parent-session Remembered --background",
+        )
+        for branch in ("feature/open-fresh", "feature/open-remembered"):
+            run_workmux_command(env, workmux_exe_path, mux_repo_path, f"close {branch}")
+        run_workmux_command(
+            env, workmux_exe_path, mux_repo_path, "add feature/open-live --background"
+        )
+
+        write_workmux_config(mux_repo_path, parent_session="Agents")
+        run_workmux_command(
+            env, workmux_exe_path, mux_repo_path, "open feature/open-fresh"
+        )
+        run_workmux_command(
+            env, workmux_exe_path, mux_repo_path, "open feature/open-remembered"
+        )
+
+        assert fresh in env.list_windows_in_session("Agents")
+        assert remembered in env.list_windows_in_session("Remembered")
+        assert remembered not in env.list_windows_in_session("Agents")
+
+        run_workmux_command(
+            env, workmux_exe_path, mux_repo_path, "close feature/open-remembered"
+        )
+        run_workmux_command(
+            env,
+            workmux_exe_path,
+            mux_repo_path,
+            "add feature/open-remembered --open-if-exists --background",
+        )
+        run_workmux_command(
+            env, workmux_exe_path, mux_repo_path, "open feature/open-live --new"
+        )
+
+        live = f"{DEFAULT_WINDOW_PREFIX}feature-open-live"
+        assert remembered in env.list_windows_in_session("Remembered")
+        assert remembered not in env.list_windows_in_session("Agents")
+        assert not any(
+            name.startswith(live) for name in env.list_windows_in_session("Agents")
+        )
+
     def test_custom_parent_session_lifecycle_uses_persisted_target(
         self,
         mux_server: TmuxEnvironment,

@@ -352,6 +352,13 @@ pub fn open(
         ));
     }
 
+    let default_parent_session =
+        if mode == MuxMode::Window && options.window_session_name.is_none() && !target_exists {
+            context.config.parent_session()?
+        } else {
+            None
+        };
+
     // Persist mode metadata if it's missing or changing (backfill legacy worktrees).
     // Placed after early-exit checks to avoid side effects on failed commands.
     if stored_mode != Some(mode) {
@@ -387,7 +394,10 @@ pub fn open(
             )
             .context("Failed to persist target session")?;
         }
-    } else if let Some(window_session_name) = &cli_window_session_name {
+    } else if let Some(window_session_name) = cli_window_session_name
+        .as_ref()
+        .or(default_parent_session.as_ref())
+    {
         git::set_worktree_meta_in(
             &base_handle,
             "window-session",
@@ -395,6 +405,10 @@ pub fn open(
             Some(&context.execution_dir),
         )
         .context("Failed to persist window session")?;
+    }
+
+    if default_parent_session.is_some() {
+        options.window_session_name = default_parent_session;
     }
 
     if mode == MuxMode::Window && context.mux.supports_window_ownership() {

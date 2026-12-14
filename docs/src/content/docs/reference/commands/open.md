@@ -49,6 +49,11 @@ one session. A tmux server with one session is the final fallback. Remaining
 ambiguity requires `--parent-session <name>`. The working directory selects the
 Git repository and only provides conservative evidence for tmux placement.
 
+With the [`parent_session`](/reference/commands/add/#default-parent-session)
+config key set, `open` creates the window in that session when no parent session
+is remembered for the worktree and its window doesn't exist yet. A remembered
+parent session wins.
+
 ## Remote workspaces
 
 For a workspace on a [remote server](/guide/remote/), `open` reopens the local window and reattaches it to the remote session. The agent was never stopped by `close`, so nothing restarts. If the remote session has ended, `open` starts the workspace's panes again. After a remote host reboot, agents resume their most recent conversation, and `open` says whether the agent continued its conversation or started a new one.

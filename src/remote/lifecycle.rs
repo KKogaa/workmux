@@ -21,6 +21,7 @@ use super::protocol::{
     RemoveRequest, RemoveResponse, StartRequest, StartResponse, WorkspaceIdentity, code,
 };
 use crate::cmd::Cmd;
+use crate::config::MuxMode;
 use crate::config::{Config, ConfigLocation};
 use crate::multiplexer::{CreateWindowParams, Multiplexer, WindowOwnershipRecord, WindowTarget};
 use crate::prompt::Prompt;
@@ -57,6 +58,11 @@ pub fn create(
     context.ensure_mux_running()?;
     let project_root = crate::util::canon_or_self(&context.main_worktree_root);
 
+    let new_window_session = match &request.options.window_session_name {
+        Some(name) => Some(name.clone()),
+        None if request.options.mode == MuxMode::Window => context.config.parent_session()?,
+        None => None,
+    };
     let mut handle = request.handle.to_string();
     let resume = match cache::claimed(&project_root, &handle, request.branch) {
         Some(record)
@@ -89,7 +95,7 @@ pub fn create(
                 && window_name_taken(
                     context.mux.as_ref(),
                     &crate::multiplexer::util::prefixed(&context.prefix, &handle),
-                    request.options.window_session_name.as_deref(),
+                    new_window_session.as_deref(),
                 )?
                 && !crate::git::worktree_exists_in(request.branch, Some(&context.execution_dir))?
             {
@@ -125,7 +131,7 @@ pub fn create(
             }
             record.window_session.clone()
         }
-        None => request.options.window_session_name.clone(),
+        None => new_window_session,
     };
     let window_name = match &resume {
         Some(record) => record.window_name.clone(),
