@@ -1125,6 +1125,7 @@ fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
         footer_cmd("i", "Input", dimmed, bold_text),
         footer_cmd("d", "Diff", dimmed, bold_text),
         footer_cmd("o", "PR", dimmed, bold_text),
+        footer_cmd("n", "Orchestrator", dimmed, bold_text),
         footer_cmd("1-9", "Jump", dimmed, bold_text),
         footer_toggle("s", "Sort", sort, true, dimmed, bold_text, active_style),
         footer_toggle(
@@ -1467,6 +1468,7 @@ mod tests {
             footer_cmd("i", "Input", dimmed, bold),
             footer_cmd("d", "Diff", dimmed, bold),
             footer_cmd("o", "PR", dimmed, bold),
+            footer_cmd("n", "Orchestrator", dimmed, bold),
             footer_cmd("1-9", "Jump", dimmed, bold),
             footer_toggle("s", "Sort", "priority", true, dimmed, bold, dimmed),
             footer_toggle("F", "Scope", "all", false, dimmed, bold, dimmed),
@@ -1505,7 +1507,7 @@ mod tests {
 
     #[test]
     fn remote_tip_renders_between_hints_and_help() {
-        let (line, drawn) = render_agents_footer(170, true);
+        let (line, drawn) = render_agents_footer(190, true);
         assert!(drawn);
         assert!(
             line.contains("f Stale (shown) │ Tab Worktrees │ q Quit"),
@@ -1519,7 +1521,9 @@ mod tests {
         let (line, drawn) = render_agents_footer(120, true);
         assert!(drawn);
         assert!(
-            line.starts_with("  i Input │ d Diff │ o PR │ 1-9 Jump │ Tab Worktrees │ q Quit "),
+            line.starts_with(
+                "  i Input │ d Diff │ o PR │ n Orchestrator │ Tab Worktrees │ q Quit "
+            ),
             "{line:?}"
         );
         assert!(!line.contains("Sort"), "{line:?}");

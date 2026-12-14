@@ -1810,6 +1810,7 @@ Useful for monitoring multiple parallel agents and quickly jumping between them.
 | `Tab`     | Toggle between current and last agent   |
 | `d`       | View diff (opens WIP view)              |
 | `o`       | Open PR in browser                      |
+| `n`       | Start or focus fleet orchestrator       |
 | `p`       | Peek at agent (dashboard stays open)    |
 | `s`       | Cycle sort mode                         |
 | `/`       | Filter agents by name                   |
@@ -1949,6 +1950,69 @@ bind C-w display-popup -h 30 -w 100 -E "workmux dashboard --tab worktrees"
 ```
 
 Then press `prefix + Ctrl-s` to open the dashboard as a tmux popup.
+
+---
+
+### `workmux orchestrator`
+
+Starts an interactive fleet orchestrator agent session in the current directory
+with no worktree or branch, or focuses the existing orchestrator window if its
+agent is still running. If the window exists but the agent has exited back to a
+shell, a new orchestrator window is started.
+
+The new tmux window is marked with `@workmux_token` (so
+`track_agents: workmux-only` shows it) and labeled `orchestrator`.
+
+```bash
+workmux orchestrator                                       # Launch with global defaults (claude / sonnet / high)
+workmux orchestrator --harness agy --model gemini-4-neon-high --effort medium
+workmux orchestrator --harness opencode --dir ~/src/app
+workmux orchestrator --dry-run                             # Print resolved window, dir, and command without touching tmux
+```
+
+You can also trigger this from the dashboard with `n` (Agents or Worktrees
+view): if an orchestrator is already running in the current session it focuses
+it immediately; otherwise it opens a 3-step picker modal (`harness` → `model` →
+`effort`, skipping effort for harnesses without an `effort_flag`, with free-text
+model entry and PATH availability checks).
+
+#### Global configuration (`~/.config/workmux/config.yaml`)
+
+Built-in defaults (`claude`, `agy`, `copilot`, `opencode`, defaulting to
+`claude` / `sonnet` / `high`) work with no config. To customize or add
+harnesses, add an `orchestrator:` section to your global config (ignored in
+project `.workmux.yaml`):
+
+```yaml
+orchestrator:
+  window_name: orchestrator
+  default:
+    harness: claude
+    model: sonnet
+    effort: high
+  harnesses:
+    claude:
+      command: claude
+      model_flag: --model
+      effort_flag: --effort
+      extra_args: ["--autocompact", "120k"]
+      env: {}
+      models: ["sonnet", "opus"]
+    agy:
+      command: agy
+      model_flag: --model
+      effort_flag: --effort
+      models: ["gemini-4-neon-high", "gemini-4-neon-medium", "claude-opus-5-5-high"]
+    copilot:
+      command: copilot-fleet
+      model_flag: --model
+      effort_flag: --reasoning-effort
+      models: ["auto"]
+    opencode:
+      command: opencode
+      model_flag: --model
+      models: ["zai-coding-plan/glm-5.4", "zai-coding-plan/glm-5.3-flash"]
+```
 
 ---
 

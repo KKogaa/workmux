@@ -823,6 +823,130 @@ impl App {
             std::time::Instant::now(),
         ));
     }
+
+    pub fn trigger_orchestrator(&mut self) {
+        use crate::command::orchestrator::{OrchestratorDecision, find_running_orchestrator};
+
+        let window_name = self.config.orchestrator.window_name();
+        if let Ok(OrchestratorDecision::FocusExisting {
+            pane_id,
+            window_name,
+        }) = find_running_orchestrator(
+            self.mux.as_ref(),
+            window_name,
+            self.launch_session.as_deref(),
+        ) {
+            self.switch_to_pane_and_track(&pane_id);
+            self.status_message = Some((
+                format!("Focused running orchestrator ({window_name})"),
+                std::time::Instant::now(),
+            ));
+            return;
+        }
+
+        self.pending_orchestrator_picker = Some(
+            super::super::orchestrator_picker::OrchestratorPicker::from_config(
+                &self.config.orchestrator,
+            ),
+        );
+    }
+
+    pub fn handle_orchestrator_picker_key(&mut self, key: crossterm::event::KeyEvent) {
+        use super::super::orchestrator_picker::{PickerOutcome, PickerStep};
+        use crossterm::event::KeyCode;
+
+        let Some(ref mut picker) = self.pending_orchestrator_picker else {
+            return;
+        };
+
+        let outcome = match key.code {
+            KeyCode::Esc => picker.cancel(),
+            KeyCode::Enter => picker.confirm(),
+            KeyCode::Down => {
+                picker.move_down();
+                PickerOutcome::Pending
+            }
+            KeyCode::Up => {
+                picker.move_up();
+                PickerOutcome::Pending
+            }
+            KeyCode::Char('j') if picker.step != PickerStep::Model => {
+                picker.move_down();
+                PickerOutcome::Pending
+            }
+            KeyCode::Char('k') if picker.step != PickerStep::Model => {
+                picker.move_up();
+                PickerOutcome::Pending
+            }
+            KeyCode::Backspace => {
+                picker.pop_char();
+                PickerOutcome::Pending
+            }
+            KeyCode::Char(c) => {
+                picker.push_char(c);
+                PickerOutcome::Pending
+            }
+            _ => PickerOutcome::Pending,
+        };
+
+        match outcome {
+            PickerOutcome::Pending => {}
+            PickerOutcome::Cancelled => {
+                self.pending_orchestrator_picker = None;
+            }
+            PickerOutcome::Confirmed(selection) => {
+                self.pending_orchestrator_picker = None;
+                self.launch_orchestrator(selection);
+            }
+        }
+    }
+
+    fn launch_orchestrator(
+        &mut self,
+        selection: crate::command::orchestrator::OrchestratorSelection,
+    ) {
+        use crate::command::orchestrator::{OrchestratorLaunchOutcome, start_orchestrator};
+
+        let Some(dir) = self
+            .current_worktree
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+        else {
+            self.status_message = Some((
+                "Failed to start orchestrator: could not determine working directory".to_string(),
+                std::time::Instant::now(),
+            ));
+            return;
+        };
+
+        match start_orchestrator(
+            self.mux.as_ref(),
+            &self.config.orchestrator,
+            &selection,
+            &dir,
+            self.launch_session.as_deref(),
+        ) {
+            Ok(OrchestratorLaunchOutcome::Started { window_name, .. }) => {
+                self.status_message = Some((
+                    format!(
+                        "Started orchestrator ({} / {}) in {}",
+                        selection.harness, selection.model, window_name
+                    ),
+                    std::time::Instant::now(),
+                ));
+                self.refresh();
+                if self.should_close_after_jump() {
+                    self.should_jump = true;
+                }
+            }
+            Err(err) => {
+                self.status_message = Some((
+                    format!("Failed to start orchestrator: {err}"),
+                    std::time::Instant::now(),
+                ));
+            }
+        }
+    }
 }
 
 /// Open `url` in the default browser.

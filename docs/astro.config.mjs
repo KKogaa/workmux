@@ -195,6 +195,7 @@ export default defineConfig({
             { label: "path", slug: "reference/commands/path" },
             { label: "shell", slug: "reference/commands/shell" },
             { label: "dashboard", slug: "reference/commands/dashboard" },
+            { label: "orchestrator", slug: "reference/commands/orchestrator" },
             { label: "sidebar", slug: "reference/commands/sidebar" },
             { label: "reap-agents", slug: "reference/commands/reap-agents" },
             { label: "config edit", slug: "reference/commands/config" },

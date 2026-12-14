@@ -839,6 +839,29 @@ enum Commands {
         tab: Option<command::dashboard::DashboardTab>,
     },
 
+    /// Focus a running orchestrator window or start a new one in the current directory
+    Orchestrator {
+        /// Harness name from orchestrator.harnesses (default: orchestrator.default.harness)
+        #[arg(long)]
+        harness: Option<String>,
+
+        /// Model name passed to the harness (default: orchestrator.default.model or harness first model)
+        #[arg(long)]
+        model: Option<String>,
+
+        /// Effort level passed when the harness defines effort_flag (default: orchestrator.default.effort)
+        #[arg(long)]
+        effort: Option<String>,
+
+        /// Working directory for the orchestrator window (default: current directory)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+
+        /// Print the resolved window, directory, and command without touching tmux
+        #[arg(long)]
+        dry_run: bool,
+    },
+
     #[command(about = "Show recorded agent runs and token/cost totals grouped by dimension")]
     Costs {
         #[arg(
@@ -1540,6 +1563,13 @@ pub fn run() -> Result<()> {
             session,
             tab,
         } => command::dashboard::run(preview_size, diff, session, tab),
+        Commands::Orchestrator {
+            harness,
+            model,
+            effort,
+            dir,
+            dry_run,
+        } => command::orchestrator::run(harness, model, effort, dir, dry_run),
         Commands::Costs { by, window, json } => command::costs::run(by, window, json),
         Commands::Config(args) => command::config::run(args),
         Commands::Claude { command } => match command {

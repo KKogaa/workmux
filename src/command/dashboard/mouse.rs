@@ -244,6 +244,7 @@ fn has_modal(app: &App) -> bool {
         || app.pending_approve.is_some()
         || app.pending_remove.is_some()
         || app.pending_base_picker.is_some()
+        || app.pending_orchestrator_picker.is_some()
         || app.pending_project_picker.is_some()
         || app.pending_sweep.is_some()
         || app.pending_add_worktree.is_some()
@@ -674,6 +675,7 @@ fn agent_footer_items(app: &App) -> Vec<FooterItem> {
         FooterItem::action("i Input", Action::EnterInputMode),
         FooterItem::action("d Diff", Action::LoadWipDiff),
         FooterItem::action("o PR", Action::OpenPr),
+        FooterItem::action("n Orchestrator", Action::LaunchOrchestrator),
         FooterItem::label("1-9 Jump"),
         FooterItem::action(
             format!("s Sort ({})", app.sort_mode.label()),
@@ -1136,6 +1138,7 @@ mod tests {
             FooterItem::action("i Input", Action::EnterInputMode),
             FooterItem::action("d Diff", Action::LoadWipDiff),
             FooterItem::action("o PR", Action::OpenPr),
+            FooterItem::action("n Orchestrator", Action::LaunchOrchestrator),
             FooterItem::label("1-9 Jump"),
             FooterItem::action("s Sort (priority)", Action::CycleSortMode),
             FooterItem::action("F Scope (all)", Action::ToggleScopeFilter),
@@ -1181,8 +1184,8 @@ mod tests {
             tip_target(80, 2 + 13 + 3),
             MouseTarget::Action(Action::Quit)
         );
-        // At 120 columns Sort, Scope and Stale give way; Tab follows Jump.
-        let tab = 2 + 7 + 3 + 6 + 3 + 4 + 3 + 8 + 3;
+        // At 120 columns Jump, Sort, Scope and Stale give way; Tab follows Orchestrator.
+        let tab = 2 + 7 + 3 + 6 + 3 + 4 + 3 + 14 + 3;
         assert_eq!(tip_target(120, tab), MouseTarget::Action(Action::SwitchTab));
     }
 
