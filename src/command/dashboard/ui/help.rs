@@ -125,6 +125,14 @@ pub fn render_confirm_approve(f: &mut Frame, app: &App) {
             Line::from(Span::styled(format!(" {chunk}"), style))
         }));
     }
+    let max_rows = f.area().height.saturating_sub(3) as usize;
+    if lines.len() > max_rows {
+        lines.truncate(max_rows.saturating_sub(1));
+        lines.push(Line::from(Span::styled(
+            " … cut off, check the pane",
+            dimmed,
+        )));
+    }
     lines.push(Line::from(vec![
         Span::styled(format!(" {prompt} "), text_style),
         Span::styled("y", bold),

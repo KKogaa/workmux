@@ -44,7 +44,7 @@ pub fn supports(agent: &AgentPane) -> bool {
 }
 
 pub fn read(mux: &dyn Multiplexer, agent: &AgentPane) -> Option<Dialog> {
-    if !supports(agent) {
+    if !mux.supports_preview() || !supports(agent) {
         return None;
     }
     parse(&mux.capture_pane(&agent.pane_id, CAPTURE_LINES)?)
@@ -83,9 +83,14 @@ pub fn parse(pane: &str) -> Option<Dialog> {
             .is_some_and(|captures| &captures[1] == "1")
     })?;
 
+    let block: Vec<&str> = lines[first..]
+        .iter()
+        .take_while(|line| !line.is_empty())
+        .copied()
+        .collect();
+    let end = first + block.len();
     let mut options: Vec<DialogOption> = Vec::new();
-    let mut end = first;
-    while let Some(line) = lines.get(end).filter(|line| !line.is_empty()) {
+    for line in block {
         match option.captures(line) {
             Some(captures) if captures[1] == (options.len() + 1).to_string() => {
                 options.push(DialogOption {
@@ -96,7 +101,6 @@ pub fn parse(pane: &str) -> Option<Dialog> {
             }
             _ => options.last_mut()?.wrapped = true,
         }
-        end += 1;
     }
     let yes = options
         .iter()
@@ -135,11 +139,7 @@ pub fn parse(pane: &str) -> Option<Dialog> {
         .iter()
         .position(|line| *line == "Requesting permission for:")
     {
-        Some(header) => body[header + 1..]
-            .iter()
-            .take_while(|line| !line.is_empty())
-            .copied()
-            .collect(),
+        Some(header) => body[header + 1..].to_vec(),
         None => body,
     };
     let detail = body
@@ -204,6 +204,18 @@ esc to cancel                                                                   
         assert_eq!(dialog.detail, ["touch second.txt"]);
         assert_eq!(dialog.yes_key, "1");
         assert_eq!(dialog.reason(), "touch second.txt");
+    }
+
+    #[test]
+    fn keeps_an_agy_command_with_a_blank_line_whole() {
+        let pane = AGY_DIALOG.replace(
+            "   touch second.txt\n",
+            "   touch second.txt\n\n   rm other.txt\n",
+        );
+        assert_eq!(
+            parse(&pane).unwrap().detail,
+            ["touch second.txt", "rm other.txt"]
+        );
     }
 
     #[test]
