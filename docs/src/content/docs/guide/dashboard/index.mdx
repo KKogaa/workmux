@@ -151,6 +151,8 @@ On a Claude Code or agy agent stopped at a permission dialog, `a` shows the dial
 
 agy emits no hook for these dialogs, so the dashboard and `workmux status` read its pane: an agy agent at a dialog shows 💬 with the command as the reason. The sidebar, the tmux window icon and `workmux wait` still show it as working.
 
+Reading a dialog needs a backend that can capture a given pane. On zellij, agy dialogs are not detected and `a` does not read permission dialogs.
+
 `a` does nothing on agents that are not waiting. On any other prompt without a recorded question, including a dialog it does not recognize and agents on remote hosts, it points you to input mode, since text plus Enter could pick a dialog default. Use `i` to give any other answer.
 
 The footer lists `a Approve` only when it applies to the selected agent.
