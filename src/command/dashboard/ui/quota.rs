@@ -9,14 +9,14 @@ use super::super::app::usage::{format_elapsed_since, local_time};
 use super::theme::ThemePalette;
 
 /// Narrower panels drop the outlook column and the reset time.
-const WIDE_WIDTH: usize = 90;
+const WIDE_WIDTH: usize = 94;
 const LABEL_WIDTH: usize = 8;
 const PERCENT_WIDTH: usize = 4;
 const OUTLOOK_WIDTH: usize = 19;
 /// Columns a wide gauge row needs besides its bar.
-const WIDE_ROW_REST: usize = 75;
+const WIDE_ROW_REST: usize = 78;
 /// Columns a narrow gauge row needs besides its bar.
-const NARROW_ROW_REST: usize = 28;
+const NARROW_ROW_REST: usize = 29;
 const WIDE_BAR: (usize, usize) = (16, 30);
 const NARROW_BAR: (usize, usize) = (4, 16);
 const SEPARATOR: &str = " \u{b7} ";
@@ -311,7 +311,10 @@ impl View<'_> {
             _ if pool.stale => (String::new(), self.palette.dimmed),
             _ if used.round() >= 100.0 => ("used up".to_string(), self.palette.danger),
             Some(text) => (text, color),
-            None => ("on track".to_string(), self.palette.success),
+            None if reset.is_some() && gauge.projectable_elapsed(pool.fetched_at).is_some() => {
+                ("on track".to_string(), self.palette.success)
+            }
+            None => (String::new(), self.palette.dimmed),
         };
         spans.push(Span::styled(
             format!("   {outlook:<OUTLOOK_WIDTH$}"),
@@ -478,6 +481,47 @@ mod tests {
             assert!(!text.contains("on track"), "{text}");
             assert!(!text.contains("resets "), "{text}");
         }
+    }
+
+    /// One window, read at `NOW`.
+    fn single(used_pct: f64, window_seconds: i64, resets_in: i64) -> [QuotaPool; 1] {
+        [QuotaPool {
+            harness: "p".to_string(),
+            group: "all".to_string(),
+            plan: None,
+            stale: false,
+            error: None,
+            fetched_at: Some(NOW),
+            windows: vec![QuotaGauge {
+                label: "monthly".to_string(),
+                used_pct: Some(used_pct),
+                resets_at: Some(NOW + resets_in),
+                window_seconds: Some(window_seconds),
+                disabled: false,
+            }],
+        }]
+    }
+
+    #[test]
+    fn longest_rows_fit_every_width() {
+        // A dated reset clock with a seven character countdown, running out and not.
+        for used in [10.0, 99.0] {
+            let pools = single(used, 30 * 86_400, 86_000);
+            for width in 34..=140 {
+                assert_fits(&render_pools(&pools, width), width.into());
+            }
+        }
+    }
+
+    #[test]
+    fn on_track_needs_a_projection() {
+        let row = |resets_in| {
+            let lines = render_pools(&single(60.0, 18_000, resets_in), 120);
+            line_with(&lines, "60%").to_string()
+        };
+        assert!(row(600).contains("on track"));
+        // 3% of the window gone.
+        assert!(!row(17_460).contains("on track"));
     }
 
     #[test]

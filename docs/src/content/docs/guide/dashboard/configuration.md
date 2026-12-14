@@ -52,7 +52,7 @@ Each pool carries a status taken from its worst window:
 | `? stale`   | The data is old; the pool is not counted as free                                       |
 | `? unknown` | No window has a reading                                                                |
 
-A window that will fill up before it resets, at its average rate so far, shows `runs out ~` and the time; this is projected once 10% of the window has passed. Disabled or unknown windows are noted on the pool's title line. Panels narrower than 90 columns drop the reset clock and the `on track` note.
+A window that will fill up before it resets, at its average rate so far, shows `runs out ~` and the time; this is projected once 10% of the window has passed, and `on track` is only shown after that. Disabled or unknown windows are noted on the pool's title line. Panels narrower than 94 columns drop the reset clock and the `on track` note.
 
 The view reads `toktop quota --json`: cached data (`--offline`) when the dashboard opens, then a fresh run every `usage_interval` seconds. toktop decides when to query each vendor again.
 

@@ -107,16 +107,21 @@ impl QuotaGauge {
         self.known_used().is_some_and(|used| used.round() >= pct)
     }
 
+    /// Seconds of the window gone by, once that is enough to project from.
+    pub fn projectable_elapsed(&self, fetched_at: Option<i64>) -> Option<f64> {
+        let (window, resets_at, fetched_at) = (self.window_seconds?, self.resets_at?, fetched_at?);
+        let elapsed = (window - (resets_at - fetched_at)) as f64;
+        let enough = window as f64 * PROJECTION_MIN_ELAPSED_PCT / 100.0;
+        Some(elapsed).filter(|elapsed| *elapsed > 0.0 && *elapsed >= enough)
+    }
+
     /// When the window fills up at its average rate so far, if that is before the reset.
     pub fn runs_out_at(&self, fetched_at: Option<i64>) -> Option<i64> {
         let used = self
             .known_used()
             .filter(|used| *used > 0.0 && *used < 100.0)?;
-        let (window, resets_at, fetched_at) = (self.window_seconds?, self.resets_at?, fetched_at?);
-        let elapsed = (window - (resets_at - fetched_at)) as f64;
-        if elapsed <= 0.0 || elapsed < window as f64 * PROJECTION_MIN_ELAPSED_PCT / 100.0 {
-            return None;
-        }
+        let elapsed = self.projectable_elapsed(fetched_at)?;
+        let (resets_at, fetched_at) = (self.resets_at?, fetched_at?);
         let runs_out = fetched_at + ((100.0 - used) * elapsed / used).round() as i64;
         (runs_out < resets_at).then_some(runs_out)
     }
