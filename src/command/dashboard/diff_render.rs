@@ -151,11 +151,10 @@ impl DiffCanvas {
     pub fn place_files(&self, entries: &mut [FileEntry]) {
         for entry in entries.iter_mut() {
             let renamed = renamed_path(&entry.filename);
-            let found = self.files.iter().find(|file| {
-                file.names
-                    .iter()
-                    .any(|name| *name == entry.filename || Some(name) == renamed.as_ref())
-            });
+            let found = self
+                .files
+                .iter()
+                .find(|file| file.is_called(&entry.filename, renamed.as_deref()));
             if let Some(file) = found {
                 entry.start_line = file.row;
             }
@@ -177,6 +176,14 @@ fn renamed_path(name: &str) -> Option<String> {
 struct FileRows {
     names: Vec<String>,
     row: usize,
+}
+
+impl FileRows {
+    fn is_called(&self, filename: &str, renamed: Option<&str>) -> bool {
+        self.names
+            .iter()
+            .any(|name| name == filename || Some(name.as_str()) == renamed)
+    }
 }
 
 struct Rendered {
@@ -355,8 +362,10 @@ impl Renderer {
         if !self.lines.is_empty() {
             self.push(Line::default());
         }
-        let token = line.split_whitespace().last().unwrap_or(line);
-        let path = strip_path_prefix(token);
+        let path = match line.split_once(" b/") {
+            Some((_, path)) => path.to_string(),
+            None => strip_path_prefix(line.split_whitespace().last().unwrap_or(line)),
+        };
         self.files.push(FileRows {
             names: vec![path.clone()],
             row: self.lines.len(),
@@ -387,6 +396,12 @@ impl Renderer {
         } else if let Some(from) = line.strip_prefix("rename from ") {
             section.renamed_from = Some(from.to_string());
             file.names.push(from.to_string());
+        } else if let Some(to) = line
+            .strip_prefix("rename to ")
+            .or_else(|| line.strip_prefix("copy to "))
+        {
+            section.path = to.to_string();
+            file.names.push(to.to_string());
         } else if let Some(from) = line.strip_prefix("copy from ") {
             section.notes.push(format!("copied from {from}"));
         } else if let Some(mode) = line.strip_prefix("old mode ") {
@@ -400,17 +415,9 @@ impl Renderer {
         } else if line.starts_with("Binary files ") {
             section.notes.push("binary".to_string());
         } else {
-            return [
-                "index ",
-                "--- ",
-                "+++ ",
-                "similarity ",
-                "dissimilarity ",
-                "rename to ",
-                "copy to ",
-            ]
-            .iter()
-            .any(|prefix| line.starts_with(prefix));
+            return ["index ", "--- ", "+++ ", "similarity ", "dissimilarity "]
+                .iter()
+                .any(|prefix| line.starts_with(prefix));
         }
         true
     }

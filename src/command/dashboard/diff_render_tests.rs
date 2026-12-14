@@ -220,3 +220,16 @@ new file mode 100644
         );
     }
 }
+
+#[test]
+fn pure_renames_keep_names_with_spaces() {
+    let diff = "diff --git a/old name.rs b/new name.rs\nsimilarity index 100%\n\
+                rename from old name.rs\nrename to new name.rs\n\
+                diff --git a/some image.png b/some image.png\n\
+                Binary files a/some image.png and b/some image.png differ\n";
+
+    let rows = rows(&draw(DiffSource::Full(diff), WIDE, None));
+
+    assert!(row_with(&rows, "new name.rs").contains("old name.rs"));
+    assert!(row_with(&rows, "binary").starts_with(" some image.png"));
+}

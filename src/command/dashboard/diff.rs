@@ -553,12 +553,21 @@ pub fn get_diff_content(
     Ok(summarize_diff(&diff_content, parse_hunks))
 }
 
+/// Flags that keep git's output parseable whatever the user's color and prefix settings are.
+const PARSEABLE_DIFF_ARGS: [&str; 5] = [
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
 /// Uncolored `git diff <diff_arg>` of `path`, with untracked files as new
 /// files when `include_untracked`.
 pub fn raw_diff(path: &Path, diff_arg: &str, include_untracked: bool) -> Result<Vec<u8>, String> {
     let mut cmd =
         crate::git::pinned_git(path).map_err(|e| format!("Cannot validate Git metadata: {e}"))?;
-    cmd.args(["diff", "--no-ext-diff", "--no-textconv"]);
+    cmd.arg("diff").args(PARSEABLE_DIFF_ARGS);
 
     // Only add diff_arg if non-empty (empty = unstaged changes only)
     if !diff_arg.is_empty() {
@@ -624,13 +633,9 @@ pub fn get_untracked_files_diff(path: &Path) -> Result<String, String> {
         // Use git diff --no-index to generate proper diff format for new files
         let diff_output = crate::git::pinned_git(path).and_then(|mut command| {
             command
-                .args([
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--no-index",
-                    "/dev/null",
-                ])
+                .arg("diff")
+                .args(PARSEABLE_DIFF_ARGS)
+                .args(["--no-index", "/dev/null"])
                 .arg(file);
             command.output().map_err(anyhow::Error::from)
         });
@@ -650,6 +655,36 @@ pub fn get_untracked_files_diff(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_diff_ignores_forced_color_and_custom_prefixes() {
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let status = crate::git::pinned_git(repo.path())
+                .unwrap()
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        };
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap();
+        git(&["config", "color.diff", "always"]);
+        git(&["config", "diff.noprefix", "true"]);
+        std::fs::write(repo.path().join("tracked"), "one\n").unwrap();
+        git(&["add", "tracked"]);
+        std::fs::write(repo.path().join("tracked"), "two\n").unwrap();
+        std::fs::write(repo.path().join("untracked"), "new\n").unwrap();
+
+        let diff = String::from_utf8(raw_diff(repo.path(), "", true).unwrap()).unwrap();
+
+        assert!(!diff.contains('\u{1b}'));
+        assert!(diff.contains("diff --git a/tracked b/tracked"));
+        assert!(diff.contains("diff --git a/untracked b/untracked"));
+    }
 
     #[test]
     fn test_parse_hunk_header() {
