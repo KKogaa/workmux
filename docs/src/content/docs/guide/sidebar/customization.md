@@ -71,7 +71,7 @@ sidebars without a restart.
 | `{git_behind}`   | Commits behind upstream as `↓N` when N greater than 0. Empty when 0 or no upstream.                                                             |
 | `{git_dirty}`    | Diff glyph when the working tree is dirty. Empty when clean.                                                                                    |
 | `{git_conflict}` | Conflict glyph when the worktree has merge conflicts. Empty otherwise.                                                                          |
-| `{status_label}` | Display name: `Working`, `Waiting`, `Done`, `Quiet`, or empty when no status.                                                                   |
+| `{status_label}` | Display name: `Working`, `Waiting`, `Done`, `Quiet`, `Idle`, or empty when no status.                                                           |
 | `{idx}`          | 1-based position among the sidebar's agents; group headers are not counted.                                                                     |
 | `{jump_key}`     | The `M-1`..`M-9` chord label for the first nine rows. Empty for row 10 and beyond.                                                              |
 | `{fill}`         | Layout marker that splits a line into a left and right segment. At most one per line.                                                           |
@@ -279,6 +279,7 @@ done check, and sleeping indicator. Defaults depend on whether you have
 | Waiting  | 💬                    | nf-fa-comment      |
 | Done     | ✅                    | nf-md-check_circle |
 | Sleeping | 💤                    | nf-md-sleep        |
+| Idle     | 💤                    | 💤                 |
 
 Override per state under top-level `status_icons`. Any value set here
 wins over both the emoji and nerdfont defaults, so you can mix and match.
@@ -289,6 +290,7 @@ status_icons:
   working: "🤖"
   waiting: "💬"
   done: "✅"
+  idle: "💤" # an orchestrator whose turn ended
 ```
 
 ## Examples

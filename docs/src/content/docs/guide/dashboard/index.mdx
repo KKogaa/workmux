@@ -62,7 +62,7 @@ The dashboard has two views, toggled with `Tab`:
 | `f`         | Toggle stale filter (show/hide stale)                    |
 | `a`         | Approve a waiting agent (asks first)                     |
 | `M`         | Ask the agent to merge its open PR                       |
-| `X`         | Kill selected agent                                      |
+| `X`         | Kill the selected agent or orchestrator                  |
 | `R`         | Sweep (bulk remove merged/gone)                          |
 | `Ctrl+u`    | Scroll preview up                                        |
 | `Ctrl+d`    | Scroll preview down                                      |
@@ -131,6 +131,11 @@ launch picker to start it with codemaxxing enabled. An orchestrator with
 codemaxxing enabled displays a `⚡` badge next to its window name and passes
 codemaxxing to every agent it adds, regardless of per-project settings. Toggling
 a running orchestrator affects new agents only and never restarts running ones.
+
+`X` on an orchestrator's row asks first, then closes its whole window. Its agents
+keep running. An orchestrator whose turn ended shows as idle (💤), and an open
+dashboard kills one that has been idle for `orchestrator.prune_after` (default
+`1h`). See [idle orchestrators](/reference/commands/orchestrator/#idle-orchestrators).
 
 ## Mouse controls
 

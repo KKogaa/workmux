@@ -405,6 +405,7 @@ status_icons:
   waiting: "💬" # Agent needs input (auto-clears on focus)
   check: "⚠" # Agent stopped at a usage or rate limit
   done: "✅" # Agent finished (auto-clears on focus)
+  idle: "💤" # An orchestrator whose turn ended (dashboard, sidebar, status)
 ```
 
 You can use tmux style codes for colored icons in both the tmux status bar and the dashboard:
@@ -578,6 +579,7 @@ Built-in defaults (`claude`, `agy`, `copilot`, `opencode`, defaulting to `claude
 ```yaml
 orchestrator:
   window_name: orchestrator
+  prune_after: 1h # Kill orchestrators idle this long while a dashboard is open ("off" or 0 to disable)
   default:
     harness: claude
     model: sonnet
