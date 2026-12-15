@@ -286,7 +286,7 @@ pub struct SidebarApp {
     /// Groups whose stale agents are currently shown. Shared through tmux, so
     /// every sidebar pane expands and collapses together.
     pub expanded_groups: std::collections::HashSet<String>,
-    /// Project names whose `.workmux.yaml` has `codemaxxing: true`.
+    /// Project names with codemaxxing enabled.
     pub codemaxxing_projects: std::collections::HashSet<String>,
     /// Pane IDs the daemon judged stale, so clients and the published pane
     /// list fold the same agents.

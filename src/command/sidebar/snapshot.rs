@@ -76,7 +76,7 @@ pub struct SidebarSnapshot {
     #[serde(default = "default_stale_threshold_secs")]
     pub stale_threshold_secs: u64,
     pub agents: Vec<AgentPane>,
-    /// Project names whose `.workmux.yaml` has `codemaxxing: true`.
+    /// Project names with codemaxxing enabled.
     #[serde(default)]
     pub codemaxxing_projects: HashSet<String>,
     /// Increments whenever the daemon reloads the merged config.

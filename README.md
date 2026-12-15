@@ -2481,16 +2481,24 @@ warning so it can never accidentally apply to every repository).
 
 ### Enabling per project
 
-Toggle it from the CLI without hand-editing `.workmux.yaml`:
+Toggle it from the CLI:
 
 ```bash
-workmux codemaxxing on      # persists codemaxxing: true in .workmux.yaml
-workmux codemaxxing off     # persists codemaxxing: false in .workmux.yaml
-workmux codemaxxing status  # check current project setting
+workmux codemaxxing on      # enable for this project
+workmux codemaxxing off     # disable for this project
+workmux codemaxxing status  # show the setting and where it comes from
 ```
 
 Or press `C` in `workmux dashboard` (on the Agents or Worktrees tab) to toggle
-it for the selected project. Toggling only affects agents launched afterwards;
+it for the selected project.
+
+Toggles are stored in `$XDG_STATE_HOME/workmux/codemaxxing.json` (default
+`~/.local/state/workmux/`), keyed by the main worktree root, so they apply to
+every worktree of the project and never modify tracked files. To share the
+setting with a team, commit `codemaxxing: true` to `.workmux.yaml`; a local
+toggle takes precedence over it.
+
+Toggling only affects agents launched afterwards;
 already-running agents are not restarted.
 
 For a single worker in a project where codemaxxing is off:

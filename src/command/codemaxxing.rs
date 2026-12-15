@@ -13,9 +13,9 @@ pub struct CodemaxxingArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum CodemaxxingAction {
-    /// Enable codemaxxing for the current project (persisted in .workmux.yaml)
+    /// Enable codemaxxing for the current project (stored locally, outside the repository)
     On,
-    /// Disable codemaxxing for the current project (persisted in .workmux.yaml)
+    /// Disable codemaxxing for the current project (stored locally, outside the repository)
     Off,
     /// Show whether codemaxxing is enabled for the current project
     Status,
@@ -52,7 +52,7 @@ fn run_set(cwd: &Path, enabled: bool) -> Result<()> {
 fn run_status(cwd: &Path) -> Result<()> {
     let (enabled, config_path) = config::try_project_codemaxxing_enabled(cwd)?;
     let Some(path) = config_path else {
-        println!("Codemaxxing is OFF for this project (no .workmux.yaml found)");
+        println!("Codemaxxing is OFF for this project (not set)");
         return Ok(());
     };
     if enabled {

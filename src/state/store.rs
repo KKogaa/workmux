@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, anyhow};
 use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
@@ -23,6 +23,7 @@ use crate::util::{write_atomic, write_atomic_durable};
 /// ```text
 /// $XDG_STATE_HOME/workmux/           # ~/.local/state/workmux/
 /// ├── settings.json                   # Global dashboard settings
+/// ├── codemaxxing.json                # Per-project codemaxxing toggles
 /// ├── agents/
 /// │   ├── tmux__default__%1.json     # {backend}__{instance}__{pane_id}.json
 /// │   └── wezterm__main__3.json
@@ -1137,6 +1138,30 @@ impl StateStore {
         let path = self.settings_path();
         let content = serde_json::to_string_pretty(settings)?;
         write_atomic(&path, content.as_bytes())
+    }
+
+    // ── Per-project codemaxxing toggles ─────────────────────────────────────
+
+    pub(crate) fn codemaxxing_path(&self) -> PathBuf {
+        self.base_path.join("codemaxxing.json")
+    }
+
+    /// Local codemaxxing toggles, keyed by the project's main worktree root.
+    pub fn codemaxxing_overrides(&self) -> Result<BTreeMap<PathBuf, bool>> {
+        match fs::read_to_string(self.codemaxxing_path()) {
+            Ok(content) => {
+                serde_json::from_str(&content).context("Failed to parse codemaxxing state")
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(e).context("Failed to read codemaxxing state"),
+        }
+    }
+
+    pub fn set_codemaxxing_override(&self, project_root: PathBuf, enabled: bool) -> Result<()> {
+        let mut overrides = self.codemaxxing_overrides()?;
+        overrides.insert(project_root, enabled);
+        let content = serde_json::to_string_pretty(&overrides)?;
+        write_atomic(&self.codemaxxing_path(), content.as_bytes())
     }
 
     // ── Container state management ──────────────────────────────────────────
