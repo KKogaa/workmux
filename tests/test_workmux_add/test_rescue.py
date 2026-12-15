@@ -23,6 +23,7 @@ from ..conftest import (
     file_for_commit,
     get_window_name,
     get_worktree_path,
+    poll_until_file_has_content,
     run_workmux_command,
     wait_for_file,
     write_global_workmux_config,
@@ -958,6 +959,7 @@ class TestRescueWithAddOptions:
             window_name=get_window_name("foo"),
             worktree_path=worktree,
         )
+        assert poll_until_file_has_content(worktree / "agent_args.txt")
         assert (worktree / "agent_args.txt").read_text().endswith("do")
         assert (worktree / "agent_saw.txt").read_text() == "moved content\n"
         assert (worktree / "tracked.txt").read_text() == "modified\n"
@@ -1013,6 +1015,7 @@ class TestRescueWithAddOptions:
             window_name=get_window_name("foo"),
             worktree_path=worktree,
         )
+        assert poll_until_file_has_content(worktree / "agent_args.txt")
         assert "do" in (worktree / "agent_args.txt").read_text()
         assert (worktree / "agent_saw.txt").read_text() == "moved content\n"
 
@@ -1102,6 +1105,7 @@ class TestRescueWithAddOptions:
             window_name=get_window_name("gen-branch"),
             worktree_path=worktree,
         )
+        assert poll_until_file_has_content(worktree / "agent_args.txt")
         assert (worktree / "agent_args.txt").read_text().endswith("fix login redirect")
         assert (worktree / "agent_saw.txt").read_text() == "moved content\n"
         assert _git(env, mux_repo_path, "status", "--porcelain") == ""
