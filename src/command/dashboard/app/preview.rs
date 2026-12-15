@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use super::super::ansi::strip_ansi_escapes;
 use super::super::settings::save_preview_size;
 use super::App;
 use super::types::AppEvent;
@@ -60,10 +61,11 @@ impl App {
             .find(|agent| agent.pane_id == pane_id && crate::remote::agents::is_detached(agent))
             .and_then(|agent| agent.remote.clone());
         let Some(remote) = detached else {
-            return match self.live_panes.get(pane_id) {
+            let capture = match self.live_panes.get(pane_id) {
                 Some(info) => self.mux.capture_pane_at(pane_id, info, PREVIEW_LINES),
                 None => self.mux.capture_pane(pane_id, PREVIEW_LINES),
             };
+            return capture.map(|output| collapse_blank_runs(&output));
         };
         let busy = self.remote_preview_fetch.is_some_and(|(started, running)| {
             started.elapsed()
@@ -142,5 +144,66 @@ impl App {
     pub fn decrease_preview_size(&mut self) {
         self.preview_size = self.preview_size.saturating_sub(10).max(10);
         save_preview_size(self.preview_size);
+    }
+}
+
+/// Full-screen agents' blank gap above the input box would hide the transcript in
+/// a bottom-following preview; escapes are kept because ANSI styles carry over.
+pub(super) fn collapse_blank_runs(capture: &str) -> String {
+    let lines: Vec<&str> = capture.split_inclusive('\n').collect();
+    lines
+        .chunk_by(|a, b| is_blank(a) && is_blank(b))
+        .map(|run| {
+            if run.len() < 3 {
+                return run.concat();
+            }
+            let escapes: String = run
+                .iter()
+                .flat_map(|line| line.split_whitespace())
+                .collect();
+            format!("{escapes}\n")
+        })
+        .collect()
+}
+
+fn is_blank(line: &str) -> bool {
+    strip_ansi_escapes(line).trim().is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collapses_the_gap_above_a_pinned_input_box() {
+        let gap = "\n".repeat(23);
+        let capture = format!("first\nlast output\n{gap}> input box\nfooter\n");
+
+        assert_eq!(
+            collapse_blank_runs(&capture),
+            "first\nlast output\n\n> input box\nfooter\n"
+        );
+    }
+
+    #[test]
+    fn counts_escape_only_lines_as_blank_and_keeps_their_styles() {
+        let capture = "\x1b[31mred\n\x1b[0m\n   \n\x1b[1m  \x1b[0m\ntext";
+
+        assert_eq!(
+            collapse_blank_runs(capture),
+            "\x1b[31mred\n\x1b[0m\x1b[1m\x1b[0m\ntext"
+        );
+    }
+
+    #[test]
+    fn leaves_short_blank_runs_unchanged() {
+        let capture = "\x1b[32ma\x1b[0m\n\nb\n\x1b[0m\n  \nc\n\n";
+
+        assert_eq!(collapse_blank_runs(capture), capture);
+    }
+
+    #[test]
+    fn leaves_empty_input_empty() {
+        assert_eq!(collapse_blank_runs(""), "");
     }
 }

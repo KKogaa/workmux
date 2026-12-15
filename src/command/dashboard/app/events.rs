@@ -1,6 +1,7 @@
 //! Event dispatching for background events.
 
 use super::App;
+use super::preview::collapse_blank_runs;
 use super::types::{AppEvent, PrListState, SweepOutcome};
 
 fn sweep_complete_message(outcome: SweepOutcome) -> String {
@@ -26,8 +27,10 @@ impl App {
                 if let Some((_, running)) = &mut self.remote_preview_fetch {
                     *running = false;
                 }
-                let text =
-                    capture.unwrap_or_else(|err| format!("(remote preview unavailable: {err})"));
+                let text = capture.map_or_else(
+                    |err| format!("(remote preview unavailable: {err})"),
+                    |output| collapse_blank_runs(&output),
+                );
                 if self.preview_pane_id.as_ref() == Some(&pane_id) {
                     self.preview = Some(text.clone());
                 }
