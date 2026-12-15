@@ -49,31 +49,31 @@ The dashboard has two views, toggled with `Tab`:
 
 ## Keybindings (Agents view)
 
-| Key         | Action                                |
-| ----------- | ------------------------------------- |
-| `1`-`9`     | Select agent by number                |
-| `Tab`       | Switch to worktree view               |
-| `d`         | View diff (opens WIP view)            |
-| `o`         | Open PR in browser                    |
-| `O`         | Open PR checks in browser             |
-| `n`         | Start or select fleet orchestrator    |
-| `s`         | Cycle sort mode                       |
-| `F`         | Toggle session filter                 |
-| `f`         | Toggle stale filter (show/hide stale) |
-| `a`         | Approve a waiting agent (asks first)  |
-| `M`         | Ask the agent to merge its open PR    |
-| `X`         | Kill selected agent                   |
-| `R`         | Sweep (bulk remove merged/gone)       |
-| `Ctrl+u`    | Scroll preview up                     |
-| `Ctrl+d`    | Scroll preview down                   |
-| `+`/`-`     | Resize preview pane                   |
-| `Enter`/`i` | Enter input mode (type to agent)      |
-| `/`         | Filter agents by name                 |
-| `j`/`k`     | Navigate up/down                      |
-| `T`         | Cycle theme                           |
-| `:`         | Open command palette                  |
-| `q`         | Quit                                  |
-| `Ctrl+c`    | Quit (works from any view)            |
+| Key         | Action                                                   |
+| ----------- | -------------------------------------------------------- |
+| `1`-`9`     | Select agent by number                                   |
+| `Tab`       | Switch to worktree view                                  |
+| `d`         | View diff (opens WIP view)                               |
+| `o`         | Open PR in browser                                       |
+| `O`         | Open PR checks in browser                                |
+| `n`         | Start or select fleet orchestrator                       |
+| `s`         | Cycle sort mode                                          |
+| `C`         | Toggle codemaxxing (project, or orchestrator on its row) |
+| `f`         | Toggle stale filter (show/hide stale)                    |
+| `a`         | Approve a waiting agent (asks first)                     |
+| `M`         | Ask the agent to merge its open PR                       |
+| `X`         | Kill selected agent                                      |
+| `R`         | Sweep (bulk remove merged/gone)                          |
+| `Ctrl+u`    | Scroll preview up                                        |
+| `Ctrl+d`    | Scroll preview down                                      |
+| `+`/`-`     | Resize preview pane                                      |
+| `Enter`/`i` | Enter input mode (type to agent)                         |
+| `/`         | Filter agents by name                                    |
+| `j`/`k`     | Navigate up/down                                         |
+| `T`         | Cycle theme                                              |
+| `:`         | Open command palette                                     |
+| `q`         | Quit                                                     |
+| `Ctrl+c`    | Quit (works from any view)                               |
 
 The dashboard never switches your multiplexer to another window. Watch and talk to agents through the preview pane, and quit with `q` when you are done. On a [remote agent](/guide/remote/) that has no local window, `Enter` opens one in the background.
 
@@ -91,6 +91,7 @@ The dashboard never switches your multiplexer to another window. Watch and talk 
 | `c`      | Close mux window (keeps worktree)  |
 | `R`      | Sweep (bulk remove merged/gone)    |
 | `s`      | Cycle sort mode                    |
+| `C`      | Toggle codemaxxing (project)       |
 | `p`      | Switch project                     |
 | `/`      | Filter worktrees by name/branch    |
 | `j`/`k`  | Navigate up/down                   |
@@ -123,6 +124,13 @@ the filters. An orchestrator that exited keeps its agents under an `(exited)`
 heading until the last one is gone, and one that has not reported a status yet
 shows as `(not reporting yet)`. Agents with no known orchestrator are listed
 last. Without any orchestrator the view is a flat list.
+
+Press `C` (or click `C Codemaxxing` in the footer) on an orchestrator's header
+row to toggle codemaxxing for that orchestrator, or press `Tab` in the `n`
+launch picker to start it with codemaxxing enabled. An orchestrator with
+codemaxxing enabled displays a `⚡` badge next to its window name and passes
+codemaxxing to every agent it adds, regardless of per-project settings. Toggling
+a running orchestrator affects new agents only and never restarts running ones.
 
 ## Mouse controls
 
@@ -201,10 +209,6 @@ Your sort preference persists across dashboard sessions. To change the default u
 dashboard:
   sort_mode: recency # priority (default), project, recency, natural
 ```
-
-## Session filter
-
-Press `F` to toggle the session filter. When active, only agents in the current session are shown. This is useful for session-per-project workflows where each session maps to a repository. You can also start the dashboard with `--session` to default to session filtering. The preference persists across sessions.
 
 ## Workmux-only agents
 
