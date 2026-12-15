@@ -613,6 +613,11 @@ impl App {
             return;
         };
         let ids = self.mux.orchestrator_window_ids();
+        // Without the window-to-orchestrator map (non-tmux backends) a busy
+        // worker can't be tied to its orchestrator, so nothing is pruned.
+        if ids.is_empty() {
+            return;
+        }
         let base = self.config.orchestrator.window_name();
         let candidates = |active_pane: Option<&str>| -> Vec<String> {
             orchestrator_lifecycle::prune_candidates(
