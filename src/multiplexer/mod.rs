@@ -300,6 +300,20 @@ pub trait Multiplexer: Send + Sync {
         false
     }
 
+    /// Turn codemaxxing on or off for the orchestrator window of `pane_id`.
+    fn set_orchestrator_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
+        let _ = (pane_id, enabled);
+        anyhow::bail!(
+            "Orchestrator codemaxxing is not supported on {}",
+            self.name()
+        )
+    }
+
+    /// Ids of the orchestrator windows with codemaxxing on.
+    fn codemaxxing_orchestrator_ids(&self) -> HashSet<String> {
+        HashSet::new()
+    }
+
     /// Whether the window holding `pane_id` was created by workmux (carries an
     /// ownership token). Backends without window ownership report true.
     fn pane_window_owned(&self, pane_id: &str) -> bool {

@@ -651,6 +651,11 @@ fn input_footer_target(start: u16, column: u16, exit_key: &str) -> MouseTarget {
 }
 
 fn agent_footer_items(app: &App) -> Vec<FooterItem> {
+    let codemaxxing = if app.selection_codemaxxing() {
+        "on"
+    } else {
+        "off"
+    };
     let stale = if app.hide_stale { "hidden" } else { "shown" };
     let mut items = vec![
         FooterItem::action("i Input", Action::EnterInputMode),
@@ -663,8 +668,8 @@ fn agent_footer_items(app: &App) -> Vec<FooterItem> {
             Action::CycleSortMode,
         ),
         FooterItem::action(
-            format!("F Scope ({})", app.scope_mode.label()),
-            Action::ToggleScopeFilter,
+            format!("C Codemaxxing ({codemaxxing})"),
+            Action::ToggleCodemaxxing,
         ),
         FooterItem::action(format!("f Stale ({stale})"), Action::ToggleStaleFilter),
     ];
@@ -682,6 +687,11 @@ fn agent_footer_items(app: &App) -> Vec<FooterItem> {
 }
 
 fn worktree_footer_items(app: &App) -> Vec<FooterItem> {
+    let codemaxxing = if app.selection_codemaxxing() {
+        "on"
+    } else {
+        "off"
+    };
     let mut items = vec![
         FooterItem::action("a Add", Action::AddWorktree),
         FooterItem::action("r Remove", Action::RemoveSelectedWorktree),
@@ -692,6 +702,10 @@ fn worktree_footer_items(app: &App) -> Vec<FooterItem> {
         FooterItem::action(
             format!("s Sort ({})", app.worktree_sort_mode.label()),
             Action::CycleWorktreeSortMode,
+        ),
+        FooterItem::action(
+            format!("C Codemaxxing ({codemaxxing})"),
+            Action::ToggleCodemaxxing,
         ),
         FooterItem::action("p Project", Action::ShowProjectPicker),
     ];
@@ -1128,7 +1142,7 @@ mod tests {
             FooterItem::action("n Orchestrator", Action::LaunchOrchestrator),
             FooterItem::label("1-9 Select"),
             FooterItem::action("s Sort (priority)", Action::CycleSortMode),
-            FooterItem::action("F Scope (all)", Action::ToggleScopeFilter),
+            FooterItem::action("C Codemaxxing (off)", Action::ToggleCodemaxxing),
             FooterItem::action("f Stale (shown)", Action::ToggleStaleFilter),
             FooterItem::action("Tab Worktrees", Action::SwitchTab),
             FooterItem::action("q Quit", Action::Quit),
@@ -1171,9 +1185,47 @@ mod tests {
             tip_target(80, 2 + 13 + 3),
             MouseTarget::Action(Action::Quit)
         );
-        // At 120 columns Select, Sort, Scope and Stale give way; Tab follows Orchestrator.
+        // At 120 columns Select, Sort, Codemaxxing and Stale give way; Tab follows Orchestrator.
         let tab = 2 + 7 + 3 + 6 + 3 + 4 + 3 + 14 + 3;
         assert_eq!(tip_target(120, tab), MouseTarget::Action(Action::SwitchTab));
+    }
+
+    #[test]
+    fn clicking_codemaxxing_footer_item_dispatches_toggle() {
+        let items = agent_items();
+        // Leading 2 spaces + 6 items before Codemaxxing, each separated by ` │ ` (3 cols).
+        let codemaxxing_start = 2 + 7 + 3 + 6 + 3 + 4 + 3 + 14 + 3 + 10 + 3 + 17 + 3;
+        assert_eq!(
+            footer_target_at(2, codemaxxing_start, &items),
+            MouseTarget::Action(Action::ToggleCodemaxxing)
+        );
+        assert_eq!(
+            footer_target_at(
+                2,
+                codemaxxing_start + "C Codemaxxing (off)".len() as u16 - 1,
+                &items
+            ),
+            MouseTarget::Action(Action::ToggleCodemaxxing)
+        );
+
+        let worktree_items = vec![
+            FooterItem::action("a Add", Action::AddWorktree),
+            FooterItem::action("r Remove", Action::RemoveSelectedWorktree),
+            FooterItem::action("R Sweep", Action::StartSweep),
+            FooterItem::action("c Close", Action::CloseSelectedWorktreeWindow),
+            FooterItem::action("o PR", Action::OpenPr),
+            FooterItem::label("1-9 Select"),
+            FooterItem::action("s Sort (natural)", Action::CycleWorktreeSortMode),
+            FooterItem::action("C Codemaxxing (on)", Action::ToggleCodemaxxing),
+            FooterItem::action("p Project", Action::ShowProjectPicker),
+            FooterItem::action("Tab Agents", Action::SwitchTab),
+            FooterItem::action("q Quit", Action::Quit),
+        ];
+        let wt_start = 2 + 5 + 3 + 8 + 3 + 7 + 3 + 7 + 3 + 4 + 3 + 10 + 3 + 16 + 3;
+        assert_eq!(
+            footer_target_at(2, wt_start, &worktree_items),
+            MouseTarget::Action(Action::ToggleCodemaxxing)
+        );
     }
 
     #[test]

@@ -21,6 +21,7 @@ workmux orchestrator [options]
 | `--dir <PATH>`     | Working directory for the tmux window (default: current directory)                 |
 | `--new`            | Start another orchestrator even if one is running                                  |
 | `--name <NAME>`    | Focus or start the orchestrator in window `<window_name>-<NAME>`                   |
+| `--codemaxxing`    | Enable codemaxxing for this orchestrator and every agent it adds                   |
 | `--dry-run`        | Print the window it would focus or create, and the command, without changing tmux  |
 
 ## Behavior
@@ -30,7 +31,19 @@ workmux orchestrator [options]
 - `--new` starts another one in the first free window of `orchestrator`, `orchestrator-2`, `orchestrator-3`, and so on.
 - `--name <NAME>` focuses the orchestrator in `orchestrator-<NAME>`, or starts it there. Names use letters, digits, `-` and `_`.
 - A new window is created in the current session with `@workmux_token` set (so `track_agents: workmux-only` shows it), an `@workmux_orchestrator` id, and `@workmux_label` set to `orchestrator · <harness>/<model>` (the window name replaces `orchestrator` for the others).
-- From `workmux dashboard`, `n` opens the 3-step picker modal (`harness` -> `model` -> `effort`) when none is running. Otherwise it lists the running orchestrators, plus "New orchestrator". Either way the dashboard stays open in input mode on the orchestrator, and your tmux client is not switched.
+- From `workmux dashboard`, `n` opens the 3-step picker modal (`harness` -> `model` -> `effort`) when none is running (press `Tab` in any step to toggle codemaxxing). Otherwise it lists the running orchestrators, plus "New orchestrator". Either way the dashboard stays open in input mode on the orchestrator, and your tmux client is not switched.
+
+## Codemaxxing
+
+Pass `--codemaxxing` to launch the orchestrator with its harness's skip-permissions flag and mark its tmux window (`@workmux_orchestrator_codemaxxing`). Every agent added from that orchestrator (or from its workers) inherits codemaxxing regardless of each project's `.workmux.yaml`. If `--codemaxxing` focuses an already-running orchestrator, it enables inheritance for new agents without restarting the running orchestrator.
+
+To toggle or inspect codemaxxing on a running orchestrator without launching a new one:
+
+```bash
+workmux codemaxxing on --orchestrator [NAME]
+workmux codemaxxing off --orchestrator [NAME]
+workmux codemaxxing status --orchestrator [NAME]
+```
 
 ## Agents belong to the orchestrator that added them
 
@@ -42,6 +55,7 @@ When `workmux add` runs inside an orchestrator window, the new window records th
 workmux orchestrator
 workmux orchestrator --new
 workmux orchestrator --name docs
+workmux orchestrator --codemaxxing
 workmux orchestrator --harness agy --model gemini-4-neon-high --effort medium
 workmux orchestrator --harness opencode --dir ~/src/my-project
 workmux orchestrator --dry-run

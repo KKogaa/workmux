@@ -1802,7 +1802,8 @@ Useful for monitoring multiple parallel agents and talking to them.
   the agent list.
 - `-P, --preview-size <10-90>`: Set preview pane size as percentage (larger =
   more preview, less table). Default: 60.
-- `-s, --session`: Filter to only show agents in the current session. Useful for
+- `-s, --session`: Filter to only show agents in the current session (not
+  persisted; the dashboard shows all sessions by default). Useful for
   session-per-project workflows where each session maps to a different
   repository.
 - `-t, --tab <agents|worktrees>`: Open directly on the specified tab.
@@ -1825,7 +1826,7 @@ Useful for monitoring multiple parallel agents and talking to them.
 | `n`       | Start or select fleet orchestrator      |
 | `s`       | Cycle sort mode                         |
 | `/`       | Filter agents by name                   |
-| `F`       | Toggle session filter                   |
+| `C`       | Toggle codemaxxing (project or orchestrator) |
 | `f`       | Toggle stale filter (show/hide stale)   |
 | `Ctrl+u`  | Scroll preview up                       |
 | `Ctrl+d`  | Scroll preview down                     |
@@ -1879,13 +1880,6 @@ Press `s` to cycle through sort modes:
 - **Natural**: Original tmux order (by pane creation)
 
 Your sort preference persists in the tmux session.
-
-#### Session filter
-
-Press `F` to toggle the session filter. When active, only agents in the current
-session are shown. This is useful for session-per-project workflows where each
-session maps to a repository. You can also start the dashboard with `--session`
-to default to session filtering. The preference persists across sessions.
 
 #### Name filter
 
@@ -2490,8 +2484,32 @@ workmux codemaxxing status  # check current project setting
 ```
 
 Or press `C` in `workmux dashboard` (on the Agents or Worktrees tab) to toggle
-it for the selected project. Toggling only affects agents launched afterwards;
-already-running agents are not restarted.
+it for the selected project — or for an orchestrator when its header row is
+selected. Toggling only affects agents launched afterwards; already-running
+agents are not restarted.
+
+### Enabling per orchestrator
+
+Codemaxxing can also be enabled at the orchestrator level so it applies to the
+orchestrator itself and every agent it adds (regardless of each project's
+`.workmux.yaml`):
+
+```bash
+# Start an orchestrator with codemaxxing enabled
+workmux orchestrator --codemaxxing
+
+# Toggle or check codemaxxing on a running orchestrator
+workmux codemaxxing on --orchestrator [NAME]
+workmux codemaxxing off --orchestrator [NAME]
+workmux codemaxxing status --orchestrator [NAME]
+```
+
+You can also toggle codemaxxing in the dashboard's orchestrator launch picker
+(`n`) with `Tab`, or press `C` (or click `C Codemaxxing` in the footer) while
+an orchestrator's row is selected. Turning it on for a running orchestrator
+causes new agents it creates to inherit codemaxxing without restarting the
+orchestrator or existing agents; turning it off stops inheritance for future
+agents.
 
 For a single worker in a project where codemaxxing is off:
 
@@ -2500,8 +2518,10 @@ workmux add feat/my-task --codemaxxing
 ```
 
 Agents without a known skip-permissions flag launch unchanged with a one-line
-warning. Active codemaxxing projects and agents launched with the flag display a
-`⚡` badge in the dashboard, sidebar, `workmux status`, and `workmux list`.
+warning (orchestrators without a skip-permissions flag still pass inheritance
+to their agents). Active codemaxxing projects, orchestrators, and agents
+launched with the flag display a `⚡` badge in the dashboard, sidebar,
+`workmux status`, and `workmux list`.
 
 ## Session mode
 

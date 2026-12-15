@@ -663,7 +663,12 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             let (worktree_name, is_main) = app.extract_worktree_name(agent);
             // An orchestrator row is named after its window, its agents sit below it.
             let (worktree_name, is_main) = if app.layout.headers.contains(&agent.pane_id) {
-                (agent.window_name.clone(), false)
+                let name = if app.is_orchestrator_codemaxxing(&agent.pane_id) {
+                    format!("{} ⚡", agent.window_name)
+                } else {
+                    agent.window_name.clone()
+                };
+                (name, false)
             } else if app.layout.members.contains(&agent.pane_id) {
                 (format!("└ {worktree_name}"), is_main)
             } else {
@@ -1338,9 +1343,10 @@ fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
     let active_style = Style::default().fg(p.info);
 
     let sort = app.sort_mode.label();
-    let scope = app.scope_mode.label();
+    let codemaxxing_on = app.selection_codemaxxing();
+    let codemaxxing = if codemaxxing_on { "on" } else { "off" };
+    let codemaxxing_style = Style::default().fg(p.warning);
     let stale = if app.hide_stale { "hidden" } else { "shown" };
-    let scope_active = scope != "all";
     let stale_active = stale == "hidden";
 
     let mut items: Vec<Vec<Span<'static>>> = vec![
@@ -1351,13 +1357,13 @@ fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
         footer_cmd("1-9", "Select", dimmed, bold_text),
         footer_toggle("s", "Sort", sort, true, dimmed, bold_text, active_style),
         footer_toggle(
-            "F",
-            "Scope",
-            scope,
-            scope_active,
+            "C",
+            "Codemaxxing",
+            codemaxxing,
+            codemaxxing_on,
             dimmed,
             bold_text,
-            active_style,
+            codemaxxing_style,
         ),
         footer_toggle(
             "f",
@@ -1399,6 +1405,9 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
     let active_style = Style::default().fg(p.accent);
 
     let sort = app.worktree_sort_mode.label();
+    let codemaxxing_on = app.selection_codemaxxing();
+    let codemaxxing = if codemaxxing_on { "on" } else { "off" };
+    let codemaxxing_style = Style::default().fg(p.warning);
 
     let mut items: Vec<Vec<Span<'static>>> = vec![
         footer_cmd("a", "Add", dimmed, bold_text),
@@ -1408,6 +1417,15 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
         footer_cmd("o", "PR", dimmed, bold_text),
         footer_cmd("1-9", "Select", dimmed, bold_text),
         footer_toggle("s", "Sort", sort, true, dimmed, bold_text, active_style),
+        footer_toggle(
+            "C",
+            "Codemaxxing",
+            codemaxxing,
+            codemaxxing_on,
+            dimmed,
+            bold_text,
+            codemaxxing_style,
+        ),
         footer_cmd("p", "Project", dimmed, bold_text),
     ];
     if !app.worktree_filter_text.is_empty() {
@@ -1825,9 +1843,18 @@ mod tests {
     /// Render the agents footer, offering the remote servers tip when `tip`
     /// is set, and return its text and whether the tip was drawn.
     fn render_agents_footer(width: u16, tip: bool) -> (String, bool) {
+        render_agents_footer_with_codemaxxing(width, tip, false)
+    }
+
+    fn render_agents_footer_with_codemaxxing(
+        width: u16,
+        tip: bool,
+        codemaxxing: bool,
+    ) -> (String, bool) {
         let p = palette();
         let dimmed = Style::default().fg(p.dimmed);
         let bold = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
+        let warning = Style::default().fg(p.warning);
         let items = vec![
             footer_cmd("i", "Input", dimmed, bold),
             footer_cmd("d", "Diff", dimmed, bold),
@@ -1835,7 +1862,15 @@ mod tests {
             footer_cmd("n", "Orchestrator", dimmed, bold),
             footer_cmd("1-9", "Select", dimmed, bold),
             footer_toggle("s", "Sort", "priority", true, dimmed, bold, dimmed),
-            footer_toggle("F", "Scope", "all", false, dimmed, bold, dimmed),
+            footer_toggle(
+                "C",
+                "Codemaxxing",
+                if codemaxxing { "on" } else { "off" },
+                codemaxxing,
+                dimmed,
+                bold,
+                warning,
+            ),
             footer_toggle("f", "Stale", "shown", false, dimmed, bold, dimmed),
             footer_cmd("Tab", "Worktrees", dimmed, bold),
             footer_cmd("q", "Quit", dimmed, bold),
@@ -1847,6 +1882,16 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer();
         ((0..width).map(|x| buffer[(x, 0)].symbol()).collect(), drawn)
+    }
+
+    #[test]
+    fn agents_footer_shows_codemaxxing_toggle_and_no_scope() {
+        let (off_line, _) = render_agents_footer_with_codemaxxing(190, false, false);
+        assert!(off_line.contains("C Codemaxxing (off)"), "{off_line:?}");
+        assert!(!off_line.contains("Scope"), "{off_line:?}");
+
+        let (on_line, _) = render_agents_footer_with_codemaxxing(190, false, true);
+        assert!(on_line.contains("C Codemaxxing (on)"), "{on_line:?}");
     }
 
     #[test]

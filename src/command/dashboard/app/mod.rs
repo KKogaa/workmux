@@ -37,7 +37,6 @@ use super::ui::theme::ThemePalette;
 
 const PR_FETCH_INTERVAL: Duration = Duration::from_secs(30);
 
-use super::scope::ScopeMode;
 use super::settings::{load_hide_stale, load_preview_size};
 use super::sort::{SortMode, WorktreeSortMode};
 
@@ -113,6 +112,8 @@ pub struct App {
     repo_keys: HashMap<PathBuf, PathBuf>,
     /// Cached per-project codemaxxing status keyed by project/worktree path.
     codemaxxing_projects: HashMap<PathBuf, bool>,
+    /// Orchestrator window ids that currently have codemaxxing enabled.
+    codemaxxing_orchestrators: HashSet<String>,
     /// Frame counter for spinner animation (increments each tick)
     pub spinner_frame: u8,
     /// Whether to hide stale agents from the list
@@ -129,8 +130,8 @@ pub struct App {
     pub theme_mode: crate::config::ThemeMode,
     /// Path to the project config file (for persisting theme changes)
     config_path: Option<PathBuf>,
-    /// Dashboard scope filter mode (All or Session)
-    pub scope_mode: ScopeMode,
+    /// Show only agents from the launch session (`dashboard --session`)
+    pub session_only: bool,
     /// Session name at launch time (for session scope filtering)
     launch_session: Option<String>,
     /// Whether the filter input is active (accepting keystrokes)
@@ -253,11 +254,6 @@ impl App {
                 .map(SortMode::parse)
                 .unwrap_or_default(),
         );
-        let scope_mode = if cli_session_filter {
-            ScopeMode::Session
-        } else {
-            ScopeMode::load()
-        };
         let launch_session = match &initial_snapshot {
             Some((live_panes, _)) => mux.client_session_from(live_panes),
             None => mux.client_session(),
@@ -312,6 +308,7 @@ impl App {
             repo_roots: HashMap::new(),
             repo_keys: HashMap::new(),
             codemaxxing_projects: HashMap::new(),
+            codemaxxing_orchestrators: HashSet::new(),
             spinner_frame: 0,
             hide_stale,
             show_help: false,
@@ -320,7 +317,7 @@ impl App {
             scheme,
             theme_mode,
             config_path,
-            scope_mode,
+            session_only: cli_session_filter,
             launch_session,
             filter_active: false,
             filter_text: String::new(),
@@ -489,8 +486,9 @@ impl App {
         self.refresh_orchestrators();
 
         // Apply session scope filter after caching repo roots
-        self.scope_mode
-            .retain_agents(&mut self.all_agents, self.launch_session.as_deref());
+        if self.session_only {
+            agents::retain_session(&mut self.all_agents, self.launch_session.as_deref());
+        }
 
         // Trigger background git status fetch every 5 seconds
         if self.last_git_fetch.elapsed() >= Duration::from_secs(5) {
@@ -547,6 +545,17 @@ impl App {
             })
             .cloned()
             .collect();
+        self.codemaxxing_orchestrators = self.mux.codemaxxing_orchestrator_ids();
+    }
+
+    pub fn is_orchestrator_codemaxxing(&self, pane_id: &str) -> bool {
+        self.orchestrator_windows.iter().any(|window| {
+            window.panes.iter().any(|p| p == pane_id)
+                && window
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| self.codemaxxing_orchestrators.contains(id))
+        })
     }
 
     pub fn is_project_codemaxxing(&self, path: &std::path::Path) -> bool {
@@ -614,66 +623,98 @@ impl App {
         }
     }
 
+    fn codemaxxing_target(&self) -> Result<CodemaxxingTarget, &'static str> {
+        let selected_worktree = self
+            .worktree_table_state
+            .selected()
+            .and_then(|idx| self.worktrees.get(idx))
+            .map(|wt| wt.path.as_path());
+        let selected_agent = self
+            .table_state
+            .selected()
+            .and_then(|idx| self.agents.get(idx));
+        resolve_codemaxxing_target(
+            self.active_tab,
+            selected_worktree,
+            self.worktree_project_override
+                .as_ref()
+                .map(|(_, path)| path.as_path()),
+            selected_agent,
+            self.current_worktree.as_deref(),
+            |pane_id| self.layout.headers.contains(pane_id),
+            |pane_id| self.is_orchestrator_codemaxxing(pane_id),
+            |path| self.is_project_codemaxxing(path),
+        )
+    }
+
+    pub fn selection_codemaxxing(&self) -> bool {
+        match self.codemaxxing_target() {
+            Ok(CodemaxxingTarget::Orchestrator { enabled, .. })
+            | Ok(CodemaxxingTarget::Project { enabled, .. }) => enabled,
+            Err(_) => false,
+        }
+    }
+
     pub fn toggle_codemaxxing(&mut self) {
-        let target_path = match self.active_tab {
-            DashboardTab::Worktrees => self
-                .worktree_table_state
-                .selected()
-                .and_then(|idx| self.worktrees.get(idx))
-                .map(|wt| wt.path.clone())
-                .or_else(|| {
-                    self.worktree_project_override
-                        .as_ref()
-                        .map(|(_, path)| path.clone())
-                })
-                .or_else(|| self.current_worktree.clone()),
-            DashboardTab::Agents => match self
-                .table_state
-                .selected()
-                .and_then(|idx| self.agents.get(idx))
-            {
-                Some(agent) if agent.remote.is_some() => {
-                    self.status_message = Some((
-                        "Codemaxxing toggle is not supported for remote agents".to_string(),
-                        std::time::Instant::now(),
-                    ));
-                    return;
-                }
-                Some(agent) => Some(agent.path.clone()),
-                None => self.current_worktree.clone(),
-            },
-            DashboardTab::Usage | DashboardTab::Costs => return,
-        };
-
-        let Some(target_path) = target_path else {
-            self.status_message = Some((
-                "No local project selected to toggle codemaxxing".to_string(),
-                std::time::Instant::now(),
-            ));
+        if matches!(self.active_tab, DashboardTab::Usage | DashboardTab::Costs) {
             return;
+        }
+        let target = match self.codemaxxing_target() {
+            Ok(target) => target,
+            Err(msg) => {
+                self.status_message = Some((msg.to_string(), std::time::Instant::now()));
+                return;
+            }
         };
+        let msg = self
+            .apply_codemaxxing_toggle(target)
+            .unwrap_or_else(|err| format!("Failed to toggle codemaxxing: {err}"));
+        self.status_message = Some((msg, std::time::Instant::now()));
+    }
 
-        let currently_enabled = crate::config::project_codemaxxing_enabled(&target_path);
-        let next = !currently_enabled;
-        match crate::config::set_project_codemaxxing(&target_path, next) {
-            Ok(_) => {
-                let project = super::agent::extract_project_name(&target_path);
-                self.refresh_codemaxxing_projects();
-                let msg = if next {
-                    format!(
-                        "⚡ Codemaxxing ON for {project} (new agents only; running agents unchanged)"
-                    )
-                } else {
-                    format!("Codemaxxing OFF for {project} (running agents unchanged)")
-                };
-                self.status_message = Some((msg, std::time::Instant::now()));
-            }
-            Err(err) => {
-                self.status_message = Some((
-                    format!("Failed to toggle codemaxxing: {err}"),
-                    std::time::Instant::now(),
-                ));
-            }
+    fn apply_codemaxxing_toggle(&mut self, target: CodemaxxingTarget) -> Result<String> {
+        match target {
+            CodemaxxingTarget::Orchestrator {
+                pane_id,
+                window,
+                enabled,
+            } => self.toggle_orchestrator_codemaxxing(&pane_id, &window, !enabled),
+            CodemaxxingTarget::Project { path, .. } => self.toggle_project_codemaxxing(&path),
+        }
+    }
+
+    fn toggle_orchestrator_codemaxxing(
+        &mut self,
+        pane_id: &str,
+        window: &str,
+        next: bool,
+    ) -> Result<String> {
+        crate::command::orchestrator::set_codemaxxing(self.mux.as_ref(), pane_id, next)?;
+        self.refresh_orchestrators();
+        if next {
+            Ok(format!(
+                "⚡ Codemaxxing ON for {window}: new agents skip permissions; the orchestrator keeps its current mode"
+            ))
+        } else {
+            Ok(format!(
+                "Codemaxxing OFF for {window}: new agents follow project settings; the orchestrator keeps its current mode"
+            ))
+        }
+    }
+
+    fn toggle_project_codemaxxing(&mut self, target_path: &std::path::Path) -> Result<String> {
+        let next = !crate::config::project_codemaxxing_enabled(target_path);
+        crate::config::set_project_codemaxxing(target_path, next)?;
+        let project = super::agent::extract_project_name(target_path);
+        self.refresh_codemaxxing_projects();
+        if next {
+            Ok(format!(
+                "⚡ Codemaxxing ON for {project} (new agents only; running agents unchanged)"
+            ))
+        } else {
+            Ok(format!(
+                "Codemaxxing OFF for {project} (running agents unchanged)"
+            ))
         }
     }
 
@@ -734,4 +775,191 @@ fn load_sleeping_pane_ids(mux: &dyn Multiplexer) -> HashSet<String> {
         .flatten()
         .map(|value| value.split_whitespace().map(str::to_string).collect())
         .unwrap_or_default()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CodemaxxingTarget {
+    Orchestrator {
+        pane_id: String,
+        window: String,
+        enabled: bool,
+    },
+    Project {
+        path: PathBuf,
+        enabled: bool,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_codemaxxing_target(
+    active_tab: DashboardTab,
+    selected_worktree: Option<&std::path::Path>,
+    worktree_project_override: Option<&std::path::Path>,
+    selected_agent: Option<&AgentPane>,
+    current_worktree: Option<&std::path::Path>,
+    is_header: impl FnOnce(&str) -> bool,
+    is_orchestrator_on: impl FnOnce(&str) -> bool,
+    is_project_on: impl FnOnce(&std::path::Path) -> bool,
+) -> Result<CodemaxxingTarget, &'static str> {
+    match active_tab {
+        DashboardTab::Worktrees => {
+            let path = selected_worktree
+                .or(worktree_project_override)
+                .or(current_worktree)
+                .ok_or("No local project selected to toggle codemaxxing")?
+                .to_path_buf();
+            let enabled = is_project_on(&path);
+            Ok(CodemaxxingTarget::Project { path, enabled })
+        }
+        DashboardTab::Agents => resolve_agent_codemaxxing_target(
+            selected_agent,
+            current_worktree,
+            is_header,
+            is_orchestrator_on,
+            is_project_on,
+        ),
+        DashboardTab::Usage | DashboardTab::Costs => Err(""),
+    }
+}
+
+fn resolve_agent_codemaxxing_target(
+    selected_agent: Option<&AgentPane>,
+    current_worktree: Option<&std::path::Path>,
+    is_header: impl FnOnce(&str) -> bool,
+    is_orchestrator_on: impl FnOnce(&str) -> bool,
+    is_project_on: impl FnOnce(&std::path::Path) -> bool,
+) -> Result<CodemaxxingTarget, &'static str> {
+    let Some(agent) = selected_agent else {
+        let path = current_worktree
+            .ok_or("No local project selected to toggle codemaxxing")?
+            .to_path_buf();
+        let enabled = is_project_on(&path);
+        return Ok(CodemaxxingTarget::Project { path, enabled });
+    };
+    if agent.remote.is_some() {
+        return Err("Codemaxxing toggle is not supported for remote agents");
+    }
+    if is_header(&agent.pane_id) {
+        return Ok(CodemaxxingTarget::Orchestrator {
+            pane_id: agent.pane_id.clone(),
+            window: agent.window_name.clone(),
+            enabled: is_orchestrator_on(&agent.pane_id),
+        });
+    }
+    let enabled = is_project_on(&agent.path);
+    Ok(CodemaxxingTarget::Project {
+        path: agent.path.clone(),
+        enabled,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_agent(pane_id: &str, window: &str, path: &str) -> AgentPane {
+        AgentPane {
+            parent: None,
+            waiting_reason: None,
+            label: None,
+            codemaxxing: false,
+            session: "main".to_string(),
+            window_name: window.to_string(),
+            pane_id: pane_id.to_string(),
+            window_id: "@1".to_string(),
+            window_index: Some(1),
+            path: PathBuf::from(path),
+            pane_title: None,
+            status: None,
+            status_ts: None,
+            activity_ts: None,
+            updated_ts: None,
+            window_cmd: None,
+            agent_command: None,
+            agent_kind: None,
+            prompt: None,
+            remote: None,
+        }
+    }
+
+    #[test]
+    fn selection_codemaxxing_reads_orchestrator_on_header_and_project_elsewhere() {
+        let orch = test_agent("%1", "orchestrator", "/tmp/orch-repo");
+        let worker = test_agent("%2", "wm-feat", "/tmp/agent-repo");
+        let worktree = PathBuf::from("/tmp/agent-repo");
+
+        let header_on = resolve_codemaxxing_target(
+            DashboardTab::Agents,
+            None,
+            None,
+            Some(&orch),
+            None,
+            |p| p == "%1",
+            |p| p == "%1",
+            |_| false,
+        );
+        assert_eq!(
+            header_on,
+            Ok(CodemaxxingTarget::Orchestrator {
+                pane_id: "%1".into(),
+                window: "orchestrator".into(),
+                enabled: true,
+            })
+        );
+
+        let header_off = resolve_codemaxxing_target(
+            DashboardTab::Agents,
+            None,
+            None,
+            Some(&orch),
+            None,
+            |p| p == "%1",
+            |_| false,
+            |_| true,
+        );
+        assert_eq!(
+            header_off,
+            Ok(CodemaxxingTarget::Orchestrator {
+                pane_id: "%1".into(),
+                window: "orchestrator".into(),
+                enabled: false,
+            })
+        );
+
+        let worker_target = resolve_codemaxxing_target(
+            DashboardTab::Agents,
+            None,
+            None,
+            Some(&worker),
+            None,
+            |p| p == "%1",
+            |_| false,
+            |p| p == std::path::Path::new("/tmp/agent-repo"),
+        );
+        assert_eq!(
+            worker_target,
+            Ok(CodemaxxingTarget::Project {
+                path: worktree.clone(),
+                enabled: true,
+            })
+        );
+
+        let wt_target = resolve_codemaxxing_target(
+            DashboardTab::Worktrees,
+            Some(&worktree),
+            None,
+            None,
+            None,
+            |_| false,
+            |_| false,
+            |p| p == std::path::Path::new("/tmp/agent-repo"),
+        );
+        assert_eq!(
+            wt_target,
+            Ok(CodemaxxingTarget::Project {
+                path: worktree,
+                enabled: true,
+            })
+        );
+    }
 }

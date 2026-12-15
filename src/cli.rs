@@ -865,6 +865,10 @@ enum Commands {
         #[arg(long)]
         name: Option<String>,
 
+        /// Enable codemaxxing for this orchestrator and every agent it adds
+        #[arg(long)]
+        codemaxxing: bool,
+
         /// Print the resolved window, directory, and command without changing tmux
         #[arg(long)]
         dry_run: bool,
@@ -1581,8 +1585,18 @@ pub fn run() -> Result<()> {
             dir,
             new,
             name,
+            codemaxxing,
             dry_run,
-        } => command::orchestrator::run(harness, model, effort, dir, new, name, dry_run),
+        } => command::orchestrator::run(command::orchestrator::OrchestratorRunOptions {
+            harness,
+            model,
+            effort,
+            dir,
+            new,
+            name,
+            codemaxxing,
+            dry_run,
+        }),
         Commands::Costs { by, window, json } => command::costs::run(by, window, json),
         Commands::Codemaxxing(args) => command::codemaxxing::run(args),
         Commands::Config(args) => command::config::run(args),

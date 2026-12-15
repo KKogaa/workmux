@@ -1276,10 +1276,30 @@ pub fn render_orchestrator_picker(f: &mut Frame, app: &App) {
     }
 
     lines.push(Line::from(""));
+    let codemaxxing_line = if picker.codemaxxing {
+        Line::from(vec![
+            Span::styled(" ⚡ Codemaxxing: ", Style::default().fg(palette.warning)),
+            Span::styled(
+                "ON (orchestrator + new agents)",
+                Style::default()
+                    .fg(palette.warning)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(" Codemaxxing: ", Style::default().fg(palette.dimmed)),
+            Span::styled("off", Style::default().fg(palette.dimmed)),
+        ])
+    };
+    lines.push(codemaxxing_line);
+
+    lines.push(Line::from(""));
     lines.push(render_modal_footer_row(
         palette,
         &[
             ("Enter", orchestrator_confirm_label(picker)),
+            ("Tab", " codemaxxing"),
             ("Esc", " cancel"),
         ],
     ));

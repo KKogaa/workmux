@@ -611,11 +611,14 @@ pub fn run(
     options.focus_window = !setup.background;
     options.open_if_exists = setup.open_if_exists;
     options.label = setup.label.clone();
-    options.parent = crate::command::orchestrator::caller_orchestrator(
-        create_backend(detect_backend()).as_ref(),
-        &initial_config,
-    );
-    options.codemaxxing = setup.codemaxxing;
+    let mux = create_backend(detect_backend());
+    options.parent =
+        crate::command::orchestrator::caller_orchestrator(mux.as_ref(), &initial_config);
+    options.codemaxxing = setup.codemaxxing
+        || crate::command::orchestrator::inherits_codemaxxing(
+            mux.as_ref(),
+            options.parent.as_ref(),
+        );
     options.run_meta = crate::costs::RunMetaOverrides::from_pairs(&setup.meta)?;
     if let Some(run_id) = options.run_meta.run_id.as_deref() {
         crate::costs::RunLedger::open_default()?.ensure_unused_id(run_id)?;

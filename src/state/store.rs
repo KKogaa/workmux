@@ -2140,7 +2140,6 @@ mod tests {
             hide_stale: true,
             preview_size: Some(30),
             last_pane_id: Some("%5".to_string()),
-            dashboard_scope: Some("session".to_string()),
             worktree_sort_mode: Some("age".to_string()),
             last_done_cycle: None,
             sidebar_layout: None,
@@ -2187,6 +2186,10 @@ mod tests {
         assert_eq!(loaded.sidebar_width, Some(42));
         assert_eq!(loaded.sidebar_height, None);
         assert_eq!(loaded.last_pane_id.as_deref(), Some("%5"));
+
+        store.save_settings(&loaded).unwrap();
+        let saved = fs::read_to_string(store.settings_path()).unwrap();
+        assert!(!saved.contains("dashboard_scope"));
     }
 
     #[test]
