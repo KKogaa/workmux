@@ -10,6 +10,7 @@ use ratatui::{
 };
 use std::collections::{BTreeMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
+use unicode_width::UnicodeWidthStr;
 
 use crate::agent_display::strip_oc_title_prefix;
 use crate::config::AgentColumn;
@@ -973,42 +974,77 @@ fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
     app.preview_height = inner_area.height;
 
     // Get preview content or show placeholder
-    let (text, line_count) = match (&app.preview, selected_agent) {
+    let text = match (&app.preview, selected_agent) {
         (Some(preview), Some(_)) => {
             let trimmed = preview.trim_end();
             if trimmed.is_empty() {
-                (Text::raw("(empty output)"), 1u16)
+                Text::raw("(empty output)")
             } else {
                 // Parse ANSI escape sequences to get colored text
-                match trimmed.into_text() {
-                    Ok(text) => {
-                        let count = text.lines.len() as u16;
-                        (text, count)
-                    }
-                    Err(_) => {
-                        // Fallback: strip ANSI escapes to prevent raw control
-                        // sequences from corrupting the terminal display
-                        let safe = super::super::ansi::strip_ansi_escapes(trimmed);
-                        let count = safe.lines().count() as u16;
-                        (Text::raw(safe), count)
-                    }
-                }
+                // Fallback: strip ANSI escapes to prevent raw control
+                // sequences from corrupting the terminal display
+                trimmed
+                    .into_text()
+                    .unwrap_or_else(|_| Text::raw(super::super::ansi::strip_ansi_escapes(trimmed)))
             }
         }
-        (None, Some(_)) => (Text::raw("(pane not available)"), 1),
-        (_, None) => (Text::raw("(no agent selected)"), 1),
+        (None, Some(_)) => Text::raw("(pane not available)"),
+        (_, None) => Text::raw("(no agent selected)"),
     };
 
     // Update line count for scroll calculations
-    app.preview_line_count = line_count;
+    app.preview_line_count = render_preview_text(f, area, block, text, app.preview_scroll);
+}
 
-    // Calculate scroll offset: use manual scroll if set, otherwise auto-scroll to bottom
-    let max_scroll = line_count.saturating_sub(inner_area.height);
-    let scroll_offset = app.preview_scroll.unwrap_or(max_scroll);
+/// Draws the preview text and returns its number of rows.
+fn render_preview_text(
+    f: &mut Frame,
+    area: Rect,
+    block: Block,
+    text: Text,
+    manual_scroll: Option<u16>,
+) -> u16 {
+    let inner = block.inner(area);
+    let mut rows: Vec<Line> = text
+        .lines
+        .iter()
+        .flat_map(|line| wrap_line(line, inner.width.into()))
+        .collect();
+    // Scroll offsets are u16: keep the newest rows
+    rows.drain(..rows.len().saturating_sub(u16::MAX.into()));
+    let line_count = rows.len() as u16;
 
-    let paragraph = Paragraph::new(text).block(block).scroll((scroll_offset, 0));
+    // Use manual scroll if set, otherwise auto-scroll to bottom
+    let max_scroll = line_count.saturating_sub(inner.height);
+    let scroll_offset = manual_scroll.map_or(max_scroll, |scroll| scroll.min(max_scroll));
+
+    let paragraph = Paragraph::new(rows).block(block).scroll((scroll_offset, 0));
 
     f.render_widget(paragraph, area);
+    line_count
+}
+
+/// Splits a line wider than `width` columns at character boundaries, as tmux does.
+fn wrap_line(line: &Line, width: usize) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
+    let mut row = Line::default();
+    let mut used = 0;
+    for grapheme in line.styled_graphemes(Style::default()) {
+        let columns = grapheme.symbol.width();
+        if used + columns > width && used > 0 {
+            rows.push(std::mem::take(&mut row));
+            used = 0;
+        }
+        used += columns;
+        match row.spans.last_mut() {
+            Some(span) if span.style == grapheme.style => {
+                span.content.to_mut().push_str(grapheme.symbol);
+            }
+            _ => row.push_span(Span::styled(grapheme.symbol.to_owned(), grapheme.style)),
+        }
+    }
+    rows.push(row);
+    rows
 }
 
 // ── Footer rendering ────────────────────────────────────────────
@@ -1337,6 +1373,76 @@ mod tests {
             waiting_reason: reason.map(str::to_string),
             remote: None,
         }
+    }
+
+    fn render_preview_rows(
+        ansi: &str,
+        width: u16,
+        height: u16,
+        scroll: Option<u16>,
+    ) -> (u16, Vec<String>, ratatui::buffer::Buffer) {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut line_count = 0;
+        terminal
+            .draw(|f| {
+                let text = ansi.into_text().unwrap();
+                line_count = render_preview_text(f, f.area(), Block::bordered(), text, scroll);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let rows = (1..height - 1)
+            .map(|y| (1..width - 1).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        (line_count, rows, buffer)
+    }
+
+    #[test]
+    fn preview_wraps_long_lines_keeping_indent_and_styles() {
+        let (count, rows, buffer) =
+            render_preview_rows("  abcdefgh\x1b[31mijklmnop\x1b[0m\nend", 12, 6, None);
+
+        assert_eq!(count, 3);
+        assert_eq!(rows[0], "  abcdefgh");
+        assert_eq!(rows[1], "ijklmnop  ");
+        assert_eq!(rows[2], "end       ");
+        assert_eq!(buffer[(1, 2)].fg, ratatui::style::Color::Red);
+    }
+
+    #[test]
+    fn preview_wraps_wide_characters_by_display_width() {
+        let (count, _, buffer) = render_preview_rows("ab漢字漢", 7, 5, None);
+
+        assert_eq!(count, 2);
+        assert_eq!(buffer[(3, 1)].symbol(), "漢");
+        assert_eq!(buffer[(1, 2)].symbol(), "字");
+        assert_eq!(buffer[(3, 2)].symbol(), "漢");
+    }
+
+    #[test]
+    fn preview_auto_scroll_shows_the_last_wrapped_row() {
+        let input = format!("{}\n> typed text TAIL", "x".repeat(40));
+
+        let (count, rows, _) = render_preview_rows(&input, 12, 4, None);
+
+        assert_eq!(count, 6);
+        assert_eq!(rows, ["> typed te", "xt TAIL   "]);
+    }
+
+    #[test]
+    fn preview_clamps_a_scroll_position_past_the_wrapped_rows() {
+        let (_, rows, _) = render_preview_rows("one\ntwo\nthree", 12, 4, Some(40));
+
+        assert_eq!(rows, ["two       ", "three     "]);
+    }
+
+    #[test]
+    fn preview_keeps_the_newest_rows_when_the_count_exceeds_u16() {
+        let input = format!("{}END", "x".repeat(usize::from(u16::MAX) + 10));
+
+        let (count, rows, _) = render_preview_rows(&input, 3, 5, None);
+
+        assert_eq!(count, u16::MAX);
+        assert_eq!(rows, ["E", "N", "D"]);
     }
 
     #[test]
