@@ -4,7 +4,7 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Constraint, Layout, Rect};
 use unicode_width::UnicodeWidthStr;
 
-use super::actions::{Action, apply_action};
+use super::actions::{Action, apply_action, kill_label};
 use super::app::{
     App, DashboardTab, MouseRowClick, MouseRowId, PaletteCommand, RowContextKind, RowContextMenu,
     ViewMode,
@@ -132,7 +132,10 @@ fn open_row_context(app: &mut App, target: MouseTarget, column: u16, row: u16) -
     let (kind, commands) = match app.active_tab {
         DashboardTab::Agents => {
             app.select_agent(index);
-            (RowContextKind::Agent, agent_context_commands())
+            (
+                RowContextKind::Agent,
+                agent_context_commands(app.selected_is_orchestrator()),
+            )
         }
         DashboardTab::Worktrees => {
             app.select_worktree(index);
@@ -151,7 +154,7 @@ fn open_row_context(app: &mut App, target: MouseTarget, column: u16, row: u16) -
     false
 }
 
-fn agent_context_commands() -> Vec<PaletteCommand> {
+fn agent_context_commands(is_orchestrator: bool) -> Vec<PaletteCommand> {
     vec![
         PaletteCommand {
             label: "View diff",
@@ -184,7 +187,7 @@ fn agent_context_commands() -> Vec<PaletteCommand> {
             action: Action::RemoveSelectedWorktree,
         },
         PaletteCommand {
-            label: "Kill agent",
+            label: kill_label(is_orchestrator),
             key_hint: "X",
             action: Action::KillSelected,
         },
@@ -894,8 +897,20 @@ mod tests {
     }
 
     #[test]
+    fn row_context_menu_names_what_kill_will_close() {
+        let label = |is_orchestrator| {
+            agent_context_commands(is_orchestrator)
+                .into_iter()
+                .find(|command| command.action == Action::KillSelected)
+                .map(|command| command.label)
+        };
+        assert_eq!(label(true), Some("Kill orchestrator"));
+        assert_eq!(label(false), Some("Kill agent"));
+    }
+
+    #[test]
     fn row_context_commands_are_specific_to_each_list() {
-        let agent = agent_context_commands();
+        let agent = agent_context_commands(false);
         let worktree = worktree_context_commands();
 
         assert!(

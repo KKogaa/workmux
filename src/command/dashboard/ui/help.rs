@@ -36,25 +36,36 @@ fn context_title(ctx: Context) -> &'static str {
 /// Render the kill confirmation popup.
 pub fn render_confirm_kill(f: &mut Frame, app: &App) {
     let palette = &app.palette;
-    let area = centered_rect(f.area(), 34, 3);
-    let block = popup_block(None, palette);
+    let orchestrator = app.pending_kill_pane_id.as_ref().and_then(|pane_id| {
+        app.agents
+            .iter()
+            .find(|agent| &agent.pane_id == pane_id && app.layout.headers.contains(pane_id))
+    });
+    let (question, yes_tail, no_tail) = match orchestrator {
+        Some(agent) => (
+            format!(
+                " Kill orchestrator {}? Workers keep running. ",
+                agent.window_name
+            ),
+            "/",
+            " ",
+        ),
+        None => (" Kill working agent? ".to_string(), "es / ", "o"),
+    };
+    let bold = Style::default()
+        .fg(palette.text)
+        .add_modifier(Modifier::BOLD);
+    let dimmed = Style::default().fg(palette.dimmed);
     let text = Line::from(vec![
-        Span::styled(" Kill working agent? ", Style::default().fg(palette.text)),
-        Span::styled(
-            "y",
-            Style::default()
-                .fg(palette.text)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("es / ", Style::default().fg(palette.dimmed)),
-        Span::styled(
-            "n",
-            Style::default()
-                .fg(palette.text)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("o", Style::default().fg(palette.dimmed)),
+        Span::styled(question, Style::default().fg(palette.text)),
+        Span::styled("y", bold),
+        Span::styled(yes_tail, dimmed),
+        Span::styled("n", bold),
+        Span::styled(no_tail, dimmed),
     ]);
+    let width = (text.width() as u16 + 2).max(34);
+    let area = centered_rect(f.area(), width, 3);
+    let block = popup_block(None, palette);
     let paragraph = Paragraph::new(text).block(block);
     render_popup(f, area, paragraph);
 }

@@ -600,8 +600,7 @@ pub fn kill_command(name: Option<&str>) -> Result<()> {
     let session = mux.client_session().or_else(|| mux.current_session());
     let running = find_running_orchestrators(mux.as_ref(), base, session.as_deref())?;
     let target = orchestrator_lifecycle::resolve_kill_target(&running, base, name)?;
-    let window =
-        orchestrator_lifecycle::kill(mux.as_ref(), &StateStore::new()?, &target.pane_id)?;
+    let window = orchestrator_lifecycle::kill(mux.as_ref(), &StateStore::new()?, &target.pane_id)?;
     println!("Killed {window}");
     Ok(())
 }

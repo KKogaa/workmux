@@ -200,7 +200,10 @@ mod tests {
         assert_eq!(resolve(&[BASE], None), Ok(BASE.to_string()));
         assert_eq!(resolve(&[], None), Err("No orchestrator is running".into()));
         let several = resolve(&[BASE, "orchestrator-2"], None).unwrap_err();
-        assert!(several.contains("orchestrator, orchestrator-2"), "{several}");
+        assert!(
+            several.contains("orchestrator, orchestrator-2"),
+            "{several}"
+        );
     }
 
     #[test]
