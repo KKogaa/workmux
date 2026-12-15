@@ -1040,7 +1040,7 @@ fn wrap_line(line: &Line, width: usize) -> Vec<Line<'static>> {
         return vec![to_line(&cells[..fitting(&cells, width)])];
     }
     cells.truncate(content);
-    if shrink_runs(&mut cells, overflow) {
+    if shrink_runs(&mut cells, width, overflow) {
         return vec![to_line(&cells)];
     }
     if cells.iter().all(is_drawing) {
@@ -1075,7 +1075,7 @@ fn filler_run(symbol: &str) -> Option<usize> {
 }
 
 /// Removes `overflow` columns from padding and rules, longest run first, all or nothing.
-fn shrink_runs(cells: &mut Vec<StyledGrapheme>, overflow: usize) -> bool {
+fn shrink_runs(cells: &mut Vec<StyledGrapheme>, width: usize, overflow: usize) -> bool {
     let mut runs: Vec<Range<usize>> = cells
         .chunk_by(|a, b| a.symbol == b.symbol)
         .scan(0, |start, run| {
@@ -1083,7 +1083,7 @@ fn shrink_runs(cells: &mut Vec<StyledGrapheme>, overflow: usize) -> bool {
             *start = range.end;
             Some(range)
         })
-        .filter(|run| !is_indentation(cells, run))
+        .filter(|run| !is_indentation(cells, run, width))
         .filter(|run| filler_run(cells[run.start].symbol).is_some_and(|min| run.len() >= min))
         .collect();
     if runs.iter().map(|run| run.len() - 1).sum::<usize>() < overflow {
@@ -1106,8 +1106,9 @@ fn shrink_runs(cells: &mut Vec<StyledGrapheme>, overflow: usize) -> bool {
     true
 }
 
-fn is_indentation(cells: &[StyledGrapheme], run: &Range<usize>) -> bool {
-    run.start == 0 && cells[run.start].symbol == " "
+/// Longer leading padding than half the row only right-aligns the text.
+fn is_indentation(cells: &[StyledGrapheme], run: &Range<usize>, width: usize) -> bool {
+    run.start == 0 && cells[run.start].symbol == " " && run.len() <= width / 2
 }
 
 /// Whether a cell is blank or part of a box or rule.
@@ -1578,6 +1579,16 @@ mod tests {
         assert_eq!(count, 1);
         assert_eq!(rows, ["  ab   right"]);
         assert_eq!(buffer[(8, 1)].fg, ratatui::style::Color::Red);
+    }
+
+    #[test]
+    fn preview_shrinks_padding_of_a_right_aligned_row() {
+        let input = format!("{}right", " ".repeat(30));
+
+        let (count, rows, _) = render_preview_rows(&input, 14, 3, &mut None);
+
+        assert_eq!(count, 1);
+        assert_eq!(rows, ["       right"]);
     }
 
     #[test]
