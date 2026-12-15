@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 use tracing::warn;
 
+use crate::command::orchestrator_lifecycle;
 use crate::multiplexer::{AgentPane, Multiplexer};
 
 use crate::ui::theme::ThemePalette;
@@ -27,6 +28,7 @@ use crate::ui::theme::ThemePalette;
 use super::host::{FocusOutcome, SidebarHost};
 use super::preferences::GroupingOverride;
 use super::snapshot::{SidebarSnapshot, group_label};
+use super::template::context::SidebarStatus;
 use super::template::parser::{ParseError, Token, TokenId, parse_line};
 use super::tmux::resize::TmuxResize;
 
@@ -312,6 +314,8 @@ pub struct SidebarApp {
     /// Terminal background mode detected before the TUI input reader starts.
     detected_theme_mode: ThemeMode,
     pub status_icons: StatusIcons,
+    /// Base window name that marks an agent as an orchestrator.
+    orchestrator_name: String,
     pub spinner_frame: u8,
     pub stale_threshold_secs: u64,
     /// Whether stale agents use the dimmed visual treatment.
@@ -411,6 +415,7 @@ impl SidebarApp {
             palette: ThemePalette::from_config(&Config::default().theme, ThemeMode::Dark),
             detected_theme_mode: ThemeMode::Dark,
             status_icons: StatusIcons::default(),
+            orchestrator_name: Config::default().orchestrator.window_name().to_string(),
             spinner_frame: 0,
             stale_threshold_secs: super::snapshot::STALE_THRESHOLD_SECS,
             dim_stale: true,
@@ -456,6 +461,15 @@ impl SidebarApp {
         }
     }
 
+    /// How `agent`'s activity is presented in this sidebar.
+    pub(crate) fn sidebar_status(&self, agent: &AgentPane) -> SidebarStatus {
+        SidebarStatus::for_agent(
+            agent,
+            self.interrupted_pane_ids.contains(&agent.pane_id),
+            orchestrator_lifecycle::is_idle(agent, &self.orchestrator_name),
+        )
+    }
+
     /// Create a new sidebar client. Does config + host detection only, no tmux polling.
     pub fn new_client(mux: Arc<dyn Multiplexer>, host: SidebarHost) -> Result<Self> {
         let config = Config::load(None)?;
@@ -467,6 +481,7 @@ impl SidebarApp {
         let palette = ThemePalette::from_config(&config.theme, theme_mode);
         let window_prefix = config.window_prefix().to_string();
         let status_icons = config.status_icons.clone();
+        let orchestrator_name = config.orchestrator.window_name().to_string();
 
         let host_identity = host.identity(mux.as_ref());
 
@@ -507,6 +522,7 @@ impl SidebarApp {
             palette,
             detected_theme_mode,
             status_icons,
+            orchestrator_name,
             spinner_frame: 0,
             stale_threshold_secs: config.stale_after_secs(),
             dim_stale: config.sidebar.dim_stale(),
