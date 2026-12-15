@@ -993,7 +993,7 @@ fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
     };
 
     // Update line count for scroll calculations
-    app.preview_line_count = render_preview_text(f, area, block, text, app.preview_scroll);
+    app.preview_line_count = render_preview_text(f, area, block, text, &mut app.preview_scroll);
 }
 
 /// Draws the preview text and returns its number of rows.
@@ -1002,7 +1002,7 @@ fn render_preview_text(
     area: Rect,
     block: Block,
     text: Text,
-    manual_scroll: Option<u16>,
+    manual_scroll: &mut Option<u16>,
 ) -> u16 {
     let inner = block.inner(area);
     let mut rows: Vec<Line> = text
@@ -1014,9 +1014,11 @@ fn render_preview_text(
     rows.drain(..rows.len().saturating_sub(u16::MAX.into()));
     let line_count = rows.len() as u16;
 
-    // Use manual scroll if set, otherwise auto-scroll to bottom
+    // Use manual scroll if set, otherwise auto-scroll to bottom. A position at
+    // or past the last page means following the output again.
     let max_scroll = line_count.saturating_sub(inner.height);
-    let scroll_offset = manual_scroll.map_or(max_scroll, |scroll| scroll.min(max_scroll));
+    *manual_scroll = manual_scroll.filter(|&scroll| scroll < max_scroll);
+    let scroll_offset = manual_scroll.unwrap_or(max_scroll);
 
     let paragraph = Paragraph::new(rows).block(block).scroll((scroll_offset, 0));
 
@@ -1379,7 +1381,7 @@ mod tests {
         ansi: &str,
         width: u16,
         height: u16,
-        scroll: Option<u16>,
+        scroll: &mut Option<u16>,
     ) -> (u16, Vec<String>, ratatui::buffer::Buffer) {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         let mut line_count = 0;
@@ -1399,7 +1401,7 @@ mod tests {
     #[test]
     fn preview_wraps_long_lines_keeping_indent_and_styles() {
         let (count, rows, buffer) =
-            render_preview_rows("  abcdefgh\x1b[31mijklmnop\x1b[0m\nend", 12, 6, None);
+            render_preview_rows("  abcdefgh\x1b[31mijklmnop\x1b[0m\nend", 12, 6, &mut None);
 
         assert_eq!(count, 3);
         assert_eq!(rows[0], "  abcdefgh");
@@ -1410,7 +1412,7 @@ mod tests {
 
     #[test]
     fn preview_wraps_wide_characters_by_display_width() {
-        let (count, _, buffer) = render_preview_rows("ab漢字漢", 7, 5, None);
+        let (count, _, buffer) = render_preview_rows("ab漢字漢", 7, 5, &mut None);
 
         assert_eq!(count, 2);
         assert_eq!(buffer[(3, 1)].symbol(), "漢");
@@ -1422,24 +1424,37 @@ mod tests {
     fn preview_auto_scroll_shows_the_last_wrapped_row() {
         let input = format!("{}\n> typed text TAIL", "x".repeat(40));
 
-        let (count, rows, _) = render_preview_rows(&input, 12, 4, None);
+        let (count, rows, _) = render_preview_rows(&input, 12, 4, &mut None);
 
         assert_eq!(count, 6);
         assert_eq!(rows, ["> typed te", "xt TAIL   "]);
     }
 
     #[test]
-    fn preview_clamps_a_scroll_position_past_the_wrapped_rows() {
-        let (_, rows, _) = render_preview_rows("one\ntwo\nthree", 12, 4, Some(40));
+    fn preview_follows_the_output_again_when_scrolled_past_the_wrapped_rows() {
+        let mut scroll = Some(40);
+
+        let (_, rows, _) = render_preview_rows("one\ntwo\nthree", 12, 4, &mut scroll);
 
         assert_eq!(rows, ["two       ", "three     "]);
+        assert_eq!(scroll, None);
+    }
+
+    #[test]
+    fn preview_keeps_a_scroll_position_above_the_last_page() {
+        let mut scroll = Some(0);
+
+        let (_, rows, _) = render_preview_rows("one\ntwo\nthree", 12, 4, &mut scroll);
+
+        assert_eq!(rows, ["one       ", "two       "]);
+        assert_eq!(scroll, Some(0));
     }
 
     #[test]
     fn preview_keeps_the_newest_rows_when_the_count_exceeds_u16() {
         let input = format!("{}END", "x".repeat(usize::from(u16::MAX) + 10));
 
-        let (count, rows, _) = render_preview_rows(&input, 3, 5, None);
+        let (count, rows, _) = render_preview_rows(&input, 3, 5, &mut None);
 
         assert_eq!(count, u16::MAX);
         assert_eq!(rows, ["E", "N", "D"]);
