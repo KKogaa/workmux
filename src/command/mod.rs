@@ -19,6 +19,7 @@ pub mod merge;
 pub mod node;
 pub mod open;
 pub mod orchestrator;
+pub mod orchestrator_lifecycle;
 pub mod pane_history;
 pub mod path;
 pub mod reap_agents;

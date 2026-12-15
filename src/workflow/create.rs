@@ -938,7 +938,7 @@ pub(crate) mod tests {
         CreateSessionParams, CreateWindowInSessionParams, CreateWindowParams, LivePaneInfo,
         PaneSetupOptions, PaneSetupResult,
     };
-    use crate::multiplexer::{Multiplexer, PaneHandshake};
+    use crate::multiplexer::{Multiplexer, PaneHandshake, WindowTarget};
     use crate::test_support;
     use crate::workflow::ChangeTransfer;
     use std::collections::{HashMap, HashSet};
@@ -954,6 +954,8 @@ pub(crate) mod tests {
         pub(crate) orchestrator_ids: Mutex<HashMap<String, String>>,
         pub(crate) orchestrator_codemaxxing: Mutex<HashSet<String>>,
         pub(crate) pane_codemaxxing: Mutex<HashSet<String>>,
+        pub(crate) live_panes: Mutex<HashMap<String, LivePaneInfo>>,
+        pub(crate) killed_windows: Mutex<Vec<WindowTarget>>,
     }
 
     impl TestMux {
@@ -1220,7 +1222,12 @@ pub(crate) mod tests {
         }
 
         fn get_all_live_pane_info(&self) -> Result<HashMap<String, LivePaneInfo>> {
-            Ok(HashMap::new())
+            Ok(self.live_panes.lock().unwrap().clone())
+        }
+
+        fn kill_window_target(&self, target: &WindowTarget) -> Result<()> {
+            self.killed_windows.lock().unwrap().push(target.clone());
+            Ok(())
         }
     }
 

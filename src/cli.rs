@@ -840,7 +840,11 @@ enum Commands {
     },
 
     /// Focus a running orchestrator window or start a new one in the current directory
+    #[command(args_conflicts_with_subcommands = true)]
     Orchestrator {
+        #[command(subcommand)]
+        action: Option<OrchestratorAction>,
+
         /// Harness name from orchestrator.harnesses (default: orchestrator.default.harness)
         #[arg(long)]
         harness: Option<String>,
@@ -1017,6 +1021,15 @@ pub struct SidebarAppearanceArgs {
     /// Sidebar height in rows or as a percentage, for example 3 or 10%
     #[arg(long)]
     height: Option<SidebarHeight>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum OrchestratorAction {
+    /// Kill a running orchestrator and close its window; its workers keep running
+    Kill {
+        /// Window name (orchestrator-2) or --name value (default: the only one running)
+        name: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1579,6 +1592,11 @@ pub fn run() -> Result<()> {
             tab,
         } => command::dashboard::run(preview_size, diff, session, tab),
         Commands::Orchestrator {
+            action: Some(OrchestratorAction::Kill { name }),
+            ..
+        } => command::orchestrator::kill_command(name.as_deref()),
+        Commands::Orchestrator {
+            action: None,
             harness,
             model,
             effort,
@@ -1752,6 +1770,30 @@ fn print_fish_dynamic_completion() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orchestrator_kill_parses_beside_the_launch_flags() {
+        let action = |args: &[&str]| {
+            let cli = Cli::try_parse_from(args).map(|cli| cli.command);
+            let Ok(Commands::Orchestrator { action, new, .. }) = cli else {
+                return None;
+            };
+            let name = action.map(|OrchestratorAction::Kill { name }| name);
+            Some((name, new))
+        };
+        let kill = |name: Option<&str>| Some((Some(name.map(str::to_string)), false));
+
+        assert_eq!(action(&["workmux", "orchestrator", "kill"]), kill(None));
+        assert_eq!(
+            action(&["workmux", "orchestrator", "kill", "api"]),
+            kill(Some("api"))
+        );
+        assert_eq!(
+            action(&["workmux", "orchestrator", "--new"]),
+            Some((None, true))
+        );
+        assert_eq!(action(&["workmux", "orchestrator", "--new", "kill"]), None);
+    }
 
     #[test]
     fn remote_notice_only_follows_human_facing_commands() {
