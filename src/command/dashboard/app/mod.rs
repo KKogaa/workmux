@@ -666,66 +666,55 @@ impl App {
                 return;
             }
         };
+        let msg = self
+            .apply_codemaxxing_toggle(target)
+            .unwrap_or_else(|err| format!("Failed to toggle codemaxxing: {err}"));
+        self.status_message = Some((msg, std::time::Instant::now()));
+    }
 
+    fn apply_codemaxxing_toggle(&mut self, target: CodemaxxingTarget) -> Result<String> {
         match target {
             CodemaxxingTarget::Orchestrator {
                 pane_id,
                 window,
                 enabled,
-            } => {
-                let next = !enabled;
-                match crate::command::orchestrator::set_codemaxxing(
-                    self.mux.as_ref(),
-                    &pane_id,
-                    next,
-                ) {
-                    Ok(()) => {
-                        self.refresh_orchestrators();
-                        let msg = if next {
-                            format!(
-                                "⚡ Codemaxxing ON for {window}: new agents skip permissions; the orchestrator keeps its current mode"
-                            )
-                        } else {
-                            format!(
-                                "Codemaxxing OFF for {window}: new agents follow project settings; the orchestrator keeps its current mode"
-                            )
-                        };
-                        self.status_message = Some((msg, std::time::Instant::now()));
-                    }
-                    Err(err) => {
-                        self.status_message = Some((
-                            format!("Failed to toggle codemaxxing: {err}"),
-                            std::time::Instant::now(),
-                        ));
-                    }
-                }
-            }
-            CodemaxxingTarget::Project {
-                path: target_path, ..
-            } => {
-                let currently_enabled = crate::config::project_codemaxxing_enabled(&target_path);
-                let next = !currently_enabled;
-                match crate::config::set_project_codemaxxing(&target_path, next) {
-                    Ok(_) => {
-                        let project = super::agent::extract_project_name(&target_path);
-                        self.refresh_codemaxxing_projects();
-                        let msg = if next {
-                            format!(
-                                "⚡ Codemaxxing ON for {project} (new agents only; running agents unchanged)"
-                            )
-                        } else {
-                            format!("Codemaxxing OFF for {project} (running agents unchanged)")
-                        };
-                        self.status_message = Some((msg, std::time::Instant::now()));
-                    }
-                    Err(err) => {
-                        self.status_message = Some((
-                            format!("Failed to toggle codemaxxing: {err}"),
-                            std::time::Instant::now(),
-                        ));
-                    }
-                }
-            }
+            } => self.toggle_orchestrator_codemaxxing(&pane_id, &window, !enabled),
+            CodemaxxingTarget::Project { path, .. } => self.toggle_project_codemaxxing(&path),
+        }
+    }
+
+    fn toggle_orchestrator_codemaxxing(
+        &mut self,
+        pane_id: &str,
+        window: &str,
+        next: bool,
+    ) -> Result<String> {
+        crate::command::orchestrator::set_codemaxxing(self.mux.as_ref(), pane_id, next)?;
+        self.refresh_orchestrators();
+        if next {
+            Ok(format!(
+                "⚡ Codemaxxing ON for {window}: new agents skip permissions; the orchestrator keeps its current mode"
+            ))
+        } else {
+            Ok(format!(
+                "Codemaxxing OFF for {window}: new agents follow project settings; the orchestrator keeps its current mode"
+            ))
+        }
+    }
+
+    fn toggle_project_codemaxxing(&mut self, target_path: &std::path::Path) -> Result<String> {
+        let next = !crate::config::project_codemaxxing_enabled(target_path);
+        crate::config::set_project_codemaxxing(target_path, next)?;
+        let project = super::agent::extract_project_name(target_path);
+        self.refresh_codemaxxing_projects();
+        if next {
+            Ok(format!(
+                "⚡ Codemaxxing ON for {project} (new agents only; running agents unchanged)"
+            ))
+        } else {
+            Ok(format!(
+                "Codemaxxing OFF for {project} (running agents unchanged)"
+            ))
         }
     }
 
@@ -822,32 +811,46 @@ fn resolve_codemaxxing_target(
             let enabled = is_project_on(&path);
             Ok(CodemaxxingTarget::Project { path, enabled })
         }
-        DashboardTab::Agents => match selected_agent {
-            Some(agent) if agent.remote.is_some() => {
-                Err("Codemaxxing toggle is not supported for remote agents")
-            }
-            Some(agent) if is_header(&agent.pane_id) => Ok(CodemaxxingTarget::Orchestrator {
-                pane_id: agent.pane_id.clone(),
-                window: agent.window_name.clone(),
-                enabled: is_orchestrator_on(&agent.pane_id),
-            }),
-            Some(agent) => {
-                let enabled = is_project_on(&agent.path);
-                Ok(CodemaxxingTarget::Project {
-                    path: agent.path.clone(),
-                    enabled,
-                })
-            }
-            None => {
-                let path = current_worktree
-                    .ok_or("No local project selected to toggle codemaxxing")?
-                    .to_path_buf();
-                let enabled = is_project_on(&path);
-                Ok(CodemaxxingTarget::Project { path, enabled })
-            }
-        },
+        DashboardTab::Agents => resolve_agent_codemaxxing_target(
+            selected_agent,
+            current_worktree,
+            is_header,
+            is_orchestrator_on,
+            is_project_on,
+        ),
         DashboardTab::Usage | DashboardTab::Costs => Err(""),
     }
+}
+
+fn resolve_agent_codemaxxing_target(
+    selected_agent: Option<&AgentPane>,
+    current_worktree: Option<&std::path::Path>,
+    is_header: impl FnOnce(&str) -> bool,
+    is_orchestrator_on: impl FnOnce(&str) -> bool,
+    is_project_on: impl FnOnce(&std::path::Path) -> bool,
+) -> Result<CodemaxxingTarget, &'static str> {
+    let Some(agent) = selected_agent else {
+        let path = current_worktree
+            .ok_or("No local project selected to toggle codemaxxing")?
+            .to_path_buf();
+        let enabled = is_project_on(&path);
+        return Ok(CodemaxxingTarget::Project { path, enabled });
+    };
+    if agent.remote.is_some() {
+        return Err("Codemaxxing toggle is not supported for remote agents");
+    }
+    if is_header(&agent.pane_id) {
+        return Ok(CodemaxxingTarget::Orchestrator {
+            pane_id: agent.pane_id.clone(),
+            window: agent.window_name.clone(),
+            enabled: is_orchestrator_on(&agent.pane_id),
+        });
+    }
+    let enabled = is_project_on(&agent.path);
+    Ok(CodemaxxingTarget::Project {
+        path: agent.path.clone(),
+        enabled,
+    })
 }
 
 #[cfg(test)]
