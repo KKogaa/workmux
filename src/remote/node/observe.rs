@@ -687,7 +687,8 @@ fn same_second(baseline: &ObservedAgent, now: u64) -> bool {
 /// with `require_status`, one that has reported no status.
 fn check_sendable(agent: Option<&ObservedAgent>, require_status: bool, handle: &str) -> Result<()> {
     let status = agent.and_then(|agent| agent.status);
-    if status == Some(AgentStatus::Waiting) {
+    // A `waiting` with a detail ended its turn on a question, not a dialog.
+    if status == Some(AgentStatus::Waiting) && agent.is_some_and(|agent| agent.detail.is_none()) {
         return Err(refuse(
             code::AGENT_WAITING,
             format!("the agent in workspace '{handle}' is waiting on a dialog; nothing sent"),
@@ -1012,6 +1013,11 @@ mod tests {
             code_of(check_sendable(Some(&waiting), false, "f")),
             code::AGENT_WAITING
         );
+        let asking = ObservedAgent {
+            detail: Some("May I push?".to_string()),
+            ..agent(Some(AgentStatus::Waiting))
+        };
+        check_sendable(Some(&asking), true, "f").unwrap();
         for status in [AgentStatus::Done, AgentStatus::Working] {
             check_sendable(Some(&agent(Some(status))), true, "f").unwrap();
         }

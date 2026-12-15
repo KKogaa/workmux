@@ -9,6 +9,7 @@ pub mod handle;
 pub mod handshake;
 pub mod kitty;
 pub mod rex;
+mod submit;
 pub mod tmux;
 pub mod types;
 pub mod util;
@@ -648,15 +649,20 @@ pub trait Multiplexer: Send + Sync {
     fn send_keys_to_agent(&self, pane_id: &str, command: &str, agent: Option<&str>) -> Result<()> {
         let profile = agent::resolve_profile(agent);
         if profile.needs_bang_delay() && command.starts_with('!') {
-            self.send_text_fragment(pane_id, "!")?;
-            thread::sleep(Duration::from_millis(50));
-            self.send_text_fragment(pane_id, &command[1..])?;
+            self.type_bang_command(pane_id, command)?;
             self.send_enter(pane_id)
         } else if profile.uses_bracketed_paste_for_input() {
             self.paste_and_submit(pane_id, command)
         } else {
             self.send_keys(pane_id, command)
         }
+    }
+
+    /// Type a `!` command, pausing after the `!` so the TUI enters shell mode.
+    fn type_bang_command(&self, pane_id: &str, command: &str) -> Result<()> {
+        self.send_text_fragment(pane_id, "!")?;
+        thread::sleep(Duration::from_millis(50));
+        self.send_text_fragment(pane_id, &command[1..])
     }
 
     /// Deliver a prompt using the target agent's input protocol.
@@ -677,7 +683,7 @@ pub trait Multiplexer: Send + Sync {
     /// Paste text to a pane.
     fn paste_text(&self, pane_id: &str, content: &str) -> Result<()>;
 
-    /// Paste text and submit it without a timing delay.
+    /// Paste text and submit it.
     fn paste_and_submit(&self, pane_id: &str, content: &str) -> Result<()> {
         self.paste_text(pane_id, content)?;
         self.send_enter(pane_id)

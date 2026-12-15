@@ -239,7 +239,11 @@ Failures print a stable error name and exit with its code:
 | `agent_gone`           | 7    | `--wait`: agent exited before its turn settled         |
 | `agent_status_unknown` | 8    | `--wait` on an agent with no reported status; not sent |
 | `skill_unsupported`    | 9    | `--skill`: agent's skill syntax unknown; nothing sent  |
+| `send_unsubmitted`     | 10   | Prompt still in the input box; capture before resend   |
 | `timeout`              | 124  | `--wait --timeout` expired                             |
+
+A `workmux wait` for `done` exits 4 and prints the question when an agent ended
+its turn asking one: answer it with `workmux send`, then wait again.
 
 After a `send`, `workmux wait` counts only the agent sent to and only states of
 the turn the send started.

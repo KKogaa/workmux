@@ -193,7 +193,9 @@ fn reload(store: &StateStore, mux: &dyn Multiplexer, pane_id: &str) -> Result<Op
 /// Refuse an agent whose dialog typed input would answer, or, for `wait`,
 /// one whose turn could not be observed.
 fn check_sendable(agent: &AgentPane, wait: bool) -> Result<()> {
-    if agent.status == Some(AgentStatus::Waiting) {
+    // A `waiting` with a reason ended its turn on a question, which typed
+    // input answers; without one it has a dialog open.
+    if agent.status == Some(AgentStatus::Waiting) && agent.waiting_reason.is_none() {
         return Err(AgentError::error(
             AgentErrorKind::Waiting,
             format!(
@@ -348,6 +350,22 @@ mod tests {
             },
             observe: Box::new(move || Ok(seen.next().unwrap_or(Seen::Unobserved))),
         }
+    }
+
+    #[test]
+    fn only_a_dialog_refuses_a_waiting_agent() {
+        let waiting = |reason: Option<&str>| {
+            serde_json::from_value::<AgentPane>(serde_json::json!({
+                "session": "s", "window_name": "w", "pane_id": "%1", "path": "/repo",
+                "status": AgentStatus::Waiting, "waiting_reason": reason,
+            }))
+            .unwrap()
+        };
+        check_sendable(&waiting(Some("May I push?")), true).unwrap();
+        assert_eq!(
+            crate::agent_error::kind_of(&check_sendable(&waiting(None), false).unwrap_err()),
+            Some(AgentErrorKind::Waiting)
+        );
     }
 
     fn kind(result: Result<AgentStatus>) -> AgentErrorKind {

@@ -116,6 +116,7 @@ pub fn run(
                 continue;
             }
             match remote_progress(record, target) {
+                RemoteProgress::Asked(question) => exit_on_question(name, &question),
                 RemoteProgress::Unknown => {}
                 RemoteProgress::Running => {
                     seen_agent.insert(name.clone());
@@ -189,13 +190,19 @@ pub fn run(
                     .as_ref()
                     .map(|(_, fence)| fence)
                     .filter(|fence| !fence.lapsed(now));
-                let has_target = matching
+                let counted: Vec<_> = matching
                     .iter()
                     .filter(|a| sent.as_ref().is_none_or(|(pane, _)| a.pane_id == *pane))
-                    .any(|a| {
-                        a.status == Some(target)
-                            && fence.is_none_or(|fence| fence.admits(a.status, a.status_ts))
-                    });
+                    .filter(|a| fence.is_none_or(|fence| fence.admits(a.status, a.status_ts)))
+                    .collect();
+                let has_target = counted.iter().any(|a| a.status == Some(target));
+                if !has_target
+                    && let Some(question) = counted.iter().find_map(|a| {
+                        blocking_question(target, a.status, a.waiting_reason.as_deref())
+                    })
+                {
+                    exit_on_question(name, question);
+                }
                 if has_target {
                     let elapsed = util::format_elapsed_duration(start.elapsed());
                     eprintln!("{}: {} ({})", name, target_status, elapsed);
@@ -236,12 +243,32 @@ pub fn run(
     }
 }
 
+/// Exit code of a wait for `done` that found a turn ended on a question.
+const EXIT_ASKED: i32 = 4;
+
+/// The question that keeps an agent from reaching `done` until someone
+/// answers it.
+fn blocking_question(
+    target: AgentStatus,
+    status: Option<AgentStatus>,
+    reason: Option<&str>,
+) -> Option<&str> {
+    reason.filter(|_| target == AgentStatus::Done && status == Some(AgentStatus::Waiting))
+}
+
+fn exit_on_question(name: &str, question: &str) -> ! {
+    eprintln!("{name}: waiting for an answer: {question}");
+    std::process::exit(EXIT_ASKED);
+}
+
 /// Where a remote workspace's agents stand, from the latest observation.
 enum RemoteProgress {
     /// The remote is not observed right now; keep waiting.
     Unknown,
     Running,
     Reached,
+    /// An agent's turn ended on this question.
+    Asked(String),
     /// No agent runs in the workspace.
     Gone,
     /// The workspace was removed.
@@ -277,11 +304,19 @@ fn remote_progress(record: &WorkspaceRecord, target: AgentStatus) -> RemoteProgr
         .filter(|pane| sent.as_ref().is_none_or(|turn| turn.pane == pane.index))
         .filter_map(|pane| pane.agent.as_ref())
         .collect();
-    let reached = |agent: &ObservedAgent| {
-        agent.status == Some(target) && fence.is_none_or(|turn| turn.admits(agent))
-    };
-    if agents.iter().any(|agent| reached(agent)) {
+    let counted = |agent: &&&ObservedAgent| fence.is_none_or(|turn| turn.admits(agent));
+    let question = agents
+        .iter()
+        .filter(counted)
+        .find_map(|agent| blocking_question(target, agent.status, agent.detail.as_deref()));
+    if agents
+        .iter()
+        .filter(counted)
+        .any(|agent| agent.status == Some(target))
+    {
         RemoteProgress::Reached
+    } else if let Some(question) = question {
+        RemoteProgress::Asked(question.to_string())
     } else if agents.is_empty() {
         RemoteProgress::Gone
     } else {
@@ -292,6 +327,17 @@ fn remote_progress(record: &WorkspaceRecord, target: AgentStatus) -> RemoteProgr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_question_blocks_a_wait_for_done() {
+        let waiting = Some(AgentStatus::Waiting);
+        let ask = Some("May I push?");
+        assert_eq!(blocking_question(AgentStatus::Done, waiting, ask), ask);
+        assert_eq!(blocking_question(AgentStatus::Done, waiting, None), None);
+        assert_eq!(blocking_question(AgentStatus::Waiting, waiting, ask), None);
+        let working = Some(AgentStatus::Working);
+        assert_eq!(blocking_question(AgentStatus::Done, working, ask), None);
+    }
 
     #[test]
     fn check_is_a_distinct_wait_target() {
