@@ -159,6 +159,13 @@ impl Grouped {
         self.layout.headings.push((self.agents.len(), heading));
     }
 
+    fn orphan_groups(&mut self, orphans: BTreeMap<String, (String, Vec<AgentPane>)>) {
+        for (name, members) in orphans.into_values() {
+            self.heading(Heading::Exited(name));
+            self.members(members);
+        }
+    }
+
     fn members(&mut self, members: Vec<AgentPane>) {
         self.layout
             .members
@@ -251,10 +258,7 @@ pub fn group(
     for (window, group) in windows.iter().zip(split.groups) {
         out.window_group(window, group, &keeps_empty);
     }
-    for (name, members) in split.orphans.into_values() {
-        out.heading(Heading::Exited(name));
-        out.members(members);
-    }
+    out.orphan_groups(split.orphans);
     let grouped = !out.agents.is_empty() || !out.layout.headings.is_empty();
     if grouped && !split.unowned.is_empty() {
         out.heading(Heading::NoOrchestrator);
