@@ -601,11 +601,11 @@ impl App {
         }
         self.codemaxxing_projects.clear();
         let overrides = crate::state::StateStore::open_read_only()
-            .and_then(|store| store.codemaxxing_overrides())
-            .unwrap_or_default();
+            .and_then(|store| store.codemaxxing_overrides());
         for (path, common_dir) in paths {
-            let enabled =
-                crate::config::project_codemaxxing_cached(&overrides, &path, common_dir.as_deref());
+            let enabled = overrides.as_ref().is_ok_and(|overrides| {
+                crate::config::project_codemaxxing_cached(overrides, &path, common_dir.as_deref())
+            });
             self.codemaxxing_projects.insert(path, enabled);
         }
     }

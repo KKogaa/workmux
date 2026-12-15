@@ -3040,15 +3040,17 @@ fn codemaxxing_project_root(dir: &Path) -> anyhow::Result<PathBuf> {
     git::get_git_common_dir_in(Some(dir)).map(|common| project_root_of_common_dir(&common))
 }
 
-fn codemaxxing_overrides(store: &StateStore) -> BTreeMap<PathBuf, bool> {
-    store.codemaxxing_overrides().unwrap_or_else(|error| {
-        tracing::warn!(%error, "ignoring local codemaxxing toggles");
-        BTreeMap::new()
-    })
-}
-
+/// Local toggle for `dir`'s project. Unreadable toggles fail safe to off, so a
+/// committed `codemaxxing: true` cannot re-enable skip-permissions behind a
+/// local "off".
 fn local_codemaxxing(store: &StateStore, dir: &Path) -> Option<bool> {
-    let overrides = codemaxxing_overrides(store);
+    let overrides = match store.codemaxxing_overrides() {
+        Ok(overrides) => overrides,
+        Err(error) => {
+            tracing::warn!(%error, "unreadable codemaxxing state; codemaxxing is off");
+            return Some(false);
+        }
+    };
     if overrides.is_empty() {
         return None;
     }
@@ -9018,6 +9020,14 @@ orchestrator:
         super::set_codemaxxing_in(&store, &main, false).unwrap();
         assert!(!super::codemaxxing_enabled_in(&store, &worktree).unwrap().0);
         assert!(!cached());
+    }
+
+    #[test]
+    fn unreadable_codemaxxing_state_fails_safe_to_off() {
+        let (_dir, _main, worktree, store) = codemaxxing_project("codemaxxing: true\n");
+        std::fs::write(store.codemaxxing_path(), "not json").unwrap();
+
+        assert!(!super::codemaxxing_enabled_in(&store, &worktree).unwrap().0);
     }
 
     #[test]
