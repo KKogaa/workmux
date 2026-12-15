@@ -84,7 +84,7 @@ pub(super) fn remote_tip_footer(footer: Rect, hint_widths: &[u16]) -> Option<Rem
     Some(RemoteTipFooter { keep, tip })
 }
 
-/// Agents footer hints the tip may displace, lowest priority first: Stale,
+/// Agents footer hints the tip may displace, lowest priority first: Kill,
 /// Codemaxxing, Sort, Select, Orchestrator, PR, Diff, Input, the active filter, then
 /// Worktrees. `q Quit`, the last hint, always stays. The footer lists eight
 /// fixed hints, the filter only while one is set, then Worktrees and Quit.
@@ -118,7 +118,7 @@ mod tests {
         ("1-9 Select", 10),
         ("s Sort (priority)", 17),
         ("C Codemaxxing (off)", 19),
-        ("f Stale (shown)", 15),
+        ("X Kill", 6),
         ("Tab Worktrees", 13),
         ("q Quit", 6),
     ];

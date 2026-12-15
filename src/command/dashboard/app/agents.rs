@@ -17,7 +17,6 @@ use super::super::agent;
 use super::super::ansi;
 use super::super::grouping;
 use super::super::orchestrator_list::{ListChoice, OrchestratorEntry, OrchestratorList};
-use super::super::settings::save_hide_stale;
 use super::super::sort::SortMode;
 use super::super::spinner::SPINNER_FRAMES;
 use super::App;
@@ -129,7 +128,7 @@ pub(crate) struct PaneTarget {
 }
 
 impl App {
-    /// Apply name and stale filters to the cached agent list, sort, and restore selection.
+    /// Apply the name filter to the cached agent list, sort, and restore selection.
     /// This is fast (in-memory only) and safe to call on every filter keystroke.
     pub fn apply_filters(&mut self) {
         self.agents = self.all_agents.clone();
@@ -141,11 +140,6 @@ impl App {
             agents.retain(|agent| self.matches_name(agent, &filter_lower));
             self.agents = agents;
         }
-
-        // Filter out stale agents if hide_stale is enabled
-        let mut agents = std::mem::take(&mut self.agents);
-        agents.retain(|agent| !self.is_hidden_stale(agent));
-        self.agents = agents;
 
         self.sort_agents();
         self.group_agents();
@@ -194,10 +188,6 @@ impl App {
         self.update_preview();
     }
 
-    fn is_hidden_stale(&self, agent: &AgentPane) -> bool {
-        self.hide_stale && self.is_stale(agent)
-    }
-
     fn matches_name(&self, agent: &AgentPane, filter_lower: &str) -> bool {
         let project = Self::extract_project_name(agent).to_lowercase();
         let (worktree, _) = agent::extract_worktree_name(
@@ -228,7 +218,7 @@ impl App {
                 let named = filter_lower.is_empty()
                     || window.name.to_lowercase().contains(&filter_lower)
                     || header.is_some_and(|agent| self.matches_name(agent, &filter_lower));
-                in_scope && named && !header.is_some_and(|agent| self.is_hidden_stale(agent))
+                in_scope && named
             },
         );
         self.agents = agents;
@@ -320,13 +310,6 @@ impl App {
         self.sort_mode = self.sort_mode.next();
         self.sort_mode.save();
         self.apply_filters();
-    }
-
-    /// Toggle hiding stale agents
-    pub fn toggle_stale_filter(&mut self) {
-        self.hide_stale = !self.hide_stale;
-        save_hide_stale(self.hide_stale);
-        self.refresh();
     }
 
     pub fn select_agent(&mut self, index: usize) {
@@ -1162,7 +1145,6 @@ impl App {
             return;
         }
         if self.all_agents.iter().any(|a| a.pane_id == pending.pane_id) {
-            self.hide_stale = false;
             self.apply_filters();
             return;
         }

@@ -223,9 +223,6 @@ pub struct GlobalSettings {
     /// Sort mode: "priority", "project", "recency", "natural"
     pub sort_mode: String,
 
-    /// Whether to hide stale agents in dashboard
-    pub hide_stale: bool,
-
     /// Preview pane size percentage (10-90)
     pub preview_size: Option<u8>,
 

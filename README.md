@@ -1828,7 +1828,6 @@ Useful for monitoring multiple parallel agents and talking to them.
 | `s`       | Cycle sort mode                         |
 | `/`       | Filter agents by name                   |
 | `C`       | Toggle codemaxxing (project or orchestrator) |
-| `f`       | Toggle stale filter (show/hide stale)   |
 | `Ctrl+u`  | Scroll preview up                       |
 | `Ctrl+d`  | Scroll preview down                     |
 | `+`/`-`   | Resize preview pane                     |
@@ -1889,11 +1888,6 @@ Press `/` to activate the name filter. Type to filter the agent list by project
 or worktree name (case-insensitive). Press `Enter` to accept the filter and
 return to normal navigation, or `Esc` to clear the filter. When a filter is
 active, it is shown in the footer bar.
-
-#### Stale filter
-
-Press `f` to toggle between showing all agents or hiding stale ones. The filter
-state persists across dashboard sessions within the same tmux server.
 
 #### Diff view
 

@@ -659,7 +659,6 @@ fn agent_footer_items(app: &App) -> Vec<FooterItem> {
     } else {
         "off"
     };
-    let stale = if app.hide_stale { "hidden" } else { "shown" };
     let mut items = vec![
         FooterItem::action("i Input", Action::EnterInputMode),
         FooterItem::action("d Diff", Action::LoadWipDiff),
@@ -674,7 +673,7 @@ fn agent_footer_items(app: &App) -> Vec<FooterItem> {
             format!("C Codemaxxing ({codemaxxing})"),
             Action::ToggleCodemaxxing,
         ),
-        FooterItem::action(format!("f Stale ({stale})"), Action::ToggleStaleFilter),
+        FooterItem::action("X Kill", Action::KillSelected),
     ];
     if !app.filter_text.is_empty() {
         items.push(FooterItem::action(
@@ -1158,7 +1157,7 @@ mod tests {
             FooterItem::label("1-9 Select"),
             FooterItem::action("s Sort (priority)", Action::CycleSortMode),
             FooterItem::action("C Codemaxxing (off)", Action::ToggleCodemaxxing),
-            FooterItem::action("f Stale (shown)", Action::ToggleStaleFilter),
+            FooterItem::action("X Kill", Action::KillSelected),
             FooterItem::action("Tab Worktrees", Action::SwitchTab),
             FooterItem::action("q Quit", Action::Quit),
         ]
@@ -1200,7 +1199,7 @@ mod tests {
             tip_target(80, 2 + 13 + 3),
             MouseTarget::Action(Action::Quit)
         );
-        // At 120 columns Select, Sort, Codemaxxing and Stale give way; Tab follows Orchestrator.
+        // At 120 columns Select, Sort, Codemaxxing and Kill give way; Tab follows Orchestrator.
         let tab = 2 + 7 + 3 + 6 + 3 + 4 + 3 + 14 + 3;
         assert_eq!(tip_target(120, tab), MouseTarget::Action(Action::SwitchTab));
     }

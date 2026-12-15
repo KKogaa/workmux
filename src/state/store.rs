@@ -2137,7 +2137,6 @@ mod tests {
 
         let settings = GlobalSettings {
             sort_mode: "priority".to_string(),
-            hide_stale: true,
             preview_size: Some(30),
             last_pane_id: Some("%5".to_string()),
             worktree_sort_mode: Some("age".to_string()),
@@ -2156,7 +2155,6 @@ mod tests {
         let loaded = store.load_settings().unwrap();
 
         assert_eq!(loaded.sort_mode, settings.sort_mode);
-        assert_eq!(loaded.hide_stale, settings.hide_stale);
         assert_eq!(loaded.preview_size, settings.preview_size);
         assert_eq!(loaded.last_pane_id, settings.last_pane_id);
     }
@@ -2198,7 +2196,6 @@ mod tests {
 
         let settings = store.load_settings().unwrap();
         assert_eq!(settings.sort_mode, "");
-        assert!(!settings.hide_stale);
         assert!(settings.preview_size.is_none());
         assert!(settings.last_pane_id.is_none());
     }

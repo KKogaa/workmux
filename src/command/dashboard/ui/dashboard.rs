@@ -1346,8 +1346,6 @@ fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
     let codemaxxing_on = app.selection_codemaxxing();
     let codemaxxing = if codemaxxing_on { "on" } else { "off" };
     let codemaxxing_style = Style::default().fg(p.warning);
-    let stale = if app.hide_stale { "hidden" } else { "shown" };
-    let stale_active = stale == "hidden";
 
     let mut items: Vec<Vec<Span<'static>>> = vec![
         footer_cmd("i", "Input", dimmed, bold_text),
@@ -1365,15 +1363,7 @@ fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
             bold_text,
             codemaxxing_style,
         ),
-        footer_toggle(
-            "f",
-            "Stale",
-            stale,
-            stale_active,
-            dimmed,
-            bold_text,
-            active_style,
-        ),
+        footer_cmd("X", "Kill", dimmed, bold_text),
     ];
     if app.selected_agent_can_merge() {
         items.insert(1, footer_cmd("M", "Merge PR", dimmed, bold_text));
@@ -1871,7 +1861,7 @@ mod tests {
                 bold,
                 warning,
             ),
-            footer_toggle("f", "Stale", "shown", false, dimmed, bold, dimmed),
+            footer_cmd("X", "Kill", dimmed, bold),
             footer_cmd("Tab", "Worktrees", dimmed, bold),
             footer_cmd("q", "Quit", dimmed, bold),
         ];
@@ -1889,6 +1879,8 @@ mod tests {
         let (off_line, _) = render_agents_footer_with_codemaxxing(190, false, false);
         assert!(off_line.contains("C Codemaxxing (off)"), "{off_line:?}");
         assert!(!off_line.contains("Scope"), "{off_line:?}");
+        assert!(!off_line.contains("Stale"), "{off_line:?}");
+        assert!(off_line.contains("X Kill"), "{off_line:?}");
 
         let (on_line, _) = render_agents_footer_with_codemaxxing(190, false, true);
         assert!(on_line.contains("C Codemaxxing (on)"), "{on_line:?}");
@@ -1918,10 +1910,7 @@ mod tests {
     fn remote_tip_renders_between_hints_and_help() {
         let (line, drawn) = render_agents_footer(190, true);
         assert!(drawn);
-        assert!(
-            line.contains("f Stale (shown) │ Tab Worktrees │ q Quit"),
-            "{line:?}"
-        );
+        assert!(line.contains("X Kill │ Tab Worktrees │ q Quit"), "{line:?}");
         assert!(line.ends_with(TIP), "{line:?}");
     }
 
@@ -1957,10 +1946,7 @@ mod tests {
         let (line, drawn) = render_agents_footer(170, false);
         assert!(!drawn);
         assert!(!line.contains("remote servers"), "{line:?}");
-        assert!(
-            line.contains("f Stale (shown) │ Tab Worktrees │ q Quit"),
-            "{line:?}"
-        );
+        assert!(line.contains("X Kill │ Tab Worktrees │ q Quit"), "{line:?}");
     }
 
     fn widths() -> AgentColumnWidths {
