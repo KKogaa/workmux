@@ -4,11 +4,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::command::orchestrator_lifecycle;
 use crate::config::{Config, OrchestratorConfig, OrchestratorHarnessConfig};
 use crate::multiplexer::{
     CreateWindowInSessionParams, CreateWindowParams, LivePaneInfo, Multiplexer, OrchestratorRef,
     create_backend, detect_backend,
 };
+use crate::state::StateStore;
 
 pub const ORCHESTRATOR_LABEL: &str = "orchestrator";
 pub const ORCHESTRATOR_TOKEN: &str = "orchestrator";
@@ -585,6 +587,23 @@ pub struct OrchestratorRunOptions {
     pub name: Option<String>,
     pub codemaxxing: bool,
     pub dry_run: bool,
+}
+
+/// `workmux orchestrator kill [NAME]`.
+pub fn kill_command(name: Option<&str>) -> Result<()> {
+    let config = Config::load(None)?;
+    let base = config.orchestrator.window_name();
+    let mux = create_backend(detect_backend());
+    if !mux.is_running().unwrap_or(false) {
+        bail!("No {} server running.", mux.name());
+    }
+    let session = mux.client_session().or_else(|| mux.current_session());
+    let running = find_running_orchestrators(mux.as_ref(), base, session.as_deref())?;
+    let target = orchestrator_lifecycle::resolve_kill_target(&running, base, name)?;
+    let window =
+        orchestrator_lifecycle::kill(mux.as_ref(), &StateStore::new()?, &target.pane_id)?;
+    println!("Killed {window}");
+    Ok(())
 }
 
 pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
