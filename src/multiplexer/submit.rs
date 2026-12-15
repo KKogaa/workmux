@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use tracing::warn;
 
+use crate::agent_error::{AgentError, AgentErrorKind};
 use crate::turn_end::input_box;
 
 /// Pause between typing or pasting a prompt and the Enter that submits it.
@@ -31,8 +31,11 @@ pub fn enter_until_submitted(
             return Ok(());
         }
     }
-    warn!("the prompt is still in the agent's input box after retrying Enter");
-    Ok(())
+    Err(AgentError::error(
+        AgentErrorKind::Unsubmitted,
+        "the prompt is still in the agent's input box after retrying Enter; \
+         check the pane before sending again",
+    ))
 }
 
 /// Whether the input box on `screen` still ends with `content`, or with the
@@ -110,10 +113,10 @@ mod tests {
     }
 
     /// Run a submit against a TUI that swallows the first `swallowed` Enters,
-    /// returning how many were pressed.
-    fn enters_pressed(swallowed: usize) -> usize {
+    /// returning how many were pressed and whether it succeeded.
+    fn enters_pressed(swallowed: usize) -> (usize, bool) {
         let pressed = Cell::new(0);
-        enter_until_submitted(
+        let result = enter_until_submitted(
             "go",
             || {
                 pressed.set(pressed.get() + 1);
@@ -121,15 +124,14 @@ mod tests {
             },
             || Some(screen(if pressed.get() > swallowed { "" } else { "go" })),
             |_| {},
-        )
-        .unwrap();
-        pressed.get()
+        );
+        (pressed.get(), result.is_ok())
     }
 
     #[test]
     fn enter_is_retried_only_while_the_text_stays() {
-        assert_eq!(enters_pressed(0), 1);
-        assert_eq!(enters_pressed(1), 2);
-        assert_eq!(enters_pressed(9), 1 + ENTER_RETRIES);
+        assert_eq!(enters_pressed(0), (1, true));
+        assert_eq!(enters_pressed(1), (2, true));
+        assert_eq!(enters_pressed(9), (1 + ENTER_RETRIES, false));
     }
 }

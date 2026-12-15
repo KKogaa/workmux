@@ -15,6 +15,8 @@ pub enum AgentErrorKind {
     Stalled,
     /// The agent exited while being waited on.
     Gone,
+    /// Enter did not submit the prompt: it is still in the input box.
+    Unsubmitted,
     /// The agent has reported no status to wait on.
     StatusUnknown,
     /// The caller's deadline passed.
@@ -32,6 +34,7 @@ impl AgentErrorKind {
             Self::Stalled => "send_stalled",
             Self::Gone => "agent_gone",
             Self::StatusUnknown => "agent_status_unknown",
+            Self::Unsubmitted => "send_unsubmitted",
             Self::Timeout => "timeout",
             Self::SkillUnsupported => "skill_unsupported",
         }
@@ -47,6 +50,7 @@ impl AgentErrorKind {
             Self::StatusUnknown => 8,
             Self::Timeout => 124,
             Self::SkillUnsupported => 9,
+            Self::Unsubmitted => 10,
         }
     }
 }
