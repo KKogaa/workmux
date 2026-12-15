@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,6 +10,7 @@ use tabled::{
     settings::{Padding, Style, object::Columns},
 };
 
+use crate::command::orchestrator_lifecycle;
 use crate::git;
 use crate::multiplexer::{AgentPane, AgentStatus, create_backend, detect_backend_strict};
 use crate::remote::{self, cache::WorkspaceRecord};
@@ -366,6 +367,11 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
         remote::cache::all()
     };
     let observations = remote::agents::observations(&config, &remote_scope, true);
+    let idle_panes: HashSet<String> = agent_panes
+        .iter()
+        .filter(|agent| orchestrator_lifecycle::is_idle(agent, config.orchestrator.window_name()))
+        .map(|agent| agent.pane_id.clone())
+        .collect();
 
     let reconciled_agent_count = agent_panes.len();
     let mut entries: Vec<StatusEntry> = Vec::new();
@@ -582,6 +588,7 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
                             ended: Some(reason),
                             ..
                         }) => reason.label().to_string(),
+                        None if idle_panes.contains(&e.pane_id) => "idle".to_string(),
                         _ => e.status.clone(),
                     };
                     let status = if e.codemaxxing {
