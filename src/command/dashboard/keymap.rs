@@ -194,9 +194,26 @@ fn dashboard_input_key(key: KeyEvent, exit_key: InputExitKey) -> Option<Action> 
         KeyCode::Down => Some(Action::SendKey("Down".to_string())),
         KeyCode::Left => Some(Action::SendKey("Left".to_string())),
         KeyCode::Right => Some(Action::SendKey("Right".to_string())),
-        KeyCode::Char(c) => Some(Action::SendKey(c.to_string())),
+        KeyCode::Char(c) => Some(Action::SendKey(modified_char(c, key.modifiers))),
         _ => None,
     }
+}
+
+/// tmux key name for a char, prefixing `C-` / `M-` for Ctrl / Alt.
+fn modified_char(c: char, modifiers: KeyModifiers) -> String {
+    let mut name = String::new();
+    if modifiers.contains(KeyModifiers::CONTROL) {
+        name.push_str("C-");
+    }
+    if modifiers.contains(KeyModifiers::ALT) {
+        name.push_str("M-");
+    }
+    if c == ' ' && !name.is_empty() {
+        name.push_str("Space");
+    } else {
+        name.push(c);
+    }
+    name
 }
 
 fn diff_normal_key(key: KeyEvent) -> Option<Action> {
@@ -455,7 +472,27 @@ mod tests {
             (
                 KeyCode::Char('q'),
                 KeyModifiers::CONTROL | KeyModifiers::ALT,
-                Action::SendKey("q".into()),
+                Action::SendKey("C-M-q".into()),
+            ),
+            (
+                KeyCode::Char('v'),
+                KeyModifiers::CONTROL,
+                Action::SendKey("C-v".into()),
+            ),
+            (
+                KeyCode::Char('v'),
+                KeyModifiers::ALT,
+                Action::SendKey("M-v".into()),
+            ),
+            (
+                KeyCode::Char(' '),
+                KeyModifiers::CONTROL,
+                Action::SendKey("C-Space".into()),
+            ),
+            (
+                KeyCode::Char('V'),
+                KeyModifiers::SHIFT,
+                Action::SendKey("V".into()),
             ),
             (
                 KeyCode::Esc,
