@@ -1,6 +1,6 @@
 ---
 title: "workmux orchestrator"
-description: Focus a running orchestrator window or start a new interactive orchestrator session, several at once if you want
+description: Start, focus and kill interactive orchestrator sessions, several at once if you want
 ---
 
 Start an interactive fleet orchestrator session in the current directory with no worktree or branch, or focus the existing orchestrator window if its agent is still running.
@@ -9,6 +9,7 @@ Start an interactive fleet orchestrator session in the current directory with no
 
 ```bash
 workmux orchestrator [options]
+workmux orchestrator kill [NAME]
 ```
 
 ## Options
@@ -32,6 +33,30 @@ workmux orchestrator [options]
 - `--name <NAME>` focuses the orchestrator in `orchestrator-<NAME>`, or starts it there. Names use letters, digits, `-` and `_`.
 - A new window is created in the current session with `@workmux_token` set (so `track_agents: workmux-only` shows it), an `@workmux_orchestrator` id, and `@workmux_label` set to `orchestrator · <harness>/<model>` (the window name replaces `orchestrator` for the others).
 - From `workmux dashboard`, `n` opens the 3-step picker modal (`harness` -> `model` -> `effort`) when none is running (press `Tab` in any step to toggle codemaxxing). Otherwise it lists the running orchestrators, plus "New orchestrator". Either way the dashboard stays open in input mode on the orchestrator, and your tmux client is not switched.
+
+## Killing an orchestrator
+
+```bash
+workmux orchestrator kill                    # the only running orchestrator
+workmux orchestrator kill orchestrator-2     # by window name
+workmux orchestrator kill docs               # by the --name it was started with
+```
+
+`kill` closes the orchestrator's window, deletes the agent state of its panes and records the end of its run. The agents it added keep running. `NAME` is matched as a window name first, then as a `--name` value. Without `NAME` it kills the only running orchestrator, and fails with the list of names when several are running. It looks at the windows of the current tmux session.
+
+In `workmux dashboard`, `X` on an orchestrator's row does the same after asking.
+
+## Idle orchestrators
+
+An orchestrator whose turn ended shows as **idle** (`status_icons.idle`, default 💤) instead of done in the dashboard, the sidebar and the `workmux status` table. Its stored status stays `done`, so `workmux status --json`, `workmux wait` and the tmux window icon are unchanged.
+
+While a dashboard is open, an orchestrator that has been idle for `orchestrator.prune_after` (default `1h`) is killed the same way. Idle time counts from the latest status change of the orchestrator or any of its agents. An orchestrator is never pruned while it is working, waiting or check, while one of its agents is working or waiting, while its pane is the active one, or before it has reported a status. Nothing is pruned when no dashboard is open.
+
+```yaml
+# ~/.config/workmux/config.yaml
+orchestrator:
+  prune_after: 4h # "off" or 0 to keep idle orchestrators
+```
 
 ## Codemaxxing
 
