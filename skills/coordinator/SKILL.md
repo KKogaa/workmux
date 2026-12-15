@@ -111,7 +111,9 @@ workmux wait agent-a agent-b --status working --timeout 120
 ```
 
 Exit codes: 0 = reached target, 1 = timeout, 2 = worktree not found, 3 = agent
-exited unexpectedly.
+exited unexpectedly, 4 = a wait for `done` found an agent that ended its turn on
+a question. The question is printed: answer it with `workmux send` (or pass it to
+the user), then wait again.
 
 ### Resume Waiting After Interruptions
 
@@ -184,7 +186,9 @@ pane IDs instead.
 Always invoke skills with `--skill`, never by typing `/name`: worktree agents
 may not be Claude Code, and other agents invoke skills differently. If `send`
 refuses with `skill_unsupported` (exit 9), workmux does not know that agent's
-skill syntax. For a skill bundled with workmux (merge, rebase, open-pr), send
+skill syntax. If it fails with `send_unsubmitted` (exit 10), the prompt is still
+in the agent's input box: `workmux capture` it before sending anything else. For
+a skill bundled with workmux (merge, rebase, open-pr), send
 an instruction to run `workmux skill show <name>` and follow what it prints;
 for any other skill, tell the user rather than guessing a syntax.
 
