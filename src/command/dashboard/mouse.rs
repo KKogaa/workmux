@@ -431,6 +431,7 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
         &SurfaceLayout {
             area,
             active_tab: app.active_tab,
+            has_worktrees_tab: app.has_worktrees_tab(),
             has_usage_tab: app.has_usage_tab(),
             has_costs_tab: app.has_costs_tab(),
             supports_preview: app.mux.supports_preview(),
@@ -454,6 +455,7 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
 struct SurfaceLayout {
     area: Rect,
     active_tab: DashboardTab,
+    has_worktrees_tab: bool,
     has_usage_tab: bool,
     has_costs_tab: bool,
     supports_preview: bool,
@@ -471,13 +473,20 @@ fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> Mo
         if (area.x + 2..area.x + 8).contains(&column) {
             return MouseTarget::Tab(DashboardTab::Agents);
         }
-        if (area.x + 11..area.x + 20).contains(&column) {
-            return MouseTarget::Tab(DashboardTab::Worktrees);
+        let mut next_start = area.x + 11;
+        if surface.has_worktrees_tab {
+            if (next_start..next_start + 9).contains(&column) {
+                return MouseTarget::Tab(DashboardTab::Worktrees);
+            }
+            next_start += 12;
         }
-        if surface.has_usage_tab && (area.x + 23..area.x + 28).contains(&column) {
-            return MouseTarget::Tab(DashboardTab::Usage);
+        if surface.has_usage_tab {
+            if (next_start..next_start + 5).contains(&column) {
+                return MouseTarget::Tab(DashboardTab::Usage);
+            }
+            next_start += 8;
         }
-        let costs_start = area.x + if surface.has_usage_tab { 31 } else { 23 };
+        let costs_start = next_start;
         if surface.has_costs_tab && (costs_start..costs_start + 5).contains(&column) {
             return MouseTarget::Tab(DashboardTab::Costs);
         }
@@ -565,11 +574,7 @@ fn dashboard_footer_target(app: &App, column: u16) -> MouseTarget {
         DashboardTab::Usage => footer_target_at(
             footer.x + 2,
             column,
-            &usage_footer_items(
-                DashboardTab::Usage
-                    .next(app.has_usage_tab(), app.has_costs_tab())
-                    .label(),
-            ),
+            &usage_footer_items(app.next_tab_from(DashboardTab::Usage).label()),
         ),
         DashboardTab::Costs => footer_target_at(footer.x + 2, column, &costs_footer_items(app)),
     }
@@ -681,10 +686,14 @@ fn agent_footer_items(app: &App) -> Vec<FooterItem> {
             Action::EnterFilterMode,
         ));
     }
-    items.extend([
-        FooterItem::action("Tab Worktrees", Action::SwitchTab),
-        FooterItem::action("q Quit", Action::Quit),
-    ]);
+    let next_tab = app.next_tab_from(DashboardTab::Agents);
+    if next_tab != DashboardTab::Agents {
+        items.push(FooterItem::action(
+            format!("Tab {}", next_tab.label()),
+            Action::SwitchTab,
+        ));
+    }
+    items.push(FooterItem::action("q Quit", Action::Quit));
     items
 }
 
@@ -717,9 +726,7 @@ fn worktree_footer_items(app: &App) -> Vec<FooterItem> {
             Action::EnterFilterMode,
         ));
     }
-    let next_tab = DashboardTab::Worktrees
-        .next(app.has_usage_tab(), app.has_costs_tab())
-        .label();
+    let next_tab = app.next_tab_from(DashboardTab::Worktrees).label();
     items.extend([
         FooterItem::action(format!("Tab {next_tab}"), Action::SwitchTab),
         FooterItem::action("q Quit", Action::Quit),
@@ -738,9 +745,7 @@ fn usage_footer_items(next_tab: &str) -> Vec<FooterItem> {
 }
 
 fn costs_footer_items(app: &App) -> Vec<FooterItem> {
-    let next_tab = DashboardTab::Costs
-        .next(app.has_usage_tab(), app.has_costs_tab())
-        .label();
+    let next_tab = app.next_tab_from(DashboardTab::Costs).label();
     vec![
         FooterItem::label("j/k Select"),
         FooterItem::label("PgUp/PgDn Detail"),
@@ -967,10 +972,43 @@ mod tests {
     }
 
     #[test]
+    fn hidden_worktrees_tab_is_not_hit_tested_and_shifts_later_tabs() {
+        let surface = SurfaceLayout {
+            area: Rect::new(0, 0, 100, 24),
+            active_tab: DashboardTab::Agents,
+            has_worktrees_tab: false,
+            has_usage_tab: true,
+            has_costs_tab: true,
+            supports_preview: true,
+            preview_size: 40,
+            layout: DashboardLayout::Stacked,
+            offset: 0,
+            count: 20,
+        };
+        assert_eq!(
+            dashboard_surface_target(&surface, (3, 0)),
+            MouseTarget::Tab(DashboardTab::Agents)
+        );
+        assert_eq!(
+            dashboard_surface_target(&surface, (12, 0)),
+            MouseTarget::Tab(DashboardTab::Usage)
+        );
+        assert_eq!(
+            dashboard_surface_target(&surface, (20, 0)),
+            MouseTarget::Tab(DashboardTab::Costs)
+        );
+        assert_eq!(
+            dashboard_surface_target(&surface, (24, 0)),
+            MouseTarget::None
+        );
+    }
+
+    #[test]
     fn dashboard_tabs_and_visible_rows_are_hit_tested() {
         let surface = SurfaceLayout {
             area: Rect::new(0, 0, 100, 24),
             active_tab: DashboardTab::Agents,
+            has_worktrees_tab: true,
             has_usage_tab: false,
             has_costs_tab: false,
             supports_preview: true,
@@ -998,6 +1036,7 @@ mod tests {
         );
 
         let with_usage = SurfaceLayout {
+            has_worktrees_tab: true,
             has_usage_tab: true,
             ..surface
         };
@@ -1022,6 +1061,7 @@ mod tests {
             MouseTarget::Tab(DashboardTab::Costs)
         );
         let with_both = SurfaceLayout {
+            has_worktrees_tab: true,
             has_usage_tab: true,
             has_costs_tab: true,
             ..surface
@@ -1064,6 +1104,7 @@ mod tests {
         let surface = SurfaceLayout {
             area: Rect::new(0, 0, 100, 24),
             active_tab: DashboardTab::Agents,
+            has_worktrees_tab: true,
             has_usage_tab: false,
             has_costs_tab: false,
             supports_preview: true,
@@ -1084,6 +1125,7 @@ mod tests {
         let surface = SurfaceLayout {
             area: Rect::new(0, 0, 100, 24),
             active_tab: DashboardTab::Agents,
+            has_worktrees_tab: true,
             has_usage_tab: false,
             has_costs_tab: false,
             supports_preview: true,
