@@ -81,6 +81,16 @@ impl DashboardTab {
         }
     }
 
+    /// Like `next`, but skips Worktrees when that tab is hidden.
+    pub fn next_visible(self, has_worktrees: bool, has_usage: bool, has_costs: bool) -> Self {
+        let next = self.next(has_usage, has_costs);
+        if next == DashboardTab::Worktrees && !has_worktrees {
+            next.next(has_usage, has_costs)
+        } else {
+            next
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             DashboardTab::Agents => "Agents",
@@ -726,6 +736,23 @@ mod removal_tests {
             DashboardTab::Agents
         );
         assert_eq!(DashboardTab::Usage.next(false, false), DashboardTab::Agents);
+        // Hidden Worktrees tab is skipped; with nothing else the cycle stays on Agents.
+        assert_eq!(
+            DashboardTab::Agents.next_visible(false, false, false),
+            DashboardTab::Agents
+        );
+        assert_eq!(
+            DashboardTab::Agents.next_visible(false, true, true),
+            DashboardTab::Usage
+        );
+        assert_eq!(
+            DashboardTab::Agents.next_visible(false, false, true),
+            DashboardTab::Costs
+        );
+        assert_eq!(
+            DashboardTab::Agents.next_visible(true, false, false),
+            DashboardTab::Worktrees
+        );
         assert_eq!(DashboardTab::Costs.next(false, false), DashboardTab::Agents);
 
         assert_eq!(

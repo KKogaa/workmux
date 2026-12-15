@@ -288,6 +288,9 @@ pub struct DashboardConfig {
     /// Key that exits input mode. Default: Esc.
     pub input_exit_key: Option<InputExitKey>,
 
+    /// Show the Worktrees tab. Default: true.
+    pub worktrees_tab: Option<bool>,
+
     /// Text to send to agent for commit action (c key).
     /// Default: "Commit staged changes with a descriptive message"
     pub commit: Option<String>,
@@ -606,6 +609,10 @@ fn columns_or_default<T: Copy + PartialEq>(configured: Option<&[T]>, defaults: &
 impl DashboardConfig {
     pub fn input_exit_key(&self) -> InputExitKey {
         self.input_exit_key.unwrap_or_default()
+    }
+
+    pub fn worktrees_tab(&self) -> bool {
+        self.worktrees_tab.unwrap_or(true)
     }
 
     pub fn commit(&self) -> &str {
@@ -3917,6 +3924,10 @@ impl Config {
                 .dashboard
                 .input_exit_key
                 .or(self.dashboard.input_exit_key),
+            worktrees_tab: project
+                .dashboard
+                .worktrees_tab
+                .or(self.dashboard.worktrees_tab),
             commit: project.dashboard.commit.or(self.dashboard.commit),
             merge: project.dashboard.merge.or(self.dashboard.merge),
             layout: project.dashboard.layout.or(self.dashboard.layout),
@@ -4626,6 +4637,7 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   worktree_columns: [number, project, worktree, git, pr, mux, age, agent]
 #   sort_mode: priority
 #   input_exit_key: Esc # Esc or Ctrl+<letter> (a-z)
+#   worktrees_tab: true # false hides the Worktrees tab
 #   usage_command: my-quota-report # text shown in the Usage tab; unset draws toktop's quotas if installed, "" hides the tab
 #   usage_interval: 60 # seconds between runs (minimum 5)
 #   usage_timeout: 10 # seconds before a run is killed (default 60 for the built-in toktop view)
@@ -4994,6 +5006,22 @@ mod tests {
             global.merge(project).dashboard.input_exit_key(),
             InputExitKey::Escape
         );
+    }
+
+    #[test]
+    fn dashboard_worktrees_tab_defaults_parses_and_merges() {
+        assert!(Config::default().dashboard.worktrees_tab());
+        let global: Config = serde_yaml::from_str("dashboard:\n  worktrees_tab: false\n").unwrap();
+        assert!(!global.dashboard.worktrees_tab());
+        assert!(
+            !global
+                .clone()
+                .merge(Config::default())
+                .dashboard
+                .worktrees_tab()
+        );
+        let project: Config = serde_yaml::from_str("dashboard:\n  worktrees_tab: true\n").unwrap();
+        assert!(global.merge(project).dashboard.worktrees_tab());
     }
 
     #[test]
