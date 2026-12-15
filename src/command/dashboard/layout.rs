@@ -4,6 +4,8 @@ use ratatui::layout::{Constraint, Layout, Rect};
 
 use crate::config::DashboardLayout;
 
+pub const TABLE_HEADER_HEIGHT: u16 = 1;
+
 pub(super) fn dashboard_outer_areas(area: Rect) -> std::rc::Rc<[Rect]> {
     Layout::vertical([
         Constraint::Length(2),

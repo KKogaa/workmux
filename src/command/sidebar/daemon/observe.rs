@@ -132,6 +132,7 @@ pub(super) fn include_unregistered_zellij_agents(
         };
         known_panes.insert(pane_id.clone());
         agents.push(AgentPane {
+            parent: None,
             label: None,
             codemaxxing: false,
             session: live.session.clone().unwrap_or_default(),
@@ -774,6 +775,7 @@ mod tests {
             window_index: Some(1),
         };
         let mut agents = vec![AgentPane {
+            parent: None,
             waiting_reason: None,
             label: None,
             codemaxxing: false,

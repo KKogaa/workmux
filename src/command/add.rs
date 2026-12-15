@@ -611,6 +611,10 @@ pub fn run(
     options.focus_window = !setup.background;
     options.open_if_exists = setup.open_if_exists;
     options.label = setup.label.clone();
+    options.parent = crate::command::orchestrator::caller_orchestrator(
+        create_backend(detect_backend()).as_ref(),
+        &initial_config,
+    );
     options.codemaxxing = setup.codemaxxing;
     options.run_meta = crate::costs::RunMetaOverrides::from_pairs(&setup.meta)?;
     if let Some(run_id) = options.run_meta.run_id.as_deref() {

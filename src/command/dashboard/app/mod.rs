@@ -31,6 +31,7 @@ use crate::state::StateStore;
 use crate::workflow::types::WorktreeInfo;
 
 use super::diff_render::DiffLayout;
+use super::grouping;
 use super::keymap::Context;
 use super::ui::theme::ThemePalette;
 
@@ -49,6 +50,11 @@ pub struct App {
     pub agents: Vec<AgentPane>,
     /// Full agent list before name/stale filtering (populated by refresh())
     all_agents: Vec<AgentPane>,
+    /// Orchestrator windows, and their agent rows from before any filtering.
+    orchestrator_windows: Vec<grouping::OrchestratorWindow>,
+    orchestrator_candidates: Vec<AgentPane>,
+    /// Where the orchestrator groups and headings fall in `agents`.
+    pub layout: grouping::Layout,
     /// Latest live pane snapshot from refresh(), used for backend-direct captures
     live_panes: HashMap<String, LivePaneInfo>,
     pub table_state: TableState,
@@ -162,6 +168,8 @@ pub struct App {
     pub pending_base_picker: Option<BaseBranchPicker>,
     /// Pending orchestrator picker state (shown in orchestrator modal)
     pub pending_orchestrator_picker: Option<super::orchestrator_picker::OrchestratorPicker>,
+    /// Running orchestrators offered by `n`
+    pub pending_orchestrator_list: Option<super::orchestrator_list::OrchestratorList>,
     /// Orchestrator to select once it shows up as an agent; any input drops it
     pub pending_orchestrator: Option<PendingOrchestrator>,
     /// Pending add-worktree modal state
@@ -267,6 +275,9 @@ impl App {
             mux,
             agents: Vec::new(),
             all_agents: Vec::new(),
+            orchestrator_windows: Vec::new(),
+            orchestrator_candidates: Vec::new(),
+            layout: grouping::Layout::default(),
             live_panes: HashMap::new(),
             table_state: TableState::default(),
             selected_pane_id: None,
@@ -330,6 +341,7 @@ impl App {
             pending_project_picker: None,
             pending_base_picker: None,
             pending_orchestrator_picker: None,
+            pending_orchestrator_list: None,
             pending_orchestrator: None,
             pending_add_worktree: None,
             worktree_project_override: None,
@@ -474,6 +486,8 @@ impl App {
         }
         self.refresh_codemaxxing_projects();
 
+        self.refresh_orchestrators();
+
         // Apply session scope filter after caching repo roots
         self.scope_mode
             .retain_agents(&mut self.all_agents, self.launch_session.as_deref());
@@ -513,6 +527,26 @@ impl App {
         // Apply name filter, stale filter, sort, and restore selection
         self.apply_filters();
         self.resolve_pending_orchestrator();
+    }
+
+    /// Find the orchestrator windows and keep their rows from `all_agents`, so
+    /// call this before anything narrows that list.
+    fn refresh_orchestrators(&mut self) {
+        self.orchestrator_windows = grouping::orchestrator_windows(
+            &self.live_panes,
+            &self.mux.orchestrator_window_ids(),
+            self.config.orchestrator.window_name(),
+        );
+        self.orchestrator_candidates = self
+            .all_agents
+            .iter()
+            .filter(|agent| {
+                self.orchestrator_windows
+                    .iter()
+                    .any(|window| window.panes.contains(&agent.pane_id))
+            })
+            .cloned()
+            .collect();
     }
 
     pub fn is_project_codemaxxing(&self, path: &std::path::Path) -> bool {

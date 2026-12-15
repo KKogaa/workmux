@@ -1901,6 +1901,7 @@ mod tests {
         {
             let path = PathBuf::from(format!("/example/{project}/{name}"));
             app.agents.push(AgentPane {
+                parent: None,
                 waiting_reason: None,
                 label: None,
                 codemaxxing: false,
@@ -2431,6 +2432,7 @@ mod tests {
             .unwrap_or_else(|| std::env::current_dir().unwrap());
         app.agents = (0..64)
             .map(|idx| AgentPane {
+                parent: None,
                 waiting_reason: None,
                 label: None,
                 codemaxxing: false,

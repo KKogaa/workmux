@@ -1037,6 +1037,65 @@ impl Multiplexer for TmuxBackend {
         (!label.is_empty()).then(|| label.to_string())
     }
 
+    fn set_window_orchestrator_id(&self, pane_id: &str, id: &str) -> Result<()> {
+        self.tmux_cmd(&[
+            "set-window-option",
+            "-q",
+            "-t",
+            pane_id,
+            "@workmux_orchestrator",
+            id,
+        ])
+    }
+
+    fn pane_orchestrator_id(&self, pane_id: &str) -> Option<String> {
+        let output = self
+            .tmux_query(&[
+                "display-message",
+                "-t",
+                pane_id,
+                "-p",
+                "#{@workmux_orchestrator}",
+            ])
+            .ok()?;
+        let id = output.trim();
+        (!id.is_empty()).then(|| id.to_string())
+    }
+
+    fn orchestrator_window_ids(&self) -> HashMap<String, String> {
+        let Ok(output) = self.tmux_query(&[
+            "list-windows",
+            "-a",
+            "-F",
+            "#{window_id} #{@workmux_orchestrator}",
+        ]) else {
+            return HashMap::new();
+        };
+        output
+            .lines()
+            .filter_map(|line| line.trim().split_once(' '))
+            .map(|(window_id, id)| (window_id.to_string(), id.to_string()))
+            .collect()
+    }
+
+    fn set_window_parent(&self, pane_id: &str, parent: &OrchestratorRef) -> Result<()> {
+        self.tmux_cmd(&[
+            "set-window-option",
+            "-q",
+            "-t",
+            pane_id,
+            "@workmux_parent",
+            &parent.encode(),
+        ])
+    }
+
+    fn pane_parent(&self, pane_id: &str) -> Option<OrchestratorRef> {
+        let output = self
+            .tmux_query(&["display-message", "-t", pane_id, "-p", "#{@workmux_parent}"])
+            .ok()?;
+        OrchestratorRef::decode(&output)
+    }
+
     fn set_pane_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
         if enabled {
             self.tmux_cmd(&[

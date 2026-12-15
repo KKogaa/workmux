@@ -257,6 +257,35 @@ pub trait Multiplexer: Send + Sync {
         None
     }
 
+    /// Mark the window holding `pane_id` as the orchestrator `id`.
+    fn set_window_orchestrator_id(&self, pane_id: &str, id: &str) -> Result<()> {
+        let _ = (pane_id, id);
+        Ok(())
+    }
+
+    /// The orchestrator id of the window of `pane_id`.
+    fn pane_orchestrator_id(&self, pane_id: &str) -> Option<String> {
+        let _ = pane_id;
+        None
+    }
+
+    /// Orchestrator ids of all marked windows, keyed by window id.
+    fn orchestrator_window_ids(&self) -> HashMap<String, String> {
+        HashMap::new()
+    }
+
+    /// Record which orchestrator created the window of `pane_id`.
+    fn set_window_parent(&self, pane_id: &str, parent: &OrchestratorRef) -> Result<()> {
+        let _ = (pane_id, parent);
+        Ok(())
+    }
+
+    /// The parent set by [`Multiplexer::set_window_parent`].
+    fn pane_parent(&self, pane_id: &str) -> Option<OrchestratorRef> {
+        let _ = pane_id;
+        None
+    }
+
     /// Record whether `pane_id` was launched with codemaxxing (skip-permissions flag).
     /// Backends without per-pane user options ignore it.
     fn set_pane_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {

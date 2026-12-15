@@ -141,6 +141,10 @@ pub struct AgentPane {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 
+    /// The orchestrator whose window `workmux add` ran in to create this agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<OrchestratorRef>,
+
     /// Whether this agent pane was launched with codemaxxing (skip-permissions flag).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub codemaxxing: bool,
@@ -408,4 +412,26 @@ pub struct LivePaneInfo {
     /// Window index as shown in the tmux status bar. None for backends that
     /// do not number their windows.
     pub window_index: Option<u32>,
+}
+
+/// An orchestrator window as recorded on the agents it spawned.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OrchestratorRef {
+    pub id: String,
+    pub name: String,
+}
+
+impl OrchestratorRef {
+    /// The tmux window option value. Ids contain no spaces, names may.
+    pub fn encode(&self) -> String {
+        format!("{} {}", self.id, self.name)
+    }
+
+    pub fn decode(value: &str) -> Option<Self> {
+        let (id, name) = value.trim().split_once(' ')?;
+        Some(Self {
+            id: id.to_string(),
+            name: name.to_string(),
+        })
+    }
 }

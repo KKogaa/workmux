@@ -260,6 +260,11 @@ pub fn setup_environment(
                     .context("Failed to attach label to window")?;
             }
 
+            if let Some(parent) = options.parent.as_ref() {
+                mux.set_window_parent(&initial_pane_id, parent)
+                    .context("Failed to record the orchestrator on the window")?;
+            }
+
             let result = mux
                 .setup_panes(
                     &initial_pane_id,
@@ -318,6 +323,11 @@ pub fn setup_environment(
                     );
                     pane_id
                 };
+
+                if let Some(parent) = options.parent.as_ref() {
+                    mux.set_window_parent(&initial_pane_id, parent)
+                        .context("Failed to record the orchestrator on the window")?;
+                }
 
                 let result = mux
                     .setup_panes(
@@ -873,6 +883,7 @@ mod tests {
 
     fn make_options_with_prompt(run_pane_commands: bool) -> crate::workflow::types::SetupOptions {
         crate::workflow::types::SetupOptions {
+            parent: None,
             label: None,
             codemaxxing: false,
             run_meta: crate::costs::RunMetaOverrides::default(),

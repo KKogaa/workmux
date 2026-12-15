@@ -285,6 +285,7 @@ mod tests {
 
     fn test_agent_state(command: &str, agent_kind: Option<&str>, updated_ts: u64) -> AgentState {
         AgentState {
+            parent: None,
             waiting_reason: None,
             label: None,
             codemaxxing: false,

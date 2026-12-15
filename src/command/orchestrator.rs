@@ -1,12 +1,13 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::config::{Config, OrchestratorConfig, OrchestratorHarnessConfig};
 use crate::multiplexer::{
-    CreateWindowInSessionParams, CreateWindowParams, LivePaneInfo, Multiplexer, create_backend,
-    detect_backend,
+    CreateWindowInSessionParams, CreateWindowParams, LivePaneInfo, Multiplexer, OrchestratorRef,
+    create_backend, detect_backend,
 };
 
 pub const ORCHESTRATOR_LABEL: &str = "orchestrator";
@@ -20,12 +21,30 @@ pub struct OrchestratorSelection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningOrchestrator {
+    pub pane_id: String,
+    pub window_name: String,
+    pub dir: PathBuf,
+}
+
+/// Which orchestrator the caller asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OrchestratorRequest {
+    Any,
+    New,
+    Named(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OrchestratorDecision {
     FocusExisting {
         pane_id: String,
         window_name: String,
+        others: Vec<String>,
     },
-    CreateNew,
+    CreateNew {
+        window_name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,30 +88,173 @@ pub fn is_shell_command(cmd: Option<&str>) -> bool {
     )
 }
 
-pub fn decide_focus_or_create(
+pub fn is_orchestrator_window(window: &str, base: &str) -> bool {
+    window
+        .strip_prefix(base)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
+pub fn pane_number(pane_id: &str) -> Option<u64> {
+    pane_id.trim_start_matches('%').parse().ok()
+}
+
+/// One entry per orchestrator window with a running agent, oldest first.
+pub fn running_orchestrators(
     live_panes: &HashMap<String, LivePaneInfo>,
-    window_name: &str,
+    base: &str,
     current_session: Option<&str>,
-) -> OrchestratorDecision {
-    let mut matching_running: Vec<&str> = live_panes
+) -> Vec<RunningOrchestrator> {
+    let mut panes: Vec<(&String, &LivePaneInfo)> = live_panes
         .iter()
-        .filter(|(_, info)| info.window.as_deref() == Some(window_name))
+        .filter(|(_, info)| {
+            info.window
+                .as_deref()
+                .is_some_and(|window| is_orchestrator_window(window, base))
+        })
         .filter(|(_, info)| {
             current_session.is_none_or(|session| info.session.as_deref() == Some(session))
         })
         .filter(|(_, info)| !is_shell_command(info.current_command.as_deref()))
-        .map(|(pane_id, _)| pane_id.as_str())
         .collect();
+    panes.sort_by_key(|(pane_id, _)| (pane_number(pane_id), pane_id.as_str()));
 
-    matching_running.sort_unstable();
+    let mut windows = HashSet::new();
+    panes
+        .into_iter()
+        .filter(|(_, info)| {
+            let window = info.window_id.as_ref().or(info.window.as_ref());
+            windows.insert((info.session.as_ref(), window))
+        })
+        .map(|(pane_id, info)| RunningOrchestrator {
+            pane_id: pane_id.clone(),
+            window_name: info.window.clone().unwrap_or_default(),
+            dir: info.working_dir.clone(),
+        })
+        .collect()
+}
 
-    match matching_running.first() {
-        Some(pane_id) => OrchestratorDecision::FocusExisting {
-            pane_id: (*pane_id).to_string(),
-            window_name: window_name.to_string(),
-        },
-        None => OrchestratorDecision::CreateNew,
+/// The base name if free, otherwise the lowest free `<base>-<n>`.
+pub fn next_window_name(running: &[RunningOrchestrator], base: &str) -> String {
+    let taken: HashSet<&str> = running.iter().map(|o| o.window_name.as_str()).collect();
+    std::iter::once(base.to_string())
+        .chain((2..).map(|n| format!("{base}-{n}")))
+        .find(|name| !taken.contains(name.as_str()))
+        .unwrap_or_else(|| base.to_string())
+}
+
+/// The window name for `--name`. Tmux reads `:` and `.` as target separators.
+pub fn named_window(base: &str, name: &str) -> Result<String> {
+    let valid = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !valid {
+        bail!("Invalid orchestrator name {name:?}: use letters, digits, '-' and '_'");
     }
+    Ok(format!("{base}-{name}"))
+}
+
+pub fn decide_focus_or_create(
+    running: &[RunningOrchestrator],
+    base: &str,
+    request: &OrchestratorRequest,
+) -> OrchestratorDecision {
+    let target = match request {
+        OrchestratorRequest::Any => running.last(),
+        OrchestratorRequest::New => None,
+        OrchestratorRequest::Named(window) => {
+            running.iter().rev().find(|o| &o.window_name == window)
+        }
+    };
+
+    match (target, request) {
+        (Some(target), _) => OrchestratorDecision::FocusExisting {
+            pane_id: target.pane_id.clone(),
+            window_name: target.window_name.clone(),
+            others: running
+                .iter()
+                .filter(|o| o.pane_id != target.pane_id)
+                .map(|o| o.window_name.clone())
+                .collect(),
+        },
+        (None, OrchestratorRequest::Named(window)) => OrchestratorDecision::CreateNew {
+            window_name: window.clone(),
+        },
+        (None, _) => OrchestratorDecision::CreateNew {
+            window_name: next_window_name(running, base),
+        },
+    }
+}
+
+const LABEL_SEPARATOR: &str = " · ";
+
+fn orchestrator_label(base: &str, window_name: &str, selection: &OrchestratorSelection) -> String {
+    let name = if window_name == base {
+        ORCHESTRATOR_LABEL
+    } else {
+        window_name
+    };
+    format!(
+        "{name}{LABEL_SEPARATOR}{}/{}",
+        selection.harness, selection.model
+    )
+}
+
+/// The `harness/model` part of a label written by [`start_orchestrator`].
+pub fn label_selection(label: &str) -> Option<&str> {
+    label
+        .split_once(LABEL_SEPARATOR)
+        .map(|(_, selection)| selection)
+}
+
+/// Unique across windows that reuse a name, and ordered by creation time.
+fn new_orchestrator_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    format!("{nanos:032x}-{}", std::process::id())
+}
+
+/// The orchestrator owning whatever is created from a window, and whether that
+/// window still needs the id written to it. A window that is an orchestrator
+/// wins over the parent it was spawned by.
+fn resolve_parent(
+    own_id: Option<String>,
+    inherited: Option<OrchestratorRef>,
+    window: &str,
+    base: &str,
+    new_id: impl FnOnce() -> String,
+) -> Option<(OrchestratorRef, bool)> {
+    let own = |id| OrchestratorRef {
+        id,
+        name: window.to_string(),
+    };
+    if let Some(id) = own_id {
+        return Some((own(id), false));
+    }
+    if let Some(parent) = inherited {
+        return Some((parent, false));
+    }
+    is_orchestrator_window(window, base).then(|| (own(new_id()), true))
+}
+
+/// The parent to record on an agent created from the caller's pane. An
+/// orchestrator started before ids existed gets one here.
+pub fn caller_orchestrator(mux: &dyn Multiplexer, config: &Config) -> Option<OrchestratorRef> {
+    let pane_id = mux.current_pane_id()?;
+    let window = mux.get_live_pane_info(&pane_id).ok().flatten()?.window?;
+    let (parent, assign) = resolve_parent(
+        mux.pane_orchestrator_id(&pane_id),
+        mux.pane_parent(&pane_id),
+        &window,
+        config.orchestrator.window_name(),
+        new_orchestrator_id,
+    )?;
+    if assign {
+        mux.set_window_orchestrator_id(&pane_id, &parent.id).ok()?;
+    }
+    Some(parent)
 }
 
 fn quote_arg(arg: &str) -> Result<String> {
@@ -224,17 +386,13 @@ pub fn resolve_selection(
     ))
 }
 
-pub fn find_running_orchestrator(
+pub fn find_running_orchestrators(
     mux: &dyn Multiplexer,
-    window_name: &str,
+    base: &str,
     current_session: Option<&str>,
-) -> Result<OrchestratorDecision> {
+) -> Result<Vec<RunningOrchestrator>> {
     let live_panes = mux.get_all_live_pane_info()?;
-    Ok(decide_focus_or_create(
-        &live_panes,
-        window_name,
-        current_session,
-    ))
+    Ok(running_orchestrators(&live_panes, base, current_session))
 }
 
 fn focus_orchestrator_pane(mux: &dyn Multiplexer, pane_id: &str, window_name: &str) -> Result<()> {
@@ -250,6 +408,7 @@ pub fn start_orchestrator(
     mux: &dyn Multiplexer,
     config: &OrchestratorConfig,
     selection: &OrchestratorSelection,
+    window_name: &str,
     dir: &Path,
     session: Option<&str>,
     focus: bool,
@@ -267,8 +426,6 @@ pub fn start_orchestrator(
     }
 
     let command = build_command(&harness_cfg, &selection.model, selection.effort.as_deref())?;
-    let window_name = config.window_name();
-
     let pane_id = match session {
         Some(session_name) => mux
             .create_window_in_session(CreateWindowInSessionParams {
@@ -300,8 +457,12 @@ pub fn start_orchestrator(
             .context("Failed to mark orchestrator window as workmux-owned")?;
     }
 
-    mux.set_window_label(&pane_id, ORCHESTRATOR_LABEL)
+    let label = orchestrator_label(config.window_name(), window_name, selection);
+    mux.set_window_label(&pane_id, &label)
         .context("Failed to label orchestrator window")?;
+
+    mux.set_window_orchestrator_id(&pane_id, &new_orchestrator_id())
+        .context("Failed to mark orchestrator window")?;
 
     mux.send_keys(&pane_id, &command)
         .context("Failed to launch orchestrator command")?;
@@ -322,6 +483,8 @@ pub fn run(
     model: Option<String>,
     effort: Option<String>,
     dir: Option<PathBuf>,
+    new: bool,
+    name: Option<String>,
     dry_run: bool,
 ) -> Result<()> {
     let config = Config::load(None)?;
@@ -337,10 +500,33 @@ pub fn run(
         effort.as_deref(),
     )?;
     let command = build_command(&harness_cfg, &selection.model, selection.effort.as_deref())?;
-    let window_name = config.orchestrator.window_name();
+    let base = config.orchestrator.window_name();
+    let request = match name {
+        Some(name) => OrchestratorRequest::Named(named_window(base, &name)?),
+        None if new => OrchestratorRequest::New,
+        None => OrchestratorRequest::Any,
+    };
+
+    let mux = create_backend(detect_backend());
+    let server_running = mux.is_running().unwrap_or(false);
+    if !server_running && !dry_run {
+        bail!("No {} server running.", mux.name());
+    }
+
+    let mut session = None;
+    let mut running = Vec::new();
+    if server_running {
+        session = mux.client_session().or_else(|| mux.current_session());
+        running = find_running_orchestrators(mux.as_ref(), base, session.as_deref())?;
+    }
+    let decision = decide_focus_or_create(&running, base, &request);
 
     if dry_run {
         let installed = is_command_on_path(&harness_cfg.command);
+        let window_name = match &decision {
+            OrchestratorDecision::FocusExisting { window_name, .. }
+            | OrchestratorDecision::CreateNew { window_name } => window_name,
+        };
         println!("window: {window_name}");
         println!("dir: {}", target_dir.display());
         println!("harness: {} (installed: {installed})", selection.harness);
@@ -348,31 +534,25 @@ pub fn run(
         return Ok(());
     }
 
-    let mux = create_backend(detect_backend());
-    if !mux.is_running().unwrap_or(false) {
-        bail!("No {} server running.", mux.name());
-    }
-
-    let session = mux.client_session().or_else(|| mux.current_session());
-
-    match find_running_orchestrator(mux.as_ref(), window_name, session.as_deref())? {
+    match decision {
         OrchestratorDecision::FocusExisting {
             pane_id,
             window_name,
+            others,
         } => {
             focus_orchestrator_pane(mux.as_ref(), &pane_id, &window_name)?;
             println!("Focused running orchestrator window '{window_name}' ({pane_id})");
+            if !others.is_empty() {
+                println!("Also running: {}", others.join(", "));
+            }
             Ok(())
         }
-        OrchestratorDecision::CreateNew => {
-            let OrchestratorLaunchOutcome::Started {
-                pane_id,
-                window_name,
-                ..
-            } = start_orchestrator(
+        OrchestratorDecision::CreateNew { window_name } => {
+            let OrchestratorLaunchOutcome::Started { pane_id, .. } = start_orchestrator(
                 mux.as_ref(),
                 &config.orchestrator,
                 &selection,
+                &window_name,
                 &target_dir,
                 session.as_deref(),
                 true,
@@ -430,6 +610,7 @@ mod tests {
                 &mux,
                 &config,
                 &selection,
+                "orchestrator",
                 Path::new("/tmp/repo"),
                 Some("main"),
                 focus,
@@ -548,70 +729,244 @@ mod tests {
         assert_eq!(sel.effort.as_deref(), Some("low"));
     }
 
-    #[test]
-    fn decide_focus_when_running_agent_exists_in_current_session() {
-        let mut panes = HashMap::new();
-        panes.insert(
-            "%5".to_string(),
-            make_pane("main", "orchestrator", Some("claude")),
-        );
-        panes.insert(
-            "%2".to_string(),
-            make_pane("other", "orchestrator", Some("claude")),
-        );
+    fn panes(entries: &[(&str, &str, &str, &str)]) -> HashMap<String, LivePaneInfo> {
+        entries
+            .iter()
+            .map(|(pane_id, session, window, command)| {
+                let mut pane = make_pane(session, window, Some(command));
+                pane.window_id = Some(format!("@{window}"));
+                (pane_id.to_string(), pane)
+            })
+            .collect()
+    }
 
+    fn running(entries: &[(&str, &str, &str, &str)]) -> Vec<RunningOrchestrator> {
+        running_orchestrators(&panes(entries), "orchestrator", Some("main"))
+    }
+
+    fn window_names(running: &[RunningOrchestrator]) -> Vec<&str> {
+        running.iter().map(|o| o.window_name.as_str()).collect()
+    }
+
+    fn focus(pane_id: &str, window_name: &str, others: &[&str]) -> OrchestratorDecision {
+        OrchestratorDecision::FocusExisting {
+            pane_id: pane_id.to_string(),
+            window_name: window_name.to_string(),
+            others: others.iter().map(|o| o.to_string()).collect(),
+        }
+    }
+
+    fn create(window_name: &str) -> OrchestratorDecision {
+        OrchestratorDecision::CreateNew {
+            window_name: window_name.to_string(),
+        }
+    }
+
+    fn decide(
+        running: &[RunningOrchestrator],
+        request: OrchestratorRequest,
+    ) -> OrchestratorDecision {
+        decide_focus_or_create(running, "orchestrator", &request)
+    }
+
+    #[test]
+    fn running_lists_each_window_of_this_session_once_oldest_first() {
+        let found = running(&[
+            ("%10", "main", "orchestrator-2", "claude"),
+            ("%9", "main", "orchestrator", "claude"),
+            ("%11", "main", "orchestrator", "workmux"),
+            ("%12", "other", "orchestrator-3", "claude"),
+            ("%13", "main", "orchestratorx", "claude"),
+            ("%14", "main", "wm-feat", "claude"),
+        ]);
+
+        assert_eq!(window_names(&found), ["orchestrator", "orchestrator-2"]);
+        assert_eq!(found[0].pane_id, "%9");
+    }
+
+    #[test]
+    fn running_ignores_windows_whose_agent_exited_to_a_shell() {
+        let found = running(&[
+            ("%5", "main", "orchestrator", "zsh"),
+            ("%6", "main", "orchestrator-2", "-bash"),
+        ]);
+
+        assert!(found.is_empty());
         assert_eq!(
-            decide_focus_or_create(&panes, "orchestrator", Some("main")),
-            OrchestratorDecision::FocusExisting {
-                pane_id: "%5".to_string(),
-                window_name: "orchestrator".to_string(),
-            }
+            decide(&found, OrchestratorRequest::Any),
+            create("orchestrator")
         );
     }
 
     #[test]
-    fn decide_create_when_window_exists_but_agent_exited_to_shell() {
-        let mut panes = HashMap::new();
-        panes.insert(
-            "%5".to_string(),
-            make_pane("main", "orchestrator", Some("zsh")),
+    fn a_custom_base_name_matches_only_its_own_windows() {
+        let live = panes(&[
+            ("%1", "main", "fleet", "claude"),
+            ("%2", "main", "orchestrator", "claude"),
+        ]);
+        let found = running_orchestrators(&live, "fleet", Some("main"));
+
+        assert_eq!(window_names(&found), ["fleet"]);
+        assert_eq!(next_window_name(&found, "fleet"), "fleet-2");
+    }
+
+    #[test]
+    fn next_name_fills_the_lowest_free_slot() {
+        let found = running(&[
+            ("%1", "main", "orchestrator-2", "claude"),
+            ("%2", "main", "orchestrator-docs", "claude"),
+        ]);
+        assert_eq!(next_window_name(&found, "orchestrator"), "orchestrator");
+
+        let found = running(&[
+            ("%1", "main", "orchestrator", "claude"),
+            ("%2", "main", "orchestrator-3", "claude"),
+        ]);
+        assert_eq!(next_window_name(&found, "orchestrator"), "orchestrator-2");
+    }
+
+    #[test]
+    fn named_window_rejects_tmux_target_separators() {
+        assert_eq!(
+            named_window("orchestrator", "docs_v-2").unwrap(),
+            "orchestrator-docs_v-2"
         );
-        panes.insert(
-            "%6".to_string(),
-            make_pane("main", "orchestrator", Some("-bash")),
+        for name in ["", "a:b", "a.b", "a b"] {
+            assert!(named_window("orchestrator", name).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn any_focuses_the_newest_and_reports_the_others() {
+        let one = running(&[("%5", "main", "orchestrator", "claude")]);
+        assert_eq!(
+            decide(&one, OrchestratorRequest::Any),
+            focus("%5", "orchestrator", &[])
         );
 
+        let two = running(&[
+            ("%5", "main", "orchestrator", "claude"),
+            ("%8", "main", "orchestrator-2", "claude"),
+        ]);
         assert_eq!(
-            decide_focus_or_create(&panes, "orchestrator", Some("main")),
-            OrchestratorDecision::CreateNew
+            decide(&two, OrchestratorRequest::Any),
+            focus("%8", "orchestrator-2", &["orchestrator"])
         );
     }
 
     #[test]
-    fn decide_create_when_running_orchestrator_is_in_different_session() {
-        let mut panes = HashMap::new();
-        panes.insert(
-            "%2".to_string(),
-            make_pane("other", "orchestrator", Some("claude")),
-        );
+    fn new_and_named_requests_start_or_focus_their_window() {
+        let found = running(&[
+            ("%5", "main", "orchestrator", "claude"),
+            ("%8", "main", "orchestrator-docs", "claude"),
+        ]);
 
         assert_eq!(
-            decide_focus_or_create(&panes, "orchestrator", Some("main")),
-            OrchestratorDecision::CreateNew
+            decide(&found, OrchestratorRequest::New),
+            create("orchestrator-2")
+        );
+        assert_eq!(
+            decide(
+                &found,
+                OrchestratorRequest::Named("orchestrator-docs".to_string())
+            ),
+            focus("%8", "orchestrator-docs", &["orchestrator"])
+        );
+        assert_eq!(
+            decide(
+                &found,
+                OrchestratorRequest::Named("orchestrator-api".to_string())
+            ),
+            create("orchestrator-api")
         );
     }
 
     #[test]
-    fn decide_create_when_no_orchestrator_window_exists() {
-        let mut panes = HashMap::new();
-        panes.insert(
-            "%1".to_string(),
-            make_pane("main", "wm-feat", Some("claude")),
-        );
+    fn label_names_later_windows_and_carries_the_selection() {
+        let (selection, _) =
+            resolve_selection(&OrchestratorConfig::default(), None, None, None).unwrap();
 
+        let first = orchestrator_label("fleet", "fleet", &selection);
+        assert_eq!(first, "orchestrator · claude/sonnet");
+        assert_eq!(label_selection(&first), Some("claude/sonnet"));
         assert_eq!(
-            decide_focus_or_create(&panes, "orchestrator", Some("main")),
-            OrchestratorDecision::CreateNew
+            orchestrator_label("fleet", "fleet-2", &selection),
+            "fleet-2 · claude/sonnet"
         );
+        assert_eq!(label_selection("orchestrator"), None);
+    }
+
+    #[test]
+    fn an_orchestrator_window_is_the_parent_of_what_it_creates() {
+        let inherited = OrchestratorRef {
+            id: "old".into(),
+            name: "orchestrator".into(),
+        };
+        let resolved = resolve_parent(
+            Some("own".into()),
+            Some(inherited),
+            "orchestrator-2",
+            "orchestrator",
+            || unreachable!(),
+        );
+        assert_eq!(
+            resolved,
+            Some((
+                OrchestratorRef {
+                    id: "own".into(),
+                    name: "orchestrator-2".into()
+                },
+                false
+            ))
+        );
+    }
+
+    #[test]
+    fn a_worker_passes_its_parent_on() {
+        let inherited = OrchestratorRef {
+            id: "a".into(),
+            name: "orchestrator".into(),
+        };
+        let resolved = resolve_parent(
+            None,
+            Some(inherited.clone()),
+            "wm-feature",
+            "orchestrator",
+            || unreachable!(),
+        );
+        assert_eq!(resolved, Some((inherited, false)));
+    }
+
+    #[test]
+    fn an_orchestrator_without_an_id_gets_one() {
+        let resolved = resolve_parent(None, None, "orchestrator-docs", "orchestrator", || {
+            "new".into()
+        });
+        assert_eq!(
+            resolved,
+            Some((
+                OrchestratorRef {
+                    id: "new".into(),
+                    name: "orchestrator-docs".into()
+                },
+                true
+            ))
+        );
+    }
+
+    #[test]
+    fn other_windows_record_no_parent() {
+        let resolved = resolve_parent(None, None, "zsh", "orchestrator", || unreachable!());
+        assert_eq!(resolved, None);
+    }
+
+    #[test]
+    fn parent_option_value_round_trips_names_with_spaces() {
+        let parent = OrchestratorRef {
+            id: "abc-1".into(),
+            name: "my fleet".into(),
+        };
+        assert_eq!(OrchestratorRef::decode(&parent.encode()), Some(parent));
+        assert_eq!(OrchestratorRef::decode(""), None);
     }
 }

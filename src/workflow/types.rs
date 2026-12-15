@@ -165,6 +165,8 @@ pub struct SetupOptions {
     pub primary_window: bool,
     /// Caller-supplied label attached to the created window (`add --label`).
     pub label: Option<String>,
+    /// Orchestrator recorded on the created windows (`add` run from one).
+    pub parent: Option<crate::multiplexer::OrchestratorRef>,
     pub run_meta: crate::costs::RunMetaOverrides,
     /// How to resume a conversation (continue last, fork specific session, or none).
     pub resume_mode: ResumeMode,
@@ -192,6 +194,7 @@ impl SetupOptions {
             window_token: None,
             primary_window: true,
             label: None,
+            parent: None,
             run_meta: crate::costs::RunMetaOverrides::default(),
             resume_mode: ResumeMode::default(),
             codemaxxing: false,
@@ -216,6 +219,7 @@ impl SetupOptions {
             window_token: None,
             primary_window: true,
             label: None,
+            parent: None,
             run_meta: crate::costs::RunMetaOverrides::default(),
             resume_mode: ResumeMode::default(),
             codemaxxing: false,
@@ -246,6 +250,7 @@ impl SetupOptions {
             window_token: None,
             primary_window: true,
             label: None,
+            parent: None,
             run_meta: crate::costs::RunMetaOverrides::default(),
             resume_mode: ResumeMode::default(),
             codemaxxing: false,

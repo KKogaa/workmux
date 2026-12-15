@@ -1,6 +1,6 @@
 ---
 title: "workmux orchestrator"
-description: Focus a running orchestrator window or start a new interactive orchestrator session
+description: Focus a running orchestrator window or start a new interactive orchestrator session, several at once if you want
 ---
 
 Start an interactive fleet orchestrator session in the current directory with no worktree or branch, or focus the existing orchestrator window if its agent is still running.
@@ -19,18 +19,29 @@ workmux orchestrator [options]
 | `--model <MODEL>`  | Model passed to the harness (default: `orchestrator.default.model` or first model) |
 | `--effort <LEVEL>` | Effort level when the harness sets `effort_flag` (default: `high`)                 |
 | `--dir <PATH>`     | Working directory for the tmux window (default: current directory)                 |
-| `--dry-run`        | Print resolved window name, directory, harness status, and command without tmux    |
+| `--new`            | Start another orchestrator even if one is running                                  |
+| `--name <NAME>`    | Focus or start the orchestrator in window `<window_name>-<NAME>`                   |
+| `--dry-run`        | Print the window it would focus or create, and the command, without changing tmux  |
 
 ## Behavior
 
-- If a window matching `orchestrator.window_name` (default: `orchestrator`) exists in the current session and its foreground command is not a shell, `workmux orchestrator` focuses that pane.
-- If no such window exists, or the agent has exited back to a shell, a new tmux window is created in the current session with `@workmux_token` set (so `track_agents: workmux-only` shows it) and `@workmux_label` set to `orchestrator`.
-- Triggering the same flow from `workmux dashboard` with `n` selects a running orchestrator, or opens the 3-step picker modal (`harness` -> `model` -> `effort`) and starts it in the background. Either way the dashboard stays open in input mode on the orchestrator, and your tmux client is not switched.
+- An orchestrator is running when a window of the current session is named `orchestrator.window_name` (default: `orchestrator`) or `<window_name>-<something>` and its foreground command is not a shell. An agent that exited back to a shell does not count, and split panes count once.
+- With none running, `workmux orchestrator` starts one. With one running, it focuses it. With several, it focuses the newest and lists the others.
+- `--new` starts another one in the first free window of `orchestrator`, `orchestrator-2`, `orchestrator-3`, and so on.
+- `--name <NAME>` focuses the orchestrator in `orchestrator-<NAME>`, or starts it there. Names use letters, digits, `-` and `_`.
+- A new window is created in the current session with `@workmux_token` set (so `track_agents: workmux-only` shows it), an `@workmux_orchestrator` id, and `@workmux_label` set to `orchestrator · <harness>/<model>` (the window name replaces `orchestrator` for the others).
+- From `workmux dashboard`, `n` opens the 3-step picker modal (`harness` -> `model` -> `effort`) when none is running. Otherwise it lists the running orchestrators, plus "New orchestrator". Either way the dashboard stays open in input mode on the orchestrator, and your tmux client is not switched.
+
+## Agents belong to the orchestrator that added them
+
+When `workmux add` runs inside an orchestrator window, the new window records that orchestrator as its parent. Agents added from one of those windows inherit it. The [dashboard](/guide/dashboard/#orchestrator-groups) lists each orchestrator followed by its own agents. Agents you start by hand, and worktrees closed and reopened with `workmux open`, have no orchestrator. Grouping needs the tmux backend.
 
 ## Examples
 
 ```bash
 workmux orchestrator
+workmux orchestrator --new
+workmux orchestrator --name docs
 workmux orchestrator --harness agy --model gemini-4-neon-high --effort medium
 workmux orchestrator --harness opencode --dir ~/src/my-project
 workmux orchestrator --dry-run

@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::warn;
 
 use crate::agent_identity::classify_agent_kind;
-use crate::multiplexer::{AgentStatus, LivePaneSnapshot, Multiplexer, RemoteRef};
+use crate::multiplexer::{AgentStatus, LivePaneSnapshot, Multiplexer, OrchestratorRef, RemoteRef};
 
 pub use store::StateStore;
 pub(crate) use store::{AgentStateCache, AgentStateSource, ResurrectionAgentState};
@@ -237,6 +237,7 @@ fn persist_agent_snapshot(
                     preserve_existing,
                     remote.clone(),
                     mux.pane_label(pane_id),
+                    mux.pane_parent(pane_id),
                     mux.pane_codemaxxing(pane_id),
                     waiting_reason.clone(),
                 ))
@@ -265,6 +266,7 @@ fn persist_agent_snapshot_locked(
     preserve_existing: bool,
     remote: Option<RemoteUpdate>,
     live_label: Option<String>,
+    live_parent: Option<OrchestratorRef>,
     live_codemaxxing: bool,
     waiting_reason: Option<String>,
 ) -> Option<StatusTransition> {
@@ -362,6 +364,7 @@ fn persist_agent_snapshot_locked(
     // Capture existing agent_kind before `existing` is consumed below.
     let existing_agent_kind = existing.as_ref().and_then(|e| e.agent_kind.clone());
     let label = live_label.or_else(|| existing.as_ref().and_then(|e| e.label.clone()));
+    let parent = live_parent.or_else(|| existing.as_ref().and_then(|e| e.parent.clone()));
     let codemaxxing = live_codemaxxing || existing.as_ref().is_some_and(|e| e.codemaxxing);
     let agent_session_id = agent_session_id.or_else(|| {
         existing
@@ -440,6 +443,7 @@ fn persist_agent_snapshot_locked(
         boot_id,
         agent_kind,
         label,
+        parent,
         codemaxxing,
         agent_session_id,
         prompt,
@@ -563,6 +567,7 @@ mod tests {
             true,
             None,
             None,
+            None,
             false,
             None,
         )
@@ -580,6 +585,7 @@ mod tests {
             true,
             None,
             live_label.map(str::to_string),
+            None,
             false,
             None,
         )
@@ -687,6 +693,7 @@ mod tests {
                 true,
                 None,
                 None,
+                None,
                 live_cm,
                 None,
             );
@@ -768,6 +775,7 @@ mod tests {
             true,
             None,
             None,
+            None,
             false,
             reason.map(str::to_string),
         );
@@ -799,6 +807,7 @@ mod tests {
             true,
             None,
             None,
+            None,
             false,
             None,
         );
@@ -825,6 +834,7 @@ mod tests {
             None,
             PromptUpdate::Keep,
             true,
+            None,
             None,
             None,
             false,
@@ -855,6 +865,7 @@ mod tests {
             true,
             None,
             None,
+            None,
             false,
             None,
         );
@@ -870,6 +881,7 @@ mod tests {
             None,
             PromptUpdate::Clear,
             false,
+            None,
             None,
             None,
             false,

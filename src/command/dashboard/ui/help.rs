@@ -1171,6 +1171,79 @@ fn render_orchestrator_effort_step(
     }
 }
 
+fn orchestrator_row(
+    cursor: bool,
+    text: String,
+    detail: String,
+    palette: &ThemePalette,
+) -> Line<'static> {
+    let (marker, style) = if cursor {
+        (
+            "> ",
+            Style::default()
+                .fg(palette.accent)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        ("  ", Style::default().fg(palette.text))
+    };
+    Line::from(vec![
+        Span::styled(marker, Style::default().fg(palette.text)),
+        Span::styled(text, style),
+        Span::styled(detail, Style::default().fg(palette.dimmed)),
+    ])
+}
+
+/// Render the list of running orchestrators, ending in "New orchestrator".
+pub fn render_orchestrator_list(f: &mut Frame, app: &App) {
+    let Some(ref list) = app.pending_orchestrator_list else {
+        return;
+    };
+    let palette = &app.palette;
+    let home = home::home_dir();
+
+    let mut lines: Vec<Line<'static>> = list
+        .entries
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let dir = home
+                .as_deref()
+                .and_then(|home| entry.dir.strip_prefix(home).ok())
+                .map(|rest| format!("~/{}", rest.display()))
+                .unwrap_or_else(|| entry.dir.display().to_string());
+            let detail = match &entry.selection {
+                Some(selection) => format!("  {selection}  {dir}"),
+                None => format!("  {dir}"),
+            };
+            orchestrator_row(i == list.cursor, entry.window_name.clone(), detail, palette)
+        })
+        .collect();
+    lines.push(orchestrator_row(
+        list.cursor == list.entries.len(),
+        "New orchestrator".to_string(),
+        String::new(),
+        palette,
+    ));
+    lines.push(Line::from(""));
+    lines.push(render_modal_footer_row(
+        palette,
+        &[("Enter", " select  "), ("Esc", " cancel")],
+    ));
+
+    let height = (lines.len() as u16 + 2).min(f.area().height);
+    let content_width = lines.iter().map(Line::width).max().unwrap_or(36);
+    let width = (content_width as u16 + 4).max(44).min(f.area().width);
+    let popup_area = centered_rect(f.area(), width, height);
+    let block = popup_block(Some("Orchestrators"), palette);
+    let scroll = (list.cursor as u16 + 3).saturating_sub(height);
+    let paragraph = Paragraph::new(Text::from(lines))
+        .block(block)
+        .scroll((scroll, 0));
+
+    render_popup(f, popup_area, paragraph);
+}
+
 /// Render the orchestrator picker modal (harness -> model -> effort).
 pub fn render_orchestrator_picker(f: &mut Frame, app: &App) {
     use super::super::orchestrator_picker::PickerStep;

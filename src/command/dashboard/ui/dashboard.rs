@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Constraint, Flex, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Cell, Paragraph, Row, Table},
+    widgets::{Block, Cell, Paragraph, Row, Table, TableState},
 };
 use std::collections::{BTreeMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,8 +17,10 @@ use crate::multiplexer::{AgentPane, AgentStatus};
 
 use super::super::app::usage::{TOKTOP_LABEL, UsageSource, UsageState, format_elapsed_since};
 use super::super::app::{App, DashboardTab};
+use super::super::grouping;
 use super::super::layout::{
-    FOOTER_HELP_WIDTH, dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
+    FOOTER_HELP_WIDTH, TABLE_HEADER_HEIGHT, dashboard_content_areas, dashboard_outer_areas,
+    remote_tip_footer,
 };
 use super::super::spinner::SPINNER_FRAMES;
 use super::costs::{render_costs_preview, render_costs_table};
@@ -530,6 +532,7 @@ fn build_agent_table(
     row_data: Vec<AgentRowData>,
     widths: AgentColumnWidths,
     header_state: format::ResourceHeaderState<'_>,
+    headings: &[(usize, grouping::Heading)],
 ) -> Table<'static> {
     let palette = header_state.palette;
 
@@ -553,7 +556,7 @@ fn build_agent_table(
         })
         .collect();
 
-    let rows: Vec<Row> = row_data
+    let mut rows: Vec<Row> = row_data
         .into_iter()
         .map(|row_data| {
             let cells: Vec<Cell> = columns
@@ -570,6 +573,10 @@ fn build_agent_table(
             }
         })
         .collect();
+
+    for (before, _) in headings.iter().rev() {
+        rows.insert(*before, Row::new(Vec::<Cell>::new()));
+    }
 
     let constraints = agent_column_constraints(columns, &widths);
 
@@ -651,6 +658,14 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 project_name
             };
             let (worktree_name, is_main) = app.extract_worktree_name(agent);
+            // An orchestrator row is named after its window, its agents sit below it.
+            let (worktree_name, is_main) = if app.layout.headers.contains(&agent.pane_id) {
+                (agent.window_name.clone(), false)
+            } else if app.layout.members.contains(&agent.pane_id) {
+                (format!("└ {worktree_name}"), is_main)
+            } else {
+                (worktree_name, is_main)
+            };
             // Check if this agent corresponds to the current working directory.
             // Try canonicalized comparison first (handles symlinks), fall back to direct comparison.
             let is_current = app.current_worktree.as_ref().is_some_and(|cwd| {
@@ -842,9 +857,50 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 .load(std::sync::atomic::Ordering::Relaxed),
             pr_fetching: app.is_pr_fetching(),
         },
+        &app.layout.headings,
     );
 
-    f.render_stateful_widget(table, area, &mut app.table_state);
+    let selected = app
+        .table_state
+        .selected()
+        .map(|agent| app.layout.display_index(agent));
+    let mut offset = app.table_state.offset();
+    // Scrolling up to the first agent of a group brings its heading with it.
+    if let Some(row) = selected
+        && row > 0
+        && offset >= row
+        && app.layout.agent_at(row - 1, app.agents.len()).is_none()
+    {
+        offset = row - 1;
+    }
+    let mut view = TableState::default()
+        .with_offset(offset)
+        .with_selected(selected);
+    f.render_stateful_widget(table, area, &mut view);
+    *app.table_state.offset_mut() = view.offset();
+    render_group_headings(f, app, area, view.offset());
+}
+
+/// Draw each group heading over the blank row reserved for it, so its text is
+/// not cut to one column's width.
+fn render_group_headings(f: &mut Frame, app: &App, area: Rect, offset: usize) {
+    for (position, (before, heading)) in app.layout.headings.iter().enumerate() {
+        let Some(line) = (before + position).checked_sub(offset) else {
+            continue;
+        };
+        let y = usize::from(area.y + TABLE_HEADER_HEIGHT) + line;
+        if y >= usize::from(area.bottom()) {
+            break;
+        }
+        let row = Rect {
+            x: area.x + 2,
+            y: y as u16,
+            width: area.width.saturating_sub(2),
+            height: 1,
+        };
+        let style = Style::default().fg(app.palette.dimmed);
+        f.render_widget(Paragraph::new(heading.text()).style(style), row);
+    }
 }
 
 fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
@@ -1260,6 +1316,7 @@ mod tests {
 
     fn pane(status: Option<AgentStatus>, reason: Option<&str>) -> AgentPane {
         AgentPane {
+            parent: None,
             label: None,
             codemaxxing: false,
             session: String::new(),
@@ -1446,6 +1503,7 @@ mod tests {
                 git_fetching: false,
                 pr_fetching: false,
             },
+            &[],
         );
 
         let width = 80u16;
@@ -1591,6 +1649,7 @@ mod tests {
                 git_fetching: false,
                 pr_fetching: false,
             },
+            &[],
         );
 
         let mut state = TableState::default();

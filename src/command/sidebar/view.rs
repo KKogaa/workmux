@@ -316,6 +316,7 @@ mod tests {
 
     fn agent(id: &str, window: &str, session: &str, path: &str) -> AgentPane {
         AgentPane {
+            parent: None,
             waiting_reason: None,
             label: None,
             codemaxxing: false,

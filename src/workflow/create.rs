@@ -212,6 +212,7 @@ fn create_impl(
                 "create:delegating to open (open_if_exists=true)"
             );
             let open_options = SetupOptions {
+                parent: None,
                 run_hooks: false,
                 run_file_ops: false,
                 run_pane_commands: options.run_pane_commands,

@@ -15,6 +15,8 @@ use super::DashboardTab;
 
 use super::super::agent;
 use super::super::ansi;
+use super::super::grouping;
+use super::super::orchestrator_list::{ListChoice, OrchestratorEntry, OrchestratorList};
 use super::super::scope::ScopeMode;
 use super::super::settings::save_hide_stale;
 use super::super::sort::SortMode;
@@ -130,22 +132,9 @@ impl App {
         // Apply name filter if active
         if !self.filter_text.is_empty() {
             let filter_lower = self.filter_text.to_lowercase();
-            let window_prefix = self.config.window_prefix();
-            self.agents.retain(|a| {
-                let project = Self::extract_project_name(a).to_lowercase();
-                let (worktree, _) = agent::extract_worktree_name(
-                    &a.session,
-                    &a.window_name,
-                    window_prefix,
-                    &a.path,
-                );
-                let worktree = match &a.remote {
-                    Some(remote) => crate::remote::agents::label(&worktree, &remote.at.remote),
-                    None => worktree,
-                };
-                let worktree_lower = worktree.to_lowercase();
-                project.contains(&filter_lower) || worktree_lower.contains(&filter_lower)
-            });
+            let mut agents = std::mem::take(&mut self.agents);
+            agents.retain(|agent| self.matches_name(agent, &filter_lower));
+            self.agents = agents;
         }
 
         // Filter out stale agents if hide_stale is enabled
@@ -170,6 +159,7 @@ impl App {
         }
 
         self.sort_agents();
+        self.group_agents();
 
         // Restore selection by pane_id to follow the item across reorders
         if let Some(ref pane_id) = self.selected_pane_id {
@@ -213,6 +203,43 @@ impl App {
         }
 
         self.update_preview();
+    }
+
+    fn matches_name(&self, agent: &AgentPane, filter_lower: &str) -> bool {
+        let project = Self::extract_project_name(agent).to_lowercase();
+        let (worktree, _) = agent::extract_worktree_name(
+            &agent.session,
+            &agent.window_name,
+            self.config.window_prefix(),
+            &agent.path,
+        );
+        let worktree = match &agent.remote {
+            Some(remote) => crate::remote::agents::label(&worktree, &remote.at.remote),
+            None => worktree,
+        };
+        project.contains(filter_lower) || worktree.to_lowercase().contains(filter_lower)
+    }
+
+    /// Put each orchestrator's agents below it, keeping the sort order inside
+    /// each group.
+    fn group_agents(&mut self) {
+        let filter_lower = self.filter_text.to_lowercase();
+        let visible = std::mem::take(&mut self.agents);
+        let (agents, layout) = grouping::group(
+            visible,
+            &self.orchestrator_candidates,
+            &self.orchestrator_windows,
+            |window, header| {
+                let in_scope = self.scope_mode != ScopeMode::Session
+                    || self.launch_session.as_deref() == Some(window.session.as_str());
+                let named = filter_lower.is_empty()
+                    || window.name.to_lowercase().contains(&filter_lower)
+                    || header.is_some_and(|agent| self.matches_name(agent, &filter_lower));
+                in_scope && named
+            },
+        );
+        self.agents = agents;
+        self.layout = layout;
     }
 
     /// Parse pane_id to a number for proper ordering.
@@ -299,7 +326,7 @@ impl App {
     pub fn cycle_sort_mode(&mut self) {
         self.sort_mode = self.sort_mode.next();
         self.sort_mode.save();
-        self.sort_agents();
+        self.apply_filters();
     }
 
     /// Toggle between showing all agents or only the current session's agents
@@ -576,25 +603,19 @@ impl App {
         }
         let _ = self.mux.kill_pane(pane_id);
 
-        let selected = self.table_state.selected().unwrap_or(0);
-
         // Remove from local lists immediately for responsive UI
-        self.agents.retain(|a| a.pane_id != pane_id);
         self.all_agents.retain(|a| a.pane_id != pane_id);
-
-        // Adjust selection
-        if self.agents.is_empty() {
-            self.table_state.select(None);
-            self.selected_pane_id = None;
-        } else {
-            let new_idx = selected.min(self.agents.len() - 1);
-            self.table_state.select(Some(new_idx));
-            self.selected_pane_id = self.agents.get(new_idx).map(|a| a.pane_id.clone());
+        self.orchestrator_candidates
+            .retain(|a| a.pane_id != pane_id);
+        for window in &mut self.orchestrator_windows {
+            window.panes.retain(|pane| pane != pane_id);
         }
+        self.orchestrator_windows
+            .retain(|window| !window.panes.is_empty());
 
         // Force preview refresh for new selection
         self.preview_pane_id = None;
-        self.update_preview();
+        self.apply_filters();
     }
 
     /// Send a key to the selected agent's pane
@@ -868,30 +889,75 @@ impl App {
     }
 
     pub fn trigger_orchestrator(&mut self) {
-        use crate::command::orchestrator::{OrchestratorDecision, find_running_orchestrator};
+        use crate::command::orchestrator::{find_running_orchestrators, label_selection};
 
-        let window_name = self.config.orchestrator.window_name();
-        if let Ok(OrchestratorDecision::FocusExisting {
-            pane_id,
-            window_name,
-        }) = find_running_orchestrator(
+        let running = find_running_orchestrators(
             self.mux.as_ref(),
-            window_name,
+            self.config.orchestrator.window_name(),
             self.launch_session.as_deref(),
-        ) {
-            self.status_message = Some((
-                format!("Selected running orchestrator ({window_name})"),
-                std::time::Instant::now(),
-            ));
-            self.select_orchestrator(pane_id);
+        )
+        .unwrap_or_default();
+        if running.is_empty() {
+            self.open_orchestrator_picker();
             return;
         }
 
+        let entries = running
+            .into_iter()
+            .map(|orchestrator| OrchestratorEntry {
+                selection: self
+                    .mux
+                    .pane_label(&orchestrator.pane_id)
+                    .as_deref()
+                    .and_then(label_selection)
+                    .map(str::to_string),
+                pane_id: orchestrator.pane_id,
+                window_name: orchestrator.window_name,
+                dir: orchestrator.dir,
+            })
+            .collect();
+        self.pending_orchestrator_list = Some(OrchestratorList::new(entries));
+    }
+
+    fn open_orchestrator_picker(&mut self) {
         self.pending_orchestrator_picker = Some(
             super::super::orchestrator_picker::OrchestratorPicker::from_config(
                 &self.config.orchestrator,
             ),
         );
+    }
+
+    pub fn handle_orchestrator_list_key(&mut self, key: crossterm::event::KeyEvent) {
+        use crossterm::event::KeyCode;
+
+        let Some(ref mut list) = self.pending_orchestrator_list else {
+            return;
+        };
+
+        match key.code {
+            KeyCode::Down | KeyCode::Char('j') => list.move_down(),
+            KeyCode::Up | KeyCode::Char('k') => list.move_up(),
+            KeyCode::Esc | KeyCode::Char('q') => self.pending_orchestrator_list = None,
+            KeyCode::Enter => {
+                let choice = list.choice();
+                self.pending_orchestrator_list = None;
+                self.choose_orchestrator(choice);
+            }
+            _ => {}
+        }
+    }
+
+    fn choose_orchestrator(&mut self, choice: ListChoice) {
+        match choice {
+            ListChoice::New => self.open_orchestrator_picker(),
+            ListChoice::Existing(entry) => {
+                self.status_message = Some((
+                    format!("Selected running orchestrator ({})", entry.window_name),
+                    std::time::Instant::now(),
+                ));
+                self.select_orchestrator(entry.pane_id);
+            }
+        }
     }
 
     pub fn handle_orchestrator_picker_key(&mut self, key: crossterm::event::KeyEvent) {
@@ -948,7 +1014,10 @@ impl App {
         &mut self,
         selection: crate::command::orchestrator::OrchestratorSelection,
     ) {
-        use crate::command::orchestrator::{OrchestratorLaunchOutcome, start_orchestrator};
+        use crate::command::orchestrator::{
+            OrchestratorLaunchOutcome, find_running_orchestrators, next_window_name,
+            start_orchestrator,
+        };
 
         let Some(dir) = self
             .current_worktree
@@ -962,14 +1031,21 @@ impl App {
             return;
         };
 
-        match start_orchestrator(
-            self.mux.as_ref(),
-            &self.config.orchestrator,
-            &selection,
-            &dir,
-            self.launch_session.as_deref(),
-            false,
-        ) {
+        let base = self.config.orchestrator.window_name();
+        let started =
+            find_running_orchestrators(self.mux.as_ref(), base, self.launch_session.as_deref())
+                .and_then(|running| {
+                    start_orchestrator(
+                        self.mux.as_ref(),
+                        &self.config.orchestrator,
+                        &selection,
+                        &next_window_name(&running, base),
+                        &dir,
+                        self.launch_session.as_deref(),
+                        false,
+                    )
+                });
+        match started {
             Ok(OrchestratorLaunchOutcome::Started {
                 pane_id,
                 window_name,
@@ -1080,6 +1156,7 @@ mod tests {
 
     fn agent(status: Option<AgentStatus>, reason: Option<&str>) -> AgentPane {
         AgentPane {
+            parent: None,
             label: None,
             codemaxxing: false,
             session: String::new(),
