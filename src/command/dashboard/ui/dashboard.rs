@@ -5,10 +5,12 @@ use ratatui::{
     Frame,
     layout::{Constraint, Flex, Layout, Rect},
     style::{Modifier, Style},
-    text::{Line, Span, Text},
+    text::{Line, Span, StyledGrapheme, Text},
     widgets::{Block, Cell, Paragraph, Row, Table, TableState},
 };
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
 use unicode_width::UnicodeWidthStr;
 
@@ -1026,27 +1028,152 @@ fn render_preview_text(
     line_count
 }
 
-/// Splits a line wider than `width` columns at character boundaries, as tmux does.
+/// Fits a captured row into `width` columns while keeping the agent's layout.
 fn wrap_line(line: &Line, width: usize) -> Vec<Line<'static>> {
-    let mut rows = Vec::new();
-    let mut row = Line::default();
-    let mut used = 0;
-    for grapheme in line.styled_graphemes(Style::default()) {
-        let columns = grapheme.symbol.width();
-        if used + columns > width && used > 0 {
-            rows.push(std::mem::take(&mut row));
-            used = 0;
+    let mut cells: Vec<StyledGrapheme> = line.styled_graphemes(Style::default()).collect();
+    let content = cells
+        .iter()
+        .rposition(|cell| cell.symbol != " ")
+        .map_or(0, |last| last + 1);
+    let overflow = columns(&cells[..content]).saturating_sub(width);
+    if overflow == 0 {
+        return vec![to_line(&cells[..fitting(&cells, width)])];
+    }
+    cells.truncate(content);
+    if shrink_runs(&mut cells, width, overflow) {
+        return vec![to_line(&cells)];
+    }
+    if cells.iter().all(is_drawing) {
+        return vec![cut_drawing(&cells, width)];
+    }
+    word_wrap(&cells, width)
+}
+
+fn columns(cells: &[StyledGrapheme]) -> usize {
+    cells.iter().map(|cell| cell.symbol.width()).sum()
+}
+
+/// Number of leading cells that fit in `width` columns.
+fn fitting(cells: &[StyledGrapheme], width: usize) -> usize {
+    cells
+        .iter()
+        .scan(0, |used, cell| {
+            *used += cell.symbol.width();
+            Some(*used)
+        })
+        .take_while(|&used| used <= width)
+        .count()
+}
+
+/// Shortest run of `symbol` that is layout filler rather than text.
+fn filler_run(symbol: &str) -> Option<usize> {
+    match symbol {
+        " " => Some(4),
+        "─" | "━" | "═" | "╌" | "╍" | "┄" | "┅" | "┈" | "┉" => Some(2),
+        _ => None,
+    }
+}
+
+/// Removes `overflow` columns from padding and rules, longest run first, all or nothing.
+fn shrink_runs(cells: &mut Vec<StyledGrapheme>, width: usize, overflow: usize) -> bool {
+    let mut runs: Vec<Range<usize>> = cells
+        .chunk_by(|a, b| a.symbol == b.symbol)
+        .scan(0, |start, run| {
+            let range = *start..*start + run.len();
+            *start = range.end;
+            Some(range)
+        })
+        .filter(|run| !is_indentation(cells, run, width))
+        .filter(|run| filler_run(cells[run.start].symbol).is_some_and(|min| run.len() >= min))
+        .collect();
+    if runs.iter().map(|run| run.len() - 1).sum::<usize>() < overflow {
+        return false;
+    }
+    runs.sort_by_key(|run| Reverse(run.len()));
+    let mut remaining = overflow;
+    let mut cuts: Vec<Range<usize>> = runs
+        .iter()
+        .map(|run| {
+            let cut = remaining.min(run.len() - 1);
+            remaining -= cut;
+            run.end - cut..run.end
+        })
+        .collect();
+    cuts.sort_by_key(|cut| Reverse(cut.start));
+    for cut in cuts {
+        cells.drain(cut);
+    }
+    true
+}
+
+/// Longer leading padding than half the row only right-aligns the text.
+fn is_indentation(cells: &[StyledGrapheme], run: &Range<usize>, width: usize) -> bool {
+    run.start == 0 && cells[run.start].symbol == " " && run.len() <= width / 2
+}
+
+/// Whether a cell is blank or part of a box or rule.
+fn is_drawing(cell: &StyledGrapheme) -> bool {
+    cell.symbol == " "
+        || cell
+            .symbol
+            .starts_with(|c| ('\u{2500}'..='\u{259f}').contains(&c))
+}
+
+/// Cuts a row of pure box drawing to `width`, keeping its closing character.
+fn cut_drawing(cells: &[StyledGrapheme], width: usize) -> Line<'static> {
+    let mut row = cells[..width.saturating_sub(1).min(cells.len())].to_vec();
+    row.extend(cells.last().cloned());
+    to_line(&row)
+}
+
+/// Wraps at word boundaries, indenting continuation rows like the first one.
+fn word_wrap(cells: &[StyledGrapheme], width: usize) -> Vec<Line<'static>> {
+    let leading = cells.iter().take_while(|cell| cell.symbol == " ").count();
+    let indent = &cells[..leading.min(width / 2)];
+    let mut rest = cells;
+    let mut prefix: &[StyledGrapheme] = &[];
+    std::iter::from_fn(|| {
+        if rest.is_empty() {
+            return None;
         }
-        used += columns;
-        match row.spans.last_mut() {
-            Some(span) if span.style == grapheme.style => {
-                span.content.to_mut().push_str(grapheme.symbol);
+        let (row, tail) = rest.split_at(row_end(rest, width.saturating_sub(prefix.len())));
+        let line = to_line(&[prefix, row].concat());
+        let spaces = tail.iter().take_while(|cell| cell.symbol == " ").count();
+        rest = &tail[spaces..];
+        prefix = indent;
+        Some(line)
+    })
+    .collect()
+}
+
+/// Ends a row at the last space that fits, or mid-word if one word is wider than the row.
+fn row_end(cells: &[StyledGrapheme], width: usize) -> usize {
+    let fit = fitting(cells, width).max(1);
+    if fit >= cells.len() {
+        return cells.len();
+    }
+    let first_word = cells
+        .iter()
+        .position(|cell| cell.symbol != " ")
+        .unwrap_or(0);
+    cells[..=fit]
+        .iter()
+        .rposition(|cell| cell.symbol == " ")
+        .filter(|&space| space > first_word)
+        .unwrap_or(fit)
+}
+
+fn to_line(cells: &[StyledGrapheme]) -> Line<'static> {
+    let mut line = Line::default();
+    for cell in cells {
+        match line.spans.last_mut() {
+            Some(span) if span.style == cell.style => {
+                span.content.to_mut().push_str(cell.symbol);
             }
-            _ => row.push_span(Span::styled(grapheme.symbol.to_owned(), grapheme.style)),
+            _ => line.push_span(Span::styled(cell.symbol.to_owned(), cell.style)),
         }
     }
-    rows.push(row);
-    rows
+    line
 }
 
 // ── Footer rendering ────────────────────────────────────────────
@@ -1399,15 +1526,69 @@ mod tests {
     }
 
     #[test]
-    fn preview_wraps_long_lines_keeping_indent_and_styles() {
+    fn preview_wraps_long_words_keeping_indent_and_styles() {
         let (count, rows, buffer) =
             render_preview_rows("  abcdefgh\x1b[31mijklmnop\x1b[0m\nend", 12, 6, &mut None);
 
         assert_eq!(count, 3);
         assert_eq!(rows[0], "  abcdefgh");
-        assert_eq!(rows[1], "ijklmnop  ");
+        assert_eq!(rows[1], "  ijklmnop");
         assert_eq!(rows[2], "end       ");
-        assert_eq!(buffer[(1, 2)].fg, ratatui::style::Color::Red);
+        assert_eq!(buffer[(3, 2)].fg, ratatui::style::Color::Red);
+    }
+
+    #[test]
+    fn preview_wraps_at_word_boundaries_with_a_hanging_indent() {
+        let (count, rows, _) = render_preview_rows("  one two three four", 12, 6, &mut None);
+
+        assert_eq!(count, 3);
+        assert_eq!(rows[..3], ["  one two ", "  three   ", "  four    "]);
+    }
+
+    #[test]
+    fn preview_keeps_a_row_with_only_trailing_overflow_on_one_row() {
+        let (count, rows, _) = render_preview_rows("ab cd          ", 12, 3, &mut None);
+
+        assert_eq!(count, 1);
+        assert_eq!(rows, ["ab cd     "]);
+    }
+
+    #[test]
+    fn preview_shortens_rules_and_box_borders_to_fit() {
+        let input = format!(
+            "{rule}\n╭{rule}╮\n── title {rule}\n┌{cells}┐",
+            rule = "─".repeat(30),
+            cells = "─┬".repeat(15),
+        );
+
+        let (count, rows, _) = render_preview_rows(&input, 12, 6, &mut None);
+
+        assert_eq!(count, 4);
+        assert_eq!(
+            rows,
+            ["──────────", "╭────────╮", "── title ─", "┌─┬─┬─┬─┬┐"]
+        );
+    }
+
+    #[test]
+    fn preview_shrinks_padding_to_keep_the_right_side_visible() {
+        let input = "  ab           \x1b[31mright\x1b[0m";
+
+        let (count, rows, buffer) = render_preview_rows(input, 14, 3, &mut None);
+
+        assert_eq!(count, 1);
+        assert_eq!(rows, ["  ab   right"]);
+        assert_eq!(buffer[(8, 1)].fg, ratatui::style::Color::Red);
+    }
+
+    #[test]
+    fn preview_shrinks_padding_of_a_right_aligned_row() {
+        let input = format!("{}right", " ".repeat(30));
+
+        let (count, rows, _) = render_preview_rows(&input, 14, 3, &mut None);
+
+        assert_eq!(count, 1);
+        assert_eq!(rows, ["       right"]);
     }
 
     #[test]
@@ -1427,7 +1608,7 @@ mod tests {
         let (count, rows, _) = render_preview_rows(&input, 12, 4, &mut None);
 
         assert_eq!(count, 6);
-        assert_eq!(rows, ["> typed te", "xt TAIL   "]);
+        assert_eq!(rows, ["> typed   ", "text TAIL "]);
     }
 
     #[test]
