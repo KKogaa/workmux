@@ -33,6 +33,72 @@ pub fn decide_turn_end(
     }
 }
 
+/// The line of `message` that asks the human something: the last line when it
+/// ends in a question, else a recent sentence asking for permission.
+pub fn asks_human(message: &str, config: &TurnEndConfig) -> Option<String> {
+    let lines = prose_lines(message);
+    let closing = lines.last().filter(|line| ends_in_question(&line.prose));
+    closing
+        .or_else(|| {
+            lines
+                .iter()
+                .rev()
+                .take(config.scan_lines())
+                .find(|line| permission_question().is_match(&line.prose))
+        })
+        .map(|line| truncate(&line.text, config.max_reason_chars()))
+}
+
+/// A message line outside fenced code.
+struct ProseLine {
+    text: String,
+    /// `text` with inline code blanked, so it cannot look like a question.
+    prose: String,
+}
+
+fn prose_lines(message: &str) -> Vec<ProseLine> {
+    static INLINE_CODE: OnceLock<Regex> = OnceLock::new();
+    let inline_code = INLINE_CODE
+        .get_or_init(|| Regex::new("`[^`]*`").expect("static inline code regex is valid"));
+    let mut fence: Option<&str> = None;
+    let mut lines = Vec::new();
+    for line in message.lines() {
+        let text = clean_line(&strip_ansi(line));
+        let marker = ["```", "~~~"].into_iter().find(|m| text.starts_with(m));
+        match (fence, marker) {
+            (None, Some(opened)) => fence = Some(opened),
+            (Some(open), Some(closed)) if open == closed => fence = None,
+            (None, None) if !text.is_empty() => lines.push(ProseLine {
+                prose: inline_code.replace_all(&text, "code").into_owned(),
+                text,
+            }),
+            _ => {}
+        }
+    }
+    lines
+}
+
+fn ends_in_question(line: &str) -> bool {
+    line.trim_end_matches(['*', '_', ')', '"', '\'', '”', ' '])
+        .ends_with('?')
+}
+
+/// A sentence that opens by asking the human for a decision.
+fn permission_question() -> &'static Regex {
+    static PERMISSION: OnceLock<Regex> = OnceLock::new();
+    PERMISSION.get_or_init(|| {
+        Regex::new(
+            r"(?ix)
+            (?: ^ (?:[-*+>\#]+\s+ | \d+[.)]\s+)? | [.!:]\s+ ) [*_]*
+            (?: may\ i | can\ i | shall\ i | should\ i
+              | do\ you\ (?:approve|accept|confirm|want) | would\ you\ like
+              | want\ me\ to | ok(?:ay)?\ to )
+            \b [^?]* \?",
+        )
+        .expect("static permission question regex is valid")
+    })
+}
+
 pub fn find_reason(text: &str, regexes: &[Regex], config: &TurnEndConfig) -> Option<String> {
     let message_markers = config.message_markers();
     text.lines()
@@ -133,6 +199,49 @@ mod tests {
             panic!("must not capture")
         });
         assert_eq!(reason, None);
+    }
+
+    fn asked(message: &str) -> Option<String> {
+        asks_human(message, &TurnEndConfig::default())
+    }
+
+    #[test]
+    fn a_message_ending_in_a_question_asks_the_human() {
+        assert_eq!(
+            asked("All checks pass.\n\nWhich of the two should I keep?\n\n").as_deref(),
+            Some("Which of the two should I keep?")
+        );
+        assert_eq!(
+            asked("**May I push `fix/x` and open a PR?**").as_deref(),
+            Some("**May I push `fix/x` and open a PR?**")
+        );
+    }
+
+    #[test]
+    fn a_permission_question_followed_by_more_text_asks_the_human() {
+        for message in [
+            "Do you approve this plan? I'll start implementing once you answer.",
+            "Ready.\n\nWant me to push `fix/x`? A yes also covers later pushes.",
+            "1. Scope is small. May I push the branch?\n\nNothing deploys on push.",
+            "- Can I merge PR #3?\n- It deletes the branch.",
+        ] {
+            assert!(asked(message).is_some(), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_final_report_does_not_ask_the_human() {
+        for message in [
+            "Done: https://github.com/o/r/pull/3\nReview: Ready to merge.",
+            "Why did it stall? The Enter was swallowed.\n\nFixed and tested.",
+            "Fixed. The \"May I push?\" line is now detected.",
+            "Run it with:\n```sh\necho ready?\n```",
+            "Run it with:\n~~~\nDo you want to continue?\n~~~\nThat is all.",
+            "The flag is `--why?`",
+            "",
+        ] {
+            assert_eq!(asked(message), None, "{message}");
+        }
     }
 
     #[test]

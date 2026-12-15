@@ -1,11 +1,14 @@
 use anyhow::Result;
 use clap::ValueEnum;
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{IsTerminal, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
 use tracing::warn;
 
 use crate::config::Config;
@@ -270,16 +273,16 @@ fn approval_reason(
     pane_id: &str,
     hook: Option<&HookInput>,
 ) -> Option<String> {
-    let patterns = config.approval.patterns();
-    if patterns.is_empty() || hook.is_some_and(HookInput::is_delegated) {
+    if hook.is_some_and(HookInput::is_delegated) {
         return None;
     }
     crate::turn_end::decide_turn_end(
-        patterns,
+        config.approval.patterns(),
         &config.turn_end,
         hook.and_then(|hook| hook.last_assistant_message.as_deref()),
         || mux.capture_pane(pane_id, CAPTURE_LINES),
     )
+    .or_else(|| crate::turn_end::asks_human(&hook?.final_message()?, &config.turn_end))
 }
 
 fn limit_reason(
@@ -487,6 +490,16 @@ impl HookInput {
         value.as_deref()
     }
 
+    /// The agent's last message of the turn: from the payload, else from the
+    /// transcript it names.
+    fn final_message(&self) -> Option<Cow<'_, str>> {
+        self.last_assistant_message
+            .as_deref()
+            .filter(|message| !message.trim().is_empty())
+            .map(Cow::Borrowed)
+            .or_else(|| last_transcript_message(self.transcript_path()?).map(Cow::Owned))
+    }
+
     fn transcript_path(&self) -> Option<&Path> {
         self.transcript_path
             .as_deref()
@@ -556,14 +569,28 @@ pub(crate) fn prompt_update(
 }
 
 fn read_hook_input() -> Option<HookInput> {
-    let stdin = std::io::stdin();
-    if stdin.is_terminal() {
+    if std::io::stdin().is_terminal() {
         return None;
     }
 
-    let mut input = String::new();
-    stdin.lock().read_to_string(&mut input).ok()?;
-    parse_hook_input(&input)
+    parse_hook_input(&read_within(std::io::stdin(), STDIN_TIMEOUT)?)
+}
+
+/// Longest a hook waits for its payload, so a caller that never closes stdin
+/// cannot hang it.
+const STDIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Everything `reader` yields, or `None` if it has not ended within `timeout`.
+fn read_within(mut reader: impl Read + Send + 'static, timeout: Duration) -> Option<String> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut input = String::new();
+        if reader.read_to_string(&mut input).is_ok() {
+            // The receiver is gone only when the wait already timed out.
+            let _ = sender.send(input);
+        }
+    });
+    receiver.recv_timeout(timeout).ok()
 }
 
 fn parse_hook_input(input: &str) -> Option<HookInput> {
@@ -658,6 +685,50 @@ fn continuation_owns_ancestry_pane(
     transcript_records_continuation(transcript_path, previous_session_id, new_session_id)
 }
 
+fn read_tail(path: &Path, max_bytes: u64) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(max_bytes)))
+        .ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    Some(String::from_utf8_lossy(&tail).into_owned())
+}
+
+/// The last text the agent wrote since the latest prompt, in a Claude Code
+/// transcript.
+fn last_transcript_message(path: &Path) -> Option<String> {
+    const MAX_TAIL_BYTES: u64 = 256 * 1024;
+
+    let tail = read_tail(path, MAX_TAIL_BYTES)?;
+    tail.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|record| record["isSidechain"] != true)
+        .take_while(|record| !is_prompt_record(record))
+        .filter(|record| record["type"] == "assistant")
+        .find_map(|record| message_text(&record["message"]["content"]))
+}
+
+/// A user record that starts a turn, unlike the tool results within one.
+fn is_prompt_record(record: &serde_json::Value) -> bool {
+    let content = &record["message"]["content"];
+    record["type"] == "user"
+        && record["isMeta"] != true
+        && (content.is_string() || message_text(content).is_some())
+}
+
+fn message_text(content: &serde_json::Value) -> Option<String> {
+    let text = content
+        .as_array()?
+        .iter()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!text.trim().is_empty()).then_some(text)
+}
+
 fn transcript_records_continuation(
     current_transcript: &Path,
     previous_session_id: &str,
@@ -677,21 +748,9 @@ fn transcript_records_continuation(
         return false;
     };
     let previous_transcript = parent.join(format!("{previous_session_id}.jsonl"));
-    let Ok(mut file) = File::open(previous_transcript) else {
+    let Some(tail) = read_tail(&previous_transcript, MAX_TAIL_BYTES) else {
         return false;
     };
-    let Ok(length) = file.metadata().map(|metadata| metadata.len()) else {
-        return false;
-    };
-    let start = length.saturating_sub(MAX_TAIL_BYTES);
-    if file.seek(SeekFrom::Start(start)).is_err() {
-        return false;
-    }
-    let mut tail = Vec::new();
-    if file.read_to_end(&mut tail).is_err() {
-        return false;
-    }
-    let tail = String::from_utf8_lossy(&tail);
 
     tail.lines().any(|line| {
         let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -833,6 +892,70 @@ fn run_status_via_rpc(status: &str, prompt: Option<String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hook(payload: serde_json::Value) -> HookInput {
+        parse_hook_input(&payload.to_string()).unwrap()
+    }
+
+    fn assistant(text: &str) -> serde_json::Value {
+        serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+    }
+
+    fn final_message_of(records: &[serde_json::Value]) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let lines: Vec<String> = records.iter().map(ToString::to_string).collect();
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        hook(serde_json::json!({"transcript_path": path}))
+            .final_message()
+            .map(Cow::into_owned)
+    }
+
+    #[test]
+    fn the_final_message_comes_from_the_payload() {
+        let hook = hook(serde_json::json!({"last_assistant_message": "May I?"}));
+        assert_eq!(hook.final_message().as_deref(), Some("May I?"));
+    }
+
+    #[test]
+    fn the_final_message_falls_back_to_the_transcript() {
+        let records = [
+            assistant("Earlier."),
+            assistant("May I push?"),
+            serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result"}]}}),
+            serde_json::json!({"type": "assistant", "isSidechain": true,
+                "message": {"content": [{"type": "text", "text": "Subagent?"}]}}),
+            serde_json::json!({"type": "system"}),
+        ];
+        assert_eq!(final_message_of(&records).as_deref(), Some("May I push?"));
+    }
+
+    #[test]
+    fn the_transcript_of_an_earlier_turn_is_not_the_final_message() {
+        let records = [
+            assistant("May I push?"),
+            serde_json::json!({"type": "user", "message": {"content": "yes"}}),
+        ];
+        assert_eq!(final_message_of(&records), None);
+    }
+
+    #[test]
+    fn a_missing_transcript_and_bad_payloads_give_no_message() {
+        let missing = hook(serde_json::json!({"transcript_path": "/nonexistent/t.jsonl"}));
+        assert_eq!(missing.final_message(), None);
+        assert!(parse_hook_input("not json").is_none());
+        assert!(parse_hook_input("").is_none());
+    }
+
+    #[test]
+    fn a_payload_that_never_ends_is_given_up_on() {
+        let (reader, _writer) = std::io::pipe().unwrap();
+        assert_eq!(read_within(reader, Duration::from_millis(20)), None);
+        assert_eq!(
+            read_within(std::io::Cursor::new("{}"), STDIN_TIMEOUT).as_deref(),
+            Some("{}")
+        );
+    }
 
     fn live_pane(pid: u32, command: &str) -> LivePaneInfo {
         LivePaneInfo {

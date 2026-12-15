@@ -342,7 +342,7 @@ impl CostsConfig {
     }
 }
 
-/// Turn-end approval detection. With no `patterns`, nothing changes.
+/// Turn-end approval detection, on top of the built-in question detection.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct ApprovalConfig {
     /// Regexes matched against the lines at the end of an agent's last
@@ -4575,9 +4575,8 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 # Approval detection
 #-------------------------------------------------------------------------------
 
-# When an agent ends a turn with a line matching one of these regexes, the agent
-# is shown as waiting instead of done, and the dashboard `a` key can approve it.
-# Unset: turns always end as done.
+# A turn that ends on a question shows as waiting instead of done, and the
+# dashboard `a` key can approve it. Lines matching these regexes count too.
 # approval:
 #   patterns:
 #     - '^⏸ Approval needed:'

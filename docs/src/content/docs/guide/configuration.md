@@ -431,7 +431,7 @@ With `workmux-only`, the hooks do nothing in windows without a workmux ownership
 
 ### Approval detection
 
-Agents often end a turn by asking for approval in plain text, which the Stop hook records as done. Set `approval.patterns` to treat such turns as waiting instead:
+Agents often end a turn by asking for approval in plain text. When the Stop hook payload carries the agent's last message (Claude Code, Codex), or names a Claude Code transcript, such a turn shows as waiting instead of done if the message ends in a question, or one of its last 12 non-empty lines asks for permission ("May I …?", "Do you approve …?", "Want me to …?" and the like). Fenced and inline code is ignored. Set `approval.patterns` to also match your own markers:
 
 ```yaml
 # ~/.config/workmux/config.yaml
@@ -444,7 +444,9 @@ approval:
 
 When a turn ends and one of the last 12 non-empty lines of the agent's last message matches, the agent shows 💬 instead of ✅ in the dashboard, sidebar and `workmux status`, and the matched line is kept as the reason: it replaces the title in the dashboard and appears as `reason` in `workmux status --json`. The next status change clears it. Press `a` in the dashboard to [approve](/guide/dashboard/#approving-a-waiting-agent).
 
-The message comes from the Stop hook payload (Claude Code, Codex). For agents that send none (agy, OpenCode, Copilot) workmux captures the last 50 lines of the pane instead, ignoring the input box. Invalid patterns are skipped, and any failure leaves the status as done. Detection is best-effort for agents that send no message, since the pane may not be fully drawn when the hook runs. With no patterns set, nothing changes. Subagent turns and sandboxed agents are not checked.
+The message comes from the Stop hook payload (Claude Code, Codex). For agents that send none (agy, OpenCode, Copilot) workmux captures the last 50 lines of the pane instead, ignoring the input box. Invalid patterns are skipped, and any failure leaves the status as done. Pattern matching is best-effort for agents that send no message, since the pane may not be fully drawn when the hook runs. With no patterns set, the pane is never read. Subagent turns and sandboxed agents are not checked.
+
+`workmux send` answers an agent waiting on such a question. It still refuses one waiting on a dialog.
 
 Approval and usage-limit detection share configurable scan and detail bounds.
 The defaults scan the final 12 non-empty lines, keep details up to 200
