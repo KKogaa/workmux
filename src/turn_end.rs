@@ -144,16 +144,36 @@ fn truncate(line: &str, max_chars: usize) -> String {
     cut
 }
 
+/// What a rule-framed input box holds, without its prompt marker.
+pub fn input_box(capture: &str) -> Option<String> {
+    let capture = strip_ansi(capture);
+    let lines: Vec<&str> = capture.lines().collect();
+    let body = &lines[input_box_top(&lines)? + 1..];
+    let end = body.iter().position(|line| is_rule(line))?;
+    let text = body[..end].join("\n");
+    Some(
+        text.trim_start()
+            .trim_start_matches(PROMPT_MARKERS)
+            .to_string(),
+    )
+}
+
+fn input_box_top(lines: &[&str]) -> Option<usize> {
+    (0..lines.len())
+        .rev()
+        .find(|&i| is_rule(lines[i]) && next_is_prompt(&lines[i + 1..]))
+}
+
 pub fn strip_input_box(capture: &str) -> String {
     let capture = strip_ansi(capture);
     let lines: Vec<&str> = capture.lines().collect();
-    let cut = (0..lines.len())
-        .rev()
-        .find(|&i| is_rule(lines[i]) && next_is_prompt(&lines[i + 1..]))
+    let cut = input_box_top(&lines)
         .or_else(|| opencode_box_start(&lines))
         .unwrap_or(lines.len());
     lines[..cut].join("\n")
 }
+
+const PROMPT_MARKERS: [char; 3] = ['❯', '>', '›'];
 
 fn opencode_box_start(lines: &[&str]) -> Option<usize> {
     let rule_index = (0..lines.len())
@@ -173,7 +193,7 @@ fn next_is_prompt(rest: &[&str]) -> bool {
     rest.iter()
         .map(|line| line.trim())
         .find(|line| !line.is_empty())
-        .is_some_and(|line| line.starts_with(['❯', '>', '›']))
+        .is_some_and(|line| line.starts_with(PROMPT_MARKERS))
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ use crate::config::{SplitDirection as ConfigSplitDirection, WindowPlacement};
 
 use super::handshake::TmuxHandshake;
 use super::types::*;
-use super::{Multiplexer, PaneHandshake, util};
+use super::{Multiplexer, PaneHandshake, submit, util};
 
 /// tmux backend implementation.
 ///
@@ -570,6 +570,17 @@ impl TmuxBackend {
             .run()
             .with_context(|| format!("tmux command failed: {:?}", args))?;
         Ok(())
+    }
+
+    /// Submit the text just typed or pasted into an agent pane.
+    fn submit_typed(&self, pane_id: &str, content: &str) -> Result<()> {
+        thread::sleep(submit::SUBMIT_DELAY);
+        submit::enter_until_submitted(
+            content,
+            || self.send_enter(pane_id),
+            || self.capture_pane(pane_id, 0),
+            thread::sleep,
+        )
     }
 
     fn load_buffer(&self, content: &str) -> Result<()> {
@@ -1607,19 +1618,21 @@ impl Multiplexer for TmuxBackend {
     }
 
     fn paste_and_submit(&self, pane_id: &str, content: &str) -> Result<()> {
-        self.load_buffer(content)?;
-        self.tmux_cmd(&[
-            "paste-buffer",
-            "-t",
-            pane_id,
-            "-p",
-            "-d",
-            ";",
-            "send-keys",
-            "-t",
-            pane_id,
-            "Enter",
-        ])
+        self.paste_text(pane_id, content)?;
+        self.submit_typed(pane_id, content)
+    }
+
+    fn send_prompt_to_agent(&self, pane_id: &str, prompt: &str, agent: Option<&str>) -> Result<()> {
+        let profile = super::agent::resolve_profile(agent);
+        if profile.uses_bracketed_paste_for_input() || prompt.contains('\n') {
+            return self.paste_and_submit(pane_id, prompt);
+        }
+        if profile.needs_bang_delay() && prompt.starts_with('!') {
+            self.type_bang_command(pane_id, prompt)?;
+        } else {
+            self.send_text_fragment(pane_id, prompt)?;
+        }
+        self.submit_typed(pane_id, prompt)
     }
 
     // === Shell ===
