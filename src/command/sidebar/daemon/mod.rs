@@ -582,6 +582,7 @@ mod tests {
 
     pub(super) fn working_agent(pane_id: &str, updated_ts: u64) -> AgentPane {
         AgentPane {
+            parent: None,
             waiting_reason: None,
             label: None,
             codemaxxing: false,

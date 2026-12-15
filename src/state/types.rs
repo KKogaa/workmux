@@ -9,7 +9,7 @@ use std::path::PathBuf;
 pub(crate) const FILENAME_ENCODE_SET: &AsciiSet =
     &CONTROLS.add(b'/').add(b'\\').add(b':').add(b'%');
 
-use crate::multiplexer::types::{AgentPane, AgentStatus, RemoteAgent, RemoteRef};
+use crate::multiplexer::types::{AgentPane, AgentStatus, OrchestratorRef, RemoteAgent, RemoteRef};
 
 /// Composite pane identifier for unique state file naming.
 ///
@@ -140,6 +140,11 @@ pub struct AgentState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 
+    /// Orchestrator that created this agent's window, read from the pane's
+    /// `@workmux_parent` option like `label`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<OrchestratorRef>,
+
     /// Whether this agent pane was launched with codemaxxing (skip-permissions flag).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub codemaxxing: bool,
@@ -203,6 +208,7 @@ impl AgentState {
             agent_command: Some(self.command.clone()),
             agent_kind: self.agent_kind.clone(),
             label: self.label.clone(),
+            parent: self.parent.clone(),
             codemaxxing: self.codemaxxing,
             prompt: self.prompt.clone(),
             waiting_reason: self.waiting_reason.clone(),

@@ -231,6 +231,7 @@ fn detached_row(
 ) -> AgentPane {
     let local_ts = |ts: u64| observation.map_or(ts, |o| o.local_ts(ts));
     AgentPane {
+        parent: None,
         label: None,
         codemaxxing: false,
         session: String::new(),
@@ -685,6 +686,7 @@ mod tests {
         });
         remote.handle = String::new();
         AgentPane {
+            parent: None,
             waiting_reason: None,
             label: None,
             codemaxxing: false,

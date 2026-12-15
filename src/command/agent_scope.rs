@@ -35,6 +35,7 @@ mod tests {
 
     fn agent(pane_id: &str, window_id: &str) -> AgentPane {
         AgentPane {
+            parent: None,
             waiting_reason: None,
             label: None,
             codemaxxing: false,

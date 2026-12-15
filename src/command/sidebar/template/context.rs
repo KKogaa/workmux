@@ -738,6 +738,7 @@ mod tests {
 
     fn test_agent() -> AgentPane {
         AgentPane {
+            parent: None,
             waiting_reason: None,
             label: None,
             codemaxxing: false,

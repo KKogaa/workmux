@@ -1794,6 +1794,7 @@ mod tests {
 
     fn test_agent_state(key: PaneKey) -> AgentState {
         AgentState {
+            parent: None,
             waiting_reason: None,
             label: None,
             codemaxxing: false,

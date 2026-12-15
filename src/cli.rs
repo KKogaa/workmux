@@ -857,7 +857,15 @@ enum Commands {
         #[arg(long)]
         dir: Option<PathBuf>,
 
-        /// Print the resolved window, directory, and command without touching tmux
+        /// Start another orchestrator even if one is already running
+        #[arg(long, conflicts_with = "name")]
+        new: bool,
+
+        /// Start or focus the orchestrator with this name (window `<window_name>-<NAME>`)
+        #[arg(long)]
+        name: Option<String>,
+
+        /// Print the resolved window, directory, and command without changing tmux
         #[arg(long)]
         dry_run: bool,
     },
@@ -1571,8 +1579,10 @@ pub fn run() -> Result<()> {
             model,
             effort,
             dir,
+            new,
+            name,
             dry_run,
-        } => command::orchestrator::run(harness, model, effort, dir, dry_run),
+        } => command::orchestrator::run(harness, model, effort, dir, new, name, dry_run),
         Commands::Costs { by, window, json } => command::costs::run(by, window, json),
         Commands::Codemaxxing(args) => command::codemaxxing::run(args),
         Commands::Config(args) => command::config::run(args),

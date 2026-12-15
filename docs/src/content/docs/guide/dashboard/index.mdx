@@ -99,6 +99,31 @@ The dashboard never switches your multiplexer to another window. Watch and talk 
 | `q`      | Quit                               |
 | `Ctrl+c` | Quit (works from any view)         |
 
+## Orchestrator groups
+
+When [orchestrators](/reference/commands/orchestrator/) are running, the agents
+view groups each one with the agents it added:
+
+```
+orchestrator        orchestrator · claude/sonnet
+  └ feat-login
+  └ fix-cache
+orchestrator-2      orchestrator-2 · claude/opus
+  └ feat-export
+── orchestrator-docs (exited) ──
+  └ docs-pass
+── No orchestrator ──
+    scratch
+```
+
+The orchestrator's own row heads its group and works like any agent row, so you
+can select it and type to it. Sorting reorders agents inside a group and never
+splits one. Its row stays listed, even when stale, while any of its agents pass
+the filters. An orchestrator that exited keeps its agents under an `(exited)`
+heading until the last one is gone, and one that has not reported a status yet
+shows as `(not reporting yet)`. Agents with no known orchestrator are listed
+last. Without any orchestrator the view is a flat list.
+
 ## Mouse controls
 
 The dashboard captures mouse input while it is open. Click the **Agents** and

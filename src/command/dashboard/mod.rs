@@ -30,9 +30,11 @@ mod app;
 pub(crate) mod diff;
 mod diff_ops;
 mod diff_render;
+mod grouping;
 mod keymap;
 mod layout;
 mod mouse;
+pub(crate) mod orchestrator_list;
 pub(crate) mod orchestrator_picker;
 mod scope;
 mod settings;
@@ -426,6 +428,11 @@ fn handle_terminal_event(
             crossterm::event::KeyCode::Char('f') => app.arm_remove_force(),
             _ => app.pending_remove = None, // n, Esc, or any other key cancels
         }
+        return;
+    }
+
+    if app.pending_orchestrator_list.is_some() {
+        app.handle_orchestrator_list_key(key);
         return;
     }
 

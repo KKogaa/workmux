@@ -11,11 +11,10 @@ use super::app::{
 };
 use super::layout::{
     FOOTER_HELP_WIDTH, REMOTE_TIP_GUIDE_COLUMNS, REMOTE_TIP_HIDE_COLUMNS, RemoteTipFooter,
-    dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
+    TABLE_HEADER_HEIGHT, dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
 };
 use crate::config::DashboardLayout;
 
-const TABLE_HEADER_HEIGHT: u16 = 1;
 const SCROLL_LINES: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,6 +229,7 @@ fn has_modal(app: &App) -> bool {
         || app.pending_remove.is_some()
         || app.pending_base_picker.is_some()
         || app.pending_orchestrator_picker.is_some()
+        || app.pending_orchestrator_list.is_some()
         || app.pending_project_picker.is_some()
         || app.pending_sweep.is_some()
         || app.pending_add_worktree.is_some()
@@ -419,12 +419,12 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
         DashboardTab::Costs => app.costs.table_state.offset(),
     };
     let count = match app.active_tab {
-        DashboardTab::Agents => app.agents.len(),
+        DashboardTab::Agents => app.layout.display_len(app.agents.len()),
         DashboardTab::Worktrees => app.worktrees.len(),
         DashboardTab::Usage => 0,
         DashboardTab::Costs => app.costs.row_count(),
     };
-    dashboard_surface_target(
+    let target = dashboard_surface_target(
         &SurfaceLayout {
             area,
             active_tab: app.active_tab,
@@ -437,7 +437,15 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
             count,
         },
         (column, row),
-    )
+    );
+    match target {
+        // Agent rows are offset by the group headings between them.
+        MouseTarget::Row(display) if app.active_tab == DashboardTab::Agents => app
+            .layout
+            .agent_at(display, app.agents.len())
+            .map_or(MouseTarget::None, MouseTarget::Row),
+        other => other,
+    }
 }
 
 struct SurfaceLayout {

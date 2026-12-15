@@ -833,6 +833,7 @@ mod tests {
 
     fn agent(pane_id: &str, status: AgentStatus) -> AgentPane {
         AgentPane {
+            parent: None,
             waiting_reason: None,
             label: None,
             codemaxxing: false,

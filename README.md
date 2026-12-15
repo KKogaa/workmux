@@ -1974,27 +1974,39 @@ Then press `prefix + Ctrl-s` to open the dashboard as a tmux popup.
 ### `workmux orchestrator`
 
 Starts an interactive fleet orchestrator agent session in the current directory
-with no worktree or branch, or focuses the existing orchestrator window if its
-agent is still running. If the window exists but the agent has exited back to a
-shell, a new orchestrator window is started.
+with no worktree or branch, or focuses an orchestrator whose agent is still
+running. If the agent has exited back to a shell, a new orchestrator window is
+started.
+
+You can run several at once, for example one per feature. `--new` starts another
+in `orchestrator-2`, `orchestrator-3`, and so on, and `--name <name>` focuses or
+starts `orchestrator-<name>`. With several running, `workmux orchestrator`
+focuses the newest and lists the others.
 
 The new tmux window is marked with `@workmux_token` (so
-`track_agents: workmux-only` shows it) and labeled `orchestrator`.
+`track_agents: workmux-only` shows it) and labeled
+`orchestrator · <harness>/<model>`.
 
 ```bash
 workmux orchestrator                                       # Launch with global defaults (claude / sonnet / high)
+workmux orchestrator --new                                 # Start another one
+workmux orchestrator --name docs                           # Focus or start orchestrator-docs
 workmux orchestrator --harness agy --model gemini-4-neon-high --effort medium
 workmux orchestrator --harness opencode --dir ~/src/app
-workmux orchestrator --dry-run                             # Print resolved window, dir, and command without touching tmux
+workmux orchestrator --dry-run                             # Print resolved window, dir, and command without changing tmux
 ```
 
 You can also trigger this from the dashboard with `n` (Agents or Worktrees
-view): if an orchestrator is already running in the current session it is
-selected; otherwise a 3-step picker modal opens (`harness` → `model` →
+view). If none is running, a 3-step picker modal opens (`harness` → `model` →
 `effort`, skipping effort for harnesses without an `effort_flag`, with free-text
 model entry and PATH availability checks) and the new window is started in the
-background. Either way the dashboard stays open in input mode on the
-orchestrator.
+background. Otherwise a list of the running orchestrators opens, with "New
+orchestrator" at the end. Either way the dashboard stays open in input mode on
+the orchestrator.
+
+Agents that an orchestrator adds with `workmux add` are listed below it in the
+dashboard's agents view. Agents started by hand are listed last, under "No
+orchestrator".
 
 #### Global configuration (`~/.config/workmux/config.yaml`)
 

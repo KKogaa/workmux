@@ -117,6 +117,7 @@ pub fn run(dry_run: bool) -> Result<()> {
         }
 
         let options = SetupOptions {
+            parent: None,
             label: None,
             codemaxxing: false,
             run_meta: crate::costs::RunMetaOverrides::default(),
