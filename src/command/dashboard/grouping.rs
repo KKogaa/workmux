@@ -108,8 +108,23 @@ pub fn orchestrator_windows(
 
 struct Group {
     header: Option<AgentPane>,
-    header_visible: bool,
     members: Vec<AgentPane>,
+}
+
+impl Group {
+    /// A pane of the orchestrator window itself: the header row, whose visible
+    /// copy replaces the unfiltered one, or a split pane listed below it.
+    fn add_own_pane(&mut self, agent: AgentPane) {
+        if self
+            .header
+            .as_ref()
+            .is_some_and(|header| header.pane_id == agent.pane_id)
+        {
+            self.header = Some(agent);
+            return;
+        }
+        self.members.push(agent);
+    }
 }
 
 #[derive(Default)]
@@ -119,6 +134,27 @@ struct Grouped {
 }
 
 impl Grouped {
+    fn window_group(
+        &mut self,
+        window: &OrchestratorWindow,
+        group: Group,
+        keeps_empty: impl Fn(&OrchestratorWindow, Option<&AgentPane>) -> bool,
+    ) {
+        let listed_empty = window.running && keeps_empty(window, group.header.as_ref());
+        if group.members.is_empty() && !listed_empty {
+            return;
+        }
+        match group.header {
+            Some(header) => {
+                self.layout.headers.insert(header.pane_id.clone());
+                self.agents.push(header);
+            }
+            None if window.running => self.heading(Heading::NotReporting(window.name.clone())),
+            None => self.heading(Heading::Exited(window.name.clone())),
+        }
+        self.members(group.members);
+    }
+
     fn heading(&mut self, heading: Heading) {
         self.layout.headings.push((self.agents.len(), heading));
     }
@@ -131,16 +167,31 @@ impl Grouped {
     }
 }
 
-/// Reorder `visible` (already sorted and filtered) into groups, keeping the
-/// sort order inside each one. `candidates` are the unfiltered rows a group
-/// header can come from, so a header outlives the filters while its group has
-/// agents. `keeps_empty` decides whether a group without agents is listed.
-pub fn group(
+/// The visible agents, split by the orchestrator that lists them.
+#[derive(Default)]
+struct Split {
+    groups: Vec<Group>,
+    /// Agents of parents that are gone, keyed by id to keep their start order.
+    orphans: BTreeMap<String, (String, Vec<AgentPane>)>,
+    unowned: Vec<AgentPane>,
+}
+
+fn header_of(window: &OrchestratorWindow, candidates: &[AgentPane]) -> Option<AgentPane> {
+    if !window.running {
+        return None;
+    }
+    candidates
+        .iter()
+        .filter(|agent| window.panes.contains(&agent.pane_id))
+        .min_by_key(|agent| pane_number(&agent.pane_id))
+        .cloned()
+}
+
+fn split(
     visible: Vec<AgentPane>,
     candidates: &[AgentPane],
     windows: &[OrchestratorWindow],
-    keeps_empty: impl Fn(&OrchestratorWindow, Option<&AgentPane>) -> bool,
-) -> (Vec<AgentPane>, Layout) {
+) -> Split {
     let window_of: HashMap<&str, usize> = windows
         .iter()
         .enumerate()
@@ -152,80 +203,63 @@ pub fn group(
         .filter_map(|(index, window)| Some((window.id.as_deref()?, index)))
         .collect();
 
-    let mut groups: Vec<Group> = windows
-        .iter()
-        .map(|window| Group {
-            header: window
-                .running
-                .then(|| {
-                    candidates
-                        .iter()
-                        .filter(|agent| window.panes.contains(&agent.pane_id))
-                        .min_by_key(|agent| pane_number(&agent.pane_id))
-                        .cloned()
-                })
-                .flatten(),
-            header_visible: false,
-            members: Vec::new(),
-        })
-        .collect();
-    let mut orphans: BTreeMap<String, (String, Vec<AgentPane>)> = BTreeMap::new();
-    let mut unowned = Vec::new();
-
+    let mut split = Split {
+        groups: windows
+            .iter()
+            .map(|window| Group {
+                header: header_of(window, candidates),
+                members: Vec::new(),
+            })
+            .collect(),
+        ..Split::default()
+    };
     for agent in visible {
         if let Some(&index) = window_of.get(agent.pane_id.as_str()) {
-            let group = &mut groups[index];
-            if group
-                .header
-                .as_ref()
-                .is_some_and(|header| header.pane_id == agent.pane_id)
-            {
-                group.header = Some(agent);
-                group.header_visible = true;
-            } else {
-                group.members.push(agent);
-            }
+            split.groups[index].add_own_pane(agent);
             continue;
         }
         let Some(parent) = agent.parent.clone() else {
-            unowned.push(agent);
+            split.unowned.push(agent);
             continue;
         };
-        match window_by_id.get(parent.id.as_str()) {
-            Some(&index) => groups[index].members.push(agent),
-            None => orphans
-                .entry(parent.id)
-                .or_insert_with(|| (parent.name, Vec::new()))
-                .1
-                .push(agent),
-        }
-    }
-
-    let mut out = Grouped::default();
-    for (window, group) in windows.iter().zip(groups) {
-        let listed_empty = window.running && keeps_empty(window, group.header.as_ref());
-        if group.members.is_empty() && !listed_empty {
+        if let Some(&index) = window_by_id.get(parent.id.as_str()) {
+            split.groups[index].members.push(agent);
             continue;
         }
-        match group.header {
-            Some(header) => {
-                out.layout.headers.insert(header.pane_id.clone());
-                out.agents.push(header);
-            }
-            None if window.running => out.heading(Heading::NotReporting(window.name.clone())),
-            None => out.heading(Heading::Exited(window.name.clone())),
-        }
-        out.members(group.members);
+        split
+            .orphans
+            .entry(parent.id)
+            .or_insert_with(|| (parent.name, Vec::new()))
+            .1
+            .push(agent);
     }
-    for (name, members) in orphans.into_values() {
+    split
+}
+
+/// Reorder `visible` (already sorted and filtered) into groups, keeping the
+/// sort order inside each one. `candidates` are the unfiltered rows a group
+/// header can come from, so a header outlives the filters while its group has
+/// agents. `keeps_empty` decides whether a group without agents is listed.
+pub fn group(
+    visible: Vec<AgentPane>,
+    candidates: &[AgentPane],
+    windows: &[OrchestratorWindow],
+    keeps_empty: impl Fn(&OrchestratorWindow, Option<&AgentPane>) -> bool,
+) -> (Vec<AgentPane>, Layout) {
+    let split = split(visible, candidates, windows);
+    let mut out = Grouped::default();
+    for (window, group) in windows.iter().zip(split.groups) {
+        out.window_group(window, group, &keeps_empty);
+    }
+    for (name, members) in split.orphans.into_values() {
         out.heading(Heading::Exited(name));
         out.members(members);
     }
     let grouped = !out.agents.is_empty() || !out.layout.headings.is_empty();
-    if grouped && !unowned.is_empty() {
+    if grouped && !split.unowned.is_empty() {
         out.heading(Heading::NoOrchestrator);
     }
-    out.agents.extend(unowned);
+    out.agents.extend(split.unowned);
     (out.agents, out.layout)
 }
 
@@ -377,6 +411,24 @@ mod tests {
         let (agents, layout) = group(visible, &candidates, &windows, |_, _| false);
 
         assert_eq!(rows(&agents, &layout), ["%1", "  %10"]);
+    }
+
+    #[test]
+    fn a_rejected_orchestrator_stays_listed_only_while_it_has_agents() {
+        let windows = [
+            window("a", "orchestrator", "%1", true),
+            window("b", "orchestrator-2", "%2", true),
+        ];
+        let candidates = [agent("%1", None), agent("%2", None)];
+
+        let (agents, layout) = group(
+            vec![agent("%5", Some(("a", "orchestrator")))],
+            &candidates,
+            &windows,
+            |_, _| false,
+        );
+
+        assert_eq!(rows(&agents, &layout), ["%1", "  %5"]);
     }
 
     #[test]

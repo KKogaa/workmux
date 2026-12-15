@@ -252,7 +252,9 @@ pub fn caller_orchestrator(mux: &dyn Multiplexer, config: &Config) -> Option<Orc
         new_orchestrator_id,
     )?;
     if assign {
-        mux.set_window_orchestrator_id(&pane_id, &parent.id).ok()?;
+        mux.set_window_orchestrator_id(&pane_id, &parent.id)
+            .inspect_err(|error| tracing::warn!(%error, "failed to mark orchestrator window"))
+            .ok()?;
     }
     Some(parent)
 }

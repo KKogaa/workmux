@@ -138,25 +138,9 @@ impl App {
         }
 
         // Filter out stale agents if hide_stale is enabled
-        if self.hide_stale {
-            let threshold = self.stale_threshold_secs;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let sleeping = &self.sleeping_pane_ids;
-            let interrupted = &self.interrupted_pane_ids;
-            self.agents.retain(|agent| {
-                !crate::agent_staleness::is_stale(
-                    agent.activity_ts(),
-                    agent.status,
-                    now,
-                    threshold,
-                    sleeping.contains(&agent.pane_id),
-                    interrupted.contains(&agent.pane_id),
-                )
-            });
-        }
+        let mut agents = std::mem::take(&mut self.agents);
+        agents.retain(|agent| !self.is_hidden_stale(agent));
+        self.agents = agents;
 
         self.sort_agents();
         self.group_agents();
@@ -205,6 +189,10 @@ impl App {
         self.update_preview();
     }
 
+    fn is_hidden_stale(&self, agent: &AgentPane) -> bool {
+        self.hide_stale && self.is_stale(agent)
+    }
+
     fn matches_name(&self, agent: &AgentPane, filter_lower: &str) -> bool {
         let project = Self::extract_project_name(agent).to_lowercase();
         let (worktree, _) = agent::extract_worktree_name(
@@ -235,7 +223,7 @@ impl App {
                 let named = filter_lower.is_empty()
                     || window.name.to_lowercase().contains(&filter_lower)
                     || header.is_some_and(|agent| self.matches_name(agent, &filter_lower));
-                in_scope && named
+                in_scope && named && !header.is_some_and(|agent| self.is_hidden_stale(agent))
             },
         );
         self.agents = agents;
