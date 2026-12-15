@@ -23,6 +23,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::codemaxxing::Scope;
 use crate::config::Config;
 use crate::git::{self, GitStatus};
 use crate::github::{CheckSummary, PrSummary};
@@ -611,11 +612,10 @@ impl App {
             paths.entry(key).or_insert(main_root);
         }
         self.codemaxxing_projects.clear();
+        let global = crate::config::global_codemaxxing_enabled();
         for (path, main_root) in paths {
-            let enabled = crate::config::project_codemaxxing_in_dir(&path)
-                || main_root
-                    .as_deref()
-                    .is_some_and(crate::config::project_codemaxxing_in_dir);
+            let project_dir = main_root.as_deref().unwrap_or(&path);
+            let enabled = global || crate::config::project_codemaxxing_in_dir(project_dir);
             self.codemaxxing_projects.insert(path, enabled);
         }
     }
@@ -688,31 +688,46 @@ impl App {
     ) -> Result<String> {
         crate::command::orchestrator::set_codemaxxing(self.mux.as_ref(), pane_id, next)?;
         self.refresh_orchestrators();
-        if next {
-            Ok(format!(
-                "⚡ Codemaxxing ON for {window}: new agents skip permissions; the orchestrator keeps its current mode"
-            ))
-        } else {
-            Ok(format!(
-                "Codemaxxing OFF for {window}: new agents follow project settings; the orchestrator keeps its current mode"
-            ))
-        }
+        let summary = self
+            .mux
+            .pane_orchestrator_id(pane_id)
+            .and_then(|id| {
+                crate::codemaxxing::report(self.mux.as_ref(), Scope::Orchestrator(id)).ok()
+            })
+            .map(|report| report.summary());
+        Ok(with_apply_summary(
+            if next {
+                format!("⚡ Codemaxxing ON for {window}")
+            } else {
+                format!("Codemaxxing OFF for {window}")
+            },
+            summary,
+            next,
+        ))
     }
 
     fn toggle_project_codemaxxing(&mut self, target_path: &std::path::Path) -> Result<String> {
+        if crate::config::global_codemaxxing_enabled() {
+            return Ok("Codemaxxing is ON globally (workmux codemaxxing off --global)".to_string());
+        }
         let next = !crate::config::project_codemaxxing_enabled(target_path);
         crate::config::set_project_codemaxxing(target_path, next)?;
         let project = super::agent::extract_project_name(target_path);
         self.refresh_codemaxxing_projects();
-        if next {
-            Ok(format!(
-                "⚡ Codemaxxing ON for {project} (new agents only; running agents unchanged)"
-            ))
-        } else {
-            Ok(format!(
-                "Codemaxxing OFF for {project} (running agents unchanged)"
-            ))
-        }
+        let summary = crate::codemaxxing::main_root_of(target_path)
+            .and_then(|root| {
+                crate::codemaxxing::report(self.mux.as_ref(), Scope::Project(root)).ok()
+            })
+            .map(|report| report.summary());
+        Ok(with_apply_summary(
+            if next {
+                format!("⚡ Codemaxxing ON for {project}")
+            } else {
+                format!("Codemaxxing OFF for {project}")
+            },
+            summary,
+            next,
+        ))
     }
 
     pub(crate) fn keymap_context(&self) -> Context {
@@ -785,6 +800,18 @@ enum CodemaxxingTarget {
         path: PathBuf,
         enabled: bool,
     },
+}
+
+fn with_apply_summary(head: String, summary: Option<String>, enabled: bool) -> String {
+    let mut text = match summary {
+        Some(summary) => format!("{head} ({summary})"),
+        None => head,
+    };
+    if enabled && !crate::codemaxxing::hook_installed() {
+        text.push_str(". ");
+        text.push_str(crate::codemaxxing::HOOK_MISSING_HINT);
+    }
+    text
 }
 
 #[allow(clippy::too_many_arguments)]

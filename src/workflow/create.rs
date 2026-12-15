@@ -938,7 +938,7 @@ pub(crate) mod tests {
         CreateSessionParams, CreateWindowInSessionParams, CreateWindowParams, LivePaneInfo,
         PaneSetupOptions, PaneSetupResult,
     };
-    use crate::multiplexer::{Multiplexer, PaneHandshake, WindowTarget};
+    use crate::multiplexer::{Multiplexer, OrchestratorRef, PaneHandshake, WindowTarget};
     use crate::test_support;
     use crate::workflow::ChangeTransfer;
     use std::collections::{HashMap, HashSet};
@@ -954,6 +954,8 @@ pub(crate) mod tests {
         pub(crate) orchestrator_ids: Mutex<HashMap<String, String>>,
         pub(crate) orchestrator_codemaxxing: Mutex<HashSet<String>>,
         pub(crate) pane_codemaxxing: Mutex<HashSet<String>>,
+        pub(crate) owned_panes: Mutex<HashSet<String>>,
+        pub(crate) parents: Mutex<HashMap<String, OrchestratorRef>>,
         pub(crate) live_panes: Mutex<HashMap<String, LivePaneInfo>>,
         pub(crate) killed_windows: Mutex<Vec<WindowTarget>>,
     }
@@ -1096,6 +1098,22 @@ pub(crate) mod tests {
 
         fn pane_orchestrator_id(&self, pane_id: &str) -> Option<String> {
             self.orchestrator_ids.lock().unwrap().get(pane_id).cloned()
+        }
+
+        fn pane_has_workmux_token(&self, pane_id: &str) -> bool {
+            self.owned_panes.lock().unwrap().contains(pane_id)
+        }
+
+        fn set_window_parent(&self, pane_id: &str, parent: &OrchestratorRef) -> Result<()> {
+            self.parents
+                .lock()
+                .unwrap()
+                .insert(pane_id.to_string(), parent.clone());
+            Ok(())
+        }
+
+        fn pane_parent(&self, pane_id: &str) -> Option<OrchestratorRef> {
+            self.parents.lock().unwrap().get(pane_id).cloned()
         }
 
         fn set_pane_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {

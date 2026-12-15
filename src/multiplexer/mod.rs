@@ -314,6 +314,13 @@ pub trait Multiplexer: Send + Sync {
         HashSet::new()
     }
 
+    /// Strict ownership check: true only when the token query succeeds and
+    /// is non-empty. Backends without window ownership report false.
+    fn pane_has_workmux_token(&self, pane_id: &str) -> bool {
+        let _ = pane_id;
+        false
+    }
+
     /// Whether the window holding `pane_id` was created by workmux (carries an
     /// ownership token). Backends without window ownership report true.
     fn pane_window_owned(&self, pane_id: &str) -> bool {

@@ -198,7 +198,7 @@ pub fn setup_environment(
             (RUN_ID_ENV, run_id.clone()),
             (HANDLE_ENV, handle.to_string()),
         ],
-        codemaxxing: options.codemaxxing || config.is_codemaxxing(),
+        codemaxxing: options.codemaxxing || crate::codemaxxing::enabled_for_dir(worktree_path),
     };
 
     let target_window_name = options.target_window_name.as_deref().unwrap_or(handle);

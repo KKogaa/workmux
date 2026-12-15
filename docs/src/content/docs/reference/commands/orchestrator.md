@@ -60,7 +60,7 @@ orchestrator:
 
 ## Codemaxxing
 
-Pass `--codemaxxing` to launch the orchestrator with its harness's skip-permissions flag and mark its tmux window (`@workmux_orchestrator_codemaxxing`). Every agent added from that orchestrator (or from its workers) inherits codemaxxing regardless of each project's `.workmux.yaml`. If `--codemaxxing` focuses an already-running orchestrator, it enables inheritance for new agents without restarting the running orchestrator.
+Pass `--codemaxxing` to launch the orchestrator with its harness's skip-permissions flag and mark its tmux window (`@workmux_orchestrator_codemaxxing`). Every agent added from that orchestrator (or from its workers) inherits codemaxxing regardless of each project's `.workmux.yaml`. If `--codemaxxing` focuses an already-running orchestrator, it enables inheritance for new agents without restarting the running orchestrator. Running Claude agents in scope switch live through the `PermissionRequest` hook installed by `workmux setup --hooks`; other harnesses are reported as "restart to apply".
 
 To toggle or inspect codemaxxing on a running orchestrator without launching a new one:
 

@@ -1175,6 +1175,11 @@ impl Multiplexer for TmuxBackend {
         parse_codemaxxing_orchestrators(&output)
     }
 
+    fn pane_has_workmux_token(&self, pane_id: &str) -> bool {
+        self.tmux_query(&["display-message", "-t", pane_id, "-p", "#{@workmux_token}"])
+            .is_ok_and(|token| !token.trim().is_empty())
+    }
+
     fn pane_window_owned(&self, pane_id: &str) -> bool {
         self.tmux_query(&["display-message", "-t", pane_id, "-p", "#{@workmux_token}"])
             .map_or(true, |token| !token.trim().is_empty())

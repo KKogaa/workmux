@@ -6,6 +6,7 @@ mod agent_staleness;
 mod claude;
 mod cli;
 mod cmd;
+mod codemaxxing;
 mod command;
 mod config;
 mod costs;

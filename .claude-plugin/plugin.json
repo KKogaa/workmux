@@ -41,6 +41,16 @@
         ]
       }
     ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "workmux codemaxxing hook"
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "hooks": [

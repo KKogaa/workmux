@@ -215,6 +215,15 @@ mod tests {
     }
 
     #[test]
+    fn test_check_settings_without_permission_request_hook_is_not_installed() {
+        let mut hooks = load_hooks_from_plugin().unwrap();
+        assert!(hooks.get("PermissionRequest").is_some());
+        hooks.as_object_mut().unwrap().remove("PermissionRequest");
+        let settings = json!({ "hooks": hooks });
+        assert!(!matches!(check_settings(&settings), StatusCheck::Installed));
+    }
+
+    #[test]
     fn test_check_settings_plugin_enabled() {
         let settings = json!({
             "enabledPlugins": {
