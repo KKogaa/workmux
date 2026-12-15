@@ -15,6 +15,7 @@ dashboard:
     [number, project, worktree, git, pr, window, status, time, title]
   worktree_columns: [number, project, worktree, git, pr, mux, age, agent]
   input_exit_key: Esc
+  worktrees_tab: true
   usage_interval: 60
 ```
 
@@ -34,6 +35,7 @@ The `commit` and `merge` values are text sent to the agent's pane. Use the `!` p
 | `usage_interval`     | `60`                                                                 | Seconds between Usage tab refreshes (minimum 5)                               |
 | `usage_timeout`      | `10`                                                                 | Seconds before a run is killed (60 for the built-in view)                     |
 | `usage_block_at_pct` | `80`                                                                 | Used percentage at which the built-in view marks a quota pool as blocked      |
+| `worktrees_tab`      | `true`                                                               | Show the Worktrees tab; `false` hides it                                      |
 | `input_exit_key`     | `Esc`                                                                | Key to exit input mode (`Esc` or `Ctrl+<letter>`)                             |
 
 ## Usage tab
@@ -86,6 +88,15 @@ costs:
 The **Costs** tab appears after the other enabled dashboard tabs. Runs are recorded in the workmux state directory and remain available after their worktrees are removed. The configured command runs in the background with the `timeout` limit, so a slow or failing command does not block the dashboard. `output_limit_bytes`, `stderr_limit_bytes`, and `poll_interval_ms` bound output capture and process polling; their defaults are shown above. Press `r` to refresh, `g` to cycle between runs and totals by task, project, agent, model, or effort, and `w` to cycle the 24-hour, 7-day, 30-day, and all-time windows. Select a row to see its subagent breakdown in the preview.
 
 Unknown model pricing is shown as `n/a`; missing usage is shown as zero tokens. See the [`costs` command reference](/reference/commands/costs/) for CLI output and options.
+
+## Hiding the Worktrees tab
+
+Set `worktrees_tab: false` to hide the Worktrees tab. The tab header and the `Tab` footer hint no longer list it, `Tab` and mouse clicks skip it, and the dashboard always starts on Agents. `Tab` still cycles through the Usage and Costs tabs when they are enabled. Project configuration overrides the global setting.
+
+```yaml
+dashboard:
+  worktrees_tab: false
+```
 
 ## Input mode exit key
 

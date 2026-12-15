@@ -230,8 +230,22 @@ impl App {
         self.last_worktree_fetch = std::time::Instant::now() - Duration::from_secs(60);
     }
 
+    pub fn has_worktrees_tab(&self) -> bool {
+        self.config.dashboard.worktrees_tab()
+    }
+
+    /// The tab after `tab`, skipping Worktrees when it is hidden.
+    pub fn next_tab_from(&self, tab: DashboardTab) -> DashboardTab {
+        tab.next_visible(
+            self.has_worktrees_tab(),
+            self.has_usage_tab(),
+            self.has_costs_tab(),
+        )
+    }
+
     pub fn select_tab(&mut self, tab: DashboardTab) {
-        if (tab == DashboardTab::Usage && !self.has_usage_tab())
+        if (tab == DashboardTab::Worktrees && !self.has_worktrees_tab())
+            || (tab == DashboardTab::Usage && !self.has_usage_tab())
             || (tab == DashboardTab::Costs && !self.has_costs_tab())
         {
             return;
@@ -254,10 +268,7 @@ impl App {
     }
 
     pub fn switch_tab(&mut self) {
-        let next = self
-            .active_tab
-            .next(self.has_usage_tab(), self.has_costs_tab());
-        self.select_tab(next);
+        self.select_tab(self.next_tab_from(self.active_tab));
     }
 
     /// Spawn background thread to fetch worktree list
