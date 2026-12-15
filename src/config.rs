@@ -27,6 +27,9 @@ const NODE_LOCKFILES: [&str; 3] = ["pnpm-lock.yaml", "package-lock.json", "yarn.
 /// Default inactivity period before an agent is considered stale.
 pub const DEFAULT_STALE_AFTER_SECS: u64 = 60 * 60;
 
+/// Default idle period before an open dashboard prunes an orchestrator.
+pub const DEFAULT_ORCHESTRATOR_PRUNE_AFTER_SECS: u64 = 60 * 60;
+
 fn parse_stale_after(value: &str) -> Result<u64, String> {
     let value = value.trim();
     let digit_count = value.bytes().take_while(u8::is_ascii_digit).count();
@@ -47,6 +50,33 @@ fn parse_stale_after(value: &str) -> Result<u64, String> {
     amount
         .checked_mul(multiplier)
         .ok_or_else(|| "duration is too large".to_string())
+}
+
+fn parse_prune_after(value: &str) -> Result<u64, String> {
+    if value.trim().eq_ignore_ascii_case("off") {
+        return Ok(0);
+    }
+    parse_stale_after(value)
+}
+
+fn deserialize_prune_after<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum PruneAfter {
+        Seconds(u64),
+        Duration(String),
+    }
+
+    match Option::<PruneAfter>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(PruneAfter::Seconds(secs)) => Ok(Some(secs)),
+        Some(PruneAfter::Duration(value)) => parse_prune_after(&value)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+    }
 }
 
 fn deserialize_stale_after<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
@@ -162,6 +192,8 @@ pub struct StatusIcons {
     /// Icon shown when agent is done. Default: ✅
     pub done: Option<String>,
     pub check: Option<String>,
+    /// Icon shown for an orchestrator whose turn ended. Default: 💤
+    pub idle: Option<String>,
 }
 
 impl StatusIcons {
@@ -179,6 +211,10 @@ impl StatusIcons {
 
     pub fn check(&self) -> &str {
         self.check.as_deref().unwrap_or("⚠")
+    }
+
+    pub fn idle(&self) -> &str {
+        self.idle.as_deref().unwrap_or("💤")
     }
 }
 
@@ -1124,6 +1160,15 @@ pub struct OrchestratorConfig {
     /// Harness definitions merged over the built-in defaults.
     #[serde(default)]
     pub harnesses: BTreeMap<String, OrchestratorHarnessConfig>,
+
+    /// Idle period after which an open dashboard prunes an orchestrator.
+    /// `off` or 0 disables pruning. Default: 1h.
+    #[serde(
+        default,
+        rename = "prune_after",
+        deserialize_with = "deserialize_prune_after"
+    )]
+    pub prune_after_secs: Option<u64>,
 }
 
 /// Default selections for the orchestrator launcher.
@@ -1217,6 +1262,15 @@ impl OrchestratorConfig {
         self.window_name.is_none()
             && self.default == OrchestratorDefaults::default()
             && self.harnesses.is_empty()
+            && self.prune_after_secs.is_none()
+    }
+
+    /// Resolve the orchestrator prune age; `None` when pruning is disabled.
+    pub fn prune_after(&self) -> Option<u64> {
+        let secs = self
+            .prune_after_secs
+            .unwrap_or(DEFAULT_ORCHESTRATOR_PRUNE_AFTER_SECS);
+        (secs > 0).then_some(secs)
     }
 
     pub fn builtin_harnesses() -> Vec<(String, OrchestratorHarnessConfig)> {
@@ -3854,6 +3908,7 @@ impl Config {
             waiting: project.status_icons.waiting.or(self.status_icons.waiting),
             check: project.status_icons.check.or(self.status_icons.check),
             done: project.status_icons.done.or(self.status_icons.done),
+            idle: project.status_icons.idle.or(self.status_icons.idle),
         };
 
         // Dashboard actions: per-field override
@@ -4443,6 +4498,12 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   waiting: "💬"
 #   done: "✅"
 #   check: "⚠"
+#   idle: "💤"      # an orchestrator whose turn ended
+
+# Fleet orchestrator (global only). An open dashboard prunes an orchestrator that
+# stays idle this long (seconds or 90m, 5h, 1d); "off" or 0 disables it.
+# orchestrator:
+#   prune_after: 1h
 
 # Desktop notifications when an agent needs input or finishes (global only).
 # The agent must stay in the state for delay_seconds first. Default delay: 1
@@ -8876,6 +8937,45 @@ orchestrator:
         .unwrap();
         let merged = global.merge(project);
         assert_eq!(merged.orchestrator.window_name(), "global-orch");
+    }
+
+    #[test]
+    fn orchestrator_prune_after_parses_durations_and_off() {
+        let cases = [
+            ("1h", Some(3600)),
+            ("30m", Some(1800)),
+            ("90", Some(90)),
+            ("off", None),
+            ("\"0\"", None),
+            ("0", None),
+            ("~", Some(3600)),
+        ];
+        for (value, expected) in cases {
+            let yaml = format!("orchestrator:\n  prune_after: {value}\n");
+            let config: Config = serde_yaml::from_str(&yaml).unwrap();
+            assert_eq!(config.orchestrator.prune_after(), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn orchestrator_prune_after_defaults_to_one_hour_and_rejects_invalid_values() {
+        assert_eq!(Config::default().orchestrator.prune_after(), Some(3600));
+        assert!(Config::default().orchestrator.is_empty());
+
+        let set: Config = serde_yaml::from_str("orchestrator:\n  prune_after: off\n").unwrap();
+        assert!(!set.orchestrator.is_empty());
+
+        for value in ["soon", "-1", "5w"] {
+            let yaml = format!("orchestrator:\n  prune_after: {value}\n");
+            assert!(serde_yaml::from_str::<Config>(&yaml).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn idle_status_icon_defaults_and_overrides() {
+        assert_eq!(Config::default().status_icons.idle(), "💤");
+        let config: Config = serde_yaml::from_str("status_icons:\n  idle: zz\n").unwrap();
+        assert_eq!(Config::default().merge(config).status_icons.idle(), "zz");
     }
 
     #[test]

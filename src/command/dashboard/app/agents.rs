@@ -22,6 +22,12 @@ use super::super::sort::SortMode;
 use super::super::spinner::SPINNER_FRAMES;
 use super::App;
 use crate::command::orchestrator::is_shell_command;
+use crate::command::orchestrator_lifecycle;
+use crate::state::StateStore;
+
+fn kill_needs_confirm(status: Option<AgentStatus>, is_orchestrator: bool) -> bool {
+    is_orchestrator || status == Some(AgentStatus::Working)
+}
 
 /// The orchestrator pane `n` will select and type into.
 #[derive(Clone)]
@@ -549,18 +555,24 @@ impl App {
         }
     }
 
-    /// Kill the selected agent's pane and remove it from the list.
-    /// Shows a confirmation popup for working agents.
+    /// Whether the selected row is an orchestrator's header row.
+    pub fn selected_is_orchestrator(&self) -> bool {
+        self.selected_agent()
+            .is_some_and(|agent| self.layout.headers.contains(&agent.pane_id))
+    }
+
+    /// Kill the selected agent's pane, or the whole window of an orchestrator.
+    /// Shows a confirmation popup for orchestrators and working agents.
     pub fn kill_selected(&mut self) {
-        if let Some(selected) = self.table_state.selected()
-            && let Some(agent) = self.agents.get(selected)
-        {
-            if agent.status == Some(AgentStatus::Working) {
-                // Show confirmation popup
-                self.pending_kill_pane_id = Some(agent.pane_id.clone());
-            } else {
-                self.do_kill(&agent.pane_id.clone());
-            }
+        let is_orchestrator = self.selected_is_orchestrator();
+        let Some(agent) = self.selected_agent() else {
+            return;
+        };
+        let pane_id = agent.pane_id.clone();
+        if kill_needs_confirm(agent.status, is_orchestrator) {
+            self.pending_kill_pane_id = Some(pane_id);
+        } else {
+            self.do_kill(&pane_id);
         }
     }
 
@@ -573,6 +585,13 @@ impl App {
 
     /// Kill a pane and remove it from the agent list.
     fn do_kill(&mut self, pane_id: &str) {
+        if self.layout.headers.contains(pane_id) {
+            match self.kill_orchestrator(pane_id) {
+                Ok(_) => self.refresh_after_kill(),
+                Err(error) => self.hint(format!("Failed to kill orchestrator: {error:#}")),
+            }
+            return;
+        }
         if let Some(agent) = self.all_agents.iter().find(|a| a.pane_id == pane_id)
             && agent.remote.is_none()
         {
@@ -584,15 +603,72 @@ impl App {
         let _ = self.mux.kill_pane(pane_id);
 
         // Remove from local lists immediately for responsive UI
-        self.all_agents.retain(|a| a.pane_id != pane_id);
+        self.forget_panes(&[pane_id.to_string()]);
+        self.refresh_after_kill();
+    }
+
+    /// Kill the orchestrators idle for longer than `orchestrator.prune_after`.
+    pub(super) fn prune_idle_orchestrators(&mut self, now: u64) {
+        let Some(prune_after) = self.config.orchestrator.prune_after() else {
+            return;
+        };
+        let ids = self.mux.orchestrator_window_ids();
+        // Without the window-to-orchestrator map (non-tmux backends) a busy
+        // worker can't be tied to its orchestrator, so nothing is pruned.
+        if ids.is_empty() {
+            return;
+        }
+        let base = self.config.orchestrator.window_name();
+        let candidates = |active_pane: Option<&str>| -> Vec<String> {
+            orchestrator_lifecycle::prune_candidates(
+                &self.all_agents,
+                &ids,
+                base,
+                now,
+                prune_after,
+                active_pane,
+            )
+            .into_iter()
+            .map(|agent| agent.pane_id.clone())
+            .collect()
+        };
+        if candidates(None).is_empty() {
+            return;
+        }
+        let active_pane = self.mux.active_pane_id();
+        for pane_id in candidates(active_pane.as_deref()) {
+            match self.kill_orchestrator(&pane_id) {
+                Ok(window) => self.hint(format!("Pruned idle orchestrator {window}")),
+                Err(error) => self.hint(format!("Failed to prune orchestrator: {error:#}")),
+            }
+        }
+    }
+
+    /// Close an orchestrator window and drop its rows, returning its name.
+    fn kill_orchestrator(&mut self, pane_id: &str) -> anyhow::Result<String> {
+        let panes: Vec<String> = self
+            .orchestrator_windows
+            .iter()
+            .find(|window| window.panes.iter().any(|pane| pane == pane_id))
+            .map(|window| window.panes.clone())
+            .unwrap_or_else(|| vec![pane_id.to_string()]);
+        let window = orchestrator_lifecycle::kill(self.mux.as_ref(), &StateStore::new()?, pane_id)?;
+        self.forget_panes(&panes);
+        Ok(window)
+    }
+
+    fn forget_panes(&mut self, panes: &[String]) {
+        self.all_agents.retain(|a| !panes.contains(&a.pane_id));
         self.orchestrator_candidates
-            .retain(|a| a.pane_id != pane_id);
+            .retain(|a| !panes.contains(&a.pane_id));
         for window in &mut self.orchestrator_windows {
-            window.panes.retain(|pane| pane != pane_id);
+            window.panes.retain(|pane| !panes.contains(pane));
         }
         self.orchestrator_windows
             .retain(|window| !window.panes.is_empty());
+    }
 
+    fn refresh_after_kill(&mut self) {
         // Force preview refresh for new selection
         self.preview_pane_id = None;
         self.apply_filters();
@@ -646,8 +722,11 @@ impl App {
     pub fn get_status_display(&self, agent: &AgentPane) -> Vec<(String, Style)> {
         let is_stale = self.is_stale(agent);
 
+        let idle = orchestrator_lifecycle::is_idle(agent, self.config.orchestrator.window_name());
+
         // Map status enum to icon and color
         let (icon, base_color, is_working) = match agent.status {
+            _ if idle => (self.config.status_icons.idle(), self.palette.dimmed, false),
             Some(AgentStatus::Working) => {
                 (self.config.status_icons.working(), self.palette.info, true)
             }
@@ -1135,7 +1214,9 @@ pub(super) fn retain_session(agents: &mut Vec<AgentPane>, session: Option<&str>)
 
 #[cfg(test)]
 mod tests {
-    use super::{PendingKind, approval_request, harness_sighting, merge_request};
+    use super::{
+        PendingKind, approval_request, harness_sighting, kill_needs_confirm, merge_request,
+    };
     use crate::dialog::Dialog;
     use crate::github::PrSummary;
     use crate::multiplexer::{AgentPane, AgentStatus};
@@ -1180,6 +1261,15 @@ mod tests {
 
     fn dialog() -> Dialog {
         crate::dialog::parse(crate::dialog::tests::AGY_DIALOG).unwrap()
+    }
+
+    #[test]
+    fn kill_confirms_every_orchestrator_and_only_working_agents() {
+        use AgentStatus::{Done, Waiting, Working};
+        for status in [None, Some(Done), Some(Waiting), Some(Working)] {
+            assert!(kill_needs_confirm(status, true));
+            assert_eq!(kill_needs_confirm(status, false), status == Some(Working));
+        }
     }
 
     #[test]

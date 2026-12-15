@@ -283,7 +283,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("n", "Start/select orchestrator"),
             ("a", "Approve waiting agent"),
             ("M", "Ask agent to merge PR"),
-            ("X", "Kill agent"),
+            ("X", "Kill agent / orchestrator"),
             ("r", "Remove worktree"),
             ("R", "Sweep cleanup"),
             ("/", "Filter agents"),

@@ -534,6 +534,7 @@ status_icons:
   working: '🤖' # Agent is processing
   waiting: '💬' # Agent needs input (auto-clears on focus)
   done: '✅' # Agent finished (auto-clears on focus)
+  idle: '💤' # An orchestrator whose turn ended (dashboard, sidebar, status)
 ```
 
 Agents in "working" status that produce no pane output for 10 seconds are
@@ -1834,6 +1835,7 @@ Useful for monitoring multiple parallel agents and talking to them.
 | `Enter`/`i` | Enter input mode (type to agent)      |
 | `j`/`k`   | Navigate up/down                        |
 | `:`       | Open command palette                    |
+| `X`       | Kill the selected agent or orchestrator |
 | `q`       | Quit                                    |
 
 The dashboard never switches your multiplexer to another window; watch and talk
@@ -1988,6 +1990,21 @@ workmux orchestrator --name docs                           # Focus or start orch
 workmux orchestrator --harness agy --model gemini-4-neon-high --effort medium
 workmux orchestrator --harness opencode --dir ~/src/app
 workmux orchestrator --dry-run                             # Print resolved window, dir, and command without changing tmux
+workmux orchestrator kill                                  # Kill the only running orchestrator
+workmux orchestrator kill docs                             # Kill orchestrator-docs (or pass the window name)
+```
+
+`orchestrator kill` closes the orchestrator's window, deletes its agent state and
+records the end of its run; the agents it added keep running. In the dashboard,
+`X` on an orchestrator's row does the same after asking.
+
+An orchestrator whose turn ended shows as idle (`status_icons.idle`, default 💤)
+in the dashboard, the sidebar and the `workmux status` table. While a dashboard is
+open, one that has been idle for `orchestrator.prune_after` (default `1h`) is
+killed, unless it or one of its agents is busy or its pane is the active one. See
+[the command reference](docs/src/content/docs/reference/commands/orchestrator.md)
+for the exact rules.
+
 ```
 
 You can also trigger this from the dashboard with `n` (Agents or Worktrees
@@ -2012,6 +2029,7 @@ project `.workmux.yaml`):
 ```yaml
 orchestrator:
   window_name: orchestrator
+  prune_after: 1h # "off" or 0 to keep idle orchestrators
   default:
     harness: claude
     model: sonnet
@@ -2356,6 +2374,7 @@ status_icons:
   working: '🔄'
   waiting: '⏸️'
   done: '✔️'
+  idle: '💤' # an orchestrator whose turn ended
 ```
 
 If you prefer to manage the tmux format yourself, disable auto-modification and

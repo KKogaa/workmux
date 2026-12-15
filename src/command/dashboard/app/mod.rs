@@ -484,6 +484,7 @@ impl App {
         self.refresh_codemaxxing_projects();
 
         self.refresh_orchestrators();
+        self.prune_idle_orchestrators(now_ts);
 
         // Apply session scope filter after caching repo roots
         if self.session_only {

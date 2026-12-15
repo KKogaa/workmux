@@ -25,10 +25,15 @@ const MAX_SIDEBAR_LABEL_WIDTH: usize = 28;
 pub(crate) enum SidebarStatus {
     Reported(Option<AgentStatus>),
     Quiet,
+    /// An orchestrator whose turn ended.
+    Idle,
 }
 
 impl SidebarStatus {
-    pub(crate) fn for_agent(agent: &AgentPane, interrupted: bool) -> Self {
+    pub(crate) fn for_agent(agent: &AgentPane, interrupted: bool, idle: bool) -> Self {
+        if idle {
+            return Self::Idle;
+        }
         let preserve_remote_status = agent
             .remote
             .as_ref()
@@ -43,6 +48,7 @@ impl SidebarStatus {
     fn label(self) -> &'static str {
         match self {
             Self::Quiet => "Quiet",
+            Self::Idle => "Idle",
             Self::Reported(Some(AgentStatus::Working)) => "Working",
             Self::Reported(Some(AgentStatus::Waiting)) => "Waiting",
             Self::Reported(Some(AgentStatus::Check)) => "Check",
@@ -167,7 +173,7 @@ impl<'a> RowContext<'a> {
         let jump_idx = app.jump_numbers.get(idx).copied().flatten();
         let is_selected = selected_idx == Some(idx);
 
-        let sidebar_status = SidebarStatus::for_agent(agent, is_interrupted);
+        let sidebar_status = app.sidebar_status(agent);
         // A remote's last status stays recognizable, only dimmed.
         let (mut status_icon_spans, mut status_icon_style) =
             super::super::ui::status_icon_and_style(
@@ -834,7 +840,7 @@ mod tests {
         }
         agent.status = None;
         assert_eq!(
-            SidebarStatus::for_agent(&agent, true),
+            SidebarStatus::for_agent(&agent, true, false),
             SidebarStatus::Reported(None)
         );
     }
@@ -870,7 +876,14 @@ mod tests {
         remote.connected = true;
         remote.ended = None;
         agent.remote = Some(remote);
-        assert_eq!(SidebarStatus::for_agent(&agent, true), SidebarStatus::Quiet);
+        assert_eq!(
+            SidebarStatus::for_agent(&agent, true, false),
+            SidebarStatus::Quiet
+        );
+        assert_eq!(
+            SidebarStatus::for_agent(&agent, false, true),
+            SidebarStatus::Idle
+        );
     }
 
     #[test]

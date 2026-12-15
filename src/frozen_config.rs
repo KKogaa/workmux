@@ -211,6 +211,7 @@ mod tests {
                 waiting: Some("wait".to_string()),
                 check: Some("check".to_string()),
                 done: Some("done".to_string()),
+                idle: Some("idle".to_string()),
             },
             ..Default::default()
         }
