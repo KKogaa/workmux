@@ -592,6 +592,15 @@ fn scroll_usage_view(usage: &mut super::app::usage::UsageState, direction: Scrol
 }
 
 /// Build the list of palette commands available in the given context.
+/// What `X` does on the selected agent row.
+pub(super) fn kill_label(is_orchestrator: bool) -> &'static str {
+    if is_orchestrator {
+        "Kill orchestrator"
+    } else {
+        "Kill agent"
+    }
+}
+
 fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
     match ctx {
         Context::DashboardNormal => {
@@ -652,7 +661,7 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     action: Action::LaunchOrchestrator,
                 },
                 PaletteCommand {
-                    label: "Kill agent",
+                    label: kill_label(app.selected_is_orchestrator()),
                     key_hint: "X",
                     action: Action::KillSelected,
                 },
