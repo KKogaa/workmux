@@ -943,14 +943,17 @@ pub(crate) mod tests {
     use crate::workflow::ChangeTransfer;
     use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     /// Multiplexer double that counts the calls which move the client's focus.
     #[derive(Default)]
     pub(crate) struct TestMux {
         pub(crate) focus_calls: AtomicUsize,
+        pub(crate) orchestrator_ids: Mutex<HashMap<String, String>>,
+        pub(crate) orchestrator_codemaxxing: Mutex<HashSet<String>>,
+        pub(crate) pane_codemaxxing: Mutex<HashSet<String>>,
     }
 
     impl TestMux {
@@ -1079,6 +1082,53 @@ pub(crate) mod tests {
 
         fn switch_to_pane(&self, _pane_id: &str, _window_hint: Option<&str>) -> Result<()> {
             self.record_focus()
+        }
+
+        fn set_window_orchestrator_id(&self, pane_id: &str, id: &str) -> Result<()> {
+            self.orchestrator_ids
+                .lock()
+                .unwrap()
+                .insert(pane_id.to_string(), id.to_string());
+            Ok(())
+        }
+
+        fn pane_orchestrator_id(&self, pane_id: &str) -> Option<String> {
+            self.orchestrator_ids.lock().unwrap().get(pane_id).cloned()
+        }
+
+        fn set_pane_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
+            let mut set = self.pane_codemaxxing.lock().unwrap();
+            if enabled {
+                set.insert(pane_id.to_string());
+            } else {
+                set.remove(pane_id);
+            }
+            Ok(())
+        }
+
+        fn pane_codemaxxing(&self, pane_id: &str) -> bool {
+            self.pane_codemaxxing.lock().unwrap().contains(pane_id)
+        }
+
+        fn set_orchestrator_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
+            let key = self
+                .orchestrator_ids
+                .lock()
+                .unwrap()
+                .get(pane_id)
+                .cloned()
+                .unwrap_or_else(|| pane_id.to_string());
+            let mut set = self.orchestrator_codemaxxing.lock().unwrap();
+            if enabled {
+                set.insert(key);
+            } else {
+                set.remove(&key);
+            }
+            Ok(())
+        }
+
+        fn codemaxxing_orchestrator_ids(&self) -> HashSet<String> {
+            self.orchestrator_codemaxxing.lock().unwrap().clone()
         }
 
         fn kill_pane(&self, _pane_id: &str) -> Result<()> {

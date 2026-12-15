@@ -50,7 +50,6 @@ fn dashboard_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Enter => Some(Action::EnterInputMode),
         KeyCode::Tab => Some(Action::SwitchTab),
         KeyCode::Char('s') => Some(Action::CycleSortMode),
-        KeyCode::Char('F') => Some(Action::ToggleScopeFilter),
         KeyCode::Char('f') => Some(Action::ToggleStaleFilter),
         KeyCode::Char('i') => Some(Action::EnterInputMode),
         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -271,7 +270,6 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("j/k/C-n/C-p", "Navigate up/down"),
             ("Tab", "Switch view"),
             ("s", "Cycle sort mode"),
-            ("F", "Toggle session filter"),
             ("f", "Toggle stale filter"),
             ("Enter/i", "Enter input mode"),
             ("Ctrl+u/d", "Scroll preview"),
@@ -290,7 +288,10 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("R", "Sweep cleanup"),
             ("/", "Filter agents"),
             ("T", "Cycle theme"),
-            ("C", "Toggle codemaxxing"),
+            (
+                "C",
+                "Toggle codemaxxing (project, or orchestrator on its row)",
+            ),
             (":", "Command palette"),
             ("1-9", "Quick select"),
         ],
@@ -605,11 +606,11 @@ mod tests {
     }
 
     #[test]
-    fn test_scope_filter_key() {
+    fn test_scope_filter_key_removed() {
         let shift_f = KeyEvent::new(KeyCode::Char('F'), KeyModifiers::NONE);
         assert_eq!(
             action_for_key(Context::DashboardNormal, shift_f, InputExitKey::default()),
-            Some(Action::ToggleScopeFilter)
+            None
         );
     }
 

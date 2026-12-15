@@ -39,6 +39,7 @@ pub struct OrchestratorPicker {
     pub effort_cursor: usize,
     pub default_harness: String,
     pub default_model: Option<String>,
+    pub codemaxxing: bool,
     pub error: Option<String>,
 }
 
@@ -94,6 +95,7 @@ impl OrchestratorPicker {
             effort_cursor,
             default_harness,
             default_model,
+            codemaxxing: false,
             error: None,
         };
         picker.reset_model_selection();
@@ -186,6 +188,10 @@ impl OrchestratorPicker {
         }
     }
 
+    pub fn toggle_codemaxxing(&mut self) {
+        self.codemaxxing = !self.codemaxxing;
+    }
+
     pub fn cancel(&mut self) -> PickerOutcome {
         PickerOutcome::Cancelled
     }
@@ -229,6 +235,7 @@ impl OrchestratorPicker {
                 harness: harness.name.clone(),
                 model,
                 effort: None,
+                codemaxxing: self.codemaxxing,
             });
         }
         self.step = PickerStep::Effort;
@@ -247,6 +254,7 @@ impl OrchestratorPicker {
             harness: harness.name.clone(),
             model,
             effort,
+            codemaxxing: self.codemaxxing,
         })
     }
 
@@ -295,6 +303,7 @@ mod tests {
                 harness: "claude".to_string(),
                 model: "sonnet".to_string(),
                 effort: Some("high".to_string()),
+                codemaxxing: false,
             })
         );
     }
@@ -317,6 +326,7 @@ mod tests {
                 harness: "opencode".to_string(),
                 model: "zai-coding-plan/glm-5.4".to_string(),
                 effort: None,
+                codemaxxing: false,
             })
         );
     }
@@ -341,6 +351,27 @@ mod tests {
                 harness: "claude".to_string(),
                 model: "claude-opus-4-6".to_string(),
                 effort: Some("high".to_string()),
+                codemaxxing: false,
+            })
+        );
+    }
+
+    #[test]
+    fn codemaxxing_toggle_reaches_confirmed_selection() {
+        let cfg = OrchestratorConfig::default();
+        let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, |_| true);
+
+        picker.toggle_codemaxxing();
+        assert!(picker.codemaxxing);
+        picker.confirm();
+        picker.confirm();
+        assert_eq!(
+            picker.confirm(),
+            PickerOutcome::Confirmed(OrchestratorSelection {
+                harness: "claude".to_string(),
+                model: "sonnet".to_string(),
+                effort: Some("high".to_string()),
+                codemaxxing: true,
             })
         );
     }

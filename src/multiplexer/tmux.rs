@@ -1131,6 +1131,39 @@ impl Multiplexer for TmuxBackend {
         .is_some_and(|output| output.trim() == "1")
     }
 
+    fn set_orchestrator_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
+        if enabled {
+            self.tmux_cmd(&[
+                "set-window-option",
+                "-q",
+                "-t",
+                pane_id,
+                "@workmux_orchestrator_codemaxxing",
+                "1",
+            ])
+        } else {
+            self.tmux_cmd(&[
+                "set-window-option",
+                "-qu",
+                "-t",
+                pane_id,
+                "@workmux_orchestrator_codemaxxing",
+            ])
+        }
+    }
+
+    fn codemaxxing_orchestrator_ids(&self) -> HashSet<String> {
+        let Ok(output) = self.tmux_query(&[
+            "list-windows",
+            "-a",
+            "-F",
+            "#{@workmux_orchestrator} #{@workmux_orchestrator_codemaxxing}",
+        ]) else {
+            return HashSet::new();
+        };
+        parse_codemaxxing_orchestrators(&output)
+    }
+
     fn pane_window_owned(&self, pane_id: &str) -> bool {
         self.tmux_query(&["display-message", "-t", pane_id, "-p", "#{@workmux_token}"])
             .map_or(true, |token| !token.trim().is_empty())
@@ -1827,6 +1860,17 @@ fn inject_status_format(format: &str) -> String {
     }
 }
 
+fn parse_codemaxxing_orchestrators(output: &str) -> HashSet<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (id, flag) = line.split_once(' ')?;
+            let id = id.trim();
+            (!id.is_empty() && flag.trim() == "1").then(|| id.to_string())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2387,6 +2431,22 @@ mod tests {
         assert_eq!(
             result,
             " #I:#W#{?@workmux_status, #{@workmux_status},}#{window_flags} "
+        );
+    }
+
+    #[test]
+    fn parse_codemaxxing_orchestrators_keeps_flagged_ids_only() {
+        let output = "\
+orch-1 1
+orch-2 0
+orch-3 
+ 1
+orch-4 1
+";
+        let ids = parse_codemaxxing_orchestrators(output);
+        assert_eq!(
+            ids,
+            HashSet::from(["orch-1".to_string(), "orch-4".to_string()])
         );
     }
 }

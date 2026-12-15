@@ -36,7 +36,6 @@ mod layout;
 mod mouse;
 pub(crate) mod orchestrator_list;
 pub(crate) mod orchestrator_picker;
-mod scope;
 mod settings;
 mod sort;
 pub mod spinner;

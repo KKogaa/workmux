@@ -17,7 +17,6 @@ use super::super::agent;
 use super::super::ansi;
 use super::super::grouping;
 use super::super::orchestrator_list::{ListChoice, OrchestratorEntry, OrchestratorList};
-use super::super::scope::ScopeMode;
 use super::super::settings::save_hide_stale;
 use super::super::sort::SortMode;
 use super::super::spinner::SPINNER_FRAMES;
@@ -218,7 +217,7 @@ impl App {
             &self.orchestrator_candidates,
             &self.orchestrator_windows,
             |window, header| {
-                let in_scope = self.scope_mode != ScopeMode::Session
+                let in_scope = !self.session_only
                     || self.launch_session.as_deref() == Some(window.session.as_str());
                 let named = filter_lower.is_empty()
                     || window.name.to_lowercase().contains(&filter_lower)
@@ -315,13 +314,6 @@ impl App {
         self.sort_mode = self.sort_mode.next();
         self.sort_mode.save();
         self.apply_filters();
-    }
-
-    /// Toggle between showing all agents or only the current session's agents
-    pub fn toggle_scope_mode(&mut self) {
-        self.scope_mode = self.scope_mode.toggle();
-        self.scope_mode.save();
-        self.refresh();
     }
 
     /// Toggle hiding stale agents
@@ -959,6 +951,10 @@ impl App {
         let outcome = match key.code {
             KeyCode::Esc => picker.cancel(),
             KeyCode::Enter => picker.confirm(),
+            KeyCode::Tab => {
+                picker.toggle_codemaxxing();
+                PickerOutcome::Pending
+            }
             KeyCode::Down => {
                 picker.move_down();
                 PickerOutcome::Pending
@@ -1094,10 +1090,8 @@ impl App {
         let Some(pane) = self.live_panes.get(&pending.pane_id) else {
             return;
         };
-        if self.scope_mode == ScopeMode::Session
-            && pane.session.as_deref() != self.launch_session.as_deref()
-        {
-            self.scope_mode = ScopeMode::All;
+        if self.session_only && pane.session.as_deref() != self.launch_session.as_deref() {
+            self.session_only = false;
         }
         let (command, register) = harness_sighting(
             pane.current_command.as_deref(),
@@ -1133,6 +1127,10 @@ fn open_url(url: &str) -> std::io::Result<()> {
     let cmd = "xdg-open";
 
     std::process::Command::new(cmd).arg(url).spawn().map(|_| ())
+}
+
+pub(super) fn retain_session(agents: &mut Vec<AgentPane>, session: Option<&str>) {
+    agents.retain(|agent| session.is_some_and(|session| agent.session == session));
 }
 
 #[cfg(test)]
@@ -1288,5 +1286,35 @@ mod tests {
             harness_sighting(Some("claude"), Some("claude")),
             (claude, true)
         );
+    }
+
+    #[test]
+    fn retain_session_keeps_matching_session_only() {
+        let mut a1 = agent(None, None);
+        a1.pane_id = "%1".to_string();
+        a1.session = "alpha".to_string();
+        let mut a2 = agent(None, None);
+        a2.pane_id = "%2".to_string();
+        a2.session = "alpha".to_string();
+        let mut a3 = agent(None, None);
+        a3.pane_id = "%3".to_string();
+        a3.session = "beta".to_string();
+        let mut agents = vec![a1, a2, a3];
+
+        super::retain_session(&mut agents, Some("alpha"));
+
+        let ids: Vec<&str> = agents.iter().map(|a| a.pane_id.as_str()).collect();
+        assert_eq!(ids, vec!["%1", "%2"]);
+    }
+
+    #[test]
+    fn retain_session_without_session_identity_keeps_none() {
+        let mut a1 = agent(None, None);
+        a1.session = "alpha".to_string();
+        let mut agents = vec![a1];
+
+        super::retain_session(&mut agents, None);
+
+        assert!(agents.is_empty());
     }
 }

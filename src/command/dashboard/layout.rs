@@ -85,7 +85,7 @@ pub(super) fn remote_tip_footer(footer: Rect, hint_widths: &[u16]) -> Option<Rem
 }
 
 /// Agents footer hints the tip may displace, lowest priority first: Stale,
-/// Scope, Sort, Select, Orchestrator, PR, Diff, Input, the active filter, then
+/// Codemaxxing, Sort, Select, Orchestrator, PR, Diff, Input, the active filter, then
 /// Worktrees. `q Quit`, the last hint, always stays. The footer lists eight
 /// fixed hints, the filter only while one is set, then Worktrees and Quit.
 fn agent_hint_drop_order(hint_count: usize) -> Vec<usize> {
@@ -117,7 +117,7 @@ mod tests {
         ("n Orchestrator", 14),
         ("1-9 Select", 10),
         ("s Sort (priority)", 17),
-        ("F Scope (all)", 13),
+        ("C Codemaxxing (off)", 19),
         ("f Stale (shown)", 15),
         ("Tab Worktrees", 13),
         ("q Quit", 6),

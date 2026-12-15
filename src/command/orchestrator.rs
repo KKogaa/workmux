@@ -18,6 +18,7 @@ pub struct OrchestratorSelection {
     pub harness: String,
     pub model: String,
     pub effort: Option<String>,
+    pub codemaxxing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,6 +260,73 @@ pub fn caller_orchestrator(mux: &dyn Multiplexer, config: &Config) -> Option<Orc
     Some(parent)
 }
 
+/// Set the flag on the orchestrator window of `pane_id`, giving it an id first if it has none.
+pub fn set_codemaxxing(mux: &dyn Multiplexer, pane_id: &str, enabled: bool) -> Result<()> {
+    if mux.pane_orchestrator_id(pane_id).is_none() {
+        mux.set_window_orchestrator_id(pane_id, &new_orchestrator_id())
+            .context("Failed to mark orchestrator window")?;
+    }
+    mux.set_orchestrator_codemaxxing(pane_id, enabled)
+}
+
+/// Whether an agent created under `parent` starts with codemaxxing.
+pub fn inherits_codemaxxing(mux: &dyn Multiplexer, parent: Option<&OrchestratorRef>) -> bool {
+    parent.is_some_and(|parent| mux.codemaxxing_orchestrator_ids().contains(&parent.id))
+}
+
+/// The skip-permissions flag of the harness's agent profile, if it has one.
+pub fn harness_skip_flag(harness: &OrchestratorHarnessConfig) -> Option<&'static str> {
+    crate::multiplexer::agent::resolve_profile(Some(&harness.command)).skip_permissions_flag()
+}
+
+/// The running orchestrator a CLI call names: NAME is a window name or a `--name` suffix;
+/// without one, the caller's own orchestrator window, else the newest in the session.
+pub fn resolve_running<'a>(
+    running: &'a [RunningOrchestrator],
+    base: &str,
+    own_pane: Option<&str>,
+    name: Option<&str>,
+) -> Result<&'a RunningOrchestrator> {
+    if running.is_empty() {
+        bail!("No running orchestrator found");
+    }
+    if let Some(name) = name.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = running.iter().rev().find(|o| o.window_name == name) {
+            return Ok(found);
+        }
+        let suffixed = format!("{base}-{name}");
+        if let Some(found) = running.iter().rev().find(|o| o.window_name == suffixed) {
+            return Ok(found);
+        }
+        let available: Vec<&str> = running.iter().map(|o| o.window_name.as_str()).collect();
+        bail!(
+            "No running orchestrator named '{name}' (running: {})",
+            available.join(", ")
+        );
+    }
+    if let Some(own) = own_pane
+        && let Some(found) = running.iter().find(|o| o.pane_id == own)
+    {
+        return Ok(found);
+    }
+    running
+        .last()
+        .ok_or_else(|| anyhow!("No running orchestrator found"))
+}
+
+fn has_flag_in_args(extra_args: &[String], flag: &str, aliases: &[&str]) -> bool {
+    let tokens: Vec<&str> = flag.split_whitespace().collect();
+    if tokens.len() == 1 {
+        return extra_args
+            .iter()
+            .any(|arg| arg == flag || aliases.contains(&arg.as_str()));
+    }
+    let has_tokens = extra_args
+        .windows(tokens.len())
+        .any(|window| window.iter().map(String::as_str).eq(tokens.iter().copied()));
+    has_tokens || extra_args.iter().any(|arg| aliases.contains(&arg.as_str()))
+}
+
 fn quote_arg(arg: &str) -> Result<String> {
     shlex::try_quote(arg)
         .map(|cow| cow.into_owned())
@@ -278,6 +346,7 @@ pub fn build_command(
     harness: &OrchestratorHarnessConfig,
     model: &str,
     effort: Option<&str>,
+    codemaxxing: bool,
 ) -> Result<String> {
     let command = harness.command.trim();
     if command.is_empty() {
@@ -297,6 +366,17 @@ pub fn build_command(
     }
 
     parts.push(quote_arg(command)?);
+
+    if codemaxxing {
+        let profile = crate::multiplexer::agent::resolve_profile(Some(command));
+        if let Some(flag) = profile.skip_permissions_flag()
+            && !has_flag_in_args(&harness.extra_args, flag, profile.flag_aliases(flag))
+        {
+            for token in flag.split_whitespace() {
+                parts.push(quote_arg(token)?);
+            }
+        }
+    }
 
     for arg in &harness.extra_args {
         parts.push(quote_arg(arg)?);
@@ -383,6 +463,7 @@ pub fn resolve_selection(
             harness: harness_name,
             model,
             effort,
+            codemaxxing: false,
         },
         harness_cfg,
     ))
@@ -427,7 +508,12 @@ pub fn start_orchestrator(
         );
     }
 
-    let command = build_command(&harness_cfg, &selection.model, selection.effort.as_deref())?;
+    let command = build_command(
+        &harness_cfg,
+        &selection.model,
+        selection.effort.as_deref(),
+        selection.codemaxxing,
+    )?;
     let pane_id = match session {
         Some(session_name) => mux
             .create_window_in_session(CreateWindowInSessionParams {
@@ -466,6 +552,16 @@ pub fn start_orchestrator(
     mux.set_window_orchestrator_id(&pane_id, &new_orchestrator_id())
         .context("Failed to mark orchestrator window")?;
 
+    if selection.codemaxxing {
+        mux.set_orchestrator_codemaxxing(&pane_id, true)
+            .context("Failed to enable orchestrator codemaxxing")?;
+        if harness_skip_flag(&harness_cfg).is_some()
+            && let Err(err) = mux.set_pane_codemaxxing(&pane_id, true)
+        {
+            tracing::warn!(pane_id, %err, "failed to record codemaxxing pane option");
+        }
+    }
+
     mux.send_keys(&pane_id, &command)
         .context("Failed to launch orchestrator command")?;
 
@@ -480,28 +576,47 @@ pub fn start_orchestrator(
     })
 }
 
-pub fn run(
-    harness: Option<String>,
-    model: Option<String>,
-    effort: Option<String>,
-    dir: Option<PathBuf>,
-    new: bool,
-    name: Option<String>,
-    dry_run: bool,
-) -> Result<()> {
+pub struct OrchestratorRunOptions {
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub dir: Option<PathBuf>,
+    pub new: bool,
+    pub name: Option<String>,
+    pub codemaxxing: bool,
+    pub dry_run: bool,
+}
+
+pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
+    let OrchestratorRunOptions {
+        harness,
+        model,
+        effort,
+        dir,
+        new,
+        name,
+        codemaxxing,
+        dry_run,
+    } = opts;
     let config = Config::load(None)?;
     let target_dir = match dir {
         Some(path) => path,
         None => std::env::current_dir().context("Failed to determine current directory")?,
     };
 
-    let (selection, harness_cfg) = resolve_selection(
+    let (mut selection, harness_cfg) = resolve_selection(
         &config.orchestrator,
         harness.as_deref(),
         model.as_deref(),
         effort.as_deref(),
     )?;
-    let command = build_command(&harness_cfg, &selection.model, selection.effort.as_deref())?;
+    selection.codemaxxing = codemaxxing;
+    let command = build_command(
+        &harness_cfg,
+        &selection.model,
+        selection.effort.as_deref(),
+        selection.codemaxxing,
+    )?;
     let base = config.orchestrator.window_name();
     let request = match name {
         Some(name) => OrchestratorRequest::Named(named_window(base, &name)?),
@@ -532,6 +647,10 @@ pub fn run(
         println!("window: {window_name}");
         println!("dir: {}", target_dir.display());
         println!("harness: {} (installed: {installed})", selection.harness);
+        println!(
+            "codemaxxing: {}",
+            if selection.codemaxxing { "on" } else { "off" }
+        );
         println!("command: {command}");
         return Ok(());
     }
@@ -544,12 +663,24 @@ pub fn run(
         } => {
             focus_orchestrator_pane(mux.as_ref(), &pane_id, &window_name)?;
             println!("Focused running orchestrator window '{window_name}' ({pane_id})");
+            if codemaxxing {
+                set_codemaxxing(mux.as_ref(), &pane_id, true)?;
+                println!(
+                    "⚡ Codemaxxing enabled for orchestrator '{window_name}': only new agents it creates will skip permissions; the orchestrator and running agents are not restarted."
+                );
+            }
             if !others.is_empty() {
                 println!("Also running: {}", others.join(", "));
             }
             Ok(())
         }
         OrchestratorDecision::CreateNew { window_name } => {
+            if selection.codemaxxing && harness_skip_flag(&harness_cfg).is_none() {
+                eprintln!(
+                    "Warning: codemaxxing is enabled, but agent '{}' has no skip-permissions flag; launching unchanged (agents it creates will still inherit codemaxxing)",
+                    selection.harness
+                );
+            }
             let OrchestratorLaunchOutcome::Started { pane_id, .. } = start_orchestrator(
                 mux.as_ref(),
                 &config.orchestrator,
@@ -628,25 +759,73 @@ mod tests {
 
         let claude = cfg.harness("claude").unwrap();
         assert_eq!(
-            build_command(&claude, "sonnet", Some("high")).unwrap(),
+            build_command(&claude, "sonnet", Some("high"), false).unwrap(),
             "claude --autocompact 120k --model sonnet --effort high"
         );
 
         let agy = cfg.harness("agy").unwrap();
         assert_eq!(
-            build_command(&agy, "gemini-4-neon-high", Some("medium")).unwrap(),
+            build_command(&agy, "gemini-4-neon-high", Some("medium"), false).unwrap(),
             "agy --model gemini-4-neon-high --effort medium"
         );
 
         let copilot = cfg.harness("copilot").unwrap();
         assert_eq!(
-            build_command(&copilot, "auto", Some("high")).unwrap(),
+            build_command(&copilot, "auto", Some("high"), false).unwrap(),
             "copilot-fleet --model auto --reasoning-effort high"
         );
 
         let opencode = cfg.harness("opencode").unwrap();
         assert_eq!(
-            build_command(&opencode, "zai-coding-plan/glm-5.4", Some("high")).unwrap(),
+            build_command(&opencode, "zai-coding-plan/glm-5.4", Some("high"), false).unwrap(),
+            "opencode --model zai-coding-plan/glm-5.4"
+        );
+    }
+
+    #[test]
+    fn build_command_with_codemaxxing_injects_and_dedupes_skip_flag() {
+        let cfg = OrchestratorConfig::default();
+
+        let claude = cfg.harness("claude").unwrap();
+        assert_eq!(
+            build_command(&claude, "sonnet", Some("high"), true).unwrap(),
+            "claude --dangerously-skip-permissions --autocompact 120k --model sonnet --effort high"
+        );
+
+        let mut claude_already = claude.clone();
+        claude_already
+            .extra_args
+            .push("--dangerously-skip-permissions".to_string());
+        assert_eq!(
+            build_command(&claude_already, "sonnet", None, true).unwrap(),
+            "claude --autocompact 120k --dangerously-skip-permissions --model sonnet"
+        );
+
+        let codex = OrchestratorHarnessConfig {
+            command: "codex".to_string(),
+            model_flag: "--model".to_string(),
+            effort_flag: None,
+            extra_args: Vec::new(),
+            env: BTreeMap::new(),
+            models: vec!["gpt-5".to_string()],
+        };
+        assert_eq!(
+            build_command(&codex, "gpt-5", None, true).unwrap(),
+            "codex --yolo --model gpt-5"
+        );
+
+        let mut codex_alias = codex.clone();
+        codex_alias
+            .extra_args
+            .push("--dangerously-bypass-approvals-and-sandbox".to_string());
+        assert_eq!(
+            build_command(&codex_alias, "gpt-5", None, true).unwrap(),
+            "codex --dangerously-bypass-approvals-and-sandbox --model gpt-5"
+        );
+
+        let opencode = cfg.harness("opencode").unwrap();
+        assert_eq!(
+            build_command(&opencode, "zai-coding-plan/glm-5.4", None, true).unwrap(),
             "opencode --model zai-coding-plan/glm-5.4"
         );
     }
@@ -666,7 +845,7 @@ mod tests {
         };
 
         assert_eq!(
-            build_command(&harness, "m1", Some("low")).unwrap(),
+            build_command(&harness, "m1", Some("low"), false).unwrap(),
             "API_TIER=pro GREETING='hello world' my-agent --tag 'my tag' --model m1 --effort low"
         );
     }
@@ -683,7 +862,7 @@ mod tests {
             env,
             models: vec!["sonnet".to_string()],
         };
-        assert!(build_command(&harness, "sonnet", None).is_err());
+        assert!(build_command(&harness, "sonnet", None, false).is_err());
     }
 
     #[test]
@@ -696,7 +875,7 @@ mod tests {
             env: BTreeMap::new(),
             models: vec!["sonnet".to_string()],
         };
-        assert!(build_command(&harness, "sonnet", None).is_err());
+        assert!(build_command(&harness, "sonnet", None, false).is_err());
     }
 
     #[test]
@@ -970,5 +1149,115 @@ mod tests {
         };
         assert_eq!(OrchestratorRef::decode(&parent.encode()), Some(parent));
         assert_eq!(OrchestratorRef::decode(""), None);
+    }
+
+    #[test]
+    fn start_orchestrator_records_codemaxxing_marks_only_when_asked() {
+        let mut config = OrchestratorConfig::default();
+        config.default.harness = Some("shell".to_string());
+        config.harnesses.insert(
+            "shell".to_string(),
+            OrchestratorHarnessConfig {
+                command: "sh".to_string(),
+                model_flag: "--model".to_string(),
+                effort_flag: None,
+                extra_args: Vec::new(),
+                env: BTreeMap::new(),
+                models: vec!["m1".to_string()],
+            },
+        );
+        let (mut sel, _) = resolve_selection(&config, None, None, None).unwrap();
+
+        let mux_off = TestMux::default();
+        start_orchestrator(
+            &mux_off,
+            &config,
+            &sel,
+            "orchestrator",
+            Path::new("/tmp/repo"),
+            Some("main"),
+            false,
+        )
+        .unwrap();
+        assert!(mux_off.codemaxxing_orchestrator_ids().is_empty());
+        assert!(!mux_off.pane_codemaxxing("pane-1"));
+
+        sel.codemaxxing = true;
+        let mux_on = TestMux::default();
+        start_orchestrator(
+            &mux_on,
+            &config,
+            &sel,
+            "orchestrator",
+            Path::new("/tmp/repo"),
+            Some("main"),
+            false,
+        )
+        .unwrap();
+        let orch_id = mux_on.pane_orchestrator_id("pane-1").unwrap();
+        assert!(mux_on.codemaxxing_orchestrator_ids().contains(&orch_id));
+        // `sh` has no skip-permissions flag, so pane_codemaxxing stays false.
+        assert!(!mux_on.pane_codemaxxing("pane-1"));
+    }
+
+    #[test]
+    fn set_and_inherit_codemaxxing_assigns_id_and_stops_on_off() {
+        let mux = TestMux::default();
+        assert!(mux.pane_orchestrator_id("%9").is_none());
+
+        set_codemaxxing(&mux, "%9", true).unwrap();
+        let id = mux.pane_orchestrator_id("%9").unwrap();
+        let parent = OrchestratorRef {
+            id: id.clone(),
+            name: "orchestrator".into(),
+        };
+        assert!(inherits_codemaxxing(&mux, Some(&parent)));
+        assert!(!inherits_codemaxxing(&mux, None));
+
+        set_codemaxxing(&mux, "%9", false).unwrap();
+        assert!(!inherits_codemaxxing(&mux, Some(&parent)));
+    }
+
+    #[test]
+    fn resolve_running_matches_window_suffix_own_newest_and_errors_on_unknown() {
+        let running = vec![
+            RunningOrchestrator {
+                pane_id: "%1".into(),
+                window_name: "orchestrator".into(),
+                dir: PathBuf::from("/tmp/a"),
+            },
+            RunningOrchestrator {
+                pane_id: "%2".into(),
+                window_name: "orchestrator-docs".into(),
+                dir: PathBuf::from("/tmp/b"),
+            },
+        ];
+
+        assert_eq!(
+            resolve_running(&running, "orchestrator", None, Some("orchestrator-docs"))
+                .unwrap()
+                .pane_id,
+            "%2"
+        );
+        assert_eq!(
+            resolve_running(&running, "orchestrator", None, Some("docs"))
+                .unwrap()
+                .pane_id,
+            "%2"
+        );
+        assert_eq!(
+            resolve_running(&running, "orchestrator", Some("%1"), None)
+                .unwrap()
+                .pane_id,
+            "%1"
+        );
+        assert_eq!(
+            resolve_running(&running, "orchestrator", Some("%99"), None)
+                .unwrap()
+                .pane_id,
+            "%2"
+        );
+        assert!(resolve_running(&running, "orchestrator", None, Some("missing")).is_err());
+        assert!(resolve_running(&[], "orchestrator", None, None).is_err());
     }
 }

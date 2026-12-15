@@ -29,7 +29,6 @@ pub enum Action {
     CycleColorScheme,
     ToggleCodemaxxing,
     CycleSortMode,
-    ToggleScopeFilter,
     ToggleStaleFilter,
     EnterInputMode,
     ExitInputMode,
@@ -188,10 +187,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
         Action::CycleSortMode => {
             app.cycle_sort_mode();
-            false
-        }
-        Action::ToggleScopeFilter => {
-            app.toggle_scope_mode();
             false
         }
         Action::ToggleStaleFilter => {
@@ -675,11 +670,6 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     label: "Cycle sort mode",
                     key_hint: "s",
                     action: Action::CycleSortMode,
-                },
-                PaletteCommand {
-                    label: "Toggle session filter",
-                    key_hint: "F",
-                    action: Action::ToggleScopeFilter,
                 },
                 PaletteCommand {
                     label: "Toggle stale filter",
