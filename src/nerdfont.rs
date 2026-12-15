@@ -151,6 +151,11 @@ pub fn config_has_pua(config: &crate::config::Config) -> bool {
     {
         return true;
     }
+    if let Some(ref idle) = config.status_icons.idle
+        && contains_pua(idle)
+    {
+        return true;
+    }
 
     // Check window_prefix
     if let Some(ref prefix) = config.window_prefix
