@@ -1,11 +1,13 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
+use crate::codemaxxing::{self, ApplyReport, Scope};
 use crate::command::orchestrator;
+use crate::command::set_window_status::{read_hook_input, run_for_status_target};
 use crate::config::{self, Config};
-use crate::multiplexer::{create_backend, detect_backend};
+use crate::multiplexer::{Multiplexer, create_backend, detect_backend};
 
 #[derive(Args, Debug)]
 pub struct CodemaxxingArgs {
@@ -15,6 +17,10 @@ pub struct CodemaxxingArgs {
     /// Target a running orchestrator (optional NAME: window name or --name suffix)
     #[arg(long, global = true, num_args = 0..=1, default_missing_value = "", value_name = "NAME")]
     pub orchestrator: Option<String>,
+
+    /// Target every project (stored in the global config)
+    #[arg(long, global = true, conflicts_with = "orchestrator")]
+    pub global: bool,
 }
 
 #[derive(Subcommand, Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,10 +31,19 @@ pub enum CodemaxxingAction {
     Off,
     /// Show whether codemaxxing is enabled for the current project (or an orchestrator)
     Status,
+    /// Claude PermissionRequest hook: auto-approve when codemaxxing is on for this pane
+    #[command(hide = true)]
+    Hook,
 }
 
 pub fn run(args: CodemaxxingArgs) -> Result<()> {
     let action = args.action.unwrap_or(CodemaxxingAction::Status);
+    if action == CodemaxxingAction::Hook {
+        return run_hook();
+    }
+    if args.global {
+        return run_global(action);
+    }
     if let Some(raw_name) = args.orchestrator {
         let name = (!raw_name.trim().is_empty()).then_some(raw_name.trim());
         return run_orchestrator(action, name);
@@ -37,8 +52,85 @@ pub fn run(args: CodemaxxingArgs) -> Result<()> {
     match action {
         CodemaxxingAction::On => run_set(&cwd, true),
         CodemaxxingAction::Off => run_set(&cwd, false),
-        CodemaxxingAction::Status => run_status(&cwd),
+        CodemaxxingAction::Status | CodemaxxingAction::Hook => run_status(&cwd),
     }
+}
+
+fn run_hook() -> Result<()> {
+    let hook = read_hook_input();
+    let cwd = hook
+        .as_ref()
+        .and_then(|input| input.cwd())
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    let outcome = run_for_status_target(hook.as_ref(), |mux, pane_id| {
+        let enabled = codemaxxing::enabled_for_pane(mux, pane_id, &cwd);
+        if let Some(answer) = codemaxxing::hook_response(enabled) {
+            println!("{answer}");
+        }
+        Ok(())
+    });
+    if let Err(error) = outcome {
+        tracing::warn!(%error, "codemaxxing hook failed; leaving the prompt to the user");
+    }
+    Ok(())
+}
+
+fn print_apply_report(mux: &dyn Multiplexer, scope: Scope, enabled: bool) {
+    if enabled && !codemaxxing::hook_installed() {
+        println!("{}", codemaxxing::HOOK_MISSING_HINT);
+    }
+    match codemaxxing::report(mux, scope) {
+        Ok(report) => print_report_lines(&report),
+        Err(error) => println!("Could not list running agents: {error}"),
+    }
+    if !enabled {
+        println!("Agents launched with the skip-permissions flag keep bypass until restarted.");
+    }
+}
+
+fn print_report_lines(report: &ApplyReport) {
+    if report.entries.is_empty() {
+        println!("No running agents in scope.");
+    }
+    for line in report.lines() {
+        println!("  {line}");
+    }
+}
+
+fn print_apply_report_if_running(scope: Option<Scope>, enabled: bool) {
+    let Some(scope) = scope else { return };
+    let mux = create_backend(detect_backend());
+    if mux.is_running().unwrap_or(false) {
+        print_apply_report(mux.as_ref(), scope, enabled);
+    }
+}
+
+fn run_global(action: CodemaxxingAction) -> Result<()> {
+    match action {
+        CodemaxxingAction::On | CodemaxxingAction::Off => {
+            let enabled = action == CodemaxxingAction::On;
+            let path = config::set_global_codemaxxing(enabled)?;
+            if enabled {
+                println!(
+                    "⚡ Codemaxxing enabled for every project ({})",
+                    path.display()
+                );
+            } else {
+                println!("Codemaxxing disabled globally ({})", path.display());
+            }
+            print_apply_report_if_running(Some(Scope::Global), enabled);
+        }
+        CodemaxxingAction::Status | CodemaxxingAction::Hook => {
+            if config::global_codemaxxing_enabled() {
+                println!("⚡ Codemaxxing is ON globally");
+            } else {
+                println!("Codemaxxing is OFF globally");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn run_orchestrator(action: CodemaxxingAction, name: Option<&str>) -> Result<()> {
@@ -60,9 +152,9 @@ fn run_orchestrator(action: CodemaxxingAction, name: Option<&str>) -> Result<()>
                 "⚡ Codemaxxing enabled for orchestrator '{}'",
                 target.window_name
             );
-            println!(
-                "Agents added from now on will skip permissions; the orchestrator and running agents are not restarted."
-            );
+            if let Some(id) = mux.pane_orchestrator_id(&target.pane_id) {
+                print_apply_report(mux.as_ref(), Scope::Orchestrator(id), true);
+            }
         }
         CodemaxxingAction::Off => {
             orchestrator::set_codemaxxing(mux.as_ref(), &target.pane_id, false)?;
@@ -70,11 +162,11 @@ fn run_orchestrator(action: CodemaxxingAction, name: Option<&str>) -> Result<()>
                 "Codemaxxing disabled for orchestrator '{}'",
                 target.window_name
             );
-            println!(
-                "Agents added from now on will not inherit codemaxxing; the orchestrator and running agents are not restarted."
-            );
+            if let Some(id) = mux.pane_orchestrator_id(&target.pane_id) {
+                print_apply_report(mux.as_ref(), Scope::Orchestrator(id), false);
+            }
         }
-        CodemaxxingAction::Status => {
+        CodemaxxingAction::Status | CodemaxxingAction::Hook => {
             let enabled = mux
                 .pane_orchestrator_id(&target.pane_id)
                 .is_some_and(|id| mux.codemaxxing_orchestrator_ids().contains(&id));
@@ -101,19 +193,17 @@ fn run_set(cwd: &Path, enabled: bool) -> Result<()> {
             "⚡ Codemaxxing enabled for this project ({})",
             path.display()
         );
-        println!(
-            "Only agents launched from now on will use codemaxxing; running agents are not restarted."
-        );
     } else {
         println!("Codemaxxing disabled for this project ({})", path.display());
-        println!(
-            "Only agents launched from now on will be affected; running agents are not restarted."
-        );
     }
+    print_apply_report_if_running(codemaxxing::main_root_of(cwd).map(Scope::Project), enabled);
     Ok(())
 }
 
 fn run_status(cwd: &Path) -> Result<()> {
+    if config::global_codemaxxing_enabled() {
+        println!("⚡ Codemaxxing is ON globally (applies to this project)");
+    }
     let (enabled, config_path) = config::try_project_codemaxxing_enabled(cwd)?;
     let Some(path) = config_path else {
         println!("Codemaxxing is OFF for this project (no .workmux.yaml found)");
@@ -161,5 +251,23 @@ mod tests {
             .args;
         assert_eq!(status.action, Some(CodemaxxingAction::Status));
         assert_eq!(status.orchestrator.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn parses_global_and_hook_and_rejects_global_with_orchestrator() {
+        let global = Wrapper::try_parse_from(["codemaxxing", "on", "--global"])
+            .unwrap()
+            .args;
+        assert!(global.global);
+        assert_eq!(global.action, Some(CodemaxxingAction::On));
+
+        assert!(
+            Wrapper::try_parse_from(["codemaxxing", "on", "--global", "--orchestrator"]).is_err()
+        );
+
+        let hook = Wrapper::try_parse_from(["codemaxxing", "hook"])
+            .unwrap()
+            .args;
+        assert_eq!(hook.action, Some(CodemaxxingAction::Hook));
     }
 }

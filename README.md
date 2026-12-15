@@ -2482,9 +2482,10 @@ setup, configuration, and security details.
 > for projects where you accept that risk, or use [Sandbox](#sandbox) if you
 > want container/VM isolation.
 
-Codemaxxing mode is **off by default** and strictly **per-project** (setting
-`codemaxxing: true` in `~/.config/workmux/config.yaml` is ignored with a
-warning so it can never accidentally apply to every repository).
+Codemaxxing mode is **off by default**. It is per-project unless you turn it on
+globally (see [Enabling globally](#enabling-globally)). The project setting is
+always read from, and written to, the **main worktree's** `.workmux.yaml`, even
+when you run the command or press `C` from a linked worktree.
 
 ### Enabling per project
 
@@ -2498,8 +2499,29 @@ workmux codemaxxing status  # check current project setting
 
 Or press `C` in `workmux dashboard` (on the Agents or Worktrees tab) to toggle
 it for the selected project — or for an orchestrator when its header row is
-selected. Toggling only affects agents launched afterwards; already-running
-agents are not restarted.
+selected.
+
+Turning it on or off takes effect on **running Claude agents** too, with no
+restart. Claude agents ask workmux through a `PermissionRequest` hook (installed
+by `workmux setup --hooks`) whether to approve each permission prompt, and the
+hook answers yes only inside workmux-owned tmux panes where codemaxxing is on.
+Agents started before the hook was installed need one restart. The command
+reports each running agent in scope as `live`, `already on` (launched with the
+skip-permissions flag) or `restart to apply` (a harness without a live switch).
+Turning it off brings prompts back for live agents; agents launched with the
+skip-permissions flag keep bypass until restarted. Settings `deny` rules and
+Claude's own protected-path checks still apply.
+
+### Enabling globally
+
+```bash
+workmux codemaxxing on --global      # codemaxxing: true in ~/.config/workmux/config.yaml
+workmux codemaxxing off --global
+workmux codemaxxing status --global
+```
+
+Global ON enables codemaxxing for every project (a project's `codemaxxing: false`
+cannot opt out), for new launches and, through the hook, running Claude agents.
 
 ### Enabling per orchestrator
 
@@ -2519,10 +2541,9 @@ workmux codemaxxing status --orchestrator [NAME]
 
 You can also toggle codemaxxing in the dashboard's orchestrator launch picker
 (`n`) with `Tab`, or press `C` (or click `C Codemaxxing` in the footer) while
-an orchestrator's row is selected. Turning it on for a running orchestrator
-causes new agents it creates to inherit codemaxxing without restarting the
-orchestrator or existing agents; turning it off stops inheritance for future
-agents.
+an orchestrator's row is selected. Turning it on for a running Claude
+orchestrator applies to the orchestrator itself and the agents it added at once
+(through the hook); new agents inherit it too. Turning it off reverses that.
 
 For a single worker in a project where codemaxxing is off:
 

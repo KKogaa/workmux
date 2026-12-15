@@ -167,7 +167,7 @@ fn status_tracking_disabled() -> bool {
     std::env::var_os("WORKMUX_DISABLE_SET_WINDOW_STATUS").is_some()
 }
 
-fn run_for_status_target(
+pub(crate) fn run_for_status_target(
     hook: Option<&HookInput>,
     update: impl FnOnce(&dyn Multiplexer, &str) -> Result<()>,
 ) -> Result<()> {
@@ -418,8 +418,11 @@ fn status_backend_candidates_for(
 }
 
 #[derive(Deserialize)]
-struct HookInput {
+pub(crate) struct HookInput {
     session_id: Option<String>,
+    /// Working directory Claude Code reports for the hook.
+    #[serde(default, deserialize_with = "lenient_string")]
+    cwd: Option<String>,
     transcript_path: Option<String>,
     // Prompt fields are optional extras: a malformed value must not fail the
     // parse that pane resolution depends on.
@@ -462,6 +465,10 @@ where
 }
 
 impl HookInput {
+    pub(crate) fn cwd(&self) -> Option<&str> {
+        self.cwd.as_deref().filter(|value| !value.is_empty())
+    }
+
     fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref().filter(|value| !value.is_empty())
     }
@@ -568,7 +575,7 @@ pub(crate) fn prompt_update(
     }
 }
 
-fn read_hook_input() -> Option<HookInput> {
+pub(crate) fn read_hook_input() -> Option<HookInput> {
     if std::io::stdin().is_terminal() {
         return None;
     }
@@ -1465,6 +1472,7 @@ mod tests {
         let agents = vec![agent_state("%1", 100, "session-old")];
         let panes = HashMap::from([("%1".to_string(), live_pane(100, "claude"))]);
         let hook = HookInput {
+            cwd: None,
             last_assistant_message: None,
             session_id: Some("session-new".to_string()),
             transcript_path: Some(new_transcript.display().to_string()),
@@ -1485,6 +1493,7 @@ mod tests {
         ));
 
         let unrelated = HookInput {
+            cwd: None,
             last_assistant_message: None,
             session_id: Some("unrelated-session".to_string()),
             transcript_path: Some(

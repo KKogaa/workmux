@@ -129,7 +129,11 @@ row to toggle codemaxxing for that orchestrator, or press `Tab` in the `n`
 launch picker to start it with codemaxxing enabled. An orchestrator with
 codemaxxing enabled displays a `⚡` badge next to its window name and passes
 codemaxxing to every agent it adds, regardless of per-project settings. Toggling
-a running orchestrator affects new agents only and never restarts running ones.
+a running Claude orchestrator takes effect immediately for it and its agents
+through the `PermissionRequest` hook (`workmux setup --hooks`); other harnesses
+report "restart to apply". The toggle on an agent row writes the main
+repository's `.workmux.yaml`, and shows a one-line count of live, already-on and
+restart-to-apply agents.
 
 `X` on an orchestrator's row asks first, then closes its whole window. Its agents
 keep running. An orchestrator whose turn ended shows as idle (💤), and an open
