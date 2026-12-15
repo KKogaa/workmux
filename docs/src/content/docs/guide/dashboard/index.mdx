@@ -59,7 +59,6 @@ The dashboard has two views, toggled with `Tab`:
 | `n`         | Start or select fleet orchestrator                       |
 | `s`         | Cycle sort mode                                          |
 | `C`         | Toggle codemaxxing (project, or orchestrator on its row) |
-| `f`         | Toggle stale filter (show/hide stale)                    |
 | `a`         | Approve a waiting agent (asks first)                     |
 | `M`         | Ask the agent to merge its open PR                       |
 | `X`         | Kill the selected agent or orchestrator                  |
@@ -218,10 +217,6 @@ dashboard:
 ## Workmux-only agents
 
 By default the dashboard lists every agent session, including ones in tmux windows workmux did not create. Set `track_agents: workmux-only` to show only agents workmux started. See [configuration](/guide/configuration/#tracking-only-workmux-agents).
-
-## Stale filter
-
-Press `f` to toggle between showing all agents or hiding stale ones. The filter state persists across dashboard sessions within the same tmux server.
 
 ## Sweep
 

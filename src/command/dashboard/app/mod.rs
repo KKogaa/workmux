@@ -37,7 +37,7 @@ use super::ui::theme::ThemePalette;
 
 const PR_FETCH_INTERVAL: Duration = Duration::from_secs(30);
 
-use super::settings::{load_hide_stale, load_preview_size};
+use super::settings::load_preview_size;
 use super::sort::{SortMode, WorktreeSortMode};
 
 /// App state for the TUI
@@ -47,7 +47,7 @@ pub struct App {
     /// The multiplexer backend
     pub mux: Arc<dyn Multiplexer>,
     pub agents: Vec<AgentPane>,
-    /// Full agent list before name/stale filtering (populated by refresh())
+    /// Full agent list before name filtering (populated by refresh())
     all_agents: Vec<AgentPane>,
     /// Orchestrator windows, and their agent rows from before any filtering.
     orchestrator_windows: Vec<grouping::OrchestratorWindow>,
@@ -116,8 +116,6 @@ pub struct App {
     codemaxxing_orchestrators: HashSet<String>,
     /// Frame counter for spinner animation (increments each tick)
     pub spinner_frame: u8,
-    /// Whether to hide stale agents from the list
-    pub hide_stale: bool,
     /// Whether to show the help overlay
     pub show_help: bool,
     /// Preview pane size as percentage (1-90). Higher = larger preview.
@@ -261,7 +259,6 @@ impl App {
         let git_statuses = git::load_status_cache();
         let pr_statuses = crate::github::load_pr_cache();
         let check_statuses = crate::github::load_check_cache();
-        let hide_stale = load_hide_stale();
         // One feature tip at a time: the remote tip waits for the sidebar tip.
         let show_sidebar_tip = crate::tips::should_show_sidebar_tip();
         let show_remote_tip = !show_sidebar_tip && should_show_remote_tip(mux.as_ref(), &config);
@@ -310,7 +307,6 @@ impl App {
             codemaxxing_projects: HashMap::new(),
             codemaxxing_orchestrators: HashSet::new(),
             spinner_frame: 0,
-            hide_stale,
             show_help: false,
             preview_size,
             palette,
@@ -523,7 +519,7 @@ impl App {
             self.status_message = None;
         }
 
-        // Apply name filter, stale filter, sort, and restore selection
+        // Apply name filter, sort, and restore selection
         self.apply_filters();
         self.resolve_pending_orchestrator();
     }

@@ -50,7 +50,6 @@ fn dashboard_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Enter => Some(Action::EnterInputMode),
         KeyCode::Tab => Some(Action::SwitchTab),
         KeyCode::Char('s') => Some(Action::CycleSortMode),
-        KeyCode::Char('f') => Some(Action::ToggleStaleFilter),
         KeyCode::Char('i') => Some(Action::EnterInputMode),
         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             Some(Action::ScrollPreviewUp)
@@ -270,7 +269,6 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("j/k/C-n/C-p", "Navigate up/down"),
             ("Tab", "Switch view"),
             ("s", "Cycle sort mode"),
-            ("f", "Toggle stale filter"),
             ("Enter/i", "Enter input mode"),
             ("Ctrl+u/d", "Scroll preview"),
             ("+/-", "Resize preview"),
@@ -405,6 +403,7 @@ mod tests {
             Some(Action::DismissRemoteTip)
         );
         assert_eq!(dashboard_normal_key(key('X')), Some(Action::KillSelected));
+        assert_eq!(dashboard_normal_key(key('f')), None);
         assert_eq!(
             dashboard_normal_key(key('a')),
             Some(Action::ApproveSelected)
