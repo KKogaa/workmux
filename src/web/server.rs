@@ -6,11 +6,12 @@ use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::agents::AgentSource;
+use super::agents::{AgentSource, KeyOutcome, WebKey};
 use super::assets;
-use super::auth::SessionToken;
+use super::auth::{self, SessionToken};
 use super::http::{self, Rejected, Reply, Request};
 use super::settings::WebConfig;
+use crate::agent_error::{self, AgentErrorKind};
 
 pub struct App {
     pub token: SessionToken,
@@ -74,6 +75,9 @@ fn route(app: &App, request: &Request) -> Reply {
     if path.starts_with("/api/") && !is_authorized(app, request) {
         return failure(401, "missing or invalid token");
     }
+    if request.method == "POST" && path.starts_with("/api/") && !is_same_origin(request) {
+        return failure(403, "cross-origin request refused");
+    }
     match (request.method.as_str(), path) {
         ("GET", "/healthz") => json(200, &serde_json::json!({"ok": true})),
         ("GET", "/auth") => pair_by_link(app, request, query),
@@ -81,6 +85,7 @@ fn route(app: &App, request: &Request) -> Reply {
         ("GET", "/api/agents") => agent_list(app, request),
         ("GET", _) if path.starts_with("/api/agents/") => agent_output(app, request, path, query),
         ("GET", _) => asset(path),
+        ("POST", _) if path.starts_with("/api/agents/") => agent_input(app, request, path),
         _ => failure(404, "not found"),
     }
 }
@@ -88,6 +93,14 @@ fn route(app: &App, request: &Request) -> Reply {
 fn is_authorized(app: &App, request: &Request) -> bool {
     app.token
         .authorizes(request.header("Authorization"), request.header("Cookie"))
+}
+
+fn is_same_origin(request: &Request) -> bool {
+    auth::verify_csrf_origin(
+        request.header("Origin"),
+        request.header("Host"),
+        request.header("Sec-Fetch-Site"),
+    )
 }
 
 fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
@@ -187,6 +200,73 @@ fn agent_output(app: &App, request: &Request, path: &str, query: &str) -> Reply 
     }
 }
 
+fn agent_input(app: &App, request: &Request, path: &str) -> Reply {
+    let Some((segment, action)) = path
+        .strip_prefix("/api/agents/")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return failure(404, "not found");
+    };
+    let Ok(pane_id) = percent_decode_str(segment).decode_utf8() else {
+        return failure(400, "bad pane id encoding");
+    };
+    match action {
+        "send" => send_prompt(app, &pane_id, &request.body),
+        "key" => send_key(app, &pane_id, &request.body),
+        _ => failure(404, "not found"),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SendPromptRequest {
+    text: String,
+}
+
+#[derive(serde::Deserialize)]
+struct SendKeyRequest {
+    key: WebKey,
+}
+
+fn send_prompt(app: &App, pane_id: &str, body: &[u8]) -> Reply {
+    let Ok(prompt) = serde_json::from_slice::<SendPromptRequest>(body) else {
+        return failure(400, "expected {\"text\": \"...\"}");
+    };
+    let text = prompt.text.trim_end_matches('\n');
+    if text.trim().is_empty() {
+        return failure(400, "nothing to send");
+    }
+    match app.agents.send_prompt(pane_id, text) {
+        Ok(true) => json(200, &serde_json::json!({"ok": true})),
+        Ok(false) => failure(404, "no such agent"),
+        Err(error) => refused(error),
+    }
+}
+
+fn send_key(app: &App, pane_id: &str, body: &[u8]) -> Reply {
+    let Ok(request) = serde_json::from_slice::<SendKeyRequest>(body) else {
+        return failure(400, "unknown key");
+    };
+    match app.agents.send_key(pane_id, request.key) {
+        Ok(KeyOutcome::Sent(keys)) => json(
+            200,
+            &serde_json::json!({"ok": true, "sent": keys.join(" ")}),
+        ),
+        Ok(KeyOutcome::NoAgent) => failure(404, "no such agent"),
+        Ok(KeyOutcome::Detached) => failure(422, "this remote agent has no local pane"),
+        Err(error) => refused(error),
+    }
+}
+
+fn refused(error: anyhow::Error) -> Reply {
+    match agent_error::kind_of(&error) {
+        Some(AgentErrorKind::Gone | AgentErrorKind::NotFound) => {
+            failure(404, &format!("{error:#}"))
+        }
+        Some(_) => failure(409, &format!("{error:#}")),
+        None => unavailable(error),
+    }
+}
+
 fn asset(path: &str) -> Reply {
     let Some(asset) = assets::find(path) else {
         return failure(404, "not found");
@@ -200,12 +280,22 @@ fn asset(path: &str) -> Reply {
 mod tests {
     use std::io::{Read, Write};
     use std::net::Shutdown;
+    use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
     use super::*;
     use crate::web::agents::{AgentListResponse, AgentOutputResponse};
 
-    struct FakeAgents;
+    #[derive(Default)]
+    struct FakeAgents {
+        inputs: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl FakeAgents {
+        fn record(&self, input: String) {
+            self.inputs.lock().unwrap().push(input);
+        }
+    }
 
     impl AgentSource for FakeAgents {
         fn list(&self) -> Result<AgentListResponse> {
@@ -224,11 +314,30 @@ mod tests {
                 dialog: None,
             }))
         }
+
+        fn send_prompt(&self, pane_id: &str, text: &str) -> Result<bool> {
+            if pane_id == "%7" {
+                let kind = AgentErrorKind::Waiting;
+                return Err(agent_error::AgentError::error(kind, "waiting on a dialog"));
+            }
+            self.record(format!("{pane_id} {text}"));
+            Ok(pane_id == "%42")
+        }
+
+        fn send_key(&self, pane_id: &str, key: WebKey) -> Result<KeyOutcome> {
+            self.record(format!("{pane_id} {key:?}"));
+            Ok(match pane_id {
+                "%42" => KeyOutcome::Sent(vec!["C-c".to_string()]),
+                "%9" => KeyOutcome::Detached,
+                _ => KeyOutcome::NoAgent,
+            })
+        }
     }
 
     struct Running {
         port: u16,
         token: String,
+        inputs: Arc<Mutex<Vec<String>>>,
     }
 
     impl Running {
@@ -239,13 +348,15 @@ mod tests {
         fn with(settings: WebConfig) -> Self {
             let listener = bind(0).unwrap();
             let token = SessionToken::generate().unwrap();
+            let agents = FakeAgents::default();
             let running = Self {
                 port: local_port(&listener).unwrap(),
                 token: token.expose().to_string(),
+                inputs: agents.inputs.clone(),
             };
             let app = App {
                 token,
-                agents: Box::new(FakeAgents),
+                agents: Box::new(agents),
                 settings,
             };
             spawn(listener, Arc::new(app));
@@ -272,6 +383,11 @@ mod tests {
         fn get(&self, path: &str) -> String {
             let bearer = format!("Authorization: Bearer {}\r\n", self.token);
             self.send("GET", path, &bearer, "")
+        }
+
+        fn post(&self, path: &str, body: &str) -> String {
+            let bearer = format!("Authorization: Bearer {}\r\n", self.token);
+            self.send("POST", path, &bearer, body)
         }
     }
 
@@ -437,10 +553,74 @@ mod tests {
         );
 
         assert_eq!(status(&first), "200");
-        assert_eq!(
-            status(&server.send("GET", "/api/agents", &headers, "")),
-            "304"
+        let again = server.send("GET", "/api/agents", &headers, "");
+        assert_eq!(status(&again), "304");
+        assert_eq!(header_value(&again, "Content-Length"), "");
+    }
+
+    #[test]
+    fn prompts_reach_the_decoded_pane_or_say_why_not() {
+        let server = Running::start();
+        let huge = format!(
+            r#"{{"text":"{}"}}"#,
+            "x".repeat(WebConfig::default().max_prompt_bytes() as usize)
         );
+        let long = format!(r#"{{"text":"{}"}}"#, "x".repeat(10_000));
+        let cases = [
+            ("%2542", r#"{"text":"hi\n"}"#, "200"),
+            ("%2542", long.as_str(), "200"),
+            ("%2543", r#"{"text":"hi"}"#, "404"),
+            ("%257", r#"{"text":"hi"}"#, "409"),
+            ("%2542", r#"{"text":" \n "}"#, "400"),
+            ("%2542", "junk", "400"),
+            ("%FF", r#"{"text":"hi"}"#, "400"),
+            ("%2542", huge.as_str(), "413"),
+        ];
+        for (pane, body, expected) in cases {
+            let reply = server.post(&format!("/api/agents/{pane}/send"), body);
+
+            assert_eq!(status(&reply), expected, "{pane}");
+        }
+        assert_eq!(server.inputs.lock().unwrap()[0], "%42 hi");
+    }
+
+    #[test]
+    fn keys_are_limited_to_the_allowlist_and_local_panes() {
+        let server = Running::start();
+        let cases = [
+            ("%2542", r#"{"key":"ctrl-c"}"#, "200"),
+            ("%2543", r#"{"key":"yes"}"#, "404"),
+            ("%259", r#"{"key":"yes"}"#, "422"),
+            ("%2542", r#"{"key":"C-d"}"#, "400"),
+        ];
+        for (pane, body, expected) in cases {
+            let reply = server.post(&format!("/api/agents/{pane}/key"), body);
+
+            assert_eq!(status(&reply), expected, "{body}");
+        }
+        assert!(
+            server
+                .post("/api/agents/%2542/key", r#"{"key":"ctrl-c"}"#)
+                .contains(r#""sent":"C-c""#)
+        );
+    }
+
+    #[test]
+    fn cross_origin_posts_are_refused_before_reaching_an_agent() {
+        let server = Running::start();
+        let bearer = format!("Authorization: Bearer {}\r\n", server.token);
+        for header in ["Origin: http://evil.example", "Sec-Fetch-Site: cross-site"] {
+            for path in ["/api/agents/%2542/send", "/api/agents/%2542/key"] {
+                let headers = format!("{bearer}{header}\r\n");
+                let reply = server.send("POST", path, &headers, r#"{"text":"hi"}"#);
+
+                assert_eq!(status(&reply), "403", "{header} {path}");
+            }
+        }
+        assert!(server.inputs.lock().unwrap().is_empty());
+        let own = format!("{bearer}Origin: http://localhost\r\n");
+        let reply = server.send("POST", "/api/agents/%2542/send", &own, r#"{"text":"hi"}"#);
+        assert_eq!(status(&reply), "200");
     }
 
     #[test]

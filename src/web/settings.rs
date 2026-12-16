@@ -14,6 +14,7 @@ pub struct WebConfig {
     pub command_timeout_secs: Option<u64>,
     pub max_header_bytes: Option<u32>,
     pub max_body_bytes: Option<u32>,
+    pub max_prompt_bytes: Option<u32>,
     pub output_lines: Option<u16>,
     pub max_output_lines: Option<u16>,
     pub max_blank_lines: Option<usize>,
@@ -29,6 +30,7 @@ impl WebConfig {
             command_timeout_secs: self.command_timeout_secs.or(fallback.command_timeout_secs),
             max_header_bytes: self.max_header_bytes.or(fallback.max_header_bytes),
             max_body_bytes: self.max_body_bytes.or(fallback.max_body_bytes),
+            max_prompt_bytes: self.max_prompt_bytes.or(fallback.max_prompt_bytes),
             output_lines: self.output_lines.or(fallback.output_lines),
             max_output_lines: self.max_output_lines.or(fallback.max_output_lines),
             max_blank_lines: self.max_blank_lines.or(fallback.max_blank_lines),
@@ -40,11 +42,11 @@ impl WebConfig {
     }
 
     pub fn max_connections(&self) -> usize {
-        self.max_connections.unwrap_or(64)
+        self.max_connections.unwrap_or(64).max(1)
     }
 
     pub fn request_timeout(&self) -> Duration {
-        Duration::from_secs(self.request_timeout_secs.unwrap_or(5))
+        Duration::from_secs(self.request_timeout_secs.unwrap_or(5).max(1))
     }
 
     pub fn command_timeout(&self) -> Duration {
@@ -57,6 +59,10 @@ impl WebConfig {
 
     pub fn max_body_bytes(&self) -> u32 {
         self.max_body_bytes.unwrap_or(4 * 1024)
+    }
+
+    pub fn max_prompt_bytes(&self) -> u32 {
+        self.max_prompt_bytes.unwrap_or(64 * 1024)
     }
 
     pub fn max_output_lines(&self) -> u16 {

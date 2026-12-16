@@ -108,12 +108,21 @@ pub fn read_request(stream: &TcpStream, settings: &WebConfig) -> Result<Request,
         Some(value) => value.parse::<u64>().map_err(|_| Rejected::Malformed)?,
         None => 0,
     };
-    if length > u64::from(settings.max_body_bytes()) {
+    if length > u64::from(body_limit(&request.url, settings)) {
         return Err(Rejected::TooLarge);
     }
     request.body = vec![0; length as usize];
     reader.read_exact(&mut request.body)?;
     Ok(request)
+}
+
+fn body_limit(url: &str, settings: &WebConfig) -> u32 {
+    let path = url.split_once('?').map_or(url, |(path, _)| path);
+    if path.starts_with("/api/agents/") && path.ends_with("/send") {
+        settings.max_prompt_bytes()
+    } else {
+        settings.max_body_bytes()
+    }
 }
 
 fn read_head(reader: &mut impl BufRead, max_bytes: u32) -> Result<Vec<u8>, Rejected> {
@@ -135,11 +144,14 @@ fn read_head(reader: &mut impl BufRead, max_bytes: u32) -> Result<Vec<u8>, Rejec
 pub fn respond(mut stream: &TcpStream, reply: Reply, settings: &WebConfig) -> io::Result<()> {
     stream.set_write_timeout(Some(settings.request_timeout()))?;
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        "HTTP/1.1 {} {}\r\nConnection: close\r\n",
         reply.status,
-        reason(reply.status),
-        reply.body.len()
+        reason(reply.status)
     );
+    // A 304's length would describe the body the client already has.
+    if reply.status != 304 {
+        head.push_str(&format!("Content-Length: {}\r\n", reply.body.len()));
+    }
     head.extend(
         reply
             .headers
@@ -153,7 +165,7 @@ pub fn respond(mut stream: &TcpStream, reply: Reply, settings: &WebConfig) -> io
 
     let until = Instant::now() + settings.request_timeout();
     let unread = Deadline { stream, until };
-    let limit = u64::from(settings.max_header_bytes());
+    let limit = u64::from(settings.max_header_bytes()) + u64::from(settings.max_prompt_bytes());
     io::copy(&mut unread.take(limit), &mut io::sink())?;
     Ok(())
 }
@@ -165,8 +177,11 @@ fn reason(status: u16) -> &'static str {
         304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
+        409 => "Conflict",
         413 => "Content Too Large",
+        422 => "Unprocessable Content",
         503 => "Service Unavailable",
         _ => "",
     }
