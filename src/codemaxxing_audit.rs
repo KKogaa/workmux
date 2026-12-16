@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use regex::Regex;
 use serde::Serialize;
 
@@ -226,9 +226,9 @@ impl System {
         which::which_in(program, self.var("PATH"), &self.cwd).ok()
     }
 
-    /// `None` when the program is not installed. A check that hangs is an error,
+    /// Success, stdout and stderr. `None` when the program is not installed. A check that hangs is an error,
     /// so an unanswered question never reads as "nothing exposed".
-    fn run(&self, program: &str, args: &[&str]) -> Result<Option<(bool, String)>> {
+    fn run(&self, program: &str, args: &[&str]) -> Result<Option<(bool, String, String)>> {
         let Some(path) = self.installed(program) else {
             return Ok(None);
         };
@@ -240,16 +240,15 @@ impl System {
             .current_dir(&self.cwd);
         let output = run_bounded(command, Stdio::null(), Some(CHECK_TIMEOUT))?
             .with_context(|| format!("`{program}` did not answer; audit is incomplete"))?;
-        let success = output.status == Some(0);
-        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-        if !success {
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
-        }
-        Ok(Some((success, text)))
+        Ok(Some((
+            output.status == Some(0),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )))
     }
 
     fn lines(&self, program: &str, args: &[&str]) -> Result<Vec<String>> {
-        let Some((true, text)) = self.run(program, args)? else {
+        let Some((true, text, _)) = self.run(program, args)? else {
             return Ok(Vec::new());
         };
         Ok(text
@@ -283,25 +282,25 @@ impl System {
         let scopes = [Some(global), self.var("TMUX").map(|_| session)];
         let entry = Regex::new(r#"(?m)(?:"; export |^unset )([A-Za-z_][A-Za-z0-9_]*);$"#)?;
         for args in scopes.into_iter().flatten() {
-            let Some((true, text)) = self.run("tmux", args)? else {
+            let Some((true, text, _)) = self.run("tmux", args)? else {
                 continue;
             };
-            for found in entry.captures_iter(&text) {
-                if found[0].starts_with("unset") {
-                    names.remove(&found[1]);
-                } else {
-                    names.insert(found[1].to_string());
-                }
-            }
+            apply_tmux_environment(&mut names, &entry, &text);
         }
         Ok(names)
     }
 
     fn gh(&self) -> Result<Vec<String>> {
-        let Some((_, text)) = self.run("gh", &["auth", "status"])? else {
+        let Some((_, stdout, stderr)) = self.run("gh", &["auth", "status"])? else {
             return Ok(Vec::new());
         };
-        parse_gh_status(&text)
+        // Older releases report on stderr.
+        let text = format!("{stdout}\n{stderr}");
+        let logins = parse_gh_status(&text)?;
+        if logins.is_empty() && !text.contains("not logged in") {
+            bail!("Unrecognized `gh auth status` output; audit is incomplete");
+        }
+        Ok(logins)
     }
 
     fn vercel(&self) -> Result<Vec<String>> {
@@ -399,6 +398,17 @@ impl System {
     }
 }
 
+/// Apply one scope of `tmux show-environment -s`, keeping names only.
+fn apply_tmux_environment(names: &mut BTreeSet<String>, entry: &Regex, text: &str) {
+    for found in entry.captures_iter(text) {
+        if found[0].starts_with("unset") {
+            names.remove(&found[1]);
+        } else {
+            names.insert(found[1].to_string());
+        }
+    }
+}
+
 /// Missing is `None`; unreadable is an error. Parse errors never quote the file.
 fn read(path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(path) {
@@ -422,6 +432,12 @@ fn without_credentials(url: &str) -> String {
         Some((scheme, rest)) => (format!("{scheme}://"), rest),
         None => (String::new(), url),
     };
+    // An `@` inside a query must not be taken for the end of the userinfo.
+    let path_start = rest.find('/').unwrap_or(rest.len());
+    let end = rest[path_start..]
+        .find(['?', '#'])
+        .map_or(rest.len(), |offset| path_start + offset);
+    let rest = &rest[..end];
     let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
     let rest = rest.split(['?', '#']).next().unwrap_or_default();
     format!("{scheme}{rest}")
@@ -429,7 +445,8 @@ fn without_credentials(url: &str) -> String {
 
 /// One entry per stored login, valid or not, with its token scopes.
 fn parse_gh_status(text: &str) -> Result<Vec<String>> {
-    let login = Regex::new(r"(?:Logged in|log in) to (\S+) (?:account |using token \()([^\s)]+)")?;
+    let login =
+        Regex::new(r"(?:Logged in|log in) to (\S+) (?:account |as |using token \()([^\s)]+)")?;
     let mut logins: Vec<String> = Vec::new();
     for line in text.lines() {
         if let Some(found) = login.captures(line) {
@@ -628,6 +645,38 @@ printf 'origin\\thttps://x:s3cr3t-value@github.com/o/r.git (push)\\n'",
         assert_eq!(names(&report, Kind::Cargo), ["corp", "crates.io"]);
         assert_eq!(names(&report, Kind::Vercel), ["vercel.com"]);
         assert!(!serde_json::to_string(&report).unwrap().contains(SECRET));
+    }
+
+    #[test]
+    fn older_gh_logins_on_stderr_are_listed() {
+        let machine = Machine::new();
+        machine.cli(
+            "gh",
+            "echo '  x Logged in to github.com as octo (oauth_token)' >&2",
+        );
+
+        let report = machine.system(&[]).audit(&Guards::none(), &[]).unwrap();
+
+        assert_eq!(names(&report, Kind::Gh), ["octo@github.com"]);
+    }
+
+    #[test]
+    fn unreadable_gh_status_fails_the_audit() {
+        let machine = Machine::new();
+        machine.cli("gh", "echo 'panic: something else' >&2; exit 2");
+
+        assert!(machine.system(&[]).audit(&Guards::none(), &[]).is_err());
+    }
+
+    #[test]
+    fn url_credentials_are_dropped_wherever_they_sit() {
+        for (url, shown) in [
+            ("https://host/r.git?token=ab@cd", "https://host/r.git"),
+            ("https://x:ab?cd@host/r.git", "https://host/r.git"),
+            ("git@github.com:o/r.git", "github.com:o/r.git"),
+        ] {
+            assert_eq!(without_credentials(url), shown);
+        }
     }
 
     #[test]
