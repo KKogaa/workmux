@@ -491,7 +491,7 @@ fn focus_orchestrator_pane(mux: &dyn Multiplexer, pane_id: &str, window_name: &s
 
 pub fn start_orchestrator(
     mux: &dyn Multiplexer,
-    config: &OrchestratorConfig,
+    config: &Config,
     selection: &OrchestratorSelection,
     window_name: &str,
     dir: &Path,
@@ -499,6 +499,7 @@ pub fn start_orchestrator(
     focus: bool,
 ) -> Result<OrchestratorLaunchOutcome> {
     let harness_cfg = config
+        .orchestrator
         .harness(&selection.harness)
         .ok_or_else(|| anyhow!("Unknown orchestrator harness '{}'", selection.harness))?;
 
@@ -516,6 +517,14 @@ pub fn start_orchestrator(
         selection.effort.as_deref(),
         selection.codemaxxing,
     )?;
+    let command = if selection.codemaxxing {
+        let shell = mux
+            .get_default_shell()
+            .unwrap_or_else(|_| "/bin/sh".to_string());
+        crate::codemaxxing_env::wrap_command(&command, config, &shell)
+    } else {
+        command
+    };
     let pane_id = match session {
         Some(session_name) => mux
             .create_window_in_session(CreateWindowInSessionParams {
@@ -547,7 +556,7 @@ pub fn start_orchestrator(
             .context("Failed to mark orchestrator window as workmux-owned")?;
     }
 
-    let label = orchestrator_label(config.window_name(), window_name, selection);
+    let label = orchestrator_label(config.orchestrator.window_name(), window_name, selection);
     mux.set_window_label(&pane_id, &label)
         .context("Failed to label orchestrator window")?;
 
@@ -647,6 +656,14 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
     if !server_running && !dry_run {
         bail!("No {} server running.", mux.name());
     }
+    let command = if selection.codemaxxing {
+        let shell = mux
+            .get_default_shell()
+            .unwrap_or_else(|_| "/bin/sh".to_string());
+        crate::codemaxxing_env::wrap_command(&command, &config, &shell)
+    } else {
+        command
+    };
 
     let mut session = None;
     let mut running = Vec::new();
@@ -701,7 +718,7 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
             }
             let OrchestratorLaunchOutcome::Started { pane_id, .. } = start_orchestrator(
                 mux.as_ref(),
-                &config.orchestrator,
+                &config,
                 &selection,
                 &window_name,
                 &target_dir,
@@ -740,9 +757,9 @@ mod tests {
 
     #[test]
     fn start_orchestrator_moves_focus_only_when_asked() {
-        let mut config = OrchestratorConfig::default();
-        config.default.harness = Some("shell".to_string());
-        config.harnesses.insert(
+        let mut config = Config::default();
+        config.orchestrator.default.harness = Some("shell".to_string());
+        config.orchestrator.harnesses.insert(
             "shell".to_string(),
             OrchestratorHarnessConfig {
                 command: "sh".to_string(),
@@ -753,7 +770,7 @@ mod tests {
                 models: vec!["m1".to_string()],
             },
         );
-        let (selection, _) = resolve_selection(&config, None, None, None).unwrap();
+        let (selection, _) = resolve_selection(&config.orchestrator, None, None, None).unwrap();
 
         for (focus, expected_focus_calls) in [(false, 0), (true, 1)] {
             let mux = TestMux::default();
@@ -1171,9 +1188,9 @@ mod tests {
 
     #[test]
     fn start_orchestrator_records_codemaxxing_marks_only_when_asked() {
-        let mut config = OrchestratorConfig::default();
-        config.default.harness = Some("shell".to_string());
-        config.harnesses.insert(
+        let mut config = Config::default();
+        config.orchestrator.default.harness = Some("shell".to_string());
+        config.orchestrator.harnesses.insert(
             "shell".to_string(),
             OrchestratorHarnessConfig {
                 command: "sh".to_string(),
@@ -1184,7 +1201,7 @@ mod tests {
                 models: vec!["m1".to_string()],
             },
         );
-        let (mut sel, _) = resolve_selection(&config, None, None, None).unwrap();
+        let (mut sel, _) = resolve_selection(&config.orchestrator, None, None, None).unwrap();
 
         let mux_off = TestMux::default();
         start_orchestrator(
@@ -1277,5 +1294,52 @@ mod tests {
         );
         assert!(resolve_running(&running, "orchestrator", None, Some("missing")).is_err());
         assert!(resolve_running(&[], "orchestrator", None, None).is_err());
+    }
+
+    #[test]
+    fn start_orchestrator_scrubs_env_only_when_codemaxxing_is_on() {
+        let mut config = Config::default();
+        config.orchestrator.default.harness = Some("shell".to_string());
+        config.orchestrator.harnesses.insert(
+            "shell".to_string(),
+            OrchestratorHarnessConfig {
+                command: "sh".to_string(),
+                model_flag: "--model".to_string(),
+                effort_flag: None,
+                extra_args: Vec::new(),
+                env: BTreeMap::new(),
+                models: vec!["m1".to_string()],
+            },
+        );
+        let (mut selection, _) = resolve_selection(&config.orchestrator, None, None, None).unwrap();
+
+        let mux = TestMux::default();
+        let OrchestratorLaunchOutcome::Started { command: plain, .. } = start_orchestrator(
+            &mux,
+            &config,
+            &selection,
+            "orchestrator",
+            Path::new("/tmp/repo"),
+            Some("main"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(plain, "sh --model m1");
+
+        selection.codemaxxing = true;
+        let OrchestratorLaunchOutcome::Started {
+            command: scrubbed, ..
+        } = start_orchestrator(
+            &mux,
+            &config,
+            &selection,
+            "orchestrator-2",
+            Path::new("/tmp/repo"),
+            Some("main"),
+            false,
+        )
+        .unwrap();
+        assert!(scrubbed.contains("unset"));
+        assert!(scrubbed.ends_with("; sh --model m1"));
     }
 }

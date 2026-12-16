@@ -1583,6 +1583,27 @@ pub struct Config {
     pub codemaxxing: Option<CodemaxxingConfig>,
 }
 
+/// Environment scrubbing rules for codemaxxed panes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodemaxxingEnvConfig {
+    /// Glob patterns for environment variable names to unset in codemaxxed panes.
+    /// When `None`, built-in secret patterns are used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deny: Option<Vec<String>>,
+
+    /// Glob patterns for environment variable names to keep even if matched by `deny`.
+    /// When `None`, the configured harnesses' own auth variables are allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow: Option<Vec<String>>,
+}
+
+impl CodemaxxingEnvConfig {
+    pub fn is_empty(&self) -> bool {
+        self.deny.is_none() && self.allow.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct CodemaxxingConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1590,6 +1611,9 @@ pub struct CodemaxxingConfig {
 
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deny: Vec<DenyRule>,
+
+    #[serde(default, skip_serializing_if = "CodemaxxingEnvConfig::is_empty")]
+    pub env: CodemaxxingEnvConfig,
 }
 
 #[derive(Deserialize)]
@@ -1599,6 +1623,8 @@ struct CodemaxxingMapping {
     enabled: Option<bool>,
     #[serde(default)]
     deny: Vec<DenyRule>,
+    #[serde(default)]
+    env: CodemaxxingEnvConfig,
 }
 
 impl<'de> Deserialize<'de> for CodemaxxingConfig {
@@ -1607,7 +1633,7 @@ impl<'de> Deserialize<'de> for CodemaxxingConfig {
         match serde_yaml::Value::deserialize(deserializer)? {
             serde_yaml::Value::Bool(enabled) => Ok(Self {
                 enabled: Some(enabled),
-                deny: Vec::new(),
+                ..Self::default()
             }),
             serde_yaml::Value::Mapping(mapping) => {
                 if let Some((key, _)) = mapping.iter().find(|(_, value)| value.is_null()) {
@@ -1637,6 +1663,7 @@ impl<'de> Deserialize<'de> for CodemaxxingConfig {
                 Ok(Self {
                     enabled: raw.enabled,
                     deny: raw.deny,
+                    env: raw.env,
                 })
             }
             _ => Err(D::Error::custom(
@@ -3231,8 +3258,17 @@ fn merge_codemaxxing(
     global: Option<CodemaxxingConfig>,
     project: Option<CodemaxxingConfig>,
 ) -> Option<CodemaxxingConfig> {
+    if project.as_ref().is_some_and(|p| !p.env.is_empty()) {
+        tracing::warn!(
+            "codemaxxing.env in project config (.workmux.yaml) is ignored -- \
+            move it to your global config (~/.config/workmux/config.yaml)"
+        );
+    }
     if global.is_none() {
-        return project;
+        return project.map(|mut p| {
+            p.env = CodemaxxingEnvConfig::default();
+            p
+        });
     }
     let global = global.unwrap_or_default();
     let project = project.unwrap_or_default();
@@ -3245,6 +3281,7 @@ fn merge_codemaxxing(
             project.enabled
         },
         deny,
+        env: global.env,
     })
 }
 
@@ -9423,6 +9460,81 @@ orchestrator:
         assert_eq!(
             std::fs::read_to_string(linked.join("backend/.workmux.yaml")).unwrap(),
             "agent: claude\n"
+        );
+    }
+
+    #[test]
+    fn codemaxxing_mapping_parses_env_and_is_global_only() {
+        let global_yaml = r#"
+codemaxxing:
+  enabled: true
+  env:
+    deny: ["*_TOKEN", "AWS_*"]
+    allow: ["ANTHROPIC_AUTH_TOKEN"]
+"#;
+        let project_yaml = r#"
+codemaxxing:
+  enabled: false
+  env:
+    deny: []
+    allow: ["*"]
+"#;
+        let global: Config = serde_yaml::from_str(global_yaml).unwrap();
+        let global_env = &global.codemaxxing.as_ref().unwrap().env;
+        assert!(global.is_codemaxxing());
+        assert_eq!(
+            global_env.deny.as_deref(),
+            Some(&["*_TOKEN".to_string(), "AWS_*".to_string()][..])
+        );
+        assert_eq!(
+            global_env.allow.as_deref(),
+            Some(&["ANTHROPIC_AUTH_TOKEN".to_string()][..])
+        );
+
+        let project: Config = serde_yaml::from_str(project_yaml).unwrap();
+        let merged = global.clone().merge(project.clone());
+        assert!(merged.is_codemaxxing());
+        assert_eq!(
+            merged.codemaxxing.as_ref().unwrap().env,
+            global.codemaxxing.as_ref().unwrap().env
+        );
+
+        let merged_no_global = Config::default().merge(project);
+        assert!(
+            merged_no_global
+                .codemaxxing
+                .as_ref()
+                .unwrap()
+                .env
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn update_codemaxxing_yaml_preserves_env_block() {
+        let yaml = "agent: claude\ncodemaxxing:\n  env:\n    deny:\n      - \"*_TOKEN\"\n";
+        let enabled = super::update_codemaxxing_yaml(yaml, true);
+        assert_eq!(
+            enabled,
+            "agent: claude\ncodemaxxing:\n  enabled: true\n  env:\n    deny:\n      - \"*_TOKEN\"\n"
+        );
+        let parsed: Config = serde_yaml::from_str(&enabled).unwrap();
+        assert!(parsed.is_codemaxxing());
+        assert_eq!(
+            parsed.codemaxxing.as_ref().unwrap().env.deny.as_deref(),
+            Some(&["*_TOKEN".to_string()][..])
+        );
+
+        let disabled = super::update_codemaxxing_yaml(&enabled, false);
+        assert_eq!(
+            disabled,
+            "agent: claude\ncodemaxxing:\n  enabled: false\n  env:\n    deny:\n      - \"*_TOKEN\"\n"
+        );
+        let parsed_off: Config = serde_yaml::from_str(&disabled).unwrap();
+        assert!(!parsed_off.is_codemaxxing());
+        assert_eq!(
+            parsed_off.codemaxxing.as_ref().unwrap().env.deny.as_deref(),
+            Some(&["*_TOKEN".to_string()][..])
         );
     }
 }

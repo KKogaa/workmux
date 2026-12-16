@@ -1083,7 +1083,7 @@ impl App {
                 .and_then(|running| {
                     start_orchestrator(
                         self.mux.as_ref(),
-                        &self.config.orchestrator,
+                        &self.config,
                         &selection,
                         &next_window_name(&running, base),
                         &dir,

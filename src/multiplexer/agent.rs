@@ -103,6 +103,12 @@ pub trait AgentProfile: Send + Sync {
     fn skill_invocation(&self, _name: &str, _args: &str) -> Option<String> {
         None
     }
+
+    /// Environment variables this agent uses for its own authentication.
+    /// Kept by default when scrubbing codemaxxed pane environments.
+    fn auth_env_vars(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 /// `prefix` + `name`, then `args` after a space.
@@ -153,6 +159,14 @@ impl AgentProfile for ClaudeProfile {
     fn skill_invocation(&self, name: &str, args: &str) -> Option<String> {
         Some(skill_prompt("/", name, args, false))
     }
+
+    fn auth_env_vars(&self) -> &'static [&'static str] {
+        &[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ]
+    }
 }
 
 pub struct GeminiProfile;
@@ -182,6 +196,10 @@ impl AgentProfile for GeminiProfile {
     fn skill_invocation(&self, name: &str, args: &str) -> Option<String> {
         Some(skill_prompt("/", name, args, false))
     }
+
+    fn auth_env_vars(&self) -> &'static [&'static str] {
+        &["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+    }
 }
 
 pub struct CopilotProfile;
@@ -201,6 +219,10 @@ impl AgentProfile for CopilotProfile {
 
     fn continue_flag(&self) -> Option<&'static str> {
         Some("--continue")
+    }
+
+    fn auth_env_vars(&self) -> &'static [&'static str] {
+        &["COPILOT_GITHUB_TOKEN"]
     }
 }
 
@@ -229,6 +251,10 @@ impl AgentProfile for AntigravityProfile {
 
     fn continue_flag(&self) -> Option<&'static str> {
         Some("--continue")
+    }
+
+    fn auth_env_vars(&self) -> &'static [&'static str] {
+        &["GEMINI_API_KEY", "GOOGLE_API_KEY"]
     }
 }
 
@@ -260,6 +286,10 @@ impl AgentProfile for OpenCodeProfile {
     /// name.
     fn skill_invocation(&self, name: &str, args: &str) -> Option<String> {
         Some(skill_prompt("/", name, args, true))
+    }
+
+    fn auth_env_vars(&self) -> &'static [&'static str] {
+        &["OPENCODE_API_KEY"]
     }
 }
 
@@ -313,6 +343,10 @@ impl AgentProfile for CodexProfile {
     fn skill_invocation(&self, name: &str, args: &str) -> Option<String> {
         Some(skill_prompt("$", name, args, true))
     }
+
+    fn auth_env_vars(&self) -> &'static [&'static str] {
+        &["OPENAI_API_KEY", "CODEX_API_KEY"]
+    }
 }
 
 pub struct KiroProfile;
@@ -357,6 +391,10 @@ impl AgentProfile for VibeProfile {
     fn continue_flag(&self) -> Option<&'static str> {
         Some("--continue")
     }
+
+    fn auth_env_vars(&self) -> &'static [&'static str] {
+        &["MISTRAL_API_KEY"]
+    }
 }
 
 pub struct GrokProfile;
@@ -380,6 +418,10 @@ impl AgentProfile for GrokProfile {
 
     fn continue_flag(&self) -> Option<&'static str> {
         Some("--continue")
+    }
+
+    fn auth_env_vars(&self) -> &'static [&'static str] {
+        &["XAI_API_KEY"]
     }
 }
 
