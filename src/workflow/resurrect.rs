@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -6,9 +6,11 @@ use std::sync::Arc;
 use anyhow::Result;
 use tracing::{debug, info, warn};
 
+use crate::codemaxxing;
 use crate::command::orchestrator::{
-    OrchestratorSelection, RunningOrchestrator, is_orchestrator_window, next_window_name,
-    parse_orchestrator_label, resolve_selection, running_orchestrators, start_orchestrator,
+    ORCHESTRATOR_LABEL, OrchestratorSelection, RunningOrchestrator, is_orchestrator_window,
+    is_shell_command, next_window_name, parse_orchestrator_label, resolve_selection,
+    running_orchestrators, start_orchestrator,
 };
 use crate::config::{Config, MuxMode};
 use crate::git;
@@ -17,7 +19,7 @@ use crate::multiplexer::{LivePaneInfo, Multiplexer};
 use crate::remote::cache::WorkspaceRecord;
 #[cfg(test)]
 use crate::state::PaneKey;
-use crate::state::store::{RecoveryAgentChoice, is_previous_server_boot};
+use crate::state::store::{RecoveryAgentChoice, is_previous_server_boot, launch_unconfirmed};
 use crate::state::{AgentState, AgentStateSource, ResurrectionAgentState, StateStore};
 use crate::util::{canon_or_self, owning_worktree};
 use crate::workflow::{self, SetupOptions, WorkflowContext};
@@ -39,9 +41,19 @@ pub enum ResurrectAction {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RecoverableKey {
-    Orchestrator { dir: PathBuf, window_name: String },
-    Worker { repo_root: PathBuf, handle: String },
-    Remote { remote: String, ws_id: String },
+    Orchestrator {
+        dir: PathBuf,
+        session_name: Option<String>,
+        window_name: String,
+    },
+    Worker {
+        repo_root: PathBuf,
+        handle: String,
+    },
+    Remote {
+        remote: String,
+        ws_id: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +63,8 @@ pub enum ResurrectTarget {
         window_name: String,
         session_name: Option<String>,
         selection: OrchestratorSelection,
+        /// Continue the directory's last conversation instead of starting one.
+        resume: bool,
     },
     Worker {
         repo_root: PathBuf,
@@ -95,8 +109,8 @@ pub struct ResurrectItemOutcome {
 struct LiveMux {
     panes: HashMap<String, LivePaneInfo>,
     boot_id: Option<String>,
-    windows: std::collections::HashSet<String>,
-    sessions: std::collections::HashSet<String>,
+    windows: HashSet<String>,
+    sessions: HashSet<String>,
 }
 
 impl LiveMux {
@@ -206,14 +220,12 @@ struct Group {
     sources: Vec<AgentStateSource>,
     newest: Option<AgentState>,
     agent: Option<RecoveryAgentChoice>,
-    codemaxxing: bool,
 }
 
 impl Group {
     fn add(&mut self, state: AgentState, source: AgentStateSource) {
         self.sources.push(source);
         update_selected_agent(&mut self.agent, &state);
-        self.codemaxxing |= state.codemaxxing;
         let rank = |state: &AgentState| (state.orchestrator.is_some(), state.updated_ts);
         if self
             .newest
@@ -244,6 +256,9 @@ struct WorkerGroup {
     group: Group,
 }
 
+/// Directory, session and window name of an orchestrator.
+type OrchestratorSlot = (PathBuf, Option<String>, String);
+
 struct OrchestratorGroup {
     repo: Option<Rc<RepoInfo>>,
     group: Group,
@@ -253,7 +268,7 @@ struct Planner<'a> {
     scope: &'a ResurrectScope,
     repos: RepoCache,
     fallback: Config,
-    orchestrators: BTreeMap<(PathBuf, String), OrchestratorGroup>,
+    orchestrators: BTreeMap<OrchestratorSlot, OrchestratorGroup>,
     workers: BTreeMap<(PathBuf, String), WorkerGroup>,
     remotes: BTreeMap<(String, String), Group>,
     unmatched_states: usize,
@@ -320,7 +335,11 @@ impl Planner<'_> {
             return false;
         }
         self.orchestrators
-            .entry((canon_or_self(&state.workdir), window))
+            .entry((
+                canon_or_self(&state.workdir),
+                state.session_name.clone(),
+                window,
+            ))
             .or_insert_with(|| OrchestratorGroup {
                 repo,
                 group: Group::default(),
@@ -418,11 +437,12 @@ pub fn plan(
     relevant
         .into_iter()
         .filter(|stored| live.is_crash_leftover(backend, stored))
+        .filter(|stored| !launch_unconfirmed(&stored.state))
         .for_each(|stored| planner.classify(stored));
 
     let mut candidates = Vec::new();
     let mut unmatched_states = planner.unmatched_states;
-    for ((dir, window), entry) in planner.orchestrators {
+    for ((dir, _, window), entry) in planner.orchestrators {
         let count = entry.group.sources.len();
         match orchestrator_candidate(dir, window, entry, &planner.fallback, &live) {
             Some(candidate) => candidates.push(candidate),
@@ -432,6 +452,7 @@ pub fn plan(
     for ((_, handle), entry) in planner.workers {
         candidates.push(worker_candidate(handle, entry, mux, &live)?);
     }
+    resume_one_per_directory(&mut candidates, &live);
     let (remote, forgotten_remote_sources) = plan_remote(planner.remotes, scope, mux)?;
     candidates.extend(remote);
     candidates.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
@@ -441,6 +462,41 @@ pub fn plan(
         forgotten_remote_sources,
         unmatched_states,
     })
+}
+
+/// The continue flag reopens a directory's most recent conversation, so only
+/// the newest orchestrator per directory and harness gets it, and none while
+/// another runs there. The rest start a new one.
+fn resume_one_per_directory(candidates: &mut [ResurrectCandidate], live: &LiveMux) {
+    let mut taken: HashSet<(PathBuf, String)> = HashSet::new();
+    let mut order: Vec<&mut ResurrectCandidate> = candidates
+        .iter_mut()
+        .filter(|candidate| candidate.action == ResurrectAction::Restore)
+        .collect();
+    order.sort_by_key(|candidate| std::cmp::Reverse(candidate.last_active_ts));
+    for candidate in order {
+        let ResurrectTarget::Orchestrator {
+            dir,
+            selection,
+            resume,
+            ..
+        } = &mut candidate.target
+        else {
+            continue;
+        };
+        let dir = canon_or_self(dir);
+        let occupied = live.panes.values().any(|pane| {
+            pane.window
+                .as_deref()
+                .is_some_and(|window| is_orchestrator_window(window, ORCHESTRATOR_LABEL))
+                && !is_shell_command(pane.current_command.as_deref())
+                && canon_or_self(&pane.working_dir) == dir
+        });
+        *resume = taken.insert((dir, selection.harness.clone())) && !occupied;
+        if !*resume {
+            candidate.agent_display.push_str(" · new conversation");
+        }
+    }
 }
 
 fn sort_key(candidate: &ResurrectCandidate) -> (u8, &str, &str) {
@@ -466,9 +522,10 @@ fn orchestrator_candidate(
         .inspect_err(|error| warn!(%error, "resurrect:plan cannot rebuild orchestrator settings"))
         .ok()?;
     let base = config.orchestrator.window_name();
+    let session = state.session_name.as_deref();
     let action = if !dir.is_dir() {
         ResurrectAction::SkipMissingPath
-    } else if running_orchestrators(&live.panes, base, None)
+    } else if running_orchestrators(&live.panes, base, session)
         .iter()
         .any(|running| canon_or_self(&running.dir) == dir && running.window_name == window_name)
     {
@@ -484,6 +541,7 @@ fn orchestrator_candidate(
     Some(ResurrectCandidate {
         key: RecoverableKey::Orchestrator {
             dir: dir.clone(),
+            session_name: state.session_name.clone(),
             window_name: window_name.clone(),
         },
         repo_name: repo
@@ -499,6 +557,7 @@ fn orchestrator_candidate(
             window_name,
             session_name: state.session_name.clone(),
             selection,
+            resume: true,
         },
         stale_sources: group.sources,
     })
@@ -514,7 +573,7 @@ fn orchestrator_selection(
             harness: meta.harness.clone(),
             model: meta.model.clone(),
             effort: meta.effort.clone(),
-            codemaxxing: group.codemaxxing,
+            codemaxxing: meta.codemaxxing,
         });
     }
     let labelled = state.label.as_deref().and_then(parse_orchestrator_label);
@@ -527,7 +586,7 @@ fn orchestrator_selection(
         labelled.map(|(_, model)| model),
         None,
     )?;
-    selection.codemaxxing = group.codemaxxing;
+    selection.codemaxxing = false;
     Ok(selection)
 }
 
@@ -584,7 +643,9 @@ fn worker_candidate(
             handle,
             mode,
             agent,
-            codemaxxing: group.codemaxxing,
+            // Skipping permission prompts needs the setting to still be on.
+            codemaxxing: group.newest.as_ref().is_some_and(|state| state.codemaxxing)
+                && codemaxxing::enabled_for_dir(&worktree),
         },
         stale_sources: group.sources,
     })
@@ -719,11 +780,13 @@ pub fn execute_item(
             window_name,
             session_name,
             selection,
+            resume,
         } => open_orchestrator(
             dir,
             window_name,
             session_name.as_deref(),
             selection,
+            *resume,
             mux.as_ref(),
             default_session,
         )?,
@@ -739,8 +802,20 @@ pub fn execute_item(
     Ok(())
 }
 
+/// Where to read a repository's config from: the current directory when it
+/// belongs to that repository, so nested project configs still apply.
+fn config_dir(repo_root: &Path) -> PathBuf {
+    std::env::current_dir()
+        .ok()
+        .filter(|cwd| {
+            git::get_main_worktree_root_in(Some(cwd))
+                .is_ok_and(|root| canon_or_self(&root) == canon_or_self(repo_root))
+        })
+        .unwrap_or_else(|| repo_root.to_path_buf())
+}
+
 fn context_for(repo_root: &Path, mux: &Arc<dyn Multiplexer>) -> Result<WorkflowContext> {
-    let (config, location) = Config::load_with_location_from(repo_root, None)?;
+    let (config, location) = Config::load_with_location_from(&config_dir(repo_root), None)?;
     WorkflowContext::new_in(repo_root, config, Arc::clone(mux), location)
 }
 
@@ -783,6 +858,7 @@ fn open_orchestrator(
     window_name: &str,
     original_session: Option<&str>,
     selection: &OrchestratorSelection,
+    resume: bool,
     mux: &dyn Multiplexer,
     default_session: Option<&str>,
 ) -> Result<()> {
@@ -802,7 +878,7 @@ fn open_orchestrator(
         dir,
         session,
         false,
-        true,
+        resume,
     )?;
     Ok(())
 }
@@ -953,6 +1029,7 @@ mod tests {
                 model: "m1".to_string(),
                 effort: Some("high".to_string()),
                 window_name: window.to_string(),
+                codemaxxing: true,
             });
             state.window_name = Some(window.to_string());
             state.codemaxxing = true;
@@ -965,6 +1042,102 @@ mod tests {
             .iter()
             .map(|c| (c.handle.clone(), c.action.clone()))
             .collect()
+    }
+
+    #[test]
+    fn orchestrators_sharing_a_directory_or_name_stay_apart_and_one_resumes() {
+        let (store, _dir) = temp_store();
+        let mux = TestMux::default();
+        let dir = TempDir::new().unwrap();
+        let seed_in = |pane: u64, window: &str, session: &str| {
+            seed(&store, &mux, pane, dir.path(), Some((window, "claude")));
+            let mut state = store
+                .list_all_agents()
+                .unwrap()
+                .into_iter()
+                .find(|state| state.pane_key.pane_id == format!("%{pane}"))
+                .unwrap();
+            state.session_name = Some(session.to_string());
+            store.upsert_agent(&state).unwrap();
+        };
+        seed_in(1, "orchestrator", "a");
+        seed_in(2, "orchestrator", "b");
+        seed_in(3, "orchestrator-2", "a");
+
+        let plan = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+
+        let resumes: Vec<bool> = plan
+            .candidates
+            .iter()
+            .filter_map(|candidate| match &candidate.target {
+                ResurrectTarget::Orchestrator { resume, .. } => Some(*resume),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(resumes.len(), 3);
+        assert_eq!(resumes.iter().filter(|resume| **resume).count(), 1);
+    }
+
+    #[test]
+    fn a_worker_keeps_codemaxxing_only_while_the_setting_is_on() {
+        const NAME: &str =
+            "workflow::resurrect::tests::a_worker_keeps_codemaxxing_only_while_the_setting_is_on";
+        if !is_isolated_child(NAME) {
+            let home = TempDir::new().unwrap();
+            run_isolated_test(
+                NAME,
+                home.path(),
+                &[
+                    ("HOME", home.path()),
+                    ("XDG_CONFIG_HOME", home.path()),
+                    ("XDG_STATE_HOME", home.path()),
+                ],
+            );
+            return;
+        }
+        println!("{}", ISOLATED_TEST_CANARY);
+        let (store, _dir) = temp_store();
+        let mux = TestMux::default();
+        let (_root, main, worktree) = repo_with_worktree("feat");
+        seed(&store, &mux, 1, &worktree, None);
+        let mut state = store.list_all_agents().unwrap().remove(0);
+        state.codemaxxing = true;
+        store.upsert_agent(&state).unwrap();
+        let planned = || {
+            let plan = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+            matches!(
+                plan.candidates[0].target,
+                ResurrectTarget::Worker {
+                    codemaxxing: true,
+                    ..
+                }
+            )
+        };
+
+        assert!(!planned());
+        crate::config::set_project_codemaxxing(&main, true).unwrap();
+        assert!(planned());
+    }
+
+    #[test]
+    fn an_orchestrator_never_seen_running_is_not_offered() {
+        let (store, _dir) = temp_store();
+        let mux = TestMux::default();
+        let dir = TempDir::new().unwrap();
+        seed(
+            &store,
+            &mux,
+            1,
+            dir.path(),
+            Some(("orchestrator", "claude")),
+        );
+        let mut state = store.list_all_agents().unwrap().remove(0);
+        state.command = "bash".to_string();
+        store.upsert_agent(&state).unwrap();
+
+        let plan = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+
+        assert!(plan.candidates.is_empty());
     }
 
     #[test]

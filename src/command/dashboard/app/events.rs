@@ -102,7 +102,9 @@ impl App {
                     });
                 }
             }
-            AppEvent::ResurrectPlan(candidates) => self.apply_resurrect_plan(candidates),
+            AppEvent::ResurrectPlan(generation, candidates) => {
+                self.apply_resurrect_plan(generation, candidates)
+            }
             AppEvent::ResurrectProgress(current, total, label) => {
                 self.resurrect_progress = Some(super::types::ResurrectProgress {
                     current,

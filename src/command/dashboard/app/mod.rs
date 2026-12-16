@@ -204,6 +204,8 @@ pub struct App {
     selected_recoverable_key: Option<RecoverableKey>,
     is_resurrect_fetching: Arc<AtomicBool>,
     last_resurrect_fetch: Option<std::time::Instant>,
+    /// Bumped after each restore so older plans are dropped.
+    resurrect_generation: u64,
     /// Batch awaiting confirmation (shown in the resurrect-all modal)
     pub pending_resurrect_all: Option<Vec<ResurrectCandidate>>,
     /// Active restore overlay (blocks input while restoring)
@@ -378,6 +380,7 @@ impl App {
             selected_recoverable_key: None,
             is_resurrect_fetching: Arc::new(AtomicBool::new(false)),
             last_resurrect_fetch: None,
+            resurrect_generation: 0,
             pending_resurrect_all: None,
             resurrect_progress: None,
             resurrect_errors: HashMap::new(),

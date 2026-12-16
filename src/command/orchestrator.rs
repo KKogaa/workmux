@@ -274,7 +274,18 @@ pub fn set_codemaxxing(mux: &dyn Multiplexer, pane_id: &str, enabled: bool) -> R
         mux.set_window_orchestrator_id(pane_id, &new_orchestrator_id())
             .context("Failed to mark orchestrator window")?;
     }
-    mux.set_orchestrator_codemaxxing(pane_id, enabled)
+    mux.set_orchestrator_codemaxxing(pane_id, enabled)?;
+    let Some(meta) = mux.pane_orchestrator_meta(pane_id) else {
+        return Ok(());
+    };
+    // Restore reads the setting from here, so it must follow the toggle.
+    let meta = OrchestratorStateMeta {
+        codemaxxing: enabled,
+        ..meta
+    };
+    mux.set_window_orchestrator_meta(pane_id, &meta)?;
+    crate::state::persist_orchestrator_registration(mux, pane_id);
+    Ok(())
 }
 
 /// Whether an agent created under `parent` starts with codemaxxing.
@@ -602,6 +613,7 @@ pub fn start_orchestrator(
             model: selection.model.clone(),
             effort: selection.effort.clone(),
             window_name: window_name.to_string(),
+            codemaxxing: selection.codemaxxing,
         },
     )
     .context("Failed to record orchestrator settings")?;

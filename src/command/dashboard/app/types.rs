@@ -36,7 +36,7 @@ pub enum AppEvent {
     /// Result of fetching open PRs for the add-worktree modal
     AddWorktreePrList(u64, Result<Vec<PrListEntry>, String>),
     /// Fresh list of what can be restored
-    ResurrectPlan(Vec<crate::workflow::resurrect::ResurrectCandidate>),
+    ResurrectPlan(u64, Vec<crate::workflow::resurrect::ResurrectCandidate>),
     /// Progress of a background restore (current, total, label)
     ResurrectProgress(usize, usize, String),
     /// A background restore finished

@@ -13,16 +13,13 @@ use crate::workflow::resurrect::{
 use super::App;
 use super::types::{AppEvent, ResurrectProgress};
 
-/// How often the list of recoverable agents is rebuilt.
-const RESURRECT_FETCH_INTERVAL: Duration = Duration::from_secs(5);
-
 impl App {
     /// Rebuild the recoverable list off the UI thread once it is stale.
     pub(super) fn spawn_resurrect_fetch(&mut self, force: bool) {
         if !force
-            && self
-                .last_resurrect_fetch
-                .is_some_and(|at| at.elapsed() < RESURRECT_FETCH_INTERVAL)
+            && self.last_resurrect_fetch.is_some_and(|at| {
+                at.elapsed() < Duration::from_secs(self.config.dashboard.resurrect_interval())
+            })
         {
             return;
         }
@@ -33,22 +30,27 @@ impl App {
         let tx = self.event_tx.clone();
         let mux = self.mux.clone();
         let fetching = self.is_resurrect_fetching.clone();
+        let generation = self.resurrect_generation;
         std::thread::spawn(move || {
             let plan = StateStore::new()
                 .and_then(|store| resurrect::plan(&store, mux.as_ref(), &ResurrectScope::AllRepos));
             fetching.store(false, Ordering::SeqCst);
             match plan {
                 Ok(plan) => {
-                    let _ = tx.send(AppEvent::ResurrectPlan(plan.candidates));
+                    let _ = tx.send(AppEvent::ResurrectPlan(generation, plan.candidates));
                 }
                 Err(error) => tracing::warn!(%error, "dashboard: resurrect plan failed"),
             }
         });
     }
 
-    pub(crate) fn apply_resurrect_plan(&mut self, candidates: Vec<ResurrectCandidate>) {
-        // A plan taken mid-restore may still list what is being restored.
-        if self.resurrect_progress.is_some() {
+    pub(crate) fn apply_resurrect_plan(
+        &mut self,
+        generation: u64,
+        candidates: Vec<ResurrectCandidate>,
+    ) {
+        // A plan taken before or during a restore may still list what it restores.
+        if generation != self.resurrect_generation || self.resurrect_progress.is_some() {
             return;
         }
         let recoverable: Vec<ResurrectCandidate> = candidates
@@ -182,8 +184,10 @@ impl App {
             ),
         };
         self.status_message = Some((message, Instant::now()));
+        // A plan still in flight predates the restore.
+        self.resurrect_generation += 1;
+        self.last_resurrect_fetch = None;
         self.refresh();
-        self.spawn_resurrect_fetch(true);
     }
 
     /// Say why a pane action does nothing on a row that is not running.
@@ -268,7 +272,10 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut app = App::new(Arc::new(TestMux::default()), false, tx).unwrap();
         app.all_agents = vec![live_agent("%1")];
-        app.apply_resurrect_plan(vec![candidate("one", missing), candidate("two", missing)]);
+        app.apply_resurrect_plan(
+            0,
+            vec![candidate("one", missing), candidate("two", missing)],
+        );
         app.set_selection(Some(0));
         (app, rx)
     }
@@ -287,12 +294,12 @@ mod tests {
     }
 
     fn completed(rx: &Receiver<AppEvent>) -> Vec<ResurrectItemOutcome> {
-        loop {
-            let event = rx.recv_timeout(Duration::from_secs(60)).unwrap();
-            if let AppEvent::ResurrectComplete(outcomes) = event {
-                return outcomes;
-            }
-        }
+        std::iter::from_fn(|| Some(rx.recv_timeout(Duration::from_secs(60)).unwrap()))
+            .find_map(|event| match event {
+                AppEvent::ResurrectComplete(outcomes) => Some(outcomes),
+                _ => None,
+            })
+            .expect("the channel iterator never ends")
     }
 
     #[test]

@@ -285,6 +285,9 @@ impl fmt::Display for InputExitKey {
 /// Configuration for dashboard actions (commit, merge keybindings)
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct DashboardConfig {
+    /// Seconds between rebuilds of the recoverable agents list. Default: 5.
+    pub resurrect_interval: Option<u64>,
+
     /// Key that exits input mode. Default: Esc.
     pub input_exit_key: Option<InputExitKey>,
 
@@ -669,6 +672,11 @@ impl DashboardConfig {
 
     pub fn usage_block_at_pct(&self) -> u8 {
         self.usage_block_at_pct.unwrap_or(80).clamp(1, 100)
+    }
+
+    /// Seconds between rebuilds of the recoverable agents list.
+    pub fn resurrect_interval(&self) -> u64 {
+        self.resurrect_interval.unwrap_or(5).max(1)
     }
 
     pub fn usage_interval(&self) -> u64 {
@@ -4181,6 +4189,10 @@ impl Config {
                 .or(project.dashboard.status_command)
                 .or(self.dashboard.usage_command)
                 .or(self.dashboard.status_command),
+            resurrect_interval: project
+                .dashboard
+                .resurrect_interval
+                .or(self.dashboard.resurrect_interval),
             usage_interval: project
                 .dashboard
                 .usage_interval
@@ -4864,6 +4876,7 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   sort_mode: priority
 #   input_exit_key: Esc # Esc or Ctrl+<letter> (a-z)
 #   worktrees_tab: true # false hides the Worktrees tab
+#   resurrect_interval: 5 # seconds between checks for recoverable agents (minimum 1)
 #   usage_command: my-quota-report # text shown in the Usage tab; unset draws toktop's quotas if installed, "" hides the tab
 #   usage_interval: 60 # seconds between runs (minimum 5)
 #   usage_timeout: 10 # seconds before a run is killed (default 60 for the built-in toktop view)

@@ -36,6 +36,7 @@ The `commit` and `merge` values are text sent to the agent's pane. Use the `!` p
 | `usage_timeout`      | `10`                                                                 | Seconds before a run is killed (60 for the built-in view)                     |
 | `usage_block_at_pct` | `80`                                                                 | Used percentage at which the built-in view marks a quota pool as blocked      |
 | `worktrees_tab`      | `true`                                                               | Show the Worktrees tab; `false` hides it                                      |
+| `resurrect_interval` | `5`                                                                  | Seconds between checks for recoverable agents (minimum 1)                     |
 | `input_exit_key`     | `Esc`                                                                | Key to exit input mode (`Esc` or `Ctrl+<letter>`)                             |
 
 ## Usage tab

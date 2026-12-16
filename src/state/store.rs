@@ -1025,7 +1025,7 @@ impl StateStore {
                             backend: backend.to_string(),
                             instance: instance.to_string(),
                             workdir: entry.state.workdir.clone(),
-                            slot: recovery_slot(&entry.state).map(str::to_string),
+                            slot: recovery_slot(&entry.state),
                             revision: entry.revision,
                         },
                         represented_count: entry.source_count,
@@ -1094,7 +1094,7 @@ impl StateStore {
                         }
                         manifests.get_mut(&key).unwrap().entries.retain(|entry| {
                             let matches = entry.state.workdir == *workdir
-                                && recovery_slot(&entry.state) == slot.as_deref()
+                                && recovery_slot(&entry.state) == *slot
                                 && entry.revision == *revision;
                             trace!(
                                 entry_workdir = %entry.state.workdir.display(),
@@ -1709,19 +1709,28 @@ pub(crate) fn split_remote(
 
 /// Distinguishes orchestrators sharing a directory; workers and plain agents
 /// share the directory's single entry.
-fn recovery_slot(state: &AgentState) -> Option<&str> {
-    if let Some(meta) = &state.orchestrator {
-        return Some(&meta.window_name);
-    }
-    state
-        .window_name
-        .as_deref()
-        .filter(|window| is_orchestrator_window(window, ORCHESTRATOR_LABEL))
+fn recovery_slot(state: &AgentState) -> Option<String> {
+    let window = match &state.orchestrator {
+        Some(meta) => &meta.window_name,
+        None => state
+            .window_name
+            .as_ref()
+            .filter(|window| is_orchestrator_window(window, ORCHESTRATOR_LABEL))?,
+    };
+    // Window names are only unique within a session.
+    let session = state.session_name.as_deref().unwrap_or_default();
+    Some(format!("{session}:{window}"))
 }
 
 /// Whether `stored` names an earlier server than `current`.
 pub(crate) fn is_previous_server_boot(backend: &str, stored: &str, current: &str) -> bool {
     !same_server_boot(backend, stored, current)
+}
+
+/// An orchestrator never seen running: still on the launching shell and no
+/// hook has reported, so the harness may never have started.
+pub(crate) fn launch_unconfirmed(state: &AgentState) -> bool {
+    awaits_launch(state) && state.status.is_none() && state.agent_session_id.is_none()
 }
 
 /// An orchestrator registered while its pane still ran the launching shell.
@@ -1868,6 +1877,7 @@ mod tests {
                     model: "sonnet".to_string(),
                     effort: None,
                     window_name: window.to_string(),
+                    codemaxxing: false,
                 });
                 state
             })

@@ -33,12 +33,20 @@ and state owned by another multiplexer instance or backend are preserved. Each
 instance compacts its own history when workmux observes that instance with a
 reliable boot identity.
 
+## Codemaxxing
+
+A worker that was launched with [codemaxxing](/reference/commands/orchestrator/#codemaxxing)
+keeps it only while the global or project setting is still on.
+
 ## Orchestrators
 
 [Orchestrators](/reference/commands/orchestrator/) are restored with the harness,
-model, effort, and codemaxxing settings they were started with, and with the
-harness's resume flag. A harness without one starts a new session, and a warning
-is logged. Each gets its original window name, or the next free one, in its
+model, and effort they were started with, their current codemaxxing setting, and
+the harness's resume flag. The flag reopens the last conversation of a
+directory, so when several orchestrators of one harness shared a directory only
+the newest resumes and the others start a new conversation. A harness without a
+resume flag also starts a new one. An orchestrator that was never seen running
+is not offered. Each gets its original window name, or the next free one, in its
 original session when that session exists. An orchestrator whose directory is
 gone, or that is already running, is skipped. `--dry-run` marks orchestrators
 with `[orch]`.

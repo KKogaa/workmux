@@ -74,6 +74,8 @@ pub struct OrchestratorStateMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     pub window_name: String,
+    #[serde(default)]
+    pub codemaxxing: bool,
 }
 
 /// Per-agent state stored as one JSON file per agent.
@@ -354,6 +356,7 @@ mod tests {
             model: "sonnet".to_string(),
             effort: None,
             window_name: "orchestrator".to_string(),
+            codemaxxing: false,
         });
         let json = serde_json::to_string(&state).unwrap();
         let loaded: AgentState = serde_json::from_str(&json).unwrap();
