@@ -184,7 +184,7 @@ fn load_repo(main_root: &Path) -> Result<RepoInfo> {
         .iter()
         .map(|(path, _branch)| (canon_or_self(path), dir_name(path)))
         .collect();
-    let (config, _) = Config::load_with_location_from(main_root, None)?;
+    let (config, _) = Config::load_with_location_from(&config_dir(main_root), None)?;
     let canon_main = canon_or_self(main_root);
     Ok(RepoInfo {
         main_root: main_root.to_path_buf(),
