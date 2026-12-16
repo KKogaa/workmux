@@ -1,10 +1,9 @@
 use std::io::{self, Read, Seek};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
-
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+use wait_timeout::ChildExt;
 
 pub struct CommandOutput {
     pub success: bool,
@@ -16,7 +15,9 @@ pub trait TailscaleRunner {
     fn run(&self, args: &[&str]) -> io::Result<CommandOutput>;
 }
 
-pub struct SystemTailscale;
+pub struct SystemTailscale {
+    pub timeout: Duration,
+}
 
 impl TailscaleRunner for SystemTailscale {
     /// Output goes to files and the wait is bounded: `serve` can block on an
@@ -30,20 +31,13 @@ impl TailscaleRunner for SystemTailscale {
             .stdout(stdout.try_clone()?)
             .stderr(stderr.try_clone()?)
             .spawn()?;
-        let deadline = Instant::now() + COMMAND_TIMEOUT;
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if Instant::now() >= deadline {
-                child.kill()?;
-                child.wait()?;
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("tailscale {} timed out", args.join(" ")),
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(50));
+        let Some(status) = child.wait_timeout(self.timeout)? else {
+            child.kill()?;
+            child.wait()?;
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("tailscale {} timed out", args.join(" ")),
+            ));
         };
         Ok(CommandOutput {
             success: status.success(),
@@ -93,7 +87,7 @@ pub fn expose<'a>(
     if !output.success {
         return Err(format!(
             "`tailscale serve` failed: {}",
-            first_line(&output.stderr)
+            summary(&output.stderr)
         ));
     }
     Ok(Exposure {
@@ -112,7 +106,7 @@ fn query(runner: &dyn TailscaleRunner, args: &[&str]) -> Result<Value, String> {
     if !output.success {
         return Err(format!(
             "`tailscale {command}` failed: {}",
-            first_line(&output.stderr)
+            summary(&output.stderr)
         ));
     }
     serde_json::from_str(&output.stdout)
@@ -152,11 +146,17 @@ fn ensure_port_free(
     Ok(())
 }
 
-fn first_line(text: &str) -> &str {
-    text.lines()
+fn summary(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
         .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("no error output")
+        .filter(|line| !line.is_empty())
+        .take(4)
+        .collect();
+    if lines.is_empty() {
+        return "no error output".to_string();
+    }
+    lines.join(" ")
 }
 
 #[cfg(test)]

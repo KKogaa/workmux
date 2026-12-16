@@ -70,7 +70,8 @@ notify = "=9.0.0-rc.3"
 ignore = "0.4"
 flate2 = "1.1.10"
 kdl = { version = "6.7.1", features = ["v1"] }
-tiny_http = "0.12"
+httparse = "1"
+wait-timeout = "0.2"
 qrcode = { version = "0.14", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]

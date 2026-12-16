@@ -15,8 +15,6 @@ use crate::multiplexer::{
 use crate::remote;
 use crate::state::StateStore;
 
-const MAX_BLANK_RUN: usize = 2;
-
 #[derive(Serialize, Clone)]
 pub struct AgentListResponse {
     pub generated_at: u64,
@@ -133,7 +131,7 @@ impl AgentSource for LiveAgents {
             pane_id: agent.pane_id.clone(),
             status: status_name(agent.status),
             waiting_reason: agent.waiting_reason.clone(),
-            output: collapse_blank_runs(&output),
+            output: collapse_blank_runs(&output, self.config.web.max_blank_lines()),
             dialog: dialog::read(mux.as_ref(), agent).map(DialogInfo::from),
         }))
     }
@@ -244,7 +242,7 @@ fn card(agent: &AgentPane, config: &Config, stale: bool, now: u64) -> AgentCard 
     }
 }
 
-fn collapse_blank_runs(text: &str) -> String {
+fn collapse_blank_runs(text: &str, max_run: usize) -> String {
     let mut blanks = 0;
     let mut kept = String::with_capacity(text.len());
     for line in text.lines() {
@@ -253,7 +251,7 @@ fn collapse_blank_runs(text: &str) -> String {
         } else {
             0
         };
-        if blanks <= MAX_BLANK_RUN {
+        if blanks <= max_run {
             kept.push_str(line);
             kept.push('\n');
         }
@@ -333,6 +331,6 @@ mod tests {
 
     #[test]
     fn collapses_long_blank_runs() {
-        assert_eq!(collapse_blank_runs("a\n\n\n\n\n  \nb\n"), "a\n\n\nb\n");
+        assert_eq!(collapse_blank_runs("a\n\n\n\n\n  \nb\n", 2), "a\n\n\nb\n");
     }
 }

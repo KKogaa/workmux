@@ -30,14 +30,17 @@ const show = (view) => {
 };
 
 class Unpaired extends Error {}
+class Gone extends Error {}
 
 async function fetchChanged(url) {
   const known = state.etags.get(url);
   const response = await fetch(url, {
     cache: "no-store",
+    signal: AbortSignal.timeout(10000),
     headers: known ? { "If-None-Match": known } : {},
   });
   if (response.status === 401) throw new Unpaired();
+  if (response.status === 404) throw new Gone("This agent has exited.");
   if (response.status === 304) return null;
   const body = await response.json();
   if (!response.ok) throw new Error(body.error ?? response.statusText);
@@ -137,7 +140,8 @@ async function poll() {
   } catch (error) {
     if (generation !== state.generation) return;
     if (error instanceof Unpaired) return unpair();
-    setPill("offline", "offline");
+    const link = error instanceof Gone ? "live" : "offline";
+    setPill(link, link);
     show(pane ? "detail" : "list");
     if (pane) $("meta").textContent = error.message;
   }

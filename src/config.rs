@@ -1577,21 +1577,12 @@ pub struct Config {
     pub notifications: NotificationsConfig,
 
     #[serde(default)]
-    pub web: WebConfig,
+    pub web: crate::web::WebConfig,
 
     /// Per-project opt-in to launch agents with their skip-permissions flag.
     /// Project-only: ignored when set in global config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemaxxing: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WebConfig {
-    #[serde(default)]
-    pub port: Option<u16>,
-
-    #[serde(default)]
-    pub tailscale_port: Option<u16>,
 }
 
 /// Desktop notifications for agent status changes.
@@ -4300,10 +4291,7 @@ impl Config {
             );
         }
         merged.notifications = self.notifications;
-        merged.web = WebConfig {
-            port: project.web.port.or(self.web.port),
-            tailscale_port: project.web.tailscale_port.or(self.web.tailscale_port),
-        };
+        merged.web = project.web.or(self.web);
 
         // Global codemaxxing ON wins; otherwise the project decides.
         merged.codemaxxing = if self.codemaxxing == Some(true) {

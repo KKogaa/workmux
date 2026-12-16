@@ -1,111 +1,93 @@
-use std::io::{Cursor, Read};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result};
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tiny_http::{Header, Method, Request, Response, Server};
 
 use super::agents::AgentSource;
 use super::assets;
 use super::auth::SessionToken;
-
-const WORKERS: usize = 4;
-const STOP_POLL: Duration = Duration::from_millis(250);
-const MAX_AUTH_BODY: usize = 4 * 1024;
-const DEFAULT_LINES: u16 = 200;
-const MAX_LINES: u16 = 1000;
-
-type Reply = Response<Cursor<Vec<u8>>>;
+use super::http::{self, Rejected, Reply, Request};
+use super::settings::WebConfig;
 
 pub struct App {
     pub token: SessionToken,
     pub agents: Box<dyn AgentSource>,
+    pub settings: WebConfig,
 }
 
-pub fn bind(port: u16) -> Result<Arc<Server>> {
-    Server::http((Ipv4Addr::LOCALHOST, port))
-        .map(Arc::new)
-        .map_err(|e| anyhow!("Failed to listen on 127.0.0.1:{port}: {e}"))
+pub fn bind(port: u16) -> Result<TcpListener> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .with_context(|| format!("Failed to listen on 127.0.0.1:{port}"))
 }
 
-pub fn local_port(server: &Server) -> Result<u16> {
-    server
-        .server_addr()
-        .to_ip()
-        .map(|addr| addr.port())
-        .ok_or_else(|| anyhow!("Web server is not listening on an IP address"))
+pub fn local_port(listener: &TcpListener) -> Result<u16> {
+    Ok(listener.local_addr()?.port())
 }
 
-pub fn spawn_detached_workers(server: &Arc<Server>, app: &Arc<App>, stop: &Arc<AtomicBool>) {
-    for _ in 0..WORKERS {
-        let (server, app, stop) = (server.clone(), app.clone(), stop.clone());
-        std::thread::spawn(move || serve(&server, &app, &stop));
-    }
-}
-
-fn serve(server: &Server, app: &App, stop: &AtomicBool) {
-    while !stop.load(Ordering::Relaxed) {
-        match server.recv_timeout(STOP_POLL) {
-            Ok(Some(request)) => handle(app, request),
-            Ok(None) => {}
+pub fn spawn(listener: TcpListener, app: Arc<App>) {
+    std::thread::spawn(move || {
+        let open = Arc::new(());
+        listener.incoming().for_each(|accepted| match accepted {
+            Ok(stream) => dispatch(stream, &app, &open),
             Err(error) => {
-                tracing::warn!(%error, "web: failed to accept a request");
-                std::thread::sleep(STOP_POLL);
+                tracing::warn!(%error, "web: failed to accept a connection");
+                std::thread::sleep(app.settings.request_timeout());
             }
-        }
-    }
+        });
+    });
 }
 
-fn handle(app: &App, mut request: Request) {
-    let reply = route(app, &mut request)
-        .with_header(header("X-Content-Type-Options", "nosniff"))
-        .with_header(header("Referrer-Policy", "no-referrer"));
-    if let Err(error) = request.respond(reply) {
+fn dispatch(stream: TcpStream, app: &Arc<App>, open: &Arc<()>) {
+    if Arc::strong_count(open) > app.settings.max_connections() {
+        return;
+    }
+    let (app, slot) = (app.clone(), open.clone());
+    std::thread::spawn(move || {
+        handle(&app, &stream);
+        drop(slot);
+    });
+}
+
+fn handle(app: &App, stream: &TcpStream) {
+    let reply = match http::read_request(stream, &app.settings) {
+        Ok(request) => route(app, &request),
+        Err(Rejected::Malformed) => failure(400, "malformed request"),
+        Err(Rejected::TooLarge) => failure(413, "request too large"),
+        Err(Rejected::Gone(error)) => {
+            tracing::debug!(%error, "web: no request");
+            return;
+        }
+    };
+    let reply = reply
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "no-referrer");
+    if let Err(error) = http::respond(stream, reply, &app.settings) {
         tracing::debug!(%error, "web: client went away");
     }
 }
 
-fn route(app: &App, request: &mut Request) -> Reply {
-    let url = request.url().to_string();
-    let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+fn route(app: &App, request: &Request) -> Reply {
+    let (path, query) = request.url.split_once('?').unwrap_or((&request.url, ""));
     if path.starts_with("/api/") && !is_authorized(app, request) {
         return failure(401, "missing or invalid token");
     }
-    match (request.method(), path) {
-        (Method::Get, "/healthz") => json(200, &serde_json::json!({"ok": true})),
-        (Method::Get, "/auth") => pair_by_link(app, request, query),
-        (Method::Post, "/auth") => pair_by_form(app, request),
-        (Method::Get, "/api/agents") => agent_list(app, request),
-        (Method::Get, _) if path.starts_with("/api/agents/") => {
-            agent_output(app, request, path, query)
-        }
-        (Method::Get, _) => asset(path),
+    match (request.method.as_str(), path) {
+        ("GET", "/healthz") => json(200, &serde_json::json!({"ok": true})),
+        ("GET", "/auth") => pair_by_link(app, request, query),
+        ("POST", "/auth") => pair_by_form(app, request),
+        ("GET", "/api/agents") => agent_list(app, request),
+        ("GET", _) if path.starts_with("/api/agents/") => agent_output(app, request, path, query),
+        ("GET", _) => asset(path),
         _ => failure(404, "not found"),
     }
 }
 
-fn header(name: &str, value: &str) -> Header {
-    Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("header is ASCII")
-}
-
-fn request_header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
-    request
-        .headers()
-        .iter()
-        .find(|h| h.field.equiv(name))
-        .map(|h| h.value.as_str())
-}
-
 fn is_authorized(app: &App, request: &Request) -> bool {
-    app.token.authorizes(
-        request_header(request, "Authorization"),
-        request_header(request, "Cookie"),
-    )
+    app.token
+        .authorizes(request.header("Authorization"), request.header("Cookie"))
 }
 
 fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
@@ -118,30 +100,28 @@ fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
 
 fn json<T: Serialize>(status: u16, value: &T) -> Reply {
     let body = serde_json::to_vec(value).expect("response types serialize");
-    Response::from_data(body)
-        .with_status_code(status)
-        .with_header(header("Content-Type", "application/json"))
-        .with_header(header("Cache-Control", "no-store"))
+    Reply::new(status, body)
+        .with_header("Content-Type", "application/json")
+        .with_header("Cache-Control", "no-store")
 }
 
 fn failure(status: u16, message: &str) -> Reply {
     json(status, &serde_json::json!({"error": message}))
 }
 
-fn session_cookie(app: &App, request: &Request) -> Header {
-    let https = request_header(request, "X-Forwarded-Proto") == Some("https");
-    header("Set-Cookie", &app.token.set_cookie_header(https))
+fn session_cookie(app: &App, request: &Request) -> String {
+    let https = request.header("X-Forwarded-Proto") == Some("https");
+    app.token.set_cookie_header(https)
 }
 
 fn pair_by_link(app: &App, request: &Request, query: &str) -> Reply {
     if !query_param(query, "token").is_some_and(|t| app.token.verify(t)) {
         return failure(401, "missing or invalid token");
     }
-    Response::from_data(Vec::new())
-        .with_status_code(303)
-        .with_header(header("Location", "/"))
-        .with_header(header("Cache-Control", "no-store"))
-        .with_header(session_cookie(app, request))
+    Reply::new(303, Vec::new())
+        .with_header("Location", "/")
+        .with_header("Cache-Control", "no-store")
+        .with_header("Set-Cookie", session_cookie(app, request))
 }
 
 #[derive(serde::Deserialize)]
@@ -149,30 +129,15 @@ struct PairRequest {
     token: String,
 }
 
-fn pair_by_form(app: &App, request: &mut Request) -> Reply {
-    let mut body = Vec::new();
-    let limit = MAX_AUTH_BODY as u64 + 1;
-    if request.body_length().is_some_and(|n| n > MAX_AUTH_BODY) {
-        return failure(413, "request body too large");
-    }
-    if request
-        .as_reader()
-        .take(limit)
-        .read_to_end(&mut body)
-        .is_err()
-    {
-        return failure(400, "unreadable request body");
-    }
-    if body.len() > MAX_AUTH_BODY {
-        return failure(413, "request body too large");
-    }
-    let Ok(pair) = serde_json::from_slice::<PairRequest>(&body) else {
+fn pair_by_form(app: &App, request: &Request) -> Reply {
+    let Ok(pair) = serde_json::from_slice::<PairRequest>(&request.body) else {
         return failure(400, "expected {\"token\": \"...\"}");
     };
     if !app.token.verify(&pair.token) {
         return failure(401, "missing or invalid token");
     }
-    json(200, &serde_json::json!({"ok": true})).with_header(session_cookie(app, request))
+    json(200, &serde_json::json!({"ok": true}))
+        .with_header("Set-Cookie", session_cookie(app, request))
 }
 
 fn versioned<T: Serialize, V: Serialize>(request: &Request, value: &T, version: &V) -> Reply {
@@ -182,14 +147,12 @@ fn versioned<T: Serialize, V: Serialize>(request: &Request, value: &T, version: 
         .map(|b| format!("{b:02x}"))
         .collect();
     let etag = format!("\"{hash}\"");
-    let reply = if request_header(request, "If-None-Match") == Some(etag.as_str()) {
-        Response::from_data(Vec::new())
-            .with_status_code(304)
-            .with_header(header("Cache-Control", "no-store"))
+    let reply = if request.header("If-None-Match") == Some(etag.as_str()) {
+        Reply::new(304, Vec::new()).with_header("Cache-Control", "no-store")
     } else {
         json(200, value)
     };
-    reply.with_header(header("ETag", &etag))
+    reply.with_header("ETag", etag.as_str())
 }
 
 fn unavailable(error: anyhow::Error) -> Reply {
@@ -215,9 +178,8 @@ fn agent_output(app: &App, request: &Request, path: &str, query: &str) -> Reply 
     let Ok(pane_id) = percent_decode_str(segment).decode_utf8() else {
         return failure(400, "bad pane id encoding");
     };
-    let lines = query_param(query, "lines")
-        .and_then(|n| n.parse::<u32>().ok())
-        .map_or(DEFAULT_LINES, |n| n.clamp(1, u32::from(MAX_LINES)) as u16);
+    let requested = query_param(query, "lines").and_then(|n| n.parse().ok());
+    let lines = app.settings.output_lines(requested);
     match app.agents.output(&pane_id, lines) {
         Ok(Some(output)) => versioned(request, &output, &output),
         Ok(None) => failure(404, "no such agent"),
@@ -229,15 +191,16 @@ fn asset(path: &str) -> Reply {
     let Some(asset) = assets::find(path) else {
         return failure(404, "not found");
     };
-    Response::from_data(asset.body.to_vec())
-        .with_header(header("Content-Type", asset.content_type))
-        .with_header(header("Cache-Control", "no-cache"))
+    Reply::new(200, asset.body.to_vec())
+        .with_header("Content-Type", asset.content_type)
+        .with_header("Cache-Control", "no-cache")
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-    use std::net::TcpStream;
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::web::agents::{AgentListResponse, AgentOutputResponse};
@@ -266,28 +229,35 @@ mod tests {
     struct Running {
         port: u16,
         token: String,
-        stop: Arc<AtomicBool>,
     }
 
     impl Running {
         fn start() -> Self {
-            let server = bind(0).unwrap();
+            Self::with(WebConfig::default())
+        }
+
+        fn with(settings: WebConfig) -> Self {
+            let listener = bind(0).unwrap();
             let token = SessionToken::generate().unwrap();
             let running = Self {
-                port: local_port(&server).unwrap(),
+                port: local_port(&listener).unwrap(),
                 token: token.expose().to_string(),
-                stop: Arc::default(),
             };
-            let app = Arc::new(App {
+            let app = App {
                 token,
                 agents: Box::new(FakeAgents),
-            });
-            spawn_detached_workers(&server, &app, &running.stop);
+                settings,
+            };
+            spawn(listener, Arc::new(app));
             running
         }
 
+        fn connect(&self) -> TcpStream {
+            TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).unwrap()
+        }
+
         fn send(&self, method: &str, path: &str, headers: &str, body: &str) -> String {
-            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).unwrap();
+            let mut stream = self.connect();
             write!(
                 stream,
                 "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{body}",
@@ -302,12 +272,6 @@ mod tests {
         fn get(&self, path: &str) -> String {
             let bearer = format!("Authorization: Bearer {}\r\n", self.token);
             self.send("GET", path, &bearer, "")
-        }
-    }
-
-    impl Drop for Running {
-        fn drop(&mut self) {
-            self.stop.store(true, Ordering::Relaxed);
         }
     }
 
@@ -326,9 +290,58 @@ mod tests {
 
     #[test]
     fn listens_on_loopback_only() {
-        let server = bind(0).unwrap();
+        let listener = bind(0).unwrap();
 
-        assert!(server.server_addr().to_ip().unwrap().ip().is_loopback());
+        assert!(listener.local_addr().unwrap().ip().is_loopback());
+    }
+
+    #[test]
+    fn a_huge_content_length_is_refused_and_the_server_survives() {
+        let server = Running::start();
+        let mut stream = server.connect();
+        write!(
+            stream,
+            "GET /healthz HTTP/1.1\r\nContent-Length: 1000000000000000\r\n\r\n"
+        )
+        .unwrap();
+        stream.shutdown(Shutdown::Write).unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+
+        assert_eq!(status(&reply), "413");
+        assert_eq!(status(&server.send("GET", "/healthz", "", "")), "200");
+    }
+
+    #[test]
+    fn unfinished_requests_neither_block_others_nor_stay_open() {
+        let server = Running::with(WebConfig {
+            request_timeout_secs: Some(1),
+            ..WebConfig::default()
+        });
+        let mut stalled: Vec<TcpStream> = (0..8)
+            .map(|_| {
+                let mut stream = server.connect();
+                write!(stream, "POST /auth HTTP/1.1\r\nContent-Length: 100\r\n\r\n").unwrap();
+                stream
+            })
+            .collect();
+        let started = Instant::now();
+
+        assert_eq!(status(&server.send("GET", "/healthz", "", "")), "200");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let mut rest = Vec::new();
+        stalled[0].read_to_end(&mut rest).unwrap();
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn oversized_headers_and_chunked_bodies_are_refused() {
+        let server = Running::start();
+        let huge = format!("X-Big: {}\r\n", "x".repeat(20_000));
+
+        assert_eq!(status(&server.send("GET", "/healthz", &huge, "")), "413");
+        let chunked = server.send("POST", "/auth", "Transfer-Encoding: chunked\r\n", "");
+        assert_eq!(status(&chunked), "400");
     }
 
     #[test]
@@ -399,7 +412,7 @@ mod tests {
     fn pairing_form_checks_the_token_and_the_body_size() {
         let server = Running::start();
         let right = format!(r#"{{"token":"{}"}}"#, server.token);
-        let huge = "x".repeat(MAX_AUTH_BODY + 1);
+        let huge = "x".repeat(WebConfig::default().max_body_bytes() as usize + 1);
 
         let reply = server.send("POST", "/auth", "", &right);
 

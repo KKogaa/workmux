@@ -1,37 +1,43 @@
 mod agents;
 mod assets;
 mod auth;
+mod http;
 mod qr;
 mod server;
+mod settings;
 mod tailscale;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
 
 use crate::config::Config;
 use auth::SessionToken;
+pub use settings::WebConfig;
 use tailscale::SystemTailscale;
 
 pub fn run(config: Config, port: u16, tailscale_port: Option<u16>) -> Result<()> {
     let token = SessionToken::generate()?;
-    let http = server::bind(port)?;
-    let port = server::local_port(&http)?;
+    let listener = server::bind(port)?;
+    let port = server::local_port(&listener)?;
 
-    let stop = install_stop_flag()?;
-
+    let mut signals =
+        Signals::new([SIGINT, SIGTERM, SIGHUP]).context("Failed to install signal handlers")?;
+    let tailscale = SystemTailscale {
+        timeout: config.web.command_timeout(),
+    };
     let app = Arc::new(server::App {
         token,
+        settings: config.web.clone(),
         agents: Box::new(agents::LiveAgents::new(config)),
     });
-    server::spawn_detached_workers(&http, &app, &stop);
+    server::spawn(listener, app.clone());
 
     let local_url = format!("http://127.0.0.1:{port}");
     let exposure = tailscale_port.and_then(|ts_port| {
-        tailscale::expose(&SystemTailscale, port, ts_port)
+        tailscale::expose(&tailscale, port, ts_port)
             .inspect_err(|reason| {
                 eprintln!("Tailscale is unavailable, serving on localhost only: {reason}");
             })
@@ -40,21 +46,10 @@ pub fn run(config: Config, port: u16, tailscale_port: Option<u16>) -> Result<()>
     let url = exposure.as_ref().map_or(&local_url, |e| &e.url);
     announce(url, &local_url, &app.token)?;
 
-    while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    signals.forever().next();
     drop(exposure);
     println!("Web panel stopped.");
     Ok(())
-}
-
-fn install_stop_flag() -> Result<Arc<AtomicBool>> {
-    let stop = Arc::new(AtomicBool::new(false));
-    for signal in [SIGINT, SIGTERM, SIGHUP] {
-        signal_hook::flag::register(signal, stop.clone())
-            .context("Failed to install signal handlers")?;
-    }
-    Ok(stop)
 }
 
 fn announce(url: &str, local_url: &str, token: &SessionToken) -> Result<()> {

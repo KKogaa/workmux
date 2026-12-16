@@ -1,4 +1,5 @@
 ---
+title: "web"
 description: Serve a read-only mobile web panel of the running agents
 ---
 
@@ -14,11 +15,11 @@ At startup it prints a pairing link and a QR code. Open either on your phone to 
 
 ## Options
 
-| Option | Description |
-| --- | --- |
-| `--port <port>` | Port on `127.0.0.1`. Defaults to any free port. |
-| `--ts-port <port>` | Tailscale HTTPS port. Defaults to `8443`. |
-| `--no-tailscale` | Serve on localhost only. |
+| Option             | Description                                     |
+| ------------------ | ----------------------------------------------- |
+| `--port <port>`    | Port on `127.0.0.1`. Defaults to any free port. |
+| `--ts-port <port>` | Tailscale HTTPS port. Defaults to `8443`.       |
+| `--no-tailscale`   | Serve on localhost only.                        |
 
 Both ports can be set in the config file:
 
@@ -27,6 +28,19 @@ web:
   port: 7777
   tailscale_port: 8443
 ```
+
+The server's limits can be changed in the same section:
+
+| Key                    | Default | Limit                                   |
+| ---------------------- | ------- | --------------------------------------- |
+| `max_connections`      | `64`    | Connections served at once.             |
+| `request_timeout_secs` | `5`     | Time to receive a whole request.        |
+| `command_timeout_secs` | `15`    | Time for one `tailscale` command.       |
+| `max_header_bytes`     | `16384` | Request line and headers.               |
+| `max_body_bytes`       | `4096`  | Request body.                           |
+| `output_lines`         | `200`   | Lines of agent output shown.            |
+| `max_output_lines`     | `1000`  | Most lines a client may ask for.        |
+| `max_blank_lines`      | `2`     | Consecutive blank lines kept in output. |
 
 ## Tailscale setup
 
