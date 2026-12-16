@@ -1,0 +1,463 @@
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use percent_encoding::percent_decode_str;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use super::agents::AgentSource;
+use super::assets;
+use super::auth::SessionToken;
+use super::http::{self, Rejected, Reply, Request};
+use super::settings::WebConfig;
+
+pub struct App {
+    pub token: SessionToken,
+    pub agents: Box<dyn AgentSource>,
+    pub settings: WebConfig,
+}
+
+pub fn bind(port: u16) -> Result<TcpListener> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .with_context(|| format!("Failed to listen on 127.0.0.1:{port}"))
+}
+
+pub fn local_port(listener: &TcpListener) -> Result<u16> {
+    Ok(listener.local_addr()?.port())
+}
+
+pub fn spawn(listener: TcpListener, app: Arc<App>) {
+    std::thread::spawn(move || {
+        let open = Arc::new(());
+        listener.incoming().for_each(|accepted| match accepted {
+            Ok(stream) => dispatch(stream, &app, &open),
+            Err(error) => {
+                tracing::warn!(%error, "web: failed to accept a connection");
+                std::thread::sleep(app.settings.request_timeout());
+            }
+        });
+    });
+}
+
+fn dispatch(stream: TcpStream, app: &Arc<App>, open: &Arc<()>) {
+    if Arc::strong_count(open) > app.settings.max_connections() {
+        return;
+    }
+    let (app, slot) = (app.clone(), open.clone());
+    std::thread::spawn(move || {
+        handle(&app, &stream);
+        drop(slot);
+    });
+}
+
+fn handle(app: &App, stream: &TcpStream) {
+    let reply = match http::read_request(stream, &app.settings) {
+        Ok(request) => route(app, &request),
+        Err(Rejected::Malformed) => failure(400, "malformed request"),
+        Err(Rejected::TooLarge) => failure(413, "request too large"),
+        Err(Rejected::Gone(error)) => {
+            tracing::debug!(%error, "web: no request");
+            return;
+        }
+    };
+    let reply = reply
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "no-referrer");
+    if let Err(error) = http::respond(stream, reply, &app.settings) {
+        tracing::debug!(%error, "web: client went away");
+    }
+}
+
+fn route(app: &App, request: &Request) -> Reply {
+    let (path, query) = request.url.split_once('?').unwrap_or((&request.url, ""));
+    if path.starts_with("/api/") && !is_authorized(app, request) {
+        return failure(401, "missing or invalid token");
+    }
+    match (request.method.as_str(), path) {
+        ("GET", "/healthz") => json(200, &serde_json::json!({"ok": true})),
+        ("GET", "/auth") => pair_by_link(app, request, query),
+        ("POST", "/auth") => pair_by_form(app, request),
+        ("GET", "/api/agents") => agent_list(app, request),
+        ("GET", _) if path.starts_with("/api/agents/") => agent_output(app, request, path, query),
+        ("GET", _) => asset(path),
+        _ => failure(404, "not found"),
+    }
+}
+
+fn is_authorized(app: &App, request: &Request) -> bool {
+    app.token
+        .authorizes(request.header("Authorization"), request.header("Cookie"))
+}
+
+fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value)
+}
+
+fn json<T: Serialize>(status: u16, value: &T) -> Reply {
+    let body = serde_json::to_vec(value).expect("response types serialize");
+    Reply::new(status, body)
+        .with_header("Content-Type", "application/json")
+        .with_header("Cache-Control", "no-store")
+}
+
+fn failure(status: u16, message: &str) -> Reply {
+    json(status, &serde_json::json!({"error": message}))
+}
+
+fn session_cookie(app: &App, request: &Request) -> String {
+    let https = request.header("X-Forwarded-Proto") == Some("https");
+    app.token.set_cookie_header(https)
+}
+
+fn pair_by_link(app: &App, request: &Request, query: &str) -> Reply {
+    if !query_param(query, "token").is_some_and(|t| app.token.verify(t)) {
+        return failure(401, "missing or invalid token");
+    }
+    Reply::new(303, Vec::new())
+        .with_header("Location", "/")
+        .with_header("Cache-Control", "no-store")
+        .with_header("Set-Cookie", session_cookie(app, request))
+}
+
+#[derive(serde::Deserialize)]
+struct PairRequest {
+    token: String,
+}
+
+fn pair_by_form(app: &App, request: &Request) -> Reply {
+    let Ok(pair) = serde_json::from_slice::<PairRequest>(&request.body) else {
+        return failure(400, "expected {\"token\": \"...\"}");
+    };
+    if !app.token.verify(&pair.token) {
+        return failure(401, "missing or invalid token");
+    }
+    json(200, &serde_json::json!({"ok": true}))
+        .with_header("Set-Cookie", session_cookie(app, request))
+}
+
+fn versioned<T: Serialize, V: Serialize>(request: &Request, value: &T, version: &V) -> Reply {
+    let bytes = serde_json::to_vec(version).expect("response types serialize");
+    let hash: String = Sha256::digest(&bytes)[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let etag = format!("\"{hash}\"");
+    let reply = if request.header("If-None-Match") == Some(etag.as_str()) {
+        Reply::new(304, Vec::new()).with_header("Cache-Control", "no-store")
+    } else {
+        json(200, value)
+    };
+    reply.with_header("ETag", etag.as_str())
+}
+
+fn unavailable(error: anyhow::Error) -> Reply {
+    tracing::warn!(error = %format!("{error:#}"), "web: failed to read agents");
+    failure(503, &format!("{error:#}"))
+}
+
+fn agent_list(app: &App, request: &Request) -> Reply {
+    let list = match app.agents.list() {
+        Ok(list) => list,
+        Err(error) => return unavailable(error),
+    };
+    versioned(request, &list, &list.without_clock())
+}
+
+fn agent_output(app: &App, request: &Request, path: &str, query: &str) -> Reply {
+    let Some(segment) = path
+        .strip_prefix("/api/agents/")
+        .and_then(|rest| rest.strip_suffix("/output"))
+    else {
+        return failure(404, "not found");
+    };
+    let Ok(pane_id) = percent_decode_str(segment).decode_utf8() else {
+        return failure(400, "bad pane id encoding");
+    };
+    let requested = query_param(query, "lines").and_then(|n| n.parse().ok());
+    let lines = app.settings.output_lines(requested);
+    match app.agents.output(&pane_id, lines) {
+        Ok(Some(output)) => versioned(request, &output, &output),
+        Ok(None) => failure(404, "no such agent"),
+        Err(error) => unavailable(error),
+    }
+}
+
+fn asset(path: &str) -> Reply {
+    let Some(asset) = assets::find(path) else {
+        return failure(404, "not found");
+    };
+    Reply::new(200, asset.body.to_vec())
+        .with_header("Content-Type", asset.content_type)
+        .with_header("Cache-Control", "no-cache")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::web::agents::{AgentListResponse, AgentOutputResponse};
+
+    struct FakeAgents;
+
+    impl AgentSource for FakeAgents {
+        fn list(&self) -> Result<AgentListResponse> {
+            Ok(AgentListResponse {
+                generated_at: 1,
+                agents: Vec::new(),
+            })
+        }
+
+        fn output(&self, pane_id: &str, lines: u16) -> Result<Option<AgentOutputResponse>> {
+            Ok((pane_id == "%42").then(|| AgentOutputResponse {
+                pane_id: pane_id.to_string(),
+                status: "waiting",
+                waiting_reason: None,
+                output: format!("lines={lines}"),
+                dialog: None,
+            }))
+        }
+    }
+
+    struct Running {
+        port: u16,
+        token: String,
+    }
+
+    impl Running {
+        fn start() -> Self {
+            Self::with(WebConfig::default())
+        }
+
+        fn with(settings: WebConfig) -> Self {
+            let listener = bind(0).unwrap();
+            let token = SessionToken::generate().unwrap();
+            let running = Self {
+                port: local_port(&listener).unwrap(),
+                token: token.expose().to_string(),
+            };
+            let app = App {
+                token,
+                agents: Box::new(FakeAgents),
+                settings,
+            };
+            spawn(listener, Arc::new(app));
+            running
+        }
+
+        fn connect(&self) -> TcpStream {
+            TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).unwrap()
+        }
+
+        fn send(&self, method: &str, path: &str, headers: &str, body: &str) -> String {
+            let mut stream = self.connect();
+            write!(
+                stream,
+                "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            let mut reply = Vec::new();
+            stream.read_to_end(&mut reply).unwrap();
+            String::from_utf8_lossy(&reply).into_owned()
+        }
+
+        fn get(&self, path: &str) -> String {
+            let bearer = format!("Authorization: Bearer {}\r\n", self.token);
+            self.send("GET", path, &bearer, "")
+        }
+    }
+
+    fn status(reply: &str) -> &str {
+        reply.split(' ').nth(1).unwrap_or_default()
+    }
+
+    fn header_value<'a>(reply: &'a str, name: &str) -> &'a str {
+        reply
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .filter_map(|line| line.split_once(": "))
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map_or("", |(_, value)| value)
+    }
+
+    #[test]
+    fn listens_on_loopback_only() {
+        let listener = bind(0).unwrap();
+
+        assert!(listener.local_addr().unwrap().ip().is_loopback());
+    }
+
+    #[test]
+    fn a_huge_content_length_is_refused_and_the_server_survives() {
+        let server = Running::start();
+        let mut stream = server.connect();
+        write!(
+            stream,
+            "GET /healthz HTTP/1.1\r\nContent-Length: 1000000000000000\r\n\r\n"
+        )
+        .unwrap();
+        stream.shutdown(Shutdown::Write).unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+
+        assert_eq!(status(&reply), "413");
+        assert_eq!(status(&server.send("GET", "/healthz", "", "")), "200");
+    }
+
+    #[test]
+    fn unfinished_requests_neither_block_others_nor_stay_open() {
+        let server = Running::with(WebConfig {
+            request_timeout_secs: Some(1),
+            ..WebConfig::default()
+        });
+        let mut stalled: Vec<TcpStream> = (0..8)
+            .map(|_| {
+                let mut stream = server.connect();
+                write!(stream, "POST /auth HTTP/1.1\r\nContent-Length: 100\r\n\r\n").unwrap();
+                stream
+            })
+            .collect();
+        let started = Instant::now();
+
+        assert_eq!(status(&server.send("GET", "/healthz", "", "")), "200");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let mut rest = Vec::new();
+        stalled[0].read_to_end(&mut rest).unwrap();
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn oversized_headers_and_chunked_bodies_are_refused() {
+        let server = Running::start();
+        let huge = format!("X-Big: {}\r\n", "x".repeat(20_000));
+
+        assert_eq!(status(&server.send("GET", "/healthz", &huge, "")), "413");
+        let chunked = server.send("POST", "/auth", "Transfer-Encoding: chunked\r\n", "");
+        assert_eq!(status(&chunked), "400");
+    }
+
+    #[test]
+    fn serves_the_shell_without_a_token() {
+        let server = Running::start();
+        let cases = [
+            ("/", "text/html"),
+            ("/app.css", "text/css"),
+            ("/app.js", "text/javascript"),
+            ("/manifest.webmanifest", "application/manifest+json"),
+            ("/sw.js", "text/javascript"),
+            ("/icon-192.png", "image/png"),
+            ("/icon-512.png", "image/png"),
+            ("/healthz", "application/json"),
+        ];
+        for (path, content_type) in cases {
+            let reply = server.send("GET", path, "", "");
+
+            assert_eq!(status(&reply), "200", "{path}");
+            assert!(
+                header_value(&reply, "Content-Type").starts_with(content_type),
+                "{path}"
+            );
+            assert_eq!(header_value(&reply, "X-Content-Type-Options"), "nosniff");
+        }
+        assert_eq!(status(&server.send("GET", "/nope", "", "")), "404");
+    }
+
+    #[test]
+    fn every_api_route_requires_the_token() {
+        let server = Running::start();
+        for path in ["/api/agents", "/api/agents/%2542/output", "/api/other"] {
+            let reply = server.send("GET", path, "Authorization: Bearer wrong\r\n", "");
+
+            assert_eq!(status(&reply), "401", "{path}");
+        }
+        assert_eq!(status(&server.send("POST", "/api/agents", "", "")), "401");
+    }
+
+    #[test]
+    fn pairing_link_sets_a_cookie_and_redirects() {
+        let server = Running::start();
+        let path = format!("/auth?token={}", server.token);
+
+        let plain = server.send("GET", &path, "", "");
+        let proxied = server.send("GET", &path, "X-Forwarded-Proto: https\r\n", "");
+
+        assert_eq!(status(&plain), "303");
+        assert_eq!(header_value(&plain, "Location"), "/");
+        assert_eq!(header_value(&plain, "Cache-Control"), "no-store");
+        let cookie = header_value(&plain, "Set-Cookie");
+        assert!(cookie.contains("HttpOnly; SameSite=Strict; Path=/"));
+        assert!(!cookie.contains("Secure"));
+        assert!(header_value(&proxied, "Set-Cookie").contains("Secure"));
+
+        let session = format!("Cookie: {}\r\n", cookie.split(';').next().unwrap());
+        assert_eq!(
+            status(&server.send("GET", "/api/agents", &session, "")),
+            "200"
+        );
+        assert_eq!(
+            status(&server.send("GET", "/auth?token=wrong", "", "")),
+            "401"
+        );
+    }
+
+    #[test]
+    fn pairing_form_checks_the_token_and_the_body_size() {
+        let server = Running::start();
+        let right = format!(r#"{{"token":"{}"}}"#, server.token);
+        let huge = "x".repeat(WebConfig::default().max_body_bytes() as usize + 1);
+
+        let reply = server.send("POST", "/auth", "", &right);
+
+        assert_eq!(status(&reply), "200");
+        assert!(!header_value(&reply, "Set-Cookie").is_empty());
+        assert_eq!(
+            status(&server.send("POST", "/auth", "", r#"{"token":"no"}"#)),
+            "401"
+        );
+        assert_eq!(status(&server.send("POST", "/auth", "", "junk")), "400");
+        assert_eq!(status(&server.send("POST", "/auth", "", &huge)), "413");
+    }
+
+    #[test]
+    fn unchanged_agent_list_answers_304() {
+        let server = Running::start();
+        let first = server.get("/api/agents");
+        let etag = header_value(&first, "ETag");
+        let headers = format!(
+            "Authorization: Bearer {}\r\nIf-None-Match: {etag}\r\n",
+            server.token
+        );
+
+        assert_eq!(status(&first), "200");
+        assert_eq!(
+            status(&server.send("GET", "/api/agents", &headers, "")),
+            "304"
+        );
+    }
+
+    #[test]
+    fn output_decodes_pane_ids_and_clamps_lines() {
+        let server = Running::start();
+        let cases = [
+            ("/api/agents/%2542/output", "lines=200"),
+            ("/api/agents/%2542/output?lines=0", "lines=1\""),
+            ("/api/agents/%2542/output?lines=999999", "lines=1000"),
+        ];
+        for (path, expected) in cases {
+            let reply = server.get(path);
+
+            assert_eq!(status(&reply), "200", "{path}");
+            assert!(reply.contains(expected), "{path}");
+        }
+        assert_eq!(status(&server.get("/api/agents/%257/output")), "404");
+        assert_eq!(status(&server.get("/api/agents/%FF/output")), "400");
+    }
+}

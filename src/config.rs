@@ -1576,6 +1576,9 @@ pub struct Config {
     #[serde(default)]
     pub notifications: NotificationsConfig,
 
+    #[serde(default)]
+    pub web: crate::web::WebConfig,
+
     /// Per-project opt-in to launch agents with their skip-permissions flag.
     /// Project-only: ignored when set in global config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4288,6 +4291,7 @@ impl Config {
             );
         }
         merged.notifications = self.notifications;
+        merged.web = project.web.or(self.web);
 
         // Global codemaxxing ON wins; otherwise the project decides.
         merged.codemaxxing = if self.codemaxxing == Some(true) {

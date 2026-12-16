@@ -39,6 +39,7 @@ mod tmux_style;
 mod turn_end;
 mod ui;
 mod util;
+mod web;
 mod workflow;
 mod xdg;
 

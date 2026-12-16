@@ -1,12 +1,17 @@
 use anyhow::{Result, anyhow};
 use console::strip_ansi_codes;
 
-use crate::multiplexer::{create_backend, detect_backend};
+use crate::multiplexer::{Multiplexer, create_backend, detect_backend};
 use crate::workflow::{self, AgentTarget};
 
 pub fn run(name: &str, lines: u16) -> Result<()> {
     let mux = create_backend(detect_backend());
-    let output = match workflow::resolve_agent_target(name, mux.as_ref())? {
+    print!("{}", capture_output(mux.as_ref(), name, lines)?);
+    Ok(())
+}
+
+pub(crate) fn capture_output(mux: &dyn Multiplexer, name: &str, lines: u16) -> Result<String> {
+    let output = match workflow::resolve_agent_target(name, mux)? {
         AgentTarget::Remote { record, pane } => {
             let config = crate::config::Config::load(None).unwrap_or_default();
             crate::remote::agents::capture(&config, &record, pane, lines)?
@@ -33,9 +38,8 @@ pub fn run(name: &str, lines: u16) -> Result<()> {
         .rev()
         .collect();
     let start = trimmed.len().saturating_sub(lines as usize);
-    for line in &trimmed[start..] {
-        println!("{line}");
-    }
-
-    Ok(())
+    Ok(trimmed[start..]
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect())
 }
