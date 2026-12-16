@@ -153,6 +153,17 @@ pub fn get_current_branch_in(workdir: &Path) -> Result<String> {
     Ok(get_workspace_bookmark_in(workdir).unwrap_or_default())
 }
 
+/// The remote branch a bare `git push` updates, without the remote's name.
+pub fn get_push_branch_in(workdir: &Path) -> Option<String> {
+    let target = Cmd::new("git")
+        .workdir(workdir)
+        .args(&["rev-parse", "--abbrev-ref", "@{push}"])
+        .run_and_capture_stdout()
+        .ok()?;
+    let (_remote, branch) = target.split_once('/')?;
+    Some(branch.to_string())
+}
+
 /// The recorded jj bookmark of a workmux-managed workspace, if any.
 pub fn get_workspace_bookmark_in(workdir: &Path) -> Option<String> {
     let root = super::get_repo_root_in(Some(workdir)).ok()?;

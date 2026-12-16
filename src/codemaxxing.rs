@@ -3,17 +3,112 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::agent_setup::{StatusCheck, claude};
-use crate::config;
+use crate::command::set_window_status::HookInput;
+use crate::config::{self, DenyRule};
 use crate::git;
 use crate::multiplexer::{AgentPane, Multiplexer};
 use crate::state::StateStore;
+
+pub mod deny;
 
 pub const HOOK_ALLOW_JSON: &str = r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#;
 
 pub const HOOK_MISSING_HINT: &str = "Claude live switch needs the workmux hook: run workmux setup --hooks, then restart running agents once";
 
-pub fn hook_response(enabled: bool) -> Option<String> {
-    enabled.then(|| HOOK_ALLOW_JSON.to_string())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HookGate {
+    pub auto_approve: bool,
+    pub guarded: bool,
+}
+
+pub fn gate_for_pane(mux: &dyn Multiplexer, pane_id: &str, cwd: &Path) -> HookGate {
+    let auto_approve = enabled_for_pane(mux, pane_id, cwd);
+    HookGate {
+        auto_approve,
+        guarded: auto_approve || mux.pane_codemaxxing(pane_id),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookAnswer {
+    pub json: String,
+    pub denial: Option<String>,
+}
+
+pub(crate) fn hook_response(
+    gate: HookGate,
+    hook: Option<&HookInput>,
+    cwd: &Path,
+    rules: impl FnOnce() -> Result<Vec<DenyRule>>,
+) -> Option<HookAnswer> {
+    if !gate.guarded {
+        return None;
+    }
+    let permission_request = hook.and_then(HookInput::event) == Some("PermissionRequest");
+    if let Some(reason) = refusal_reason(hook, cwd, rules) {
+        return Some(deny_answer(
+            permission_request,
+            format!("workmux deny: {reason}"),
+        ));
+    }
+    (permission_request && gate.auto_approve).then(|| HookAnswer {
+        json: HOOK_ALLOW_JSON.to_string(),
+        denial: None,
+    })
+}
+
+fn refusal_reason(
+    hook: Option<&HookInput>,
+    cwd: &Path,
+    rules: impl FnOnce() -> Result<Vec<DenyRule>>,
+) -> Option<String> {
+    let Some((tool, input)) = hook.and_then(HookInput::tool_call) else {
+        return Some("unreadable-request".to_string());
+    };
+    let verdict = rules().and_then(|rules| {
+        if let Some(rule) = deny::matching_rule(&rules, tool, input)? {
+            return Ok(Some(rule));
+        }
+        let command = input.get("command").and_then(serde_json::Value::as_str);
+        if let Some(command) = command
+            && deny::pushes_current_branch(command)
+            && (deny::moves_before_push(command) || on_default_branch(cwd)?)
+        {
+            return Ok(Some("git-push-default-branch".to_string()));
+        }
+        Ok(None)
+    });
+    verdict.unwrap_or_else(|error| Some(format!("invalid-config: {error:#}")))
+}
+
+/// Whether a push that names no branch can land on the default branch. The
+/// upstream counts too: `push.default=upstream` sends a feature branch there.
+fn on_default_branch(cwd: &Path) -> Result<bool> {
+    let current = git::get_current_branch_in(cwd)?;
+    let default = git::get_default_branch_in(Some(cwd)).ok();
+    let is_default =
+        |name: &str| deny::FALLBACK_BRANCHES.contains(&name) || default.as_deref() == Some(name);
+    Ok(is_default(&current) || git::get_push_branch_in(cwd).is_some_and(|name| is_default(&name)))
+}
+
+fn deny_answer(permission_request: bool, message: String) -> HookAnswer {
+    let specific = if permission_request {
+        serde_json::json!({
+            "hookEventName": "PermissionRequest",
+            "decision": {"behavior": "deny", "message": message},
+        })
+    } else {
+        serde_json::json!({
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": message,
+        })
+    };
+    HookAnswer {
+        json: serde_json::json!({"hookSpecificOutput": specific, "systemMessage": message})
+            .to_string(),
+        denial: Some(message),
+    }
 }
 
 pub fn hook_installed() -> bool {
@@ -272,12 +367,104 @@ mod tests {
         mux
     }
 
+    const ON: HookGate = HookGate {
+        auto_approve: true,
+        guarded: true,
+    };
+    const BYPASS: HookGate = HookGate {
+        auto_approve: false,
+        guarded: true,
+    };
+    const OFF: HookGate = HookGate {
+        auto_approve: false,
+        guarded: false,
+    };
+
+    fn call(event: &str, command: &str) -> HookInput {
+        serde_json::from_value(serde_json::json!({
+            "hook_event_name": event,
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        }))
+        .unwrap()
+    }
+
+    fn answer(gate: HookGate, hook: Option<&HookInput>) -> Option<HookAnswer> {
+        hook_response(gate, hook, Path::new("/nowhere"), || {
+            Ok(deny::default_rules(&["main".to_string()]))
+        })
+    }
+
+    fn json_of(answer: Option<HookAnswer>) -> serde_json::Value {
+        serde_json::from_str(&answer.unwrap().json).unwrap()
+    }
+
     #[test]
-    fn hook_answer_is_exact_allow_json_or_nothing() {
-        assert_eq!(hook_response(true).as_deref(), Some(HOOK_ALLOW_JSON));
-        assert_eq!(hook_response(false), None);
-        let value: serde_json::Value = serde_json::from_str(HOOK_ALLOW_JSON).unwrap();
-        assert_eq!(value["hookSpecificOutput"]["decision"]["behavior"], "allow");
+    fn unmatched_permission_requests_are_allowed_only_under_codemaxxing() {
+        let hook = call("PermissionRequest", "cargo test");
+        assert_eq!(answer(ON, Some(&hook)).unwrap().json, HOOK_ALLOW_JSON);
+        assert_eq!(answer(BYPASS, Some(&hook)), None);
+        assert_eq!(answer(OFF, Some(&hook)), None);
+        assert_eq!(answer(ON, Some(&call("PreToolUse", "cargo test"))), None);
+    }
+
+    #[test]
+    fn matched_calls_are_denied_with_the_rule_name() {
+        let request = call("PermissionRequest", "npm publish");
+        let value = json_of(answer(ON, Some(&request)));
+        let decision = &value["hookSpecificOutput"]["decision"];
+        assert_eq!(decision["behavior"], "deny");
+        assert_eq!(decision["message"], "workmux deny: npm-publish");
+        assert_eq!(value["systemMessage"], "workmux deny: npm-publish");
+
+        let pre = call("PreToolUse", "npm publish");
+        let value = json_of(answer(BYPASS, Some(&pre)));
+        assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(answer(OFF, Some(&pre)), None);
+    }
+
+    #[test]
+    fn a_pane_launched_with_the_skip_flag_is_guarded() {
+        let mux = owned_mux();
+        mux.set_pane_codemaxxing("%1", true).unwrap();
+        assert!(gate_for_pane(&mux, "%1", Path::new("/nowhere")).guarded);
+    }
+
+    #[test]
+    fn a_bare_push_to_an_upstream_default_branch_is_denied() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&["remote", "add", "origin", "."]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["checkout", "-q", "-b", "feat/x"]);
+        assert!(!on_default_branch(dir.path()).unwrap());
+        git(&["config", "push.default", "upstream"]);
+        git(&["branch", "-q", "--set-upstream-to=origin/main"]);
+        assert!(on_default_branch(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn unchecked_calls_are_denied() {
+        let denial = |answer: Option<HookAnswer>| answer.unwrap().denial.unwrap();
+        assert_eq!(denial(answer(ON, None)), "workmux deny: unreadable-request");
+        let hook = call("PermissionRequest", "ls");
+        let broken = hook_response(ON, Some(&hook), Path::new("/nowhere"), || {
+            anyhow::bail!("deny rule 'x' has no pattern")
+        });
+        assert_eq!(
+            denial(broken),
+            "workmux deny: invalid-config: deny rule 'x' has no pattern"
+        );
     }
 
     #[test]

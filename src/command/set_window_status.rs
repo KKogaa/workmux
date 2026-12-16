@@ -419,6 +419,12 @@ fn status_backend_candidates_for(
 
 #[derive(Deserialize)]
 pub(crate) struct HookInput {
+    #[serde(default, deserialize_with = "lenient_string")]
+    hook_event_name: Option<String>,
+    #[serde(default, deserialize_with = "lenient_string")]
+    tool_name: Option<String>,
+    #[serde(default)]
+    tool_input: Option<serde_json::Value>,
     session_id: Option<String>,
     /// Working directory Claude Code reports for the hook.
     #[serde(default, deserialize_with = "lenient_string")]
@@ -465,6 +471,14 @@ where
 }
 
 impl HookInput {
+    pub(crate) fn event(&self) -> Option<&str> {
+        self.hook_event_name.as_deref()
+    }
+
+    pub(crate) fn tool_call(&self) -> Option<(&str, &serde_json::Value)> {
+        Some((self.tool_name.as_deref()?, self.tool_input.as_ref()?))
+    }
+
     pub(crate) fn cwd(&self) -> Option<&str> {
         self.cwd.as_deref().filter(|value| !value.is_empty())
     }
@@ -1472,6 +1486,9 @@ mod tests {
         let agents = vec![agent_state("%1", 100, "session-old")];
         let panes = HashMap::from([("%1".to_string(), live_pane(100, "claude"))]);
         let hook = HookInput {
+            hook_event_name: None,
+            tool_name: None,
+            tool_input: None,
             cwd: None,
             last_assistant_message: None,
             session_id: Some("session-new".to_string()),
@@ -1493,6 +1510,9 @@ mod tests {
         ));
 
         let unrelated = HookInput {
+            hook_event_name: None,
+            tool_name: None,
+            tool_input: None,
             cwd: None,
             last_assistant_message: None,
             session_id: Some("unrelated-session".to_string()),
