@@ -4,6 +4,7 @@ use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
 use crate::codemaxxing::{self, ApplyReport, Scope, deny};
+use crate::codemaxxing_audit::{Guards, Report, System};
 use crate::command::orchestrator;
 use crate::command::set_window_status::{HookInput, read_hook_input, run_for_status_target};
 use crate::config::{self, Config};
@@ -31,6 +32,13 @@ pub enum CodemaxxingAction {
     Off,
     /// Show whether codemaxxing is enabled for the current project (or an orchestrator)
     Status,
+    /// List the credentials and deploy access a codemaxxed worker would inherit.
+    /// Fails when something is exposed and not in `codemaxxing.accept`
+    Audit {
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Claude PreToolUse and PermissionRequest hook: deny hard stops, approve the rest under codemaxxing
     #[command(hide = true)]
     Hook,
@@ -40,6 +48,12 @@ pub fn run(args: CodemaxxingArgs) -> Result<()> {
     let action = args.action.unwrap_or(CodemaxxingAction::Status);
     if action == CodemaxxingAction::Hook {
         return run_hook();
+    }
+    if let CodemaxxingAction::Audit { json } = action {
+        if args.global || args.orchestrator.is_some() {
+            bail!("audit takes neither --global nor --orchestrator");
+        }
+        return run_audit(json);
     }
     if args.global {
         return run_global(action);
@@ -52,7 +66,42 @@ pub fn run(args: CodemaxxingArgs) -> Result<()> {
     match action {
         CodemaxxingAction::On => run_set(&cwd, true),
         CodemaxxingAction::Off => run_set(&cwd, false),
-        CodemaxxingAction::Status | CodemaxxingAction::Hook => run_status(&cwd),
+        _ => run_status(&cwd),
+    }
+}
+
+fn run_audit(json: bool) -> Result<()> {
+    let system = System::current()?;
+    let accept = config::codemaxxing_accept(&system.cwd)?;
+    let report = system.audit(&Guards::none(), &accept)?;
+    if json {
+        println!("{}", serde_json::to_string(&report)?);
+    } else {
+        print_audit(&report, &accept);
+    }
+    if report.exposed > 0 {
+        bail!(
+            "{} exposed item(s) not listed in codemaxxing.accept",
+            report.exposed
+        );
+    }
+    Ok(())
+}
+
+fn print_audit(report: &Report, accept: &[String]) {
+    if report.items.is_empty() {
+        println!("Nothing exposed.");
+    }
+    for item in &report.items {
+        let accepted = if item.is_accepted(accept) {
+            " (accepted)"
+        } else {
+            ""
+        };
+        println!(
+            "{:<16}  {:<7}  {}{accepted}",
+            item.status, item.kind, item.name
+        );
     }
 }
 
@@ -136,7 +185,7 @@ fn run_global(action: CodemaxxingAction) -> Result<()> {
             }
             print_apply_report_if_running(Some(Scope::Global), enabled);
         }
-        CodemaxxingAction::Status | CodemaxxingAction::Hook => {
+        _ => {
             if config::global_codemaxxing_enabled() {
                 println!("⚡ Codemaxxing is ON globally");
             } else {
@@ -180,7 +229,7 @@ fn run_orchestrator(action: CodemaxxingAction, name: Option<&str>) -> Result<()>
                 print_apply_report(mux.as_ref(), Scope::Orchestrator(id), false);
             }
         }
-        CodemaxxingAction::Status | CodemaxxingAction::Hook => {
+        _ => {
             let enabled = mux
                 .pane_orchestrator_id(&target.pane_id)
                 .is_some_and(|id| mux.codemaxxing_orchestrator_ids().contains(&id));
