@@ -17,7 +17,7 @@ workmux costs [--by run|task|project|agent|model|effort] [--window 30d] [--json]
 | `--window <window>` | Select `5h`, `24h`, `7d`, `30d` (default), or `all`                             |
 | `--json`            | Print machine-readable output                                                   |
 
-Agent runs are recorded when workmux creates a worktree and retained in the workmux state directory after the worktree is removed. When `costs.command` is configured, workmux runs it to retrieve usage and cost data and joins entries to runs by working directory and, when available, activity timestamps.
+Agent runs are recorded when workmux creates a worktree and retained in the workmux state directory after the worktree is removed. A run whose worktree is deleted by other means is ended the next time the ledger is read, and marked `end_source: "reconciled"`. When `costs.command` is configured, workmux runs it to retrieve usage and cost data and joins entries to runs by working directory and, when available, activity timestamps.
 
 Configure a compatible cost source in `.workmux.yaml` or the global config:
 

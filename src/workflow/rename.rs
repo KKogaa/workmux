@@ -172,6 +172,7 @@ pub fn rename(
     }
     if new_handle != old_handle {
         info!(from = %old_path.display(), to = %new_path.display(), "rename:worktree moved");
+        crate::costs::record_worktree_move_best_effort(&old_canonical, &new_path);
     }
 
     // 12. Execute: git branch rename

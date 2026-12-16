@@ -20,6 +20,7 @@ pub use ledger::{
     RunLedger, RunRecord, RunStartInput, canonical_ledger_path, default_fleet_route_path,
     new_run_id, now_unix_secs, record_run_end_at_best_effort, record_run_end_best_effort,
     record_run_start_best_effort, record_run_status_at_best_effort,
+    record_worktree_move_best_effort,
 };
 pub use parse::RunMetaOverrides;
 pub use source::{CostReport, CostWindow, run_cost_command};
@@ -35,6 +36,7 @@ pub fn load_ledger_with_backfill() -> anyhow::Result<Vec<RunRecord>> {
     };
     let fleet_path = default_fleet_route_path();
     ledger.backfill_once(&live_agents, fleet_path.as_deref())?;
+    ledger.reconcile(now_unix_secs())?;
     ledger.load()
 }
 

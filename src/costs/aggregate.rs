@@ -877,6 +877,7 @@ mod tests {
             started_at,
             ended_at,
             last_status: Some("done".into()),
+            end_source: None,
         }
     }
 
