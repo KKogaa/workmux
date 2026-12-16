@@ -27,6 +27,8 @@ The buttons above it press one key:
 | `Esc`    | Escape.                                                                                        |
 | `Ctrl-C` | Ctrl-C.                                                                                        |
 
+`Yes` and `No` answer only the dialog the page showed you. If it has changed since, nothing is sent.
+
 Dialogs are read only for local Claude Code and Antigravity agents. For other agents, check the output before you press `Yes`. A remote agent with no local pane takes prompts but no keys.
 
 ## Options
@@ -47,17 +49,19 @@ web:
 
 The server's limits can be changed in the same section:
 
-| Key                    | Default | Limit                                   |
-| ---------------------- | ------- | --------------------------------------- |
-| `max_connections`      | `64`    | Connections served at once.             |
-| `request_timeout_secs` | `5`     | Time to receive a whole request.        |
-| `command_timeout_secs` | `15`    | Time for one `tailscale` command.       |
-| `max_header_bytes`     | `16384` | Request line and headers.               |
-| `max_body_bytes`       | `4096`  | Request body, other than a prompt.      |
-| `max_prompt_bytes`     | `65536` | Request body of a prompt.               |
-| `output_lines`         | `200`   | Lines of agent output shown.            |
-| `max_output_lines`     | `1000`  | Most lines a client may ask for.        |
-| `max_blank_lines`      | `2`     | Consecutive blank lines kept in output. |
+| Key                      | Default | Limit                                       |
+| ------------------------ | ------- | ------------------------------------------- |
+| `max_connections`        | `64`    | Connections served at once.                 |
+| `request_timeout_secs`   | `5`     | Time to receive a whole request.            |
+| `command_timeout_secs`   | `15`    | Time for one `tailscale` command.           |
+| `max_header_bytes`       | `16384` | Request line and headers.                   |
+| `max_body_bytes`         | `4096`  | Request body, other than a prompt.          |
+| `max_prompt_bytes`       | `65536` | Request body of a prompt.                   |
+| `refresh_after_input_ms` | `300`   | Wait before re-reading output after a send. |
+| `input_timeout_secs`     | `30`    | Time the page waits for a send or key.      |
+| `output_lines`           | `200`   | Lines of agent output shown.                |
+| `max_output_lines`       | `1000`  | Most lines a client may ask for.            |
+| `max_blank_lines`        | `2`     | Consecutive blank lines kept in output.     |
 
 ## Tailscale setup
 

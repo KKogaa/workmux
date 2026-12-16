@@ -6,7 +6,7 @@ use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::agents::{AgentSource, KeyOutcome, WebKey};
+use super::agents::{AgentSource, KeyOutcome, SeenDialog, WebKey};
 use super::assets;
 use super::auth::{self, SessionToken};
 use super::http::{self, Rejected, Reply, Request};
@@ -225,6 +225,7 @@ struct SendPromptRequest {
 #[derive(serde::Deserialize)]
 struct SendKeyRequest {
     key: WebKey,
+    dialog: Option<SeenDialog>,
 }
 
 fn send_prompt(app: &App, pane_id: &str, body: &[u8]) -> Reply {
@@ -246,7 +247,8 @@ fn send_key(app: &App, pane_id: &str, body: &[u8]) -> Reply {
     let Ok(request) = serde_json::from_slice::<SendKeyRequest>(body) else {
         return failure(400, "unknown key");
     };
-    match app.agents.send_key(pane_id, request.key) {
+    let seen = request.dialog.as_ref();
+    match app.agents.send_key(pane_id, request.key, seen) {
         Ok(KeyOutcome::Sent(keys)) => json(
             200,
             &serde_json::json!({"ok": true, "sent": keys.join(" ")}),
@@ -284,7 +286,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::web::agents::{AgentListResponse, AgentOutputResponse};
+    use crate::web::agents::{AgentListResponse, AgentOutputResponse, InputTiming};
 
     #[derive(Default)]
     struct FakeAgents {
@@ -312,6 +314,7 @@ mod tests {
                 waiting_reason: None,
                 output: format!("lines={lines}"),
                 dialog: None,
+                input: InputTiming::from(&WebConfig::default()),
             }))
         }
 
@@ -324,7 +327,12 @@ mod tests {
             Ok(pane_id == "%42")
         }
 
-        fn send_key(&self, pane_id: &str, key: WebKey) -> Result<KeyOutcome> {
+        fn send_key(
+            &self,
+            pane_id: &str,
+            key: WebKey,
+            _seen: Option<&SeenDialog>,
+        ) -> Result<KeyOutcome> {
             self.record(format!("{pane_id} {key:?}"));
             Ok(match pane_id {
                 "%42" => KeyOutcome::Sent(vec!["C-c".to_string()]),
@@ -609,13 +617,19 @@ mod tests {
     fn cross_origin_posts_are_refused_before_reaching_an_agent() {
         let server = Running::start();
         let bearer = format!("Authorization: Bearer {}\r\n", server.token);
-        for header in ["Origin: http://evil.example", "Sec-Fetch-Site: cross-site"] {
-            for path in ["/api/agents/%2542/send", "/api/agents/%2542/key"] {
-                let headers = format!("{bearer}{header}\r\n");
-                let reply = server.send("POST", path, &headers, r#"{"text":"hi"}"#);
+        let foreign = "Origin: http://evil.example";
+        let cross_site = "Sec-Fetch-Site: cross-site";
+        let cases = [
+            (foreign, "/api/agents/%2542/send"),
+            (foreign, "/api/agents/%2542/key"),
+            (cross_site, "/api/agents/%2542/send"),
+            (cross_site, "/api/agents/%2542/key"),
+        ];
+        for (header, path) in cases {
+            let headers = format!("{bearer}{header}\r\n");
+            let reply = server.send("POST", path, &headers, r#"{"text":"hi"}"#);
 
-                assert_eq!(status(&reply), "403", "{header} {path}");
-            }
+            assert_eq!(status(&reply), "403", "{header} {path}");
         }
         assert!(server.inputs.lock().unwrap().is_empty());
         let own = format!("{bearer}Origin: http://localhost\r\n");

@@ -18,11 +18,27 @@ use crate::multiplexer::{
 };
 use crate::remote;
 use crate::state::StateStore;
+use crate::web::settings::WebConfig;
 
 #[derive(Serialize, Clone)]
 pub struct AgentListResponse {
     pub generated_at: u64,
     pub agents: Vec<AgentCard>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct InputTiming {
+    pub refresh_after_ms: u64,
+    pub timeout_ms: u64,
+}
+
+impl From<&WebConfig> for InputTiming {
+    fn from(web: &WebConfig) -> Self {
+        Self {
+            refresh_after_ms: web.refresh_after_input_ms(),
+            timeout_ms: web.input_timeout_ms(),
+        }
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -50,6 +66,7 @@ pub struct AgentOutputResponse {
     pub waiting_reason: Option<String>,
     pub output: String,
     pub dialog: Option<DialogInfo>,
+    pub input: InputTiming,
 }
 
 #[derive(Serialize, Clone)]
@@ -104,6 +121,13 @@ pub enum WebKey {
     D9,
 }
 
+/// The dialog the caller was looking at when they answered it.
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SeenDialog {
+    pub question: String,
+    pub detail: Vec<String>,
+}
+
 pub enum KeyOutcome {
     /// The tmux names of the keys pressed.
     Sent(Vec<String>),
@@ -129,7 +153,9 @@ pub trait AgentSource: Send + Sync {
     /// `false` if no listed agent runs in `pane_id`.
     fn send_prompt(&self, pane_id: &str, text: &str) -> Result<bool>;
 
-    fn send_key(&self, pane_id: &str, key: WebKey) -> Result<KeyOutcome>;
+    /// `Yes` and `No` are refused unless `seen` matches the open dialog.
+    fn send_key(&self, pane_id: &str, key: WebKey, seen: Option<&SeenDialog>)
+    -> Result<KeyOutcome>;
 }
 
 pub struct LiveAgents {
@@ -185,6 +211,7 @@ impl AgentSource for LiveAgents {
             waiting_reason: agent.waiting_reason.clone(),
             output: collapse_blank_runs(&output, self.config.web.max_blank_lines()),
             dialog: dialog::read(mux.as_ref(), agent).map(DialogInfo::from),
+            input: InputTiming::from(&self.config.web),
         }))
     }
 
@@ -206,7 +233,12 @@ impl AgentSource for LiveAgents {
         Ok(true)
     }
 
-    fn send_key(&self, pane_id: &str, key: WebKey) -> Result<KeyOutcome> {
+    fn send_key(
+        &self,
+        pane_id: &str,
+        key: WebKey,
+        seen: Option<&SeenDialog>,
+    ) -> Result<KeyOutcome> {
         let mux = create_backend(detect_backend_strict()?);
         let agents = self.load(mux.as_ref())?;
         let Some(agent) = listed(&agents, pane_id) else {
@@ -215,9 +247,14 @@ impl AgentSource for LiveAgents {
         if remote::agents::is_detached(agent) {
             return Ok(KeyOutcome::Detached);
         }
-        let dialog = matches!(key, WebKey::Yes | WebKey::No)
-            .then(|| dialog::read(mux.as_ref(), agent))
-            .flatten();
+        let answers = matches!(key, WebKey::Yes | WebKey::No);
+        let dialog = answers.then(|| dialog::read(mux.as_ref(), agent)).flatten();
+        if answers && !was_seen(dialog.as_ref(), seen) {
+            return Err(AgentError::error(
+                AgentErrorKind::Waiting,
+                format!("the dialog in pane {pane_id} changed; check it and answer again"),
+            ));
+        }
         let keys = key_sequence(key, dialog.as_ref(), is_blocked(agent));
         if mux.requires_focus_for_input() {
             mux.switch_to_pane(&agent.pane_id, Some(&agent.window_name))?;
@@ -233,12 +270,17 @@ fn is_blocked(agent: &AgentPane) -> bool {
     agent.status == Some(AgentStatus::Waiting) && agent.waiting_reason.is_none()
 }
 
+fn was_seen(open: Option<&Dialog>, seen: Option<&SeenDialog>) -> bool {
+    open.map(|dialog| (&dialog.question, &dialog.detail))
+        == seen.map(|dialog| (&dialog.question, &dialog.detail))
+}
+
 fn key_sequence(key: WebKey, dialog: Option<&Dialog>, blocked: bool) -> Vec<String> {
+    if let (WebKey::Yes, Some(dialog)) = (key, dialog) {
+        return vec![dialog.yes_key.clone()];
+    }
     let names: &[&str] = match key {
-        WebKey::Yes => match dialog {
-            Some(dialog) => return vec![dialog.yes_key.clone()],
-            None => &["y", "Enter"],
-        },
+        WebKey::Yes => &["y", "Enter"],
         // Enter would accept a dialog's highlighted option, so never press it
         // to say no to one that could not be read.
         WebKey::No if dialog.is_some() || blocked => &["Escape"],
@@ -496,6 +538,25 @@ mod tests {
 
         assert!(is_blocked(&blocked));
         assert_eq!(key_sequence(WebKey::No, None, true), ["Escape"]);
+    }
+
+    #[test]
+    fn only_the_dialog_on_screen_can_be_answered() {
+        let open = dialog::parse(dialog::tests::CLAUDE_DIALOG).unwrap();
+        let shown = SeenDialog {
+            question: open.question.clone(),
+            detail: open.detail.clone(),
+        };
+        let other = SeenDialog {
+            detail: vec!["rm -rf build".to_string()],
+            ..shown.clone()
+        };
+
+        assert!(was_seen(Some(&open), Some(&shown)));
+        assert!(was_seen(None, None));
+        assert!(!was_seen(Some(&open), Some(&other)));
+        assert!(!was_seen(Some(&open), None));
+        assert!(!was_seen(None, Some(&shown)));
     }
 
     #[test]

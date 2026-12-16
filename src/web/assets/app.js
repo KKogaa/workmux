@@ -1,7 +1,6 @@
 const LIST_MS = 2000;
 const DETAIL_MS = 1500;
 const HIDDEN_MS = 10000;
-const AFTER_INPUT_MS = 300;
 
 const $ = (id) => document.getElementById(id);
 
@@ -13,6 +12,8 @@ const state = {
   listAt: 0,
   etags: new Map(),
   sending: false,
+  input: null,
+  dialog: null,
   draftPane: null,
 };
 
@@ -107,6 +108,7 @@ async function refreshList() {
 }
 
 const renderDialog = (dialog) => {
+  state.dialog = dialog;
   $("dialog").hidden = !dialog;
   $("question").textContent = dialog?.question ?? "";
   $("dialog-detail").textContent = dialog?.detail.join("\n") ?? "";
@@ -115,13 +117,14 @@ const renderDialog = (dialog) => {
 const enableActions = () => {
   const agent = state.list?.agents.find((a) => a.pane_id === paneFromHash());
   const noKeys = agent?.can_send_keys === false;
-  for (const button of $("keys").children) button.disabled = state.sending || noKeys;
-  $("send").disabled = state.sending;
+  const busy = state.sending || !state.input;
+  for (const button of $("keys").children) button.disabled = busy || noKeys;
+  $("send").disabled = busy;
 };
 
 const refreshSoon = () => {
   clearTimeout(state.timer);
-  state.timer = setTimeout(poll, AFTER_INPUT_MS);
+  state.timer = setTimeout(poll, state.input.refresh_after_ms);
 };
 
 async function post(pane, action, payload) {
@@ -134,7 +137,7 @@ async function post(pane, action, payload) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(state.input.timeout_ms),
     });
     if (response.status === 401) {
       unpair();
@@ -166,6 +169,7 @@ async function refreshDetail(pane) {
   $("reason").textContent = body.waiting_reason ?? "";
   $("output").textContent = body.output;
   renderDialog(body.dialog);
+  state.input = body.input;
   enableActions();
   followOutput();
 }
@@ -238,7 +242,7 @@ $("pair-form").addEventListener("submit", async (event) => {
 
 $("keys").addEventListener("click", (event) => {
   const { key } = event.target.dataset;
-  if (key) post(paneFromHash(), "key", { key });
+  if (key) post(paneFromHash(), "key", { key, dialog: state.dialog });
 });
 
 $("composer").addEventListener("submit", async (event) => {
