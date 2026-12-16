@@ -2,6 +2,8 @@
 
 use ratatui::layout::{Constraint, Layout, Rect};
 
+use super::actions::Action;
+use super::app::{App, DashboardTab};
 use crate::config::DashboardLayout;
 
 pub const TABLE_HEADER_HEIGHT: u16 = 1;
@@ -103,6 +105,124 @@ pub(super) fn footer_hints_width(widths: &[u16], keep: &[bool]) -> u16 {
         .filter_map(|(width, keep)| keep.then_some(*width))
         .collect();
     2 + kept.iter().sum::<u16>() + 3 * kept.len().saturating_sub(1) as u16
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FooterToggleTone {
+    Warning,
+    Success,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AgentFooterHint {
+    pub key: &'static str,
+    pub label: String,
+    pub toggle: Option<(bool, FooterToggleTone)>,
+    pub action: Action,
+}
+
+impl AgentFooterHint {
+    fn cmd(key: &'static str, label: impl Into<String>, action: Action) -> Self {
+        Self {
+            key,
+            label: label.into(),
+            toggle: None,
+            action,
+        }
+    }
+
+    fn toggle(
+        key: &'static str,
+        label: &'static str,
+        active: bool,
+        tone: FooterToggleTone,
+        action: Action,
+    ) -> Self {
+        Self {
+            key,
+            label: label.to_string(),
+            toggle: Some((active, tone)),
+            action,
+        }
+    }
+
+    pub(super) fn text(&self) -> String {
+        match self.toggle {
+            Some((active, _)) => {
+                let state = if active { "on" } else { "off" };
+                format!("{} {} ({state})", self.key, self.label)
+            }
+            None => format!("{} {}", self.key, self.label),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct AgentFooterState<'a> {
+    pub can_approve: bool,
+    pub can_merge: bool,
+    pub codemaxxing: bool,
+    pub web_running: bool,
+    pub filter_text: &'a str,
+    pub next_tab: Option<&'static str>,
+}
+
+pub(super) fn agent_footer_hints(app: &App) -> Vec<AgentFooterHint> {
+    let next_tab = app.next_tab_from(DashboardTab::Agents);
+    agent_footer_hints_for(AgentFooterState {
+        can_approve: app.selected_agent_can_approve(),
+        can_merge: app.selected_agent_can_merge(),
+        codemaxxing: app.selection_codemaxxing(),
+        web_running: app.web_running,
+        filter_text: app.filter_text.as_str(),
+        next_tab: (next_tab != DashboardTab::Agents).then(|| next_tab.label()),
+    })
+}
+
+pub(super) fn agent_footer_hints_for(state: AgentFooterState<'_>) -> Vec<AgentFooterHint> {
+    let mut items = vec![AgentFooterHint::cmd("i", "Input", Action::EnterInputMode)];
+    if state.can_approve {
+        items.push(AgentFooterHint::cmd(
+            "a",
+            "Approve",
+            Action::ApproveSelected,
+        ));
+    }
+    if state.can_merge {
+        items.push(AgentFooterHint::cmd("M", "Merge PR", Action::MergePr));
+    }
+    items.extend([
+        AgentFooterHint::cmd("d", "Diff", Action::LoadWipDiff),
+        AgentFooterHint::cmd("o", "PR", Action::OpenPr),
+        AgentFooterHint::cmd("n", "Orchestrator", Action::LaunchOrchestrator),
+        AgentFooterHint::toggle(
+            "C",
+            "Codemaxxing",
+            state.codemaxxing,
+            FooterToggleTone::Warning,
+            Action::ToggleCodemaxxing,
+        ),
+        AgentFooterHint::toggle(
+            "W",
+            "Web",
+            state.web_running,
+            FooterToggleTone::Success,
+            Action::ToggleWebPanel,
+        ),
+        AgentFooterHint::cmd("X", "Kill", Action::KillSelected),
+    ]);
+    if !state.filter_text.is_empty() {
+        items.push(AgentFooterHint::cmd(
+            "/",
+            state.filter_text,
+            Action::EnterFilterMode,
+        ));
+    }
+    if let Some(next_tab) = state.next_tab {
+        items.push(AgentFooterHint::cmd("Tab", next_tab, Action::SwitchTab));
+    }
+    items.push(AgentFooterHint::cmd("q", "Quit", Action::Quit));
+    items
 }
 
 #[cfg(test)]

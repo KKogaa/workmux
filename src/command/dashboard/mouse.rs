@@ -10,8 +10,9 @@ use super::app::{
     ViewMode,
 };
 use super::layout::{
-    FOOTER_HELP_WIDTH, REMOTE_TIP_GUIDE_COLUMNS, REMOTE_TIP_HIDE_COLUMNS, RemoteTipFooter,
-    TABLE_HEADER_HEIGHT, dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
+    AgentFooterHint, FOOTER_HELP_WIDTH, REMOTE_TIP_GUIDE_COLUMNS, REMOTE_TIP_HIDE_COLUMNS,
+    RemoteTipFooter, TABLE_HEADER_HEIGHT, agent_footer_hints, dashboard_content_areas,
+    dashboard_outer_areas, remote_tip_footer,
 };
 use crate::config::DashboardLayout;
 
@@ -663,38 +664,14 @@ fn input_footer_target(start: u16, column: u16, exit_key: &str) -> MouseTarget {
 }
 
 fn agent_footer_items(app: &App) -> Vec<FooterItem> {
-    let codemaxxing = if app.selection_codemaxxing() {
-        "on"
-    } else {
-        "off"
-    };
-    let mut items = vec![
-        FooterItem::action("i Input", Action::EnterInputMode),
-        FooterItem::action("d Diff", Action::LoadWipDiff),
-        FooterItem::action("o PR", Action::OpenPr),
-        FooterItem::action("n Orchestrator", Action::LaunchOrchestrator),
-        FooterItem::action(
-            format!("C Codemaxxing ({codemaxxing})"),
-            Action::ToggleCodemaxxing,
-        ),
-        web_footer_item(app.web_running),
-        FooterItem::action("X Kill", Action::KillSelected),
-    ];
-    if !app.filter_text.is_empty() {
-        items.push(FooterItem::action(
-            format!("/ {}", app.filter_text),
-            Action::EnterFilterMode,
-        ));
-    }
-    let next_tab = app.next_tab_from(DashboardTab::Agents);
-    if next_tab != DashboardTab::Agents {
-        items.push(FooterItem::action(
-            format!("Tab {}", next_tab.label()),
-            Action::SwitchTab,
-        ));
-    }
-    items.push(FooterItem::action("q Quit", Action::Quit));
-    items
+    agent_footer_items_from(agent_footer_hints(app))
+}
+
+fn agent_footer_items_from(hints: Vec<AgentFooterHint>) -> Vec<FooterItem> {
+    hints
+        .into_iter()
+        .map(|hint| FooterItem::action(hint.text(), hint.action))
+        .collect()
 }
 
 fn worktree_footer_items(app: &App) -> Vec<FooterItem> {
@@ -1379,6 +1356,131 @@ mod tests {
         assert_eq!(
             footer_target_at(2, tab_x, &items),
             MouseTarget::Action(Action::SwitchTab)
+        );
+    }
+
+    #[test]
+    fn agent_footer_clicks_hit_approve_merge_and_following_items() {
+        use crate::command::dashboard::layout::{AgentFooterState, agent_footer_hints_for};
+
+        let cases = [
+            (
+                true,
+                true,
+                vec![
+                    ("i Input", Action::EnterInputMode),
+                    ("a Approve", Action::ApproveSelected),
+                    ("M Merge PR", Action::MergePr),
+                    ("d Diff", Action::LoadWipDiff),
+                    ("o PR", Action::OpenPr),
+                    ("n Orchestrator", Action::LaunchOrchestrator),
+                    ("C Codemaxxing (off)", Action::ToggleCodemaxxing),
+                    ("W Web (off)", Action::ToggleWebPanel),
+                    ("X Kill", Action::KillSelected),
+                    ("Tab Worktrees", Action::SwitchTab),
+                    ("q Quit", Action::Quit),
+                ],
+            ),
+            (
+                true,
+                false,
+                vec![
+                    ("i Input", Action::EnterInputMode),
+                    ("a Approve", Action::ApproveSelected),
+                    ("d Diff", Action::LoadWipDiff),
+                    ("o PR", Action::OpenPr),
+                    ("n Orchestrator", Action::LaunchOrchestrator),
+                    ("C Codemaxxing (off)", Action::ToggleCodemaxxing),
+                    ("W Web (off)", Action::ToggleWebPanel),
+                    ("X Kill", Action::KillSelected),
+                    ("Tab Worktrees", Action::SwitchTab),
+                    ("q Quit", Action::Quit),
+                ],
+            ),
+            (
+                false,
+                true,
+                vec![
+                    ("i Input", Action::EnterInputMode),
+                    ("M Merge PR", Action::MergePr),
+                    ("d Diff", Action::LoadWipDiff),
+                    ("o PR", Action::OpenPr),
+                    ("n Orchestrator", Action::LaunchOrchestrator),
+                    ("C Codemaxxing (off)", Action::ToggleCodemaxxing),
+                    ("W Web (off)", Action::ToggleWebPanel),
+                    ("X Kill", Action::KillSelected),
+                    ("Tab Worktrees", Action::SwitchTab),
+                    ("q Quit", Action::Quit),
+                ],
+            ),
+        ];
+
+        for (can_approve, can_merge, expected) in cases {
+            let hints = agent_footer_hints_for(AgentFooterState {
+                can_approve,
+                can_merge,
+                codemaxxing: false,
+                web_running: false,
+                filter_text: "",
+                next_tab: Some("Worktrees"),
+            });
+            let items = agent_footer_items_from(hints);
+            assert_eq!(items.len(), expected.len());
+
+            let mut col = 2u16;
+            for (idx, (expected_text, expected_action)) in expected.iter().enumerate() {
+                assert_eq!(items[idx].text, *expected_text);
+                let width = expected_text.width() as u16;
+                assert_eq!(
+                    footer_target_at(2, col, &items),
+                    MouseTarget::Action(expected_action.clone()),
+                    "start of {expected_text} (approve={can_approve}, merge={can_merge})"
+                );
+                assert_eq!(
+                    footer_target_at(2, col + width - 1, &items),
+                    MouseTarget::Action(expected_action.clone()),
+                    "end of {expected_text} (approve={can_approve}, merge={can_merge})"
+                );
+                if idx + 1 < expected.len() {
+                    assert_eq!(
+                        footer_target_at(2, col + width + 1, &items),
+                        MouseTarget::None,
+                        "separator after {expected_text}"
+                    );
+                }
+                col += width + 3;
+            }
+        }
+    }
+
+    #[test]
+    fn agent_footer_with_tip_hits_approve_and_merge() {
+        use crate::command::dashboard::layout::{AgentFooterState, agent_footer_hints_for};
+
+        let items = agent_footer_items_from(agent_footer_hints_for(AgentFooterState {
+            can_approve: true,
+            can_merge: true,
+            codemaxxing: false,
+            web_running: false,
+            filter_text: "",
+            next_tab: Some("Worktrees"),
+        }));
+        let footer = Rect::new(0, 23, 200, 1);
+
+        let approve_x = 2 + 7 + 3;
+        let merge_x = approve_x + 9 + 3;
+        let diff_x = merge_x + 10 + 3;
+        assert_eq!(
+            agent_footer_target_with_tip(footer, items.clone(), approve_x),
+            MouseTarget::Action(Action::ApproveSelected)
+        );
+        assert_eq!(
+            agent_footer_target_with_tip(footer, items.clone(), merge_x),
+            MouseTarget::Action(Action::MergePr)
+        );
+        assert_eq!(
+            agent_footer_target_with_tip(footer, items, diff_x),
+            MouseTarget::Action(Action::LoadWipDiff)
         );
     }
 }
