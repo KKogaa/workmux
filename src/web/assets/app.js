@@ -1,6 +1,7 @@
 const LIST_MS = 2000;
 const DETAIL_MS = 1500;
 const HIDDEN_MS = 10000;
+const AFTER_INPUT_MS = 300;
 
 const $ = (id) => document.getElementById(id);
 
@@ -11,6 +12,8 @@ const state = {
   list: null,
   listAt: 0,
   etags: new Map(),
+  sending: false,
+  draftPane: null,
 };
 
 const paneFromHash = () => {
@@ -103,6 +106,55 @@ async function refreshList() {
   $("agents").replaceChildren(...agents.map(card));
 }
 
+const renderDialog = (dialog) => {
+  $("dialog").hidden = !dialog;
+  $("question").textContent = dialog?.question ?? "";
+  $("dialog-detail").textContent = dialog?.detail.join("\n") ?? "";
+};
+
+const enableActions = () => {
+  const agent = state.list?.agents.find((a) => a.pane_id === paneFromHash());
+  const noKeys = agent?.can_send_keys === false;
+  for (const button of $("keys").children) button.disabled = state.sending || noKeys;
+  $("send").disabled = state.sending;
+};
+
+const refreshSoon = () => {
+  clearTimeout(state.timer);
+  state.timer = setTimeout(poll, AFTER_INPUT_MS);
+};
+
+async function post(pane, action, payload) {
+  if (state.sending) return false;
+  state.sending = true;
+  enableActions();
+  $("action-error").textContent = "";
+  try {
+    const response = await fetch(`/api/agents/${encodeURIComponent(pane)}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (response.status === 401) {
+      unpair();
+      return false;
+    }
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.error ?? response.statusText);
+    }
+    refreshSoon();
+    return true;
+  } catch (error) {
+    if (pane === paneFromHash()) $("action-error").textContent = error.message;
+    return false;
+  } finally {
+    state.sending = false;
+    enableActions();
+  }
+}
+
 async function refreshDetail(pane) {
   const body = await fetchChanged(`/api/agents/${encodeURIComponent(pane)}/output`);
   if (!body || pane !== paneFromHash()) return;
@@ -113,6 +165,8 @@ async function refreshDetail(pane) {
   $("reason").hidden = !body.waiting_reason;
   $("reason").textContent = body.waiting_reason ?? "";
   $("output").textContent = body.output;
+  renderDialog(body.dialog);
+  enableActions();
   followOutput();
 }
 
@@ -154,6 +208,15 @@ const openViewFresh = () => {
   $("output").textContent = "";
   $("meta").textContent = "";
   $("reason").hidden = true;
+  renderDialog(null);
+  $("action-error").textContent = "";
+  // A draft stays with the agent it was written for.
+  const pane = paneFromHash();
+  if (pane && pane !== state.draftPane) {
+    $("prompt").value = "";
+    state.draftPane = pane;
+  }
+  enableActions();
   poll();
 };
 
@@ -171,6 +234,20 @@ $("pair-form").addEventListener("submit", async (event) => {
   $("pair-input").value = "";
   state.paired = true;
   openViewFresh();
+});
+
+$("keys").addEventListener("click", (event) => {
+  const { key } = event.target.dataset;
+  if (key) post(paneFromHash(), "key", { key });
+});
+
+$("composer").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const pane = paneFromHash();
+  const text = $("prompt").value;
+  if (!text.trim()) return;
+  const sent = await post(pane, "send", { text });
+  if (sent && $("prompt").value === text && state.draftPane === pane) $("prompt").value = "";
 });
 
 $("back").addEventListener("click", () => {
