@@ -199,6 +199,9 @@ pub struct App {
     pub interrupted_pane_ids: std::collections::HashSet<String>,
     /// Pending command palette state (shown in command palette modal)
     pub pending_command_palette: Option<CommandPaletteState>,
+    pub web_panel: Option<super::web_panel::WebPanelModal>,
+    /// Whether the detached web server runs, for the footer
+    pub web_running: bool,
     /// Context actions opened for an agent or worktree row.
     pub pending_row_context: Option<RowContextMenu>,
     /// Last selected row click used to recognize double-click activation.
@@ -350,6 +353,8 @@ impl App {
             remote_tip_counted: false,
             interrupted_pane_ids: std::collections::HashSet::new(),
             pending_command_palette: None,
+            web_panel: None,
+            web_running: false,
             pending_row_context: None,
             last_mouse_row_click: None,
             sweep_progress: None,
@@ -381,6 +386,7 @@ impl App {
         snapshot: Option<(HashMap<String, LivePaneInfo>, Option<String>)>,
     ) {
         self.sleeping_pane_ids = load_sleeping_pane_ids(self.mux.as_ref());
+        self.refresh_web_state();
 
         // Load agents from StateStore with reconciliation against live pane state
         let now_ts = SystemTime::now()

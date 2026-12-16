@@ -77,6 +77,7 @@ fn dashboard_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('M') => Some(Action::MergePr),
         KeyCode::Char('r') => Some(Action::RemoveSelectedWorktree),
         KeyCode::Char('R') => Some(Action::StartSweep),
+        KeyCode::Char('W') => Some(Action::ToggleWebPanel),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
         KeyCode::Char(c @ '1'..='9') => Some(Action::SelectIndex((c as u8 - b'1') as usize)),
         _ => None,
@@ -121,6 +122,7 @@ fn worktree_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('/') => Some(Action::EnterFilterMode),
         KeyCode::Char('T') => Some(Action::CycleColorScheme),
         KeyCode::Char('C') => Some(Action::ToggleCodemaxxing),
+        KeyCode::Char('W') => Some(Action::ToggleWebPanel),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
         KeyCode::Char(c @ '1'..='9') => {
             Some(Action::WorktreeSelectIndex((c as u8 - b'1') as usize))
@@ -147,6 +149,7 @@ fn usage_normal_key(key: KeyEvent) -> Option<Action> {
         }
         KeyCode::Char('r') => Some(Action::RefreshUsage),
         KeyCode::Char('T') => Some(Action::CycleColorScheme),
+        KeyCode::Char('W') => Some(Action::ToggleWebPanel),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
         _ => None,
     }
@@ -172,6 +175,7 @@ fn costs_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('w') => Some(Action::CycleCostsWindow),
         KeyCode::Char('r') => Some(Action::RefreshCosts),
         KeyCode::Char('T') => Some(Action::CycleColorScheme),
+        KeyCode::Char('W') => Some(Action::ToggleWebPanel),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
         _ => None,
     }
@@ -236,6 +240,7 @@ fn diff_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('v') => Some(Action::ToggleDiffLayout),
         KeyCode::Char('c') => Some(Action::SendCommitDiff),
         KeyCode::Char('m') => Some(Action::TriggerMergeDiff),
+        KeyCode::Char('W') => Some(Action::ToggleWebPanel),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
         _ => None,
     }
@@ -261,6 +266,7 @@ fn patch_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('j') | KeyCode::Down => Some(Action::NextHunk),
         KeyCode::Char('c') => Some(Action::SendCommitDiff),
         KeyCode::Char('m') => Some(Action::TriggerMergeDiff),
+        KeyCode::Char('W') => Some(Action::ToggleWebPanel),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
         KeyCode::Esc | KeyCode::Char('q') => Some(Action::ExitPatchMode),
         _ => None,
@@ -307,6 +313,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
                 "C",
                 "Toggle codemaxxing (project, or orchestrator on its row)",
             ),
+            ("W", "Web panel"),
             (":", "Command palette"),
             ("1-9", "Quick select"),
         ],
@@ -334,6 +341,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("/", "Filter worktrees"),
             ("T", "Cycle theme"),
             ("C", "Toggle codemaxxing"),
+            ("W", "Web panel"),
             (":", "Command palette"),
             ("1-9", "Quick select"),
         ],
@@ -345,6 +353,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("r", "Refresh now"),
             ("Tab", "Switch to agents"),
             ("T", "Cycle theme"),
+            ("W", "Web panel"),
             (":", "Command palette"),
         ],
         Context::CostsNormal => vec![
@@ -357,6 +366,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("r", "Refresh now"),
             ("Tab", "Switch view"),
             ("T", "Cycle theme"),
+            ("W", "Web panel"),
             (":", "Command palette"),
         ],
         Context::DiffNormal => vec![
@@ -369,6 +379,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("v", "Toggle side-by-side/unified"),
             ("c", "Commit changes"),
             ("m", "Merge branch"),
+            ("W", "Web panel"),
             (":", "Command palette"),
         ],
         Context::Patch => vec![
@@ -383,6 +394,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("Ctrl+d/u", "Scroll hunk"),
             ("c", "Commit changes"),
             ("m", "Merge branch"),
+            ("W", "Web panel"),
             (":", "Command palette"),
             ("q/Esc", "Exit patch mode"),
         ],
@@ -407,6 +419,19 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn w_opens_the_web_panel_from_every_tab() {
+        let key = KeyEvent::new(KeyCode::Char('W'), KeyModifiers::SHIFT);
+        for normal_key in [
+            dashboard_normal_key,
+            worktree_normal_key,
+            usage_normal_key,
+            costs_normal_key,
+        ] {
+            assert_eq!(normal_key(key), Some(Action::ToggleWebPanel));
+        }
+    }
 
     #[test]
     fn remote_tip_keys_belong_to_the_agents_view() {

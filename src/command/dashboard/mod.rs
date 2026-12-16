@@ -40,6 +40,7 @@ mod settings;
 mod sort;
 pub mod spinner;
 pub mod ui;
+mod web_panel;
 pub use app::DashboardTab;
 
 use anyhow::Result;
@@ -474,6 +475,11 @@ fn handle_terminal_event(
             crossterm::event::KeyCode::Char(c) => app.project_picker_filter_append(c),
             _ => {}
         }
+        return;
+    }
+
+    if app.web_panel.is_some() {
+        app.handle_web_panel_key(key.code);
         return;
     }
 

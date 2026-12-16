@@ -1256,6 +1256,20 @@ fn footer_toggle(
     ]
 }
 
+fn footer_web(app: &App, dimmed: Style, bold_text: Style) -> Vec<Span<'static>> {
+    let state = if app.web_running { "on" } else { "off" };
+    let active_style = Style::default().fg(app.palette.success);
+    footer_toggle(
+        "W",
+        "Web",
+        state,
+        app.web_running,
+        dimmed,
+        bold_text,
+        active_style,
+    )
+}
+
 fn footer_pipe(pipe_style: Style) -> Span<'static> {
     Span::styled(" \u{2502} ", pipe_style)
 }
@@ -1370,6 +1384,7 @@ fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
             bold_text,
             codemaxxing_style,
         ),
+        footer_web(app, dimmed, bold_text),
         footer_cmd("X", "Kill", dimmed, bold_text),
     ];
     if app.selected_agent_can_merge() {
@@ -1426,6 +1441,7 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
             bold_text,
             codemaxxing_style,
         ),
+        footer_web(app, dimmed, bold_text),
         footer_cmd("p", "Project", dimmed, bold_text),
     ];
     if !app.worktree_filter_text.is_empty() {
@@ -1454,6 +1470,7 @@ fn render_usage_footer_normal(f: &mut Frame, app: &App, area: Rect) {
         footer_cmd("j/k", "Scroll", dimmed, bold_text),
         footer_cmd("PgUp/PgDn", "Page", dimmed, bold_text),
         footer_cmd("r", "Refresh", dimmed, bold_text),
+        footer_web(app, dimmed, bold_text),
         footer_cmd("Tab", next_tab, dimmed, bold_text),
         footer_cmd("q", "Quit", dimmed, bold_text),
     ];
@@ -1472,6 +1489,7 @@ fn render_costs_footer_normal(f: &mut Frame, app: &App, area: Rect) {
         footer_cmd("g", "Group", dimmed, bold_text),
         footer_cmd("w", "Window", dimmed, bold_text),
         footer_cmd("r", "Refresh", dimmed, bold_text),
+        footer_web(app, dimmed, bold_text),
         footer_cmd(
             "Tab",
             app.next_tab_from(DashboardTab::Costs).label(),
@@ -1874,6 +1892,7 @@ mod tests {
                 bold,
                 warning,
             ),
+            footer_toggle("W", "Web", "off", false, dimmed, bold, dimmed),
             footer_cmd("X", "Kill", dimmed, bold),
             footer_cmd("Tab", "Worktrees", dimmed, bold),
             footer_cmd("q", "Quit", dimmed, bold),
@@ -1921,9 +1940,12 @@ mod tests {
 
     #[test]
     fn remote_tip_renders_between_hints_and_help() {
-        let (line, drawn) = render_agents_footer(190, true);
+        let (line, drawn) = render_agents_footer(200, true);
         assert!(drawn);
-        assert!(line.contains("X Kill │ Tab Worktrees │ q Quit"), "{line:?}");
+        assert!(
+            line.contains("W Web (off) │ X Kill │ Tab Worktrees │ q Quit"),
+            "{line:?}"
+        );
         assert!(line.ends_with(TIP), "{line:?}");
     }
 
@@ -1959,7 +1981,10 @@ mod tests {
         let (line, drawn) = render_agents_footer(170, false);
         assert!(!drawn);
         assert!(!line.contains("remote servers"), "{line:?}");
-        assert!(line.contains("X Kill │ Tab Worktrees │ q Quit"), "{line:?}");
+        assert!(
+            line.contains("W Web (off) │ X Kill │ Tab Worktrees │ q Quit"),
+            "{line:?}"
+        );
     }
 
     fn widths() -> AgentColumnWidths {

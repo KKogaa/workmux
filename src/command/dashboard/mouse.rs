@@ -237,6 +237,7 @@ fn has_modal(app: &App) -> bool {
         || app.pending_sweep.is_some()
         || app.pending_add_worktree.is_some()
         || app.pending_command_palette.is_some()
+        || app.web_panel.is_some()
 }
 
 fn activate_target(app: &mut App, target: MouseTarget) -> bool {
@@ -574,7 +575,10 @@ fn dashboard_footer_target(app: &App, column: u16) -> MouseTarget {
         DashboardTab::Usage => footer_target_at(
             footer.x + 2,
             column,
-            &usage_footer_items(app.next_tab_from(DashboardTab::Usage).label()),
+            &usage_footer_items(
+                app.next_tab_from(DashboardTab::Usage).label(),
+                app.web_running,
+            ),
         ),
         DashboardTab::Costs => footer_target_at(footer.x + 2, column, &costs_footer_items(app)),
     }
@@ -678,6 +682,7 @@ fn agent_footer_items(app: &App) -> Vec<FooterItem> {
             format!("C Codemaxxing ({codemaxxing})"),
             Action::ToggleCodemaxxing,
         ),
+        web_footer_item(app.web_running),
         FooterItem::action("X Kill", Action::KillSelected),
     ];
     if !app.filter_text.is_empty() {
@@ -718,6 +723,7 @@ fn worktree_footer_items(app: &App) -> Vec<FooterItem> {
             format!("C Codemaxxing ({codemaxxing})"),
             Action::ToggleCodemaxxing,
         ),
+        web_footer_item(app.web_running),
         FooterItem::action("p Project", Action::ShowProjectPicker),
     ];
     if !app.worktree_filter_text.is_empty() {
@@ -734,11 +740,17 @@ fn worktree_footer_items(app: &App) -> Vec<FooterItem> {
     items
 }
 
-fn usage_footer_items(next_tab: &str) -> Vec<FooterItem> {
+fn web_footer_item(running: bool) -> FooterItem {
+    let state = if running { "on" } else { "off" };
+    FooterItem::action(format!("W Web ({state})"), Action::ToggleWebPanel)
+}
+
+fn usage_footer_items(next_tab: &str, web_running: bool) -> Vec<FooterItem> {
     vec![
         FooterItem::label("j/k Scroll"),
         FooterItem::label("PgUp/PgDn Page"),
         FooterItem::action("r Refresh", Action::RefreshUsage),
+        web_footer_item(web_running),
         FooterItem::action(format!("Tab {next_tab}"), Action::SwitchTab),
         FooterItem::action("q Quit", Action::Quit),
     ]
@@ -752,6 +764,7 @@ fn costs_footer_items(app: &App) -> Vec<FooterItem> {
         FooterItem::action("g Group", Action::CycleCostsGroupBy),
         FooterItem::action("w Window", Action::CycleCostsWindow),
         FooterItem::action("r Refresh", Action::RefreshCosts),
+        web_footer_item(app.web_running),
         FooterItem::action(format!("Tab {next_tab}"), Action::SwitchTab),
         FooterItem::action("q Quit", Action::Quit),
     ]
@@ -1199,6 +1212,7 @@ mod tests {
             FooterItem::label("1-9 Select"),
             FooterItem::action("s Sort (priority)", Action::CycleSortMode),
             FooterItem::action("C Codemaxxing (off)", Action::ToggleCodemaxxing),
+            FooterItem::action("W Web (off)", Action::ToggleWebPanel),
             FooterItem::action("X Kill", Action::KillSelected),
             FooterItem::action("Tab Worktrees", Action::SwitchTab),
             FooterItem::action("q Quit", Action::Quit),
@@ -1365,13 +1379,18 @@ mod tests {
 
     #[test]
     fn usage_footer_routes_refresh_and_tab_controls() {
-        let items = usage_footer_items("Agents");
+        let items = usage_footer_items("Agents", false);
         let refresh_x = 2 + 10 + 3 + 14 + 3;
         assert_eq!(
             footer_target_at(2, refresh_x, &items),
             MouseTarget::Action(Action::RefreshUsage)
         );
-        let tab_x = refresh_x + 9 + 3;
+        let web_x = refresh_x + 9 + 3;
+        assert_eq!(
+            footer_target_at(2, web_x, &items),
+            MouseTarget::Action(Action::ToggleWebPanel)
+        );
+        let tab_x = web_x + 11 + 3;
         assert_eq!(
             footer_target_at(2, tab_x, &items),
             MouseTarget::Action(Action::SwitchTab)

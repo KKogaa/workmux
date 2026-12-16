@@ -21,6 +21,7 @@ impl App {
         match event {
             AppEvent::Terminal(_) => {} // handled separately in main loop
             AppEvent::UsageOutput(result) => self.usage.apply_result(result),
+            AppEvent::WebPanel(result) => self.apply_web_panel_result(result),
             AppEvent::UsageQuota(result) => self.usage.apply_quota(result),
             AppEvent::CostsData(result) => self.apply_costs_event(result),
             AppEvent::RemotePreview(pane_id, capture) => {

@@ -84,13 +84,13 @@ pub(super) fn remote_tip_footer(footer: Rect, hint_widths: &[u16]) -> Option<Rem
     Some(RemoteTipFooter { keep, tip })
 }
 
-/// Agents footer hints the tip may displace, lowest priority first: Kill,
+/// Agents footer hints the tip may displace, lowest priority first: Kill, Web,
 /// Codemaxxing, Sort, Select, Orchestrator, PR, Diff, Input, the active filter, then
-/// Worktrees. `q Quit`, the last hint, always stays. The footer lists eight
+/// Worktrees. `q Quit`, the last hint, always stays. The footer lists nine
 /// fixed hints, the filter only while one is set, then Worktrees and Quit.
 fn agent_hint_drop_order(hint_count: usize) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..8.min(hint_count)).rev().collect();
-    order.extend(8..hint_count.saturating_sub(1));
+    let mut order: Vec<usize> = (0..9.min(hint_count)).rev().collect();
+    order.extend(9..hint_count.saturating_sub(1));
     order
 }
 
@@ -110,7 +110,7 @@ mod tests {
     use super::*;
 
     /// Widths of the agents footer hints, in footer order.
-    const AGENT_HINTS: [(&str, u16); 10] = [
+    const AGENT_HINTS: [(&str, u16); 11] = [
         ("i Input", 7),
         ("d Diff", 6),
         ("o PR", 4),
@@ -118,6 +118,7 @@ mod tests {
         ("1-9 Select", 10),
         ("s Sort (priority)", 17),
         ("C Codemaxxing (off)", 19),
+        ("W Web (off)", 11),
         ("X Kill", 6),
         ("Tab Worktrees", 13),
         ("q Quit", 6),
@@ -138,9 +139,9 @@ mod tests {
 
     #[test]
     fn wide_footers_keep_every_hint_beside_the_tip() {
-        let footer = fit(190).unwrap();
+        let footer = fit(200).unwrap();
         assert!(footer.keep.iter().all(|keep| *keep));
-        assert_eq!(footer.tip, Rect::new(190 - 7 - 39, 39, 39, 1));
+        assert_eq!(footer.tip, Rect::new(200 - 7 - 39, 39, 39, 1));
     }
 
     #[test]
@@ -176,8 +177,11 @@ mod tests {
 
     #[test]
     fn active_filter_outranks_input_but_not_worktrees() {
-        assert_eq!(agent_hint_drop_order(10), [7, 6, 5, 4, 3, 2, 1, 0, 8]);
-        assert_eq!(agent_hint_drop_order(11), [7, 6, 5, 4, 3, 2, 1, 0, 8, 9]);
+        assert_eq!(agent_hint_drop_order(11), [8, 7, 6, 5, 4, 3, 2, 1, 0, 9]);
+        assert_eq!(
+            agent_hint_drop_order(12),
+            [8, 7, 6, 5, 4, 3, 2, 1, 0, 9, 10]
+        );
     }
 
     #[test]
