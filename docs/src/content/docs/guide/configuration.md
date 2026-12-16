@@ -560,6 +560,31 @@ To override back to `llm` when an agent is configured, set `auto_name.command: "
 
 See [`workmux add --auto-name`](/reference/commands/add/#automatic-branch-name-generation) for usage details.
 
+## Codemaxxing deny list
+
+Under [codemaxxing](https://github.com/raine/workmux#codemaxxing-mode), Claude
+agents are refused hard-stop actions: production deploys, `gh secret`, releases
+and package publishing, force pushes and pushes to the default branch, reads of
+`.env*`, SSH keys and cloud credentials, and mail or chat send commands. The
+refusal reads `workmux deny: <rule>` and is logged to
+`<worktree>.codemaxxing.log`. Run `workmux setup --hooks` again if your hooks
+predate the deny list.
+
+`codemaxxing` is a bool or a mapping. Rules under `deny`, in the global config
+or the main worktree's `.workmux.yaml`, add to the built-in ones:
+
+```yaml
+codemaxxing:
+  enabled: true
+  deny:
+    - name: db-drop # shown in "workmux deny: db-drop"
+      tool: ^Bash$ # regex on the tool name, optional with a pattern
+      pattern: (?i)\bdrop\s+(table|database)\b # regex on the command or path
+```
+
+An invalid value makes the hook refuse every call until it is fixed. The deny
+list is a guard rail, not a sandbox.
+
 ## Default behavior
 
 - Worktrees are created in `<project>__worktrees` as a sibling directory to your project by default

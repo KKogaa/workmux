@@ -1579,10 +1579,92 @@ pub struct Config {
     #[serde(default)]
     pub web: crate::web::WebConfig,
 
-    /// Per-project opt-in to launch agents with their skip-permissions flag.
-    /// Project-only: ignored when set in global config.
+    /// Opt-in to launch agents with their skip-permissions flag. Written as a
+    /// bool, or as a mapping when there are deny rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codemaxxing: Option<bool>,
+    pub codemaxxing: Option<CodemaxxingConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct CodemaxxingConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+
+    /// Rules the permission hook refuses, on top of the built-in ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<DenyRule>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodemaxxingMapping {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    deny: Vec<DenyRule>,
+}
+
+impl<'de> Deserialize<'de> for CodemaxxingConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match serde_yaml::Value::deserialize(deserializer)? {
+            serde_yaml::Value::Bool(enabled) => Ok(Self {
+                enabled: Some(enabled),
+                deny: Vec::new(),
+            }),
+            serde_yaml::Value::Mapping(mapping) => {
+                if let Some((key, _)) = mapping.iter().find(|(_, value)| value.is_null()) {
+                    let key = key.as_str().unwrap_or("?");
+                    return Err(D::Error::custom(format!("codemaxxing.{key} has no value")));
+                }
+                let raw: CodemaxxingMapping =
+                    serde_yaml::from_value(serde_yaml::Value::Mapping(mapping))
+                        .map_err(|e| D::Error::custom(format!("codemaxxing: {e}")))?;
+                for rule in &raw.deny {
+                    rule.validate().map_err(D::Error::custom)?;
+                }
+                Ok(Self {
+                    enabled: raw.enabled,
+                    deny: raw.deny,
+                })
+            }
+            _ => Err(D::Error::custom("codemaxxing must be true, false or a mapping")),
+        }
+    }
+}
+
+/// One `codemaxxing.deny` entry. `tool` and `pattern` are regexes matched
+/// against the tool name and the command or path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DenyRule {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+}
+
+impl DenyRule {
+    fn validate(&self) -> Result<(), String> {
+        let name = &self.name;
+        if name.trim().is_empty() {
+            return Err("codemaxxing.deny: a rule has an empty name".to_string());
+        }
+        if self.tool.is_none() && self.pattern.is_none() {
+            return Err(format!(
+                "codemaxxing.deny: rule '{name}' needs a tool or a pattern"
+            ));
+        }
+        for regex in [&self.tool, &self.pattern].into_iter().flatten() {
+            if regex.is_empty() {
+                return Err(format!("codemaxxing.deny: rule '{name}' has an empty regex"));
+            }
+            regex::Regex::new(regex)
+                .map_err(|e| format!("codemaxxing.deny: rule '{name}': {e}"))?;
+        }
+        Ok(())
+    }
 }
 
 /// Desktop notifications for agent status changes.
@@ -3103,9 +3185,59 @@ pub fn try_project_codemaxxing_enabled(
 }
 
 pub fn project_codemaxxing_enabled(start_dir: &Path) -> bool {
-    try_project_codemaxxing_enabled(start_dir)
-        .map(|(enabled, _)| enabled)
+    project_codemaxxing_path(start_dir).is_ok_and(|path| file_enables_codemaxxing(&path))
+}
+
+/// Reads only the switch, so an invalid deny list cannot turn codemaxxing off:
+/// the hook must still run and refuse.
+fn file_enables_codemaxxing(path: &Path) -> bool {
+    let Some(yaml) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|content| serde_yaml::from_str::<serde_yaml::Value>(&content).ok())
+    else {
+        return false;
+    };
+    yaml.get("codemaxxing")
+        .and_then(|value| value.as_bool().or_else(|| value.get("enabled")?.as_bool()))
         .unwrap_or(false)
+}
+
+/// Configured deny rules: the global ones plus the project's, which lives in
+/// the main worktree. A project can add rules, never remove them.
+pub fn codemaxxing_deny_rules(start_dir: &Path) -> anyhow::Result<Vec<DenyRule>> {
+    let global = Config::load_global()?;
+    let project = match git::get_repo_root_for(start_dir) {
+        Ok(_) => Config::load_from_path(&project_codemaxxing_path(start_dir)?)?,
+        Err(_) => None,
+    };
+    Ok([global, project]
+        .into_iter()
+        .flatten()
+        .filter_map(|config| config.codemaxxing)
+        .flat_map(|codemaxxing| codemaxxing.deny)
+        .collect())
+}
+
+/// Global ON wins; otherwise the project decides. Deny rules add up.
+fn merge_codemaxxing(
+    global: Option<CodemaxxingConfig>,
+    project: Option<CodemaxxingConfig>,
+) -> Option<CodemaxxingConfig> {
+    if global.is_none() {
+        return project;
+    }
+    let global = global.unwrap_or_default();
+    let project = project.unwrap_or_default();
+    let mut deny = global.deny;
+    deny.extend(project.deny);
+    Some(CodemaxxingConfig {
+        enabled: if global.enabled == Some(true) {
+            Some(true)
+        } else {
+            project.enabled
+        },
+        deny,
+    })
 }
 
 /// Fast, subprocess-free check of `.workmux.yaml`/`.workmux.yml` directly in
@@ -3140,6 +3272,11 @@ fn write_codemaxxing(path: &Path, enabled: bool) -> anyhow::Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("Failed to create {}", parent.display()))?;
     }
+    anyhow::ensure!(
+        !existing.lines().any(is_inline_codemaxxing_mapping),
+        "{}: set codemaxxing.enabled by hand, or write the mapping in block form",
+        path.display()
+    );
     std::fs::write(path, update_codemaxxing_yaml(&existing, enabled))
         .with_context(|| format!("Failed to write {}", path.display()))
 }
@@ -3172,9 +3309,7 @@ pub(crate) fn project_codemaxxing_path(start_dir: &Path) -> anyhow::Result<PathB
 }
 
 pub fn global_codemaxxing_enabled() -> bool {
-    global_config_path()
-        .and_then(|path| Config::load_from_path(&path).ok().flatten())
-        .is_some_and(|cfg| cfg.is_codemaxxing())
+    global_config_path().is_some_and(|path| file_enables_codemaxxing(&path))
 }
 
 pub fn set_global_codemaxxing(enabled: bool) -> anyhow::Result<PathBuf> {
@@ -3186,15 +3321,54 @@ pub fn set_global_codemaxxing(enabled: bool) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
+fn codemaxxing_key_rest(line: &str) -> Option<&str> {
+    line.strip_prefix("codemaxxing:").filter(|rest| {
+        rest.is_empty() || rest.starts_with(char::is_whitespace) || rest.starts_with('#')
+    })
+}
+
+fn is_inline_codemaxxing_mapping(line: &str) -> bool {
+    codemaxxing_key_rest(line).is_some_and(|rest| rest.trim_start().starts_with('{'))
+}
+
+fn is_blank_or_comment(line: &str) -> bool {
+    line.trim().is_empty() || line.trim_start().starts_with('#')
+}
+
+/// Sets `enabled` inside a block mapping, or `None` when there is no block.
+fn update_codemaxxing_block(content: &str, enabled: bool) -> Option<String> {
+    let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
+    let header = lines.iter().position(|line| {
+        codemaxxing_key_rest(line).is_some_and(is_blank_or_comment)
+    })?;
+    let body = &lines[header + 1..];
+    let first = body.iter().find(|line| !is_blank_or_comment(line))?;
+    let indent: String = first.chars().take_while(|c| c.is_whitespace()).collect();
+    if indent.is_empty() {
+        return None;
+    }
+    let prefix = format!("{indent}enabled:");
+    let existing = body
+        .iter()
+        .take_while(|line| is_blank_or_comment(line) || line.starts_with(&indent))
+        .position(|line| line.starts_with(&prefix));
+    let new_line = format!("{indent}enabled: {enabled}");
+    match existing {
+        Some(offset) => lines[header + 1 + offset] = new_line,
+        None => lines.insert(header + 1, new_line),
+    }
+    Some(lines.join("\n") + "\n")
+}
+
 pub(crate) fn update_codemaxxing_yaml(content: &str, enabled: bool) -> String {
+    if let Some(updated) = update_codemaxxing_block(content, enabled) {
+        return updated;
+    }
     let new_line = format!("codemaxxing: {enabled}");
     let mut replaced = false;
     let mut lines: Vec<String> = Vec::new();
     for line in content.lines() {
-        let is_top_level_key = line.strip_prefix("codemaxxing:").is_some_and(|rest| {
-            rest.is_empty() || rest.starts_with(char::is_whitespace) || rest.starts_with('#')
-        });
-        if is_top_level_key {
+        if codemaxxing_key_rest(line).is_some() {
             if !replaced {
                 lines.push(new_line.clone());
                 replaced = true;
@@ -4298,17 +4472,16 @@ impl Config {
         merged.web = project.web.or(self.web);
 
         // Global codemaxxing ON wins; otherwise the project decides.
-        merged.codemaxxing = if self.codemaxxing == Some(true) {
-            Some(true)
-        } else {
-            project.codemaxxing
-        };
+        merged.codemaxxing = merge_codemaxxing(self.codemaxxing, project.codemaxxing);
 
         merged
     }
 
     pub fn is_codemaxxing(&self) -> bool {
-        self.codemaxxing.unwrap_or(false)
+        self.codemaxxing
+            .as_ref()
+            .and_then(|c| c.enabled)
+            .unwrap_or(false)
     }
 
     /// Build the default two-pane layout with an optional primary command.
@@ -9070,6 +9243,58 @@ orchestrator:
         assert_eq!(claude.extra_args, vec!["--autocompact", "120k"]);
         assert_eq!(claude.env.get("API_TIER").map(String::as_str), Some("max"));
         assert_eq!(claude.models, vec!["opus"]);
+    }
+
+    #[test]
+    fn codemaxxing_mapping_parses_and_deny_rules_add_up() {
+        let global: Config = serde_yaml::from_str(
+            "codemaxxing:\n  enabled: true\n  deny:\n    - name: a\n      pattern: x\n",
+        )
+        .unwrap();
+        let project: Config = serde_yaml::from_str(
+            "codemaxxing:\n  enabled: false\n  deny:\n    - name: b\n      tool: Bash\n",
+        )
+        .unwrap();
+        let merged = global.merge(project);
+        assert!(merged.is_codemaxxing());
+        let names: Vec<_> = merged.codemaxxing.unwrap().deny;
+        let names: Vec<_> = names.iter().map(|rule| rule.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+    }
+
+    #[test]
+    fn invalid_codemaxxing_config_is_an_error() {
+        for yaml in [
+            "codemaxxing: yes please\n",
+            "codemaxxing:\n  deny:\n",
+            "codemaxxing:\n  denny: []\n",
+            "codemaxxing:\n  deny:\n    - name: a\n",
+            "codemaxxing:\n  deny:\n    - pattern: x\n",
+            "codemaxxing:\n  deny:\n    - name: a\n      pattern: '('\n",
+            "codemaxxing:\n  deny:\n    - name: a\n      pattern: ''\n",
+        ] {
+            assert!(serde_yaml::from_str::<Config>(yaml).is_err(), "{yaml}");
+        }
+    }
+
+    #[test]
+    fn invalid_deny_list_leaves_codemaxxing_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(&path, "codemaxxing:\n  enabled: true\n  deny:\n").unwrap();
+        assert!(super::file_enables_codemaxxing(&path));
+    }
+
+    #[test]
+    fn update_codemaxxing_yaml_keeps_deny_rules() {
+        let block = "codemaxxing:\n  deny:\n    - name: a\n      pattern: x\nagent: claude\n";
+        let on = super::update_codemaxxing_yaml(block, true);
+        assert_eq!(on, block.replacen("\n", "\n  enabled: true\n", 1));
+        assert_eq!(
+            super::update_codemaxxing_yaml(&on, false),
+            on.replace("enabled: true", "enabled: false")
+        );
+        assert!(super::is_inline_codemaxxing_mapping("codemaxxing: {deny: []}"));
     }
 
     #[test]

@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
-use crate::codemaxxing::{self, ApplyReport, Scope};
+use crate::codemaxxing::{self, ApplyReport, Scope, deny};
 use crate::command::orchestrator;
-use crate::command::set_window_status::{read_hook_input, run_for_status_target};
+use crate::command::set_window_status::{HookInput, read_hook_input, run_for_status_target};
 use crate::config::{self, Config};
 use crate::multiplexer::{Multiplexer, create_backend, detect_backend};
 
@@ -31,7 +31,7 @@ pub enum CodemaxxingAction {
     Off,
     /// Show whether codemaxxing is enabled for the current project (or an orchestrator)
     Status,
-    /// Claude PermissionRequest hook: auto-approve when codemaxxing is on for this pane
+    /// Claude PreToolUse and PermissionRequest hook: deny hard stops, approve the rest under codemaxxing
     #[command(hide = true)]
     Hook,
 }
@@ -65,9 +65,15 @@ fn run_hook() -> Result<()> {
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_default();
     let outcome = run_for_status_target(hook.as_ref(), |mux, pane_id| {
-        let enabled = codemaxxing::enabled_for_pane(mux, pane_id, &cwd);
-        if let Some(answer) = codemaxxing::hook_response(enabled) {
-            println!("{answer}");
+        let gate = codemaxxing::gate_for_pane(mux, pane_id, &cwd);
+        let answer = codemaxxing::hook_response(gate, hook.as_ref(), &cwd, || {
+            deny::rules_for(&cwd)
+        });
+        if let Some(answer) = answer {
+            println!("{}", answer.json);
+            if let Some(message) = answer.denial {
+                record_denial(&cwd, &message, hook.as_ref());
+            }
         }
         Ok(())
     });
@@ -75,6 +81,15 @@ fn run_hook() -> Result<()> {
         tracing::warn!(%error, "codemaxxing hook failed; leaving the prompt to the user");
     }
     Ok(())
+}
+
+fn record_denial(cwd: &Path, message: &str, hook: Option<&HookInput>) {
+    let tool = hook
+        .and_then(HookInput::tool_call)
+        .map_or("unknown", |(tool, _)| tool);
+    if let Err(error) = deny::log_denial(&deny::log_path(cwd), message, tool) {
+        tracing::warn!(%error, "failed to write the codemaxxing hook log");
+    }
 }
 
 fn print_apply_report(mux: &dyn Multiplexer, scope: Scope, enabled: bool) {

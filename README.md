@@ -2478,7 +2478,8 @@ setup, configuration, and security details.
 > **Unsandboxed full autonomy:** When codemaxxing mode is enabled, workmux
 > launches agents with their skip-permissions flag (for example
 > `--dangerously-skip-permissions` or `--yolo`) directly on your host. Agents
-> will run commands and edit files without asking for approval. Only enable it
+> will run commands and edit files without asking for approval (Claude agents
+> still obey the [deny list](#deny-list)). Only enable it
 > for projects where you accept that risk, or use [Sandbox](#sandbox) if you
 > want container/VM isolation.
 
@@ -2504,13 +2505,59 @@ selected.
 Turning it on or off takes effect on **running Claude agents** too, with no
 restart. Claude agents ask workmux through a `PermissionRequest` hook (installed
 by `workmux setup --hooks`) whether to approve each permission prompt, and the
-hook answers yes only inside workmux-owned tmux panes where codemaxxing is on.
+hook answers yes only inside workmux-owned tmux panes where codemaxxing is on,
+unless the call matches the [deny list](#deny-list).
 Agents started before the hook was installed need one restart. The command
 reports each running agent in scope as `live`, `already on` (launched with the
 skip-permissions flag) or `restart to apply` (a harness without a live switch).
 Turning it off brings prompts back for live agents; agents launched with the
 skip-permissions flag keep bypass until restarted. Settings `deny` rules and
 Claude's own protected-path checks still apply.
+
+### Deny list
+
+Claude agents under codemaxxing are refused hard-stop actions, including agents
+launched with the skip-permissions flag (through a `PreToolUse` hook). Run
+`workmux setup --hooks` again if your hooks predate the deny list, then restart
+running agents. The refusal reads `workmux deny: <rule>`, and each one is
+appended to `<worktree>.codemaxxing.log` next to the worktree.
+
+| Rule                      | Refuses                                               |
+| ------------------------- | ----------------------------------------------------- |
+| `prod-deploy`             | commands that deploy or apply to production           |
+| `gh-secret`               | `gh secret`                                           |
+| `gh-release-create`       | `gh release create`                                   |
+| `npm-publish`             | `npm`, `pnpm`, `yarn` or `bun` `publish`              |
+| `cargo-publish`           | `cargo publish`                                       |
+| `git-force-push`          | `git push` with `--force`, `-f`, `--mirror` or `+ref` |
+| `git-push-default-branch` | pushes to `main`, `master` or the default branch      |
+| `read-env-file`           | reads of `.env*` files                                |
+| `read-ssh-key`            | reads of `.ssh` and SSH keys                          |
+| `read-cloud-credentials`  | cloud, registry, Git and Kubernetes credential files  |
+| `send-message`            | mail and chat send commands and MCP tools             |
+
+Add your own rules in the global config or the main worktree's
+`.workmux.yaml`. They add to the built-in ones, which cannot be removed.
+`tool` and `pattern` are regular expressions matched against the tool name and
+the command or path; a rule needs at least one.
+
+```yaml
+codemaxxing:
+  enabled: true
+  deny:
+    - name: db-drop
+      tool: ^Bash$
+      pattern: (?i)\bdrop\s+(table|database)\b
+```
+
+An unreadable or invalid config is reported by workmux commands, and the hook
+refuses every call until it is fixed. A file that is not valid YAML at all cannot
+turn codemaxxing on by itself, so Claude then asks you instead.
+
+> [!NOTE]
+> The deny list is a guard rail, not a sandbox: a determined shell command can
+> get past string patterns. Keep production credentials out of the agent's
+> environment and keep Claude's own settings `deny` rules.
 
 ### Enabling globally
 
