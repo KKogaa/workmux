@@ -22,8 +22,8 @@ use super::super::app::usage::{TOKTOP_LABEL, UsageSource, UsageState, format_ela
 use super::super::app::{App, DashboardTab};
 use super::super::grouping;
 use super::super::layout::{
-    FOOTER_HELP_WIDTH, TABLE_HEADER_HEIGHT, dashboard_content_areas, dashboard_outer_areas,
-    remote_tip_footer,
+    AgentFooterHint, FOOTER_HELP_WIDTH, FooterToggleTone, TABLE_HEADER_HEIGHT, agent_footer_hints,
+    dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
 };
 use super::super::spinner::SPINNER_FRAMES;
 use super::costs::{render_costs_preview, render_costs_table};
@@ -1354,51 +1354,39 @@ fn render_agent_footer(
     true
 }
 
-/// Normal mode footer with right-pinned help. Returns whether the remote
-/// servers tip was drawn.
-fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
-    let p = &app.palette;
-
+fn agent_footer_spans(hints: Vec<AgentFooterHint>, p: &ThemePalette) -> Vec<Vec<Span<'static>>> {
     let dimmed = Style::default().fg(p.dimmed);
     let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
 
-    let codemaxxing_on = app.selection_codemaxxing();
-    let codemaxxing = if codemaxxing_on { "on" } else { "off" };
-    let codemaxxing_style = Style::default().fg(p.warning);
+    hints
+        .into_iter()
+        .map(|hint| match hint.toggle {
+            Some((active, tone)) => {
+                let state = if active { "on" } else { "off" };
+                let active_style = match tone {
+                    FooterToggleTone::Warning => Style::default().fg(p.warning),
+                    FooterToggleTone::Success => Style::default().fg(p.success),
+                };
+                footer_toggle(
+                    hint.key,
+                    &hint.label,
+                    state,
+                    active,
+                    dimmed,
+                    bold_text,
+                    active_style,
+                )
+            }
+            None => footer_cmd(hint.key, &hint.label, dimmed, bold_text),
+        })
+        .collect()
+}
 
-    let mut items: Vec<Vec<Span<'static>>> = vec![
-        footer_cmd("i", "Input", dimmed, bold_text),
-        footer_cmd("d", "Diff", dimmed, bold_text),
-        footer_cmd("o", "PR", dimmed, bold_text),
-        footer_cmd("n", "Orchestrator", dimmed, bold_text),
-        footer_toggle(
-            "C",
-            "Codemaxxing",
-            codemaxxing,
-            codemaxxing_on,
-            dimmed,
-            bold_text,
-            codemaxxing_style,
-        ),
-        footer_web(app, dimmed, bold_text),
-        footer_cmd("X", "Kill", dimmed, bold_text),
-    ];
-    if app.selected_agent_can_merge() {
-        items.insert(1, footer_cmd("M", "Merge PR", dimmed, bold_text));
-    }
-    if app.selected_agent_can_approve() {
-        items.insert(1, footer_cmd("a", "Approve", dimmed, bold_text));
-    }
-    if !app.filter_text.is_empty() {
-        items.push(footer_cmd("/", &app.filter_text, dimmed, bold_text));
-    }
-    let next_tab = app.next_tab_from(DashboardTab::Agents);
-    if next_tab != DashboardTab::Agents {
-        items.push(footer_cmd("Tab", next_tab.label(), dimmed, bold_text));
-    }
-    items.push(footer_cmd("q", "Quit", dimmed, bold_text));
-
-    render_agent_footer(f, area, items, app.show_remote_tip, p)
+/// Normal mode footer with right-pinned help. Returns whether the remote
+/// servers tip was drawn.
+fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
+    let items = agent_footer_spans(agent_footer_hints(app), &app.palette);
+    render_agent_footer(f, area, items, app.show_remote_tip, &app.palette)
 }
 
 /// Worktree filter mode footer
@@ -1907,6 +1895,26 @@ mod tests {
 
         let (on_line, _) = render_agents_footer_with_codemaxxing(190, false, true);
         assert!(on_line.contains("C Codemaxxing (on)"), "{on_line:?}");
+    }
+
+    #[test]
+    fn agent_footer_spans_match_hint_text_with_approve_and_merge() {
+        use super::super::super::layout::{AgentFooterState, agent_footer_hints_for};
+
+        let hints = agent_footer_hints_for(AgentFooterState {
+            can_approve: true,
+            can_merge: true,
+            codemaxxing: true,
+            web_running: true,
+            filter_text: "auth",
+            next_tab: Some("Worktrees"),
+        });
+        let expected: Vec<String> = hints.iter().map(|h| h.text()).collect();
+        let rendered: Vec<String> = agent_footer_spans(hints, &palette())
+            .into_iter()
+            .map(|spans| spans.into_iter().map(|s| s.content).collect())
+            .collect();
+        assert_eq!(rendered, expected);
     }
 
     #[test]
