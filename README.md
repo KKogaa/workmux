@@ -2593,22 +2593,33 @@ The audit reports names only, never values, and changes nothing. It covers:
 - environment variables a new pane inherits (from the calling process and the
   tmux global and session environment) that match `*_TOKEN`, `*_SECRET`,
   `*_KEY`, `*_PASSWORD`, `*_CREDENTIALS`, `AWS_*`, `VERCEL_*`,
-  `CLOUDFLARE_*`, `NPM_TOKEN` or `CARGO_REGISTRY_TOKEN`
+  `CLOUDFLARE_*`, `NPM_TOKEN`, `CARGO_REGISTRY_TOKEN` or your
+  `codemaxxing.env.deny`
 - logins: `gh` (with token scopes), `vercel`, `aws` profiles, `gcloud`, `az`,
   the current `kubectl` context, `docker` registries, `npm` and `cargo` publish
   tokens, and `ssh-agent` keys
 - every git remote with a push URL
+- running Claude agents of this project that codemaxxing was switched on for
+  after they were launched: their processes keep their environment
 
 A CLI that isn't installed is skipped. The only check that uses the network is
-`gh auth status`. Every finding is currently `exposed`. Accept the ones you
-mean to leave in place, by name or `kind:name`:
+`gh auth status`. Each finding has a status:
+
+- `scrubbed`: an environment variable that `codemaxxing.env` unsets in new
+  codemaxxed panes
+- `denied by policy`: the permission hook's rules (`codemaxxing.deny` and the
+  defaults) refuse every ordinary use the audit tries, such as `npm publish`.
+  This needs the hook installed and a Claude default agent
+- `exposed`: everything else
+
+Accept the exposed ones you mean to leave in place, by name or `kind:name`:
 
 ```yaml
 codemaxxing:
   enabled: true
   accept:
     - ssh:me@laptop (ED25519)
-    - env:ZAI_API_KEY
+    - env:ANTHROPIC_API_KEY
 ```
 
 `accept` is read from the global config and the main worktree's

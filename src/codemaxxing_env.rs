@@ -58,7 +58,6 @@ pub fn resolve_policy(config: &Config) -> EnvScrubPolicy {
 }
 
 /// Whether `var_name` would be scrubbed when launching a codemaxxed pane under `config`.
-#[allow(dead_code)] // Called by the codemaxxing audit command (#52)
 pub fn would_scrub(var_name: &str, config: &Config) -> bool {
     resolve_policy(config).should_scrub(var_name)
 }

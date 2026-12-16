@@ -4,7 +4,8 @@ use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
 use crate::codemaxxing::{self, ApplyReport, Scope, deny};
-use crate::codemaxxing_audit::{Guards, Report, System};
+use crate::codemaxxing_audit::{self, Guards, Report, System};
+use crate::codemaxxing_env;
 use crate::command::orchestrator;
 use crate::command::set_window_status::{HookInput, read_hook_input, run_for_status_target};
 use crate::config::{self, Config};
@@ -71,9 +72,16 @@ pub fn run(args: CodemaxxingArgs) -> Result<()> {
 }
 
 fn run_audit(json: bool) -> Result<()> {
-    let system = System::current()?;
+    let mut system = System::current()?;
+    let config = Config::load(None)?;
     let accept = config::codemaxxing_accept(&system.cwd)?;
-    let report = system.audit(&Guards::none(), &accept)?;
+    system
+        .secret_patterns
+        .extend(codemaxxing_env::resolve_policy(&config).deny);
+    system.live_agents = codemaxxing_audit::switched_live_agents(&system.cwd)?;
+    let hook_applies = codemaxxing_audit::hook_applies(&config);
+    let guards = Guards::from_config(config, deny::rules_for(&system.cwd)?, hook_applies);
+    let report = system.audit(&guards, &accept)?;
     if json {
         println!("{}", serde_json::to_string(&report)?);
     } else {

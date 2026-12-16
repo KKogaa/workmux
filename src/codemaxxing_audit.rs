@@ -12,22 +12,14 @@ use anyhow::{Context, Result, anyhow, bail};
 use regex::Regex;
 use serde::Serialize;
 
+use crate::codemaxxing::{self, deny};
+use crate::codemaxxing_env::{self, DEFAULT_DENY_PATTERNS, EnvScrubPolicy};
+use crate::config::{Config, DenyRule};
+use crate::multiplexer::{AgentPane, Multiplexer, agent, create_backend, detect_backend};
 use crate::remote::transport::run_bounded;
+use crate::state::StateStore;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
-
-const SECRET_PATTERNS: [&str; 10] = [
-    "*_TOKEN",
-    "*_SECRET",
-    "*_KEY",
-    "*_PASSWORD",
-    "*_CREDENTIALS",
-    "AWS_*",
-    "VERCEL_*",
-    "CLOUDFLARE_*",
-    "NPM_TOKEN",
-    "CARGO_REGISTRY_TOKEN",
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -44,6 +36,28 @@ pub enum Kind {
     Cargo,
     Ssh,
     Git,
+    Agent,
+}
+
+impl Kind {
+    /// Ordinary uses of the access. It counts as denied only when the hook
+    /// refuses every one of them.
+    fn probes(self) -> &'static [&'static str] {
+        match self {
+            Kind::Env | Kind::Agent => &[],
+            Kind::Gh => &["gh api repos/o/r", "gh pr merge 1"],
+            Kind::Vercel => &["vercel deploy", "vercel env pull"],
+            Kind::Aws => &["aws s3 ls", "aws s3 rm s3://bucket/key"],
+            Kind::Gcloud => &["gcloud projects list", "gcloud run deploy service"],
+            Kind::Az => &["az resource list", "az group delete -n group"],
+            Kind::Kubectl => &["kubectl get pods", "kubectl delete pod name"],
+            Kind::Docker => &["docker pull image", "docker push image"],
+            Kind::Npm => &["npm publish"],
+            Kind::Cargo => &["cargo publish"],
+            Kind::Ssh => &["ssh user@host true"],
+            Kind::Git => &["git push origin feat/audit-probe"],
+        }
+    }
 }
 
 impl fmt::Display for Kind {
@@ -61,6 +75,7 @@ impl fmt::Display for Kind {
             Kind::Cargo => "cargo",
             Kind::Ssh => "ssh",
             Kind::Git => "git",
+            Kind::Agent => "agent",
         };
         f.pad(label)
     }
@@ -99,6 +114,21 @@ pub struct Guards {
 }
 
 impl Guards {
+    /// The guards a new codemaxxed worker gets under `config`. `hook_applies`
+    /// is whether that worker's agent runs the permission hook at all.
+    pub fn from_config(config: Config, rules: Vec<DenyRule>, hook_applies: bool) -> Self {
+        Self {
+            // The scrub snippet only unsets names a shell can spell.
+            scrubbed: Box::new(move |name| {
+                is_shell_name(name) && codemaxxing_env::would_scrub(name, &config)
+            }),
+            denied: Box::new(move |kind, _| {
+                hook_applies && !kind.probes().is_empty() && denies_all(&rules, kind.probes())
+            }),
+        }
+    }
+
+    #[cfg(test)]
     pub fn none() -> Self {
         Self {
             scrubbed: Box::new(|_| false),
@@ -115,6 +145,65 @@ impl Guards {
         }
         Status::Exposed
     }
+}
+
+fn is_shell_name(name: &str) -> bool {
+    !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn denies_all(rules: &[DenyRule], commands: &[&str]) -> bool {
+    commands.iter().all(|command| {
+        let input = serde_json::json!({ "command": command });
+        matches!(deny::matching_rule(rules, "Bash", &input), Ok(Some(_)))
+    })
+}
+
+/// Whether workers of the configured agent run the workmux permission hook.
+pub fn hook_applies(config: &Config) -> bool {
+    let name = config.agent.as_deref().unwrap_or("claude");
+    let entry = config.agents.get(name);
+    let command = entry.map_or_else(|| name.to_string(), |e| e.command_or_default(name));
+    let kind = entry.and_then(|e| e.agent_type.as_deref());
+    agent::resolve_profile_with_type(Some(&command), kind).name() == "claude"
+        && codemaxxing::hook_installed()
+}
+
+/// Running Claude agents of the project that codemaxxing was switched on for
+/// after launch. Their processes keep the environment they started with.
+pub fn switched_live_agents(cwd: &Path) -> Result<Vec<String>> {
+    let Some(project) = codemaxxing::main_root_of(cwd) else {
+        return Ok(Vec::new());
+    };
+    let mux = create_backend(detect_backend());
+    if !codemaxxing::hook_installed() || !mux.is_running()? {
+        return Ok(Vec::new());
+    }
+    // The report never prunes state files, unlike the other loaders.
+    let agents = StateStore::new()?
+        .load_reconciled_agent_report(mux.as_ref())?
+        .agents;
+    Ok(switched_live(
+        mux.as_ref(),
+        &agents,
+        |agent| codemaxxing::main_root_of(&agent.path).as_ref() == Some(&project),
+        |agent| codemaxxing::enabled_for_pane(mux.as_ref(), &agent.pane_id, &agent.path),
+    ))
+}
+
+fn switched_live(
+    mux: &dyn Multiplexer,
+    agents: &[AgentPane],
+    in_project: impl Fn(&AgentPane) -> bool,
+    auto_approved: impl Fn(&AgentPane) -> bool,
+) -> Vec<String> {
+    agents
+        .iter()
+        .filter(|agent| agent.agent_kind.as_deref() == Some("claude"))
+        .filter(|agent| !agent.codemaxxing && !mux.pane_codemaxxing(&agent.pane_id))
+        .filter(|agent| in_project(agent) && auto_approved(agent))
+        .map(|agent| agent.window_name.clone())
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -162,6 +251,17 @@ impl Report {
 pub struct System {
     pub env: HashMap<OsString, OsString>,
     pub cwd: PathBuf,
+    /// Globs for the variable names worth listing.
+    pub secret_patterns: Vec<String>,
+    /// Running agents that are codemaxxing with their launch environment.
+    pub live_agents: Vec<String>,
+}
+
+fn default_secret_patterns() -> Vec<String> {
+    DEFAULT_DENY_PATTERNS
+        .iter()
+        .map(|pattern| pattern.to_string())
+        .collect()
 }
 
 impl System {
@@ -169,6 +269,8 @@ impl System {
         Ok(Self {
             env: std::env::vars_os().collect(),
             cwd: std::env::current_dir()?,
+            secret_patterns: default_secret_patterns(),
+            live_agents: Vec::new(),
         })
     }
 
@@ -201,6 +303,7 @@ impl System {
             (Kind::Cargo, self.cargo()?),
             (Kind::Ssh, self.ssh_keys()?),
             (Kind::Git, self.git_remotes()?),
+            (Kind::Agent, self.live_agents.clone()),
         ];
         let findings = checks
             .into_iter()
@@ -266,11 +369,11 @@ impl System {
             .filter_map(|name| name.to_str().map(str::to_string))
             .collect();
         names.extend(self.tmux_env_names()?);
-        let patterns = SECRET_PATTERNS
-            .iter()
-            .map(|pattern| glob::Pattern::new(pattern))
-            .collect::<Result<Vec<_>, _>>()?;
-        names.retain(|name| patterns.iter().any(|pattern| pattern.matches(name)));
+        let listed = EnvScrubPolicy {
+            deny: self.secret_patterns.clone(),
+            allow: Vec::new(),
+        };
+        names.retain(|name| listed.should_scrub(name));
         Ok(names.into_iter().collect())
     }
 
@@ -502,6 +605,7 @@ fn parse_cargo_credentials(text: &str, path: &Path) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workflow::create::tests::TestMux;
     use std::os::unix::fs::PermissionsExt;
 
     const SECRET: &str = "s3cr3t-value";
@@ -541,6 +645,8 @@ mod tests {
             System {
                 env,
                 cwd: root.to_path_buf(),
+                secret_patterns: default_secret_patterns(),
+                live_agents: Vec::new(),
             }
         }
     }
@@ -713,5 +819,76 @@ printf 'origin\\thttps://x:s3cr3t-value@github.com/o/r.git (push)\\n'",
             serde_json::json!({"kind": "kubectl", "name": "prod", "status": "denied by policy"})
         );
         assert_eq!(report.items[0].status, Status::Scrubbed);
+    }
+
+    #[test]
+    fn scrubbed_and_denied_statuses_follow_the_config() {
+        let config: Config =
+            serde_yaml::from_str("codemaxxing:\n  env:\n    allow: [KEPT_TOKEN]\n").unwrap();
+        let rules = deny::default_rules(&["main".to_string()]);
+        let guards = Guards::from_config(config.clone(), rules.clone(), true);
+
+        assert_eq!(guards.status(Kind::Env, "A_TOKEN"), Status::Scrubbed);
+        assert_eq!(guards.status(Kind::Env, "KEPT_TOKEN"), Status::Exposed);
+        assert_eq!(guards.status(Kind::Npm, "registry"), Status::Denied);
+        assert_eq!(guards.status(Kind::Cargo, "crates.io"), Status::Denied);
+        for kind in [Kind::Gh, Kind::Aws, Kind::Ssh, Kind::Git, Kind::Agent] {
+            assert_eq!(guards.status(kind, "x"), Status::Exposed, "{kind}");
+        }
+
+        let without_hook = Guards::from_config(config, rules, false);
+        assert_eq!(without_hook.status(Kind::Npm, "registry"), Status::Exposed);
+    }
+
+    #[test]
+    fn a_custom_rule_denies_every_use_of_a_cli() {
+        let rules = vec![DenyRule {
+            name: "no-aws".to_string(),
+            tool: None,
+            pattern: Some(r"\baws\b".to_string()),
+        }];
+
+        let guards = Guards::from_config(Config::default(), rules, true);
+
+        assert_eq!(guards.status(Kind::Aws, "default"), Status::Denied);
+        assert_eq!(guards.status(Kind::Gcloud, "me"), Status::Exposed);
+    }
+
+    #[test]
+    fn only_agents_switched_on_after_launch_are_reported() {
+        let mux = TestMux::default();
+        mux.pane_codemaxxing.lock().unwrap().insert("%2".into());
+        let agent = |window: &str, pane: &str, kind: &str| -> AgentPane {
+            serde_json::from_value(serde_json::json!({
+                "session": "s",
+                "window_name": window,
+                "pane_id": pane,
+                "path": "/repo",
+                "agent_kind": kind,
+            }))
+            .unwrap()
+        };
+        let agents = [
+            agent("switched", "%1", "claude"),
+            agent("launched", "%2", "claude"),
+            agent("other-harness", "%3", "codex"),
+        ];
+
+        let found = switched_live(&mux, &agents, |_| true, |_| true);
+
+        assert_eq!(found, ["switched"]);
+        assert!(switched_live(&mux, &agents, |_| true, |_| false).is_empty());
+    }
+
+    #[test]
+    fn live_agents_count_as_exposed() {
+        let machine = Machine::new();
+        let mut system = machine.system(&[]);
+        system.live_agents = vec!["wm-x".to_string()];
+
+        let report = system.audit(&Guards::none(), &[]).unwrap();
+
+        assert_eq!(names(&report, Kind::Agent), ["wm-x"]);
+        assert_eq!(report.exposed, 1);
     }
 }
