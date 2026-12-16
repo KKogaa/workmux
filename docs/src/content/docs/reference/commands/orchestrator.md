@@ -72,7 +72,7 @@ workmux codemaxxing status --orchestrator [NAME]
 
 ## Auditing what a worker inherits
 
-`workmux codemaxxing audit` lists the secret-looking environment variables, CLI logins, ssh-agent keys and git push remotes a codemaxxed worker would inherit, and running Claude agents that codemaxxing was switched on for after launch, by name only. Each is `scrubbed` (unset by `codemaxxing.env`), `denied by policy` (a `codemaxxing.deny` rule makes the permission hook refuse the whole program, or pushes to that remote; this needs tmux, the hook installed and a Claude default agent) or `exposed`. It changes nothing and skips CLIs that aren't installed. The only check that uses the network is `gh auth status`.
+`workmux codemaxxing audit` lists the secret-looking environment variables, CLI logins, ssh-agent keys and git push remotes a codemaxxed worker would inherit, and running Claude agents that codemaxxing was switched on for after launch, by name only. Each is `scrubbed` (unset by `codemaxxing.env`), `denied by policy` (a `codemaxxing.deny` rule makes the permission hook refuse the whole program, or every `git push`; this needs tmux, the hook installed and a Claude default agent) or `exposed`. It changes nothing and skips CLIs that aren't installed. The only check that uses the network is `gh auth status`.
 
 ```bash
 workmux codemaxxing audit         # table

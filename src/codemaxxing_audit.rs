@@ -57,7 +57,11 @@ impl Kind {
             Kind::Ssh => &["ssh user@host true", "ssh audit-probe"],
             Kind::Git => {
                 let remote = name.split_once(' ').map_or(name, |(remote, _)| remote);
-                return vec![format!("git push {remote} feat/audit-probe")];
+                return vec![
+                    format!("git push {remote} feat/audit-probe"),
+                    format!("git push -u {remote} feat/audit-probe"),
+                    "git push".to_string(),
+                ];
             }
         };
         fixed.iter().map(|command| command.to_string()).collect()
@@ -874,15 +878,9 @@ printf 'origin\\thttps://x:s3cr3t-value@github.com/o/r.git (push)\\n'",
             status("aws s3", true, Kind::Aws, "default"),
             Status::Exposed
         );
-        let origin = "git push origin";
-        assert_eq!(
-            status(origin, true, Kind::Git, "origin (url)"),
-            Status::Denied
-        );
-        assert_eq!(
-            status(origin, true, Kind::Git, "upstream (url)"),
-            Status::Exposed
-        );
+        let git = |pattern| status(pattern, true, Kind::Git, "origin (url)");
+        assert_eq!(git("git push origin"), Status::Exposed);
+        assert_eq!(git("git push"), Status::Denied);
     }
 
     #[test]

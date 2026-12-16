@@ -2609,7 +2609,8 @@ A CLI that isn't installed is skipped. The only check that uses the network is
   codemaxxed panes
 - `denied by policy`: the permission hook refuses every command the audit
   tries, including a made-up subcommand, so only a `codemaxxing.deny` rule
-  covering the whole program (or pushes to that remote) counts. The default
+  covering the whole program (or every `git push`)
+  counts. The default
   rules block single actions such as `npm publish` and leave the access
   `exposed`. This needs tmux, the hook installed and a Claude default agent.
   Rules match command text, so a script or wrapper can get past them
