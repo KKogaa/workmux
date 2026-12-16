@@ -162,6 +162,8 @@ def test_detached_server_starts_once_reports_and_stops(
     env = mux_server
     state_dir = Path(env.env["XDG_STATE_HOME"]) / "workmux"
     record = state_dir / "web.json"
+    # Without TMUX the detached server would read the default tmux server.
+    env.env["TMUX"] = f"{env.socket_path},0,0"
 
     def web(*args: str) -> str:
         return subprocess.run(
