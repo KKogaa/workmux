@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#11131a">
+  <title>workmux</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header>
+    <button id="back" type="button" aria-label="Back to agents" hidden>&#8592;</button>
+    <h1 id="title">workmux</h1>
+    <span id="pill" class="pill">connecting</span>
+  </header>
+
+  <main>
+    <section id="pair" hidden>
+      <h2>Pair this device</h2>
+      <p>The session expired or this device is not paired. Scan the QR code printed by <code>workmux web</code>, or paste its token or pairing link.</p>
+      <form id="pair-form">
+        <input id="pair-input" type="password" autocomplete="off" placeholder="Token or pairing link" required>
+        <button type="submit">Pair</button>
+      </form>
+      <p id="pair-error" class="error" role="alert"></p>
+    </section>
+
+    <section id="list" hidden>
+      <p id="empty" class="muted" hidden>No active agents.</p>
+      <ul id="agents"></ul>
+    </section>
+
+    <section id="detail" hidden>
+      <p id="meta" class="muted"></p>
+      <p id="reason" class="reason" hidden></p>
+      <label class="follow"><input id="follow" type="checkbox" checked> Auto-scroll</label>
+      <pre id="output"></pre>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

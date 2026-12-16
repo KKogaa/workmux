@@ -42,6 +42,7 @@ pub mod sync_files;
 pub mod uninstall;
 pub mod update;
 pub mod wait;
+pub mod web;
 
 use anyhow::{Context, Result, anyhow};
 

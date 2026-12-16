@@ -1,0 +1,113 @@
+:root {
+  color-scheme: dark;
+  --bg: #11131a;
+  --card: #1b1e29;
+  --text: #e6e8ef;
+  --muted: #9aa0b4;
+  --waiting: #f5a524;
+  --done: #3dd68c;
+  --working: #5b9dff;
+  --error: #ff6b6b;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.4 system-ui, sans-serif;
+}
+
+header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: calc(0.5rem + env(safe-area-inset-top)) 1rem 0.5rem;
+  background: var(--bg);
+  border-bottom: 1px solid var(--card);
+}
+
+h1 {
+  flex: 1;
+  margin: 0;
+  overflow: hidden;
+  font-size: 1.1rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button, input {
+  min-height: 44px;
+  border: 1px solid #343949;
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+}
+
+button { min-width: 44px; padding: 0 1rem; }
+input[type="password"] { width: 100%; margin-bottom: 0.5rem; padding: 0 0.75rem; }
+
+main { padding: 0.75rem; }
+
+.pill {
+  padding: 0.1rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.pill.live { color: var(--done); }
+.pill.offline { color: var(--error); }
+
+.muted { color: var(--muted); font-size: 0.85rem; }
+.error { color: var(--error); }
+
+ul { margin: 0; padding: 0; list-style: none; }
+
+.card {
+  display: block;
+  width: 100%;
+  margin-bottom: 0.5rem;
+  padding: 0.75rem;
+  border-left: 4px solid var(--muted);
+  text-align: left;
+}
+
+.card.waiting, .card.check { border-left-color: var(--waiting); }
+.card.done { border-left-color: var(--done); }
+.card.working { border-left-color: var(--working); }
+.card.stale { opacity: 0.55; }
+
+.card strong, .card span { display: block; overflow-wrap: anywhere; }
+
+.reason {
+  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid var(--waiting);
+  overflow-wrap: anywhere;
+}
+
+.follow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+}
+
+pre {
+  margin: 0;
+  padding: 0.5rem;
+  max-height: 70vh;
+  overflow: auto;
+  border-radius: 8px;
+  background: #0a0b10;
+  font: 12px/1.35 ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

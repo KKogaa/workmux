@@ -225,6 +225,7 @@ Agent interaction:
   wait         Wait for agents to reach a target status
   run          Run a command in a worktree's window
   reap-agents  Exit tracked agent processes older than a configured age
+  web          Serve a mobile web panel of the running agents
 
 Help and updates:
   docs         Show detailed documentation (renders README.md)
@@ -663,6 +664,9 @@ enum Commands {
         #[arg(short = 'n', long, default_value = "200")]
         lines: u16,
     },
+
+    /// Serve a mobile web panel of the running agents
+    Web(command::web::WebArgs),
 
     /// Query agent status for worktrees
     Status {
@@ -1482,6 +1486,7 @@ pub fn run() -> Result<()> {
         }
         Commands::Shell { name, host } => command::shell::run(name.as_deref(), host),
         Commands::Capture { name, lines } => command::capture::run(&name, lines),
+        Commands::Web(args) => command::web::run(args),
         Commands::Status {
             worktrees,
             json,

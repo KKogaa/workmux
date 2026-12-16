@@ -1,0 +1,182 @@
+const LIST_MS = 2000;
+const DETAIL_MS = 1500;
+const HIDDEN_MS = 10000;
+
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  paired: true,
+  timer: 0,
+  generation: 0,
+  list: null,
+  listAt: 0,
+  etags: new Map(),
+};
+
+const paneFromHash = () => {
+  const match = location.hash.match(/^#agent=(.*)$/);
+  return match ? decodeURIComponent(match[1]) : null;
+};
+
+const setPill = (text, kind) => {
+  $("pill").textContent = text;
+  $("pill").className = `pill ${kind}`;
+};
+
+const show = (view) => {
+  for (const id of ["pair", "list", "detail"]) $(id).hidden = id !== view;
+  $("back").hidden = view !== "detail";
+  if (view !== "detail") $("title").textContent = "workmux";
+};
+
+class Unpaired extends Error {}
+
+async function fetchChanged(url) {
+  const known = state.etags.get(url);
+  const response = await fetch(url, {
+    cache: "no-store",
+    headers: known ? { "If-None-Match": known } : {},
+  });
+  if (response.status === 401) throw new Unpaired();
+  if (response.status === 304) return null;
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error ?? response.statusText);
+  state.etags.set(url, response.headers.get("ETag"));
+  return body;
+}
+
+const formatElapsed = (secs) => {
+  if (secs < 60) return `${secs}s`;
+  if (secs < 3600) return `${Math.floor(secs / 60)}m`;
+  return `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`;
+};
+
+const describe = (agent) => {
+  const since = agent.elapsed_secs === null
+    ? null
+    : formatElapsed(agent.elapsed_secs + Math.floor((Date.now() - state.listAt) / 1000));
+  return [
+    agent.stale ? "stale" : agent.status,
+    since,
+    agent.agent_kind,
+    agent.remote_name && `@${agent.remote_name}`,
+    agent.codemaxxing && "⚡",
+  ].filter(Boolean).join(" · ");
+};
+
+const line = (tag, className, text) => {
+  const element = document.createElement(tag);
+  element.className = className;
+  element.textContent = text;
+  return element;
+};
+
+const card = (agent) => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `card ${agent.status}${agent.stale ? " stale" : ""}`;
+  button.append(
+    line("strong", "", `${agent.project} / ${agent.worktree}`),
+    line("span", "muted", describe(agent)),
+  );
+  const note = agent.waiting_reason || agent.title;
+  if (note) button.append(line("span", "", note));
+  button.addEventListener("click", () => {
+    location.hash = `agent=${encodeURIComponent(agent.pane_id)}`;
+  });
+  const item = document.createElement("li");
+  item.append(button);
+  return item;
+};
+
+async function refreshList() {
+  const body = await fetchChanged("/api/agents");
+  if (body) {
+    state.list = body;
+    state.listAt = Date.now();
+  }
+  const agents = state.list?.agents ?? [];
+  $("empty").hidden = agents.length > 0;
+  $("agents").replaceChildren(...agents.map(card));
+}
+
+async function refreshDetail(pane) {
+  const body = await fetchChanged(`/api/agents/${encodeURIComponent(pane)}/output`);
+  if (!body || pane !== paneFromHash()) return;
+  show("detail");
+  const agent = state.list?.agents.find((a) => a.pane_id === pane);
+  $("title").textContent = agent ? `${agent.project} / ${agent.worktree}` : pane;
+  $("meta").textContent = body.status;
+  $("reason").hidden = !body.waiting_reason;
+  $("reason").textContent = body.waiting_reason ?? "";
+  $("output").textContent = body.output;
+  followOutput();
+}
+
+const followOutput = () => {
+  if ($("follow").checked) $("output").scrollTop = $("output").scrollHeight;
+};
+
+const unpair = () => {
+  state.paired = false;
+  state.etags.clear();
+  show("pair");
+  setPill("unpaired", "offline");
+};
+
+async function poll() {
+  const generation = ++state.generation;
+  clearTimeout(state.timer);
+  if (!state.paired) return;
+  const pane = paneFromHash();
+  try {
+    await (pane ? refreshDetail(pane) : refreshList());
+    if (generation !== state.generation) return;
+    show(pane ? "detail" : "list");
+    setPill("live", "live");
+  } catch (error) {
+    if (generation !== state.generation) return;
+    if (error instanceof Unpaired) return unpair();
+    setPill("offline", "offline");
+    show(pane ? "detail" : "list");
+    if (pane) $("meta").textContent = error.message;
+  }
+  const interval = document.hidden ? HIDDEN_MS : pane ? DETAIL_MS : LIST_MS;
+  state.timer = setTimeout(poll, interval);
+}
+
+const openViewFresh = () => {
+  state.etags.clear();
+  $("output").textContent = "";
+  $("meta").textContent = "";
+  $("reason").hidden = true;
+  poll();
+};
+
+$("pair-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = $("pair-input").value.trim();
+  const token = input.includes("token=") ? input.split("token=").pop() : input;
+  const response = await fetch("/auth", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  }).catch(() => null);
+  $("pair-error").textContent = response?.ok ? "" : response ? "Wrong token." : "Server unreachable.";
+  if (!response?.ok) return;
+  $("pair-input").value = "";
+  state.paired = true;
+  openViewFresh();
+});
+
+$("back").addEventListener("click", () => {
+  location.hash = "";
+});
+$("follow").addEventListener("change", followOutput);
+window.addEventListener("hashchange", openViewFresh);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) poll();
+});
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+openViewFresh();
