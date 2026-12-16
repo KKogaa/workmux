@@ -55,8 +55,8 @@ The server's limits can be changed in the same section:
 | `request_timeout_secs`   | `5`     | Time to receive a whole request.            |
 | `command_timeout_secs`   | `15`    | Time for one `tailscale` command.           |
 | `max_header_bytes`       | `16384` | Request line and headers.                   |
-| `max_body_bytes`         | `4096`  | Request body, other than a prompt.          |
-| `max_prompt_bytes`       | `65536` | Request body of a prompt.                   |
+| `max_body_bytes`         | `4096`  | Request body, other than agent input.       |
+| `max_prompt_bytes`       | `65536` | Request body of a prompt or a key.          |
 | `refresh_after_input_ms` | `300`   | Wait before re-reading output after a send. |
 | `input_timeout_secs`     | `30`    | Time the page waits for a send or key.      |
 | `output_lines`           | `200`   | Lines of agent output shown.                |

@@ -242,7 +242,9 @@ $("pair-form").addEventListener("submit", async (event) => {
 
 $("keys").addEventListener("click", (event) => {
   const { key } = event.target.dataset;
-  if (key) post(paneFromHash(), "key", { key, dialog: state.dialog });
+  if (!key) return;
+  const dialog = key === "yes" || key === "no" ? state.dialog : null;
+  post(paneFromHash(), "key", { key, dialog });
 });
 
 $("composer").addEventListener("submit", async (event) => {

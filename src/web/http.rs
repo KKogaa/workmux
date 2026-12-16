@@ -118,7 +118,8 @@ pub fn read_request(stream: &TcpStream, settings: &WebConfig) -> Result<Request,
 
 fn body_limit(url: &str, settings: &WebConfig) -> u32 {
     let path = url.split_once('?').map_or(url, |(path, _)| path);
-    if path.starts_with("/api/agents/") && path.ends_with("/send") {
+    let takes_text = path.ends_with("/send") || path.ends_with("/key");
+    if path.starts_with("/api/agents/") && takes_text {
         settings.max_prompt_bytes()
     } else {
         settings.max_body_bytes()

@@ -593,6 +593,17 @@ mod tests {
     }
 
     #[test]
+    fn a_long_dialog_can_still_be_answered() {
+        let server = Running::start();
+        let body = format!(
+            r#"{{"key":"yes","dialog":{{"question":"Proceed?","detail":["{}"]}}}}"#,
+            "x".repeat(10_000)
+        );
+
+        assert_eq!(status(&server.post("/api/agents/%2542/key", &body)), "200");
+    }
+
+    #[test]
     fn keys_are_limited_to_the_allowlist_and_local_panes() {
         let server = Running::start();
         let cases = [
