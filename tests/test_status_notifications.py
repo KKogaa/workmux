@@ -192,7 +192,6 @@ def test_ntfy_push_is_independent_of_desktop_notifications(
     _report(env, workmux_exe_path, window, log, "working")
     _report(env, workmux_exe_path, window, log, "waiting")
     assert poll_until(lambda: len(_messages(log)) == 1, timeout=5.0)
-    # `done` is not among the default ntfy events.
     _report(env, workmux_exe_path, window, log, "done")
     time.sleep(1.0)
 

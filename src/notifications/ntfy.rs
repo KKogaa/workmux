@@ -74,7 +74,6 @@ impl fmt::Debug for NtfyConfig {
     }
 }
 
-/// Send one push. Failures are logged only.
 pub(super) fn notify(config: &NtfyConfig, title: &str, message: &str) {
     if super::record_for_test(&format!("ntfy: {title}: {message}")) {
         return;
@@ -100,7 +99,6 @@ fn web_panel_url() -> Option<String> {
     }
 }
 
-/// The request as a `curl --config` file.
 fn curl_config(
     config: &NtfyConfig,
     title: &str,
