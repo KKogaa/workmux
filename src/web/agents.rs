@@ -1,12 +1,16 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use serde::Serialize;
+use crossterm::event::KeyModifiers;
+use serde::{Deserialize, Serialize};
 
 use crate::agent_display::{extract_project_name, extract_worktree_name};
+use crate::agent_error::{AgentError, AgentErrorKind};
 use crate::agent_staleness::is_stale;
 use crate::command::agent_scope::retain_workmux_agents;
 use crate::command::capture::capture_output;
+use crate::command::dashboard::keymap::modified_char;
+use crate::command::send::send_text_now;
 use crate::config::Config;
 use crate::dialog::{self, Dialog};
 use crate::multiplexer::{
@@ -14,11 +18,27 @@ use crate::multiplexer::{
 };
 use crate::remote;
 use crate::state::StateStore;
+use crate::web::settings::WebConfig;
 
 #[derive(Serialize, Clone)]
 pub struct AgentListResponse {
     pub generated_at: u64,
     pub agents: Vec<AgentCard>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct InputTiming {
+    pub refresh_after_ms: u64,
+    pub timeout_ms: u64,
+}
+
+impl From<&WebConfig> for InputTiming {
+    fn from(web: &WebConfig) -> Self {
+        Self {
+            refresh_after_ms: web.refresh_after_input_ms(),
+            timeout_ms: web.input_timeout_ms(),
+        }
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -46,6 +66,7 @@ pub struct AgentOutputResponse {
     pub waiting_reason: Option<String>,
     pub output: String,
     pub dialog: Option<DialogInfo>,
+    pub input: InputTiming,
 }
 
 #[derive(Serialize, Clone)]
@@ -65,6 +86,56 @@ impl From<Dialog> for DialogInfo {
     }
 }
 
+/// The keys the panel may press.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum WebKey {
+    Yes,
+    No,
+    Enter,
+    Esc,
+    CtrlC,
+    Tab,
+    Bspace,
+    Up,
+    Down,
+    Left,
+    Right,
+    #[serde(rename = "1")]
+    D1,
+    #[serde(rename = "2")]
+    D2,
+    #[serde(rename = "3")]
+    D3,
+    #[serde(rename = "4")]
+    D4,
+    #[serde(rename = "5")]
+    D5,
+    #[serde(rename = "6")]
+    D6,
+    #[serde(rename = "7")]
+    D7,
+    #[serde(rename = "8")]
+    D8,
+    #[serde(rename = "9")]
+    D9,
+}
+
+/// The dialog the caller was looking at when they answered it.
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SeenDialog {
+    pub question: String,
+    pub detail: Vec<String>,
+}
+
+pub enum KeyOutcome {
+    /// The tmux names of the keys pressed.
+    Sent(Vec<String>),
+    NoAgent,
+    /// A remote agent with no local pane to press keys in.
+    Detached,
+}
+
 impl AgentListResponse {
     pub fn without_clock(&self) -> Self {
         let mut list = self.clone();
@@ -78,6 +149,13 @@ pub trait AgentSource: Send + Sync {
     fn list(&self) -> Result<AgentListResponse>;
 
     fn output(&self, pane_id: &str, lines: u16) -> Result<Option<AgentOutputResponse>>;
+
+    /// `false` if no listed agent runs in `pane_id`.
+    fn send_prompt(&self, pane_id: &str, text: &str) -> Result<bool>;
+
+    /// `Yes` and `No` are refused unless `seen` matches the open dialog.
+    fn send_key(&self, pane_id: &str, key: WebKey, seen: Option<&SeenDialog>)
+    -> Result<KeyOutcome>;
 }
 
 pub struct LiveAgents {
@@ -133,8 +211,100 @@ impl AgentSource for LiveAgents {
             waiting_reason: agent.waiting_reason.clone(),
             output: collapse_blank_runs(&output, self.config.web.max_blank_lines()),
             dialog: dialog::read(mux.as_ref(), agent).map(DialogInfo::from),
+            input: InputTiming::from(&self.config.web),
         }))
     }
+
+    fn send_prompt(&self, pane_id: &str, text: &str) -> Result<bool> {
+        let mux = create_backend(detect_backend_strict()?);
+        let agents = self.load(mux.as_ref())?;
+        let Some(agent) = listed(&agents, pane_id) else {
+            return Ok(false);
+        };
+        // agy reports a dialog as a waiting reason, which the send would take
+        // for a question that typed input answers.
+        if dialog::read(mux.as_ref(), agent).is_some() {
+            return Err(AgentError::error(
+                AgentErrorKind::Waiting,
+                format!("the agent in pane {pane_id} is waiting on a dialog; nothing sent"),
+            ));
+        }
+        send_text_now(&self.config, mux.as_ref(), agent.clone(), text)?;
+        Ok(true)
+    }
+
+    fn send_key(
+        &self,
+        pane_id: &str,
+        key: WebKey,
+        seen: Option<&SeenDialog>,
+    ) -> Result<KeyOutcome> {
+        let mux = create_backend(detect_backend_strict()?);
+        let agents = self.load(mux.as_ref())?;
+        let Some(agent) = listed(&agents, pane_id) else {
+            return Ok(KeyOutcome::NoAgent);
+        };
+        if remote::agents::is_detached(agent) {
+            return Ok(KeyOutcome::Detached);
+        }
+        let answers = matches!(key, WebKey::Yes | WebKey::No);
+        let dialog = answers.then(|| dialog::read(mux.as_ref(), agent)).flatten();
+        if answers && !was_seen(dialog.as_ref(), seen) {
+            return Err(AgentError::error(
+                AgentErrorKind::Waiting,
+                format!("the dialog in pane {pane_id} changed; check it and answer again"),
+            ));
+        }
+        let keys = key_sequence(key, dialog.as_ref(), is_blocked(agent));
+        if mux.requires_focus_for_input() {
+            mux.switch_to_pane(&agent.pane_id, Some(&agent.window_name))?;
+        }
+        keys.iter()
+            .try_for_each(|name| mux.send_key(&agent.pane_id, name))?;
+        Ok(KeyOutcome::Sent(keys))
+    }
+}
+
+/// `waiting` without a reason means a dialog is open.
+fn is_blocked(agent: &AgentPane) -> bool {
+    agent.status == Some(AgentStatus::Waiting) && agent.waiting_reason.is_none()
+}
+
+fn was_seen(open: Option<&Dialog>, seen: Option<&SeenDialog>) -> bool {
+    open.map(|dialog| (&dialog.question, &dialog.detail))
+        == seen.map(|dialog| (&dialog.question, &dialog.detail))
+}
+
+fn key_sequence(key: WebKey, dialog: Option<&Dialog>, blocked: bool) -> Vec<String> {
+    if let (WebKey::Yes, Some(dialog)) = (key, dialog) {
+        return vec![dialog.yes_key.clone()];
+    }
+    let names: &[&str] = match key {
+        WebKey::Yes => &["y", "Enter"],
+        // Enter would accept a dialog's highlighted option, so never press it
+        // to say no to one that could not be read.
+        WebKey::No if dialog.is_some() || blocked => &["Escape"],
+        WebKey::No => &["n", "Enter"],
+        WebKey::CtrlC => return vec![modified_char('c', KeyModifiers::CONTROL)],
+        WebKey::Enter => &["Enter"],
+        WebKey::Esc => &["Escape"],
+        WebKey::Tab => &["Tab"],
+        WebKey::Bspace => &["BSpace"],
+        WebKey::Up => &["Up"],
+        WebKey::Down => &["Down"],
+        WebKey::Left => &["Left"],
+        WebKey::Right => &["Right"],
+        WebKey::D1 => &["1"],
+        WebKey::D2 => &["2"],
+        WebKey::D3 => &["3"],
+        WebKey::D4 => &["4"],
+        WebKey::D5 => &["5"],
+        WebKey::D6 => &["6"],
+        WebKey::D7 => &["7"],
+        WebKey::D8 => &["8"],
+        WebKey::D9 => &["9"],
+    };
+    names.iter().map(|name| name.to_string()).collect()
 }
 
 fn listed<'a>(agents: &'a [AgentPane], pane_id: &str) -> Option<&'a AgentPane> {
@@ -327,6 +497,66 @@ mod tests {
         );
         assert_eq!((card.status, card.elapsed_secs), ("working", Some(10)));
         assert!(card.can_send_keys);
+    }
+
+    #[test]
+    fn keys_have_tmux_names() {
+        let cases = [
+            ("ctrl-c", "C-c"),
+            ("enter", "Enter"),
+            ("esc", "Escape"),
+            ("tab", "Tab"),
+            ("bspace", "BSpace"),
+            ("up", "Up"),
+            ("left", "Left"),
+            ("1", "1"),
+            ("9", "9"),
+        ];
+        for (request, name) in cases {
+            let key: WebKey = serde_json::from_value(request.into()).unwrap();
+
+            assert_eq!(key_sequence(key, None, false), [name], "{request}");
+        }
+        for unknown in ["0", "10", "C-d", "kill-server", ""] {
+            assert!(serde_json::from_value::<WebKey>(unknown.into()).is_err());
+        }
+    }
+
+    #[test]
+    fn yes_and_no_answer_an_open_dialog() {
+        let dialog = dialog::parse(dialog::tests::CLAUDE_DIALOG).unwrap();
+
+        assert_eq!(key_sequence(WebKey::Yes, Some(&dialog), true), ["1"]);
+        assert_eq!(key_sequence(WebKey::No, Some(&dialog), true), ["Escape"]);
+        assert_eq!(key_sequence(WebKey::Yes, None, false), ["y", "Enter"]);
+        assert_eq!(key_sequence(WebKey::No, None, false), ["n", "Enter"]);
+    }
+
+    #[test]
+    fn no_never_presses_enter_on_an_unread_dialog() {
+        let blocked = agent("%1", Some("waiting"), 0);
+
+        assert!(is_blocked(&blocked));
+        assert_eq!(key_sequence(WebKey::No, None, true), ["Escape"]);
+    }
+
+    #[test]
+    fn only_the_dialog_on_screen_can_be_answered() {
+        let open = dialog::parse(dialog::tests::CLAUDE_DIALOG).unwrap();
+        let shown = SeenDialog {
+            question: open.question.clone(),
+            detail: open.detail.clone(),
+        };
+        let other = SeenDialog {
+            detail: vec!["rm -rf build".to_string()],
+            ..shown.clone()
+        };
+
+        assert!(was_seen(Some(&open), Some(&shown)));
+        assert!(was_seen(None, None));
+        assert!(!was_seen(Some(&open), Some(&other)));
+        assert!(!was_seen(Some(&open), None));
+        assert!(!was_seen(None, Some(&shown)));
     }
 
     #[test]

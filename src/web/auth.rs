@@ -42,6 +42,24 @@ impl SessionToken {
     }
 }
 
+/// Whether a state-changing request comes from the panel's own pages. Clients
+/// that send neither header are not browsers, so no page can drive them.
+pub fn verify_csrf_origin(
+    origin: Option<&str>,
+    host: Option<&str>,
+    fetch_site: Option<&str>,
+) -> bool {
+    if fetch_site.is_some_and(|site| site.eq_ignore_ascii_case("cross-site")) {
+        return false;
+    }
+    origin.is_none_or(|origin| {
+        origin
+            .split_once("://")
+            .zip(host)
+            .is_some_and(|((_, authority), host)| authority.eq_ignore_ascii_case(host))
+    })
+}
+
 impl fmt::Debug for SessionToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SessionToken([REDACTED])")
@@ -104,6 +122,24 @@ mod tests {
         assert!(!token.authorizes(None, None));
         assert!(!token.authorizes(Some("Bearer nope"), Some(&wrong_cookie)));
         assert!(!token.authorizes(Some(token.expose()), Some(&wrong_name)));
+    }
+
+    #[test]
+    fn only_the_panels_own_pages_may_post() {
+        let host = Some("box.ts.net:8443");
+        let own = Some("https://box.ts.net:8443");
+
+        assert!(verify_csrf_origin(own, host, Some("same-origin")));
+        assert!(verify_csrf_origin(None, host, None));
+        assert!(!verify_csrf_origin(own, host, Some("cross-site")));
+        assert!(!verify_csrf_origin(Some("https://box.ts.net"), host, None));
+        assert!(!verify_csrf_origin(
+            Some("https://evil.example"),
+            host,
+            None
+        ));
+        assert!(!verify_csrf_origin(Some("null"), host, None));
+        assert!(!verify_csrf_origin(own, None, None));
     }
 
     #[test]

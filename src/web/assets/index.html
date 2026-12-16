@@ -36,8 +36,26 @@
     <section id="detail" hidden>
       <p id="meta" class="muted"></p>
       <p id="reason" class="reason" hidden></p>
+      <div id="dialog" class="reason" hidden>
+        <strong id="question"></strong>
+        <pre id="dialog-detail"></pre>
+      </div>
       <label class="follow"><input id="follow" type="checkbox" checked> Auto-scroll</label>
       <pre id="output"></pre>
+      <div id="actions">
+        <p id="action-error" class="error" role="alert"></p>
+        <div id="keys">
+          <button type="button" data-key="yes">Yes</button>
+          <button type="button" data-key="no">No</button>
+          <button type="button" data-key="enter">Enter</button>
+          <button type="button" data-key="esc">Esc</button>
+          <button type="button" data-key="ctrl-c">Ctrl-C</button>
+        </div>
+        <form id="composer">
+          <textarea id="prompt" rows="2" placeholder="Send a prompt" aria-label="Prompt"></textarea>
+          <button id="send" type="submit">Send</button>
+        </form>
+      </div>
     </section>
   </main>
 

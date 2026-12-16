@@ -31,7 +31,7 @@ pub(crate) mod diff;
 mod diff_ops;
 mod diff_render;
 mod grouping;
-mod keymap;
+pub(crate) mod keymap;
 mod layout;
 mod mouse;
 pub(crate) mod orchestrator_list;

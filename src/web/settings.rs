@@ -14,6 +14,9 @@ pub struct WebConfig {
     pub command_timeout_secs: Option<u64>,
     pub max_header_bytes: Option<u32>,
     pub max_body_bytes: Option<u32>,
+    pub max_prompt_bytes: Option<u32>,
+    pub refresh_after_input_ms: Option<u64>,
+    pub input_timeout_secs: Option<u64>,
     pub output_lines: Option<u16>,
     pub max_output_lines: Option<u16>,
     pub max_blank_lines: Option<usize>,
@@ -29,6 +32,11 @@ impl WebConfig {
             command_timeout_secs: self.command_timeout_secs.or(fallback.command_timeout_secs),
             max_header_bytes: self.max_header_bytes.or(fallback.max_header_bytes),
             max_body_bytes: self.max_body_bytes.or(fallback.max_body_bytes),
+            max_prompt_bytes: self.max_prompt_bytes.or(fallback.max_prompt_bytes),
+            refresh_after_input_ms: self
+                .refresh_after_input_ms
+                .or(fallback.refresh_after_input_ms),
+            input_timeout_secs: self.input_timeout_secs.or(fallback.input_timeout_secs),
             output_lines: self.output_lines.or(fallback.output_lines),
             max_output_lines: self.max_output_lines.or(fallback.max_output_lines),
             max_blank_lines: self.max_blank_lines.or(fallback.max_blank_lines),
@@ -40,11 +48,11 @@ impl WebConfig {
     }
 
     pub fn max_connections(&self) -> usize {
-        self.max_connections.unwrap_or(64)
+        self.max_connections.unwrap_or(64).max(1)
     }
 
     pub fn request_timeout(&self) -> Duration {
-        Duration::from_secs(self.request_timeout_secs.unwrap_or(5))
+        Duration::from_secs(self.request_timeout_secs.unwrap_or(5).max(1))
     }
 
     pub fn command_timeout(&self) -> Duration {
@@ -57,6 +65,21 @@ impl WebConfig {
 
     pub fn max_body_bytes(&self) -> u32 {
         self.max_body_bytes.unwrap_or(4 * 1024)
+    }
+
+    pub fn max_prompt_bytes(&self) -> u32 {
+        self.max_prompt_bytes.unwrap_or(64 * 1024)
+    }
+
+    pub fn refresh_after_input_ms(&self) -> u64 {
+        self.refresh_after_input_ms.unwrap_or(300)
+    }
+
+    pub fn input_timeout_ms(&self) -> u64 {
+        self.input_timeout_secs
+            .unwrap_or(30)
+            .max(1)
+            .saturating_mul(1000)
     }
 
     pub fn max_output_lines(&self) -> u16 {

@@ -68,6 +68,25 @@ pub fn run(name: &str, content: Content<'_>, wait: Option<WaitFor>) -> Result<()
     Ok(())
 }
 
+/// Send `content` to the listed `agent` as `workmux send` does, without
+/// waiting for its turn.
+pub(crate) fn send_text_now(
+    cfg: &config::Config,
+    mux: &dyn Multiplexer,
+    agent: AgentPane,
+    content: &str,
+) -> Result<()> {
+    if agent.remote.is_none() {
+        send_local(cfg, mux, agent, content, false)?;
+        return Ok(());
+    }
+    let (record, pane) =
+        crate::remote::agents::find_pane(&agent.pane_id, std::slice::from_ref(&agent))
+            .ok_or_else(|| gone(&agent.pane_id))?;
+    send_remote(cfg, record, Some(pane), content, false)?;
+    Ok(())
+}
+
 /// A send `--wait` follows: the agent's state before it, and how to look at
 /// the agent since.
 struct Sent<'a> {

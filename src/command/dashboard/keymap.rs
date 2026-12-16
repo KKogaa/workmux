@@ -200,7 +200,7 @@ fn dashboard_input_key(key: KeyEvent, exit_key: InputExitKey) -> Option<Action> 
 }
 
 /// tmux key name for a char, prefixing `C-` / `M-` for Ctrl / Alt.
-fn modified_char(c: char, modifiers: KeyModifiers) -> String {
+pub(crate) fn modified_char(c: char, modifiers: KeyModifiers) -> String {
     let mut name = String::new();
     if modifiers.contains(KeyModifiers::CONTROL) {
         name.push_str("C-");
