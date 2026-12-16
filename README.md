@@ -2517,9 +2517,10 @@ Claude's own protected-path checks still apply.
 ### Deny list
 
 Claude agents under codemaxxing are refused hard-stop actions, including agents
-launched with the skip-permissions flag (through a `PreToolUse` hook). Run
-`workmux setup --hooks` again if your hooks predate the deny list, then restart
-running agents. The refusal reads `workmux deny: <rule>`, and each one is
+launched with the skip-permissions flag (through a `PreToolUse` hook). This
+works in tmux only. Run `workmux setup --hooks` again if your hooks predate the
+deny list (if you use the `workmux-status` plugin, update it to 1.2.0 instead),
+then restart running agents. The refusal reads `workmux deny: <rule>`, and each one is
 appended to `<worktree>.codemaxxing.log` next to the worktree.
 
 | Rule                      | Refuses                                               |

@@ -70,7 +70,10 @@ fn refusal_reason(
             return Ok(Some(rule));
         }
         let command = input.get("command").and_then(serde_json::Value::as_str);
-        if command.is_some_and(deny::pushes_current_branch) && on_default_branch(cwd)? {
+        if let Some(command) = command
+            && deny::pushes_current_branch(command)
+            && (deny::moves_before_push(command) || on_default_branch(cwd)?)
+        {
             return Ok(Some("git-push-default-branch".to_string()));
         }
         Ok(None)
@@ -84,7 +87,7 @@ fn on_default_branch(cwd: &Path) -> Result<bool> {
     let current = git::get_current_branch_in(cwd)?;
     let default = git::get_default_branch_in(Some(cwd)).ok();
     let is_default =
-        |name: &str| ["main", "master"].contains(&name) || default.as_deref() == Some(name);
+        |name: &str| deny::FALLBACK_BRANCHES.contains(&name) || default.as_deref() == Some(name);
     Ok(is_default(&current) || git::get_push_branch_in(cwd).is_some_and(|name| is_default(&name)))
 }
 
@@ -418,6 +421,13 @@ mod tests {
         let value = json_of(answer(BYPASS, Some(&pre)));
         assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
         assert_eq!(answer(OFF, Some(&pre)), None);
+    }
+
+    #[test]
+    fn a_pane_launched_with_the_skip_flag_is_guarded() {
+        let mux = owned_mux();
+        mux.set_pane_codemaxxing("%1", true).unwrap();
+        assert!(gate_for_pane(&mux, "%1", Path::new("/nowhere")).guarded);
     }
 
     #[test]

@@ -1614,6 +1614,20 @@ impl<'de> Deserialize<'de> for CodemaxxingConfig {
                     let key = key.as_str().unwrap_or("?");
                     return Err(D::Error::custom(format!("codemaxxing.{key} has no value")));
                 }
+                let blank = mapping
+                    .get("deny")
+                    .and_then(serde_yaml::Value::as_sequence)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_yaml::Value::as_mapping)
+                    .flat_map(|rule| rule.iter())
+                    .find(|(_, value)| value.is_null());
+                if let Some((key, _)) = blank {
+                    let key = key.as_str().unwrap_or("?");
+                    return Err(D::Error::custom(format!(
+                        "codemaxxing.deny: {key} has no value"
+                    )));
+                }
                 let raw: CodemaxxingMapping =
                     serde_yaml::from_value(serde_yaml::Value::Mapping(mapping))
                         .map_err(|e| D::Error::custom(format!("codemaxxing: {e}")))?;
@@ -9262,6 +9276,7 @@ orchestrator:
             "codemaxxing:\n  deny:\n",
             "codemaxxing:\n  denny: []\n",
             "codemaxxing:\n  deny:\n    - name: a\n",
+            "codemaxxing:\n  deny:\n    - name: a\n      tool: ^Bash$\n      pattern:\n",
             "codemaxxing:\n  deny:\n    - pattern: x\n",
             "codemaxxing:\n  deny:\n    - name: a\n      pattern: '('\n",
             "codemaxxing:\n  deny:\n    - name: a\n      pattern: ''\n",

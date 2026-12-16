@@ -10,6 +10,7 @@ use crate::git;
 
 const SHELL_TOOLS: &str = r"^(?:Bash|Monitor|PowerShell)$";
 const READ_TOOLS: &str = r"^(?:Bash|Monitor|PowerShell|Read|Grep|Glob|NotebookRead)$";
+pub const FALLBACK_BRANCHES: [&str; 2] = ["main", "master"];
 const GIT_PUSH: &str = r"\bgit(?:\s+-[Cc]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+push\b";
 
 fn rule(name: &str, tool: &str, pattern: impl Into<String>) -> DenyRule {
@@ -98,7 +99,7 @@ pub fn default_rules(default_branches: &[String]) -> Vec<DenyRule> {
         DenyRule {
             name: "send-message".to_string(),
             tool: Some(
-                r"(?i)^mcp__.*(?:(?:gmail|mail|slack|discord|telegram|teams|whatsapp|twilio|chat)[\w-]*__[\w-]*(?:send|post|reply|forward)|__(?:send|reply|forward|post)[\w-]*(?:message|mail|email))"
+                r"(?i)^mcp__.*(?:(?:gmail|mail|slack|discord|telegram|teams|whatsapp|twilio|chat)[\w-]*__(?:[a-z]+[_-])?(?:send|post|reply|forward|schedule)(?:[_-]|e?mail|message|draft|sms|$)|__(?:send|reply|forward|post)[\w-]*(?:message|mail|email))"
                     .to_string(),
             ),
             pattern: None,
@@ -107,7 +108,7 @@ pub fn default_rules(default_branches: &[String]) -> Vec<DenyRule> {
 }
 
 pub fn rules_for(cwd: &Path) -> Result<Vec<DenyRule>> {
-    let mut branches = vec!["main".to_string(), "master".to_string()];
+    let mut branches = FALLBACK_BRANCHES.map(str::to_string).to_vec();
     branches.extend(git::get_default_branch_in(Some(cwd)).ok());
     let mut rules = default_rules(&branches);
     rules.extend(crate::config::codemaxxing_deny_rules(cwd)?);
@@ -115,10 +116,20 @@ pub fn rules_for(cwd: &Path) -> Result<Vec<DenyRule>> {
 }
 
 pub fn pushes_current_branch(command: &str) -> bool {
+    let options = r"(?:\s+(?:(?:-o|--push-option)\s+\S+|-\S+))*";
     let implicit = format!(
-        r#"{GIT_PUSH}(?:\s+-\S+)*(?:\s+[\w.-]+(?:\s+(?:HEAD|@))?)?(?:\s+-\S+)*\s*(?:$|[;&|\n)"']|\d?>)"#
+        r#"{GIT_PUSH}{options}(?:\s+[\w.-]+(?:\s+(?:HEAD|@))?)?{options}\s*(?:$|[;&|\n)"']|\d?>)"#
     );
     Regex::new(&implicit).is_ok_and(|re| re.is_match(command))
+}
+
+/// The command changes directory or branch, so the hook's own branch says
+/// nothing about where a bare push goes.
+pub fn moves_before_push(command: &str) -> bool {
+    Regex::new(
+        r"(?:^|[;&|\n(])\s*(?:cd|pushd|git\s+(?:switch|checkout))\s|\bgit\s+(?:-c\s+\S+\s+)*-C\s",
+    )
+    .is_ok_and(|re| re.is_match(command))
 }
 
 fn subjects<'a>(tool: &str, input: &'a Value) -> Vec<&'a str> {
@@ -249,6 +260,12 @@ mod tests {
                 "send-message",
             ),
             ("mcp__slack__post_message", json!({}), "send-message"),
+            (
+                "mcp__claude_ai_Slack__slack_schedule_message",
+                json!({}),
+                "send-message",
+            ),
+            ("mcp__slack__chat_postMessage", json!({}), "send-message"),
         ] {
             assert_eq!(verdict(tool, input).as_deref(), Some(rule), "{tool}");
         }
@@ -278,6 +295,12 @@ mod tests {
             None
         );
         assert_eq!(verdict("SendMessage", json!({"to": "a"})), None);
+        for tool in [
+            "mcp__slack__slack_get_posts",
+            "mcp__claude_ai_Gmail__list_forwarding_addresses",
+        ] {
+            assert_eq!(verdict(tool, json!({})), None, "{tool}");
+        }
     }
 
     #[test]
@@ -286,11 +309,37 @@ mod tests {
             "git push",
             "git push origin",
             "git push -u origin HEAD 2>&1",
+            "git push -o ci.skip origin",
         ] {
             assert!(pushes_current_branch(command), "{command}");
         }
         assert!(!pushes_current_branch("git push origin feat/x"));
         assert!(!pushes_current_branch("git status"));
+        for command in [
+            "git -C ../main push",
+            "cd ../main && git push",
+            "git checkout main; git push",
+        ] {
+            assert!(moves_before_push(command), "{command}");
+        }
+        assert!(!moves_before_push("cargo test && git push"));
+    }
+
+    #[test]
+    fn project_rules_load_and_an_invalid_list_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let config = dir.path().join(".workmux.yaml");
+        let rule = "codemaxxing:\n  deny:\n    - name: a\n      pattern: x\n";
+        std::fs::write(&config, rule).unwrap();
+        assert!(rules_for(dir.path()).unwrap().iter().any(|r| r.name == "a"));
+        std::fs::write(&config, "codemaxxing:\n  deny:\n").unwrap();
+        assert!(rules_for(dir.path()).is_err());
     }
 
     #[test]
