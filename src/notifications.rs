@@ -160,8 +160,9 @@ pub fn run_status_worker(
         debug!(pane_id = %pane_key.pane_id, "agent pane closed before status notification");
         return Ok(());
     }
-    let config = Config::load(None)
+    let config = Config::load_global()
         .context("failed to load config for status notification")?
+        .unwrap_or_default()
         .notifications;
     let title = status_title(state.session_name.as_deref());
     let message = status_message(state.window_name.as_deref(), event);

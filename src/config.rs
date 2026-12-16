@@ -3774,7 +3774,7 @@ impl Config {
     ///
     /// Uses `global_config_path()` which resolves via XDG_CONFIG_HOME with
     /// legacy fallback.
-    fn load_global() -> anyhow::Result<Option<Self>> {
+    pub(crate) fn load_global() -> anyhow::Result<Option<Self>> {
         if let Some(path) = global_config_path()
             && path.exists()
         {

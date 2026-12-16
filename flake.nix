@@ -21,6 +21,7 @@
             };
           };
           nativeBuildInputs = [ pkgs.installShellFiles pkgs.git ];
+          nativeCheckInputs = [ pkgs.curl ];
           postInstall = ''
             export HOME=$TMPDIR
             installShellCompletion --cmd workmux \

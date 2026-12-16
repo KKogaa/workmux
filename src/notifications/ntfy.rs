@@ -78,7 +78,7 @@ pub(super) fn notify(config: &NtfyConfig, title: &str, message: &str) {
     if super::record_for_test(&format!("ntfy: {title}: {message}")) {
         return;
     }
-    let click = config.click_web_url.then(web_panel_url).flatten();
+    let click = click_url(config, web_panel_url);
     let sent = curl_config(config, title, message, click.as_deref(), |name| {
         std::env::var(name).ok()
     })
@@ -86,6 +86,10 @@ pub(super) fn notify(config: &NtfyConfig, title: &str, message: &str) {
     if let Err(error) = sent {
         warn!(error = %format!("{error:#}"), "failed to send ntfy notification");
     }
+}
+
+fn click_url(config: &NtfyConfig, panel: impl FnOnce() -> Option<String>) -> Option<String> {
+    config.click_web_url.then(panel).flatten()
 }
 
 /// The public address of the running web panel, which carries no token.
@@ -189,6 +193,8 @@ fn post(request: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+    use std::net::TcpListener;
 
     fn parse(yaml: &str) -> NtfyConfig {
         serde_yaml::from_str(yaml).unwrap()
@@ -232,6 +238,53 @@ mod tests {
                 r#"header = "Authorization: Bearer tk_fake""#,
             ]
         );
+    }
+
+    #[test]
+    fn click_link_follows_the_setting_and_the_panel() {
+        let panel = || Some("https://box.example:8443".to_string());
+        let on = parse("url: https://ntfy.example/t");
+        let off = parse("{url: 'https://ntfy.example/t', click_web_url: false}");
+        assert_eq!(click_url(&on, panel), panel());
+        assert_eq!(click_url(&on, || None), None);
+        assert_eq!(click_url(&off, panel), None);
+    }
+
+    /// Post to a one-shot server on loopback that answers with `status`.
+    fn post_to_fake(status: &'static str) -> (Result<()>, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/t", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut received = Vec::new();
+            let mut buffer = [0; 1024];
+            std::iter::from_fn(|| {
+                let read = stream.read(&mut buffer).unwrap();
+                received.extend_from_slice(&buffer[..read]);
+                (read > 0 && !received.ends_with(b"needs input")).then_some(())
+            })
+            .count();
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").unwrap();
+            String::from_utf8(received).unwrap()
+        });
+        let config = parse(&format!("url: '{url}'"));
+        let request = curl_config(&config, "proj", "wm needs input", None, |_| None).unwrap();
+        let sent = post(&format!("{request}\nnoproxy = \"*\""));
+        (sent, server.join().unwrap())
+    }
+
+    #[test]
+    fn post_delivers_the_request_and_reports_refusals() {
+        let (sent, received) = post_to_fake("200 OK");
+        sent.unwrap();
+        assert!(received.starts_with("POST /t "));
+        assert!(received.contains("Title: proj\r\n"));
+
+        for status in ["403 Forbidden", "301 Moved Permanently"] {
+            let error = post_to_fake(status).0.unwrap_err().to_string();
+            assert!(error.contains(&status[..3]), "{error}");
+            assert!(!error.contains("127.0.0.1"));
+        }
     }
 
     #[test]
