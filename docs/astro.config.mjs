@@ -188,6 +188,7 @@ export default defineConfig({
             { label: "rename", slug: "reference/commands/rename" },
             { label: "list", slug: "reference/commands/list" },
             { label: "status", slug: "reference/commands/status" },
+            { label: "web", slug: "reference/commands/web" },
             { label: "open", slug: "reference/commands/open" },
             { label: "close", slug: "reference/commands/close" },
             { label: "resurrect", slug: "reference/commands/resurrect" },
