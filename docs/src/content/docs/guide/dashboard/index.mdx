@@ -63,6 +63,8 @@ The dashboard has two views, toggled with `Tab`:
 | `M`         | Ask the agent to merge its open PR                       |
 | `X`         | Kill the selected agent or orchestrator                  |
 | `R`         | Sweep (bulk remove merged/gone)                          |
+| `u`         | Resurrect the selected recoverable item                  |
+| `U`         | Resurrect every recoverable item (asks first)            |
 | `Ctrl+u`    | Scroll preview up                                        |
 | `Ctrl+d`    | Scroll preview down                                      |
 | `+`/`-`     | Resize preview pane                                      |
@@ -141,6 +143,16 @@ restart-to-apply agents.
 keep running. An orchestrator whose turn ended shows as idle (💤), and an open
 dashboard kills one that has been idle for `orchestrator.prune_after` (default
 `1h`). See [idle orchestrators](/reference/commands/orchestrator/#idle-orchestrators).
+
+## Recoverable agents
+
+After a tmux or computer crash, the Agents view lists the orchestrators, workers,
+and remote workspaces that can be restored in a **Recoverable** section below the
+live agents, across every repository. Select one and press `u` or `Enter` to
+restore it, or press `U` to restore them all after a confirmation. The filter
+applies to this section too. A failed item stays in the list marked `! failed`,
+with the error in the preview pane. See
+[resurrect](/reference/commands/resurrect/) for what is restored.
 
 ## Mouse controls
 

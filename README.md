@@ -638,7 +638,7 @@ alias wm='workmux'
 - [`open`](#workmux-open-name) - Open a tmux window for an existing worktree
 - [`close`](#workmux-close-name) - Close a worktree's tmux window (keeps
   worktree)
-- [`resurrect`](#workmux-resurrect) - Restore worktree windows after a crash
+- [`resurrect`](#workmux-resurrect) - Restore agent windows after a crash
 - [`path`](#workmux-path-name) - Get the filesystem path of a worktree
 - [`dashboard`](#workmux-dashboard) - Show TUI dashboard of all active agents
 - [`sidebar`](#workmux-sidebar) - Toggle a compact agent status sidebar in tmux, Zellij or Rex
@@ -1710,13 +1710,17 @@ To reopen the window later, use [`workmux open`](#workmux-open-name).
 
 ### `workmux resurrect`
 
-Restores worktree windows after a tmux or computer crash. Uses persisted agent
+Restores worktree and orchestrator windows after a tmux or computer crash. Uses persisted agent
 state files to detect which worktrees had active agents before the crash, then
 reopens them with `--continue` to resume agent conversations.
 
 #### Options
 
 - `--dry-run`: Show what would be restored without doing it.
+- `-a`, `--all`: Restore items from every repository, not only the current one.
+
+The dashboard lists the same items under **Recoverable**: `u` restores the
+selected one and `U` restores all.
 
 #### Examples
 
@@ -1726,6 +1730,9 @@ workmux resurrect --dry-run
 
 # Restore all worktrees that had agents running
 workmux resurrect
+
+# Restore everything, in every repository
+workmux resurrect --all
 ```
 
 #### How it works
