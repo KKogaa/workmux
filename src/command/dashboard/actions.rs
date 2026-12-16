@@ -102,6 +102,10 @@ pub enum Action {
     // Web panel
     ToggleWebPanel,
 
+    // Resurrect
+    ResurrectSelected,
+    ResurrectAll,
+
     // Command palette
     ShowCommandPalette,
 }
@@ -129,6 +133,30 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             app.report_detached(&remote);
         }
         return false;
+    }
+    // A recoverable row has no pane yet: Enter restores it, pane actions
+    // have nothing to act on.
+    if app.active_tab == DashboardTab::Agents && app.selected_recoverable().is_some() {
+        match action {
+            Action::EnterInputMode => {
+                app.resurrect_selected();
+                return false;
+            }
+            Action::LoadWipDiff
+            | Action::SendCommitDashboard
+            | Action::TriggerMergeDashboard
+            | Action::KillSelected
+            | Action::ApproveSelected
+            | Action::MergePr
+            | Action::RemoveSelectedWorktree
+            | Action::ShowBaseBranchPicker
+            | Action::OpenPr
+            | Action::OpenPrChecks => {
+                app.report_not_running();
+                return false;
+            }
+            _ => {}
+        }
     }
     match action {
         // Global
@@ -189,6 +217,14 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
         Action::ToggleCodemaxxing => {
             app.toggle_codemaxxing();
+            false
+        }
+        Action::ResurrectSelected => {
+            app.resurrect_selected();
+            false
+        }
+        Action::ResurrectAll => {
+            app.request_resurrect_all();
             false
         }
         Action::CycleSortMode => {
@@ -708,6 +744,20 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     action: Action::EnterFilterMode,
                 },
             ];
+            if app.selected_recoverable().is_some() {
+                cmds.push(PaletteCommand {
+                    label: "Resurrect selected",
+                    key_hint: "u",
+                    action: Action::ResurrectSelected,
+                });
+            }
+            if !app.recoverable.is_empty() {
+                cmds.push(PaletteCommand {
+                    label: "Resurrect all",
+                    key_hint: "U",
+                    action: Action::ResurrectAll,
+                });
+            }
             // Only show "Add worktree" if on agents tab but it's useful cross-tab
             if app.active_tab == DashboardTab::Agents {
                 cmds.push(PaletteCommand {

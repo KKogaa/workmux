@@ -102,6 +102,17 @@ impl App {
                     });
                 }
             }
+            AppEvent::ResurrectPlan(generation, candidates) => {
+                self.apply_resurrect_plan(generation, candidates)
+            }
+            AppEvent::ResurrectProgress(current, total, label) => {
+                self.resurrect_progress = Some(super::types::ResurrectProgress {
+                    current,
+                    total,
+                    label,
+                });
+            }
+            AppEvent::ResurrectComplete(outcomes) => self.finish_resurrect(outcomes),
             AppEvent::SweepProgressUpdate(current, total, handle) => {
                 self.sweep_progress = Some(super::types::SweepProgress {
                     total,

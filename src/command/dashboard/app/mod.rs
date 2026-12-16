@@ -8,6 +8,7 @@ pub(super) mod costs;
 mod events;
 mod preview;
 pub(super) mod quota;
+mod resurrect;
 mod types;
 pub(super) mod usage;
 mod worktrees;
@@ -29,6 +30,7 @@ use crate::git::{self, GitStatus};
 use crate::github::{CheckSummary, PrSummary};
 use crate::multiplexer::{AgentPane, LivePaneInfo, Multiplexer};
 use crate::state::StateStore;
+use crate::workflow::resurrect::{RecoverableKey, ResurrectCandidate};
 use crate::workflow::types::WorktreeInfo;
 
 use super::diff_render::DiffLayout;
@@ -195,6 +197,21 @@ pub struct App {
     pub show_remote_tip: bool,
     /// Whether this session has counted a drawn remote servers tip.
     remote_tip_counted: bool,
+    /// Every agent that can be restored, before name filtering.
+    all_recoverable: Vec<ResurrectCandidate>,
+    /// Restorable agents shown below the live ones.
+    pub recoverable: Vec<ResurrectCandidate>,
+    selected_recoverable_key: Option<RecoverableKey>,
+    is_resurrect_fetching: Arc<AtomicBool>,
+    last_resurrect_fetch: Option<std::time::Instant>,
+    /// Bumped after each restore so older plans are dropped.
+    resurrect_generation: u64,
+    /// Batch awaiting confirmation (shown in the resurrect-all modal)
+    pub pending_resurrect_all: Option<Vec<ResurrectCandidate>>,
+    /// Active restore overlay (blocks input while restoring)
+    pub resurrect_progress: Option<ResurrectProgress>,
+    /// Why the last restore of an item failed.
+    pub resurrect_errors: HashMap<RecoverableKey, String>,
     /// Pane IDs of agents detected as interrupted by the sidebar daemon.
     pub interrupted_pane_ids: std::collections::HashSet<String>,
     /// Pending command palette state (shown in command palette modal)
@@ -358,14 +375,22 @@ impl App {
             pending_row_context: None,
             last_mouse_row_click: None,
             sweep_progress: None,
+            all_recoverable: Vec::new(),
+            recoverable: Vec::new(),
+            selected_recoverable_key: None,
+            is_resurrect_fetching: Arc::new(AtomicBool::new(false)),
+            last_resurrect_fetch: None,
+            resurrect_generation: 0,
+            pending_resurrect_all: None,
+            resurrect_progress: None,
+            resurrect_errors: HashMap::new(),
         };
 
         app.refresh_with_snapshot(initial_snapshot);
 
         // Select first item if available
         if !app.agents.is_empty() {
-            app.table_state.select(Some(0));
-            app.selected_pane_id = app.agents.first().map(|a| a.pane_id.clone());
+            app.set_selection(Some(0));
         }
 
         // Initial preview fetch
@@ -373,12 +398,14 @@ impl App {
 
         // Fetch worktree list early so PR fetching can include worktree repo roots
         app.spawn_worktree_fetch();
+        app.spawn_resurrect_fetch(true);
 
         Ok(app)
     }
 
     pub fn refresh(&mut self) {
         self.refresh_with_snapshot(None);
+        self.spawn_resurrect_fetch(false);
     }
 
     fn refresh_with_snapshot(

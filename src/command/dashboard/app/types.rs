@@ -35,6 +35,12 @@ pub enum AppEvent {
     AddWorktreeResult(Result<String, String>),
     /// Result of fetching open PRs for the add-worktree modal
     AddWorktreePrList(u64, Result<Vec<PrListEntry>, String>),
+    /// Fresh list of what can be restored
+    ResurrectPlan(u64, Vec<crate::workflow::resurrect::ResurrectCandidate>),
+    /// Progress of a background restore (current, total, label)
+    ResurrectProgress(usize, usize, String),
+    /// A background restore finished
+    ResurrectComplete(Vec<crate::workflow::resurrect::ResurrectItemOutcome>),
     /// Progress update during background sweep (current, total, handle)
     SweepProgressUpdate(usize, usize, String),
     /// The web server started or stopped from the popup
@@ -106,6 +112,7 @@ impl DashboardTab {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MouseRowId {
     Agent(String),
+    Recoverable(crate::workflow::resurrect::RecoverableKey),
     Worktree(PathBuf),
     Cost(usize),
 }
@@ -157,6 +164,13 @@ impl SweepReason {
 pub struct SweepState {
     pub candidates: Vec<SweepCandidate>,
     pub cursor: usize,
+}
+
+/// How far a background restore has got.
+pub struct ResurrectProgress {
+    pub current: usize,
+    pub total: usize,
+    pub label: String,
 }
 
 /// Progress state for a background sweep operation.

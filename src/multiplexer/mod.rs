@@ -29,6 +29,7 @@ pub use tmux::TmuxBackend;
 pub use types::*;
 
 use crate::config::{Config, PaneConfig, SplitDirection, WindowPlacement};
+use crate::state::OrchestratorStateMeta;
 
 pub const STATUS_TARGET_BACKEND_ENV: &str = "WORKMUX_STATUS_BACKEND";
 pub const STATUS_TARGET_INSTANCE_ENV: &str = "WORKMUX_STATUS_INSTANCE";
@@ -266,6 +267,22 @@ pub trait Multiplexer: Send + Sync {
 
     /// The orchestrator id of the window of `pane_id`.
     fn pane_orchestrator_id(&self, pane_id: &str) -> Option<String> {
+        let _ = pane_id;
+        None
+    }
+
+    /// Record how the orchestrator window of `pane_id` was launched.
+    fn set_window_orchestrator_meta(
+        &self,
+        pane_id: &str,
+        meta: &OrchestratorStateMeta,
+    ) -> Result<()> {
+        let _ = (pane_id, meta);
+        Ok(())
+    }
+
+    /// The settings set by [`Multiplexer::set_window_orchestrator_meta`].
+    fn pane_orchestrator_meta(&self, pane_id: &str) -> Option<OrchestratorStateMeta> {
         let _ = pane_id;
         None
     }

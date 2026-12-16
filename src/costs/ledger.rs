@@ -697,6 +697,7 @@ mod tests {
         status: Option<AgentStatus>,
     ) -> AgentState {
         AgentState {
+            orchestrator: None,
             parent: None,
             pane_key: PaneKey {
                 backend: "tmux".into(),

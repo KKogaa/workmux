@@ -66,6 +66,18 @@ impl PaneKey {
     }
 }
 
+/// Launch settings of an orchestrator window, kept so it can be restarted.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct OrchestratorStateMeta {
+    pub harness: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    pub window_name: String,
+    #[serde(default)]
+    pub codemaxxing: bool,
+}
+
 /// Per-agent state stored as one JSON file per agent.
 ///
 /// This is the persistent storage format. For dashboard display,
@@ -177,6 +189,11 @@ pub struct AgentState {
     /// still holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_token: Option<String>,
+
+    /// Set for orchestrator windows, read from the pane's
+    /// `@workmux_orchestrator_meta` option like `label`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<OrchestratorStateMeta>,
 }
 
 impl AgentState {
@@ -325,6 +342,25 @@ mod tests {
             "boot_id": null
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn orchestrator_meta_round_trips_and_is_omitted_when_absent() {
+        let mut state = legacy_state(None, None, 200);
+        assert_eq!(state.orchestrator, None);
+        let json = serde_json::to_value(&state).unwrap();
+        assert!(json.get("orchestrator").is_none());
+
+        state.orchestrator = Some(OrchestratorStateMeta {
+            harness: "claude".to_string(),
+            model: "sonnet".to_string(),
+            effort: None,
+            window_name: "orchestrator".to_string(),
+            codemaxxing: false,
+        });
+        let json = serde_json::to_string(&state).unwrap();
+        let loaded: AgentState = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.orchestrator, state.orchestrator);
     }
 
     #[test]

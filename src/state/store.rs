@@ -14,6 +14,7 @@ use tracing::{info, trace, warn};
 use super::sent::TurnFence;
 use super::types::{AgentState, GlobalSettings, PaneKey};
 use crate::agent_identity::AgentKind;
+use crate::command::orchestrator::{ORCHESTRATOR_LABEL, is_orchestrator_window, is_shell_command};
 use crate::config::SandboxRuntime;
 use crate::util::{write_atomic, write_atomic_durable};
 
@@ -137,6 +138,7 @@ pub(crate) enum AgentStateSource {
         backend: String,
         instance: String,
         workdir: PathBuf,
+        slot: Option<String>,
         revision: u64,
     },
 }
@@ -841,11 +843,10 @@ impl StateStore {
                 prompt: None,
                 ..state.clone()
             };
-            if let Some(entry) = manifest
-                .entries
-                .iter_mut()
-                .find(|entry| entry.state.workdir == state.workdir)
-            {
+            if let Some(entry) = manifest.entries.iter_mut().find(|entry| {
+                entry.state.workdir == state.workdir
+                    && recovery_slot(&entry.state) == recovery_slot(state)
+            }) {
                 if entry.pending_sources.contains(&source) || entry.recent_sources.contains(&source)
                 {
                     continue;
@@ -1024,6 +1025,7 @@ impl StateStore {
                             backend: backend.to_string(),
                             instance: instance.to_string(),
                             workdir: entry.state.workdir.clone(),
+                            slot: recovery_slot(&entry.state),
                             revision: entry.revision,
                         },
                         represented_count: entry.source_count,
@@ -1080,6 +1082,7 @@ impl StateStore {
                         backend,
                         instance,
                         workdir,
+                        slot,
                         revision,
                     } => {
                         let key = (backend.clone(), instance.clone());
@@ -1090,8 +1093,9 @@ impl StateStore {
                             );
                         }
                         manifests.get_mut(&key).unwrap().entries.retain(|entry| {
-                            let matches =
-                                entry.state.workdir == *workdir && entry.revision == *revision;
+                            let matches = entry.state.workdir == *workdir
+                                && recovery_slot(&entry.state) == *slot
+                                && entry.revision == *revision;
                             trace!(
                                 entry_workdir = %entry.state.workdir.display(),
                                 planned_workdir = %workdir.display(),
@@ -1611,7 +1615,8 @@ impl StateStore {
                     if live
                         .current_command
                         .as_ref()
-                        .is_some_and(|cmd| *cmd != state.command) =>
+                        .is_some_and(|cmd| *cmd != state.command)
+                        && !awaits_launch(&state) =>
                 {
                     if previous_server {
                         // Command changed after server restart - preserve for resurrect
@@ -1642,6 +1647,15 @@ impl StateStore {
                     }
                 }
                 Some(live) => {
+                    if awaits_launch(&state)
+                        && let Some(command) = &live.current_command
+                        && *command != state.command
+                    {
+                        self.upsert_agent(&AgentState {
+                            command: command.clone(),
+                            ..state.clone()
+                        })?;
+                    }
                     // Valid - include in dashboard
                     let mut agent_pane = state.to_agent_pane(
                         live.session
@@ -1691,6 +1705,37 @@ pub(crate) fn split_remote(
     Vec<crate::multiplexer::AgentPane>,
 ) {
     agents.into_iter().partition(|agent| agent.remote.is_none())
+}
+
+/// Distinguishes orchestrators sharing a directory; workers and plain agents
+/// share the directory's single entry.
+fn recovery_slot(state: &AgentState) -> Option<String> {
+    let window = match &state.orchestrator {
+        Some(meta) => &meta.window_name,
+        None => state
+            .window_name
+            .as_ref()
+            .filter(|window| is_orchestrator_window(window, ORCHESTRATOR_LABEL))?,
+    };
+    // Window names are only unique within a session.
+    let session = state.session_name.as_deref().unwrap_or_default();
+    Some(format!("{session}:{window}"))
+}
+
+/// Whether `stored` names an earlier server than `current`.
+pub(crate) fn is_previous_server_boot(backend: &str, stored: &str, current: &str) -> bool {
+    !same_server_boot(backend, stored, current)
+}
+
+/// An orchestrator never seen running: still on the launching shell and no
+/// hook has reported, so the harness may never have started.
+pub(crate) fn launch_unconfirmed(state: &AgentState) -> bool {
+    awaits_launch(state) && state.status.is_none() && state.agent_session_id.is_none()
+}
+
+/// An orchestrator registered while its pane still ran the launching shell.
+fn awaits_launch(state: &AgentState) -> bool {
+    state.orchestrator.is_some() && is_shell_command(Some(&state.command))
 }
 
 /// Legacy tmux IDs identify a possible matching server by start time alone.
@@ -1794,6 +1839,7 @@ mod tests {
 
     fn test_agent_state(key: PaneKey) -> AgentState {
         AgentState {
+            orchestrator: None,
             parent: None,
             waiting_reason: None,
             label: None,
@@ -1816,6 +1862,39 @@ mod tests {
             remote: None,
             status_token: None,
         }
+    }
+
+    #[test]
+    fn recovery_keeps_two_orchestrators_of_one_directory_apart() {
+        let (store, _dir) = test_store();
+        let states: Vec<AgentState> = ["orchestrator", "orchestrator-2"]
+            .iter()
+            .enumerate()
+            .map(|(index, window)| {
+                let mut state = test_agent_state(tmux_pane_key(&format!("%{index}")));
+                state.orchestrator = Some(crate::state::OrchestratorStateMeta {
+                    harness: "claude".to_string(),
+                    model: "sonnet".to_string(),
+                    effort: None,
+                    window_name: window.to_string(),
+                    codemaxxing: false,
+                });
+                state
+            })
+            .collect();
+        store
+            .with_agent_lock(|store| store.merge_recovery_locked("tmux", "default", &states))
+            .unwrap();
+        let snapshot = store.resurrection_snapshot("tmux", "default").unwrap();
+        assert_eq!(snapshot.len(), 2);
+
+        store
+            .consume_agent_sources(std::slice::from_ref(&snapshot[0].source))
+            .unwrap();
+
+        let left = store.resurrection_snapshot("tmux", "default").unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].state.orchestrator, snapshot[1].state.orchestrator);
     }
 
     #[test]

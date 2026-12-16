@@ -245,6 +245,75 @@ pub fn render_confirm_remove(f: &mut Frame, app: &App) {
     render_popup(f, area, paragraph);
 }
 
+/// Most items the resurrect-all modal lists before summarising the rest.
+const RESURRECT_MODAL_ROWS: usize = 10;
+const RESURRECT_MODAL_WIDTH: u16 = 60;
+
+/// Render the resurrect-all confirmation modal.
+pub fn render_confirm_resurrect_all(f: &mut Frame, app: &App) {
+    let Some(ref batch) = app.pending_resurrect_all else {
+        return;
+    };
+    let palette = &app.palette;
+    let item_width = usize::from(RESURRECT_MODAL_WIDTH) - 4;
+    let dimmed = Style::default().fg(palette.dimmed);
+    let mut lines = vec![
+        Line::from(Span::styled(
+            format!(" Resurrect {} item(s)?", batch.len()),
+            Style::default().fg(palette.text),
+        )),
+        Line::from(""),
+    ];
+    lines.extend(batch.iter().take(RESURRECT_MODAL_ROWS).map(|candidate| {
+        let item = format!("{} / {}", candidate.repo_name, candidate.handle);
+        let item = crate::util::truncate_with_ellipsis(&item, item_width);
+        Line::from(Span::styled(format!(" {item}"), dimmed))
+    }));
+    let hidden = batch.len().saturating_sub(RESURRECT_MODAL_ROWS);
+    if hidden > 0 {
+        lines.push(Line::from(Span::styled(format!(" +{hidden} more"), dimmed)));
+    }
+    lines.push(Line::from(""));
+    lines.push(render_modal_footer_row(
+        palette,
+        &[("y", " resurrect  "), ("n", " cancel")],
+    ));
+
+    let height = lines.len() as u16 + 2;
+    let area = centered_rect(f.area(), RESURRECT_MODAL_WIDTH, height);
+    let paragraph = Paragraph::new(Text::from(lines)).block(popup_block(None, palette));
+    render_popup(f, area, paragraph);
+}
+
+/// Render the resurrect progress overlay.
+pub fn render_resurrect_progress(f: &mut Frame, app: &App) {
+    let Some(ref progress) = app.resurrect_progress else {
+        return;
+    };
+    let palette = &app.palette;
+    let spinner = super::super::spinner::SPINNER_FRAMES
+        [app.spinner_frame as usize % super::super::spinner::SPINNER_FRAMES.len()];
+    let lines = vec![
+        Line::from(""),
+        Line::from(Span::styled(
+            format!(" {spinner} Resurrecting... "),
+            Style::default().fg(palette.text),
+        )),
+        Line::from(Span::styled(
+            format!(
+                " {} ({}/{}) ",
+                progress.label, progress.current, progress.total
+            ),
+            Style::default().fg(palette.dimmed),
+        )),
+        Line::from(""),
+    ];
+    let height = lines.len() as u16 + 2;
+    let area = centered_rect(f.area(), RESURRECT_MODAL_WIDTH, height);
+    let paragraph = Paragraph::new(lines).block(popup_block(None, palette));
+    render_popup(f, area, paragraph);
+}
+
 /// Render the help overlay.
 pub fn render_help(f: &mut Frame, app: &App) {
     let ctx = get_help_context(app);

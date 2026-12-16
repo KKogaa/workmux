@@ -57,6 +57,8 @@ fn dashboard_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             Some(Action::ScrollPreviewDown)
         }
+        KeyCode::Char('u') => Some(Action::ResurrectSelected),
+        KeyCode::Char('U') => Some(Action::ResurrectAll),
         KeyCode::Char('+') | KeyCode::Char('=') => Some(Action::IncreasePreviewSize),
         KeyCode::Char('-') | KeyCode::Char('_') => Some(Action::DecreasePreviewSize),
         KeyCode::Char('d') => Some(Action::LoadWipDiff),
@@ -304,6 +306,8 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("n", "Start/select orchestrator"),
             ("a", "Approve waiting agent"),
             ("M", "Ask agent to merge PR"),
+            ("u", "Resurrect selected"),
+            ("U", "Resurrect all"),
             ("X", "Kill agent / orchestrator"),
             ("r", "Remove worktree"),
             ("R", "Sweep cleanup"),
@@ -419,6 +423,29 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn u_resurrects_while_ctrl_u_still_scrolls_the_preview() {
+        let action = |code, modifiers| {
+            action_for_key(
+                Context::DashboardNormal,
+                KeyEvent::new(code, modifiers),
+                InputExitKey::Escape,
+            )
+        };
+        assert_eq!(
+            action(KeyCode::Char('u'), KeyModifiers::NONE),
+            Some(Action::ResurrectSelected)
+        );
+        assert_eq!(
+            action(KeyCode::Char('U'), KeyModifiers::SHIFT),
+            Some(Action::ResurrectAll)
+        );
+        assert_eq!(
+            action(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            Some(Action::ScrollPreviewUp)
+        );
+    }
 
     #[test]
     fn w_opens_the_web_panel_from_every_tab() {

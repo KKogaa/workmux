@@ -19,7 +19,9 @@ use crate::multiplexer::{AgentStatus, LivePaneSnapshot, Multiplexer, Orchestrato
 
 pub use store::StateStore;
 pub(crate) use store::{AgentStateCache, AgentStateSource, ResurrectionAgentState};
-pub use types::{AgentState, GlobalSettings, LastDoneCycleState, PaneKey, RuntimeState};
+pub use types::{
+    AgentState, GlobalSettings, LastDoneCycleState, OrchestratorStateMeta, PaneKey, RuntimeState,
+};
 
 /// How a state write changes the agent's latest user prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,6 +163,22 @@ pub fn persist_agent_registration(
     );
 }
 
+/// Persist a just-launched orchestrator so it survives a crash that happens
+/// before its first status hook.
+pub fn persist_orchestrator_registration(mux: &dyn Multiplexer, pane_id: &str) {
+    persist_agent_snapshot(
+        mux,
+        pane_id,
+        None,
+        None,
+        None,
+        PromptUpdate::Keep,
+        true,
+        None,
+        None,
+    );
+}
+
 /// Clear an agent's persisted status without deleting its state record.
 ///
 /// An explicit clear is not a status transition, so the pane identity and
@@ -239,6 +257,7 @@ fn persist_agent_snapshot(
                     mux.pane_label(pane_id),
                     mux.pane_parent(pane_id),
                     mux.pane_codemaxxing(pane_id),
+                    mux.pane_orchestrator_meta(pane_id),
                     waiting_reason.clone(),
                 ))
             })? {
@@ -268,6 +287,7 @@ fn persist_agent_snapshot_locked(
     live_label: Option<String>,
     live_parent: Option<OrchestratorRef>,
     live_codemaxxing: bool,
+    live_orchestrator: Option<OrchestratorStateMeta>,
     waiting_reason: Option<String>,
 ) -> Option<StatusTransition> {
     let pane_id = &pane_key.pane_id;
@@ -366,6 +386,8 @@ fn persist_agent_snapshot_locked(
     let label = live_label.or_else(|| existing.as_ref().and_then(|e| e.label.clone()));
     let parent = live_parent.or_else(|| existing.as_ref().and_then(|e| e.parent.clone()));
     let codemaxxing = live_codemaxxing || existing.as_ref().is_some_and(|e| e.codemaxxing);
+    let orchestrator =
+        live_orchestrator.or_else(|| existing.as_ref().and_then(|e| e.orchestrator.clone()));
     let agent_session_id = agent_session_id.or_else(|| {
         existing
             .as_ref()
@@ -450,6 +472,7 @@ fn persist_agent_snapshot_locked(
         waiting_reason,
         remote,
         status_token,
+        orchestrator,
     };
 
     if let Err(error) = store.upsert_agent_locked(&state) {
@@ -570,6 +593,7 @@ mod tests {
             None,
             false,
             None,
+            None,
         )
     }
 
@@ -587,6 +611,7 @@ mod tests {
             live_label.map(str::to_string),
             None,
             false,
+            None,
             None,
         )
     }
@@ -696,6 +721,7 @@ mod tests {
                 None,
                 live_cm,
                 None,
+                None,
             );
         };
         let stored_cm = || {
@@ -777,6 +803,7 @@ mod tests {
             None,
             None,
             false,
+            None,
             reason.map(str::to_string),
         );
     }
@@ -810,6 +837,7 @@ mod tests {
             None,
             false,
             None,
+            None,
         );
         assert_eq!(stored_reason(&store).as_deref(), Some("ship it?"));
 
@@ -838,6 +866,7 @@ mod tests {
             None,
             None,
             false,
+            None,
             Some("Usage limit reached for 5 hour".to_string()),
         );
         assert_eq!(
@@ -868,6 +897,7 @@ mod tests {
             None,
             false,
             None,
+            None,
         );
         assert_eq!(title_only, None);
         assert_eq!(stored_token(&store), token);
@@ -885,6 +915,7 @@ mod tests {
             None,
             None,
             false,
+            None,
             None,
         );
         assert_eq!(registration, None);

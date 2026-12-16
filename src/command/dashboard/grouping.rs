@@ -22,6 +22,7 @@ pub enum Heading {
     Exited(String),
     NotReporting(String),
     NoOrchestrator,
+    Recoverable(usize),
 }
 
 impl Heading {
@@ -30,6 +31,7 @@ impl Heading {
             Heading::Exited(name) => format!("── {name} (exited) ──"),
             Heading::NotReporting(name) => format!("── {name} (not reporting yet) ──"),
             Heading::NoOrchestrator => "── No orchestrator ──".to_string(),
+            Heading::Recoverable(count) => format!("── Recoverable ({count}) ──"),
         }
     }
 }

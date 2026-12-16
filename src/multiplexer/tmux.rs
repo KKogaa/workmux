@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::cmd::Cmd;
 use crate::config::{SplitDirection as ConfigSplitDirection, WindowPlacement};
+use crate::state::OrchestratorStateMeta;
 
 use super::handshake::TmuxHandshake;
 use super::types::*;
@@ -1071,6 +1072,35 @@ impl Multiplexer for TmuxBackend {
             .ok()?;
         let id = output.trim();
         (!id.is_empty()).then(|| id.to_string())
+    }
+
+    fn set_window_orchestrator_meta(
+        &self,
+        pane_id: &str,
+        meta: &OrchestratorStateMeta,
+    ) -> Result<()> {
+        let json = serde_json::to_string(meta)?;
+        self.tmux_cmd(&[
+            "set-window-option",
+            "-q",
+            "-t",
+            pane_id,
+            "@workmux_orchestrator_meta",
+            &json,
+        ])
+    }
+
+    fn pane_orchestrator_meta(&self, pane_id: &str) -> Option<OrchestratorStateMeta> {
+        let output = self
+            .tmux_query(&[
+                "display-message",
+                "-t",
+                pane_id,
+                "-p",
+                "#{@workmux_orchestrator_meta}",
+            ])
+            .ok()?;
+        serde_json::from_str(output.trim()).ok()
     }
 
     fn orchestrator_window_ids(&self) -> HashMap<String, String> {

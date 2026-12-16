@@ -68,12 +68,16 @@ pub(super) struct RemoteTipFooter {
 /// `hint_widths` columns wide. Lower-priority hints give way until the rest
 /// fit before the tip; `None` when the footer is too narrow even with only
 /// `q Quit` left.
-pub(super) fn remote_tip_footer(footer: Rect, hint_widths: &[u16]) -> Option<RemoteTipFooter> {
+pub(super) fn remote_tip_footer(
+    footer: Rect,
+    hint_widths: &[u16],
+    commands: usize,
+) -> Option<RemoteTipFooter> {
     let available = footer
         .width
         .checked_sub(REMOTE_TIP_WIDTH + FOOTER_HELP_WIDTH + 1)?;
     let mut keep = vec![true; hint_widths.len()];
-    let mut drops = agent_hint_drop_order(hint_widths.len()).into_iter();
+    let mut drops = agent_hint_drop_order(hint_widths.len(), commands).into_iter();
     while footer_hints_width(hint_widths, &keep) > available {
         keep[drops.next()?] = false;
     }
@@ -86,14 +90,26 @@ pub(super) fn remote_tip_footer(footer: Rect, hint_widths: &[u16]) -> Option<Rem
     Some(RemoteTipFooter { keep, tip })
 }
 
-/// Agents footer hints the tip may displace, lowest priority first: Kill, Web,
-/// Codemaxxing, Orchestrator, PR, Diff, Input, the active filter, then
-/// Worktrees. `q Quit`, the last hint, always stays. The footer lists seven
-/// fixed hints, the filter only while one is set, then Worktrees and Quit.
-fn agent_hint_drop_order(hint_count: usize) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..7.min(hint_count)).rev().collect();
-    order.extend(7..hint_count.saturating_sub(1));
+/// Agents footer hints the tip may displace, lowest priority first: the
+/// `commands` leading hints from last to first, then the active filter and
+/// Worktrees. `q Quit`, the last hint, always stays.
+fn agent_hint_drop_order(hint_count: usize, commands: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..commands.min(hint_count)).rev().collect();
+    order.extend(commands..hint_count.saturating_sub(1));
     order
+}
+
+/// How many leading footer hints are commands rather than filter, tab or quit.
+pub(super) fn agent_footer_command_count(hints: &[AgentFooterHint]) -> usize {
+    hints
+        .iter()
+        .take_while(|hint| {
+            !matches!(
+                hint.action,
+                Action::EnterFilterMode | Action::SwitchTab | Action::Quit
+            )
+        })
+        .count()
 }
 
 /// Width of the rendered key hints: two leading spaces, then the kept hints
@@ -165,6 +181,8 @@ pub(super) struct AgentFooterState<'a> {
     pub web_running: bool,
     pub filter_text: &'a str,
     pub next_tab: Option<&'static str>,
+    pub selected_recoverable: bool,
+    pub recoverable_count: usize,
 }
 
 pub(super) fn agent_footer_hints(app: &App) -> Vec<AgentFooterHint> {
@@ -176,10 +194,55 @@ pub(super) fn agent_footer_hints(app: &App) -> Vec<AgentFooterHint> {
         web_running: app.web_running,
         filter_text: app.filter_text.as_str(),
         next_tab: (next_tab != DashboardTab::Agents).then(|| next_tab.label()),
+        selected_recoverable: app.selected_recoverable().is_some(),
+        recoverable_count: app.recoverable.len(),
     })
 }
 
 pub(super) fn agent_footer_hints_for(state: AgentFooterState<'_>) -> Vec<AgentFooterHint> {
+    let web = AgentFooterHint::toggle(
+        "W",
+        "Web",
+        state.web_running,
+        FooterToggleTone::Success,
+        Action::ToggleWebPanel,
+    );
+    let mut items = if state.selected_recoverable {
+        recoverable_footer_commands(state.recoverable_count, web)
+    } else {
+        live_footer_commands(&state, web)
+    };
+    if !state.filter_text.is_empty() {
+        items.push(AgentFooterHint::cmd(
+            "/",
+            state.filter_text,
+            Action::EnterFilterMode,
+        ));
+    }
+    if let Some(next_tab) = state.next_tab {
+        items.push(AgentFooterHint::cmd("Tab", next_tab, Action::SwitchTab));
+    }
+    items.push(AgentFooterHint::cmd("q", "Quit", Action::Quit));
+    items
+}
+
+fn recoverable_footer_commands(count: usize, web: AgentFooterHint) -> Vec<AgentFooterHint> {
+    vec![
+        AgentFooterHint::cmd("u", "Resurrect", Action::ResurrectSelected),
+        AgentFooterHint::cmd(
+            "U",
+            format!("Resurrect all ({count})"),
+            Action::ResurrectAll,
+        ),
+        AgentFooterHint::cmd("n", "Orchestrator", Action::LaunchOrchestrator),
+        web,
+    ]
+}
+
+fn live_footer_commands(
+    state: &AgentFooterState<'_>,
+    web: AgentFooterHint,
+) -> Vec<AgentFooterHint> {
     let mut items = vec![AgentFooterHint::cmd("i", "Input", Action::EnterInputMode)];
     if state.can_approve {
         items.push(AgentFooterHint::cmd(
@@ -202,26 +265,16 @@ pub(super) fn agent_footer_hints_for(state: AgentFooterState<'_>) -> Vec<AgentFo
             FooterToggleTone::Warning,
             Action::ToggleCodemaxxing,
         ),
-        AgentFooterHint::toggle(
-            "W",
-            "Web",
-            state.web_running,
-            FooterToggleTone::Success,
-            Action::ToggleWebPanel,
-        ),
-        AgentFooterHint::cmd("X", "Kill", Action::KillSelected),
+        web,
     ]);
-    if !state.filter_text.is_empty() {
+    if state.recoverable_count > 0 {
         items.push(AgentFooterHint::cmd(
-            "/",
-            state.filter_text,
-            Action::EnterFilterMode,
+            "U",
+            format!("Resurrect ({})", state.recoverable_count),
+            Action::ResurrectAll,
         ));
     }
-    if let Some(next_tab) = state.next_tab {
-        items.push(AgentFooterHint::cmd("Tab", next_tab, Action::SwitchTab));
-    }
-    items.push(AgentFooterHint::cmd("q", "Quit", Action::Quit));
+    items.push(AgentFooterHint::cmd("X", "Kill", Action::KillSelected));
     items
 }
 
@@ -250,9 +303,52 @@ mod tests {
             .collect()
     }
 
+    fn footer_text(selected_recoverable: bool, recoverable_count: usize) -> Vec<String> {
+        agent_footer_hints_for(AgentFooterState {
+            can_approve: false,
+            can_merge: false,
+            codemaxxing: false,
+            web_running: false,
+            filter_text: "",
+            next_tab: None,
+            selected_recoverable,
+            recoverable_count,
+        })
+        .iter()
+        .map(AgentFooterHint::text)
+        .collect()
+    }
+
+    #[test]
+    fn footer_offers_resurrect_only_when_something_is_recoverable() {
+        assert!(
+            !footer_text(false, 0)
+                .iter()
+                .any(|t| t.contains("Resurrect"))
+        );
+        let live = footer_text(false, 3);
+        let resurrect = live.iter().position(|t| t == "U Resurrect (3)").unwrap();
+        assert_eq!(live[resurrect + 1], "X Kill");
+        assert_eq!(
+            footer_text(true, 3),
+            [
+                "u Resurrect",
+                "U Resurrect all (3)",
+                "n Orchestrator",
+                "W Web (off)",
+                "q Quit"
+            ]
+        );
+    }
+
+    #[test]
+    fn narrow_recoverable_footers_drop_commands_before_quit() {
+        assert_eq!(agent_hint_drop_order(6, 4), [3, 2, 1, 0, 4]);
+    }
+
     fn fit(width: u16) -> Option<RemoteTipFooter> {
         let widths: Vec<u16> = AGENT_HINTS.iter().map(|(_, w)| *w).collect();
-        remote_tip_footer(Rect::new(0, 39, width, 1), &widths)
+        remote_tip_footer(Rect::new(0, 39, width, 1), &widths, 7)
     }
 
     #[test]
@@ -295,8 +391,8 @@ mod tests {
 
     #[test]
     fn active_filter_outranks_input_but_not_worktrees() {
-        assert_eq!(agent_hint_drop_order(9), [6, 5, 4, 3, 2, 1, 0, 7]);
-        assert_eq!(agent_hint_drop_order(10), [6, 5, 4, 3, 2, 1, 0, 7, 8]);
+        assert_eq!(agent_hint_drop_order(9, 7), [6, 5, 4, 3, 2, 1, 0, 7]);
+        assert_eq!(agent_hint_drop_order(10, 7), [6, 5, 4, 3, 2, 1, 0, 7, 8]);
     }
 
     #[test]

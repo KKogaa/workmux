@@ -474,6 +474,10 @@ enum Commands {
         /// Show what would be restored without doing it
         #[arg(long)]
         dry_run: bool,
+
+        /// Restore orchestrators and worktrees from every repository
+        #[arg(long, short = 'a')]
+        all: bool,
     },
 
     /// Merge a branch, then clean up the worktree and tmux window
@@ -1406,7 +1410,7 @@ pub fn run() -> Result<()> {
             crate::remote::operation::run(&remote, &ws_id, &id)
         }
         Commands::Close { name } => command::close::run(name.as_deref()),
-        Commands::Resurrect { dry_run } => command::resurrect::run(dry_run),
+        Commands::Resurrect { dry_run, all } => command::resurrect::run(dry_run, all),
         Commands::Merge {
             name,
             into,

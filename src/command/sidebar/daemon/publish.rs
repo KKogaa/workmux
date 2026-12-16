@@ -727,6 +727,7 @@ mod tests {
 
         fn seed_agent(store: &StateStore, pane_id: &str, status_ts: u64, updated_ts: u64) {
             let state = crate::state::AgentState {
+                orchestrator: None,
                 parent: None,
                 waiting_reason: None,
                 label: None,
