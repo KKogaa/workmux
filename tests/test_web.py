@@ -7,10 +7,11 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from urllib.parse import quote
 
 from .conftest import TmuxEnvironment, make_env_script, poll_until
+from .support.agent_state import list_agent_state_files, read_agent_state
 from .test_workmux_send import start_agent_behind
 
 RECORDING_AGENT = """
@@ -18,7 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-workmux, received = sys.argv[1:]
+workmux, received, dialog = sys.argv[1:]
 subprocess.run(
     [workmux, "set-window-status", "done"], check=True, stdin=subprocess.DEVNULL
 )
@@ -26,6 +27,21 @@ with Path(received).open("a") as log:
     print("ready", file=log, flush=True)
     for line in sys.stdin:
         print(line.rstrip("\\n"), file=log, flush=True)
+        if line == "open a dialog\\n":
+            print(Path(dialog).read_text(), flush=True)
+"""
+
+
+DIALOG = """\
+──────────────────────────────
+ Bash command
+ touch probe-file.txt
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ esc to cancel
 """
 
 
@@ -35,7 +51,13 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-def post(url: str, token: str, body: dict[str, str], **headers: str) -> int:
+def get(url: str, token: str) -> dict[str, Any]:
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.load(response)
+
+
+def post(url: str, token: str, body: dict[str, Any], **headers: str) -> int:
     request = urllib.request.Request(
         url,
         data=json.dumps(body).encode(),
@@ -63,9 +85,10 @@ def test_panel_types_prompts_and_keys_into_a_listed_agent(
     script = tmp_path / "recording_agent.py"
     script.write_text(RECORDING_AGENT)
     received = tmp_path / "received"
-    command = shlex.join(
-        ["exec", "python3", str(script), str(workmux_exe_path), str(received)]
-    )
+    dialog = tmp_path / "dialog.txt"
+    dialog.write_text(DIALOG)
+    agent_args = [str(script), str(workmux_exe_path), str(received), str(dialog)]
+    command = shlex.join(["exec", "python3", *agent_args])
     env.send_keys(agent.window, make_env_script(env, command, state))
     assert poll_until(received.exists, timeout=10), "agent did not start"
 
@@ -101,6 +124,27 @@ def test_panel_types_prompts_and_keys_into_a_listed_agent(
     assert post(f"{mine}/key", token, {"key": "yes"}) == 200
 
     expected = ["ready", "hello from the phone", "y"]
+    assert poll_until(
+        lambda: received.read_text().splitlines() == expected, timeout=10
+    ), received.read_text()
+
+    assert post(f"{mine}/send", token, {"text": "open a dialog"}) == 200
+    for state_file in list_agent_state_files(env):
+        recorded = read_agent_state(state_file)
+        state_file.write_text(json.dumps({**recorded, "agent_kind": "claude"}))
+    assert poll_until(
+        lambda: get(f"{mine}/output", token)["dialog"] is not None, timeout=10
+    ), "the dialog was not read"
+    shown = get(f"{mine}/output", token)["dialog"]
+    stale = {**shown, "detail": ["rm -rf build"]}
+
+    assert post(f"{mine}/send", token, {"text": "typed into a dialog"}) == 409
+    assert post(f"{mine}/key", token, {"key": "yes"}) == 409
+    assert post(f"{mine}/key", token, {"key": "yes", "dialog": stale}) == 409
+    assert post(f"{mine}/key", token, {"key": "yes", "dialog": shown}) == 200
+    assert post(f"{mine}/key", token, {"key": "enter"}) == 200
+
+    expected += ["open a dialog", "1"]
     assert poll_until(
         lambda: received.read_text().splitlines() == expected, timeout=10
     ), received.read_text()
