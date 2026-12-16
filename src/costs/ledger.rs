@@ -51,7 +51,15 @@ pub struct RunRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_source: Option<String>,
+    pub end_source: Option<EndSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum EndSource {
+    Reconciled,
+    #[serde(untagged)]
+    Other(String),
 }
 
 #[derive(Debug, Clone)]
@@ -238,6 +246,19 @@ impl RunLedger {
         Ok(true)
     }
 
+    /// Moves the open runs under `old` to `new`, so a renamed worktree keeps them.
+    pub fn relocate(&self, old: &Path, new: &Path) -> Result<()> {
+        let _lock = LedgerLock::acquire(&self.base_path)?;
+        let mut runs = read_runs_file(&self.runs_path())?;
+        let new = canonical_ledger_path(new);
+        for run in runs.iter_mut().filter(|run| run.ended_at.is_none()) {
+            if let Ok(rest) = run.worktree_path.strip_prefix(old) {
+                run.worktree_path = normalize_path(&new.join(rest));
+            }
+        }
+        write_runs_file(&self.runs_path(), &runs)
+    }
+
     /// Ends the open runs whose worktree no longer exists, returning how many.
     pub fn reconcile(&self, noticed_at: u64) -> Result<usize> {
         let _lock = LedgerLock::acquire(&self.base_path)?;
@@ -245,7 +266,7 @@ impl RunLedger {
         let mut closed = 0;
         for run in runs.iter_mut().filter(|run| is_orphaned(run)) {
             run.ended_at = Some(noticed_at.max(run.started_at));
-            run.end_source = Some("reconciled".to_string());
+            run.end_source = Some(EndSource::Reconciled);
             closed += 1;
         }
         if closed > 0 {
@@ -322,6 +343,17 @@ pub fn record_run_end_best_effort(workdir: &Path, final_status: Option<&str>) {
         .and_then(|ledger| ledger.record_end(workdir, now_unix_secs(), final_status));
     if let Err(error) = result {
         warn!(%error, "failed to record run end in ledger");
+    }
+}
+
+pub fn record_worktree_move_best_effort(old: &Path, new: &Path) {
+    #[cfg(test)]
+    if std::env::var_os("XDG_STATE_HOME").is_none() {
+        return;
+    }
+    let result = RunLedger::open_default().and_then(|ledger| ledger.relocate(old, new));
+    if let Err(error) = result {
+        warn!(%error, "failed to move runs in ledger");
     }
 }
 
@@ -932,7 +964,7 @@ mod tests {
         assert_eq!(runs.len(), 3);
         assert_eq!(runs[0], before[0]);
         assert_eq!(runs[1].ended_at, Some(3000));
-        assert_eq!(runs[1].end_source.as_deref(), Some("reconciled"));
+        assert_eq!(runs[1].end_source, Some(EndSource::Reconciled));
         assert_eq!(runs[2], before[2]);
     }
 
@@ -965,7 +997,45 @@ mod tests {
         assert!(runs.iter().all(|run| run.ended_at == Some(noticed_at)));
         assert!(
             runs.iter()
-                .all(|run| run.end_source.as_deref() == Some("reconciled"))
+                .all(|run| run.end_source == Some(EndSource::Reconciled))
         );
+    }
+
+    #[test]
+    fn a_relocated_run_stays_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        fs::create_dir_all(&old).unwrap();
+        open_run(&ledger, "run-1", &old, "opencode");
+        let old = canonical_ledger_path(&old);
+        fs::rename(&old, &new).unwrap();
+
+        ledger.relocate(&old, &new).unwrap();
+
+        assert_eq!(ledger.reconcile(3000).unwrap(), 0);
+        let runs = ledger.load().unwrap();
+        assert_eq!(runs[0].worktree_path, canonical_ledger_path(&new));
+    }
+
+    #[test]
+    fn reconcile_leaves_a_run_open_when_its_path_cannot_be_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        open_run(&ledger, "run-1", &file.join("worktree"), "opencode");
+
+        assert_eq!(ledger.reconcile(3000).unwrap(), 0);
+    }
+
+    #[test]
+    fn an_unknown_end_source_survives_a_rewrite() {
+        let row = r#"{"id":"a","project":"demo","worktree_path":"/tmp/demo","branch":"main","started_at":1,"ended_at":2,"end_source":"later"}"#;
+        let run: RunRecord = serde_json::from_str(row).unwrap();
+
+        assert_eq!(run.end_source, Some(EndSource::Other("later".into())));
+        assert_eq!(serde_json::to_string(&run).unwrap(), row);
     }
 }
