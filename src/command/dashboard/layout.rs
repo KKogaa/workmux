@@ -85,12 +85,12 @@ pub(super) fn remote_tip_footer(footer: Rect, hint_widths: &[u16]) -> Option<Rem
 }
 
 /// Agents footer hints the tip may displace, lowest priority first: Kill, Web,
-/// Codemaxxing, Sort, Select, Orchestrator, PR, Diff, Input, the active filter, then
-/// Worktrees. `q Quit`, the last hint, always stays. The footer lists nine
+/// Codemaxxing, Orchestrator, PR, Diff, Input, the active filter, then
+/// Worktrees. `q Quit`, the last hint, always stays. The footer lists seven
 /// fixed hints, the filter only while one is set, then Worktrees and Quit.
 fn agent_hint_drop_order(hint_count: usize) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..9.min(hint_count)).rev().collect();
-    order.extend(9..hint_count.saturating_sub(1));
+    let mut order: Vec<usize> = (0..7.min(hint_count)).rev().collect();
+    order.extend(7..hint_count.saturating_sub(1));
     order
 }
 
@@ -110,13 +110,11 @@ mod tests {
     use super::*;
 
     /// Widths of the agents footer hints, in footer order.
-    const AGENT_HINTS: [(&str, u16); 11] = [
+    const AGENT_HINTS: [(&str, u16); 9] = [
         ("i Input", 7),
         ("d Diff", 6),
         ("o PR", 4),
         ("n Orchestrator", 14),
-        ("1-9 Select", 10),
-        ("s Sort (priority)", 17),
         ("C Codemaxxing (off)", 19),
         ("W Web (off)", 11),
         ("X Kill", 6),
@@ -177,11 +175,8 @@ mod tests {
 
     #[test]
     fn active_filter_outranks_input_but_not_worktrees() {
-        assert_eq!(agent_hint_drop_order(11), [8, 7, 6, 5, 4, 3, 2, 1, 0, 9]);
-        assert_eq!(
-            agent_hint_drop_order(12),
-            [8, 7, 6, 5, 4, 3, 2, 1, 0, 9, 10]
-        );
+        assert_eq!(agent_hint_drop_order(9), [6, 5, 4, 3, 2, 1, 0, 7]);
+        assert_eq!(agent_hint_drop_order(10), [6, 5, 4, 3, 2, 1, 0, 7, 8]);
     }
 
     #[test]

@@ -673,11 +673,6 @@ fn agent_footer_items(app: &App) -> Vec<FooterItem> {
         FooterItem::action("d Diff", Action::LoadWipDiff),
         FooterItem::action("o PR", Action::OpenPr),
         FooterItem::action("n Orchestrator", Action::LaunchOrchestrator),
-        FooterItem::label("1-9 Select"),
-        FooterItem::action(
-            format!("s Sort ({})", app.sort_mode.label()),
-            Action::CycleSortMode,
-        ),
         FooterItem::action(
             format!("C Codemaxxing ({codemaxxing})"),
             Action::ToggleCodemaxxing,
@@ -714,11 +709,6 @@ fn worktree_footer_items(app: &App) -> Vec<FooterItem> {
         FooterItem::action("R Sweep", Action::StartSweep),
         FooterItem::action("c Close", Action::CloseSelectedWorktreeWindow),
         FooterItem::action("o PR", Action::OpenPr),
-        FooterItem::label("1-9 Select"),
-        FooterItem::action(
-            format!("s Sort ({})", app.worktree_sort_mode.label()),
-            Action::CycleWorktreeSortMode,
-        ),
         FooterItem::action(
             format!("C Codemaxxing ({codemaxxing})"),
             Action::ToggleCodemaxxing,
@@ -759,7 +749,6 @@ fn usage_footer_items(next_tab: &str, web_running: bool) -> Vec<FooterItem> {
 fn costs_footer_items(app: &App) -> Vec<FooterItem> {
     let next_tab = app.next_tab_from(DashboardTab::Costs).label();
     vec![
-        FooterItem::label("j/k Select"),
         FooterItem::label("PgUp/PgDn Detail"),
         FooterItem::action("g Group", Action::CycleCostsGroupBy),
         FooterItem::action("w Window", Action::CycleCostsWindow),
@@ -1185,7 +1174,7 @@ mod tests {
     fn footer_targets_actions_and_ignores_labels() {
         let items = vec![
             FooterItem::action("a Add", Action::AddWorktree),
-            FooterItem::label("1-9 Select"),
+            FooterItem::label("PgUp/PgDn Page"),
             FooterItem::action("q Quit", Action::Quit),
         ];
 
@@ -1195,7 +1184,7 @@ mod tests {
         );
         assert_eq!(footer_target_at(2, 12, &items), MouseTarget::None);
         assert_eq!(
-            footer_target_at(2, 24, &items),
+            footer_target_at(2, 29, &items),
             MouseTarget::Action(Action::Quit)
         );
     }
@@ -1209,8 +1198,6 @@ mod tests {
             FooterItem::action("d Diff", Action::LoadWipDiff),
             FooterItem::action("o PR", Action::OpenPr),
             FooterItem::action("n Orchestrator", Action::LaunchOrchestrator),
-            FooterItem::label("1-9 Select"),
-            FooterItem::action("s Sort (priority)", Action::CycleSortMode),
             FooterItem::action("C Codemaxxing (off)", Action::ToggleCodemaxxing),
             FooterItem::action("W Web (off)", Action::ToggleWebPanel),
             FooterItem::action("X Kill", Action::KillSelected),
@@ -1255,7 +1242,7 @@ mod tests {
             tip_target(80, 2 + 13 + 3),
             MouseTarget::Action(Action::Quit)
         );
-        // At 120 columns Select, Sort, Codemaxxing and Kill give way; Tab follows Orchestrator.
+        // At 120 columns Codemaxxing, Web and Kill give way; Tab follows Orchestrator.
         let tab = 2 + 7 + 3 + 6 + 3 + 4 + 3 + 14 + 3;
         assert_eq!(tip_target(120, tab), MouseTarget::Action(Action::SwitchTab));
     }
@@ -1263,8 +1250,8 @@ mod tests {
     #[test]
     fn clicking_codemaxxing_footer_item_dispatches_toggle() {
         let items = agent_items();
-        // Leading 2 spaces + 6 items before Codemaxxing, each separated by ` │ ` (3 cols).
-        let codemaxxing_start = 2 + 7 + 3 + 6 + 3 + 4 + 3 + 14 + 3 + 10 + 3 + 17 + 3;
+        // Leading 2 spaces + 4 items before Codemaxxing, each separated by ` │ ` (3 cols).
+        let codemaxxing_start = 2 + 7 + 3 + 6 + 3 + 4 + 3 + 14 + 3;
         assert_eq!(
             footer_target_at(2, codemaxxing_start, &items),
             MouseTarget::Action(Action::ToggleCodemaxxing)
@@ -1284,14 +1271,12 @@ mod tests {
             FooterItem::action("R Sweep", Action::StartSweep),
             FooterItem::action("c Close", Action::CloseSelectedWorktreeWindow),
             FooterItem::action("o PR", Action::OpenPr),
-            FooterItem::label("1-9 Select"),
-            FooterItem::action("s Sort (natural)", Action::CycleWorktreeSortMode),
             FooterItem::action("C Codemaxxing (on)", Action::ToggleCodemaxxing),
             FooterItem::action("p Project", Action::ShowProjectPicker),
             FooterItem::action("Tab Agents", Action::SwitchTab),
             FooterItem::action("q Quit", Action::Quit),
         ];
-        let wt_start = 2 + 5 + 3 + 8 + 3 + 7 + 3 + 7 + 3 + 4 + 3 + 10 + 3 + 16 + 3;
+        let wt_start = 2 + 5 + 3 + 8 + 3 + 7 + 3 + 7 + 3 + 4 + 3;
         assert_eq!(
             footer_target_at(2, wt_start, &worktree_items),
             MouseTarget::Action(Action::ToggleCodemaxxing)

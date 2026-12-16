@@ -27,16 +27,6 @@ impl SortMode {
         }
     }
 
-    /// Get the display name for the sort mode
-    pub fn label(&self) -> &'static str {
-        match self {
-            SortMode::Priority => "priority",
-            SortMode::Project => "project",
-            SortMode::Recency => "recency",
-            SortMode::Natural => "natural",
-        }
-    }
-
     /// Convert to string for storage.
     fn as_str(&self) -> &'static str {
         match self {
