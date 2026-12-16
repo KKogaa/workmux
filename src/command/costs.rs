@@ -321,6 +321,7 @@ mod tests {
                 started_at: 1_700_000_000,
                 ended_at: Some(1_700_000_600),
                 last_status: Some("done".into()),
+                end_source: None,
             },
             RunRecord {
                 id: "r2".into(),
@@ -340,6 +341,7 @@ mod tests {
                 started_at: 1_700_000_100,
                 ended_at: Some(1_700_000_400),
                 last_status: Some("done".into()),
+                end_source: None,
             },
             RunRecord {
                 id: "r3".into(),
@@ -359,6 +361,7 @@ mod tests {
                 started_at: 1_700_000_200,
                 ended_at: Some(1_700_000_300),
                 last_status: Some("done".into()),
+                end_source: None,
             },
         ];
         let report = CostReport {

@@ -35,6 +35,7 @@ pub fn load_ledger_with_backfill() -> anyhow::Result<Vec<RunRecord>> {
     };
     let fleet_path = default_fleet_route_path();
     ledger.backfill_once(&live_agents, fleet_path.as_deref())?;
+    ledger.reconcile(now_unix_secs())?;
     ledger.load()
 }
 
