@@ -8,9 +8,9 @@ use tracing::{debug, info, warn};
 
 use crate::codemaxxing;
 use crate::command::orchestrator::{
-    ORCHESTRATOR_LABEL, OrchestratorSelection, RunningOrchestrator, is_orchestrator_window,
-    is_shell_command, next_window_name, parse_orchestrator_label, resolve_selection,
-    running_orchestrators, start_orchestrator,
+    OrchestratorSelection, RunningOrchestrator, is_orchestrator_window, is_shell_command,
+    next_window_name, parse_orchestrator_label, resolve_selection, running_orchestrators,
+    start_orchestrator,
 };
 use crate::config::{Config, MuxMode};
 use crate::git;
@@ -271,6 +271,7 @@ struct Planner<'a> {
     orchestrators: BTreeMap<OrchestratorSlot, OrchestratorGroup>,
     workers: BTreeMap<(PathBuf, String), WorkerGroup>,
     remotes: BTreeMap<(String, String), Group>,
+    window_bases: HashSet<String>,
     unmatched_states: usize,
 }
 
@@ -296,6 +297,7 @@ impl Planner<'_> {
             .map_or(&self.fallback, |repo| &repo.config)
             .orchestrator
             .window_name();
+        self.window_bases.insert(base.to_string());
         let orchestrator_window = state
             .orchestrator
             .as_ref()
@@ -432,6 +434,7 @@ pub fn plan(
         orchestrators: BTreeMap::new(),
         workers: BTreeMap::new(),
         remotes: BTreeMap::new(),
+        window_bases: HashSet::new(),
         unmatched_states: 0,
     };
     relevant
@@ -452,7 +455,7 @@ pub fn plan(
     for ((_, handle), entry) in planner.workers {
         candidates.push(worker_candidate(handle, entry, mux, &live)?);
     }
-    resume_one_per_directory(&mut candidates, &live);
+    resume_one_per_directory(&mut candidates, &live, &planner.window_bases);
     let (remote, forgotten_remote_sources) = plan_remote(planner.remotes, scope, mux)?;
     candidates.extend(remote);
     candidates.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
@@ -467,7 +470,11 @@ pub fn plan(
 /// The continue flag reopens a directory's most recent conversation, so only
 /// the newest orchestrator per directory and harness gets it, and none while
 /// another runs there. The rest start a new one.
-fn resume_one_per_directory(candidates: &mut [ResurrectCandidate], live: &LiveMux) {
+fn resume_one_per_directory(
+    candidates: &mut [ResurrectCandidate],
+    live: &LiveMux,
+    window_bases: &HashSet<String>,
+) {
     let mut taken: HashSet<(PathBuf, String)> = HashSet::new();
     let mut order: Vec<&mut ResurrectCandidate> = candidates
         .iter_mut()
@@ -486,10 +493,11 @@ fn resume_one_per_directory(candidates: &mut [ResurrectCandidate], live: &LiveMu
         };
         let dir = canon_or_self(dir);
         let occupied = live.panes.values().any(|pane| {
-            pane.window
-                .as_deref()
-                .is_some_and(|window| is_orchestrator_window(window, ORCHESTRATOR_LABEL))
-                && !is_shell_command(pane.current_command.as_deref())
+            pane.window.as_deref().is_some_and(|window| {
+                window_bases
+                    .iter()
+                    .any(|base| is_orchestrator_window(window, base))
+            }) && !is_shell_command(pane.current_command.as_deref())
                 && canon_or_self(&pane.working_dir) == dir
         });
         *resume = taken.insert((dir, selection.harness.clone())) && !occupied;
@@ -986,6 +994,7 @@ mod tests {
         }
     }
 
+    use crate::multiplexer::AgentStatus;
     use crate::state::OrchestratorStateMeta;
     use crate::test_support::{
         ISOLATED_TEST_CANARY, init_repo, is_isolated_child, run_git, run_isolated_test,
@@ -1076,6 +1085,107 @@ mod tests {
             .collect();
         assert_eq!(resumes.len(), 3);
         assert_eq!(resumes.iter().filter(|resume| **resume).count(), 1);
+    }
+
+    #[test]
+    fn a_running_orchestrator_with_a_custom_window_name_blocks_resume() {
+        const NAME: &str = "workflow::resurrect::tests::a_running_orchestrator_with_a_custom_window_name_blocks_resume";
+        if !is_isolated_child(NAME) {
+            let home = TempDir::new().unwrap();
+            let config = home.path().join("workmux");
+            std::fs::create_dir(&config).unwrap();
+            std::fs::write(
+                config.join("config.yaml"),
+                "orchestrator:\n  window_name: boss\n",
+            )
+            .unwrap();
+            run_isolated_test(
+                NAME,
+                home.path(),
+                &[
+                    ("HOME", home.path()),
+                    ("XDG_CONFIG_HOME", home.path()),
+                    ("XDG_STATE_HOME", home.path()),
+                ],
+            );
+            return;
+        }
+        println!("{}", ISOLATED_TEST_CANARY);
+        let (store, _dir) = temp_store();
+        let mux = TestMux::default();
+        let dir = TempDir::new().unwrap();
+        seed(&store, &mux, 1, dir.path(), Some(("boss", "claude")));
+        mux.live_panes.lock().unwrap().insert(
+            "%9".to_string(),
+            live_pane(dir.path(), Some("boss-2".to_string())),
+        );
+
+        let plan = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+
+        assert_eq!(plan.candidates[0].action, ResurrectAction::Restore);
+        assert!(matches!(
+            plan.candidates[0].target,
+            ResurrectTarget::Orchestrator { resume: false, .. }
+        ));
+    }
+
+    #[test]
+    fn registering_an_orchestrator_again_keeps_its_status_and_session() {
+        const NAME: &str = "workflow::resurrect::tests::registering_an_orchestrator_again_keeps_its_status_and_session";
+        if !is_isolated_child(NAME) {
+            let home = TempDir::new().unwrap();
+            run_isolated_test(
+                NAME,
+                home.path(),
+                &[
+                    ("HOME", home.path()),
+                    ("XDG_CONFIG_HOME", home.path()),
+                    ("XDG_STATE_HOME", home.path()),
+                ],
+            );
+            return;
+        }
+        println!("{}", ISOLATED_TEST_CANARY);
+        let store = StateStore::new().unwrap();
+        let mux = TestMux::default();
+        let dir = TempDir::new().unwrap();
+        seed(
+            &store,
+            &mux,
+            1,
+            dir.path(),
+            Some(("orchestrator", "claude")),
+        );
+        let mut state = store.list_all_agents().unwrap().remove(0);
+        state.pane_pid = 12345;
+        state.boot_id = Some("boot".to_string());
+        state.status = Some(AgentStatus::Working);
+        state.agent_session_id = Some("session".to_string());
+        store.upsert_agent(&state).unwrap();
+        mux.live_panes.lock().unwrap().insert(
+            "%1".to_string(),
+            live_pane(dir.path(), Some("orchestrator".to_string())),
+        );
+
+        crate::state::persist_orchestrator_registration(&mux, "%1");
+
+        let kept = store.list_all_agents().unwrap().remove(0);
+        assert_eq!(kept.status, Some(AgentStatus::Working));
+        assert_eq!(kept.agent_session_id.as_deref(), Some("session"));
+    }
+
+    fn live_pane(dir: &Path, window: Option<String>) -> LivePaneInfo {
+        LivePaneInfo {
+            pid: Some(12345),
+            current_command: Some("claude".to_string()),
+            working_dir: dir.to_path_buf(),
+            title: None,
+            session: None,
+            window,
+            session_id: None,
+            window_id: None,
+            window_index: None,
+        }
     }
 
     #[test]

@@ -166,7 +166,17 @@ pub fn persist_agent_registration(
 /// Persist a just-launched orchestrator so it survives a crash that happens
 /// before its first status hook.
 pub fn persist_orchestrator_registration(mux: &dyn Multiplexer, pane_id: &str) {
-    persist_agent_registration(mux, pane_id, None, PromptUpdate::Keep);
+    persist_agent_snapshot(
+        mux,
+        pane_id,
+        None,
+        None,
+        None,
+        PromptUpdate::Keep,
+        true,
+        None,
+        None,
+    );
 }
 
 /// Clear an agent's persisted status without deleting its state record.

@@ -1239,6 +1239,19 @@ pub(crate) mod tests {
             Ok(None)
         }
 
+        fn get_live_pane_snapshot(
+            &self,
+            pane_id: &str,
+        ) -> Result<Option<crate::multiplexer::types::LivePaneSnapshot>> {
+            let pane = self.live_panes.lock().unwrap().get(pane_id).cloned();
+            Ok(
+                pane.map(|pane| crate::multiplexer::types::LivePaneSnapshot {
+                    pane,
+                    boot_id: Some("boot".to_string()),
+                }),
+            )
+        }
+
         fn get_all_live_pane_info(&self) -> Result<HashMap<String, LivePaneInfo>> {
             Ok(self.live_panes.lock().unwrap().clone())
         }
