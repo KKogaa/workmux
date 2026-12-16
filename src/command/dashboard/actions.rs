@@ -99,6 +99,9 @@ pub enum Action {
     DeleteChar,
     AppendChar(char),
 
+    // Web panel
+    ToggleWebPanel,
+
     // Command palette
     ShowCommandPalette,
 }
@@ -131,6 +134,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         // Global
         Action::ShowHelp => {
             app.show_help = true;
+            false
+        }
+        Action::ToggleWebPanel => {
+            app.open_web_panel();
             false
         }
         Action::Quit => {
@@ -686,6 +693,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     action: Action::CycleColorScheme,
                 },
                 PaletteCommand {
+                    label: "Toggle web panel",
+                    key_hint: "W",
+                    action: Action::ToggleWebPanel,
+                },
+                PaletteCommand {
                     label: "Toggle codemaxxing",
                     key_hint: "C",
                     action: Action::ToggleCodemaxxing,
@@ -789,6 +801,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 action: Action::CycleColorScheme,
             },
             PaletteCommand {
+                label: "Toggle web panel",
+                key_hint: "W",
+                action: Action::ToggleWebPanel,
+            },
+            PaletteCommand {
                 label: "Toggle codemaxxing",
                 key_hint: "C",
                 action: Action::ToggleCodemaxxing,
@@ -823,6 +840,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 label: "Cycle theme",
                 key_hint: "T",
                 action: Action::CycleColorScheme,
+            },
+            PaletteCommand {
+                label: "Toggle web panel",
+                key_hint: "W",
+                action: Action::ToggleWebPanel,
             },
         ],
         Context::CostsNormal => vec![
@@ -860,6 +882,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 label: "Cycle theme",
                 key_hint: "T",
                 action: Action::CycleColorScheme,
+            },
+            PaletteCommand {
+                label: "Toggle web panel",
+                key_hint: "W",
+                action: Action::ToggleWebPanel,
             },
         ],
         Context::DiffNormal => {

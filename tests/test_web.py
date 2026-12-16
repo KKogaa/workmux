@@ -1,8 +1,12 @@
-"""Tests for the input routes of `workmux web`."""
+"""Tests for `workmux web`: the input routes and the background server."""
 
 import json
+import os
 import shlex
+import signal
 import socket
+import stat
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -148,3 +152,68 @@ def test_panel_types_prompts_and_keys_into_a_listed_agent(
     assert poll_until(
         lambda: received.read_text().splitlines() == expected, timeout=10
     ), received.read_text()
+
+
+def test_detached_server_starts_once_reports_and_stops(
+    mux_server: TmuxEnvironment,
+    workmux_exe_path: Path,
+    mux_repo_path: Path,
+):
+    env = mux_server
+    state_dir = Path(env.env["XDG_STATE_HOME"]) / "workmux"
+    record = state_dir / "web.json"
+
+    def web(*args: str) -> str:
+        return subprocess.run(
+            [str(workmux_exe_path), "web", *args],
+            cwd=mux_repo_path,
+            env=env.env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        ).stdout
+
+    def status(*args: str) -> dict[str, Any]:
+        return json.loads(web("status", "--json", *args))
+
+    assert status() == {"running": False}
+    try:
+        started = web("--detach", "--no-tailscale")
+        assert "Running in the background" in started
+        saved = json.loads(record.read_text())
+        token = saved["token"]
+        assert token in started
+        assert stat.S_IMODE(record.stat().st_mode) == 0o600
+        assert get(f"{saved['local_url']}/healthz", "") == {"ok": True}
+        assert "agents" in get(f"{saved['local_url']}/api/agents", token)
+
+        for command in (["--detach", "--no-tailscale"], ["--no-tailscale"]):
+            again = web(*command)
+            assert "Already running" in again
+            assert token in again
+        running = status()
+        assert running["running"] and running["mode"] == "localhost"
+        assert running["pid"] == saved["pid"]
+        assert token not in web("status") + web("status", "--json")
+        assert token in status("--qr")["pairing_url"]
+
+        assert "Web panel stopped." in web("stop")
+        assert not record.exists()
+        assert status() == {"running": False}
+
+        assert "Running in the background" in web("--toggle", "--no-tailscale")
+        second = json.loads(record.read_text())
+        assert second["pid"] != saved["pid"]
+        assert "Web panel stopped." in web("--toggle")
+        assert not record.exists()
+
+        # A server that was killed leaves its record behind.
+        web("--detach", "--no-tailscale")
+        pid = json.loads(record.read_text())["pid"]
+        os.kill(pid, signal.SIGKILL)
+        assert poll_until(lambda: not status()["running"], timeout=10)
+        assert "removed its stale state" in web("stop")
+        assert not record.exists()
+    finally:
+        web("stop")

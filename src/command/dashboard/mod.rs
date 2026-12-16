@@ -38,6 +38,7 @@ pub(crate) mod orchestrator_list;
 pub(crate) mod orchestrator_picker;
 mod settings;
 mod sort;
+mod web_panel;
 pub mod spinner;
 pub mod ui;
 pub use app::DashboardTab;
@@ -474,6 +475,11 @@ fn handle_terminal_event(
             crossterm::event::KeyCode::Char(c) => app.project_picker_filter_append(c),
             _ => {}
         }
+        return;
+    }
+
+    if app.web_panel.is_some() {
+        app.handle_web_panel_key(key.code);
         return;
     }
 

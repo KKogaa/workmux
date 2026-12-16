@@ -458,7 +458,7 @@ fn render_modal_dim_text(palette: &ThemePalette, text: &str) -> Span<'static> {
     Span::styled(text.to_string(), Style::default().fg(palette.dimmed))
 }
 
-fn render_modal_footer_row(palette: &ThemePalette, pairs: &[(&str, &str)]) -> Line<'static> {
+pub(super) fn render_modal_footer_row(palette: &ThemePalette, pairs: &[(&str, &str)]) -> Line<'static> {
     let mut spans = Vec::with_capacity(1 + pairs.len() * 2);
     spans.push(Span::raw(" "));
 

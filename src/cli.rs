@@ -668,6 +668,10 @@ enum Commands {
     /// Serve a mobile web panel of the running agents
     Web(command::web::WebArgs),
 
+    /// The background server of `web --detach`
+    #[command(name = "_web-serve", hide = true)]
+    WebServe(command::web::ServeArgs),
+
     /// Query agent status for worktrees
     Status {
         /// Worktree names (supports cross-project with project:handle syntax)
@@ -1487,6 +1491,7 @@ pub fn run() -> Result<()> {
         Commands::Shell { name, host } => command::shell::run(name.as_deref(), host),
         Commands::Capture { name, lines } => command::capture::run(&name, lines),
         Commands::Web(args) => command::web::run(args),
+        Commands::WebServe(args) => command::web::serve(args),
         Commands::Status {
             worktrees,
             json,

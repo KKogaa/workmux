@@ -3,15 +3,37 @@ title: "web"
 description: Serve a mobile web panel to watch and answer the running agents
 ---
 
-Serves a small installable web app that shows every running agent, waiting ones first, and the recent output of each. From an agent's view you can also send it a prompt or press a key. It runs until you press Ctrl-C.
+Serves a small installable web app that shows every running agent, waiting ones first, and the recent output of each. From an agent's view you can also send it a prompt or press a key. It runs until you press Ctrl-C, or in the background with `--detach`.
 
 ```bash
-workmux web [--port <port>] [--ts-port <port>] [--no-tailscale]
+workmux web [--port <port>] [--ts-port <port>] [--no-tailscale] [--detach | --toggle]
+workmux web status [--json] [--qr]
+workmux web stop
 ```
 
-The server only listens on `127.0.0.1`. When Tailscale is available it is also published to your tailnet with `tailscale serve` (never `funnel`), and that one route is removed again on exit.
+The server only listens on `127.0.0.1`. When Tailscale is available it is also published to your tailnet with `tailscale serve` (never `funnel`), and that one route is removed again when the server stops.
 
 At startup it prints a pairing link and a QR code. Open either on your phone to pair it. The token is new on every start, so pair again after a restart. Anyone with the link can read your agents' output and type into them.
+
+## Running in the background
+
+`workmux web --detach` starts the server, prints the QR code and returns. The server keeps running after you close the terminal, until you run `workmux web stop`. While it runs, `workmux web` prints the same link again instead of starting a second server.
+
+`workmux web status` shows the URL, mode, process id and uptime. The access token is left out unless you pass `--qr`. `workmux web --toggle` starts the background server if it is stopped and stops it if it runs.
+
+The running server is recorded in `$XDG_STATE_HOME/workmux/web.json`, readable only by you because it holds the token. If the server dies without cleaning up, the next start or stop removes the record and the Tailscale route it left.
+
+## From the dashboard
+
+Press `W` on any tab of [`workmux dashboard`](/reference/commands/dashboard/), or pick **Toggle web panel** in the command palette. This starts the server if needed and shows the URL and QR code. In the popup, `s` stops the server, `c` copies the pairing link and `Esc` closes the popup and leaves the server running. The footer shows `W Web (on)` while it runs.
+
+## From tmux
+
+Add this to `~/.tmux.conf` to open the panel with prefix + `W`:
+
+```bash
+bind-key W display-popup -E -w 64 -h 34 "workmux web --toggle"
+```
 
 ## Controlling an agent
 
@@ -38,6 +60,9 @@ Dialogs are read only for local Claude Code and Antigravity agents. For other ag
 | `--port <port>`    | Port on `127.0.0.1`. Defaults to any free port. |
 | `--ts-port <port>` | Tailscale HTTPS port. Defaults to `8443`.       |
 | `--no-tailscale`   | Serve on localhost only.                        |
+
+| `--detach` | Run in the background and return. |
+| `--toggle` | Start in the background, or stop if running. |
 
 Both ports can be set in the config file:
 

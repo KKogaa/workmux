@@ -37,6 +37,8 @@ pub enum AppEvent {
     AddWorktreePrList(u64, Result<Vec<PrListEntry>, String>),
     /// Progress update during background sweep (current, total, handle)
     SweepProgressUpdate(usize, usize, String),
+    /// The web server started or stopped from the popup
+    WebPanel(super::super::web_panel::WebPanelResult),
     /// Sweep operation completed
     SweepComplete(Result<SweepOutcome, String>),
     /// Capture of a remote agent's pane fetched from its node, by row pane id

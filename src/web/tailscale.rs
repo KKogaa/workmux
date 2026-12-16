@@ -97,6 +97,33 @@ pub fn expose<'a>(
     })
 }
 
+/// Remove the route a dead server left, unless the port now serves something
+/// else.
+pub fn remove_route(
+    runner: &dyn TailscaleRunner,
+    ts_port: u16,
+    local_port: u16,
+) -> Result<(), String> {
+    let serve = query(runner, &["serve", "status", "--json"])?;
+    let target = format!("http://127.0.0.1:{local_port}");
+    let suffix = format!(":{ts_port}");
+    let ours = serve["Web"].as_object().is_some_and(|hosts| {
+        hosts
+            .iter()
+            .any(|(host, web)| host.ends_with(&suffix) && web["Handlers"]["/"]["Proxy"] == target)
+    });
+    if !ours {
+        return Ok(());
+    }
+    let https = format!("--https={ts_port}");
+    match runner.run(&["serve", &https, "off"]) {
+        Ok(output) if output.success => Ok(()),
+        _ => Err(format!(
+            "could not remove the Tailscale route; run `tailscale serve {https} off`"
+        )),
+    }
+}
+
 fn query(runner: &dyn TailscaleRunner, args: &[&str]) -> Result<Value, String> {
     let command = args.join(" ");
     let output = runner.run(args).map_err(|e| match e.kind() {
@@ -265,6 +292,22 @@ mod tests {
 
         assert!(fallback_reason(&fake).contains("--ts-port"));
         assert_eq!(fake.calls.borrow().len(), 2);
+    }
+
+    #[test]
+    fn removes_a_leftover_route_only_while_it_still_points_at_the_dead_server() {
+        let mut fake = FakeTailscale::new(RUNNING);
+        fake.serve_status = r#"{"Web":{"box.tail0.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:4000"}}}}}"#;
+
+        remove_route(&fake, 8443, 5000).unwrap();
+        remove_route(&fake, 9443, 4000).unwrap();
+        assert!(!fake.calls.borrow().iter().any(|c| c.ends_with("off")));
+
+        remove_route(&fake, 8443, 4000).unwrap();
+        assert_eq!(
+            fake.calls.borrow().last().unwrap(),
+            "serve --https=8443 off"
+        );
     }
 
     #[test]
