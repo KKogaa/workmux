@@ -1361,9 +1361,7 @@ fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
 
     let dimmed = Style::default().fg(p.dimmed);
     let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
-    let active_style = Style::default().fg(p.info);
 
-    let sort = app.sort_mode.label();
     let codemaxxing_on = app.selection_codemaxxing();
     let codemaxxing = if codemaxxing_on { "on" } else { "off" };
     let codemaxxing_style = Style::default().fg(p.warning);
@@ -1373,8 +1371,6 @@ fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
         footer_cmd("d", "Diff", dimmed, bold_text),
         footer_cmd("o", "PR", dimmed, bold_text),
         footer_cmd("n", "Orchestrator", dimmed, bold_text),
-        footer_cmd("1-9", "Select", dimmed, bold_text),
-        footer_toggle("s", "Sort", sort, true, dimmed, bold_text, active_style),
         footer_toggle(
             "C",
             "Codemaxxing",
@@ -1417,9 +1413,7 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
     let dimmed = Style::default().fg(p.dimmed);
     let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
     let pipe_style = Style::default().fg(p.border);
-    let active_style = Style::default().fg(p.accent);
 
-    let sort = app.worktree_sort_mode.label();
     let codemaxxing_on = app.selection_codemaxxing();
     let codemaxxing = if codemaxxing_on { "on" } else { "off" };
     let codemaxxing_style = Style::default().fg(p.warning);
@@ -1430,8 +1424,6 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
         footer_cmd("R", "Sweep", dimmed, bold_text),
         footer_cmd("c", "Close", dimmed, bold_text),
         footer_cmd("o", "PR", dimmed, bold_text),
-        footer_cmd("1-9", "Select", dimmed, bold_text),
-        footer_toggle("s", "Sort", sort, true, dimmed, bold_text, active_style),
         footer_toggle(
             "C",
             "Codemaxxing",
@@ -1484,7 +1476,6 @@ fn render_costs_footer_normal(f: &mut Frame, app: &App, area: Rect) {
     let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
     let pipe_style = Style::default().fg(p.border);
     let items = vec![
-        footer_cmd("j/k", "Select", dimmed, bold_text),
         footer_cmd("PgUp/PgDn", "Detail", dimmed, bold_text),
         footer_cmd("g", "Group", dimmed, bold_text),
         footer_cmd("w", "Window", dimmed, bold_text),
@@ -1881,8 +1872,6 @@ mod tests {
             footer_cmd("d", "Diff", dimmed, bold),
             footer_cmd("o", "PR", dimmed, bold),
             footer_cmd("n", "Orchestrator", dimmed, bold),
-            footer_cmd("1-9", "Select", dimmed, bold),
-            footer_toggle("s", "Sort", "priority", true, dimmed, bold, dimmed),
             footer_toggle(
                 "C",
                 "Codemaxxing",
@@ -1913,6 +1902,8 @@ mod tests {
         assert!(!off_line.contains("Scope"), "{off_line:?}");
         assert!(!off_line.contains("Stale"), "{off_line:?}");
         assert!(off_line.contains("X Kill"), "{off_line:?}");
+        assert!(!off_line.contains("Select"), "{off_line:?}");
+        assert!(!off_line.contains("Sort"), "{off_line:?}");
 
         let (on_line, _) = render_agents_footer_with_codemaxxing(190, false, true);
         assert!(on_line.contains("C Codemaxxing (on)"), "{on_line:?}");
@@ -1959,7 +1950,7 @@ mod tests {
             ),
             "{line:?}"
         );
-        assert!(!line.contains("Sort"), "{line:?}");
+        assert!(!line.contains("Codemaxxing"), "{line:?}");
         assert!(line.ends_with(TIP), "{line:?}");
 
         let (line, drawn) = render_agents_footer(80, true);
