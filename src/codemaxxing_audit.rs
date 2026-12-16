@@ -40,23 +40,27 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Ordinary uses of the access. It counts as denied only when the hook
-    /// refuses every one of them.
-    fn probes(self) -> &'static [&'static str] {
-        match self {
+    /// Commands the hook must all refuse before the access counts as denied.
+    /// The made-up subcommand means only a rule covering the whole program does.
+    fn probes(self, name: &str) -> Vec<String> {
+        let fixed: &[&str] = match self {
             Kind::Env | Kind::Agent => &[],
-            Kind::Gh => &["gh api repos/o/r", "gh pr merge 1"],
-            Kind::Vercel => &["vercel deploy", "vercel env pull"],
-            Kind::Aws => &["aws s3 ls", "aws s3 rm s3://bucket/key"],
-            Kind::Gcloud => &["gcloud projects list", "gcloud run deploy service"],
-            Kind::Az => &["az resource list", "az group delete -n group"],
-            Kind::Kubectl => &["kubectl get pods", "kubectl delete pod name"],
-            Kind::Docker => &["docker pull image", "docker push image"],
-            Kind::Npm => &["npm publish"],
-            Kind::Cargo => &["cargo publish"],
-            Kind::Ssh => &["ssh user@host true"],
-            Kind::Git => &["git push origin feat/audit-probe"],
-        }
+            Kind::Gh => &["gh api repos/o/r", "gh audit-probe"],
+            Kind::Vercel => &["vercel deploy", "vercel audit-probe"],
+            Kind::Aws => &["aws s3 ls", "aws audit-probe"],
+            Kind::Gcloud => &["gcloud projects list", "gcloud audit-probe"],
+            Kind::Az => &["az resource list", "az audit-probe"],
+            Kind::Kubectl => &["kubectl get pods", "kubectl audit-probe"],
+            Kind::Docker => &["docker push image", "docker audit-probe"],
+            Kind::Npm => &["npm publish", "npm audit-probe"],
+            Kind::Cargo => &["cargo publish", "cargo audit-probe"],
+            Kind::Ssh => &["ssh user@host true", "ssh audit-probe"],
+            Kind::Git => {
+                let remote = name.split_once(' ').map_or(name, |(remote, _)| remote);
+                return vec![format!("git push {remote} feat/audit-probe")];
+            }
+        };
+        fixed.iter().map(|command| command.to_string()).collect()
     }
 }
 
@@ -122,8 +126,8 @@ impl Guards {
             scrubbed: Box::new(move |name| {
                 is_shell_name(name) && codemaxxing_env::would_scrub(name, &config)
             }),
-            denied: Box::new(move |kind, _| {
-                hook_applies && !kind.probes().is_empty() && denies_all(&rules, kind.probes())
+            denied: Box::new(move |kind, name| {
+                hook_applies && denies_all(&rules, &kind.probes(name))
             }),
         }
     }
@@ -152,21 +156,29 @@ fn is_shell_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn denies_all(rules: &[DenyRule], commands: &[&str]) -> bool {
-    commands.iter().all(|command| {
+fn denies_all(rules: &[DenyRule], commands: &[String]) -> bool {
+    let refused = |command: &String| {
         let input = serde_json::json!({ "command": command });
         matches!(deny::matching_rule(rules, "Bash", &input), Ok(Some(_)))
-    })
+    };
+    !commands.is_empty() && commands.iter().all(refused)
 }
 
-/// Whether workers of the configured agent run the workmux permission hook.
+/// Whether the permission hook guards workers of the configured agent. It only
+/// acts on tmux panes.
 pub fn hook_applies(config: &Config) -> bool {
+    let backend = create_backend(detect_backend()).name();
+    hook_guards(config, backend, codemaxxing::hook_installed())
+}
+
+fn hook_guards(config: &Config, backend: &str, installed: bool) -> bool {
     let name = config.agent.as_deref().unwrap_or("claude");
     let entry = config.agents.get(name);
     let command = entry.map_or_else(|| name.to_string(), |e| e.command_or_default(name));
     let kind = entry.and_then(|e| e.agent_type.as_deref());
-    agent::resolve_profile_with_type(Some(&command), kind).name() == "claude"
-        && codemaxxing::hook_installed()
+    backend == "tmux"
+        && installed
+        && agent::resolve_profile_with_type(Some(&command), kind).name() == "claude"
 }
 
 /// Running Claude agents of the project that codemaxxing was switched on for
@@ -826,32 +838,62 @@ printf 'origin\\thttps://x:s3cr3t-value@github.com/o/r.git (push)\\n'",
         let config: Config =
             serde_yaml::from_str("codemaxxing:\n  env:\n    allow: [KEPT_TOKEN]\n").unwrap();
         let rules = deny::default_rules(&["main".to_string()]);
-        let guards = Guards::from_config(config.clone(), rules.clone(), true);
+        let guards = Guards::from_config(config, rules, true);
 
         assert_eq!(guards.status(Kind::Env, "A_TOKEN"), Status::Scrubbed);
         assert_eq!(guards.status(Kind::Env, "KEPT_TOKEN"), Status::Exposed);
-        assert_eq!(guards.status(Kind::Npm, "registry"), Status::Denied);
-        assert_eq!(guards.status(Kind::Cargo, "crates.io"), Status::Denied);
-        for kind in [Kind::Gh, Kind::Aws, Kind::Ssh, Kind::Git, Kind::Agent] {
+        // The default rules refuse publishing, but the tokens stay usable.
+        for kind in [Kind::Npm, Kind::Cargo, Kind::Gh, Kind::Ssh, Kind::Git] {
             assert_eq!(guards.status(kind, "x"), Status::Exposed, "{kind}");
         }
+    }
 
-        let without_hook = Guards::from_config(config, rules, false);
-        assert_eq!(without_hook.status(Kind::Npm, "registry"), Status::Exposed);
+    fn rule(pattern: &str) -> Vec<DenyRule> {
+        vec![DenyRule {
+            name: "custom".to_string(),
+            tool: None,
+            pattern: Some(pattern.to_string()),
+        }]
     }
 
     #[test]
-    fn a_custom_rule_denies_every_use_of_a_cli() {
-        let rules = vec![DenyRule {
-            name: "no-aws".to_string(),
-            tool: None,
-            pattern: Some(r"\baws\b".to_string()),
-        }];
+    fn only_a_rule_covering_the_whole_access_denies_it() {
+        let status = |pattern: &str, hook_applies, kind, name: &str| {
+            Guards::from_config(Config::default(), rule(pattern), hook_applies).status(kind, name)
+        };
 
-        let guards = Guards::from_config(Config::default(), rules, true);
+        assert_eq!(
+            status(r"\baws\b", true, Kind::Aws, "default"),
+            Status::Denied
+        );
+        assert_eq!(
+            status(r"\baws\b", false, Kind::Aws, "default"),
+            Status::Exposed
+        );
+        assert_eq!(
+            status("aws s3", true, Kind::Aws, "default"),
+            Status::Exposed
+        );
+        let origin = "git push origin";
+        assert_eq!(
+            status(origin, true, Kind::Git, "origin (url)"),
+            Status::Denied
+        );
+        assert_eq!(
+            status(origin, true, Kind::Git, "upstream (url)"),
+            Status::Exposed
+        );
+    }
 
-        assert_eq!(guards.status(Kind::Aws, "default"), Status::Denied);
-        assert_eq!(guards.status(Kind::Gcloud, "me"), Status::Exposed);
+    #[test]
+    fn the_hook_guards_only_claude_under_tmux() {
+        let claude = Config::default();
+        let codex: Config = serde_yaml::from_str("agent: codex\n").unwrap();
+
+        assert!(hook_guards(&claude, "tmux", true));
+        assert!(!hook_guards(&claude, "wezterm", true));
+        assert!(!hook_guards(&claude, "tmux", false));
+        assert!(!hook_guards(&codex, "tmux", true));
     }
 
     #[test]
