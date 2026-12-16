@@ -241,6 +241,7 @@ mod tests {
 
     fn state(pane_id: &str, workdir: &str) -> AgentState {
         AgentState {
+            orchestrator: None,
             pane_key: PaneKey {
                 backend: "tmux".into(),
                 instance: "test".into(),

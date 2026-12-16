@@ -1089,6 +1089,7 @@ impl App {
                         &dir,
                         self.launch_session.as_deref(),
                         false,
+                        false,
                     )
                 });
         match started {

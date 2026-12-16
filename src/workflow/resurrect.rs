@@ -1,52 +1,193 @@
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::Result;
-use tracing::info;
+use tracing::{info, warn};
 
-use crate::config::{self, MuxMode};
+use crate::command::orchestrator::{
+    OrchestratorSelection, RunningOrchestrator, is_orchestrator_window, next_window_name,
+    parse_orchestrator_label, resolve_selection, running_orchestrators, start_orchestrator,
+};
+use crate::config::{Config, MuxMode};
 use crate::git;
-use crate::multiplexer::Multiplexer;
+use crate::multiplexer::types::ResumeMode;
+use crate::multiplexer::{LivePaneInfo, Multiplexer};
+use crate::remote::cache::WorkspaceRecord;
 #[cfg(test)]
 use crate::state::PaneKey;
-use crate::state::store::RecoveryAgentChoice;
+use crate::state::store::{RecoveryAgentChoice, is_previous_server_boot};
 use crate::state::{AgentState, AgentStateSource, ResurrectionAgentState, StateStore};
 use crate::util::{canon_or_self, owning_worktree};
+use crate::workflow::{self, SetupOptions, WorkflowContext};
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResurrectScope {
+    CurrentRepo(PathBuf),
+    AllRepos,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResurrectAction {
     Restore,
     SkipAlreadyOpen,
     SkipMain,
+    SkipMissingPath,
+    SkipRemoteEnded,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RecoverableKey {
+    Orchestrator { dir: PathBuf, window_name: String },
+    Worker { repo_root: PathBuf, handle: String },
+    Remote { remote: String, ws_id: String },
+}
+
+#[derive(Debug, Clone)]
+pub enum ResurrectTarget {
+    Orchestrator {
+        dir: PathBuf,
+        window_name: String,
+        session_name: Option<String>,
+        selection: OrchestratorSelection,
+    },
+    Worker {
+        repo_root: PathBuf,
+        worktree_path: PathBuf,
+        handle: String,
+        mode: MuxMode,
+        agent: Option<String>,
+        codemaxxing: bool,
+    },
+    Remote {
+        record: Box<WorkspaceRecord>,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct ResurrectCandidate {
+    pub key: RecoverableKey,
+    pub repo_name: String,
     pub handle: String,
+    pub agent_display: String,
+    pub target: ResurrectTarget,
     pub action: ResurrectAction,
     pub stale_sources: Vec<AgentStateSource>,
-    pub mode: MuxMode,
-    pub agent: Option<String>,
-}
-
-/// A remote workspace whose local window the previous server had.
-#[derive(Debug)]
-pub struct RemoteResurrectCandidate {
-    pub record: crate::remote::cache::WorkspaceRecord,
-    pub action: ResurrectAction,
-    pub stale_sources: Vec<AgentStateSource>,
+    pub last_active_ts: Option<u64>,
+    pub pane_title: Option<String>,
 }
 
 pub struct ResurrectPlan {
     pub candidates: Vec<ResurrectCandidate>,
-    pub remote: Vec<RemoteResurrectCandidate>,
     /// Sources of panes that relayed remote workspaces which no longer
     /// exist; nothing restores them.
     pub forgotten_remote_sources: Vec<AgentStateSource>,
     pub unmatched_states: usize,
 }
 
-type ResurrectHandleState = (MuxMode, Option<RecoveryAgentChoice>, Vec<AgentStateSource>);
+pub struct ResurrectItemOutcome {
+    pub key: RecoverableKey,
+    pub label: String,
+    pub result: Result<(), String>,
+}
+
+/// The multiplexer as observed once per plan.
+struct LiveMux {
+    panes: HashMap<String, LivePaneInfo>,
+    boot_id: Option<String>,
+    windows: std::collections::HashSet<String>,
+    sessions: std::collections::HashSet<String>,
+}
+
+impl LiveMux {
+    fn observe(mux: &dyn Multiplexer) -> Result<Self> {
+        let (panes, boot_id) = mux.get_all_live_pane_info_with_boot_id(false)?;
+        Ok(Self {
+            panes,
+            boot_id,
+            windows: mux.get_all_window_names()?,
+            sessions: mux.get_all_session_names()?,
+        })
+    }
+
+    /// Whether a state was left behind by a crashed or restarted server
+    /// rather than by an agent the user closed.
+    fn is_crash_leftover(&self, backend: &str, stored: &ResurrectionAgentState) -> bool {
+        if matches!(stored.source, AgentStateSource::Recovery { .. }) {
+            return true;
+        }
+        let state = &stored.state;
+        match (&state.boot_id, &self.boot_id) {
+            (Some(then), Some(now)) => is_previous_server_boot(backend, then, now),
+            _ => !self.panes.get(&state.pane_key.pane_id).is_some_and(|live| {
+                live.pid.is_none_or(|pid| pid == state.pane_pid)
+                    && live
+                        .current_command
+                        .as_ref()
+                        .is_none_or(|command| *command == state.command)
+            }),
+        }
+    }
+}
+
+struct RepoInfo {
+    main_root: PathBuf,
+    canon_main: PathBuf,
+    name: String,
+    /// Canonical worktree path and handle.
+    worktrees: Vec<(PathBuf, String)>,
+    config: Config,
+}
+
+/// Git and config lookups, run at most once per directory and repository.
+#[derive(Default)]
+struct RepoCache {
+    roots: HashMap<PathBuf, Option<PathBuf>>,
+    repos: HashMap<PathBuf, Option<Rc<RepoInfo>>>,
+}
+
+impl RepoCache {
+    fn repo_of(&mut self, dir: &Path) -> Option<Rc<RepoInfo>> {
+        let root = self
+            .roots
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| git::get_main_worktree_root_in(Some(dir)).ok())
+            .clone()?;
+        self.repos
+            .entry(canon_or_self(&root))
+            .or_insert_with(|| {
+                load_repo(&root)
+                    .inspect_err(|error| warn!(%error, "resurrect:plan failed to read repository"))
+                    .ok()
+                    .map(Rc::new)
+            })
+            .clone()
+    }
+}
+
+fn load_repo(main_root: &Path) -> Result<RepoInfo> {
+    let worktrees = git::list_worktrees_in(Some(main_root))?
+        .iter()
+        .map(|(path, _branch)| (canon_or_self(path), dir_name(path)))
+        .collect();
+    let (config, _) = Config::load_with_location_from(main_root, None)?;
+    let canon_main = canon_or_self(main_root);
+    Ok(RepoInfo {
+        main_root: main_root.to_path_buf(),
+        name: dir_name(&canon_main),
+        canon_main,
+        worktrees,
+        config,
+    })
+}
+
+fn dir_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
 
 fn update_selected_agent(selected: &mut Option<RecoveryAgentChoice>, agent: &AgentState) {
     let Some(candidate) = RecoveryAgentChoice::from_state(agent) else {
@@ -60,223 +201,677 @@ fn update_selected_agent(selected: &mut Option<RecoveryAgentChoice>, agent: &Age
     }
 }
 
-/// Build a plan of what to restore based on stale agent state files.
-///
-/// Loads raw (non-reconciled) agent states and cross-references them against
-/// existing git worktrees and live multiplexer state to determine which
-/// worktrees need restoration.
-pub fn plan(store: &StateStore, mux: &dyn Multiplexer) -> Result<ResurrectPlan> {
+/// Stale states that collapse into one candidate.
+#[derive(Default)]
+struct Group {
+    sources: Vec<AgentStateSource>,
+    newest: Option<AgentState>,
+    agent: Option<RecoveryAgentChoice>,
+    codemaxxing: bool,
+}
+
+impl Group {
+    fn add(&mut self, state: AgentState, source: AgentStateSource) {
+        self.sources.push(source);
+        update_selected_agent(&mut self.agent, &state);
+        self.codemaxxing |= state.codemaxxing;
+        let rank = |state: &AgentState| (state.orchestrator.is_some(), state.updated_ts);
+        if self
+            .newest
+            .as_ref()
+            .is_none_or(|current| rank(&state) > rank(current))
+        {
+            self.newest = Some(state);
+        }
+    }
+
+    fn last_active_ts(&self) -> Option<u64> {
+        self.newest
+            .as_ref()
+            .map(|state| state.activity_ts().unwrap_or(state.updated_ts))
+    }
+
+    fn pane_title(&self) -> Option<String> {
+        self.newest
+            .as_ref()
+            .and_then(|state| state.pane_title.clone())
+    }
+}
+
+struct WorkerGroup {
+    repo: Option<Rc<RepoInfo>>,
+    worktree: PathBuf,
+    mode: MuxMode,
+    group: Group,
+}
+
+struct OrchestratorGroup {
+    repo: Option<Rc<RepoInfo>>,
+    group: Group,
+}
+
+struct Planner<'a> {
+    scope: &'a ResurrectScope,
+    repos: RepoCache,
+    fallback: Config,
+    orchestrators: BTreeMap<(PathBuf, String), OrchestratorGroup>,
+    workers: BTreeMap<(PathBuf, String), WorkerGroup>,
+    remotes: BTreeMap<(String, String), Group>,
+    unmatched_states: usize,
+}
+
+impl Planner<'_> {
+    fn classify(&mut self, stored: ResurrectionAgentState) {
+        let ResurrectionAgentState {
+            state,
+            source,
+            represented_count,
+        } = stored;
+        // Panes relaying a remote workspace come back as attach windows, not
+        // through local worktrees.
+        if let Some(at) = &state.remote {
+            self.remotes
+                .entry((at.remote.clone(), at.ws_id.clone()))
+                .or_default()
+                .add(state, source);
+            return;
+        }
+        let repo = self.repos.repo_of(&state.workdir);
+        let base = repo
+            .as_ref()
+            .map_or(&self.fallback, |repo| &repo.config)
+            .orchestrator
+            .window_name();
+        let orchestrator_window = state
+            .orchestrator
+            .as_ref()
+            .map(|meta| meta.window_name.clone())
+            .or_else(|| {
+                state
+                    .window_name
+                    .clone()
+                    .filter(|window| is_orchestrator_window(window, base))
+            });
+        let matched = match orchestrator_window {
+            Some(window) => self.add_orchestrator(repo, window, state, source),
+            None => self.add_worker(repo, state, source),
+        };
+        if !matched {
+            self.unmatched_states = self.unmatched_states.saturating_add(represented_count);
+        }
+    }
+
+    fn in_scope(&self, repo: Option<&RepoInfo>) -> bool {
+        match self.scope {
+            ResurrectScope::AllRepos => true,
+            ResurrectScope::CurrentRepo(root) => {
+                repo.is_some_and(|repo| repo.canon_main == canon_or_self(root))
+            }
+        }
+    }
+
+    fn add_orchestrator(
+        &mut self,
+        repo: Option<Rc<RepoInfo>>,
+        window: String,
+        state: AgentState,
+        source: AgentStateSource,
+    ) -> bool {
+        if !self.in_scope(repo.as_deref()) {
+            return false;
+        }
+        self.orchestrators
+            .entry((canon_or_self(&state.workdir), window))
+            .or_insert_with(|| OrchestratorGroup {
+                repo,
+                group: Group::default(),
+            })
+            .group
+            .add(state, source);
+        true
+    }
+
+    fn add_worker(
+        &mut self,
+        repo: Option<Rc<RepoInfo>>,
+        state: AgentState,
+        source: AgentStateSource,
+    ) -> bool {
+        if !state.workdir.exists() {
+            if *self.scope != ResurrectScope::AllRepos {
+                return false;
+            }
+            let path = state.workdir.clone();
+            self.workers
+                .entry((path.clone(), dir_name(&path)))
+                .or_insert_with(|| WorkerGroup {
+                    repo: None,
+                    worktree: path,
+                    mode: MuxMode::Window,
+                    group: Group::default(),
+                })
+                .group
+                .add(state, source);
+            return true;
+        }
+        let Some(repo) = repo.filter(|repo| self.in_scope(Some(repo))) else {
+            return false;
+        };
+        // The agent workdir may be a subdirectory of the worktree root.
+        let canon_agent = canon_or_self(&state.workdir);
+        let owner = owning_worktree(&canon_agent, repo.worktrees.iter().map(|(path, _)| path));
+        let Some((worktree, handle)) =
+            owner.and_then(|owner| repo.worktrees.iter().find(|(path, _)| path == owner))
+        else {
+            return false;
+        };
+        let root = Some(repo.main_root.as_path());
+        if !git::get_worktree_attachment_in(handle, root).manages_mux() {
+            return false;
+        }
+        info!(
+            pane_id = %state.pane_key.pane_id,
+            workdir = %state.workdir.display(),
+            handle,
+            "resurrect:plan matched agent to worktree"
+        );
+        let mode = git::get_worktree_mode_opt_in(handle, root).unwrap_or(repo.config.mode());
+        self.workers
+            .entry((repo.canon_main.clone(), handle.clone()))
+            .or_insert_with(|| WorkerGroup {
+                repo: Some(repo.clone()),
+                worktree: worktree.clone(),
+                mode,
+                group: Group::default(),
+            })
+            .group
+            .add(state, source);
+        true
+    }
+}
+
+/// Build a plan of what to restore from the state left by agents of an
+/// earlier multiplexer server.
+pub fn plan(
+    store: &StateStore,
+    mux: &dyn Multiplexer,
+    scope: &ResurrectScope,
+) -> Result<ResurrectPlan> {
     let backend = mux.name();
     let instance = mux.instance_id();
     let relevant = store.resurrection_snapshot(backend, &instance)?;
+    let live = LiveMux::observe(mux)?;
 
     info!(
         relevant_count = relevant.len(),
         backend, instance, "resurrect:plan loading agent state"
     );
 
-    // Get worktrees for current repo
-    let worktrees = git::list_worktrees()?;
-    let main_root = git::get_main_worktree_root()?;
-    let canon_main = canon_or_self(&main_root);
+    let mut planner = Planner {
+        scope,
+        repos: RepoCache::default(),
+        fallback: Config::load(None)?,
+        orchestrators: BTreeMap::new(),
+        workers: BTreeMap::new(),
+        remotes: BTreeMap::new(),
+        unmatched_states: 0,
+    };
+    relevant
+        .into_iter()
+        .filter(|stored| live.is_crash_leftover(backend, stored))
+        .for_each(|stored| planner.classify(stored));
 
-    // Build canonical worktree map: (canon_path, handle)
-    let wt_map: Vec<(PathBuf, String)> = worktrees
-        .iter()
-        .map(|(path, _branch)| {
-            let handle = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            (canon_or_self(path), handle)
-        })
-        .collect();
-
-    // Get live mux state for skip detection
-    let mux_windows = mux.get_all_window_names()?;
-    let mux_sessions = mux.get_all_session_names()?;
-    let config = config::Config::load(None)?;
-    let prefix = config.window_prefix();
-
-    // Use config default mode as fallback for worktrees with no stored mode,
-    // matching the resolution logic in workflow::open
-    let default_mode = config.mode();
-
-    // Group agent states by matched worktree handle
-    let mut by_handle: HashMap<String, ResurrectHandleState> = HashMap::new();
-    let mut by_workspace: HashMap<(String, String), Vec<AgentStateSource>> = HashMap::new();
-    let mut unmatched_states = 0usize;
-
-    for stored in relevant {
-        let ResurrectionAgentState {
-            state: agent,
-            source,
-            represented_count,
-        } = stored;
-        // Panes relaying a remote workspace come back as attach windows, not
-        // through local worktrees.
-        if let Some(at) = &agent.remote {
-            by_workspace
-                .entry((at.remote.clone(), at.ws_id.clone()))
-                .or_default()
-                .push(source);
-            continue;
-        }
-        let canon_agent = canon_or_self(&agent.workdir);
-
-        // Find matching worktree using descendant path matching
-        // (agent workdir may be a subdirectory of the worktree root)
-        let owner = owning_worktree(&canon_agent, wt_map.iter().map(|(path, _)| path));
-        let matched = owner.and_then(|owner| wt_map.iter().find(|(path, _)| path == owner));
-
-        match matched {
-            Some((_canon_wt, handle)) if !git::get_worktree_attachment(handle).manages_mux() => {
-                unmatched_states += 1;
-            }
-            Some((_canon_wt, handle)) => {
-                info!(
-                    pane_id = %agent.pane_key.pane_id,
-                    workdir = %agent.workdir.display(),
-                    handle,
-                    boot_id = ?agent.boot_id,
-                    status = ?agent.status,
-                    "resurrect:plan matched agent to worktree"
-                );
-                let mode = git::get_worktree_mode_opt(handle).unwrap_or(default_mode);
-                let entry = by_handle
-                    .entry(handle.clone())
-                    .or_insert_with(|| (mode, None, Vec::new()));
-                update_selected_agent(&mut entry.1, &agent);
-                entry.2.push(source);
-            }
-            None => {
-                info!(
-                    pane_id = %agent.pane_key.pane_id,
-                    workdir = %agent.workdir.display(),
-                    "resurrect:plan no matching worktree (other project or removed)"
-                );
-                unmatched_states = unmatched_states.saturating_add(represented_count);
-            }
-        }
-    }
-
-    // Determine action per handle
     let mut candidates = Vec::new();
-    for (handle, (mode, agent, pane_keys)) in by_handle {
-        let canon_wt = wt_map
-            .iter()
-            .find(|(_, h)| *h == handle)
-            .map(|(p, _)| p.clone())
-            .unwrap_or_default();
-
-        let action = if canon_wt == canon_main {
-            ResurrectAction::SkipMain
-        } else {
-            let target_name = if mode == MuxMode::Session {
-                git::get_worktree_target_session(&handle).unwrap_or_else(|| handle.clone())
-            } else {
-                git::get_worktree_target_window(&handle).unwrap_or_else(|| handle.clone())
-            };
-            let prefixed = crate::multiplexer::util::prefixed(prefix, &target_name);
-            let is_open = if mode == MuxMode::Session {
-                mux_sessions.contains(&prefixed)
-            } else if mux.supports_window_ownership() {
-                match git::get_worktree_window_token(&handle) {
-                    Some(token) => !mux
-                        .resolve_owned_window_targets(
-                            &token,
-                            &prefixed,
-                            git::get_worktree_window_session(&handle).as_deref(),
-                            &canon_wt,
-                        )?
-                        .is_empty(),
-                    None => mux_windows.contains(&prefixed),
-                }
-            } else {
-                mux_windows.contains(&prefixed)
-            };
-            if is_open {
-                ResurrectAction::SkipAlreadyOpen
-            } else {
-                ResurrectAction::Restore
-            }
-        };
-
-        let agent = agent.map(|choice| choice.command);
-
-        info!(
-            handle,
-            action = ?action,
-            mode = ?mode,
-            agent = agent.as_deref(),
-            pane_count = pane_keys.len(),
-            "resurrect:plan determined action for handle"
-        );
-
-        candidates.push(ResurrectCandidate {
-            handle,
-            action,
-            stale_sources: pane_keys,
-            mode,
-            agent,
-        });
+    let mut unmatched_states = planner.unmatched_states;
+    for ((dir, window), entry) in planner.orchestrators {
+        let count = entry.group.sources.len();
+        match orchestrator_candidate(dir, window, entry, &planner.fallback, &live) {
+            Some(candidate) => candidates.push(candidate),
+            None => unmatched_states = unmatched_states.saturating_add(count),
+        }
     }
-
-    // Sort by handle for deterministic output
-    candidates.sort_by(|a, b| a.handle.cmp(&b.handle));
-
-    let (remote, forgotten_remote_sources) = plan_remote(by_workspace, &canon_main, mux)?;
+    for ((_, handle), entry) in planner.workers {
+        candidates.push(worker_candidate(handle, entry, mux, &live)?);
+    }
+    let (remote, forgotten_remote_sources) = plan_remote(planner.remotes, scope, mux)?;
+    candidates.extend(remote);
+    candidates.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
 
     Ok(ResurrectPlan {
         candidates,
-        remote,
         forgotten_remote_sources,
         unmatched_states,
     })
 }
 
-/// Attach windows to recreate for this repository's remote workspaces,
-/// from the cache alone: the node is not asked, so nothing restarts.
-fn plan_remote(
-    by_workspace: HashMap<(String, String), Vec<AgentStateSource>>,
-    canon_main: &std::path::Path,
-    mux: &dyn Multiplexer,
-) -> Result<(Vec<RemoteResurrectCandidate>, Vec<AgentStateSource>)> {
-    if by_workspace.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+fn sort_key(candidate: &ResurrectCandidate) -> (u8, &str, &str) {
+    let kind = match candidate.target {
+        ResurrectTarget::Orchestrator { .. } => 0,
+        ResurrectTarget::Worker { .. } => 1,
+        ResurrectTarget::Remote { .. } => 2,
+    };
+    (kind, &candidate.repo_name, &candidate.handle)
+}
+
+fn orchestrator_candidate(
+    dir: PathBuf,
+    window_name: String,
+    entry: OrchestratorGroup,
+    fallback: &Config,
+    live: &LiveMux,
+) -> Option<ResurrectCandidate> {
+    let OrchestratorGroup { repo, group } = entry;
+    let config = repo.as_ref().map_or(fallback, |repo| &repo.config);
+    let state = group.newest.as_ref()?;
+    let selection = orchestrator_selection(state, &group, config)
+        .inspect_err(|error| warn!(%error, "resurrect:plan cannot rebuild orchestrator settings"))
+        .ok()?;
+    let base = config.orchestrator.window_name();
+    let action = if !dir.is_dir() {
+        ResurrectAction::SkipMissingPath
+    } else if running_orchestrators(&live.panes, base, None)
+        .iter()
+        .any(|running| canon_or_self(&running.dir) == dir && running.window_name == window_name)
+    {
+        ResurrectAction::SkipAlreadyOpen
+    } else {
+        ResurrectAction::Restore
+    };
+    let effort = selection
+        .effort
+        .as_ref()
+        .map(|effort| format!(" ({effort})"))
+        .unwrap_or_default();
+    Some(ResurrectCandidate {
+        key: RecoverableKey::Orchestrator {
+            dir: dir.clone(),
+            window_name: window_name.clone(),
+        },
+        repo_name: repo
+            .as_ref()
+            .map_or_else(|| dir_name(&dir), |repo| repo.name.clone()),
+        handle: window_name.clone(),
+        agent_display: format!("{}/{}{effort}", selection.harness, selection.model),
+        action,
+        last_active_ts: group.last_active_ts(),
+        pane_title: group.pane_title(),
+        target: ResurrectTarget::Orchestrator {
+            dir,
+            window_name,
+            session_name: state.session_name.clone(),
+            selection,
+        },
+        stale_sources: group.sources,
+    })
+}
+
+fn orchestrator_selection(
+    state: &AgentState,
+    group: &Group,
+    config: &Config,
+) -> Result<OrchestratorSelection> {
+    if let Some(meta) = &state.orchestrator {
+        return Ok(OrchestratorSelection {
+            harness: meta.harness.clone(),
+            model: meta.model.clone(),
+            effort: meta.effort.clone(),
+            codemaxxing: group.codemaxxing,
+        });
     }
-    let records = crate::remote::cache::all();
+    let labelled = state.label.as_deref().and_then(parse_orchestrator_label);
+    let harness = labelled
+        .map(|(harness, _)| harness)
+        .or_else(|| group.agent.as_ref().map(|agent| agent.command.as_str()));
+    let (mut selection, _) = resolve_selection(
+        &config.orchestrator,
+        harness,
+        labelled.map(|(_, model)| model),
+        None,
+    )?;
+    selection.codemaxxing = group.codemaxxing;
+    Ok(selection)
+}
+
+fn worker_candidate(
+    handle: String,
+    entry: WorkerGroup,
+    mux: &dyn Multiplexer,
+    live: &LiveMux,
+) -> Result<ResurrectCandidate> {
+    let WorkerGroup {
+        repo,
+        worktree,
+        mode,
+        group,
+    } = entry;
+    let action = match &repo {
+        None => ResurrectAction::SkipMissingPath,
+        Some(repo) if worktree == repo.canon_main => ResurrectAction::SkipMain,
+        Some(repo) if is_open(repo, &handle, &worktree, mode, mux, live)? => {
+            ResurrectAction::SkipAlreadyOpen
+        }
+        Some(_) => ResurrectAction::Restore,
+    };
+    let repo_root = repo
+        .as_ref()
+        .map_or_else(|| worktree.clone(), |repo| repo.main_root.clone());
+    let agent = group.agent.as_ref().map(|agent| agent.command.clone());
+    info!(
+        handle,
+        action = ?action,
+        mode = ?mode,
+        agent = agent.as_deref(),
+        pane_count = group.sources.len(),
+        "resurrect:plan determined action for handle"
+    );
+    Ok(ResurrectCandidate {
+        key: RecoverableKey::Worker {
+            repo_root: repo_root.clone(),
+            handle: handle.clone(),
+        },
+        repo_name: repo
+            .as_ref()
+            .map_or_else(|| dir_name(&worktree), |repo| repo.name.clone()),
+        handle: handle.clone(),
+        agent_display: agent.clone().unwrap_or_default(),
+        action,
+        last_active_ts: group.last_active_ts(),
+        pane_title: group.pane_title(),
+        target: ResurrectTarget::Worker {
+            repo_root,
+            worktree_path: worktree,
+            handle,
+            mode,
+            agent,
+            codemaxxing: group.codemaxxing,
+        },
+        stale_sources: group.sources,
+    })
+}
+
+fn is_open(
+    repo: &RepoInfo,
+    handle: &str,
+    worktree: &Path,
+    mode: MuxMode,
+    mux: &dyn Multiplexer,
+    live: &LiveMux,
+) -> Result<bool> {
+    let root = Some(repo.main_root.as_path());
+    let target = if mode == MuxMode::Session {
+        git::get_worktree_target_session_in(handle, root)
+    } else {
+        git::get_worktree_target_window_in(handle, root)
+    };
+    let prefixed = crate::multiplexer::util::prefixed(
+        repo.config.window_prefix(),
+        target.as_deref().unwrap_or(handle),
+    );
+    if mode == MuxMode::Session {
+        return Ok(live.sessions.contains(&prefixed));
+    }
+    let token = mux
+        .supports_window_ownership()
+        .then(|| git::get_worktree_window_token_in(handle, root))
+        .flatten();
+    let Some(token) = token else {
+        return Ok(live.windows.contains(&prefixed));
+    };
+    let session = git::get_worktree_window_session_in(handle, root);
+    Ok(!mux
+        .resolve_owned_window_targets(&token, &prefixed, session.as_deref(), worktree)?
+        .is_empty())
+}
+
+/// Attach windows to recreate for remote workspaces, from the cache alone:
+/// the node is not asked, so nothing restarts.
+fn plan_remote(
+    workspaces: BTreeMap<(String, String), Group>,
+    scope: &ResurrectScope,
+    mux: &dyn Multiplexer,
+) -> Result<(Vec<ResurrectCandidate>, Vec<AgentStateSource>)> {
     let mut candidates = Vec::new();
     let mut forgotten = Vec::new();
-    for ((remote, ws_id), sources) in by_workspace {
+    if workspaces.is_empty() {
+        return Ok((candidates, forgotten));
+    }
+    let records = crate::remote::cache::all();
+    for ((remote, ws_id), group) in workspaces {
         let record = records
             .iter()
             .find(|record| record.remote == remote && record.ws_id == ws_id);
         let Some(record) = record else {
-            forgotten.extend(sources);
+            forgotten.extend(group.sources);
             continue;
         };
-        if canon_or_self(&record.project_root) != canon_main {
+        if let ResurrectScope::CurrentRepo(root) = scope
+            && canon_or_self(&record.project_root) != canon_or_self(root)
+        {
             continue;
         }
         if record.execution.is_none() {
-            forgotten.extend(sources);
+            forgotten.extend(group.sources);
             continue;
         }
         let action = if crate::remote::lifecycle::window_target(mux, record)?.is_some() {
             ResurrectAction::SkipAlreadyOpen
+        } else if execution_ended(record) {
+            ResurrectAction::SkipRemoteEnded
         } else {
             ResurrectAction::Restore
         };
-        candidates.push(RemoteResurrectCandidate {
-            record: record.clone(),
+        candidates.push(ResurrectCandidate {
+            key: RecoverableKey::Remote { remote, ws_id },
+            repo_name: dir_name(&record.project_root),
+            handle: record.handle.clone(),
+            agent_display: record.remote.clone(),
             action,
-            stale_sources: sources,
+            last_active_ts: group.last_active_ts(),
+            pane_title: group.pane_title(),
+            target: ResurrectTarget::Remote {
+                record: Box::new(record.clone()),
+            },
+            stale_sources: group.sources,
         });
     }
-    candidates.sort_by(|a, b| a.record.handle.cmp(&b.record.handle));
     Ok((candidates, forgotten))
+}
+
+/// Whether the remote, as last observed and still connected, reports every
+/// pane of the workspace's execution ended. Unknown counts as running.
+fn execution_ended(record: &WorkspaceRecord) -> bool {
+    let Some(execution) = &record.execution else {
+        return true;
+    };
+    crate::remote::observe::load_connected(&record.remote).is_some_and(|observation| {
+        observation
+            .execution(&record.ws_id, &execution.ex_id)
+            .is_some_and(|workspace| workspace.panes.iter().all(|pane| !pane.alive))
+    })
+}
+
+/// Restore one candidate. Its stale sources are consumed only on success.
+pub fn execute_item(
+    candidate: &ResurrectCandidate,
+    store: &StateStore,
+    mux: &Arc<dyn Multiplexer>,
+    default_session: Option<&str>,
+) -> Result<()> {
+    match &candidate.target {
+        ResurrectTarget::Worker {
+            repo_root,
+            handle,
+            mode,
+            agent,
+            codemaxxing,
+            ..
+        } => open_worker(
+            repo_root,
+            handle,
+            *mode,
+            agent.as_deref(),
+            *codemaxxing,
+            mux,
+        )?,
+        ResurrectTarget::Orchestrator {
+            dir,
+            window_name,
+            session_name,
+            selection,
+        } => open_orchestrator(
+            dir,
+            window_name,
+            session_name.as_deref(),
+            selection,
+            mux.as_ref(),
+            default_session,
+        )?,
+        ResurrectTarget::Remote { record } => {
+            let context = context_for(&record.project_root, mux)?;
+            crate::remote::lifecycle::open_window(&context, record, false)?;
+        }
+    }
+    info!(handle = candidate.handle, "resurrect:exec restored");
+    if let Err(error) = store.consume_agent_sources(&candidate.stale_sources) {
+        warn!(%error, "resurrect:exec failed to consume stale state");
+    }
+    Ok(())
+}
+
+fn context_for(repo_root: &Path, mux: &Arc<dyn Multiplexer>) -> Result<WorkflowContext> {
+    let (config, location) = Config::load_with_location_from(repo_root, None)?;
+    WorkflowContext::new_in(repo_root, config, Arc::clone(mux), location)
+}
+
+fn open_worker(
+    repo_root: &Path,
+    handle: &str,
+    mode: MuxMode,
+    agent: Option<&str>,
+    codemaxxing: bool,
+    mux: &Arc<dyn Multiplexer>,
+) -> Result<()> {
+    let context = context_for(repo_root, mux)?;
+    let options = SetupOptions {
+        parent: None,
+        label: None,
+        codemaxxing,
+        run_meta: crate::costs::RunMetaOverrides::default(),
+        run_hooks: false,
+        run_file_ops: false,
+        run_pane_commands: true,
+        prompt_file_path: None,
+        focus_window: false,
+        working_dir: None,
+        config_root: None,
+        open_if_exists: false,
+        mode,
+        target_window_name: None,
+        target_session_name: None,
+        window_session_name: None,
+        window_token: None,
+        primary_window: true,
+        resume_mode: ResumeMode::Continue,
+    };
+    workflow::open(handle, &context, options, false, None, None, agent)?;
+    Ok(())
+}
+
+fn open_orchestrator(
+    dir: &Path,
+    window_name: &str,
+    original_session: Option<&str>,
+    selection: &OrchestratorSelection,
+    mux: &dyn Multiplexer,
+    default_session: Option<&str>,
+) -> Result<()> {
+    let config = Config::load_with_location_from(dir, None)
+        .map(|(config, _)| config)
+        .or_else(|_| Config::load(None))?;
+    let sessions = mux.get_all_session_names()?;
+    let session = original_session
+        .filter(|session| sessions.contains(*session))
+        .or(default_session);
+    let window = free_window_name(mux, config.orchestrator.window_name(), window_name, session)?;
+    start_orchestrator(
+        mux,
+        &config.orchestrator,
+        selection,
+        &window,
+        dir,
+        session,
+        false,
+        true,
+    )?;
+    Ok(())
+}
+
+/// The original window name unless the target session already has it. Every
+/// orchestrator window counts, including one whose agent is still starting.
+fn free_window_name(
+    mux: &dyn Multiplexer,
+    base: &str,
+    wanted: &str,
+    session: Option<&str>,
+) -> Result<String> {
+    let taken: Vec<RunningOrchestrator> = mux
+        .get_all_live_pane_info()?
+        .into_iter()
+        .filter(|(_, pane)| session.is_none_or(|session| pane.session.as_deref() == Some(session)))
+        .filter_map(|(pane_id, pane)| {
+            let window_name = pane.window.filter(|w| is_orchestrator_window(w, base))?;
+            Some(RunningOrchestrator {
+                pane_id,
+                window_name,
+                dir: pane.working_dir,
+            })
+        })
+        .collect();
+    if taken.iter().any(|running| running.window_name == wanted) {
+        Ok(next_window_name(&taken, base))
+    } else {
+        Ok(wanted.to_string())
+    }
+}
+
+/// Restore each candidate in turn; one failure never stops the others.
+pub fn execute_batch(
+    candidates: &[ResurrectCandidate],
+    store: &StateStore,
+    mux: &Arc<dyn Multiplexer>,
+    default_session: Option<&str>,
+    mut on_progress: impl FnMut(usize, usize, &ResurrectCandidate),
+) -> Vec<ResurrectItemOutcome> {
+    let total = candidates.len();
+    candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| {
+            on_progress(index + 1, total, candidate);
+            let result = execute_item(candidate, store, mux, default_session)
+                .inspect_err(
+                    |error| warn!(handle = candidate.handle, %error, "resurrect:exec failed"),
+                )
+                .map_err(|error| format!("{error:#}"));
+            ResurrectItemOutcome {
+                key: candidate.key.clone(),
+                label: candidate.label(),
+                result,
+            }
+        })
+        .collect()
+}
+
+impl ResurrectCandidate {
+    /// The name shown in summaries; remote workspaces carry their remote.
+    pub fn label(&self) -> String {
+        match &self.target {
+            ResurrectTarget::Remote { record } => {
+                crate::remote::agents::label(&record.handle, &record.remote)
+            }
+            _ => self.handle.clone(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -285,6 +880,7 @@ mod tests {
 
     fn test_agent_state(command: &str, agent_kind: Option<&str>, updated_ts: u64) -> AgentState {
         AgentState {
+            orchestrator: None,
             parent: None,
             waiting_reason: None,
             label: None,
@@ -311,6 +907,198 @@ mod tests {
             remote: None,
             status_token: None,
         }
+    }
+
+    use crate::state::OrchestratorStateMeta;
+    use crate::test_support::{
+        ISOLATED_TEST_CANARY, init_repo, is_isolated_child, run_git, run_isolated_test,
+    };
+    use crate::workflow::create::tests::TestMux;
+    use tempfile::TempDir;
+
+    fn temp_store() -> (StateStore, TempDir) {
+        let dir = TempDir::new().unwrap();
+        let store = StateStore::with_path(dir.path().to_path_buf()).unwrap();
+        (store, dir)
+    }
+
+    fn repo_with_worktree(handle: &str) -> (TempDir, PathBuf, PathBuf) {
+        let root = TempDir::new().unwrap();
+        let main = root.path().join("main");
+        std::fs::create_dir(&main).unwrap();
+        init_repo(&main);
+        let worktree = root.path().join(handle);
+        run_git(
+            &main,
+            &["worktree", "add", "-b", handle, worktree.to_str().unwrap()],
+        );
+        (root, main, worktree)
+    }
+
+    /// Store the state of an agent whose pane no longer exists.
+    fn seed(
+        store: &StateStore,
+        mux: &TestMux,
+        pane: u64,
+        workdir: &Path,
+        orchestrator: Option<(&str, &str)>,
+    ) {
+        let mut state = test_agent_state("claude", Some("claude"), pane);
+        state.pane_key.instance = mux.instance_id();
+        state.workdir = workdir.to_path_buf();
+        if let Some((window, harness)) = orchestrator {
+            state.orchestrator = Some(OrchestratorStateMeta {
+                harness: harness.to_string(),
+                model: "m1".to_string(),
+                effort: Some("high".to_string()),
+                window_name: window.to_string(),
+            });
+            state.window_name = Some(window.to_string());
+            state.codemaxxing = true;
+        }
+        store.upsert_agent(&state).unwrap();
+    }
+
+    fn summary(plan: &ResurrectPlan) -> Vec<(String, ResurrectAction)> {
+        plan.candidates
+            .iter()
+            .map(|c| (c.handle.clone(), c.action.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn all_repos_plans_workers_of_every_repository_and_orchestrators() {
+        let (store, _dir) = temp_store();
+        let mux = TestMux::default();
+        let (_a, _main_a, first) = repo_with_worktree("same");
+        let (_b, main_b, second) = repo_with_worktree("same");
+        let plain = TempDir::new().unwrap();
+        seed(&store, &mux, 1, &first, None);
+        seed(&store, &mux, 2, &second, None);
+        seed(&store, &mux, 3, &main_b, None);
+        seed(
+            &store,
+            &mux,
+            4,
+            plain.path(),
+            Some(("orchestrator", "claude")),
+        );
+
+        let plan = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+
+        assert_eq!(
+            summary(&plan),
+            [
+                ("orchestrator".to_string(), ResurrectAction::Restore),
+                ("main".to_string(), ResurrectAction::SkipMain),
+                ("same".to_string(), ResurrectAction::Restore),
+                ("same".to_string(), ResurrectAction::Restore),
+            ]
+        );
+        assert_eq!(plan.unmatched_states, 0);
+        let orchestrator = &plan.candidates[0];
+        assert_eq!(orchestrator.agent_display, "claude/m1 (high)");
+        assert!(matches!(
+            &orchestrator.target,
+            ResurrectTarget::Orchestrator { selection, .. } if selection.codemaxxing
+        ));
+    }
+
+    #[test]
+    fn current_repo_counts_other_repositories_as_unmatched() {
+        let (store, _dir) = temp_store();
+        let mux = TestMux::default();
+        let (_a, main_a, first) = repo_with_worktree("alpha");
+        let (_b, main_b, second) = repo_with_worktree("beta");
+        seed(&store, &mux, 1, &first, None);
+        seed(&store, &mux, 2, &second, None);
+        seed(&store, &mux, 3, &main_b, Some(("orchestrator", "claude")));
+
+        let plan = plan(&store, &mux, &ResurrectScope::CurrentRepo(main_a)).unwrap();
+
+        assert_eq!(
+            summary(&plan),
+            [("alpha".to_string(), ResurrectAction::Restore)]
+        );
+        assert_eq!(plan.unmatched_states, 2);
+    }
+
+    #[test]
+    fn live_panes_and_removed_directories_are_not_restored() {
+        let (store, _dir) = temp_store();
+        let mux = TestMux::default();
+        let (_a, _main, worktree) = repo_with_worktree("alive");
+        let gone = TempDir::new().unwrap().path().join("gone");
+        seed(&store, &mux, 1, &worktree, None);
+        seed(&store, &mux, 2, &gone, Some(("orchestrator", "claude")));
+        mux.live_panes.lock().unwrap().insert(
+            "%1".to_string(),
+            LivePaneInfo {
+                pid: Some(12345),
+                current_command: Some("claude".to_string()),
+                working_dir: worktree.clone(),
+                title: None,
+                session: None,
+                window: None,
+                session_id: None,
+                window_id: None,
+                window_index: None,
+            },
+        );
+
+        let plan = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+
+        assert_eq!(
+            summary(&plan),
+            [("orchestrator".to_string(), ResurrectAction::SkipMissingPath)]
+        );
+    }
+
+    #[test]
+    fn a_failed_item_keeps_its_state_and_the_next_one_still_runs() {
+        const NAME: &str =
+            "workflow::resurrect::tests::a_failed_item_keeps_its_state_and_the_next_one_still_runs";
+        if !is_isolated_child(NAME) {
+            let home = TempDir::new().unwrap();
+            let config = home.path().join("workmux");
+            std::fs::create_dir(&config).unwrap();
+            std::fs::write(
+                config.join("config.yaml"),
+                "orchestrator:\n  harnesses:\n    shell:\n      command: sh\n      model_flag: --model\n      models: [m1]\n",
+            )
+            .unwrap();
+            run_isolated_test(
+                NAME,
+                home.path(),
+                &[
+                    ("XDG_CONFIG_HOME", home.path()),
+                    ("XDG_STATE_HOME", home.path()),
+                ],
+            );
+            return;
+        }
+        println!("{}", ISOLATED_TEST_CANARY);
+        let (store, _dir) = temp_store();
+        let mux = Arc::new(TestMux::default());
+        let dir = TempDir::new().unwrap();
+        seed(&store, &mux, 1, dir.path(), Some(("orchestrator", "nope")));
+        seed(
+            &store,
+            &mux,
+            2,
+            dir.path(),
+            Some(("orchestrator-2", "shell")),
+        );
+        let plan = plan(&store, mux.as_ref(), &ResurrectScope::AllRepos).unwrap();
+        let shared: Arc<dyn Multiplexer> = mux.clone();
+
+        let outcomes = execute_batch(&plan.candidates, &store, &shared, None, |_, _, _| {});
+
+        assert!(outcomes[0].result.as_ref().unwrap_err().contains("nope"));
+        assert_eq!(outcomes[1].result, Ok(()));
+        let left = store.resurrection_snapshot("tmux", "test").unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].state.pane_key.pane_id, "%1");
     }
 
     #[test]

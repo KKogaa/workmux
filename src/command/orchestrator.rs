@@ -10,7 +10,7 @@ use crate::multiplexer::{
     CreateWindowInSessionParams, CreateWindowParams, LivePaneInfo, Multiplexer, OrchestratorRef,
     create_backend, detect_backend,
 };
-use crate::state::StateStore;
+use crate::state::{OrchestratorStateMeta, StateStore};
 
 pub const ORCHESTRATOR_LABEL: &str = "orchestrator";
 pub const ORCHESTRATOR_TOKEN: &str = "orchestrator";
@@ -210,6 +210,12 @@ pub fn label_selection(label: &str) -> Option<&str> {
         .map(|(_, selection)| selection)
 }
 
+/// Harness and model of a label written by [`start_orchestrator`]. Models may
+/// contain `/` themselves.
+pub fn parse_orchestrator_label(label: &str) -> Option<(&str, &str)> {
+    label_selection(label)?.split_once('/')
+}
+
 /// Unique across windows that reuse a name, and ordered by creation time.
 fn new_orchestrator_id() -> String {
     let nanos = SystemTime::now()
@@ -346,9 +352,11 @@ fn is_valid_env_key(key: &str) -> bool {
 
 pub fn build_command(
     harness: &OrchestratorHarnessConfig,
+    harness_name: &str,
     model: &str,
     effort: Option<&str>,
     codemaxxing: bool,
+    resume: bool,
 ) -> Result<String> {
     let command = harness.command.trim();
     if command.is_empty() {
@@ -400,7 +408,36 @@ pub fn build_command(
         }
     }
 
+    if resume {
+        append_continue_flag(&mut parts, harness, harness_name)?;
+    }
+
     Ok(parts.join(" "))
+}
+
+fn append_continue_flag(
+    parts: &mut Vec<String>,
+    harness: &OrchestratorHarnessConfig,
+    harness_name: &str,
+) -> Result<()> {
+    let profile = crate::multiplexer::agent::resolve_profile_with_type(
+        Some(&harness.command),
+        Some(harness_name),
+    );
+    let Some(flag) = profile.continue_flag() else {
+        tracing::warn!(
+            harness_name,
+            "harness has no continue flag, starting a new session"
+        );
+        return Ok(());
+    };
+    if has_flag_in_args(&harness.extra_args, flag, &[]) {
+        return Ok(());
+    }
+    for token in flag.split_whitespace() {
+        parts.push(quote_arg(token)?);
+    }
+    Ok(())
 }
 
 pub fn resolve_selection(
@@ -489,6 +526,7 @@ fn focus_orchestrator_pane(mux: &dyn Multiplexer, pane_id: &str, window_name: &s
         .context("Failed to focus orchestrator window")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn start_orchestrator(
     mux: &dyn Multiplexer,
     config: &OrchestratorConfig,
@@ -497,6 +535,7 @@ pub fn start_orchestrator(
     dir: &Path,
     session: Option<&str>,
     focus: bool,
+    resume: bool,
 ) -> Result<OrchestratorLaunchOutcome> {
     let harness_cfg = config
         .harness(&selection.harness)
@@ -512,9 +551,11 @@ pub fn start_orchestrator(
 
     let command = build_command(
         &harness_cfg,
+        &selection.harness,
         &selection.model,
         selection.effort.as_deref(),
         selection.codemaxxing,
+        resume,
     )?;
     let pane_id = match session {
         Some(session_name) => mux
@@ -554,6 +595,17 @@ pub fn start_orchestrator(
     mux.set_window_orchestrator_id(&pane_id, &new_orchestrator_id())
         .context("Failed to mark orchestrator window")?;
 
+    mux.set_window_orchestrator_meta(
+        &pane_id,
+        &OrchestratorStateMeta {
+            harness: selection.harness.clone(),
+            model: selection.model.clone(),
+            effort: selection.effort.clone(),
+            window_name: window_name.to_string(),
+        },
+    )
+    .context("Failed to record orchestrator settings")?;
+
     if selection.codemaxxing {
         mux.set_orchestrator_codemaxxing(&pane_id, true)
             .context("Failed to enable orchestrator codemaxxing")?;
@@ -566,6 +618,7 @@ pub fn start_orchestrator(
 
     mux.send_keys(&pane_id, &command)
         .context("Failed to launch orchestrator command")?;
+    crate::state::persist_orchestrator_registration(mux, &pane_id);
 
     if focus {
         focus_orchestrator_pane(mux, &pane_id, window_name)?;
@@ -631,9 +684,11 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
     selection.codemaxxing = codemaxxing;
     let command = build_command(
         &harness_cfg,
+        &selection.harness,
         &selection.model,
         selection.effort.as_deref(),
         selection.codemaxxing,
+        false,
     )?;
     let base = config.orchestrator.window_name();
     let request = match name {
@@ -707,6 +762,7 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
                 &target_dir,
                 session.as_deref(),
                 true,
+                false,
             )?;
             println!(
                 "Started orchestrator ({} / {}) in window '{}' ({})",
@@ -765,10 +821,59 @@ mod tests {
                 Path::new("/tmp/repo"),
                 Some("main"),
                 focus,
+                false,
             )
             .unwrap();
             assert_eq!(mux.focus_calls.load(Ordering::SeqCst), expected_focus_calls);
         }
+    }
+
+    #[test]
+    fn build_command_resume_adds_each_harness_continue_flag() {
+        let cfg = OrchestratorConfig::default();
+        let resumed = |name: &str, model: &str| {
+            build_command(&cfg.harness(name).unwrap(), name, model, None, false, true).unwrap()
+        };
+
+        assert!(resumed("claude", "sonnet").ends_with(" --continue"));
+        assert!(resumed("agy", "m").ends_with(" --continue"));
+        assert!(resumed("copilot", "auto").ends_with(" --continue"));
+        assert!(resumed("opencode", "a/b").ends_with(" --continue"));
+
+        let mut codex = OrchestratorHarnessConfig {
+            command: "codex".to_string(),
+            model_flag: "--model".to_string(),
+            effort_flag: None,
+            extra_args: Vec::new(),
+            env: BTreeMap::new(),
+            models: vec!["gpt-5".to_string()],
+        };
+        let command = build_command(&codex, "codex", "gpt-5", None, false, true).unwrap();
+        assert!(command.ends_with(" resume --last"), "{command}");
+
+        codex.command = "my-agent".to_string();
+        assert_eq!(
+            build_command(&codex, "custom", "gpt-5", None, false, true).unwrap(),
+            "my-agent --model gpt-5"
+        );
+
+        let mut claude = cfg.harness("claude").unwrap();
+        claude.extra_args = vec!["--continue".to_string()];
+        let command = build_command(&claude, "claude", "sonnet", None, false, true).unwrap();
+        assert_eq!(command.matches("--continue").count(), 1);
+    }
+
+    #[test]
+    fn parse_orchestrator_label_keeps_slashes_in_the_model() {
+        let cfg = OrchestratorConfig::default();
+        let (mut selection, _) = resolve_selection(&cfg, Some("opencode"), None, None).unwrap();
+        selection.model = "zai-coding-plan/glm-5.4".to_string();
+        let label = orchestrator_label("orchestrator", "orchestrator-2", &selection);
+
+        assert_eq!(
+            parse_orchestrator_label(&label),
+            Some(("opencode", "zai-coding-plan/glm-5.4"))
+        );
     }
 
     #[test]
@@ -777,25 +882,41 @@ mod tests {
 
         let claude = cfg.harness("claude").unwrap();
         assert_eq!(
-            build_command(&claude, "sonnet", Some("high"), false).unwrap(),
+            build_command(&claude, "claude", "sonnet", Some("high"), false, false).unwrap(),
             "claude --autocompact 120k --model sonnet --effort high"
         );
 
         let agy = cfg.harness("agy").unwrap();
         assert_eq!(
-            build_command(&agy, "gemini-4-neon-high", Some("medium"), false).unwrap(),
+            build_command(
+                &agy,
+                "agy",
+                "gemini-4-neon-high",
+                Some("medium"),
+                false,
+                false
+            )
+            .unwrap(),
             "agy --model gemini-4-neon-high --effort medium"
         );
 
         let copilot = cfg.harness("copilot").unwrap();
         assert_eq!(
-            build_command(&copilot, "auto", Some("high"), false).unwrap(),
+            build_command(&copilot, "copilot", "auto", Some("high"), false, false).unwrap(),
             "copilot-fleet --model auto --reasoning-effort high"
         );
 
         let opencode = cfg.harness("opencode").unwrap();
         assert_eq!(
-            build_command(&opencode, "zai-coding-plan/glm-5.4", Some("high"), false).unwrap(),
+            build_command(
+                &opencode,
+                "opencode",
+                "zai-coding-plan/glm-5.4",
+                Some("high"),
+                false,
+                false
+            )
+            .unwrap(),
             "opencode --model zai-coding-plan/glm-5.4"
         );
     }
@@ -806,7 +927,7 @@ mod tests {
 
         let claude = cfg.harness("claude").unwrap();
         assert_eq!(
-            build_command(&claude, "sonnet", Some("high"), true).unwrap(),
+            build_command(&claude, "claude", "sonnet", Some("high"), true, false).unwrap(),
             "claude --dangerously-skip-permissions --autocompact 120k --model sonnet --effort high"
         );
 
@@ -815,7 +936,7 @@ mod tests {
             .extra_args
             .push("--dangerously-skip-permissions".to_string());
         assert_eq!(
-            build_command(&claude_already, "sonnet", None, true).unwrap(),
+            build_command(&claude_already, "claude", "sonnet", None, true, false).unwrap(),
             "claude --autocompact 120k --dangerously-skip-permissions --model sonnet"
         );
 
@@ -828,7 +949,7 @@ mod tests {
             models: vec!["gpt-5".to_string()],
         };
         assert_eq!(
-            build_command(&codex, "gpt-5", None, true).unwrap(),
+            build_command(&codex, "codex", "gpt-5", None, true, false).unwrap(),
             "codex --yolo --model gpt-5"
         );
 
@@ -837,13 +958,21 @@ mod tests {
             .extra_args
             .push("--dangerously-bypass-approvals-and-sandbox".to_string());
         assert_eq!(
-            build_command(&codex_alias, "gpt-5", None, true).unwrap(),
+            build_command(&codex_alias, "codex", "gpt-5", None, true, false).unwrap(),
             "codex --dangerously-bypass-approvals-and-sandbox --model gpt-5"
         );
 
         let opencode = cfg.harness("opencode").unwrap();
         assert_eq!(
-            build_command(&opencode, "zai-coding-plan/glm-5.4", None, true).unwrap(),
+            build_command(
+                &opencode,
+                "opencode",
+                "zai-coding-plan/glm-5.4",
+                None,
+                true,
+                false
+            )
+            .unwrap(),
             "opencode --model zai-coding-plan/glm-5.4"
         );
     }
@@ -863,7 +992,7 @@ mod tests {
         };
 
         assert_eq!(
-            build_command(&harness, "m1", Some("low"), false).unwrap(),
+            build_command(&harness, "harness", "m1", Some("low"), false, false).unwrap(),
             "API_TIER=pro GREETING='hello world' my-agent --tag 'my tag' --model m1 --effort low"
         );
     }
@@ -880,7 +1009,7 @@ mod tests {
             env,
             models: vec!["sonnet".to_string()],
         };
-        assert!(build_command(&harness, "sonnet", None, false).is_err());
+        assert!(build_command(&harness, "harness", "sonnet", None, false, false).is_err());
     }
 
     #[test]
@@ -893,7 +1022,7 @@ mod tests {
             env: BTreeMap::new(),
             models: vec!["sonnet".to_string()],
         };
-        assert!(build_command(&harness, "sonnet", None, false).is_err());
+        assert!(build_command(&harness, "harness", "sonnet", None, false, false).is_err());
     }
 
     #[test]
@@ -1195,6 +1324,7 @@ mod tests {
             Path::new("/tmp/repo"),
             Some("main"),
             false,
+            false,
         )
         .unwrap();
         assert!(mux_off.codemaxxing_orchestrator_ids().is_empty());
@@ -1209,6 +1339,7 @@ mod tests {
             "orchestrator",
             Path::new("/tmp/repo"),
             Some("main"),
+            false,
             false,
         )
         .unwrap();
