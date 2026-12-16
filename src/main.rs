@@ -7,6 +7,7 @@ mod claude;
 mod cli;
 mod cmd;
 mod codemaxxing;
+mod codemaxxing_env;
 mod command;
 mod config;
 mod costs;

@@ -2605,6 +2605,40 @@ to their agents). Active codemaxxing projects, orchestrators, and agents
 launched with the flag display a `⚡` badge in the dashboard, sidebar,
 `workmux status`, and `workmux list`.
 
+### Environment scrubbing
+
+When workmux opens a pane for a codemaxxed worker (`workmux add`) or
+orchestrator (`workmux orchestrator`), it unsets secret-looking environment
+variables in the pane's launch command — even if they are present in the tmux
+global or session environment. Non-codemaxxed panes keep their environment
+unchanged, and agents that have codemaxxing switched on live keep their
+existing process environment until restarted.
+
+Configure patterns in your global `~/.config/workmux/config.yaml` (ignored in
+project `.workmux.yaml` so repositories cannot weaken scrubbing):
+
+```yaml
+codemaxxing:
+  enabled: false
+  env:
+    # Default deny patterns:
+    deny:
+      - "*_TOKEN"
+      - "*_SECRET"
+      - "*_KEY"
+      - "*_PASSWORD"
+      - "*_CREDENTIALS"
+      - "AWS_*"
+      - "VERCEL_*"
+      - "CLOUDFLARE_*"
+      - "NPM_TOKEN"
+      - "CARGO_REGISTRY_TOKEN"
+    # Default allow list: the configured harnesses' own auth variables
+    # (for example ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, GEMINI_API_KEY).
+    allow:
+      - "ANTHROPIC_API_KEY"
+```
+
 ## Session mode
 
 By default, workmux creates tmux **windows** within your current session. With

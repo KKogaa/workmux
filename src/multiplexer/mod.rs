@@ -976,6 +976,12 @@ pub trait Multiplexer: Send + Sync {
                     None => final_command,
                 };
 
+                let final_command = if options.codemaxxing {
+                    crate::codemaxxing_env::wrap_command(&final_command, config, &shell)
+                } else {
+                    final_command
+                };
+
                 // Only a node passes a supervisor. Its command lines name
                 // pinned binaries and supervisor arguments; clear the screen
                 // and scrollback they were typed into so the pane starts
@@ -1046,17 +1052,24 @@ pub trait Multiplexer: Send + Sync {
                 )?
             };
 
-            if let Some(dir) = options.path_prefix
-                && !has_command
-            {
-                // The keys reach the shell once it starts reading input.
-                self.send_keys(
-                    &pane_id,
-                    &format!(
+            if !has_command {
+                if let Some(dir) = options.path_prefix {
+                    let base_cmd = format!(
                         " {}; printf '\\033[H\\033[2J\\033[3J'",
                         export_path_prefix(dir)
-                    ),
-                )?;
+                    );
+                    let cmd = if options.codemaxxing {
+                        crate::codemaxxing_env::wrap_command(&base_cmd, config, &shell)
+                    } else {
+                        base_cmd
+                    };
+                    self.send_keys(&pane_id, &cmd)?;
+                } else if options.codemaxxing
+                    && let Some(cmd) =
+                        crate::codemaxxing_env::bare_pane_scrub_command(config, &shell)
+                {
+                    self.send_keys(&pane_id, &cmd)?;
+                }
             }
 
             if is_first {
