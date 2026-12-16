@@ -69,32 +69,38 @@ fn default_allow_vars(config: &Config) -> Vec<String> {
     let mut allowed = BTreeSet::new();
 
     if let Some(agent_cmd) = config.agent.as_deref() {
-        for var in agent::resolve_profile(Some(agent_cmd)).auth_env_vars() {
-            allowed.insert((*var).to_string());
-        }
+        allowed.extend(
+            agent::resolve_profile(Some(agent_cmd))
+                .auth_env_vars()
+                .iter()
+                .map(|v| (*v).to_string()),
+        );
     }
 
-    for (name, entry) in &config.agents {
+    allowed.extend(config.agents.iter().flat_map(|(name, entry)| {
         let cmd = entry.command_or_default(name);
         let profile_hint = entry.agent_type.as_deref().unwrap_or(&cmd);
-        for var in agent::resolve_profile(Some(profile_hint)).auth_env_vars() {
-            allowed.insert((*var).to_string());
-        }
-        for key in entry.env.keys() {
-            allowed.insert(key.clone());
-        }
-    }
+        let auth_vars = agent::resolve_profile(Some(profile_hint))
+            .auth_env_vars()
+            .iter()
+            .map(|v| (*v).to_string());
+        auth_vars.chain(entry.env.keys().cloned())
+    }));
 
-    for (name, harness) in config.orchestrator.resolved_harnesses() {
-        for hint in [harness.command.as_str(), name.as_str()] {
-            for var in agent::resolve_profile(Some(hint)).auth_env_vars() {
-                allowed.insert((*var).to_string());
-            }
-        }
-        for key in harness.env.keys() {
-            allowed.insert(key.clone());
-        }
-    }
+    allowed.extend(
+        config
+            .orchestrator
+            .resolved_harnesses()
+            .into_iter()
+            .flat_map(|(name, harness)| {
+                let auth_vars = [harness.command.as_str(), name.as_str()]
+                    .into_iter()
+                    .flat_map(|hint| agent::resolve_profile(Some(hint)).auth_env_vars().iter())
+                    .map(|v| (*v).to_string())
+                    .collect::<Vec<_>>();
+                auth_vars.into_iter().chain(harness.env.into_keys())
+            }),
+    );
 
     allowed.into_iter().collect()
 }

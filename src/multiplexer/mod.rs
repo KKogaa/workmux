@@ -976,12 +976,6 @@ pub trait Multiplexer: Send + Sync {
                     None => final_command,
                 };
 
-                let final_command = if options.codemaxxing {
-                    crate::codemaxxing_env::wrap_command(&final_command, config, &shell)
-                } else {
-                    final_command
-                };
-
                 // Only a node passes a supervisor. Its command lines name
                 // pinned binaries and supervisor arguments; clear the screen
                 // and scrollback they were typed into so the pane starts
@@ -1000,6 +994,12 @@ pub trait Multiplexer: Send + Sync {
                         &self.instance_id(),
                         &spawned_id,
                     )
+                } else {
+                    final_command
+                };
+
+                let final_command = if options.codemaxxing {
+                    crate::codemaxxing_env::wrap_command(&final_command, config, &shell)
                 } else {
                     final_command
                 };
