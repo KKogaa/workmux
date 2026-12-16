@@ -1465,6 +1465,7 @@ mod tests {
             Path::new("/tmp/repo"),
             Some("main"),
             false,
+            false,
         )
         .unwrap();
         assert_eq!(plain, "sh --model m1");
@@ -1479,6 +1480,7 @@ mod tests {
             "orchestrator-2",
             Path::new("/tmp/repo"),
             Some("main"),
+            false,
             false,
         )
         .unwrap();

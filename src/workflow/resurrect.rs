@@ -879,14 +879,7 @@ fn open_orchestrator(
         .or(default_session);
     let window = free_window_name(mux, config.orchestrator.window_name(), window_name, session)?;
     start_orchestrator(
-        mux,
-        &config.orchestrator,
-        selection,
-        &window,
-        dir,
-        session,
-        false,
-        resume,
+        mux, &config, selection, &window, dir, session, false, resume,
     )?;
     Ok(())
 }

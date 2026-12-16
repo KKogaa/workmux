@@ -70,6 +70,24 @@ workmux codemaxxing off --orchestrator [NAME]
 workmux codemaxxing status --orchestrator [NAME]
 ```
 
+## Auditing what a worker inherits
+
+`workmux codemaxxing audit` lists the secret-looking environment variables, CLI logins, ssh-agent keys and git push remotes a codemaxxed worker would inherit, and running Claude agents that codemaxxing was switched on for after launch, by name only. Each is `scrubbed` (unset by `codemaxxing.env`), `denied by policy` (a `codemaxxing.deny` rule makes the permission hook refuse the whole program, or every `git push`; this needs tmux, the hook installed and a Claude default agent) or `exposed`. It changes nothing and skips CLIs that aren't installed. The only check that uses the network is `gh auth status`.
+
+```bash
+workmux codemaxxing audit         # table
+workmux codemaxxing audit --json  # {"items":[{"kind","name","status"}],"exposed":n}
+```
+
+It exits non-zero while anything is exposed and not listed in `codemaxxing.accept`, so scripts can gate on it. Entries are a finding's name or `kind:name`, read from the global config and the main worktree's `.workmux.yaml`:
+
+```yaml
+codemaxxing:
+  enabled: true
+  accept:
+    - env:ANTHROPIC_API_KEY
+```
+
 ## Agents belong to the orchestrator that added them
 
 When `workmux add` runs inside an orchestrator window, the new window records that orchestrator as its parent. Agents added from one of those windows inherit it. The [dashboard](/guide/dashboard/#orchestrator-groups) lists each orchestrator followed by its own agents. Agents you start by hand, and worktrees closed and reopened with `workmux open`, have no orchestrator. Grouping needs the tmux backend.

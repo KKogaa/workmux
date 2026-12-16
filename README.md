@@ -2578,6 +2578,58 @@ workmux codemaxxing status --global
 Global ON enables codemaxxing for every project (a project's `codemaxxing: false`
 cannot opt out), for new launches and, through the hook, running Claude agents.
 
+### Auditing what a worker inherits
+
+Before an unattended run, list the credentials and deploy access a codemaxxed
+worker would inherit:
+
+```bash
+workmux codemaxxing audit         # table; exits 1 when something is exposed
+workmux codemaxxing audit --json  # {"items":[{"kind","name","status"}],"exposed":n}
+```
+
+The audit reports names only, never values, and changes nothing. It covers:
+
+- environment variables a new pane inherits (from the calling process and the
+  tmux global and session environment) that match `*_TOKEN`, `*_SECRET`,
+  `*_KEY`, `*_PASSWORD`, `*_CREDENTIALS`, `AWS_*`, `VERCEL_*`,
+  `CLOUDFLARE_*`, `NPM_TOKEN`, `CARGO_REGISTRY_TOKEN` or your
+  `codemaxxing.env.deny`
+- logins: `gh` (with token scopes), `vercel`, `aws` profiles, `gcloud`, `az`,
+  the current `kubectl` context, `docker` registries, `npm` and `cargo` publish
+  tokens, and `ssh-agent` keys
+- every git remote with a push URL
+- running Claude agents of this project that codemaxxing was switched on for
+  after they were launched: their processes keep their environment
+
+A CLI that isn't installed is skipped. The only check that uses the network is
+`gh auth status`. Each finding has a status:
+
+- `scrubbed`: an environment variable that `codemaxxing.env` unsets in new
+  codemaxxed panes
+- `denied by policy`: the permission hook refuses every command the audit
+  tries, including a made-up subcommand, so only a `codemaxxing.deny` rule
+  covering the whole program (or every `git push`)
+  counts. The default
+  rules block single actions such as `npm publish` and leave the access
+  `exposed`. This needs tmux, the hook installed and a Claude default agent.
+  Rules match command text, so a script or wrapper can get past them
+- `exposed`: everything else
+
+Accept the exposed ones you mean to leave in place, by name or `kind:name`:
+
+```yaml
+codemaxxing:
+  enabled: true
+  accept:
+    - ssh:me@laptop (ED25519)
+    - env:ANTHROPIC_API_KEY
+```
+
+`accept` is read from the global config and the main worktree's
+`.workmux.yaml`. `exposed` in the JSON counts the exposed items that are not
+accepted, and the command exits non-zero while it is above zero.
+
 ### Enabling per orchestrator
 
 Codemaxxing can also be enabled at the orchestrator level so it applies to the

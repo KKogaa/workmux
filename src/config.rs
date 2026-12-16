@@ -1622,6 +1622,10 @@ pub struct CodemaxxingConfig {
 
     #[serde(default, skip_serializing_if = "CodemaxxingEnvConfig::is_empty")]
     pub env: CodemaxxingEnvConfig,
+
+    /// Audit findings the owner accepts, as `name` or `kind:name`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub accept: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1633,6 +1637,8 @@ struct CodemaxxingMapping {
     deny: Vec<DenyRule>,
     #[serde(default)]
     env: CodemaxxingEnvConfig,
+    #[serde(default)]
+    accept: Vec<String>,
 }
 
 impl<'de> Deserialize<'de> for CodemaxxingConfig {
@@ -1672,6 +1678,7 @@ impl<'de> Deserialize<'de> for CodemaxxingConfig {
                     enabled: raw.enabled,
                     deny: raw.deny,
                     env: raw.env,
+                    accept: raw.accept,
                 })
             }
             _ => Err(D::Error::custom(
@@ -3232,6 +3239,25 @@ pub fn try_project_codemaxxing_enabled(
     Ok((enabled, Some(path)))
 }
 
+/// `codemaxxing.accept` from the global config and the main worktree's project
+/// config, so a worker's branch cannot widen what is accepted.
+pub fn codemaxxing_accept(start_dir: &Path) -> anyhow::Result<Vec<String>> {
+    accept_with_global(Config::load_global()?, start_dir)
+}
+
+fn accept_with_global(global: Option<Config>, start_dir: &Path) -> anyhow::Result<Vec<String>> {
+    let project = match project_codemaxxing_path(start_dir) {
+        Ok(path) => Config::load_from_path(&path)?,
+        Err(_) => None,
+    };
+    Ok([global, project]
+        .into_iter()
+        .flatten()
+        .filter_map(|config| config.codemaxxing)
+        .flat_map(|codemaxxing| codemaxxing.accept)
+        .collect())
+}
+
 pub fn project_codemaxxing_enabled(start_dir: &Path) -> bool {
     project_codemaxxing_path(start_dir).is_ok_and(|path| read_enabled_switch_only(&path))
 }
@@ -3282,6 +3308,8 @@ fn merge_codemaxxing(
     let project = project.unwrap_or_default();
     let mut deny = global.deny;
     deny.extend(project.deny);
+    let mut accept = global.accept;
+    accept.extend(project.accept);
     Some(CodemaxxingConfig {
         enabled: if global.enabled == Some(true) {
             Some(true)
@@ -3290,6 +3318,7 @@ fn merge_codemaxxing(
         },
         deny,
         env: global.env,
+        accept,
     })
 }
 
@@ -9355,6 +9384,34 @@ orchestrator:
         assert!(super::is_inline_codemaxxing_mapping(
             "codemaxxing: {deny: []}"
         ));
+    }
+
+    #[test]
+    fn codemaxxing_accept_lists_add_up() {
+        let global: Config = serde_yaml::from_str("codemaxxing:\n  accept: [a]\n").unwrap();
+        let project: Config =
+            serde_yaml::from_str("codemaxxing:\n  enabled: true\n  accept: [b]\n").unwrap();
+
+        let merged = global.merge(project);
+
+        assert!(merged.is_codemaxxing());
+        assert_eq!(merged.codemaxxing.unwrap().accept, ["a", "b"]);
+    }
+
+    #[test]
+    fn codemaxxing_accept_reads_global_and_main_worktree_config() {
+        let dir = tempfile::tempdir().unwrap();
+        git_in(dir.path(), &["init", "-b", "main"]);
+        std::fs::write(
+            dir.path().join(".workmux.yaml"),
+            "codemaxxing:\n  accept: [env:PROJECT_TOKEN]\n",
+        )
+        .unwrap();
+        let global = serde_yaml::from_str("codemaxxing:\n  accept: [aws:default]\n").unwrap();
+
+        let accept = super::accept_with_global(Some(global), dir.path()).unwrap();
+
+        assert_eq!(accept, ["aws:default", "env:PROJECT_TOKEN"]);
     }
 
     #[test]
