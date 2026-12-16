@@ -1,7 +1,6 @@
 ---
 // The workmux dashboard popup rendered live as a character grid: the agents
-// table across projects, the preview of the selected agent, input mode and
-// sorting.
+// table across projects, the preview of the selected agent and input mode.
 import './grid.css';
 ---
 
@@ -9,7 +8,7 @@ import './grid.css';
   <div
     class="gl-grid"
     role="img"
-    aria-label="The workmux dashboard: a table of agents across projects with status, diff size and time, a live preview of the selected agent, an agent's question answered from input mode, and the list sorted by project"
+    aria-label="The workmux dashboard: a table of agents across projects with status, diff size and time, a live preview of the selected agent, and an agent's question answered from input mode"
   >
   </div>
   <span class="gl-key" aria-hidden="true"></span>
@@ -282,10 +281,9 @@ import './grid.css';
   class LiveDash extends GridLoop {
     cols = COLS;
     rowCount = ROWS;
-    chapters = ['Every agent', 'Live preview', 'Needs input', 'Reply', 'Sort'];
+    chapters = ['Every agent', 'Live preview', 'Needs input', 'Reply'];
     agents: Agent[] = [];
     sel!: Agent;
-    sort: 'priority' | 'project' = 'priority';
     input = false;
 
     // Working agents keep writing to their pane and their worktree.
@@ -312,7 +310,6 @@ import './grid.css';
     reset() {
       this.begin();
       const t = this.t;
-      this.sort = 'priority';
       this.input = false;
       const s = 1000;
       const m = 60 * s;
@@ -671,15 +668,6 @@ import './grid.css';
             this.input = false;
           },
         ],
-        [
-          1300,
-          () => {
-            this.mark(4);
-            this.sort = 'project';
-            this.key('s');
-          },
-        ],
-        // Sort
         [5800, () => this.reset()],
       ];
     }
@@ -689,10 +677,8 @@ import './grid.css';
     // Waiting before done before working, the most recent change first.
     sorted(): Agent[] {
       const prio = (a: Agent) => ({ wait: 0, done: 1, work: 2 })[a.st];
-      return [...this.agents].sort((a, b) =>
-        this.sort === 'project'
-          ? a.proj.localeCompare(b.proj) || prio(a) - prio(b) || a.n - b.n
-          : prio(a) - prio(b) || b.since - a.since || a.n - b.n,
+      return [...this.agents].sort(
+        (a, b) => prio(a) - prio(b) || b.since - a.since || a.n - b.n,
       );
     }
 
@@ -927,8 +913,6 @@ import './grid.css';
         cmd('i', 'Input'),
         cmd('d', 'Diff'),
         cmd('o', 'PR'),
-        cmd('1-9', 'Jump'),
-        tog('s', 'Sort', this.sort, true),
         tog('C', 'Codemaxxing', 'off', false),
         cmd('X', 'Kill'),
         cmd('Tab', 'Worktrees'),
