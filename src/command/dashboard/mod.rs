@@ -303,8 +303,8 @@ fn handle_terminal_event(
     event: Event,
     last_preview_refresh: &mut std::time::Instant,
 ) {
-    // Sweep in progress - block all input except Ctrl+C until complete
-    if app.sweep_progress.is_some() {
+    // Sweep or restore in progress - block all input except Ctrl+C until complete
+    if app.sweep_progress.is_some() || app.resurrect_progress.is_some() {
         if let Event::Key(key) = &event
             && key.kind == KeyEventKind::Press
             && key.code == crossterm::event::KeyCode::Char('c')
@@ -416,6 +416,16 @@ fn handle_terminal_event(
             app.confirm_approve();
         } else {
             app.pending_approve = None;
+        }
+        return;
+    }
+
+    if app.pending_resurrect_all.is_some() {
+        match key.code {
+            crossterm::event::KeyCode::Char('y') | crossterm::event::KeyCode::Enter => {
+                app.confirm_resurrect_all()
+            }
+            _ => app.pending_resurrect_all = None, // n, Esc, or any other key cancels
         }
         return;
     }

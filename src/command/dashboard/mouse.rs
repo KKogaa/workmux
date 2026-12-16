@@ -11,8 +11,8 @@ use super::app::{
 };
 use super::layout::{
     AgentFooterHint, FOOTER_HELP_WIDTH, REMOTE_TIP_GUIDE_COLUMNS, REMOTE_TIP_HIDE_COLUMNS,
-    RemoteTipFooter, TABLE_HEADER_HEIGHT, agent_footer_hints, dashboard_content_areas,
-    dashboard_outer_areas, remote_tip_footer,
+    RemoteTipFooter, TABLE_HEADER_HEIGHT, agent_footer_command_count, agent_footer_hints,
+    dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
 };
 use crate::config::DashboardLayout;
 
@@ -133,10 +133,12 @@ fn open_row_context(app: &mut App, target: MouseTarget, column: u16, row: u16) -
     let (kind, commands) = match app.active_tab {
         DashboardTab::Agents => {
             app.select_agent(index);
-            (
-                RowContextKind::Agent,
-                agent_context_commands(app.selected_is_orchestrator()),
-            )
+            let commands = if app.selected_recoverable().is_some() {
+                recoverable_context_commands()
+            } else {
+                agent_context_commands(app.selected_is_orchestrator())
+            };
+            (RowContextKind::Agent, commands)
         }
         DashboardTab::Worktrees => {
             app.select_worktree(index);
@@ -153,6 +155,21 @@ fn open_row_context(app: &mut App, target: MouseTarget, column: u16, row: u16) -
         row,
     });
     false
+}
+
+fn recoverable_context_commands() -> Vec<PaletteCommand> {
+    vec![
+        PaletteCommand {
+            label: "Resurrect selected",
+            key_hint: "u",
+            action: Action::ResurrectSelected,
+        },
+        PaletteCommand {
+            label: "Resurrect all",
+            key_hint: "U",
+            action: Action::ResurrectAll,
+        },
+    ]
 }
 
 fn agent_context_commands(is_orchestrator: bool) -> Vec<PaletteCommand> {
@@ -231,6 +248,8 @@ fn has_modal(app: &App) -> bool {
         || app.pending_kill_pane_id.is_some()
         || app.pending_approve.is_some()
         || app.pending_remove.is_some()
+        || app.pending_resurrect_all.is_some()
+        || app.resurrect_progress.is_some()
         || app.pending_base_picker.is_some()
         || app.pending_orchestrator_picker.is_some()
         || app.pending_orchestrator_list.is_some()
@@ -292,10 +311,16 @@ fn activate_target(app: &mut App, target: MouseTarget) -> bool {
 
 fn row_id(app: &App, index: usize) -> Option<MouseRowId> {
     match app.active_tab {
-        DashboardTab::Agents => app
-            .agents
-            .get(index)
-            .map(|agent| MouseRowId::Agent(agent.pane_id.clone())),
+        DashboardTab::Agents => match index.checked_sub(app.agents.len()) {
+            None => app
+                .agents
+                .get(index)
+                .map(|agent| MouseRowId::Agent(agent.pane_id.clone())),
+            Some(recoverable) => app
+                .recoverable
+                .get(recoverable)
+                .map(|candidate| MouseRowId::Recoverable(candidate.key.clone())),
+        },
         DashboardTab::Worktrees => app
             .worktrees
             .get(index)
@@ -355,7 +380,7 @@ fn scroll_target(app: &mut App, target: MouseTarget, down: bool) -> bool {
             match app.active_tab {
                 DashboardTab::Agents => {
                     if let Some(index) =
-                        scrolled_index(app.table_state.selected(), app.agents.len(), down)
+                        scrolled_index(app.table_state.selected(), app.total_agent_rows(), down)
                     {
                         app.select_agent(index);
                     }
@@ -424,7 +449,7 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
         DashboardTab::Costs => app.costs.table_state.offset(),
     };
     let count = match app.active_tab {
-        DashboardTab::Agents => app.layout.display_len(app.agents.len()),
+        DashboardTab::Agents => app.layout.display_len(app.total_agent_rows()),
         DashboardTab::Worktrees => app.worktrees.len(),
         DashboardTab::Usage => 0,
         DashboardTab::Costs => app.costs.row_count(),
@@ -448,7 +473,7 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
         // Agent rows are offset by the group headings between them.
         MouseTarget::Row(display) if app.active_tab == DashboardTab::Agents => app
             .layout
-            .agent_at(display, app.agents.len())
+            .agent_at(display, app.total_agent_rows())
             .map_or(MouseTarget::None, MouseTarget::Row),
         other => other,
     }
@@ -567,7 +592,8 @@ fn dashboard_footer_target(app: &App, column: u16) -> MouseTarget {
     let footer = dashboard_outer_areas(app.terminal_area)[2];
     match app.active_tab {
         DashboardTab::Agents if remote_tip_may_show(app) => {
-            agent_footer_target_with_tip(footer, agent_footer_items(app), column)
+            let commands = agent_footer_command_count(&agent_footer_hints(app));
+            agent_footer_target_with_tip(footer, agent_footer_items(app), commands, column)
         }
         DashboardTab::Agents => footer_target_at(footer.x + 2, column, &agent_footer_items(app)),
         DashboardTab::Worktrees => {
@@ -590,6 +616,7 @@ fn dashboard_footer_target(app: &App, column: u16) -> MouseTarget {
 fn remote_tip_may_show(app: &App) -> bool {
     app.show_remote_tip
         && app.active_tab == DashboardTab::Agents
+        && app.selected_recoverable().is_none()
         && !app.filter_active
         && !app.input_mode
         && app.status_message.is_none()
@@ -602,13 +629,19 @@ pub(super) fn visible_remote_tip_footer(app: &App) -> Option<RemoteTipFooter> {
         return None;
     }
     let footer = dashboard_outer_areas(app.terminal_area)[2];
-    remote_tip_footer(footer, &item_widths(&agent_footer_items(app)))
+    let commands = agent_footer_command_count(&agent_footer_hints(app));
+    remote_tip_footer(footer, &item_widths(&agent_footer_items(app)), commands)
 }
 
 /// Hit-test an agents footer that shows the remote servers tip when it fits,
 /// in place of the hints it displaces.
-fn agent_footer_target_with_tip(footer: Rect, items: Vec<FooterItem>, column: u16) -> MouseTarget {
-    let Some(layout) = remote_tip_footer(footer, &item_widths(&items)) else {
+fn agent_footer_target_with_tip(
+    footer: Rect,
+    items: Vec<FooterItem>,
+    commands: usize,
+    column: u16,
+) -> MouseTarget {
+    let Some(layout) = remote_tip_footer(footer, &item_widths(&items), commands) else {
         return footer_target_at(footer.x + 2, column, &items);
     };
     if let Some(target) = remote_tip_target(layout.tip, column) {
@@ -1184,7 +1217,7 @@ mod tests {
     }
 
     fn tip_target(width: u16, column: u16) -> MouseTarget {
-        agent_footer_target_with_tip(Rect::new(0, 23, width, 1), agent_items(), column)
+        agent_footer_target_with_tip(Rect::new(0, 23, width, 1), agent_items(), 7, column)
     }
 
     #[test]
@@ -1264,7 +1297,7 @@ mod tests {
     fn very_narrow_footers_keep_their_hints_without_the_tip() {
         let footer = Rect::new(0, 23, 50, 1);
         assert_eq!(
-            remote_tip_footer(footer, &item_widths(&agent_items())),
+            remote_tip_footer(footer, &item_widths(&agent_items()), 7),
             None
         );
         assert_eq!(
@@ -1423,6 +1456,8 @@ mod tests {
                 web_running: false,
                 filter_text: "",
                 next_tab: Some("Worktrees"),
+                selected_recoverable: false,
+                recoverable_count: 0,
             });
             let items = agent_footer_items_from(hints);
             assert_eq!(items.len(), expected.len());
@@ -1464,6 +1499,8 @@ mod tests {
             web_running: false,
             filter_text: "",
             next_tab: Some("Worktrees"),
+            selected_recoverable: false,
+            recoverable_count: 0,
         }));
         let footer = Rect::new(0, 23, 200, 1);
 
@@ -1471,16 +1508,42 @@ mod tests {
         let merge_x = approve_x + 9 + 3;
         let diff_x = merge_x + 10 + 3;
         assert_eq!(
-            agent_footer_target_with_tip(footer, items.clone(), approve_x),
+            agent_footer_target_with_tip(footer, items.clone(), 7, approve_x),
             MouseTarget::Action(Action::ApproveSelected)
         );
         assert_eq!(
-            agent_footer_target_with_tip(footer, items.clone(), merge_x),
+            agent_footer_target_with_tip(footer, items.clone(), 7, merge_x),
             MouseTarget::Action(Action::MergePr)
         );
         assert_eq!(
-            agent_footer_target_with_tip(footer, items, diff_x),
+            agent_footer_target_with_tip(footer, items, 7, diff_x),
             MouseTarget::Action(Action::LoadWipDiff)
+        );
+    }
+
+    #[test]
+    fn recoverable_footer_hints_are_clickable() {
+        use crate::command::dashboard::layout::{AgentFooterState, agent_footer_hints_for};
+
+        let items = agent_footer_items_from(agent_footer_hints_for(AgentFooterState {
+            can_approve: false,
+            can_merge: false,
+            codemaxxing: false,
+            web_running: false,
+            filter_text: "",
+            next_tab: None,
+            selected_recoverable: true,
+            recoverable_count: 2,
+        }));
+        let resurrect_all_x = 2 + 11 + 3;
+
+        assert_eq!(
+            footer_target_at(2, 2, &items),
+            MouseTarget::Action(Action::ResurrectSelected)
+        );
+        assert_eq!(
+            footer_target_at(2, resurrect_all_x, &items),
+            MouseTarget::Action(Action::ResurrectAll)
         );
     }
 }

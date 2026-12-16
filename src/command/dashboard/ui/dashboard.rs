@@ -1,5 +1,6 @@
 //! Dashboard view rendering (table, preview, footer).
 
+use crate::workflow::resurrect::{ResurrectCandidate, ResurrectTarget};
 use ansi_to_tui::IntoText;
 use ratatui::{
     Frame,
@@ -22,8 +23,9 @@ use super::super::app::usage::{TOKTOP_LABEL, UsageSource, UsageState, format_ela
 use super::super::app::{App, DashboardTab};
 use super::super::grouping;
 use super::super::layout::{
-    AgentFooterHint, FOOTER_HELP_WIDTH, FooterToggleTone, TABLE_HEADER_HEIGHT, agent_footer_hints,
-    dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
+    AgentFooterHint, FOOTER_HELP_WIDTH, FooterToggleTone, TABLE_HEADER_HEIGHT,
+    agent_footer_command_count, agent_footer_hints, dashboard_content_areas, dashboard_outer_areas,
+    remote_tip_footer,
 };
 use super::super::spinner::SPINNER_FRAMES;
 use super::costs::{render_costs_preview, render_costs_table};
@@ -387,6 +389,7 @@ struct AgentColumnWidths {
     label: u16,
     title: u16,
     prompt: u16,
+    status: u16,
 }
 
 /// Columns to render, given the configured order. The PR column carries content
@@ -468,6 +471,10 @@ fn title_or_detail(title: String, agent: &AgentPane) -> String {
     }
 }
 
+/// Status column width: icons for live agents, a word for recoverable ones.
+const STATUS_WIDTH: u16 = 8;
+const RECOVERABLE_STATUS_WIDTH: u16 = 9;
+
 /// Longest label the agents table shows before cutting it with an ellipsis.
 const MAX_LABEL_WIDTH: usize = 32;
 
@@ -520,8 +527,8 @@ fn agent_column_constraints(
             AgentColumn::PrIssues => Constraint::Length(widths.pr_issues),
             AgentColumn::Window => Constraint::Length(4), // window index
             AgentColumn::Label => Constraint::Length(widths.label), // auto-sized
-            AgentColumn::Status => Constraint::Length(8), // fixed (icons)
-            AgentColumn::Time => Constraint::Length(10),  // HH:MM:SS + padding
+            AgentColumn::Status => Constraint::Length(widths.status),
+            AgentColumn::Time => Constraint::Length(10), // HH:MM:SS + padding
             // A Fill column absorbs slack at its own position, which would
             // strand every column after it against the right edge. Only the
             // trailing title takes the remaining width; elsewhere it sizes to
@@ -601,6 +608,60 @@ fn build_agent_table(
         .block(Block::default())
         .row_highlight_style(row_highlight_style)
         .highlight_symbol(highlight_symbol)
+}
+
+fn recoverable_row(
+    app: &App,
+    row: usize,
+    candidate: &ResurrectCandidate,
+    now: u64,
+) -> AgentRowData {
+    let elapsed = candidate.last_active_ts.map(|ts| now.saturating_sub(ts));
+    let duration = elapsed
+        .map(|d| app.format_duration(d))
+        .unwrap_or_else(|| "-".to_string());
+    let status = if app.resurrect_errors.contains_key(&candidate.key) {
+        ("! failed", app.palette.danger)
+    } else {
+        ("↺ crashed", app.palette.warning)
+    };
+    let title = [
+        Some(&candidate.agent_display),
+        candidate.pane_title.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|part| !part.is_empty())
+    .map(String::as_str)
+    .collect::<Vec<_>>()
+    .join(" · ");
+    AgentRowData {
+        jump_key: if row < 9 {
+            format!("{}", row + 1)
+        } else {
+            String::new()
+        },
+        project: candidate.repo_name.clone(),
+        worktree_display: candidate.handle.clone(),
+        worktree_base: truncate(&candidate.handle, 25),
+        worktree_suffix: String::new(),
+        is_main: false,
+        is_current: false,
+        machine: match &candidate.target {
+            ResurrectTarget::Remote { record } => truncate(&record.remote, 20),
+            _ => "local".to_string(),
+        },
+        git_spans: Vec::new(),
+        pr_spans: None,
+        pr_title: String::new(),
+        pr_issues: String::new(),
+        window_index_label: String::new(),
+        label: String::new(),
+        status_spans: vec![(status.0.to_string(), Style::default().fg(status.1))],
+        duration_line: format::elapsed_time_line(duration, elapsed, &app.palette),
+        title,
+        prompt: String::new(),
+    }
 }
 
 fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
@@ -786,6 +847,14 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             }
         })
         .collect();
+    row_data.extend(
+        app.recoverable
+            .iter()
+            .enumerate()
+            .map(|(index, candidate)| {
+                recoverable_row(app, app.agents.len() + index, candidate, now)
+            }),
+    );
 
     // Calculate max project name width (with padding, capped)
     let project_names: Vec<String> = row_data.iter().map(|r| r.project.clone()).collect();
@@ -857,6 +926,11 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         label: max_label_width,
         title: max_title_width,
         prompt: max_prompt_width,
+        status: if app.recoverable.is_empty() {
+            STATUS_WIDTH
+        } else {
+            RECOVERABLE_STATUS_WIDTH
+        },
     };
     truncate_prompts(&mut row_data, &columns, &widths, area.width);
 
@@ -884,7 +958,10 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     if let Some(row) = selected
         && row > 0
         && offset >= row
-        && app.layout.agent_at(row - 1, app.agents.len()).is_none()
+        && app
+            .layout
+            .agent_at(row - 1, app.total_agent_rows())
+            .is_none()
     {
         offset = row - 1;
     }
@@ -918,6 +995,29 @@ fn render_group_headings(f: &mut Frame, app: &App, area: Rect, offset: usize) {
     }
 }
 
+fn recoverable_preview(app: &App, candidate: &ResurrectCandidate) -> Text<'static> {
+    let agent = match candidate.agent_display.as_str() {
+        "" => "-",
+        agent => agent,
+    };
+    let mut lines = vec![Line::from(format!("Agent: {agent}"))];
+    if let Some(title) = &candidate.pane_title {
+        lines.push(Line::from(format!("Last title: {title}")));
+    }
+    if let Some(error) = app.resurrect_errors.get(&candidate.key) {
+        lines.push(Line::from(Span::styled(
+            format!("Resurrect failed: {error}"),
+            Style::default().fg(app.palette.danger),
+        )));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Press u (or Enter) to resurrect · U to resurrect all",
+        Style::default().fg(app.palette.dimmed),
+    )));
+    Text::from(lines)
+}
+
 fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
     // Get info about the selected agent for the title
     let selected_agent = app
@@ -935,6 +1035,15 @@ fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
                 .fg(app.palette.success)
                 .add_modifier(Modifier::BOLD),
             Style::default().fg(app.palette.success),
+        )
+    } else if let Some(candidate) = app.selected_recoverable() {
+        (
+            format!(
+                " Recoverable: {} / {} ",
+                candidate.repo_name, candidate.handle
+            ),
+            Style::default().fg(app.palette.header),
+            Style::default().fg(app.palette.border),
         )
     } else if let Some(agent) = selected_agent {
         let mut worktree_name = app.extract_worktree_name(agent).0;
@@ -1003,7 +1112,10 @@ fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
             }
         }
         (None, Some(_)) => Text::raw("(pane not available)"),
-        (_, None) => Text::raw("(no agent selected)"),
+        (_, None) => app.selected_recoverable().map_or_else(
+            || Text::raw("(no agent selected)"),
+            |candidate| recoverable_preview(app, candidate),
+        ),
     };
 
     // Update line count for scroll calculations
@@ -1330,6 +1442,7 @@ fn render_agent_footer(
     area: Rect,
     items: Vec<Vec<Span<'static>>>,
     with_tip: bool,
+    commands: usize,
     p: &ThemePalette,
 ) -> bool {
     let dimmed = Style::default().fg(p.dimmed);
@@ -1340,7 +1453,10 @@ fn render_agent_footer(
         .iter()
         .map(|item| item.iter().map(Span::width).sum::<usize>() as u16)
         .collect();
-    let Some(layout) = with_tip.then(|| remote_tip_footer(area, &widths)).flatten() else {
+    let Some(layout) = with_tip
+        .then(|| remote_tip_footer(area, &widths, commands))
+        .flatten()
+    else {
         render_pinned_footer(f, area, &items, dimmed, bold_text, pipe_style);
         return false;
     };
@@ -1385,8 +1501,11 @@ fn agent_footer_spans(hints: Vec<AgentFooterHint>, p: &ThemePalette) -> Vec<Vec<
 /// Normal mode footer with right-pinned help. Returns whether the remote
 /// servers tip was drawn.
 fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
-    let items = agent_footer_spans(agent_footer_hints(app), &app.palette);
-    render_agent_footer(f, area, items, app.show_remote_tip, &app.palette)
+    let hints = agent_footer_hints(app);
+    let commands = agent_footer_command_count(&hints);
+    let tip = app.show_remote_tip && app.selected_recoverable().is_none();
+    let items = agent_footer_spans(hints, &app.palette);
+    render_agent_footer(f, area, items, tip, commands, &app.palette)
 }
 
 /// Worktree filter mode footer
@@ -1816,6 +1935,7 @@ mod tests {
                 pr_issues: 12,
                 title: 12,
                 prompt: 6,
+                status: STATUS_WIDTH,
             },
             format::ResourceHeaderState {
                 palette: &palette,
@@ -1877,7 +1997,7 @@ mod tests {
         let mut drawn = false;
         let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
         terminal
-            .draw(|f| drawn = render_agent_footer(f, f.area(), items, tip, &p))
+            .draw(|f| drawn = render_agent_footer(f, f.area(), items, tip, 7, &p))
             .unwrap();
         let buffer = terminal.backend().buffer();
         ((0..width).map(|x| buffer[(x, 0)].symbol()).collect(), drawn)
@@ -1908,6 +2028,8 @@ mod tests {
             web_running: true,
             filter_text: "auth",
             next_tab: Some("Worktrees"),
+            selected_recoverable: false,
+            recoverable_count: 0,
         });
         let expected: Vec<String> = hints.iter().map(|h| h.text()).collect();
         let rendered: Vec<String> = agent_footer_spans(hints, &palette())
@@ -1998,6 +2120,7 @@ mod tests {
             pr_issues: 12,
             title: 12,
             prompt: 60,
+            status: STATUS_WIDTH,
         }
     }
 

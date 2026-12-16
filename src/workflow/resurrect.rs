@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::command::orchestrator::{
     OrchestratorSelection, RunningOrchestrator, is_orchestrator_window, next_window_name,
@@ -54,7 +54,6 @@ pub enum ResurrectTarget {
     },
     Worker {
         repo_root: PathBuf,
-        worktree_path: PathBuf,
         handle: String,
         mode: MuxMode,
         agent: Option<String>,
@@ -369,7 +368,7 @@ impl Planner<'_> {
         if !git::get_worktree_attachment_in(handle, root).manages_mux() {
             return false;
         }
-        info!(
+        debug!(
             pane_id = %state.pane_key.pane_id,
             workdir = %state.workdir.display(),
             handle,
@@ -402,7 +401,7 @@ pub fn plan(
     let relevant = store.resurrection_snapshot(backend, &instance)?;
     let live = LiveMux::observe(mux)?;
 
-    info!(
+    debug!(
         relevant_count = relevant.len(),
         backend, instance, "resurrect:plan loading agent state"
     );
@@ -556,7 +555,7 @@ fn worker_candidate(
         .as_ref()
         .map_or_else(|| worktree.clone(), |repo| repo.main_root.clone());
     let agent = group.agent.as_ref().map(|agent| agent.command.clone());
-    info!(
+    debug!(
         handle,
         action = ?action,
         mode = ?mode,
@@ -573,13 +572,15 @@ fn worker_candidate(
             .as_ref()
             .map_or_else(|| dir_name(&worktree), |repo| repo.name.clone()),
         handle: handle.clone(),
-        agent_display: agent.clone().unwrap_or_default(),
+        agent_display: agent
+            .clone()
+            .or_else(|| repo.as_ref().and_then(|repo| repo.config.agent.clone()))
+            .unwrap_or_default(),
         action,
         last_active_ts: group.last_active_ts(),
         pane_title: group.pane_title(),
         target: ResurrectTarget::Worker {
             repo_root,
-            worktree_path: worktree,
             handle,
             mode,
             agent,

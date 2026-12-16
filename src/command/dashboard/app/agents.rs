@@ -144,48 +144,46 @@ impl App {
         self.sort_agents();
         self.group_agents();
 
-        // Restore selection by pane_id to follow the item across reorders
-        if let Some(ref pane_id) = self.selected_pane_id {
-            if let Some(new_idx) = self.agents.iter().position(|a| &a.pane_id == pane_id) {
-                self.table_state.select(Some(new_idx));
-            } else {
-                self.selected_pane_id = None;
-                if self.agents.is_empty() {
-                    self.table_state.select(None);
-                } else if let Some(selected) = self.table_state.selected() {
-                    if selected >= self.agents.len() {
-                        self.table_state.select(Some(self.agents.len() - 1));
-                    }
-                    if let Some(idx) = self.table_state.selected() {
-                        self.selected_pane_id = self.agents.get(idx).map(|a| a.pane_id.clone());
-                    }
-                }
-            }
-        } else if let Some(selected) = self.table_state.selected() {
-            if selected >= self.agents.len() {
-                self.table_state.select(if self.agents.is_empty() {
-                    None
-                } else {
-                    Some(self.agents.len() - 1)
-                });
-            }
-            if let Some(idx) = self.table_state.selected() {
-                self.selected_pane_id = self.agents.get(idx).map(|a| a.pane_id.clone());
-            }
+        self.filter_recoverable();
+        if !self.recoverable.is_empty() {
+            self.layout.headings.push((
+                self.agents.len(),
+                grouping::Heading::Recoverable(self.recoverable.len()),
+            ));
         }
-
-        // Fallback: if nothing is selected but agents exist, select the first one.
-        // This handles the case where filtering produced zero matches (clearing selection)
-        // and then results reappear.
-        if self.selected_pane_id.is_none()
-            && self.table_state.selected().is_none()
-            && !self.agents.is_empty()
-        {
-            self.table_state.select(Some(0));
-            self.selected_pane_id = self.agents.first().map(|a| a.pane_id.clone());
-        }
+        self.restore_selection();
 
         self.update_preview();
+    }
+
+    /// Follow the selected item across reorders, falling back to the same row.
+    fn restore_selection(&mut self) {
+        let total = self.total_agent_rows();
+        let recoverable = self.selected_recoverable_key.as_ref().and_then(|key| {
+            let position = self.recoverable.iter().position(|c| &c.key == key)?;
+            Some(self.agents.len() + position)
+        });
+        let live = self
+            .selected_pane_id
+            .as_ref()
+            .and_then(|id| self.agents.iter().position(|a| &a.pane_id == id));
+        let same_row = self
+            .table_state
+            .selected()
+            .map(|row| row.min(total.saturating_sub(1)));
+        let row = recoverable.or(live).or(same_row).or(Some(0));
+        self.set_selection(row.filter(|_| total > 0));
+    }
+
+    pub(super) fn set_selection(&mut self, row: Option<usize>) {
+        self.table_state.select(row);
+        self.selected_pane_id = row
+            .and_then(|row| self.agents.get(row))
+            .map(|agent| agent.pane_id.clone());
+        self.selected_recoverable_key = row
+            .and_then(|row| row.checked_sub(self.agents.len()))
+            .and_then(|index| self.recoverable.get(index))
+            .map(|candidate| candidate.key.clone());
     }
 
     fn matches_name(&self, agent: &AgentPane, filter_lower: &str) -> bool {
@@ -313,43 +311,32 @@ impl App {
     }
 
     pub fn select_agent(&mut self, index: usize) {
-        if index >= self.agents.len() {
+        if index >= self.total_agent_rows() {
             return;
         }
-        self.table_state.select(Some(index));
-        self.selected_pane_id = self.agents.get(index).map(|agent| agent.pane_id.clone());
+        self.set_selection(Some(index));
         self.update_preview();
     }
 
     pub fn next(&mut self) {
-        if self.agents.is_empty() {
+        let total = self.total_agent_rows();
+        if total == 0 {
             return;
         }
         let i = match self.table_state.selected() {
-            Some(i) => {
-                if i >= self.agents.len() - 1 {
-                    0
-                } else {
-                    i + 1
-                }
-            }
+            Some(i) => (i + 1) % total,
             None => 0,
         };
         self.select_agent(i);
     }
 
     pub fn previous(&mut self) {
-        if self.agents.is_empty() {
+        let total = self.total_agent_rows();
+        if total == 0 {
             return;
         }
         let i = match self.table_state.selected() {
-            Some(i) => {
-                if i == 0 {
-                    self.agents.len() - 1
-                } else {
-                    i - 1
-                }
-            }
+            Some(i) => i.checked_sub(1).unwrap_or(total - 1),
             None => 0,
         };
         self.select_agent(i);
