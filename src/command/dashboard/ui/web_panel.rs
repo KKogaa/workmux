@@ -23,12 +23,21 @@ fn render(f: &mut Frame, modal: &WebPanelModal, palette: &ThemePalette) {
     let lines = lines(modal, palette, area);
     let content = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
     let width = content.saturating_add(4).clamp(40, area.width.max(40));
-    let height = (lines.len() as u16).saturating_add(2);
+    let height = (rows(&lines, width.min(area.width)) as u16).saturating_add(2);
     let popup = Paragraph::new(Text::from(lines))
         .alignment(Alignment::Center)
         .wrap(Wrap { trim: false })
         .block(popup_block(Some("Web panel"), palette));
     render_popup(f, centered_rect(area, width, height), popup);
+}
+
+/// How many rows the lines take, wrapped, in a popup this wide.
+fn rows(lines: &[Line], width: u16) -> usize {
+    let inner = usize::from(width.saturating_sub(2)).max(1);
+    lines
+        .iter()
+        .map(|line| textwrap::wrap(&line.to_string(), inner).len().max(1))
+        .sum()
 }
 
 fn lines(modal: &WebPanelModal, palette: &ThemePalette, area: Rect) -> Vec<Line<'static>> {
@@ -39,10 +48,10 @@ fn lines(modal: &WebPanelModal, palette: &ThemePalette, area: Rect) -> Vec<Line<
         WebPanelModal::Starting => (vec![Line::styled("Starting the server...", text)], close),
         WebPanelModal::Stopping => (vec![Line::styled("Stopping the server...", text)], close),
         WebPanelModal::Error(error) => (
-            vec![Line::styled(
-                error.clone(),
-                Style::default().fg(palette.danger),
-            )],
+            error
+                .lines()
+                .map(|line| Line::styled(line.to_string(), Style::default().fg(palette.danger)))
+                .collect(),
             close,
         ),
         WebPanelModal::Running(server) => {
@@ -58,7 +67,7 @@ fn lines(modal: &WebPanelModal, palette: &ThemePalette, area: Rect) -> Vec<Line<
             let code = crate::web::render_qr(&server.pairing_url())
                 .ok()
                 .filter(|code| {
-                    code.lines().count() + lines.len() + 4 <= usize::from(area.height)
+                    code.lines().count() + rows(&lines, area.width) + 4 <= usize::from(area.height)
                         && code
                             .lines()
                             .all(|line| line.chars().count() + 2 <= usize::from(area.width))
@@ -114,11 +123,13 @@ mod tests {
     }
 
     fn screen(width: u16, height: u16) -> String {
+        screen_of(&running(), width, height)
+    }
+
+    fn screen_of(modal: &WebPanelModal, width: u16, height: u16) -> String {
         let palette = ThemePalette::from_config(&ThemeConfig::default(), ThemeMode::Dark);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|f| render(f, &running(), &palette))
-            .unwrap();
+        terminal.draw(|f| render(f, modal, &palette)).unwrap();
         terminal
             .backend()
             .buffer()
@@ -139,10 +150,23 @@ mod tests {
     }
 
     #[test]
+    fn a_wrapped_error_keeps_its_end_and_the_keys() {
+        let error = format!("{}the last word", "failed to start ".repeat(20));
+
+        let shown = screen_of(&WebPanelModal::Error(error), 50, 30);
+
+        assert!(shown.contains("last word"));
+        assert!(shown.contains("close"));
+    }
+
+    #[test]
     fn leaves_the_code_out_of_a_terminal_too_small_for_it() {
         for (width, height) in [(60, 12), (30, 40), (1, 1)] {
             let shown = screen(width, height);
-            assert!(!shown.chars().any(|c| "▀▄█".contains(c)), "{width}x{height}");
+            assert!(
+                !shown.chars().any(|c| "▀▄█".contains(c)),
+                "{width}x{height}"
+            );
         }
     }
 }

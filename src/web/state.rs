@@ -7,13 +7,10 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
-
-const LOCK_RETRY: Duration = Duration::from_millis(20);
-const LOCK_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct WebServerState {
@@ -68,8 +65,7 @@ impl StateDir {
     }
 
     pub fn at(dir: PathBuf) -> Result<Self> {
-        fs::create_dir_all(&dir)
-            .with_context(|| format!("Failed to create {}", dir.display()))?;
+        fs::create_dir_all(&dir).with_context(|| format!("Failed to create {}", dir.display()))?;
         Ok(Self(dir))
     }
 
@@ -90,22 +86,18 @@ impl StateDir {
     }
 
     /// Held by the server for as long as it runs.
-    pub fn server_lock(&self) -> Result<Flock<File>> {
-        let deadline = Instant::now() + LOCK_WAIT;
-        loop {
-            if let Some(lock) = self.try_server_lock(FlockArg::LockExclusiveNonblock)? {
-                return Ok(lock);
-            }
-            if Instant::now() >= deadline {
-                bail!("another web server is already running");
-            }
-            std::thread::sleep(LOCK_RETRY);
-        }
+    pub fn server_lock(&self, wait: Duration, interval: Duration) -> Result<Flock<File>> {
+        poll(wait, interval, || {
+            self.try_server_lock(FlockArg::LockExclusiveNonblock)
+        })?
+        .context("another web server is already running")
     }
 
     /// Probing takes the lock shared, so two probes do not see each other.
     pub fn server_is_alive(&self) -> Result<bool> {
-        Ok(self.try_server_lock(FlockArg::LockSharedNonblock)?.is_none())
+        Ok(self
+            .try_server_lock(FlockArg::LockSharedNonblock)?
+            .is_none())
     }
 
     fn try_server_lock(&self, kind: FlockArg) -> Result<Option<Flock<File>>> {
@@ -161,6 +153,24 @@ impl StateDir {
     }
 }
 
+/// Ask until the probe finds something, or `wait` has passed.
+pub(super) fn poll<T>(
+    wait: Duration,
+    interval: Duration,
+    mut probe: impl FnMut() -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    let deadline = Instant::now() + wait;
+    std::iter::repeat_with(&mut probe)
+        .inspect(|found| {
+            if matches!(found, Ok(None)) {
+                std::thread::sleep(interval);
+            }
+        })
+        .take_while(|found| !matches!(found, Ok(None)) || Instant::now() < deadline)
+        .find_map(Result::transpose)
+        .transpose()
+}
+
 fn private_file(path: &Path) -> Result<File> {
     OpenOptions::new()
         .read(true)
@@ -214,7 +224,7 @@ pub(super) mod tests {
         dir.write(&sample(1)).unwrap();
         assert!(dir.running().unwrap().is_none());
 
-        let lock = dir.server_lock().unwrap();
+        let lock = dir.server_lock(Duration::ZERO, Duration::ZERO).unwrap();
         assert!(dir.running().unwrap().is_some());
 
         dir.write(&WebServerState {

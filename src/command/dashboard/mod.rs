@@ -38,9 +38,9 @@ pub(crate) mod orchestrator_list;
 pub(crate) mod orchestrator_picker;
 mod settings;
 mod sort;
-mod web_panel;
 pub mod spinner;
 pub mod ui;
+mod web_panel;
 pub use app::DashboardTab;
 
 use anyhow::Result;

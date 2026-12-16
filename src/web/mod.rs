@@ -17,7 +17,7 @@ use signal_hook::iterator::Signals;
 
 use crate::config::Config;
 use auth::SessionToken;
-pub use daemon::{Listen, Started, Stopped, running, serve, start, stop};
+pub use daemon::{Listen, Started, Stopped, clean_stale, running, serve, start, stop};
 pub use qr::render as render_qr;
 pub use settings::WebConfig;
 pub use state::WebServerState;

@@ -4,17 +4,15 @@ use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use super::state::{StateDir, WebServerState};
+use super::state::{StateDir, WebServerState, poll};
 use super::tailscale::{self, SystemTailscale, TailscaleRunner};
 use crate::config::Config;
 
 pub const SERVE_COMMAND: &str = "_web-serve";
-const READY_TIMEOUT: Duration = Duration::from_secs(5);
-const POLL: Duration = Duration::from_millis(50);
 
 /// Where the server is asked to listen.
 #[derive(Debug, Clone, Copy)]
@@ -55,10 +53,34 @@ pub fn start(listen: Listen, config: &Config) -> Result<Started> {
     if dir.server_is_alive()? {
         bail!("a web server is still starting or stopping; try again");
     }
-    remove_stale(&dir, &runner(config))?;
-    let child = spawn_server(&dir, listen)?;
+    // A route that cannot be removed now is reported through the new server,
+    // whose record replaces the old one.
+    let leftover = dir
+        .read()?
+        .and_then(|old| release_route(&old, &runner(config)).err());
+    dir.remove()?;
+    // With Tailscale the server is ready only after three `tailscale` commands,
+    // each of which may time out before it falls back to localhost.
+    let tailscale_wait = listen
+        .tailscale_port
+        .map_or(Duration::ZERO, |_| config.web.command_timeout() * 3);
+    let wait = config.web.ready_timeout() + tailscale_wait;
+    let mut server = spawn_server(&dir, listen)
+        .and_then(|child| await_ready(&dir, child, wait, config.web.poll_interval()))
+        .map_err(|error| {
+            leftover
+                .iter()
+                .fold(error, |error, warning| error.context(warning.clone()))
+        })?;
+    if let Some(warning) = leftover {
+        server.notice = Some(match server.notice.take() {
+            Some(notice) => format!("{warning}. {notice}"),
+            None => warning,
+        });
+        dir.write(&server)?;
+    }
     Ok(Started {
-        server: await_ready(&dir, child)?,
+        server,
         already_running: false,
     })
 }
@@ -67,8 +89,7 @@ pub fn stop(config: &Config) -> Result<Stopped> {
     let dir = StateDir::open()?;
     let _control = dir.control_lock()?;
     if !dir.server_is_alive()? {
-        let removed = remove_stale(&dir, &runner(config))?;
-        return Ok(if removed {
+        return Ok(if remove_stale(&dir, &runner(config))? {
             Stopped::Stale
         } else {
             Stopped::NotRunning
@@ -84,15 +105,24 @@ pub fn stop(config: &Config) -> Result<Stopped> {
     }
     terminate(pid)?;
     // The server removes its Tailscale route before it lets go of the lock.
-    let deadline = Instant::now() + config.web.command_timeout() + READY_TIMEOUT;
-    while dir.server_is_alive()? {
-        if Instant::now() >= deadline {
-            bail!("web server {pid} did not stop");
-        }
-        std::thread::sleep(POLL);
-    }
-    dir.remove()?;
+    let wait = config.web.command_timeout() * 2 + config.web.ready_timeout();
+    poll(wait, config.web.poll_interval(), || {
+        Ok((!dir.server_is_alive()?).then_some(()))
+    })?
+    .with_context(|| format!("web server {pid} did not stop"))?;
+    // A record that is still there means the server could not remove its route.
+    remove_stale(&dir, &runner(config))?;
     Ok(Stopped::Server)
+}
+
+/// Clean up after a dead server, for a caller that is about to serve itself.
+pub fn clean_stale(config: &Config) -> Result<()> {
+    let dir = StateDir::open()?;
+    let _control = dir.control_lock()?;
+    if !dir.server_is_alive()? {
+        remove_stale(&dir, &runner(config))?;
+    }
+    Ok(())
 }
 
 fn runner(config: &Config) -> SystemTailscale {
@@ -101,17 +131,21 @@ fn runner(config: &Config) -> SystemTailscale {
     }
 }
 
-/// Drop what a server that died without cleaning up left behind. The caller
-/// holds the control lock and has seen that no server is alive.
+fn release_route(server: &WebServerState, tailscale: &dyn TailscaleRunner) -> Result<(), String> {
+    server.tailscale_port.map_or(Ok(()), |port| {
+        tailscale::remove_route(tailscale, port, server.local_port)
+    })
+}
+
+/// Drop what a server that died without cleaning up left behind; false when
+/// there was nothing. The record stays when its route cannot be removed, so a
+/// later call can retry. The caller holds the control lock and has seen that no
+/// server is alive.
 fn remove_stale(dir: &StateDir, tailscale: &dyn TailscaleRunner) -> Result<bool> {
     let Some(server) = dir.read()? else {
         return Ok(false);
     };
-    if let Some(port) = server.tailscale_port
-        && let Err(reason) = tailscale::remove_route(tailscale, port, server.local_port)
-    {
-        eprintln!("Warning: {reason}");
-    }
+    release_route(&server, tailscale).map_err(|reason| anyhow!(reason))?;
     dir.remove()?;
     Ok(true)
 }
@@ -151,31 +185,35 @@ fn spawn_server(dir: &StateDir, listen: Listen) -> Result<Child> {
     command.spawn().context("Failed to start the web server")
 }
 
-fn await_ready(dir: &StateDir, mut child: Child) -> Result<WebServerState> {
-    let deadline = Instant::now() + READY_TIMEOUT;
-    let failure = loop {
+fn await_ready(
+    dir: &StateDir,
+    mut child: Child,
+    wait: Duration,
+    interval: Duration,
+) -> Result<WebServerState> {
+    let outcome = poll(wait, interval, || {
         if let Some(server) = dir.read()?
             && server.ready
             && server.pid == child.id()
         {
-            // The dashboard stays around, so it must not collect zombies.
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            return Ok(server);
+            return Ok(Some(Ok(server)));
         }
-        if let Some(status) = child.try_wait()? {
-            break format!("exited with {status}");
-        }
-        if Instant::now() >= deadline {
-            // SIGTERM rather than SIGKILL, so it can remove its route.
-            terminate(child.id())?;
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            break format!("was not ready within {}s", READY_TIMEOUT.as_secs());
-        }
-        std::thread::sleep(POLL);
+        Ok(child
+            .try_wait()?
+            .map(|status| Err(format!("exited with {status}"))))
+    })?;
+    if outcome.is_none() {
+        // SIGTERM rather than SIGKILL, so it can remove its route.
+        terminate(child.id())?;
+    }
+    // The dashboard stays around, so it must not collect zombies.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    let failure = match outcome {
+        Some(Ok(server)) => return Ok(server),
+        Some(Err(failure)) => failure,
+        None => format!("was not ready within {}s", wait.as_secs()),
     };
     let log = std::fs::read_to_string(dir.log_path()).unwrap_or_default();
     Err(anyhow!("the web server {failure}: {}", log.trim()))
@@ -210,7 +248,7 @@ fn is_server_command(command: &str) -> bool {
 /// Body of `_web-serve`: serve until signalled, recording where.
 pub fn serve(config: Config, listen: Listen) -> Result<()> {
     let dir = StateDir::open()?;
-    let _alive = dir.server_lock()?;
+    let _alive = dir.server_lock(config.web.lock_wait(), config.web.poll_interval())?;
     let mut signals = super::signals()?;
     let tailscale = runner(&config);
     let panel = super::Panel::listen(config, listen.port)?;
@@ -242,13 +280,40 @@ pub fn serve(config: Config, listen: Listen) -> Result<()> {
     dir.write(&server)?;
 
     signals.forever().next();
-    drop(exposure);
+    if let Some(exposure) = exposure {
+        // The record is kept on failure, so `web stop` can retry.
+        exposure.release().map_err(|reason| anyhow!(reason))?;
+    }
     dir.remove()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Unreachable;
+
+    impl TailscaleRunner for Unreachable {
+        fn run(&self, _args: &[&str]) -> std::io::Result<tailscale::CommandOutput> {
+            Err(std::io::ErrorKind::TimedOut.into())
+        }
+    }
+
+    #[test]
+    fn a_record_outlives_a_route_that_cannot_be_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = StateDir::at(temp.path().to_path_buf()).unwrap();
+        dir.write(&crate::web::state::tests::sample(1)).unwrap();
+
+        let error = remove_stale(&dir, &Unreachable).unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("tailscale serve --https=8443 off")
+        );
+        assert!(dir.read().unwrap().is_some());
+    }
 
     #[test]
     fn only_a_web_serve_process_may_be_signalled() {

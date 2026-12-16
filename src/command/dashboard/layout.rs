@@ -178,7 +178,10 @@ mod tests {
     #[test]
     fn active_filter_outranks_input_but_not_worktrees() {
         assert_eq!(agent_hint_drop_order(11), [8, 7, 6, 5, 4, 3, 2, 1, 0, 9]);
-        assert_eq!(agent_hint_drop_order(12), [8, 7, 6, 5, 4, 3, 2, 1, 0, 9, 10]);
+        assert_eq!(
+            agent_hint_drop_order(12),
+            [8, 7, 6, 5, 4, 3, 2, 1, 0, 9, 10]
+        );
     }
 
     #[test]

@@ -57,17 +57,34 @@ fn read_back(file: &mut std::fs::File) -> io::Result<String> {
 pub struct Exposure<'a> {
     runner: &'a dyn TailscaleRunner,
     port: u16,
+    released: bool,
     pub url: String,
+}
+
+impl Exposure<'_> {
+    /// Remove the route, telling the caller when that fails.
+    pub fn release(mut self) -> Result<(), String> {
+        self.released = true;
+        serve_off(self.runner, self.port)
+    }
+}
+
+fn serve_off(runner: &dyn TailscaleRunner, port: u16) -> Result<(), String> {
+    let https = format!("--https={port}");
+    match runner.run(&["serve", &https, "off"]) {
+        Ok(output) if output.success => Ok(()),
+        _ => Err(format!(
+            "could not remove the Tailscale route; run `tailscale serve {https} off`"
+        )),
+    }
 }
 
 impl Drop for Exposure<'_> {
     fn drop(&mut self) {
-        let https = format!("--https={}", self.port);
-        match self.runner.run(&["serve", &https, "off"]) {
-            Ok(output) if output.success => {}
-            _ => eprintln!(
-                "Warning: could not remove the Tailscale route; run `tailscale serve {https} off`"
-            ),
+        if !self.released
+            && let Err(reason) = serve_off(self.runner, self.port)
+        {
+            eprintln!("Warning: {reason}");
         }
     }
 }
@@ -93,6 +110,7 @@ pub fn expose<'a>(
     Ok(Exposure {
         runner,
         port: ts_port,
+        released: false,
         url: format!("https://{dns_name}:{ts_port}"),
     })
 }
@@ -104,7 +122,8 @@ pub fn remove_route(
     ts_port: u16,
     local_port: u16,
 ) -> Result<(), String> {
-    let serve = query(runner, &["serve", "status", "--json"])?;
+    let serve = query(runner, &["serve", "status", "--json"])
+        .map_err(|reason| format!("{reason}; run `tailscale serve --https={ts_port} off`"))?;
     let target = format!("http://127.0.0.1:{local_port}");
     let suffix = format!(":{ts_port}");
     let ours = serve["Web"].as_object().is_some_and(|hosts| {
@@ -115,13 +134,7 @@ pub fn remove_route(
     if !ours {
         return Ok(());
     }
-    let https = format!("--https={ts_port}");
-    match runner.run(&["serve", &https, "off"]) {
-        Ok(output) if output.success => Ok(()),
-        _ => Err(format!(
-            "could not remove the Tailscale route; run `tailscale serve {https} off`"
-        )),
-    }
+    serve_off(runner, ts_port)
 }
 
 fn query(runner: &dyn TailscaleRunner, args: &[&str]) -> Result<Value, String> {

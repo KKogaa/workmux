@@ -21,7 +21,9 @@ At startup it prints a pairing link and a QR code. Open either on your phone to 
 
 `workmux web status` shows the URL, mode, process id and uptime. The access token is left out unless you pass `--qr`. `workmux web --toggle` starts the background server if it is stopped and stops it if it runs.
 
-The running server is recorded in `$XDG_STATE_HOME/workmux/web.json`, readable only by you because it holds the token. If the server dies without cleaning up, the next start or stop removes the record and the Tailscale route it left.
+The running server is recorded in `$XDG_STATE_HOME/workmux/web.json`, readable only by you because it holds the token. If the server dies without cleaning up, the next `workmux web` or `web stop` removes the record and the Tailscale route it left. When the route cannot be removed, you get the command that removes it.
+
+The background server reads your global config only, so `web:` settings in a project's `.workmux.yaml` do not apply to it, other than the ports.
 
 ## From the dashboard
 
@@ -60,9 +62,8 @@ Dialogs are read only for local Claude Code and Antigravity agents. For other ag
 | `--port <port>`    | Port on `127.0.0.1`. Defaults to any free port. |
 | `--ts-port <port>` | Tailscale HTTPS port. Defaults to `8443`.       |
 | `--no-tailscale`   | Serve on localhost only.                        |
-
-| `--detach` | Run in the background and return. |
-| `--toggle` | Start in the background, or stop if running. |
+| `--detach`         | Run in the background and return.               |
+| `--toggle`         | Start in the background, or stop if running.    |
 
 Both ports can be set in the config file:
 
@@ -79,6 +80,9 @@ The server's limits can be changed in the same section:
 | `max_connections`        | `64`    | Connections served at once.                 |
 | `request_timeout_secs`   | `5`     | Time to receive a whole request.            |
 | `command_timeout_secs`   | `15`    | Time for one `tailscale` command.           |
+| `ready_timeout_secs`     | `5`     | Time for the background server to start.    |
+| `lock_wait_ms`           | `1000`  | Time the server waits for its lock.         |
+| `poll_interval_ms`       | `50`    | Pause between checks while waiting.         |
 | `max_header_bytes`       | `16384` | Request line and headers.                   |
 | `max_body_bytes`         | `4096`  | Request body, other than agent input.       |
 | `max_prompt_bytes`       | `65536` | Request body of a prompt or a key.          |

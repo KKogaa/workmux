@@ -88,7 +88,12 @@ pub fn run(args: WebArgs) -> Result<()> {
                 server,
                 already_running: true,
             }),
-            None => web::run(config, listen),
+            None => {
+                if let Err(error) = web::clean_stale(&config) {
+                    eprintln!("Warning: {error:#}");
+                }
+                web::run(config, listen)
+            }
         },
     }
 }
@@ -119,12 +124,16 @@ fn stop(config: &Config) -> Result<()> {
 }
 
 fn toggle(listen: Listen, config: &Config) -> Result<()> {
-    if web::running()?.is_some() {
-        stop(config)?;
-    } else {
-        announce(web::start(listen, config)?)?;
+    let outcome = web::running().and_then(|server| match server {
+        Some(_) => stop(config),
+        None => web::start(listen, config).and_then(announce),
+    });
+    // `display-popup -E` closes with the command, so an error is shown first.
+    if let Err(error) = &outcome {
+        eprintln!("{error:#}");
     }
-    wait_for_key()
+    wait_for_key()?;
+    outcome
 }
 
 /// Keep a tmux popup open until its content has been read.
@@ -135,16 +144,12 @@ fn wait_for_key() -> Result<()> {
     print!("Press any key to close.");
     std::io::stdout().flush()?;
     crossterm::terminal::enable_raw_mode()?;
-    let pressed = loop {
-        match crossterm::event::read() {
-            Ok(crossterm::event::Event::Key(_)) => break Ok(()),
-            Ok(_) => {}
-            Err(error) => break Err(error),
-        }
-    };
+    let pressed = std::iter::repeat_with(crossterm::event::read)
+        .find(|event| matches!(event, Ok(crossterm::event::Event::Key(_)) | Err(_)));
     crossterm::terminal::disable_raw_mode()?;
     println!();
-    Ok(pressed?)
+    pressed.transpose()?;
+    Ok(())
 }
 
 #[derive(Serialize)]

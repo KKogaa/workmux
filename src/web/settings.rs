@@ -12,6 +12,9 @@ pub struct WebConfig {
     pub max_connections: Option<usize>,
     pub request_timeout_secs: Option<u64>,
     pub command_timeout_secs: Option<u64>,
+    pub ready_timeout_secs: Option<u64>,
+    pub lock_wait_ms: Option<u64>,
+    pub poll_interval_ms: Option<u64>,
     pub max_header_bytes: Option<u32>,
     pub max_body_bytes: Option<u32>,
     pub max_prompt_bytes: Option<u32>,
@@ -33,6 +36,9 @@ impl WebConfig {
             max_header_bytes: self.max_header_bytes.or(fallback.max_header_bytes),
             max_body_bytes: self.max_body_bytes.or(fallback.max_body_bytes),
             max_prompt_bytes: self.max_prompt_bytes.or(fallback.max_prompt_bytes),
+            ready_timeout_secs: self.ready_timeout_secs.or(fallback.ready_timeout_secs),
+            lock_wait_ms: self.lock_wait_ms.or(fallback.lock_wait_ms),
+            poll_interval_ms: self.poll_interval_ms.or(fallback.poll_interval_ms),
             refresh_after_input_ms: self
                 .refresh_after_input_ms
                 .or(fallback.refresh_after_input_ms),
@@ -57,6 +63,18 @@ impl WebConfig {
 
     pub fn command_timeout(&self) -> Duration {
         Duration::from_secs(self.command_timeout_secs.unwrap_or(15))
+    }
+
+    pub fn ready_timeout(&self) -> Duration {
+        Duration::from_secs(self.ready_timeout_secs.unwrap_or(5))
+    }
+
+    pub fn lock_wait(&self) -> Duration {
+        Duration::from_millis(self.lock_wait_ms.unwrap_or(1000))
+    }
+
+    pub fn poll_interval(&self) -> Duration {
+        Duration::from_millis(self.poll_interval_ms.unwrap_or(50).max(1))
     }
 
     pub fn max_header_bytes(&self) -> u32 {
