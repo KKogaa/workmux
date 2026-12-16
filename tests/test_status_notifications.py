@@ -176,3 +176,42 @@ def test_clear_cancels_pending_notification(
     _report(env, workmux_exe_path, window, log, "clear")
     time.sleep(3.0)
     assert _messages(log) == []
+
+
+def test_ntfy_push_is_independent_of_desktop_notifications(
+    mux_server: MuxEnvironment, workmux_exe_path: Path, mux_repo_path: Path
+):
+    env = mux_server
+    _write_global_notifications(
+        env,
+        "notifications:\n  delay_seconds: 0\n"
+        "  ntfy:\n    url: https://ntfy.invalid/topic\n",
+    )
+    window, log = _setup_agent(env, workmux_exe_path, mux_repo_path, "notify-ntfy")
+
+    _report(env, workmux_exe_path, window, log, "working")
+    _report(env, workmux_exe_path, window, log, "waiting")
+    assert poll_until(lambda: len(_messages(log)) == 1, timeout=5.0)
+    # `done` is not among the default ntfy events.
+    _report(env, workmux_exe_path, window, log, "done")
+    time.sleep(1.0)
+
+    session = read_agent_state(list_agent_state_files(env)[0])["session_name"]
+    assert _notifications(log) == [("ntfy", f"{session}: {window} needs input")]
+
+
+def test_ntfy_push_is_dropped_when_the_state_changes_within_the_delay(
+    mux_server: MuxEnvironment, workmux_exe_path: Path, mux_repo_path: Path
+):
+    env = mux_server
+    _write_global_notifications(
+        env,
+        "notifications:\n  delay_seconds: 2\n"
+        "  ntfy:\n    url: https://ntfy.invalid/topic\n",
+    )
+    window, log = _setup_agent(env, workmux_exe_path, mux_repo_path, "notify-ntfy-late")
+
+    _report(env, workmux_exe_path, window, log, "waiting")
+    _report(env, workmux_exe_path, window, log, "working")
+    time.sleep(3.0)
+    assert _messages(log) == []

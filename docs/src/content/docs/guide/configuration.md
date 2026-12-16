@@ -505,6 +505,32 @@ notifications:
 
 `notifications` is global-only: in a project's `.workmux.yaml` it is ignored with a warning. See [desktop notifications](/guide/status-tracking/#desktop-notifications) for when they fire.
 
+### Push notifications with ntfy
+
+Send a push to your phone through [ntfy](https://ntfy.sh) when an agent needs input:
+
+```yaml
+# ~/.config/workmux/config.yaml
+notifications:
+  ntfy:
+    url: https://ntfy.sh/your-private-topic
+    events: [waiting]
+    token_env: NTFY_TOKEN
+    priority: high
+```
+
+| Option                             | Description                                                                            | Default     |
+| ---------------------------------- | -------------------------------------------------------------------------------------- | ----------- |
+| `notifications.ntfy.url`           | Topic URL (`https://` or `http://`). Required.                                         |             |
+| `notifications.ntfy.events`        | Events that push: `waiting`, `done`, or both.                                          | `[waiting]` |
+| `notifications.ntfy.token_env`     | Name of the environment variable holding an access token, sent as a bearer token.      | unset       |
+| `notifications.ntfy.priority`      | `min`, `low`, `default`, `high`, or `urgent`.                                          | unset       |
+| `notifications.ntfy.click_web_url` | Open the [web panel](/reference/commands/web/) on tap, when it runs with a public URL. | `true`      |
+
+Pushes work independently of `notifications.desktop` and use the same `delay_seconds`. They are sent with `curl`, and a failed push is logged without affecting the agent.
+
+Anyone who knows the topic URL can read the pushes, which name the tmux session and window, so pick a hard-to-guess topic or protect it with a token. The token is read from the environment of the agent that changed status, so export it where your agents start. Never put the token itself in the config. The link never includes the web panel's session token: your phone needs to be paired already.
+
 ### Auto-name configuration
 
 Configure LLM-based branch name generation for the `--auto-name` (`-A`) flag:

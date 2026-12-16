@@ -1,10 +1,13 @@
-//! Desktop notifications: merge results and agent status changes.
+//! Desktop notifications (merge results and agent status changes) and ntfy
+//! pushes for status changes.
 //!
 //! A status notification is scheduled when a status hook commits a
-//! transition, and shown by a detached `_notify-status` worker once the
+//! transition, and delivered by a detached `_notify-status` worker once the
 //! configured delay has passed and the agent still holds the same
 //! transition. Status hooks never wait for the delay or the notification
 //! backend.
+
+mod ntfy;
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -14,11 +17,13 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
-use crate::config::NotificationsConfig;
+pub use ntfy::NtfyConfig;
+
+use crate::config::{Config, NotificationsConfig};
 use crate::multiplexer::{AgentStatus, BackendType, create_backend_for_instance};
 use crate::state::{AgentState, PaneKey, StateStore, StatusTransition};
 
-/// Agent events that can show a desktop notification.
+/// Agent events that can notify.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum DesktopEvent {
@@ -56,13 +61,24 @@ pub fn event_for(previous: Option<AgentStatus>, status: AgentStatus) -> Option<D
     }
 }
 
-/// Schedule a desktop notification for `transition` if the configuration
-/// asks for its event. Never fails the status update that produced it.
+fn wants_desktop(config: &NotificationsConfig, event: DesktopEvent) -> bool {
+    config.desktop.contains(&event)
+}
+
+fn ntfy_for(config: &NotificationsConfig, event: DesktopEvent) -> Option<&NtfyConfig> {
+    config
+        .ntfy
+        .as_ref()
+        .filter(|ntfy| ntfy.events.contains(&event))
+}
+
+/// Schedule a notification for `transition` if the configuration asks for
+/// its event. Never fails the status update that produced it.
 pub fn schedule_status(config: &NotificationsConfig, transition: &StatusTransition) {
     let Some(event) = event_for(transition.previous, transition.status) else {
         return;
     };
-    if !config.desktop.contains(&event) {
+    if !wants_desktop(config, event) && ntfy_for(config, event).is_none() {
         return;
     }
     if let Err(error) = spawn_worker(
@@ -144,10 +160,17 @@ pub fn run_status_worker(
         debug!(pane_id = %pane_key.pane_id, "agent pane closed before status notification");
         return Ok(());
     }
-    show_notification(
-        &status_title(state.session_name.as_deref()),
-        &status_message(state.window_name.as_deref(), event),
-    );
+    let config = Config::load(None)
+        .context("failed to load config for status notification")?
+        .notifications;
+    let title = status_title(state.session_name.as_deref());
+    let message = status_message(state.window_name.as_deref(), event);
+    if wants_desktop(&config, event) {
+        show_notification(&title, &message);
+    }
+    if let Some(config) = ntfy_for(&config, event) {
+        ntfy::notify(config, &title, &message);
+    }
     Ok(())
 }
 
@@ -210,21 +233,29 @@ fn display_label(raw: Option<&str>) -> Option<String> {
 }
 
 /// Environment variable naming a file that receives notifications instead
-/// of the desktop, one `title: message` line each. Used by integration tests.
+/// of the desktop and of ntfy, one line each. Used by integration tests.
 const TEST_LOG_ENV: &str = "WORKMUX_TEST_NOTIFICATION_LOG";
+
+/// Append `line` to the test log, if one is set, in place of delivering it.
+fn record_for_test(line: &str) -> bool {
+    let Some(path) = std::env::var_os(TEST_LOG_ENV).map(PathBuf::from) else {
+        return false;
+    };
+    use std::io::Write;
+    let result = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| writeln!(file, "{line}"));
+    if let Err(error) = result {
+        warn!(%error, "failed to record notification");
+    }
+    true
+}
 
 /// Show a desktop notification. Failures are logged only.
 pub fn show_notification(title: &str, message: &str) {
-    if let Some(path) = std::env::var_os(TEST_LOG_ENV).map(PathBuf::from) {
-        use std::io::Write;
-        let result = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .and_then(|mut file| writeln!(file, "{title}: {message}"));
-        if let Err(error) = result {
-            warn!(%error, "failed to record notification");
-        }
+    if record_for_test(&format!("{title}: {message}")) {
         return;
     }
 
@@ -309,6 +340,15 @@ mod tests {
         assert!(!still_current(&state(Some(Working), Some("a")), "a", event));
         assert!(!still_current(&state(Some(Waiting), Some("b")), "a", event));
         assert!(!still_current(&state(None, None), "a", event));
+    }
+
+    #[test]
+    fn ntfy_events_are_independent_of_desktop_events() {
+        let config: NotificationsConfig =
+            serde_yaml::from_str("ntfy:\n  url: https://ntfy.example/t\n").unwrap();
+        assert!(!wants_desktop(&config, DesktopEvent::Waiting));
+        assert!(ntfy_for(&config, DesktopEvent::Waiting).is_some());
+        assert!(ntfy_for(&config, DesktopEvent::Done).is_none());
     }
 
     #[test]

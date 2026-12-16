@@ -1597,6 +1597,10 @@ pub struct NotificationsConfig {
     /// notification is shown. 0 shows it immediately. Default: 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay_seconds: Option<u64>,
+
+    /// Push notifications through an ntfy topic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ntfy: Option<crate::notifications::NtfyConfig>,
 }
 
 impl NotificationsConfig {
@@ -4561,6 +4565,8 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 # notifications:
 #   desktop: [waiting, done]
 #   delay_seconds: 1
+#   ntfy:
+#     url: https://ntfy.sh/your-private-topic
 
 #-------------------------------------------------------------------------------
 # Agent & AI
