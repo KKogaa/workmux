@@ -873,6 +873,7 @@ mod tests {
             model: model.map(str::to_string),
             effort: effort.map(str::to_string),
             agent: agent.map(str::to_string),
+            workmux_version: None,
             started_at,
             ended_at,
             last_status: Some("done".into()),

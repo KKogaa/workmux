@@ -43,6 +43,8 @@ pub struct RunRecord {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workmux_version: Option<String>,
     pub started_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<u64>,
@@ -152,6 +154,7 @@ impl RunLedger {
             model: parsed.model,
             effort: parsed.effort,
             agent: parsed.agent,
+            workmux_version: Some(env!("WORKMUX_BUILD_VERSION").to_string()),
             started_at: input.started_at,
             ended_at: None,
             last_status: None,
@@ -522,6 +525,7 @@ fn import_fleet_route_workers(path: &Path, runs: &mut Vec<RunRecord>) {
             model: worker.model.filter(|s| !s.trim().is_empty()),
             effort: worker.effort.filter(|s| !s.trim().is_empty()),
             agent,
+            workmux_version: None,
             started_at,
             ended_at: None,
             last_status: None,
@@ -603,6 +607,7 @@ fn import_live_agents(live_agents: &[AgentState], runs: &mut Vec<RunRecord>) {
             model: label_meta.model,
             effort: label_meta.effort,
             agent: label_meta.agent,
+            workmux_version: None,
             started_at,
             ended_at: None,
             last_status: status,
@@ -688,6 +693,10 @@ mod tests {
         assert_eq!(first.model.as_deref(), Some("sonnet"));
         assert_eq!(first.effort.as_deref(), Some("medium"));
         assert_eq!(first.agent.as_deref(), Some("developer"));
+        assert_eq!(
+            ledger.load().unwrap()[0].workmux_version.as_deref(),
+            Some(env!("WORKMUX_BUILD_VERSION"))
+        );
 
         let sub = wt.join("src");
         fs::create_dir_all(&sub).unwrap();
@@ -791,6 +800,19 @@ mod tests {
         assert_eq!(live_run.model.as_deref(), Some("opus"));
         assert_eq!(live_run.effort.as_deref(), Some("high"));
         assert_eq!(live_run.last_status.as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn rows_written_before_workmux_version_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+        fs::write(
+            ledger.runs_path(),
+            r#"{"id":"old","project":"demo","worktree_path":"/tmp/demo","branch":"main","started_at":1}"#,
+        )
+        .unwrap();
+
+        assert_eq!(ledger.load().unwrap()[0].workmux_version, None);
     }
 
     #[test]
