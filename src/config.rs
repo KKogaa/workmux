@@ -1579,8 +1579,6 @@ pub struct Config {
     #[serde(default)]
     pub web: crate::web::WebConfig,
 
-    /// Opt-in to launch agents with their skip-permissions flag. Written as a
-    /// bool, or as a mapping when there are deny rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemaxxing: Option<CodemaxxingConfig>,
 }
@@ -1590,7 +1588,6 @@ pub struct CodemaxxingConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
 
-    /// Rules the permission hook refuses, on top of the built-in ones.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deny: Vec<DenyRule>,
 }
@@ -1635,8 +1632,6 @@ impl<'de> Deserialize<'de> for CodemaxxingConfig {
     }
 }
 
-/// One `codemaxxing.deny` entry. `tool` and `pattern` are regexes matched
-/// against the tool name and the command or path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DenyRule {
@@ -3189,12 +3184,10 @@ pub fn try_project_codemaxxing_enabled(
 }
 
 pub fn project_codemaxxing_enabled(start_dir: &Path) -> bool {
-    project_codemaxxing_path(start_dir).is_ok_and(|path| file_enables_codemaxxing(&path))
+    project_codemaxxing_path(start_dir).is_ok_and(|path| read_enabled_switch_only(&path))
 }
 
-/// Reads only the switch, so an invalid deny list cannot turn codemaxxing off:
-/// the hook must still run and refuse.
-fn file_enables_codemaxxing(path: &Path) -> bool {
+fn read_enabled_switch_only(path: &Path) -> bool {
     let Some(yaml) = std::fs::read_to_string(path)
         .ok()
         .and_then(|content| serde_yaml::from_str::<serde_yaml::Value>(&content).ok())
@@ -3206,8 +3199,6 @@ fn file_enables_codemaxxing(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Configured deny rules: the global ones plus the project's, which lives in
-/// the main worktree. A project can add rules, never remove them.
 pub fn codemaxxing_deny_rules(start_dir: &Path) -> anyhow::Result<Vec<DenyRule>> {
     let global = Config::load_global()?;
     let project = match git::get_repo_root_for(start_dir) {
@@ -3222,7 +3213,6 @@ pub fn codemaxxing_deny_rules(start_dir: &Path) -> anyhow::Result<Vec<DenyRule>>
         .collect())
 }
 
-/// Global ON wins; otherwise the project decides. Deny rules add up.
 fn merge_codemaxxing(
     global: Option<CodemaxxingConfig>,
     project: Option<CodemaxxingConfig>,
@@ -3313,7 +3303,7 @@ pub(crate) fn project_codemaxxing_path(start_dir: &Path) -> anyhow::Result<PathB
 }
 
 pub fn global_codemaxxing_enabled() -> bool {
-    global_config_path().is_some_and(|path| file_enables_codemaxxing(&path))
+    global_config_path().is_some_and(|path| read_enabled_switch_only(&path))
 }
 
 pub fn set_global_codemaxxing(enabled: bool) -> anyhow::Result<PathBuf> {
@@ -3339,7 +3329,6 @@ fn is_blank_or_comment(line: &str) -> bool {
     line.trim().is_empty() || line.trim_start().starts_with('#')
 }
 
-/// Sets `enabled` inside a block mapping, or `None` when there is no block.
 fn update_codemaxxing_block(content: &str, enabled: bool) -> Option<String> {
     let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
     let header = lines
@@ -9286,7 +9275,7 @@ orchestrator:
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
         std::fs::write(&path, "codemaxxing:\n  enabled: true\n  deny:\n").unwrap();
-        assert!(super::file_enables_codemaxxing(&path));
+        assert!(super::read_enabled_switch_only(&path));
     }
 
     #[test]

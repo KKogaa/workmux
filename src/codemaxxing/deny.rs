@@ -1,6 +1,3 @@
-//! The codemaxxing deny list. A guard rail, not a sandbox: string patterns
-//! cannot stop a determined shell.
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -23,7 +20,6 @@ fn rule(name: &str, tool: &str, pattern: impl Into<String>) -> DenyRule {
     }
 }
 
-/// The built-in rules. `default_branches` are the branches no push may reach.
 pub fn default_rules(default_branches: &[String]) -> Vec<DenyRule> {
     let branches = default_branches
         .iter()
@@ -110,7 +106,6 @@ pub fn default_rules(default_branches: &[String]) -> Vec<DenyRule> {
     ]
 }
 
-/// The built-in rules plus the configured ones, for a tool call made in `cwd`.
 pub fn rules_for(cwd: &Path) -> Result<Vec<DenyRule>> {
     let mut branches = vec!["main".to_string(), "master".to_string()];
     branches.extend(git::get_default_branch_in(Some(cwd)).ok());
@@ -119,7 +114,6 @@ pub fn rules_for(cwd: &Path) -> Result<Vec<DenyRule>> {
     Ok(rules)
 }
 
-/// A push that names no branch goes to the current one.
 pub fn pushes_current_branch(command: &str) -> bool {
     let implicit = format!(
         r#"{GIT_PUSH}(?:\s+-\S+)*(?:\s+[\w.-]+(?:\s+(?:HEAD|@))?)?(?:\s+-\S+)*\s*(?:$|[;&|\n)"']|\d?>)"#
@@ -127,7 +121,6 @@ pub fn pushes_current_branch(command: &str) -> bool {
     Regex::new(&implicit).is_ok_and(|re| re.is_match(command))
 }
 
-/// The commands and paths of a tool call that patterns are matched against.
 fn subjects<'a>(tool: &str, input: &'a Value) -> Vec<&'a str> {
     let keys: &[&str] = match tool {
         "Glob" => &["pattern", "path"],
@@ -153,7 +146,6 @@ fn matches(rule: &DenyRule, tool: &str, subjects: &[&str]) -> Result<bool> {
     Ok(subjects.iter().any(|subject| re.is_match(subject)))
 }
 
-/// Name of the first rule the call matches.
 pub fn matching_rule(rules: &[DenyRule], tool: &str, input: &Value) -> Result<Option<String>> {
     let subjects = subjects(tool, input);
     for rule in rules {
@@ -164,15 +156,13 @@ pub fn matching_rule(rules: &[DenyRule], tool: &str, input: &Value) -> Result<Op
     Ok(None)
 }
 
-/// The hook log sits beside the worktree, so it outlives the worktree.
-pub fn log_path(cwd: &Path) -> PathBuf {
+pub fn log_path_beside_worktree(cwd: &Path) -> PathBuf {
     let root = git::get_repo_root_for(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let mut path = root.into_os_string();
     path.push(".codemaxxing.log");
     path.into()
 }
 
-/// Records a denial. The command itself is left out: it may hold secrets.
 pub fn log_denial(path: &Path, message: &str, tool: &str) -> Result<()> {
     let now =
         time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?;

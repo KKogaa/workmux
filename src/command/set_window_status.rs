@@ -475,7 +475,6 @@ impl HookInput {
         self.hook_event_name.as_deref()
     }
 
-    /// The tool a permission hook is asked about, and its arguments.
     pub(crate) fn tool_call(&self) -> Option<(&str, &serde_json::Value)> {
         Some((self.tool_name.as_deref()?, self.tool_input.as_ref()?))
     }

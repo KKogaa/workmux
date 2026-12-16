@@ -86,7 +86,7 @@ fn record_denial(cwd: &Path, message: &str, hook: Option<&HookInput>) {
     let tool = hook
         .and_then(HookInput::tool_call)
         .map_or("unknown", |(tool, _)| tool);
-    if let Err(error) = deny::log_denial(&deny::log_path(cwd), message, tool) {
+    if let Err(error) = deny::log_denial(&deny::log_path_beside_worktree(cwd), message, tool) {
         tracing::warn!(%error, "failed to write the codemaxxing hook log");
     }
 }

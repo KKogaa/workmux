@@ -15,13 +15,9 @@ pub const HOOK_ALLOW_JSON: &str = r#"{"hookSpecificOutput":{"hookEventName":"Per
 
 pub const HOOK_MISSING_HINT: &str = "Claude live switch needs the workmux hook: run workmux setup --hooks, then restart running agents once";
 
-/// What the hook may do in a pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HookGate {
-    /// Codemaxxing is on, so unmatched permission requests are approved.
     pub auto_approve: bool,
-    /// The deny list applies: codemaxxing is on, or the agent was launched
-    /// with its skip-permissions flag.
     pub guarded: bool,
 }
 
@@ -36,12 +32,9 @@ pub fn gate_for_pane(mux: &dyn Multiplexer, pane_id: &str, cwd: &Path) -> HookGa
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookAnswer {
     pub json: String,
-    /// The `workmux deny: <rule>` message when the call was refused.
     pub denial: Option<String>,
 }
 
-/// The hook's decision, or `None` to leave the call to Claude. A `PreToolUse`
-/// call is only ever denied; it also fires for agents that skip permissions.
 pub(crate) fn hook_response(
     gate: HookGate,
     hook: Option<&HookInput>,
@@ -52,7 +45,7 @@ pub(crate) fn hook_response(
         return None;
     }
     let permission_request = hook.and_then(HookInput::event) == Some("PermissionRequest");
-    if let Some(reason) = denied_by(hook, cwd, rules) {
+    if let Some(reason) = refusal_reason(hook, cwd, rules) {
         return Some(deny_answer(
             permission_request,
             format!("workmux deny: {reason}"),
@@ -64,8 +57,7 @@ pub(crate) fn hook_response(
     })
 }
 
-/// The rule that refuses the call. Anything that cannot be checked is refused.
-fn denied_by(
+fn refusal_reason(
     hook: Option<&HookInput>,
     cwd: &Path,
     rules: impl FnOnce() -> Result<Vec<DenyRule>>,
@@ -86,10 +78,14 @@ fn denied_by(
     verdict.unwrap_or_else(|error| Some(format!("invalid-config: {error:#}")))
 }
 
+/// Whether a push that names no branch can land on the default branch. The
+/// upstream counts too: `push.default=upstream` sends a feature branch there.
 fn on_default_branch(cwd: &Path) -> Result<bool> {
-    let branch = git::get_current_branch_in(cwd)?;
-    Ok(["main", "master"].contains(&branch.as_str())
-        || git::get_default_branch_in(Some(cwd)).is_ok_and(|default| default == branch))
+    let current = git::get_current_branch_in(cwd)?;
+    let default = git::get_default_branch_in(Some(cwd)).ok();
+    let is_default =
+        |name: &str| ["main", "master"].contains(&name) || default.as_deref() == Some(name);
+    Ok(is_default(&current) || git::get_push_branch_in(cwd).is_some_and(|name| is_default(&name)))
 }
 
 fn deny_answer(permission_request: bool, message: String) -> HookAnswer {
@@ -422,6 +418,29 @@ mod tests {
         let value = json_of(answer(BYPASS, Some(&pre)));
         assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
         assert_eq!(answer(OFF, Some(&pre)), None);
+    }
+
+    #[test]
+    fn a_bare_push_to_an_upstream_default_branch_is_denied() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&["remote", "add", "origin", "."]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["checkout", "-q", "-b", "feat/x"]);
+        assert!(!on_default_branch(dir.path()).unwrap());
+        git(&["config", "push.default", "upstream"]);
+        git(&["branch", "-q", "--set-upstream-to=origin/main"]);
+        assert!(on_default_branch(dir.path()).unwrap());
     }
 
     #[test]
