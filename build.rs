@@ -15,12 +15,11 @@ fn git_suffix(version: &str) -> Option<String> {
     }
     watch_git_inputs();
     let described = git(&[
-        "describe", "--tags", "--long", "--dirty", "--always", "--match", "v[0-9]*",
+        "describe", "--tags", "--long", "--always", "--match", "v[0-9]*",
     ])?;
-    let (described, dirty) = match described.strip_suffix("-dirty") {
-        Some(clean) => (clean, "-dirty"),
-        None => (described.as_str(), ""),
-    };
+    // `describe --dirty` rewrites the index despite --no-optional-locks, `status` does not.
+    let changes = git(&["status", "--porcelain", "--untracked-files=no"])?;
+    let dirty = if changes.is_empty() { "" } else { "-dirty" };
     let mut parts = described.rsplitn(3, '-');
     let suffix = match (parts.next()?, parts.next(), parts.next()) {
         (_, Some("0"), Some(tag)) if tag.strip_prefix('v') == Some(version) => String::new(),
