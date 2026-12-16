@@ -76,7 +76,8 @@ def test_node_hello_reports_protocol_version_and_platform(
     hello = json.loads(result.stdout)
     version = loopback_cli.run("--version").stdout.split()[-1]
     assert hello["protocol"] == 1
-    assert hello["version"] == version
+    # --version may add a git describe suffix to the crate version the node reports.
+    assert version == hello["version"] or version.startswith(f"{hello['version']}-")
     assert hello["os"] and hello["arch"]
     assert "hello" in hello["capabilities"]
 
