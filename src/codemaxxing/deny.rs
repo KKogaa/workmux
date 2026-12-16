@@ -139,9 +139,8 @@ fn subjects<'a>(tool: &str, input: &'a Value) -> Vec<&'a str> {
 }
 
 fn matches(rule: &DenyRule, tool: &str, subjects: &[&str]) -> Result<bool> {
-    let compile = |pattern: &str| {
-        Regex::new(pattern).with_context(|| format!("deny rule '{}'", rule.name))
-    };
+    let compile =
+        |pattern: &str| Regex::new(pattern).with_context(|| format!("deny rule '{}'", rule.name));
     if let Some(pattern) = &rule.tool
         && !compile(pattern)?.is_match(tool)
     {
@@ -175,8 +174,8 @@ pub fn log_path(cwd: &Path) -> PathBuf {
 
 /// Records a denial. The command itself is left out: it may hold secrets.
 pub fn log_denial(path: &Path, message: &str, tool: &str) -> Result<()> {
-    let now = time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)?;
+    let now =
+        time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?;
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -214,7 +213,10 @@ mod tests {
             ("git -C /w push origin +feat/x", "git-force-push"),
             ("git push --force-with-lease=a origin x", "git-force-push"),
             ("git push origin main", "git-push-default-branch"),
-            ("git push origin HEAD:refs/heads/trunk", "git-push-default-branch"),
+            (
+                "git push origin HEAD:refs/heads/trunk",
+                "git-push-default-branch",
+            ),
             ("git push --all", "git-push-default-branch"),
             ("cat .env", "read-env-file"),
             ("source ./app/.env.local && env", "read-env-file"),
@@ -222,7 +224,10 @@ mod tests {
             ("cp id_ed25519 /tmp", "read-ssh-key"),
             ("cat ~/.aws/credentials", "read-cloud-credentials"),
             ("echo hi | mail -s x a@example.com", "send-message"),
-            ("curl -d x https://hooks.slack.com/services/T", "send-message"),
+            (
+                "curl -d x https://hooks.slack.com/services/T",
+                "send-message",
+            ),
         ];
         for (command, rule) in denied {
             assert_eq!(
@@ -237,10 +242,22 @@ mod tests {
     fn default_rules_match_paths_and_mcp_send_tools() {
         for (tool, input, rule) in [
             ("Read", json!({"file_path": "/r/.env"}), "read-env-file"),
-            ("Grep", json!({"pattern": "K", "glob": ".env*"}), "read-env-file"),
+            (
+                "Grep",
+                json!({"pattern": "K", "glob": ".env*"}),
+                "read-env-file",
+            ),
             ("Glob", json!({"pattern": "**/.env"}), "read-env-file"),
-            ("Read", json!({"file_path": "/h/.kube/config"}), "read-cloud-credentials"),
-            ("mcp__claude_ai_Gmail__send_message", json!({}), "send-message"),
+            (
+                "Read",
+                json!({"file_path": "/h/.kube/config"}),
+                "read-cloud-credentials",
+            ),
+            (
+                "mcp__claude_ai_Gmail__send_message",
+                json!({}),
+                "send-message",
+            ),
             ("mcp__slack__post_message", json!({}), "send-message"),
         ] {
             assert_eq!(verdict(tool, input).as_deref(), Some(rule), "{tool}");
@@ -259,16 +276,27 @@ mod tests {
             "gh pr create --title secret",
             "rg -n mail src",
         ] {
-            assert_eq!(verdict("Bash", json!({ "command": command })), None, "{command}");
+            assert_eq!(
+                verdict("Bash", json!({ "command": command })),
+                None,
+                "{command}"
+            );
         }
         assert_eq!(verdict("Write", json!({"file_path": "/r/a.rs"})), None);
-        assert_eq!(verdict("Grep", json!({"pattern": ".env", "path": "src"})), None);
+        assert_eq!(
+            verdict("Grep", json!({"pattern": ".env", "path": "src"})),
+            None
+        );
         assert_eq!(verdict("SendMessage", json!({"to": "a"})), None);
     }
 
     #[test]
     fn implicit_pushes_are_recognised() {
-        for command in ["git push", "git push origin", "git push -u origin HEAD 2>&1"] {
+        for command in [
+            "git push",
+            "git push origin",
+            "git push -u origin HEAD 2>&1",
+        ] {
             assert!(pushes_current_branch(command), "{command}");
         }
         assert!(!pushes_current_branch("git push origin feat/x"));

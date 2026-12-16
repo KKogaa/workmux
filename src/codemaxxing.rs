@@ -427,10 +427,7 @@ mod tests {
     #[test]
     fn unchecked_calls_are_denied() {
         let denial = |answer: Option<HookAnswer>| answer.unwrap().denial.unwrap();
-        assert_eq!(
-            denial(answer(ON, None)),
-            "workmux deny: unreadable-request"
-        );
+        assert_eq!(denial(answer(ON, None)), "workmux deny: unreadable-request");
         let hook = call("PermissionRequest", "ls");
         let broken = hook_response(ON, Some(&hook), Path::new("/nowhere"), || {
             anyhow::bail!("deny rule 'x' has no pattern")

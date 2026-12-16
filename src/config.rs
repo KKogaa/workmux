@@ -1628,7 +1628,9 @@ impl<'de> Deserialize<'de> for CodemaxxingConfig {
                     deny: raw.deny,
                 })
             }
-            _ => Err(D::Error::custom("codemaxxing must be true, false or a mapping")),
+            _ => Err(D::Error::custom(
+                "codemaxxing must be true, false or a mapping",
+            )),
         }
     }
 }
@@ -1658,7 +1660,9 @@ impl DenyRule {
         }
         for regex in [&self.tool, &self.pattern].into_iter().flatten() {
             if regex.is_empty() {
-                return Err(format!("codemaxxing.deny: rule '{name}' has an empty regex"));
+                return Err(format!(
+                    "codemaxxing.deny: rule '{name}' has an empty regex"
+                ));
             }
             regex::Regex::new(regex)
                 .map_err(|e| format!("codemaxxing.deny: rule '{name}': {e}"))?;
@@ -3338,9 +3342,9 @@ fn is_blank_or_comment(line: &str) -> bool {
 /// Sets `enabled` inside a block mapping, or `None` when there is no block.
 fn update_codemaxxing_block(content: &str, enabled: bool) -> Option<String> {
     let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
-    let header = lines.iter().position(|line| {
-        codemaxxing_key_rest(line).is_some_and(is_blank_or_comment)
-    })?;
+    let header = lines
+        .iter()
+        .position(|line| codemaxxing_key_rest(line).is_some_and(is_blank_or_comment))?;
     let body = &lines[header + 1..];
     let first = body.iter().find(|line| !is_blank_or_comment(line))?;
     let indent: String = first.chars().take_while(|c| c.is_whitespace()).collect();
@@ -9294,7 +9298,9 @@ orchestrator:
             super::update_codemaxxing_yaml(&on, false),
             on.replace("enabled: true", "enabled: false")
         );
-        assert!(super::is_inline_codemaxxing_mapping("codemaxxing: {deny: []}"));
+        assert!(super::is_inline_codemaxxing_mapping(
+            "codemaxxing: {deny: []}"
+        ));
     }
 
     #[test]

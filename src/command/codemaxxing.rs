@@ -66,9 +66,8 @@ fn run_hook() -> Result<()> {
         .unwrap_or_default();
     let outcome = run_for_status_target(hook.as_ref(), |mux, pane_id| {
         let gate = codemaxxing::gate_for_pane(mux, pane_id, &cwd);
-        let answer = codemaxxing::hook_response(gate, hook.as_ref(), &cwd, || {
-            deny::rules_for(&cwd)
-        });
+        let answer =
+            codemaxxing::hook_response(gate, hook.as_ref(), &cwd, || deny::rules_for(&cwd));
         if let Some(answer) = answer {
             println!("{}", answer.json);
             if let Some(message) = answer.denial {
