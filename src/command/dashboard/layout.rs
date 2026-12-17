@@ -45,6 +45,17 @@ pub(super) fn dashboard_content_areas(
     }
 }
 
+pub(super) fn split_foreman_row(content: Rect, lines: u16) -> (Rect, Rect) {
+    let height = lines.min(content.height);
+    let row = Rect { height, ..content };
+    let rest = Rect {
+        y: content.y + height,
+        height: content.height - height,
+        ..content
+    };
+    (row, rest)
+}
+
 /// Width of the right-pinned `? Help` hint in the footer.
 pub(super) const FOOTER_HELP_WIDTH: u16 = 7;
 

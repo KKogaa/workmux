@@ -144,6 +144,22 @@ keep running. An orchestrator whose turn ended shows as idle (💤), and an open
 dashboard kills one that has been idle for `orchestrator.prune_after` (default
 `1h`). See [idle orchestrators](/reference/commands/orchestrator/#idle-orchestrators).
 
+## Foreman
+
+In a repository where [foreman](/reference/commands/foreman/) has run, the
+agents view starts with a read-only row, wrapped when the terminal is narrow:
+
+```
+foreman: running · cycle 12 · orchestrators 1 · parked 0 · keep improving workmux · last: backlog empty
+```
+
+It shows the state (`running`, `paused`, `outside window`,
+`paused by policy until ...` or `stopped`), the cycle, the live orchestrators
+that foreman started (`1/2` when the loop records a cap), the parked items, the
+objective and the last decision's reason. `stopped` also covers a loop that died.
+The row follows the repository the dashboard was opened in, and reads
+`foreman: unreadable record` if the record is corrupt.
+
 ## Recoverable agents
 
 After a tmux or computer crash, the Agents view lists the orchestrators, workers,

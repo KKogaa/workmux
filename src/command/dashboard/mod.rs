@@ -30,6 +30,7 @@ mod app;
 pub(crate) mod diff;
 mod diff_ops;
 mod diff_render;
+mod foreman_row;
 mod grouping;
 pub(crate) mod keymap;
 mod layout;
