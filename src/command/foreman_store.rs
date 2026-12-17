@@ -157,6 +157,9 @@ pub struct Record {
     pub breaker: Breaker,
     #[serde(default)]
     pub paused_until: Option<PolicyPause>,
+    /// Local opening time of the last gap logged as `outside-window`.
+    #[serde(default)]
+    pub window_opens: Option<String>,
     /// Policy errors in a row.
     #[serde(default)]
     pub policy_errors: u32,

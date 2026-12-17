@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
 pub use foreman::ForemanNotifier;
+pub(crate) use foreman::local_offset;
 pub use ntfy::NtfyConfig;
 
 use crate::config::{Config, NotificationsConfig};

@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use tracing::debug;
 
+use crate::command::foreman_window::{RunWindow, parse_clock};
 use crate::util::{PROJECT_PLACEHOLDER, expand_project_placeholder};
 use crate::{cmd, git, nerdfont};
 use which::{which, which_in};
@@ -58,6 +59,7 @@ pub const DEFAULT_FOREMAN_BOUNDARY_POLL_SECS: u64 = 1;
 pub const DEFAULT_FOREMAN_HANDOVER_TIMEOUT_SECS: u64 = 10;
 pub const DEFAULT_FOREMAN_MAX_ORCHESTRATORS: usize = 1;
 pub const DEFAULT_FOREMAN_DIGEST_AT: &str = "07:30";
+pub const DEFAULT_FOREMAN_WINDOW: &str = "23:00-07:00";
 pub const DEFAULT_FOREMAN_POLICY_COMMAND: &str = "fleet-route foreman-cycle";
 pub const DEFAULT_FOREMAN_POLICY_TIMEOUT_SECS: u64 = 5 * 60;
 pub const DEFAULT_FOREMAN_BREAKER_MAX_ATTEMPTS: u32 = 2;
@@ -120,6 +122,9 @@ pub struct ForemanConfig {
     #[serde(default, deserialize_with = "deserialize_digest_at")]
     pub digest_at: Option<String>,
 
+    #[serde(default, deserialize_with = "deserialize_run_window")]
+    pub window: Option<String>,
+
     #[serde(default)]
     pub max_orchestrators: Option<usize>,
 
@@ -137,9 +142,15 @@ pub struct ForemanConfig {
     pub breaker: BreakerConfig,
 }
 
-fn parse_clock(value: &str) -> Option<time::Time> {
-    let (hour, minute) = value.split_once(':')?;
-    time::Time::from_hms(hour.parse().ok()?, minute.parse().ok()?, 0).ok()
+fn deserialize_run_window<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    match value.as_deref().map(str::parse::<RunWindow>) {
+        Some(Err(error)) => Err(serde::de::Error::custom(error)),
+        _ => Ok(value),
+    }
 }
 
 fn deserialize_digest_at<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -161,6 +172,15 @@ impl ForemanConfig {
                 .unwrap_or(DEFAULT_FOREMAN_DIGEST_AT),
         )
         .unwrap_or(time::Time::MIDNIGHT)
+    }
+
+    pub fn window(&self) -> RunWindow {
+        let value = self.window.as_deref();
+        value
+            .unwrap_or(DEFAULT_FOREMAN_WINDOW)
+            .parse()
+            // Unreachable: deserializing refused anything that does not parse.
+            .unwrap_or(RunWindow::Always)
     }
 
     pub fn cycle_interval_secs(&self) -> u64 {
@@ -4740,7 +4760,8 @@ impl Config {
             ),
             None => self.foreman.max_orchestrators,
         };
-        // Global only: a repository must not choose what the unattended loop runs.
+        // Global only: a repository must not choose when the unattended loop runs, or what.
+        merged.foreman.window = self.foreman.window;
         merged.foreman.policy_command = self.foreman.policy_command;
         merged.foreman.policy_timeout_secs = project
             .foreman
@@ -9842,6 +9863,23 @@ codemaxxing:
         ));
         assert_eq!(policy.foreman.policy_command(), "mine");
         assert_eq!(policy.foreman.policy_timeout().as_secs(), 60);
+    }
+
+    #[test]
+    fn foreman_window_defaults_to_nights_and_only_the_global_config_sets_it() {
+        let parse = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
+        let window = |global: &str, project: &str| {
+            let merged = parse(global).merge(parse(project));
+            merged.foreman.window().to_string()
+        };
+        let day = "foreman:\n  window: 09:00-17:00";
+        let always = "foreman:\n  window: always";
+
+        assert_eq!(window("{}", "{}"), "23:00-07:00");
+        assert_eq!(window(day, always), "09:00-17:00");
+        assert_eq!(window("{}", always), "23:00-07:00");
+        let error = serde_yaml::from_str::<Config>("foreman:\n  window: nights").unwrap_err();
+        assert!(error.to_string().contains("got 'nights'"), "{error}");
     }
 
     #[test]

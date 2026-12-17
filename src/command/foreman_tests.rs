@@ -3,10 +3,12 @@ use std::sync::{Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
 use tempfile::TempDir;
+use time::{Date, Month, PrimitiveDateTime};
 
 use super::*;
 use crate::command::foreman_policy::{Host, Launched, OrchestratorState, Running};
 use crate::command::foreman_store::{Decision, InFlight, Lock, PolicyPause};
+use crate::command::foreman_window::RunWindow;
 
 const HOUR: u64 = 3600;
 const FAST: Duration = Duration::from_millis(5);
@@ -118,6 +120,31 @@ fn answering(answer: &str) -> String {
     format!("cat <<'EOF'\n{answer}\nEOF")
 }
 
+fn local(day: u8, hour: u8, minute: u8) -> PrimitiveDateTime {
+    let date = Date::from_calendar_date(2026, Month::January, day).unwrap();
+    date.with_hms(hour, minute, 0).unwrap()
+}
+
+fn noon() -> PrimitiveDateTime {
+    local(1, 12, 0)
+}
+
+/// Run one boundary with the default window at the local time `at`.
+fn night_boundary(store: &Store, at: PrimitiveDateTime, command: &str, host: &FakeHost) -> bool {
+    let mut moved = record(store);
+    moved.repo = "/".into();
+    store.save(&moved).unwrap();
+    let cycle = Cycle {
+        policy: policy(command, 30),
+        breaker: Default::default(),
+        host,
+        poll: FAST,
+        window: ForemanConfig::default().window(),
+        clock: &move || at,
+    };
+    matches!(boundary(store, true, &cycle).unwrap(), Boundary::Ran { .. })
+}
+
 /// Run one due cycle against `command`, in `/` so that the fake repo path need not exist.
 fn run_cycle(store: &Store, command: &str, host: &FakeHost) -> Duration {
     let mut moved = record(store);
@@ -128,6 +155,8 @@ fn run_cycle(store: &Store, command: &str, host: &FakeHost) -> Duration {
         breaker: Default::default(),
         host,
         poll: FAST,
+        window: RunWindow::Always,
+        clock: &noon,
     };
     match boundary(store, true, &cycle).unwrap() {
         Boundary::Ran { next_in } => next_in,
@@ -211,6 +240,8 @@ fn start_loop(store: &Store) -> JoinHandle<Result<()>> {
                     breaker: Default::default(),
                     host: &FakeHost::default(),
                     poll: FAST,
+                    window: RunWindow::Always,
+                    clock: &noon,
                 };
                 serve(&loop_store, &cycle, None)
             }));
@@ -743,6 +774,8 @@ fn an_elapsed_policy_pause_makes_the_cycle_due() {
         breaker: Default::default(),
         host: &FakeHost::default(),
         poll: FAST,
+        window: RunWindow::Always,
+        clock: &noon,
     };
 
     boundary(&store, false, &cycle).unwrap();
@@ -875,6 +908,8 @@ fn a_slow_policy_is_killed_and_logged() {
         breaker: Default::default(),
         host: &FakeHost::default(),
         poll: FAST,
+        window: RunWindow::Always,
+        clock: &noon,
     };
     let begun = Instant::now();
 
@@ -1093,4 +1128,59 @@ fn starting_a_stopped_loop_restarts_the_failure_count() {
     let _alive = start_fake(&store, None).unwrap();
 
     assert_eq!(record(&store).breaker.failure_streak, 0);
+}
+
+#[test]
+fn outside_the_window_the_policy_is_not_asked_and_the_gap_is_logged_once() {
+    let (_dir, store, _alive) = started();
+    let marker = store.dir().join("asked");
+    let command = format!("touch '{}'; {}", marker.display(), answering(IDLE));
+    let host = FakeHost::default();
+    let logged = || {
+        let seen = actions(&store);
+        seen.iter()
+            .filter(|action| **action == Action::OutsideWindow)
+            .count()
+    };
+
+    for at in [local(1, 14, 0), local(1, 18, 30), local(1, 22, 59)] {
+        assert!(!night_boundary(&store, at, &command, &host));
+    }
+    assert!(!marker.exists());
+    assert_eq!(logged(), 1);
+    assert_eq!(record(&store).cycle, 0);
+    assert_eq!(
+        last(&store).reason,
+        "window 23:00-07:00; opens 2026-01-01 23:00"
+    );
+
+    assert!(night_boundary(&store, local(1, 23, 0), &command, &host));
+    assert!(marker.exists());
+
+    assert!(!night_boundary(&store, local(2, 7, 0), &command, &host));
+    assert_eq!(logged(), 2);
+}
+
+#[test]
+fn a_closed_window_dispatches_nothing_and_leaves_orchestrators_running() {
+    let (_dir, store, _alive) = started();
+    let host = capped(2);
+    assert!(night_boundary(
+        &store,
+        local(2, 2, 0),
+        &dispatch("o/r#1"),
+        &host
+    ));
+
+    assert!(!night_boundary(
+        &store,
+        local(2, 7, 0),
+        &dispatch("o/r#2"),
+        &host
+    ));
+
+    assert_eq!(host.prompts.lock().unwrap().len(), 1);
+    assert_eq!(host.running.lock().unwrap().len(), 1);
+    assert!(host.released.lock().unwrap().is_empty());
+    assert_eq!(record(&store).in_flight.len(), 1);
 }
