@@ -1,6 +1,9 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
 
 use regex::Regex;
+use serde::Serialize;
 
 use crate::multiplexer::{AgentPane, AgentStatus, Multiplexer};
 
@@ -15,9 +18,26 @@ pub struct Dialog {
     pub question: String,
     pub detail: Vec<String>,
     pub yes_key: String,
+    pub options: Vec<Choice>,
+}
+
+/// One numbered option of a dialog: the key that picks it and its label.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct Choice {
+    pub key: String,
+    pub label: String,
 }
 
 impl Dialog {
+    /// Names this dialog: it changes when the question, the detail or an option does.
+    pub fn id(&self) -> String {
+        let mut hasher = DefaultHasher::new();
+        self.question.hash(&mut hasher);
+        self.detail.hash(&mut hasher);
+        self.options.hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    }
+
     pub fn reason(&self) -> String {
         let reason = if self.detail.is_empty() {
             self.question.clone()
@@ -148,10 +168,20 @@ pub fn parse(pane: &str) -> Option<Dialog> {
         .map(str::to_string)
         .collect();
 
+    let yes_key = yes.number.clone();
+    let options = options
+        .into_iter()
+        .map(|option| Choice {
+            key: option.number,
+            label: option.label,
+        })
+        .collect();
+
     Some(Dialog {
         question: question.to_string(),
         detail,
-        yes_key: yes.number.clone(),
+        yes_key,
+        options,
     })
 }
 
@@ -204,6 +234,64 @@ esc to cancel                                                                   
         assert_eq!(dialog.detail, ["touch second.txt"]);
         assert_eq!(dialog.yes_key, "1");
         assert_eq!(dialog.reason(), "touch second.txt");
+    }
+
+    fn labels(dialog: &Dialog) -> Vec<(&str, &str)> {
+        let pairs = dialog.options.iter();
+        pairs.map(|o| (o.key.as_str(), o.label.as_str())).collect()
+    }
+
+    #[test]
+    fn lists_the_numbered_options_of_a_claude_dialog() {
+        let dialog = parse(CLAUDE_DIALOG).unwrap();
+        assert_eq!(
+            labels(&dialog),
+            [
+                ("1", "Yes"),
+                (
+                    "2",
+                    "Yes, and always allow access to /tmp/scratch/dlg-claude from this project"
+                ),
+                (
+                    "3",
+                    "Yes, and switch to auto mode · auto mode handles these prompts for you"
+                ),
+                ("4", "No"),
+            ]
+        );
+    }
+
+    #[test]
+    fn lists_the_numbered_options_of_a_gemini_dialog() {
+        let dialog = parse(AGY_DIALOG).unwrap();
+        assert_eq!(
+            labels(&dialog),
+            [
+                ("1", "Yes, run command"),
+                (
+                    "2",
+                    "Yes, and always allow in this conversation for commands that start with 'touch'"
+                ),
+                (
+                    "3",
+                    "Yes, and always allow for commands that start with 'touch' (Persist to settings.json)"
+                ),
+                ("4", "No, cancel"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_id_changes_with_the_question_the_detail_or_an_option() {
+        let dialog = parse(CLAUDE_DIALOG).unwrap();
+        let other_command = parse(&CLAUDE_DIALOG.replace("touch probe-file.txt", "rm -rf build"));
+        let other_option = parse(&CLAUDE_DIALOG.replace("4. No", "4. No, cancel"));
+        let other_question = parse(&CLAUDE_DIALOG.replace("proceed?", "continue?"));
+
+        assert_eq!(dialog.id(), parse(CLAUDE_DIALOG).unwrap().id());
+        for changed in [other_command, other_option, other_question] {
+            assert_ne!(dialog.id(), changed.unwrap().id());
+        }
     }
 
     #[test]
