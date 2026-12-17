@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
@@ -19,7 +20,9 @@ use crate::multiplexer::{
 };
 use crate::remote;
 use crate::state::StateStore;
+use crate::web::foreman;
 use crate::web::settings::WebConfig;
+use crate::web::start::{self, StartError, StartOptions, StartRequest, Started};
 
 #[derive(Serialize, Clone)]
 pub struct AgentListResponse {
@@ -157,15 +160,26 @@ pub trait AgentSource: Send + Sync {
     /// `Yes` and `No` are refused unless `seen` matches the open dialog.
     fn send_key(&self, pane_id: &str, key: WebKey, seen: Option<&SeenDialog>)
     -> Result<KeyOutcome>;
+
+    fn start_options(&self) -> Result<StartOptions>;
+
+    fn start_orchestrator(&self, request: &StartRequest) -> Result<Started, StartError>;
 }
 
 pub struct LiveAgents {
     config: Config,
+    state_dir: PathBuf,
 }
 
 impl LiveAgents {
-    pub fn new(config: Config) -> Self {
-        Self { config }
+    pub fn new(config: Config, state_dir: PathBuf) -> Self {
+        Self { config, state_dir }
+    }
+
+    fn places(&self, mux: &dyn Multiplexer) -> Result<Vec<start::Place>> {
+        let agents = self.load(mux)?;
+        let foremen = foreman::places(&self.state_dir)?;
+        start::collect_places(mux, &self.config, &agents, &foremen)
     }
 
     fn load(&self, mux: &dyn Multiplexer) -> Result<Vec<AgentPane>> {
@@ -263,6 +277,17 @@ impl AgentSource for LiveAgents {
         keys.iter()
             .try_for_each(|name| mux.send_key(&agent.pane_id, name))?;
         Ok(KeyOutcome::Sent(keys))
+    }
+
+    fn start_options(&self) -> Result<StartOptions> {
+        let mux = create_backend(detect_backend_strict()?);
+        Ok(start::options(&self.config, self.places(mux.as_ref())?))
+    }
+
+    fn start_orchestrator(&self, request: &StartRequest) -> Result<Started, StartError> {
+        let mux = create_backend(detect_backend_strict().map_err(StartError::Failed)?);
+        let places = self.places(mux.as_ref()).map_err(StartError::Failed)?;
+        start::start(mux.as_ref(), &self.config, &places, request)
     }
 }
 

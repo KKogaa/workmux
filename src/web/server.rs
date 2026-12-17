@@ -13,6 +13,7 @@ use super::auth::{self, SessionToken};
 use super::foreman::{self, Control, Outcome, Target};
 use super::http::{self, Rejected, Reply, Request};
 use super::settings::WebConfig;
+use super::start::{StartError, StartRequest};
 use crate::agent_error::{self, AgentErrorKind};
 
 pub struct App {
@@ -88,9 +89,11 @@ fn route(app: &App, request: &Request) -> Reply {
         ("GET", "/api/agents") => agent_list(app, request),
         ("GET", _) if path.starts_with("/api/agents/") => agent_output(app, request, path, query),
         ("GET", "/api/foreman") => foreman_status(app, request),
+        ("GET", "/api/start-options") => start_options(app),
         ("GET", _) => asset(path),
         ("POST", _) if path.starts_with("/api/agents/") => agent_input(app, request, path),
         ("POST", _) if path.starts_with("/api/foreman/") => foreman_control(app, request, path),
+        ("POST", "/api/orchestrators") => start_orchestrator(app, request),
         _ => failure(404, "not found"),
     }
 }
@@ -320,6 +323,30 @@ fn foreman_control(app: &App, request: &Request, path: &str) -> Reply {
     }
 }
 
+fn start_options(app: &App) -> Reply {
+    match app.agents.start_options() {
+        Ok(options) => json(200, &options),
+        Err(error) => unavailable(error),
+    }
+}
+
+fn start_orchestrator(app: &App, request: &Request) -> Reply {
+    let Ok(start) = serde_json::from_slice::<StartRequest>(&request.body) else {
+        return failure(
+            400,
+            "expected {\"place\", \"harness\", \"model\", \"effort\"?, \"codemaxxing\", \"new\"}",
+        );
+    };
+    match app.agents.start_orchestrator(&start) {
+        Ok(started) => json(200, &started),
+        Err(StartError::Invalid(message)) => failure(400, &message),
+        Err(StartError::Failed(error)) => {
+            tracing::warn!(error = %format!("{error:#}"), "web: failed to start an orchestrator");
+            failure(409, &format!("{error:#}"))
+        }
+    }
+}
+
 fn asset(path: &str) -> Reply {
     let Some(asset) = assets::find(path) else {
         return failure(404, "not found");
@@ -343,6 +370,7 @@ mod tests {
         Action, ConfigSnapshot, InFlight, PolicyPause, Record, State, Store, Window,
     };
     use crate::web::agents::{AgentListResponse, AgentOutputResponse, InputTiming};
+    use crate::web::start::{Place, StartOptions, Started};
 
     #[derive(Default)]
     struct FakeAgents {
@@ -395,6 +423,34 @@ mod tests {
                 "%9" => KeyOutcome::Detached,
                 _ => KeyOutcome::NoAgent,
             })
+        }
+
+        fn start_options(&self) -> Result<StartOptions> {
+            Ok(StartOptions {
+                places: vec![Place {
+                    id: "p1".to_string(),
+                    session: "main".to_string(),
+                    dir: PathBuf::from("/code/app"),
+                    label: "main · app".to_string(),
+                    orchestrators: Vec::new(),
+                }],
+                harnesses: Vec::new(),
+                default_harness: "claude".to_string(),
+                default_effort: "high".to_string(),
+            })
+        }
+
+        fn start_orchestrator(&self, request: &StartRequest) -> Result<Started, StartError> {
+            self.record(format!("start {} {}", request.place, request.harness));
+            match request.place.as_str() {
+                "p1" => Ok(Started {
+                    pane_id: "%5".to_string(),
+                    window_name: "orchestrator".to_string(),
+                    started: true,
+                }),
+                "gone" => Err(StartError::Failed(anyhow::anyhow!("session main is gone"))),
+                _ => Err(StartError::Invalid("unknown place".to_string())),
+            }
         }
     }
 
@@ -926,5 +982,62 @@ mod tests {
         assert_eq!(shown["foremen"][0]["sleeping"], true);
         assert_eq!(status(&reply), "200");
         assert!(store.load().unwrap().unwrap().paused_until.is_none());
+    }
+
+    const START: &str =
+        r#"{"place":"p1","harness":"claude","model":"m","codemaxxing":false,"new":true}"#;
+
+    #[test]
+    fn start_options_list_the_places() {
+        let server = Running::start();
+        let reply = server.get("/api/start-options");
+
+        assert_eq!(status(&reply), "200");
+        assert_eq!(body(&reply)["places"][0]["id"], "p1");
+        assert_eq!(
+            status(&server.send("GET", "/api/start-options", "", "")),
+            "401"
+        );
+    }
+
+    #[test]
+    fn starting_answers_for_what_the_start_did() {
+        let server = Running::start();
+        let post = |body: &str| server.post("/api/orchestrators", body);
+
+        let started = post(START);
+        assert_eq!(status(&started), "200");
+        assert_eq!(body(&started)["pane_id"], "%5");
+        assert_eq!(status(&post(&START.replace("p1", "elsewhere"))), "400");
+        assert_eq!(status(&post(&START.replace("p1", "gone"))), "409");
+        assert!(post(&START.replace("p1", "gone")).contains("session main is gone"));
+        for malformed in ["", "{}", "not json", r#"{"place":1}"#] {
+            assert_eq!(status(&post(malformed)), "400", "{malformed}");
+        }
+    }
+
+    #[test]
+    fn start_requires_the_token_and_the_same_origin() {
+        let server = Running::start();
+        let inputs = server.inputs.clone();
+
+        assert_eq!(
+            status(&server.send("POST", "/api/orchestrators", "", START)),
+            "401"
+        );
+        let bearer = format!("Authorization: Bearer {}\r\n", server.token);
+        for foreign in [
+            "Origin: http://evil.example\r\n",
+            "Sec-Fetch-Site: cross-site\r\n",
+        ] {
+            let reply = server.send(
+                "POST",
+                "/api/orchestrators",
+                &format!("{bearer}{foreign}"),
+                START,
+            );
+            assert_eq!(status(&reply), "403", "{foreign}");
+        }
+        assert!(inputs.lock().unwrap().is_empty());
     }
 }

@@ -5,6 +5,14 @@ use crate::config::OrchestratorConfig;
 
 const STANDARD_EFFORTS: [&str; 3] = ["low", "medium", "high"];
 
+pub(crate) fn effort_choices(default_effort: &str) -> Vec<String> {
+    let mut efforts: Vec<String> = STANDARD_EFFORTS.iter().map(|s| (*s).to_string()).collect();
+    if !efforts.iter().any(|e| e == default_effort) {
+        efforts.push(default_effort.to_string());
+    }
+    efforts
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerStep {
     Harness,
@@ -76,10 +84,7 @@ impl OrchestratorPicker {
             .position(|h| h.name == default_harness)
             .unwrap_or(0);
 
-        let mut efforts: Vec<String> = STANDARD_EFFORTS.iter().map(|s| (*s).to_string()).collect();
-        if !efforts.iter().any(|e| e == &default_effort) {
-            efforts.push(default_effort.clone());
-        }
+        let efforts = effort_choices(&default_effort);
         let effort_cursor = efforts
             .iter()
             .position(|e| e == &default_effort)

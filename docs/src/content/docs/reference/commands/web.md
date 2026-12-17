@@ -55,6 +55,21 @@ The buttons above it press one key:
 
 Dialogs are read only for local Claude Code and Antigravity agents. For other agents, check the output before you press `Yes`. A remote agent with no local pane takes prompts but no keys.
 
+## Starting an orchestrator
+
+**New orchestrator** at the top of the agent list starts an [orchestrator](/reference/commands/orchestrator/) from the phone. Pick where, then the harness, model and effort from `orchestrator.harnesses`. The configured defaults are preselected and the last choice is remembered on that device. The effort step is skipped for a harness without `effort_flag`.
+
+Where is a tmux session and repository workmux already knows, most recent first: those of your agents, running orchestrators and foremen. The server runs outside tmux, so the session is always explicit. If an orchestrator already runs in the place, the picker offers to open it or to start another.
+
+Turning on **Codemaxxing** adds a confirm step before anything starts. It says the orchestrator runs with the harness's skip-permissions flag and every agent it adds inherits it. Starting opens a new window in that session and directory, as `workmux orchestrator --new` does, and then shows its agent view. If the session or directory is gone or the start fails, the page shows the error and no window is left behind.
+
+| Route                     | Description                                                                                                                                                            |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/start-options`  | `{"places": [{"id", "session", "dir", "label", "orchestrators"}], "harnesses": [{"name", "models", "efforts", "default_model"}], "default_harness", "default_effort"}` |
+| `POST /api/orchestrators` | `{"place", "harness", "model", "effort"?, "codemaxxing", "new"}`; returns `{"pane_id", "window_name", "started"}`                                                      |
+
+The request can only name a place, harness, model and effort from `GET /api/start-options`; anything else gets 400 and runs nothing. With `new` false and an orchestrator already running there, nothing starts and that one is returned with `started` false; combined with `codemaxxing` that is a 400. A failed start gets 409 with the reason. Both routes need the access token, and the `POST` the same origin, like every other route.
+
 ## Foreman
 
 Above the agent list, a card shows each [foreman](/reference/commands/foreman/): its repository, state, cycle, window, in-flight and parked items, and the last 20 decisions. `Pause`, `Resume` and `Stop` do what `workmux foreman pause`, `resume` and `stop` do, except that `Stop` does not wait for the loop to end: the card shows `stopping` until it has. A foreman the policy put to sleep shows `sleeping` and offers `Resume`.

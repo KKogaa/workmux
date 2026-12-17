@@ -29,6 +29,7 @@
     </section>
 
     <section id="list" hidden>
+      <button id="new-orchestrator" type="button">New orchestrator</button>
       <div id="foreman"></div>
       <p id="foreman-error" class="error" role="alert"></p>
       <p id="empty" class="muted" hidden>No active agents.</p>
@@ -66,6 +67,38 @@
       </div>
     </section>
   </main>
+
+  <dialog id="start">
+    <form id="start-form" method="dialog">
+      <h2>New orchestrator</h2>
+      <div id="start-place" hidden>
+        <p class="muted">Where</p>
+        <div id="start-places"></div>
+      </div>
+      <div id="start-existing" hidden>
+        <p id="start-existing-note" class="muted"></p>
+        <div id="start-running"></div>
+        <button id="start-another" type="button">Start another</button>
+      </div>
+      <div id="start-choices" hidden>
+        <p id="start-where" class="muted"></p>
+        <label>Harness <select id="start-harness"></select></label>
+        <label>Model <select id="start-model"></select></label>
+        <label id="start-effort-row">Effort <select id="start-effort"></select></label>
+        <label><input id="start-codemaxxing" type="checkbox"> Codemaxxing</label>
+      </div>
+      <div id="start-confirm" class="reason" hidden>
+        <strong>Run without permission prompts?</strong>
+        <p id="start-confirm-text"></p>
+      </div>
+      <p id="start-error" class="error" role="alert"></p>
+      <div class="controls">
+        <button id="start-cancel" type="button">Cancel</button>
+        <button id="start-back" type="button" hidden>Back</button>
+        <button id="start-go" type="submit" hidden>Start</button>
+      </div>
+    </form>
+  </dialog>
 
   <script type="module" src="/app.js"></script>
 </body>

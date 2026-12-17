@@ -98,6 +98,17 @@ pub fn list(state_dir: &Path) -> Result<Vec<ForemanView>> {
         .collect()
 }
 
+pub fn places(state_dir: &Path) -> Result<Vec<(PathBuf, Option<String>)>> {
+    Ok(records(state_dir)?
+        .into_iter()
+        .flatten()
+        .map(|(_, record)| {
+            let session = record.window.and_then(|window| window.session);
+            (record.repo, session)
+        })
+        .collect())
+}
+
 pub fn control(state_dir: &Path, control: Control, target: Target) -> Result<Outcome> {
     let (readable, unreadable): (Vec<_>, Vec<_>) =
         records(state_dir)?.into_iter().partition(Result::is_ok);

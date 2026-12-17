@@ -8,6 +8,7 @@ mod qr;
 mod reflow;
 mod server;
 mod settings;
+mod start;
 mod state;
 mod tailscale;
 
@@ -50,14 +51,15 @@ struct Panel {
 
 impl Panel {
     fn listen(config: Config, port: u16) -> Result<Self> {
+        let state_dir = crate::xdg::state_dir()?;
         let token = SessionToken::generate()?;
         let listener = server::bind(port)?;
         let port = server::local_port(&listener)?;
         let app = Arc::new(server::App {
             token,
             settings: config.web.clone(),
-            state_dir: crate::xdg::state_dir()?,
-            agents: Box::new(agents::LiveAgents::new(config)),
+            state_dir: state_dir.clone(),
+            agents: Box::new(agents::LiveAgents::new(config, state_dir)),
         });
         server::spawn(listener, app.clone());
         Ok(Self {

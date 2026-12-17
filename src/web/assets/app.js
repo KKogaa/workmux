@@ -105,7 +105,7 @@ const createScroller = (scroller, pill) => {
     },
   };
 };
-
+const START_KEY = "workmux.start";
 
 const paneFromHash = () => {
   const match = location.hash.match(/^#agent=(.*)$/);
@@ -484,6 +484,178 @@ $("composer").addEventListener("submit", async (event) => {
   if (!text.trim()) return;
   const sent = await post(pane, "send", { text });
   if (sent && $("prompt").value === text && state.draftPane === pane) $("prompt").value = "";
+});
+
+const savedStart = () => {
+  try {
+    return JSON.parse(localStorage.getItem(START_KEY)) ?? {};
+  } catch {
+    return {};
+  }
+};
+
+const startState = { options: null, place: null, step: "place" };
+
+const setOptions = (select, values, wanted) => {
+  select.replaceChildren(...values.map((value) => new Option(value, value)));
+  select.value = values.includes(wanted) ? wanted : values[0] ?? "";
+};
+
+const currentHarness = () =>
+  startState.options.harnesses.find((h) => h.name === $("start-harness").value);
+
+const fillModels = (saved) => {
+  const harness = currentHarness();
+  const remembered = saved.harness === harness.name;
+  setOptions($("start-model"), harness.models, remembered ? saved.model : harness.default_model);
+  const efforts = harness.efforts;
+  $("start-effort-row").hidden = efforts.length === 0;
+  setOptions(
+    $("start-effort"),
+    efforts,
+    remembered ? saved.effort : startState.options.default_effort,
+  );
+};
+
+const showStartStep = (step) => {
+  startState.step = step;
+  $("start-place").hidden = step !== "place";
+  $("start-existing").hidden = step !== "existing";
+  $("start-choices").hidden = step !== "choices";
+  $("start-confirm").hidden = step !== "confirm";
+  $("start-back").hidden = step === "place";
+  $("start-go").hidden = step !== "choices" && step !== "confirm";
+  $("start-go").textContent = step === "confirm" ? "Confirm and start" : "Start";
+  $("start-error").textContent = "";
+};
+
+const chooseHarnessAndModel = (place) => {
+  startState.place = place;
+  $("start-where").textContent = place.label;
+  showStartStep("choices");
+};
+
+const chooseRunning = (place) => {
+  $("start-existing-note").textContent = `${place.label} already has an orchestrator.`;
+  $("start-running").replaceChildren(
+    ...place.orchestrators.map((running) => {
+      const open = line("button", "", `Open ${running.window_name}`);
+      open.type = "button";
+      open.addEventListener("click", () => {
+        $("start").close();
+        location.hash = `agent=${encodeURIComponent(running.pane_id)}`;
+      });
+      return open;
+    }),
+  );
+  startState.place = place;
+  showStartStep("existing");
+};
+
+const choosePlace = (place) => {
+  if (place.orchestrators.length) chooseRunning(place);
+  else chooseHarnessAndModel(place);
+};
+
+const openStart = async () => {
+  $("start-error").textContent = "";
+  showStartStep("place");
+  $("start-places").replaceChildren();
+  $("start").showModal();
+  try {
+    const response = await fetch("/api/start-options", { cache: "no-store", signal: AbortSignal.timeout(10000) });
+    if (response.status === 401) {
+      $("start").close();
+      return unpair();
+    }
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error ?? response.statusText);
+    startState.options = body;
+  } catch (error) {
+    $("start-error").textContent = error.message;
+    return;
+  }
+  const { places, harnesses } = startState.options;
+  if (!places.length || !harnesses.length) {
+    $("start-error").textContent = places.length ? "No harness has models configured." : "No known tmux session or repository.";
+    return;
+  }
+  const saved = savedStart();
+  const ordered = [...places].sort((a, b) => (b.id === saved.place) - (a.id === saved.place));
+  $("start-places").replaceChildren(
+    ...ordered.map((place) => {
+      const button = line("button", "", place.label);
+      button.type = "button";
+      button.addEventListener("click", () => choosePlace(place));
+      return button;
+    }),
+  );
+  const names = harnesses.map((h) => h.name);
+  setOptions($("start-harness"), names, names.includes(saved.harness) ? saved.harness : startState.options.default_harness);
+  fillModels(saved);
+  $("start-codemaxxing").checked = false;
+  showStartStep("place");
+  $("start-place").hidden = false;
+};
+
+const startBody = (isNew) => ({
+  place: startState.place.id,
+  harness: $("start-harness").value,
+  model: $("start-model").value,
+  effort: $("start-effort-row").hidden ? null : $("start-effort").value,
+  codemaxxing: $("start-codemaxxing").checked,
+  new: isNew,
+});
+
+async function startOrchestrator() {
+  const body = startBody(startState.place.orchestrators.length > 0);
+  $("start-go").disabled = true;
+  $("start-error").textContent = "";
+  try {
+    const response = await fetch("/api/orchestrators", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (response.status === 401) {
+      $("start").close();
+      return unpair();
+    }
+    const reply = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(reply.error ?? response.statusText);
+    localStorage.setItem(
+      START_KEY,
+      JSON.stringify({ place: body.place, harness: body.harness, model: body.model, effort: body.effort }),
+    );
+    $("start").close();
+    location.hash = `agent=${encodeURIComponent(reply.pane_id)}`;
+  } catch (error) {
+    showStartStep("choices");
+    $("start-error").textContent = error.message;
+  } finally {
+    $("start-go").disabled = false;
+  }
+}
+
+$("new-orchestrator").addEventListener("click", openStart);
+$("start-cancel").addEventListener("click", () => $("start").close());
+$("start-another").addEventListener("click", () => chooseHarnessAndModel(startState.place));
+$("start-harness").addEventListener("change", () => fillModels({}));
+$("start-back").addEventListener("click", () => {
+  if (startState.step === "confirm") return showStartStep("choices");
+  if (startState.step === "choices" && startState.place.orchestrators.length) return showStartStep("existing");
+  showStartStep("place");
+});
+$("start-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (startState.step === "choices" && $("start-codemaxxing").checked) {
+    const flag = currentHarness().name;
+    $("start-confirm-text").textContent =
+      `This orchestrator runs ${flag} with its skip-permissions flag, and every agent it adds inherits it. Nothing is asked before a command runs.`;
+    return showStartStep("confirm");
+  }
+  startOrchestrator();
 });
 
 $("back").addEventListener("click", () => {
