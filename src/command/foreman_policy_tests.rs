@@ -37,8 +37,10 @@ fn fake_tmux_home(test: &str) -> Option<PathBuf> {
     executable(&bin.join("tmux"), FAKE_TMUX);
     executable(&bin.join("claude"), "#!/bin/sh\n");
     fs::write(home.join("prompt"), "work").unwrap();
+    let original = std::env::var_os("PATH").unwrap_or_default();
     let path =
-        std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&original)))
+            .unwrap();
     run_isolated_test(
         test,
         home,
