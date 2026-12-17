@@ -90,8 +90,8 @@ fn status(store: &Store, running_panes: &HashSet<&str>) -> Result<Option<Foreman
 fn state(record: &Record, loop_alive: bool) -> ForemanState {
     match record.state {
         State::Stopped => return ForemanState::Stopped,
+        _ if !loop_alive => return ForemanState::Stopped,
         State::Paused => return ForemanState::Paused,
-        State::Running if !loop_alive => return ForemanState::Stopped,
         State::Running => {}
     }
     if let Some(pause) = record.paused_until.as_ref().filter(|pause| sleeping(pause)) {
@@ -184,6 +184,7 @@ mod tests {
     fn state_reflects_the_record_and_the_loop() {
         let state = |name, action, alive| shown(record(name, action), alive).state;
         assert_eq!(state("paused", "paused", true), ForemanState::Paused);
+        assert_eq!(state("paused", "paused", false), ForemanState::Stopped);
         assert_eq!(state("stopped", "stopped", false), ForemanState::Stopped);
         assert_eq!(state("running", "tick", false), ForemanState::Stopped);
         assert_eq!(

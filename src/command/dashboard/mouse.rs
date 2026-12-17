@@ -14,6 +14,7 @@ use super::layout::{
     RemoteTipFooter, TABLE_HEADER_HEIGHT, agent_footer_command_count, agent_footer_hints,
     dashboard_content_areas, dashboard_outer_areas, remote_tip_footer, split_foreman_row,
 };
+use super::ui::foreman_lines;
 use crate::config::DashboardLayout;
 
 const SCROLL_LINES: usize = 3;
@@ -466,7 +467,10 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
             layout: app.config.dashboard.layout.unwrap_or_default(),
             offset,
             count,
-            has_foreman_row: app.foreman_row.is_some(),
+            foreman_lines: app.foreman_row.as_ref().map_or(0, |row| {
+                let width = dashboard_outer_areas(area)[1].width;
+                foreman_lines(row, &app.palette, width).len() as u16
+            }),
         },
         (column, row),
     );
@@ -491,7 +495,7 @@ struct SurfaceLayout {
     layout: DashboardLayout,
     offset: usize,
     count: usize,
-    has_foreman_row: bool,
+    foreman_lines: u16,
 }
 
 fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> MouseTarget {
@@ -529,8 +533,12 @@ fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> Mo
         };
     }
 
-    let visible = surface.has_foreman_row && surface.active_tab == DashboardTab::Agents;
-    let (_, content) = split_foreman_row(outer[1], visible);
+    let lines = if surface.active_tab == DashboardTab::Agents {
+        surface.foreman_lines
+    } else {
+        0
+    };
+    let (_, content) = split_foreman_row(outer[1], lines);
     let (table_area, preview_area) = dashboard_content_areas(
         content,
         surface.supports_preview,
@@ -1000,7 +1008,7 @@ mod tests {
             layout: DashboardLayout::Stacked,
             offset: 0,
             count: 20,
-            has_foreman_row: false,
+            foreman_lines: 0,
         };
         assert_eq!(
             dashboard_surface_target(&surface, (3, 0)),
@@ -1033,7 +1041,7 @@ mod tests {
             layout: DashboardLayout::Stacked,
             offset: 0,
             count: 5,
-            has_foreman_row: true,
+            foreman_lines: 2,
         };
         let first_row = dashboard_outer_areas(surface.area)[1].y + TABLE_HEADER_HEIGHT;
 
@@ -1042,7 +1050,7 @@ mod tests {
             MouseTarget::None
         );
         assert_eq!(
-            dashboard_surface_target(&surface, (3, first_row + 1)),
+            dashboard_surface_target(&surface, (3, first_row + 2)),
             MouseTarget::Row(0)
         );
     }
@@ -1060,7 +1068,7 @@ mod tests {
             layout: DashboardLayout::Stacked,
             offset: 7,
             count: 20,
-            has_foreman_row: false,
+            foreman_lines: 0,
         };
 
         assert_eq!(
@@ -1157,7 +1165,7 @@ mod tests {
             layout: DashboardLayout::Stacked,
             offset: 0,
             count: 10,
-            has_foreman_row: false,
+            foreman_lines: 0,
         };
 
         assert_eq!(
@@ -1179,7 +1187,7 @@ mod tests {
             layout: DashboardLayout::SideBySide,
             offset: 7,
             count: 30,
-            has_foreman_row: false,
+            foreman_lines: 0,
         };
         assert_eq!(
             dashboard_surface_target(&surface, (20, 3)),

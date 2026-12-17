@@ -29,7 +29,7 @@ use super::super::layout::{
 };
 use super::super::spinner::SPINNER_FRAMES;
 use super::costs::{render_costs_preview, render_costs_table};
-use super::foreman::render_foreman_row;
+use super::foreman::{foreman_lines, render_foreman_row};
 use super::format;
 use super::format::{format_git_status, format_pr_status, truncate};
 use super::quota::quota_lines;
@@ -289,7 +289,10 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
         .foreman_row
         .as_ref()
         .filter(|_| app.active_tab == DashboardTab::Agents);
-    let (foreman_area, content) = split_foreman_row(outer[1], foreman.is_some());
+    let lines = foreman.map_or(0, |row| {
+        foreman_lines(row, &app.palette, outer[1].width).len() as u16
+    });
+    let (foreman_area, content) = split_foreman_row(outer[1], lines);
     if let Some(row) = foreman {
         render_foreman_row(f, row, &app.palette, foreman_area);
     }
