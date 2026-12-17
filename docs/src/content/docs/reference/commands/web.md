@@ -63,10 +63,10 @@ Where is a tmux session and repository workmux already knows, most recent first:
 
 Turning on **Codemaxxing** adds a confirm step before anything starts. It says the orchestrator runs with the harness's skip-permissions flag and every agent it adds inherits it. Starting opens a new window in that session and directory, as `workmux orchestrator --new` does, and then shows its agent view. If the session or directory is gone or the start fails, the page shows the error and no window is left behind.
 
-| Route                       | Description                                                                                                  |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `GET /api/start-options`    | `{"places": [{"id", "session", "dir", "label", "orchestrators"}], "harnesses": [{"name", "models", "efforts", "default_model"}], "default_harness", "default_effort"}` |
-| `POST /api/orchestrators`   | `{"place", "harness", "model", "effort"?, "codemaxxing", "new"}`; returns `{"pane_id", "window_name", "started"}` |
+| Route                     | Description                                                                                                                                                            |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/start-options`  | `{"places": [{"id", "session", "dir", "label", "orchestrators"}], "harnesses": [{"name", "models", "efforts", "default_model"}], "default_harness", "default_effort"}` |
+| `POST /api/orchestrators` | `{"place", "harness", "model", "effort"?, "codemaxxing", "new"}`; returns `{"pane_id", "window_name", "started"}`                                                      |
 
 The request can only name a place, harness, model and effort from `GET /api/start-options`; anything else gets 400 and runs nothing. With `new` false and an orchestrator already running there, nothing starts and that one is returned with `started` false; combined with `codemaxxing` that is a 400. A failed start gets 409 with the reason. Both routes need the access token, and the `POST` the same origin, like every other route.
 
