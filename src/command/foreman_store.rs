@@ -124,6 +124,8 @@ pub struct InFlight {
     pub pane_id: String,
     pub started_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_file: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_id: Option<String>,

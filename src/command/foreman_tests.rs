@@ -25,6 +25,7 @@ struct FakeHost {
     pauses: Option<Store>,
     done: bool,
     released: Mutex<Vec<String>>,
+    server_started_at: Option<i64>,
     running: Mutex<Vec<Running>>,
     cap: Option<usize>,
     unreadable_cap: bool,
@@ -58,6 +59,10 @@ impl Host for FakeHost {
             .lock()
             .unwrap()
             .push(orchestrator.item.clone());
+    }
+
+    fn server_started_at(&self) -> Result<i64> {
+        self.server_started_at.context("no tmux server")
     }
 
     fn running(&self) -> Result<Vec<Running>> {
@@ -1373,6 +1378,68 @@ fn a_dead_orchestrator_is_revived_with_a_resume_note() {
     assert_eq!(record.breaker.failure_streak, 1);
     assert_eq!(host.linked.lock().unwrap()[1].as_deref(), Some("orch-1"));
     assert!(actions(&store).contains(&Action::Revived));
+}
+
+const LATER: i64 = 4_000_000_000;
+
+#[test]
+fn an_orchestrator_lost_to_a_server_restart_is_revived_without_a_failure() {
+    let (_dir, store, _alive, mut host) = in_flight();
+    die(&host, &store);
+    host.server_started_at = Some(LATER);
+
+    run_cycle(&store, &answering(IDLE), &host);
+
+    let record = record(&store);
+    assert_eq!(host.prompts.lock().unwrap().len(), 2);
+    assert_eq!(record.in_flight[0].pane_id, "%2");
+    assert!(!record.in_flight[0].death_counted);
+    assert!(record.attempts.is_empty());
+    assert_eq!(record.breaker.failure_streak, 0);
+}
+
+#[test]
+fn a_death_on_the_same_server_counts_a_failure() {
+    let (_dir, store, _alive, mut host) = in_flight();
+    die(&host, &store);
+    host.server_started_at = Some(0);
+
+    run_cycle(&store, &answering(IDLE), &host);
+
+    assert_eq!(record(&store).attempts["o/r#1"], 1);
+    assert_eq!(record(&store).breaker.failure_streak, 1);
+}
+
+#[test]
+fn a_failed_launch_after_a_server_restart_still_counts() {
+    let (_dir, store, _alive, mut host) = in_flight();
+    die(&host, &store);
+    host.server_started_at = Some(LATER);
+    host.fails = true;
+
+    run_cycle(&store, &answering(IDLE), &host);
+
+    let record = record(&store);
+    assert_eq!(
+        record.breaker.failures["o/r#1"],
+        ["revive failed: no harness"]
+    );
+}
+
+#[test]
+fn a_death_after_an_orchestrator_was_restored_counts_a_failure() {
+    let (_dir, store, _alive, mut host) = in_flight();
+    let mut old = record(&store);
+    old.in_flight[0].started_at = "2000-01-01T00:00:00Z".to_string();
+    store.save(&old).unwrap();
+    let restarted = OffsetDateTime::now_utc().unix_timestamp() - 60;
+    host.server_started_at = Some(restarted);
+    run_cycle(&store, &answering(IDLE), &host);
+    die(&host, &store);
+
+    run_cycle(&store, &answering(IDLE), &host);
+
+    assert_eq!(record(&store).attempts["o/r#1"], 1);
 }
 
 #[test]
