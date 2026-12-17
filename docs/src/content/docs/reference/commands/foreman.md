@@ -26,6 +26,8 @@ workmux foreman stop
 | `unpark` | Reset a [parked item](#circuit-breaker)'s attempts so that it can be dispatched again    |
 | `stop`   | End the loop at the next cycle boundary and close its window. Orchestrators keep running |
 
+The [dashboard](/guide/dashboard/#foreman) offers the same controls with `F`. Its stop does not wait for the loop to end: the foreman row reads `stopping` meanwhile.
+
 `start` refuses when the loop is already running, when [`codemaxxing audit`](/guide/configuration/) finds an exposed item that is not accepted, or when the state directory is not writable.
 
 If the loop crashes or its window is closed, `status` says the loop is not running. Run `start` again: it keeps the loop id, objective and cycle count, and a paused loop stays paused. The same applies after `stop`, except that the loop runs again.

@@ -190,6 +190,7 @@ pub(super) struct AgentFooterState<'a> {
     pub can_merge: bool,
     pub codemaxxing: bool,
     pub web_running: bool,
+    pub foreman: bool,
     pub filter_text: &'a str,
     pub next_tab: Option<&'static str>,
     pub selected_recoverable: bool,
@@ -203,6 +204,7 @@ pub(super) fn agent_footer_hints(app: &App) -> Vec<AgentFooterHint> {
         can_merge: app.selected_agent_can_merge(),
         codemaxxing: app.selection_codemaxxing(),
         web_running: app.web_running,
+        foreman: app.foreman_target.is_some(),
         filter_text: app.filter_text.as_str(),
         next_tab: (next_tab != DashboardTab::Agents).then(|| next_tab.label()),
         selected_recoverable: app.selected_recoverable().is_some(),
@@ -218,10 +220,14 @@ pub(super) fn agent_footer_hints_for(state: AgentFooterState<'_>) -> Vec<AgentFo
         FooterToggleTone::Success,
         Action::ToggleWebPanel,
     );
+    let foreman = state
+        .foreman
+        .then(|| AgentFooterHint::cmd("F", "Foreman", Action::OpenForeman));
+    let tail: Vec<AgentFooterHint> = foreman.into_iter().chain([web]).collect();
     let mut items = if state.selected_recoverable {
-        recoverable_footer_commands(state.recoverable_count, web)
+        recoverable_footer_commands(state.recoverable_count, tail)
     } else {
-        live_footer_commands(&state, web)
+        live_footer_commands(&state, tail)
     };
     if !state.filter_text.is_empty() {
         items.push(AgentFooterHint::cmd(
@@ -237,8 +243,8 @@ pub(super) fn agent_footer_hints_for(state: AgentFooterState<'_>) -> Vec<AgentFo
     items
 }
 
-fn recoverable_footer_commands(count: usize, web: AgentFooterHint) -> Vec<AgentFooterHint> {
-    vec![
+fn recoverable_footer_commands(count: usize, tail: Vec<AgentFooterHint>) -> Vec<AgentFooterHint> {
+    let mut items = vec![
         AgentFooterHint::cmd("u", "Resurrect", Action::ResurrectSelected),
         AgentFooterHint::cmd(
             "U",
@@ -246,13 +252,14 @@ fn recoverable_footer_commands(count: usize, web: AgentFooterHint) -> Vec<AgentF
             Action::ResurrectAll,
         ),
         AgentFooterHint::cmd("n", "Orchestrator", Action::LaunchOrchestrator),
-        web,
-    ]
+    ];
+    items.extend(tail);
+    items
 }
 
 fn live_footer_commands(
     state: &AgentFooterState<'_>,
-    web: AgentFooterHint,
+    tail: Vec<AgentFooterHint>,
 ) -> Vec<AgentFooterHint> {
     let mut items = vec![AgentFooterHint::cmd("i", "Input", Action::EnterInputMode)];
     if state.can_approve {
@@ -276,8 +283,8 @@ fn live_footer_commands(
             FooterToggleTone::Warning,
             Action::ToggleCodemaxxing,
         ),
-        web,
     ]);
+    items.extend(tail);
     if state.recoverable_count > 0 {
         items.push(AgentFooterHint::cmd(
             "U",
@@ -320,6 +327,7 @@ mod tests {
             can_merge: false,
             codemaxxing: false,
             web_running: false,
+            foreman: false,
             filter_text: "",
             next_tab: None,
             selected_recoverable,
@@ -350,6 +358,36 @@ mod tests {
                 "q Quit"
             ]
         );
+    }
+
+    #[test]
+    fn footer_offers_foreman_before_web_when_the_repo_has_a_foreman() {
+        let hints = |selected_recoverable, foreman| {
+            agent_footer_hints_for(AgentFooterState {
+                can_approve: false,
+                can_merge: false,
+                codemaxxing: false,
+                web_running: false,
+                foreman,
+                filter_text: "",
+                next_tab: None,
+                selected_recoverable,
+                recoverable_count: 3,
+            })
+        };
+        for selected_recoverable in [false, true] {
+            let items = hints(selected_recoverable, true);
+            let text: Vec<String> = items.iter().map(AgentFooterHint::text).collect();
+            let foreman = text.iter().position(|t| t == "F Foreman").unwrap();
+            assert_eq!(text[foreman + 1], "W Web (off)");
+            assert_eq!(items[foreman].action, Action::OpenForeman);
+            let without = hints(selected_recoverable, false);
+            assert!(
+                without
+                    .iter()
+                    .all(|hint| hint.action != Action::OpenForeman)
+            );
+        }
     }
 
     #[test]

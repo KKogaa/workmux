@@ -102,6 +102,8 @@ pub enum Action {
     // Web panel
     ToggleWebPanel,
 
+    OpenForeman,
+
     // Resurrect
     ResurrectSelected,
     ResurrectAll,
@@ -166,6 +168,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
         Action::ToggleWebPanel => {
             app.open_web_panel();
+            false
+        }
+        Action::OpenForeman => {
+            app.open_foreman_panel();
             false
         }
         Action::Quit => {
@@ -732,6 +738,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     label: "Toggle web panel",
                     key_hint: "W",
                     action: Action::ToggleWebPanel,
+                },
+                PaletteCommand {
+                    label: "Foreman controls",
+                    key_hint: "F",
+                    action: Action::OpenForeman,
                 },
                 PaletteCommand {
                     label: "Toggle codemaxxing",

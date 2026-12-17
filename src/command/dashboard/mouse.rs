@@ -259,6 +259,7 @@ fn has_modal(app: &App) -> bool {
         || app.pending_add_worktree.is_some()
         || app.pending_command_palette.is_some()
         || app.web_panel.is_some()
+        || app.foreman_panel.is_some()
 }
 
 fn activate_target(app: &mut App, target: MouseTarget) -> bool {
@@ -538,7 +539,10 @@ fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> Mo
     } else {
         0
     };
-    let (_, content) = split_foreman_row(outer[1], lines);
+    let (foreman_area, content) = split_foreman_row(outer[1], lines);
+    if lines > 0 && contains(foreman_area, column, row) {
+        return MouseTarget::Action(Action::OpenForeman);
+    }
     let (table_area, preview_area) = dashboard_content_areas(
         content,
         surface.supports_preview,
@@ -1045,8 +1049,15 @@ mod tests {
         };
         let first_row = dashboard_outer_areas(surface.area)[1].y + TABLE_HEADER_HEIGHT;
 
+        let foreman_row = dashboard_outer_areas(surface.area)[1].y;
+        for line in 0..2 {
+            assert_eq!(
+                dashboard_surface_target(&surface, (3, foreman_row + line)),
+                MouseTarget::Action(Action::OpenForeman)
+            );
+        }
         assert_eq!(
-            dashboard_surface_target(&surface, (3, first_row)),
+            dashboard_surface_target(&surface, (3, foreman_row + 2)),
             MouseTarget::None
         );
         assert_eq!(
@@ -1497,6 +1508,7 @@ mod tests {
                 can_merge,
                 codemaxxing: false,
                 web_running: false,
+                foreman: false,
                 filter_text: "",
                 next_tab: Some("Worktrees"),
                 selected_recoverable: false,
@@ -1540,6 +1552,7 @@ mod tests {
             can_merge: true,
             codemaxxing: false,
             web_running: false,
+            foreman: false,
             filter_text: "",
             next_tab: Some("Worktrees"),
             selected_recoverable: false,
@@ -1573,6 +1586,7 @@ mod tests {
             can_merge: false,
             codemaxxing: false,
             web_running: false,
+            foreman: false,
             filter_text: "",
             next_tab: None,
             selected_recoverable: true,

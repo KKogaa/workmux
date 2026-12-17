@@ -66,7 +66,8 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         || app.pending_add_worktree.is_some()
         || app.pending_command_palette.is_some()
         || app.pending_row_context.is_some()
-        || app.web_panel.is_some();
+        || app.web_panel.is_some()
+        || app.foreman_panel.is_some();
 
     if has_modal {
         dim_buffer(f);
@@ -90,6 +91,8 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         render_row_context(f, app);
     } else if app.web_panel.is_some() {
         web_panel::render_web_panel(f, app);
+    } else if app.foreman_panel.is_some() {
+        foreman::render_foreman_panel(f, app);
     } else if app.pending_command_palette.is_some() {
         render_command_palette(f, app);
     } else if app.pending_orchestrator_list.is_some() {

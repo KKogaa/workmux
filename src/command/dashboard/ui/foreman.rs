@@ -1,14 +1,20 @@
+use std::path::Path;
+
 use ratatui::{
     Frame,
     layout::Rect,
     style::{Modifier, Style},
-    text::{Line, Span},
-    widgets::Paragraph,
+    text::{Line, Span, Text},
+    widgets::{Paragraph, Wrap},
 };
 use unicode_width::UnicodeWidthStr;
 
+use super::super::app::App;
+use super::super::foreman_panel::{ForemanPanel, Offer, offered, parked};
 use super::super::foreman_row::{ForemanRow, ForemanStatus};
 use super::format::truncate;
+use super::help::render_modal_footer_row;
+use super::popup::{centered_rect, popup_block, render_popup};
 use super::theme::ThemePalette;
 
 const SEPARATOR: &str = " \u{b7} ";
@@ -23,6 +29,109 @@ pub(super) fn render_foreman_row(
 ) {
     let lines = foreman_lines(row, palette, area.width);
     f.render_widget(Paragraph::new(lines), area);
+}
+
+pub(super) fn render_foreman_panel(f: &mut Frame, app: &App) {
+    let (Some(panel), Some(target)) = (&app.foreman_panel, &app.foreman_target) else {
+        return;
+    };
+    let area = f.area();
+    let row = app.foreman_row.as_ref();
+    let lines = panel_lines(panel, row, target.store.dir(), &app.palette);
+    let content = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+    let width = content.saturating_add(4).clamp(44, area.width.max(44));
+    let inner = usize::from(width.min(area.width).saturating_sub(2)).max(1);
+    let rows: usize = lines
+        .iter()
+        .map(|line| textwrap::wrap(&line.to_string(), inner).len().max(1))
+        .sum();
+    let popup = Paragraph::new(Text::from(lines))
+        .wrap(Wrap { trim: false })
+        .block(popup_block(Some("Foreman"), &app.palette));
+    let height = (rows as u16).saturating_add(2);
+    render_popup(f, centered_rect(area, width, height), popup);
+}
+
+fn panel_lines(
+    panel: &ForemanPanel,
+    row: Option<&ForemanRow>,
+    store_dir: &Path,
+    palette: &ThemePalette,
+) -> Vec<Line<'static>> {
+    let text = Style::default().fg(palette.text);
+    let danger = Style::default().fg(palette.danger);
+    let (mut lines, keys): (Vec<Line<'static>>, Vec<(&str, &str)>) = match panel {
+        ForemanPanel::Busy(label) => (vec![Line::styled(*label, text)], vec![("Esc", " close")]),
+        ForemanPanel::Message(message) => (
+            message
+                .lines()
+                .map(|line| Line::styled(line.to_string(), danger))
+                .collect(),
+            vec![("Enter", " back  "), ("Esc", " close")],
+        ),
+        ForemanPanel::Objective(typed) => (
+            vec![
+                Line::styled("Objective for the foreman:", text),
+                Line::styled(format!("> {typed}_"), text),
+            ],
+            vec![("Enter", " start  "), ("Esc", " back")],
+        ),
+        ForemanPanel::ConfirmStop => (
+            vec![Line::styled("Stop the foreman?", text)],
+            vec![("y", " stop  "), ("Esc", " cancel")],
+        ),
+        ForemanPanel::Menu { cursor } => menu_lines(*cursor, row, store_dir, palette),
+    };
+    lines.push(Line::from(""));
+    lines.push(render_modal_footer_row(palette, &keys));
+    lines
+}
+
+fn menu_lines(
+    cursor: usize,
+    row: Option<&ForemanRow>,
+    store_dir: &Path,
+    palette: &ThemePalette,
+) -> (Vec<Line<'static>>, Vec<(&'static str, &'static str)>) {
+    let text = Style::default().fg(palette.text);
+    let dimmed = Style::default().fg(palette.dimmed);
+    let mut lines = match row {
+        None => vec![Line::styled("Never started for this repository.", text)],
+        Some(ForemanRow::Unreadable) => vec![Line::styled(
+            format!("record unreadable: {}", store_dir.display()),
+            Style::default().fg(palette.danger),
+        )],
+        Some(ForemanRow::Status(status)) => vec![Line::styled(
+            format!("{} \u{b7} cycle {}", status.state, status.cycle),
+            text,
+        )],
+    };
+    let items = parked(row);
+    if !items.is_empty() {
+        lines.push(Line::styled("Parked:", dimmed));
+    }
+    lines.extend(items.iter().enumerate().map(|(index, item)| {
+        let marker = if index == cursor { "> " } else { "  " };
+        Line::styled(format!("{marker}{}", one_line(item)), text)
+    }));
+    let offers = offered(row);
+    let wanted = [
+        (Offer::Start, "s", " Start  "),
+        (Offer::Pause, "p", " Pause  "),
+        (Offer::Resume, "r", " Resume  "),
+        (Offer::Stop, "X", " Stop  "),
+    ];
+    let mut keys: Vec<(&str, &str)> = wanted
+        .into_iter()
+        .filter(|(offer, ..)| offers.contains(offer))
+        .map(|(_, key, label)| (key, label))
+        .collect();
+    if !items.is_empty() {
+        keys.push(("j/k", " move  "));
+        keys.push(("u", " Unpark  "));
+    }
+    keys.push(("Esc", " close"));
+    (lines, keys)
 }
 
 pub(in crate::command::dashboard) fn foreman_lines(
@@ -51,7 +160,7 @@ fn status_lines(
         status.state.to_string(),
         format!("cycle {}", status.cycle),
         format!("orchestrators {}{max}", status.live_orchestrators),
-        format!("parked {}", status.parked),
+        format!("parked {}", status.parked.len()),
     ];
     let objective = one_line(&status.objective);
     let reason = status
@@ -148,7 +257,7 @@ mod tests {
             cycle: 4,
             live_orchestrators: 1,
             max_orchestrators: Some(2),
-            parked: 3,
+            parked: vec!["a".into(), "b".into(), "c".into()],
             last_reason: Some("backlog\nempty".into()),
         })
     }

@@ -94,7 +94,7 @@ impl App {
         }
     }
 
-    fn set_status(&mut self, message: String) {
+    pub(super) fn set_status(&mut self, message: String) {
         self.status_message = Some((message, std::time::Instant::now()));
     }
 }

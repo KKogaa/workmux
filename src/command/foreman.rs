@@ -84,9 +84,7 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         ForemanAction::Status => status(&store, &repo)?,
         ForemanAction::Pause => pause(&store)?,
         ForemanAction::Resume => resume(&store)?,
-        ForemanAction::Unpark { item } => unpark(&store, &item, |flight| {
-            costs::record_loop_orchestrator_end_best_effort(&repo, &flight.window)
-        })?,
+        ForemanAction::Unpark { item } => unpark_item(&store, &repo, &item)?,
         ForemanAction::Stop => stop(&store, &Config::load(None)?.foreman)?,
         ForemanAction::Run { .. } => bail!("handled above"),
     };
@@ -100,7 +98,7 @@ struct StartRequest<'a> {
     config: ForemanConfig,
 }
 
-fn run_start(store: &Store, repo: &Path, objective: Option<String>) -> Result<String> {
+pub(crate) fn run_start(store: &Store, repo: &Path, objective: Option<String>) -> Result<String> {
     let request = StartRequest {
         repo,
         objective,
@@ -395,6 +393,12 @@ pub(crate) fn resume(store: &Store) -> Result<String> {
         } else {
             "foreman resumed, but its loop is not running; run `workmux foreman start`".to_string()
         })
+    })
+}
+
+pub(crate) fn unpark_item(store: &Store, repo: &Path, item: &str) -> Result<String> {
+    unpark(store, item, |flight| {
+        costs::record_loop_orchestrator_end_best_effort(repo, &flight.window)
     })
 }
 
