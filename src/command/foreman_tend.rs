@@ -1,4 +1,6 @@
 use anyhow::{Context, Result};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use crate::command::foreman_breaker;
 use crate::command::foreman_policy::{Cycle, Idle, OrchestratorState, log};
@@ -21,6 +23,7 @@ impl Cycle<'_> {
             }) else {
                 continue;
             };
+            let restored = self.server_restarted_since(flight);
             if live.pane_id != flight.pane_id && self.host.state(flight)? == OrchestratorState::Gone
             {
                 if let Some(id) = &flight.orchestrator_id {
@@ -29,8 +32,24 @@ impl Cycle<'_> {
                 flight.pane_id = live.pane_id.clone();
                 flight.death_counted = false;
             }
+            // Seen on the new server: a later death there is a real one.
+            if restored {
+                flight.started_at = now()?;
+            }
         }
         Ok(())
+    }
+
+    fn server_restarted_since(&self, flight: &InFlight) -> bool {
+        let started = OffsetDateTime::parse(&flight.started_at, &Rfc3339);
+        match (self.host.server_started_at(), started) {
+            (Ok(server), Ok(flight)) => server > flight.unix_timestamp(),
+            (Err(error), _) => {
+                tracing::warn!(%error, "failed to read the tmux server start time");
+                false
+            }
+            (_, Err(_)) => false,
+        }
     }
 
     pub fn tend(&self, store: &Store, record: &mut Record, tend: Tend) -> Result<()> {
@@ -110,7 +129,10 @@ impl Cycle<'_> {
         let Some(position) = record.in_flight.iter().position(|other| other == flight) else {
             return Ok(());
         };
-        if !flight.death_counted {
+        if self.server_restarted_since(flight) {
+            keep_in_flight_uncounted(record, flight);
+        }
+        if !record.in_flight[position].death_counted {
             record.in_flight[position].death_counted = true;
             foreman_breaker::failed(record, &item, "orchestrator gone");
             foreman_breaker::trip(store, record, &self.breaker)?;

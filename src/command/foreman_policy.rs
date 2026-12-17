@@ -68,6 +68,8 @@ pub trait Host {
     fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState>;
     /// Foreman no longer tracks `orchestrator`: nothing would see it end.
     fn release(&self, orchestrator: &InFlight);
+    /// When the multiplexer server started, in seconds since the Unix epoch.
+    fn server_started_at(&self) -> Result<i64>;
     fn running(&self) -> Result<Vec<Running>>;
     fn max_orchestrators(&self) -> Result<usize>;
     fn idle(&self, secs: u64) -> Result<Vec<Idle>>;
@@ -112,6 +114,14 @@ impl Host for MuxHost {
             costs::record_loop_orchestrator_end_best_effort(&self.repo, &orchestrator.window);
         }
         Ok(live_state(done))
+    }
+
+    fn server_started_at(&self) -> Result<i64> {
+        let mux = create_backend(detect_backend());
+        let boot_id = mux
+            .server_boot_id()?
+            .context("the multiplexer reports no server start time")?;
+        boot_start_time(&boot_id)
     }
 
     fn running(&self) -> Result<Vec<Running>> {
@@ -269,6 +279,13 @@ fn done_panes(mux: &dyn Multiplexer) -> Result<HashSet<String>> {
         .filter(|agent| agent.status == Some(AgentStatus::Done))
         .map(|agent| agent.pane_id)
         .collect())
+}
+
+fn boot_start_time(boot_id: &str) -> Result<i64> {
+    let start = boot_id.split_once(':').map_or(boot_id, |(start, _)| start);
+    start
+        .parse()
+        .with_context(|| format!("Unknown server start time {boot_id:?}"))
 }
 
 fn live_state(done: bool) -> OrchestratorState {
