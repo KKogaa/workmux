@@ -4,11 +4,12 @@ use anyhow::Result;
 use crossterm::event::KeyModifiers;
 use serde::{Deserialize, Serialize};
 
+use super::reflow::join_wrapped;
 use crate::agent_display::{extract_project_name, extract_worktree_name};
 use crate::agent_error::{AgentError, AgentErrorKind};
 use crate::agent_staleness::is_stale;
 use crate::command::agent_scope::retain_workmux_agents;
-use crate::command::capture::capture_output;
+use crate::command::capture::capture_output_joined;
 use crate::command::dashboard::keymap::modified_char;
 use crate::command::send::send_text_now;
 use crate::config::Config;
@@ -204,12 +205,12 @@ impl AgentSource for LiveAgents {
         let Some(agent) = listed(&agents, pane_id) else {
             return Ok(None);
         };
-        let output = capture_output(mux.as_ref(), pane_id, lines)?;
+        let output = capture_output_joined(mux.as_ref(), pane_id, lines)?;
         Ok(Some(AgentOutputResponse {
             pane_id: agent.pane_id.clone(),
             status: status_name(agent.status),
             waiting_reason: agent.waiting_reason.clone(),
-            output: collapse_blank_runs(&output, self.config.web.max_blank_lines()),
+            output: collapse_blank_runs(&join_wrapped(&output), self.config.web.max_blank_lines()),
             dialog: dialog::read(mux.as_ref(), agent).map(DialogInfo::from),
             input: InputTiming::from(&self.config.web),
         }))

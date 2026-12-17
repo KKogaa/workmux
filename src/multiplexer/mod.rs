@@ -659,6 +659,12 @@ pub trait Multiplexer: Send + Sync {
     /// Capture the content of a pane
     fn capture_pane(&self, pane_id: &str, lines: u16) -> Option<String>;
 
+    /// Capture a pane with the lines the terminal wrapped joined back into one.
+    /// Backends that cannot tell a wrapped line from a new one return the plain capture.
+    fn capture_pane_joined(&self, pane_id: &str, lines: u16) -> Option<String> {
+        self.capture_pane(pane_id, lines)
+    }
+
     /// Capture a pane whose live info the caller already observed, which
     /// spares backends that would otherwise look the pane up first.
     fn capture_pane_at(&self, pane_id: &str, _info: &LivePaneInfo, lines: u16) -> Option<String> {

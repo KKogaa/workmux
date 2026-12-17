@@ -1,0 +1,27 @@
+● Update(src/web/reflow.rs)                         
+  ⎿  Added 4 lines
+       97          || trimmed.contains("  ")        
+       98  }      
+       99                                                                                                    
+      100 +fn is_framed(trimmed: &str) -> bool {                                                             
+      101 +    trimmed.chars().next().is_some_and(is_box) || trimmed.chars().last().is_some_and(is_box)             
+      102 +}                                                                                                        
+      103 +                                                                                                  
+      104  fn is_box(c: char) -> bool {                                                                      
+      105      ('\u{2500}'..='\u{259f}').contains(&c)                                                        
+      106  }                                                                                                 
+
+● Update(src/web/reflow.rs)            
+  ⎿  Added 1 line, removed 1 line
+      146      #[test]           
+      147      fn joins_gemini_prose_but_not_its_framed_lines() {
+      148          let out = join_wrapped(GEMINI);                                                           
+      149 -        assert!(out.contains("I will read the configuration first, then trace where the web panel 
+          -asks tmux for the pane so I can see why words are cut in the middle.\n"));                        
+      149 +        assert!(out.contains("✦ I will read the configuration first, then trace where the web pane       
+          +l asks tmux for the pane so I can see why words are cut in the middle.\n"));                      
+      150          assert!(out.contains("│ > Type your message or @path/to/file"));                          
+      151          assert!(out.contains(" 1. Read src/web/agents.rs\n 2. Read src/multiplexer/tmux.rs\n"));  
+      152      }                                                                                             
+
+  Ran 1 shell command                                                              
