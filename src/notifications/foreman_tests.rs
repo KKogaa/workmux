@@ -40,6 +40,7 @@ fn record() -> Record {
         config: ConfigSnapshot {
             cycle_interval_secs: 600,
             boundary_poll_secs: 1,
+            max_orchestrators: None,
         },
         cycle: 0,
         state: State::Running,
@@ -248,6 +249,29 @@ fn a_night_without_dispatch_says_why() {
     paused.state = State::Paused;
     store.save(&paused).unwrap();
     assert_eq!(digest_after(&store), "nothing ran: paused");
+}
+
+#[test]
+fn the_digest_counts_the_dry_run_picks() {
+    let (_dir, store) = setup();
+    for item in [ITEM, "octo/repo#2"] {
+        let night = "2026-01-01T23:00:00Z";
+        log(
+            &store,
+            night,
+            Action::WouldDispatch,
+            Some(item),
+            "board: P0",
+        );
+    }
+
+    let sent = pushes(
+        &mut notifier("[foreman-digest]"),
+        &store,
+        "2026-01-02T07:30:00Z",
+    );
+
+    assert!(sent[0].1.contains("\nwould dispatch: 2\n"), "{}", sent[0].1);
 }
 
 #[test]

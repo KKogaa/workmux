@@ -199,11 +199,17 @@ fn digest_message(record: &Record, window: &[&Decision]) -> String {
         },
     );
     let ran = window.iter().any(|d| d.action == Action::Dispatch);
+    let would_dispatch = window
+        .iter()
+        .filter(|d| d.action == Action::WouldDispatch)
+        .count();
+    let would_dispatch = (would_dispatch > 0).then(|| format!("would dispatch: {would_dispatch}"));
     let idle_reason = (!ran).then(|| format!("nothing ran: {}", why_nothing_ran(record, window)));
     idle_reason
         .into_iter()
+        .chain([format!("cycles: {}", cycles.len())])
+        .chain(would_dispatch)
         .chain([
-            format!("cycles: {}", cycles.len()),
             "merged PRs: not recorded".to_string(),
             "needs a yes: not recorded".to_string(),
             format!("quota used: {quota}"),

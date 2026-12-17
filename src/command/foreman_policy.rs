@@ -1,7 +1,7 @@
 //! One foreman cycle: ask the policy command what to do and enforce its answer.
 //! The JSON contract (v1) is documented in docs/src/content/docs/reference/commands/foreman.md.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::os::unix::process::CommandExt;
@@ -23,7 +23,7 @@ use crate::command::foreman_store::{
 };
 use crate::command::orchestrator;
 use crate::config::{Config, ForemanConfig};
-use crate::multiplexer::{create_backend, detect_backend};
+use crate::multiplexer::{AgentStatus, Multiplexer, create_backend, detect_backend};
 use crate::state::StateStore;
 
 const STDERR_LINES: usize = 5;
@@ -43,11 +43,26 @@ pub struct Launched {
     pub pane_id: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct Running {
+    pub window: String,
+    pub loop_id: Option<String>,
+    pub state: OrchestratorState,
+}
+
 /// What a cycle needs from the terminal multiplexer.
 pub trait Host {
     fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState>;
+    fn running(&self) -> Result<Vec<Running>>;
+    fn max_orchestrators(&self) -> Result<usize>;
     /// Start a codemaxxed orchestrator that begins with the prompt in `prompt_file`.
-    fn dispatch(&self, cycle: u64, repo: &Path, prompt_file: &Path) -> Result<Launched>;
+    fn dispatch(
+        &self,
+        cycle: u64,
+        repo: &Path,
+        loop_id: &str,
+        prompt_file: &Path,
+    ) -> Result<Launched>;
 }
 
 pub struct MuxHost;
@@ -63,21 +78,37 @@ impl Host for MuxHost {
         if !alive {
             return Ok(OrchestratorState::Gone);
         }
-        let done = StateStore::new()?
-            .load_reconciled_agents(mux.as_ref())?
-            .iter()
-            .any(|agent| {
-                agent.pane_id == orchestrator.pane_id
-                    && agent.status == Some(crate::multiplexer::AgentStatus::Done)
-            });
-        Ok(if done {
-            OrchestratorState::Done
-        } else {
-            OrchestratorState::Running
-        })
+        let done = done_panes(mux.as_ref())?.contains(&orchestrator.pane_id);
+        Ok(live_state(done))
     }
 
-    fn dispatch(&self, cycle: u64, repo: &Path, prompt_file: &Path) -> Result<Launched> {
+    fn running(&self) -> Result<Vec<Running>> {
+        let config = Config::load(None)?;
+        let mux = create_backend(detect_backend());
+        let base = config.orchestrator.window_name();
+        let live = orchestrator::find_running_orchestrators(mux.as_ref(), base, None)?;
+        let done = done_panes(mux.as_ref())?;
+        Ok(live
+            .into_iter()
+            .map(|live| Running {
+                loop_id: mux.pane_foreman_loop(&live.pane_id),
+                state: live_state(done.contains(&live.pane_id)),
+                window: live.window_name,
+            })
+            .collect())
+    }
+
+    fn max_orchestrators(&self) -> Result<usize> {
+        Ok(Config::load(None)?.foreman.max_orchestrators())
+    }
+
+    fn dispatch(
+        &self,
+        cycle: u64,
+        repo: &Path,
+        loop_id: &str,
+        prompt_file: &Path,
+    ) -> Result<Launched> {
         let config = Config::load(None)?;
         let mux = create_backend(detect_backend());
         let (mut selection, _) =
@@ -99,10 +130,30 @@ impl Host for MuxHost {
             false,
             Some(prompt_file),
         )?;
+        if let Err(error) = mux.set_window_foreman_loop(&pane_id, loop_id) {
+            tracing::warn!(pane_id, %error, "failed to tag the foreman orchestrator");
+        }
         Ok(Launched {
             window: window_name,
             pane_id,
         })
+    }
+}
+
+fn done_panes(mux: &dyn Multiplexer) -> Result<HashSet<String>> {
+    Ok(StateStore::new()?
+        .load_reconciled_agents(mux)?
+        .into_iter()
+        .filter(|agent| agent.status == Some(AgentStatus::Done))
+        .map(|agent| agent.pane_id)
+        .collect())
+}
+
+fn live_state(done: bool) -> OrchestratorState {
+    if done {
+        OrchestratorState::Done
+    } else {
+        OrchestratorState::Running
     }
 }
 
@@ -331,7 +382,7 @@ impl Cycle<'_> {
     }
 
     fn input(&self, record: &Record) -> Result<Vec<u8>> {
-        let orchestrators = record
+        let mut orchestrators = record
             .in_flight
             .iter()
             .map(|flight| {
@@ -343,6 +394,16 @@ impl Cycle<'_> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let running = self.host.running()?;
+        let others = running
+            .iter()
+            .filter(|live| !is_in_flight(record, &live.window, live.loop_id.as_deref()));
+        orchestrators.extend(others.map(|live| LiveOrchestrator {
+            window: &live.window,
+            item: "",
+            started_at: "",
+            state: live.state,
+        }));
         Ok(serde_json::to_vec(&Input {
             v: SCHEMA_VERSION,
             loop_id: &record.loop_id,
@@ -398,11 +459,34 @@ impl Cycle<'_> {
         prompt: &str,
         reason: &str,
     ) -> Result<()> {
-        let Some(why) = refusal(record, &item) else {
-            return self.dispatch(store, record, item, prompt, reason);
-        };
-        let logged = format!("refused: {why} ({reason})");
-        log(store, record, Action::Idle, Some(item), &logged)
+        if let Some(why) = refusal(record, &item) {
+            let logged = format!("refused: {why} ({reason})");
+            return log(store, record, Action::Idle, Some(item), &logged);
+        }
+        match self.held_by_cap(record) {
+            Ok(None) => self.dispatch(store, record, item, prompt, reason),
+            Ok(Some((action, why))) => {
+                let logged = format!("{why}{reason}");
+                log(store, record, action, Some(item), &logged)
+            }
+            Err(error) => {
+                let logged = format!("could not check the cap: {error:#}");
+                log(store, record, Action::Idle, Some(item), &logged)
+            }
+        }
+    }
+
+    fn held_by_cap(&self, record: &Record) -> Result<Option<(Action, String)>> {
+        let cap = self.host.max_orchestrators()?;
+        if cap == 0 {
+            return Ok(Some((Action::WouldDispatch, String::new())));
+        }
+        let running = self.host.running()?;
+        let owned = running
+            .iter()
+            .filter(|live| is_owned(record, &live.window, live.loop_id.as_deref()))
+            .count();
+        Ok((owned >= cap).then(|| (Action::AtCap, format!("{owned} of {cap} running: "))))
     }
 
     fn dispatch(
@@ -421,8 +505,10 @@ impl Cycle<'_> {
             started_at: now()?,
         });
         store.save(record)?;
-        let launched = write_prompt(store, record.cycle, prompt)
-            .and_then(|file| self.host.dispatch(record.cycle, &record.repo, &file));
+        let launched = write_prompt(store, record.cycle, prompt).and_then(|file| {
+            self.host
+                .dispatch(record.cycle, &record.repo, &record.loop_id, &file)
+        });
         match launched {
             Ok(launched) => {
                 if let Some(flight) = record.in_flight.last_mut() {
@@ -444,6 +530,16 @@ fn write_prompt(store: &Store, cycle: u64, prompt: &str) -> Result<PathBuf> {
     let file = store.dir().join(format!("prompt-{cycle}.md"));
     std::fs::write(&file, prompt).with_context(|| format!("Failed to write {}", file.display()))?;
     Ok(file)
+}
+
+fn is_in_flight(record: &Record, window: &str, loop_id: Option<&str>) -> bool {
+    loop_id.is_none_or(|id| id == record.loop_id)
+        && record.in_flight.iter().any(|f| f.window == window)
+}
+
+/// Whether the orchestrator in `window` holds one of the loop's slots.
+pub fn is_owned(record: &Record, window: &str, loop_id: Option<&str>) -> bool {
+    loop_id == Some(record.loop_id.as_str()) || is_in_flight(record, window, loop_id)
 }
 
 /// GitHub slugs are case-insensitive.

@@ -739,6 +739,7 @@ mod tests {
             config: ConfigSnapshot {
                 cycle_interval_secs: 600,
                 boundary_poll_secs: 1,
+                max_orchestrators: None,
             },
             cycle: 3,
             state: State::Running,
