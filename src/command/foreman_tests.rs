@@ -6,7 +6,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::command::foreman_policy::{Host, Launched, OrchestratorState};
-use crate::command::foreman_store::{Decision, InFlight, Lock};
+use crate::command::foreman_store::{Decision, InFlight, Lock, PolicyPause};
 
 const HOUR: u64 = 3600;
 const FAST: Duration = Duration::from_millis(5);
@@ -17,10 +17,15 @@ const IDLE: &str = r#"{"v":1,"action":"idle","reason":"backlog empty"}"#;
 struct FakeHost {
     prompts: Mutex<Vec<String>>,
     fails: bool,
+    /// The store to pause while the cycle looks at its orchestrators.
+    pauses: Option<Store>,
 }
 
 impl Host for FakeHost {
     fn state(&self, _: &InFlight) -> Result<OrchestratorState> {
+        if let Some(store) = &self.pauses {
+            pause(store)?;
+        }
         Ok(OrchestratorState::Running)
     }
 
@@ -534,9 +539,13 @@ fn pause_until_sleeps_and_shows_in_status() {
 #[test]
 fn an_elapsed_policy_pause_makes_the_cycle_due() {
     let (_dir, store, _alive) = started();
-    let answer =
-        r#"{"v":1,"action":"pause_until","until":"2000-01-01T00:00:00Z","reason":"quota"}"#;
-    run_cycle(&store, &answering(answer), &FakeHost::default());
+    let mut slept = record(&store);
+    slept.repo = "/".into();
+    slept.paused_until = Some(PolicyPause {
+        until: "2000-01-01T00:00:00Z".to_string(),
+        reason: "quota".to_string(),
+    });
+    store.save(&slept).unwrap();
     let cycle = Cycle {
         policy: policy(&answering(IDLE), 30),
         host: &FakeHost::default(),
@@ -545,8 +554,37 @@ fn an_elapsed_policy_pause_makes_the_cycle_due() {
 
     boundary(&store, false, &cycle).unwrap();
 
-    assert_eq!(record(&store).cycle, 2);
+    assert_eq!(record(&store).cycle, 1);
     assert_eq!(record(&store).paused_until, None);
+}
+
+#[test]
+fn a_pause_until_a_past_time_waits_the_interval() {
+    let (_dir, store, _alive) = started();
+    let answer =
+        r#"{"v":1,"action":"pause_until","until":"2000-01-01T00:00:00Z","reason":"quota"}"#;
+
+    let next_in = run_cycle(&store, &answering(answer), &FakeHost::default());
+
+    assert_eq!(next_in, Duration::from_secs(HOUR));
+    assert_eq!(record(&store).paused_until, None);
+    assert_eq!(last(&store).action, Action::PauseUntil);
+}
+
+#[test]
+fn a_pick_made_while_foreman_was_paused_is_refused() {
+    let (_dir, store, _alive) = started();
+    run_cycle(&store, &dispatch("o/r#1"), &FakeHost::default());
+    let host = FakeHost {
+        pauses: Some(Store::at(store.dir().to_path_buf())),
+        ..FakeHost::default()
+    };
+
+    run_cycle(&store, &dispatch("o/r#2"), &host);
+
+    assert!(host.prompts.lock().unwrap().is_empty());
+    let reason = last(&store).reason;
+    assert!(reason.contains("paused during the cycle"), "{reason}");
 }
 
 #[test]

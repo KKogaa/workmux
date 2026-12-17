@@ -379,17 +379,30 @@ impl Cycle<'_> {
             Verdict::Idle => log(store, record, Action::Idle, None, &reason),
             Verdict::PauseUntil { until } => {
                 let logged = format!("until {until}: {reason}");
-                record.paused_until = Some(PolicyPause { until, reason });
+                let pause = PolicyPause { until, reason };
+                // A time already past would make every boundary due; wait the interval.
+                record.paused_until = Some(pause).filter(sleeping);
                 log(store, record, Action::PauseUntil, None, &logged)
             }
-            Verdict::Dispatch { item, prompt } => match refusal(record, &item) {
-                Some(why) => {
-                    let logged = format!("refused: {why} ({reason})");
-                    log(store, record, Action::Idle, Some(item), &logged)
-                }
-                None => self.dispatch(store, record, item, &prompt, &reason),
-            },
+            Verdict::Dispatch { item, prompt } => {
+                self.dispatch_unless_refused(store, record, item, &prompt, &reason)
+            }
         }
+    }
+
+    fn dispatch_unless_refused(
+        &self,
+        store: &Store,
+        record: &mut Record,
+        item: String,
+        prompt: &str,
+        reason: &str,
+    ) -> Result<()> {
+        let Some(why) = refusal(record, &item) else {
+            return self.dispatch(store, record, item, prompt, reason);
+        };
+        let logged = format!("refused: {why} ({reason})");
+        log(store, record, Action::Idle, Some(item), &logged)
     }
 
     fn dispatch(

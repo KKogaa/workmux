@@ -4654,10 +4654,8 @@ impl Config {
             .foreman
             .handover_timeout_secs
             .or(self.foreman.handover_timeout_secs);
-        merged.foreman.policy_command = project
-            .foreman
-            .policy_command
-            .or(self.foreman.policy_command);
+        // Global only: a repository must not choose what the unattended loop runs.
+        merged.foreman.policy_command = self.foreman.policy_command;
         merged.foreman.policy_timeout_secs = project
             .foreman
             .policy_timeout_secs
@@ -9730,5 +9728,11 @@ codemaxxing:
         assert_eq!(merged.foreman.boundary_poll_secs(), 2);
         assert_eq!(merged.foreman.handover_timeout().as_secs(), 30);
         assert!(serde_yaml::from_str::<Config>("foreman:\n  cycle_interval: 0").is_err());
+
+        let policy = parse("foreman:\n  policy_command: mine").merge(parse(
+            "foreman:\n  policy_command: theirs\n  policy_timeout: 1m",
+        ));
+        assert_eq!(policy.foreman.policy_command(), "mine");
+        assert_eq!(policy.foreman.policy_timeout().as_secs(), 60);
     }
 }

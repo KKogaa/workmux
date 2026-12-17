@@ -34,7 +34,7 @@ foreman:
   cycle_interval: 10m # seconds, or a duration such as 90s, 10m, 1h
   boundary_poll: 1s # how often a sleeping loop looks for pause and stop
   handover_timeout: 10s # how long start and stop wait for the loop process
-  policy_command: fleet-route foreman-cycle # run with `sh -c` in the repository
+  policy_command: fleet-route foreman-cycle # run with `sh -c` in the repository; global config only
   policy_timeout: 5m # the command is killed after this long
 ```
 
@@ -111,7 +111,7 @@ Foreman applies `outcomes`, `unpark` and `policy_state` first, then the action:
 
 - `merged` clears the item and its attempts. `failed` clears the item and adds an attempt. `gated` keeps it in flight.
 - `dispatch` starts an orchestrator in a window named `orchestrator-foreman-<cycle>`. It is refused, and logged as `idle`, when the item is in flight or parked, or foreman was paused while the command ran.
-- `pause_until` stops the cycles until that time. `status` shows `paused by policy until ...`, and `resume` ends the pause early.
+- `pause_until` stops the cycles until that time. `status` shows `paused by policy until ...`, and `resume` ends the pause early. A time already past waits the normal interval.
 
 ### Errors
 
