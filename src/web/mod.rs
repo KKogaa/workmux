@@ -5,6 +5,7 @@ mod daemon;
 mod foreman;
 mod http;
 mod qr;
+mod reflow;
 mod server;
 mod settings;
 mod state;

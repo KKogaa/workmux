@@ -1,0 +1,9 @@
+$ ls -l
+total 12
+-rw-r--r-- 1 user user  120 Dec 17 10:00 Cargo.toml
+-rw-r--r-- 1 user user 4096 Dec 17 10:01 README.md
+drwxr-xr-x 2 user user 4096 Dec 17 10:02 src
+$ cargo build
+   Compiling workmux v0.1.0 (/home/user/workmux)
+    Finished dev profile [unoptimized + debuginfo] target(s) in 4.21s
+$ 

@@ -1684,6 +1684,21 @@ impl Multiplexer for TmuxBackend {
             .ok()
     }
 
+    fn capture_pane_joined(&self, pane_id: &str, lines: u16) -> Option<String> {
+        let start_line = format!("-{}", lines);
+        self.tmux_query(&[
+            "capture-pane",
+            "-p",
+            "-e",
+            "-J",
+            "-S",
+            &start_line,
+            "-t",
+            pane_id,
+        ])
+        .ok()
+    }
+
     // === Text I/O ===
 
     fn send_text_fragment(&self, pane_id: &str, text: &str) -> Result<()> {

@@ -1,0 +1,9 @@
+✦ I will read the configuration first, then trace where the web panel
+  asks tmux for the pane so I can see why words are cut in the middle.
+
+ 1. Read src/web/agents.rs
+ 2. Read src/multiplexer/tmux.rs
+
+╭──────────────────────────────────────────────────────────────────╮
+│ > Type your message or @path/to/file                             │
+╰──────────────────────────────────────────────────────────────────╯
