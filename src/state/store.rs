@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, anyhow};
 use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
@@ -1141,6 +1141,28 @@ impl StateStore {
         let path = self.settings_path();
         let content = serde_json::to_string_pretty(settings)?;
         write_atomic(&path, content.as_bytes())
+    }
+
+    pub(crate) fn codemaxxing_path(&self) -> PathBuf {
+        self.base_path.join("codemaxxing.json")
+    }
+
+    pub fn codemaxxing_overrides(&self) -> Result<BTreeMap<PathBuf, bool>> {
+        let path = self.codemaxxing_path();
+        match fs::read_to_string(&path) {
+            Ok(content) => serde_json::from_str(&content)
+                .with_context(|| format!("Failed to parse {}", path.display())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(e).with_context(|| format!("Failed to read {}", path.display())),
+        }
+    }
+
+    pub fn set_codemaxxing_override(&self, project_root: PathBuf, enabled: bool) -> Result<()> {
+        let _lock = AgentStateLock::acquire(&self.base_path)?;
+        let mut overrides = self.codemaxxing_overrides()?;
+        overrides.insert(project_root, enabled);
+        let content = serde_json::to_string_pretty(&overrides)?;
+        write_atomic(&self.codemaxxing_path(), content.as_bytes())
     }
 
     // ── Container state management ──────────────────────────────────────────

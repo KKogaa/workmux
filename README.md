@@ -2492,18 +2492,25 @@ setup, configuration, and security details.
 
 Codemaxxing mode is **off by default**. It is per-project unless you turn it on
 globally (see [Enabling globally](#enabling-globally)). The project setting is
-always read from, and written to, the **main worktree's** `.workmux.yaml`, even
-when you run the command or press `C` from a linked worktree.
+shared by every worktree of the project, wherever you run the command or press
+`C`.
 
 ### Enabling per project
 
-Toggle it from the CLI without hand-editing `.workmux.yaml`:
+Toggle it from the CLI:
 
 ```bash
-workmux codemaxxing on      # persists codemaxxing: true in .workmux.yaml
-workmux codemaxxing off     # persists codemaxxing: false in .workmux.yaml
-workmux codemaxxing status  # check current project setting
+workmux codemaxxing on      # enable for this project
+workmux codemaxxing off     # disable for this project
+workmux codemaxxing status  # show the setting and where it comes from
 ```
+
+Toggles are stored in `$XDG_STATE_HOME/workmux/codemaxxing.json` (default
+`~/.local/state/workmux/`), keyed by the main worktree root, so they never modify
+tracked files. To share the setting with a team, commit `codemaxxing: true` to
+`.workmux.yaml`. It is read from the **main worktree's** copy, and a local toggle
+takes precedence over it. If the state file is unreadable, project codemaxxing is
+off until you fix or delete the file.
 
 Or press `C` in `workmux dashboard` (on the Agents or Worktrees tab) to toggle
 it for the selected project — or for an orchestrator when its header row is

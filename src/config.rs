@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use tracing::debug;
 
+use crate::state::StateStore;
 use crate::util::{PROJECT_PLACEHOLDER, expand_project_placeholder};
 use crate::{cmd, git, nerdfont};
 use which::{which, which_in};
@@ -3390,10 +3391,48 @@ pub fn find_project_config(start_dir: &Path) -> anyhow::Result<Option<ConfigLoca
     }
 }
 
+fn project_root_of_common_dir(common_dir: &Path) -> PathBuf {
+    let common_dir = common_dir
+        .canonicalize()
+        .unwrap_or_else(|_| common_dir.to_path_buf());
+    match common_dir.parent() {
+        Some(parent) if common_dir.ends_with(".git") => parent.to_path_buf(),
+        _ => common_dir,
+    }
+}
+
+fn codemaxxing_project_root(dir: &Path) -> anyhow::Result<PathBuf> {
+    git::get_git_common_dir_in(Some(dir)).map(|common| project_root_of_common_dir(&common))
+}
+
+fn local_codemaxxing(store: &StateStore, dir: &Path) -> Option<bool> {
+    let overrides = match store.codemaxxing_overrides() {
+        Ok(overrides) => overrides,
+        Err(error) => {
+            tracing::warn!(%error, "unreadable codemaxxing state; codemaxxing is off");
+            return Some(false);
+        }
+    };
+    if overrides.is_empty() {
+        return None;
+    }
+    overrides.get(&codemaxxing_project_root(dir).ok()?).copied()
+}
+
 pub fn try_project_codemaxxing_enabled(
     start_dir: &Path,
 ) -> anyhow::Result<(bool, Option<PathBuf>)> {
-    let path = project_codemaxxing_path(start_dir)?;
+    codemaxxing_enabled_in(&StateStore::open_read_only()?, start_dir)
+}
+
+fn codemaxxing_enabled_in(
+    store: &StateStore,
+    start_dir: &Path,
+) -> anyhow::Result<(bool, Option<PathBuf>)> {
+    if let Some(enabled) = local_codemaxxing(store, start_dir) {
+        return Ok((enabled, Some(store.codemaxxing_path())));
+    }
+    let path = main_worktree_codemaxxing_config_path(start_dir)?;
     if !path.is_file() {
         return Ok((false, None));
     }
@@ -3408,7 +3447,7 @@ pub fn codemaxxing_accept(start_dir: &Path) -> anyhow::Result<Vec<String>> {
 }
 
 fn accept_with_global(global: Option<Config>, start_dir: &Path) -> anyhow::Result<Vec<String>> {
-    let project = match project_codemaxxing_path(start_dir) {
+    let project = match main_worktree_codemaxxing_config_path(start_dir) {
         Ok(path) => Config::load_from_path(&path)?,
         Err(_) => None,
     };
@@ -3421,7 +3460,13 @@ fn accept_with_global(global: Option<Config>, start_dir: &Path) -> anyhow::Resul
 }
 
 pub fn project_codemaxxing_enabled(start_dir: &Path) -> bool {
-    project_codemaxxing_path(start_dir).is_ok_and(|path| read_enabled_switch_only(&path))
+    StateStore::open_read_only()
+        .ok()
+        .and_then(|store| local_codemaxxing(&store, start_dir))
+        .unwrap_or_else(|| {
+            main_worktree_codemaxxing_config_path(start_dir)
+                .is_ok_and(|path| read_enabled_switch_only(&path))
+        })
 }
 
 fn read_enabled_switch_only(path: &Path) -> bool {
@@ -3439,7 +3484,7 @@ fn read_enabled_switch_only(path: &Path) -> bool {
 pub fn codemaxxing_deny_rules(start_dir: &Path) -> anyhow::Result<Vec<DenyRule>> {
     let global = Config::load_global()?;
     let project = match git::get_repo_root_for(start_dir) {
-        Ok(_) => Config::load_from_path(&project_codemaxxing_path(start_dir)?)?,
+        Ok(_) => Config::load_from_path(&main_worktree_codemaxxing_config_path(start_dir)?)?,
         Err(_) => None,
     };
     Ok([global, project]
@@ -3484,9 +3529,20 @@ fn merge_codemaxxing(
     })
 }
 
-/// Fast, subprocess-free check of `.workmux.yaml`/`.workmux.yml` directly in
-/// a known project/worktree directory (for UI refresh loops).
-pub fn project_codemaxxing_in_dir(dir: &Path) -> bool {
+pub fn project_codemaxxing_cached(
+    overrides: &BTreeMap<PathBuf, bool>,
+    dir: &Path,
+    common_dir: Option<&Path>,
+) -> bool {
+    let key = common_dir
+        .map(project_root_of_common_dir)
+        .unwrap_or_else(|| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()));
+    overrides.get(&key).copied().unwrap_or_else(|| {
+        codemaxxing_in_config_dir(common_dir.and_then(Path::parent).unwrap_or(dir))
+    })
+}
+
+fn codemaxxing_in_config_dir(dir: &Path) -> bool {
     for name in [".workmux.yaml", ".workmux.yml"] {
         let candidate = dir.join(name);
         if candidate.is_file() {
@@ -3500,9 +3556,18 @@ pub fn project_codemaxxing_in_dir(dir: &Path) -> bool {
 }
 
 pub fn set_project_codemaxxing(start_dir: &Path, enabled: bool) -> anyhow::Result<PathBuf> {
-    let path = project_codemaxxing_path(start_dir)?;
-    write_codemaxxing(&path, enabled)?;
-    Ok(path)
+    set_codemaxxing_in(&StateStore::new()?, start_dir, enabled)
+}
+
+fn set_codemaxxing_in(
+    store: &StateStore,
+    start_dir: &Path,
+    enabled: bool,
+) -> anyhow::Result<PathBuf> {
+    let root = codemaxxing_project_root(start_dir)
+        .context("Not inside a git repository; cannot set codemaxxing")?;
+    store.set_codemaxxing_override(root, enabled)?;
+    Ok(store.codemaxxing_path())
 }
 
 fn write_codemaxxing(path: &Path, enabled: bool) -> anyhow::Result<()> {
@@ -3525,9 +3590,7 @@ fn write_codemaxxing(path: &Path, enabled: bool) -> anyhow::Result<()> {
         .with_context(|| format!("Failed to write {}", path.display()))
 }
 
-/// Codemaxxing lives in the main worktree's config: linked worktrees carry
-/// their own tracked copy, which must never be the one that is read or written.
-pub(crate) fn project_codemaxxing_path(start_dir: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn main_worktree_codemaxxing_config_path(start_dir: &Path) -> anyhow::Result<PathBuf> {
     let main = git::get_main_worktree_root_in(Some(start_dir))
         .or_else(|_| git::get_repo_root_for(start_dir))
         .context("Not inside a git repository; cannot locate a project .workmux.yaml")?;
@@ -4070,12 +4133,20 @@ impl Config {
             .or_else(|| git::get_repo_root_for(start_dir).ok())
             .unwrap_or_else(|| start_dir.to_path_buf());
 
+        let global_on = global_config.is_codemaxxing();
         let mut config = Self::merge_and_apply_defaults(
             global_config,
             project_config,
             cli_agent,
             &defaults_root,
         )?;
+
+        if !global_on
+            && let Ok(store) = StateStore::open_read_only()
+            && let Some(enabled) = local_codemaxxing(&store, start_dir)
+        {
+            config.codemaxxing.get_or_insert_default().enabled = Some(enabled);
+        }
 
         // Resolve `{project}` consistently so every worktree of a
         // repository resolves the same prefix, whatever directory it runs from.
@@ -9656,25 +9727,6 @@ orchestrator:
         );
     }
 
-    #[test]
-    fn set_project_codemaxxing_round_trips_in_git_repo() {
-        let dir = tempfile::tempdir().unwrap();
-        crate::cmd::Cmd::new("git")
-            .workdir(dir.path())
-            .args(&["init", "-b", "main"])
-            .run()
-            .unwrap();
-
-        assert!(!super::project_codemaxxing_enabled(dir.path()));
-
-        let path = super::set_project_codemaxxing(dir.path(), true).unwrap();
-        assert_eq!(path.file_name().unwrap(), ".workmux.yaml");
-        assert!(super::project_codemaxxing_enabled(dir.path()));
-
-        super::set_project_codemaxxing(dir.path(), false).unwrap();
-        assert!(!super::project_codemaxxing_enabled(dir.path()));
-    }
-
     fn git_in(dir: &std::path::Path, args: &[&str]) {
         crate::cmd::Cmd::new("git")
             .workdir(dir)
@@ -9683,46 +9735,103 @@ orchestrator:
             .unwrap();
     }
 
-    #[test]
-    fn project_codemaxxing_targets_main_worktree_copy() {
-        let tmp = tempfile::tempdir().unwrap();
-        let main = tmp.path().join("main");
-        let linked = tmp.path().join("linked");
+    fn codemaxxing_project(
+        yaml: &str,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        crate::state::StateStore,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main");
+        let linked = dir.path().join("linked");
         std::fs::create_dir_all(main.join("backend")).unwrap();
+        std::fs::write(main.join(".workmux.yaml"), yaml).unwrap();
+        std::fs::write(main.join("backend/.workmux.yaml"), yaml).unwrap();
         git_in(&main, &["init", "-b", "main"]);
         git_in(&main, &["config", "user.email", "t@example.com"]);
         git_in(&main, &["config", "user.name", "t"]);
-        std::fs::write(main.join(".workmux.yaml"), "agent: claude\n").unwrap();
-        std::fs::write(main.join("backend/.workmux.yaml"), "agent: claude\n").unwrap();
         git_in(&main, &["add", "."]);
         git_in(&main, &["commit", "-m", "init"]);
-        git_in(
-            &main,
-            &["worktree", "add", linked.to_str().unwrap(), "-b", "wt"],
-        );
+        git_in(&main, &["worktree", "add", "../linked", "-b", "wt"]);
+        let store = crate::state::StateStore::with_path(dir.path().join("state")).unwrap();
+        (dir, main, linked, store)
+    }
 
-        let path = super::set_project_codemaxxing(&linked, true).unwrap();
+    fn porcelain(dir: &std::path::Path) -> String {
+        crate::cmd::Cmd::new("git")
+            .workdir(dir)
+            .args(&["status", "--porcelain"])
+            .run_and_capture_stdout()
+            .unwrap()
+    }
+
+    #[test]
+    fn codemaxxing_toggle_applies_to_every_worktree_and_leaves_git_clean() {
+        let (_dir, main, linked, store) = codemaxxing_project("agent: claude\n");
+
+        for enabled in [true, false] {
+            super::set_codemaxxing_in(&store, &linked.join("backend"), enabled).unwrap();
+            for checkout in [&main, &linked, &main.join("backend")] {
+                let (actual, source) = super::codemaxxing_enabled_in(&store, checkout).unwrap();
+                assert_eq!(actual, enabled);
+                assert_eq!(source, Some(store.codemaxxing_path()));
+                assert_eq!(porcelain(checkout), "");
+            }
+        }
+    }
+
+    #[test]
+    fn committed_codemaxxing_setting_applies_until_toggled_locally() {
+        let (_dir, main, linked, store) = codemaxxing_project("codemaxxing: true\n");
+        let common_dir = main.join(".git");
+        let cached = || {
+            super::project_codemaxxing_cached(
+                &store.codemaxxing_overrides().unwrap(),
+                &linked,
+                Some(&common_dir),
+            )
+        };
+
+        assert!(super::codemaxxing_enabled_in(&store, &linked).unwrap().0);
+        assert!(cached());
+
+        super::set_codemaxxing_in(&store, &main, false).unwrap();
+        assert!(!super::codemaxxing_enabled_in(&store, &linked).unwrap().0);
+        assert!(!cached());
+    }
+
+    #[test]
+    fn committed_codemaxxing_setting_is_read_from_the_main_worktree() {
+        let (_dir, main, linked, store) = codemaxxing_project("agent: claude\n");
+        std::fs::write(linked.join(".workmux.yaml"), "codemaxxing: true\n").unwrap();
+
+        let (enabled, source) = super::codemaxxing_enabled_in(&store, &linked).unwrap();
+
+        assert!(!enabled);
         assert_eq!(
-            path.canonicalize().unwrap(),
+            source.unwrap().canonicalize().unwrap(),
             main.join(".workmux.yaml").canonicalize().unwrap()
         );
-        assert_eq!(
-            std::fs::read_to_string(linked.join(".workmux.yaml")).unwrap(),
-            "agent: claude\n"
-        );
-        assert!(super::project_codemaxxing_enabled(&linked));
-        assert!(super::try_project_codemaxxing_enabled(&linked).unwrap().0);
+    }
 
-        let nested = linked.join("backend");
-        let path = super::set_project_codemaxxing(&nested, true).unwrap();
-        assert_eq!(
-            path.canonicalize().unwrap(),
-            main.join("backend/.workmux.yaml").canonicalize().unwrap()
-        );
-        assert_eq!(
-            std::fs::read_to_string(linked.join("backend/.workmux.yaml")).unwrap(),
-            "agent: claude\n"
-        );
+    #[test]
+    fn unreadable_codemaxxing_state_fails_safe_to_off() {
+        let (_dir, _main, linked, store) = codemaxxing_project("codemaxxing: true\n");
+        std::fs::write(store.codemaxxing_path(), "not json").unwrap();
+
+        assert!(!super::codemaxxing_enabled_in(&store, &linked).unwrap().0);
+        assert!(super::set_codemaxxing_in(&store, &linked, true).is_err());
+    }
+
+    #[test]
+    fn codemaxxing_cannot_be_set_outside_a_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".git"), "gitdir: missing\n").unwrap();
+        let store = crate::state::StateStore::with_path(dir.path().join("state")).unwrap();
+
+        assert!(super::set_codemaxxing_in(&store, dir.path(), true).is_err());
     }
 
     #[test]
