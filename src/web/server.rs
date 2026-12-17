@@ -754,6 +754,7 @@ mod tests {
             }),
             policy_state: Default::default(),
             attempts: Default::default(),
+            breaker: Default::default(),
             parked: vec!["o/r#7".to_string()],
             in_flight: vec![InFlight {
                 item: "o/r#8".to_string(),

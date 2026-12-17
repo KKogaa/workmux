@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 
 use crate::command::codemaxxing;
+use crate::command::foreman_breaker;
 use crate::command::foreman_policy::{self, Cycle, MuxHost, Policy};
 use crate::command::foreman_store::{
     Action, ConfigSnapshot, Record, SCHEMA_VERSION, State, Store, Window, now,
@@ -38,6 +39,11 @@ pub enum ForemanAction {
     Pause,
     /// Undo `pause`
     Resume,
+    /// Reset a parked item's attempts so that it can be dispatched again
+    Unpark {
+        /// The item, as owner/repo#n
+        item: String,
+    },
     /// End the loop and close its window; orchestrators and workers keep running
     Stop,
     /// The loop process inside the foreman window
@@ -52,6 +58,7 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         let config = Config::load(None)?;
         let cycle = Cycle {
             policy: Policy::new(&config.foreman),
+            breaker: config.foreman.breaker.clone(),
             host: &MuxHost {
                 repo: record.repo.clone(),
             },
@@ -67,6 +74,7 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         ForemanAction::Status => status(&store, &repo)?,
         ForemanAction::Pause => pause(&store)?,
         ForemanAction::Resume => resume(&store)?,
+        ForemanAction::Unpark { item } => unpark(&store, &item)?,
         ForemanAction::Stop => stop(&store, &Config::load(None)?.foreman)?,
         ForemanAction::Run { .. } => bail!("handled above"),
     };
@@ -154,6 +162,7 @@ fn start(
     record.cycle = record.cycle.max(logged);
     if record.state == State::Stopped {
         record.state = State::Running;
+        record.breaker.failure_streak = 0;
     }
     record.window = None;
     let reason = if recovered {
@@ -208,6 +217,7 @@ fn new_record(request: &StartRequest<'_>) -> Result<Record> {
         attempts: Default::default(),
         parked: Vec::new(),
         in_flight: Vec::new(),
+        breaker: Default::default(),
         paused_until: None,
         policy_errors: 0,
     })
@@ -331,6 +341,9 @@ pub(crate) fn resume(store: &Store) -> Result<String> {
         if record.state != State::Paused && !(record.state == State::Running && sleeping) {
             bail!("foreman is not paused");
         }
+        if record.state == State::Paused {
+            record.breaker.failure_streak = 0;
+        }
         record.state = State::Running;
         record.paused_at = None;
         record.paused_until = None;
@@ -341,6 +354,16 @@ pub(crate) fn resume(store: &Store) -> Result<String> {
         } else {
             "foreman resumed, but its loop is not running; run `workmux foreman start`".to_string()
         })
+    })
+}
+
+fn unpark(store: &Store, item: &str) -> Result<String> {
+    update(store, |record| {
+        if !foreman_breaker::unpark_and_release(record, item) {
+            bail!("{item} is not parked");
+        }
+        store.save(record)?;
+        Ok(format!("unparked {item}"))
     })
 }
 

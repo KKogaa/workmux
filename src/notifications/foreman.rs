@@ -125,7 +125,11 @@ impl ForemanNotifier {
             return None;
         }
         let window = self.window_start(parse_time(&decision.time)?).ok()?;
-        let item = decision.item.clone().unwrap_or_default();
+        let item = match &decision.item {
+            Some(item) => item.clone(),
+            None if decision.reason == "breaker" => decision.reason.clone(),
+            None => String::new(),
+        };
         let message = match &decision.item {
             Some(item) => format!("{item}: {}", decision.reason),
             None => decision.reason.clone(),

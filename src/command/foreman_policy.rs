@@ -18,11 +18,12 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use wait_timeout::ChildExt;
 
+use crate::command::foreman_breaker::{self, same_item};
 use crate::command::foreman_store::{
     Action, InFlight, PolicyPause, Record, SCHEMA_VERSION, State, Store, now,
 };
-use crate::command::orchestrator;
-use crate::config::{Config, ForemanConfig};
+use crate::command::{orchestrator, orchestrator_lifecycle};
+use crate::config::{BreakerConfig, Config, ForemanConfig};
 use crate::costs;
 use crate::multiplexer::{AgentStatus, Multiplexer, create_backend, detect_backend};
 use crate::state::StateStore;
@@ -66,6 +67,8 @@ pub trait Host {
         loop_id: &str,
         prompt_file: &Path,
     ) -> Result<Launched>;
+    /// Close the loop's orchestrator of `orchestrator` if it still runs; its workers keep running.
+    fn close(&self, orchestrator: &InFlight, loop_id: &str) -> Result<()>;
 }
 
 pub struct MuxHost {
@@ -109,6 +112,19 @@ impl Host for MuxHost {
                 window: live.window_name,
             })
             .collect())
+    }
+
+    fn close(&self, orchestrator: &InFlight, loop_id: &str) -> Result<()> {
+        let mux = create_backend(detect_backend());
+        let panes = mux.get_all_live_pane_info()?;
+        let pane_id = &orchestrator.pane_id;
+        let same_window = panes
+            .get(pane_id)
+            .is_some_and(|pane| pane.window.as_deref() == Some(orchestrator.window.as_str()));
+        if same_window && mux.pane_foreman_loop(pane_id).as_deref() == Some(loop_id) {
+            orchestrator_lifecycle::kill(mux.as_ref(), &StateStore::new()?, pane_id)?;
+        }
+        Ok(())
     }
 
     fn max_orchestrators(&self) -> Result<usize> {
@@ -362,6 +378,7 @@ fn tail(stderr: &mut File) -> Result<String> {
 
 pub struct Cycle<'a> {
     pub policy: Policy,
+    pub breaker: BreakerConfig,
     pub host: &'a dyn Host,
     pub poll: Duration,
 }
@@ -453,14 +470,21 @@ impl Cycle<'_> {
             .iter()
             .filter_map(|outcome| record_outcome(record, outcome))
             .collect();
+        for outcome in answer
+            .outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome.result, OutcomeResult::Gated))
+        {
+            self.park_gated(store, record, outcome)?;
+        }
+        for item in &answer.unpark {
+            foreman_breaker::unpark_and_release(record, item);
+        }
         tracked
             .iter()
             .filter(|flight| !record.in_flight.contains(flight))
             .for_each(|flight| self.host.release(flight));
-        for item in &answer.unpark {
-            record.parked.retain(|parked| !same_item(parked, item));
-            record.attempts.retain(|tried, _| !same_item(tried, item));
-        }
+        foreman_breaker::trip(store, record, &self.breaker)?;
         if let Some(policy_state) = answer.policy_state {
             record.policy_state = policy_state;
         }
@@ -483,6 +507,33 @@ impl Cycle<'_> {
         }
     }
 
+    fn park_gated(&self, store: &Store, record: &mut Record, outcome: &Outcome) -> Result<()> {
+        let Some(position) = record
+            .in_flight
+            .iter()
+            .position(|f| same_item(&f.item, &outcome.item))
+        else {
+            return Ok(());
+        };
+        foreman_breaker::park_gated(store, record, &outcome.item, &outcome.detail)?;
+        match self
+            .host
+            .close(&record.in_flight[position], &record.loop_id)
+        {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let logged = format!("could not close the parked orchestrator: {error:#}");
+                log(
+                    store,
+                    record,
+                    Action::Idle,
+                    Some(outcome.item.clone()),
+                    &logged,
+                )
+            }
+        }
+    }
+
     fn dispatch_unless_refused(
         &self,
         store: &Store,
@@ -494,6 +545,9 @@ impl Cycle<'_> {
         if let Some(why) = refusal(record, &item) {
             let logged = format!("refused: {why} ({reason})");
             return log(store, record, Action::Idle, Some(item), &logged);
+        }
+        if foreman_breaker::parks_instead_of_dispatch(store, record, &self.breaker, &item)? {
+            return Ok(());
         }
         match self.held_by_cap(record) {
             Ok(None) => self.dispatch(store, record, item, prompt, reason),
@@ -574,26 +628,20 @@ pub fn is_owned(record: &Record, window: &str, loop_id: Option<&str>) -> bool {
     loop_id == Some(record.loop_id.as_str()) || is_in_flight(record, window, loop_id)
 }
 
-/// GitHub slugs are case-insensitive.
-fn same_item(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b)
-}
-
 fn refusal(record: &Record, item: &str) -> Option<String> {
     if record.state != State::Running {
         return Some("foreman was paused during the cycle".to_string());
     }
-    if record.in_flight.iter().any(|f| same_item(&f.item, item)) {
-        return Some(format!("{item} is already in flight"));
+    if foreman_breaker::is_parked(record, item) {
+        return Some(format!("{item} is parked"));
     }
     record
-        .parked
+        .in_flight
         .iter()
-        .any(|parked| same_item(parked, item))
-        .then(|| format!("{item} is parked"))
+        .any(|f| same_item(&f.item, item))
+        .then(|| format!("{item} is already in flight"))
 }
 
-/// Gated items stay in flight: they still wait on the human.
 fn record_outcome(record: &mut Record, outcome: &Outcome) -> Option<String> {
     let position = record
         .in_flight
@@ -602,12 +650,12 @@ fn record_outcome(record: &mut Record, outcome: &Outcome) -> Option<String> {
     let result = match outcome.result {
         OutcomeResult::Merged => {
             let flight = record.in_flight.remove(position);
-            record.attempts.remove(&flight.item);
+            foreman_breaker::merged(record, &flight.item);
             "merged"
         }
         OutcomeResult::Failed => {
             let flight = record.in_flight.remove(position);
-            *record.attempts.entry(flight.item).or_default() += 1;
+            foreman_breaker::failed(record, &flight.item, &outcome.detail);
             "failed"
         }
         OutcomeResult::Gated => "gated",
