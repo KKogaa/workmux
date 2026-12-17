@@ -118,12 +118,13 @@ pub fn collect_places(
         let seen = recency.entry((agent.session.clone(), root)).or_default();
         *seen = (*seen).max(agent.activity_ts().unwrap_or(0));
     }
-    for session in &sessions {
-        for orchestrator in running_orchestrators(&live, base, Some(session)) {
-            recency
-                .entry((session.to_string(), orchestrator.dir))
-                .or_default();
-        }
+    let running = sessions.iter().flat_map(|session| {
+        running_orchestrators(&live, base, Some(session))
+            .into_iter()
+            .map(move |orchestrator| (session.to_string(), orchestrator.dir))
+    });
+    for key in running {
+        recency.entry(key).or_default();
     }
     for (repo, session) in foremen {
         if let Some(session) = session.as_ref().filter(|s| sessions.contains(s.as_str())) {

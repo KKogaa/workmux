@@ -631,8 +631,8 @@ async function startOrchestrator() {
     $("start").close();
     location.hash = `agent=${encodeURIComponent(reply.pane_id)}`;
   } catch (error) {
-    $("start-error").textContent = error.message;
     showStartStep("choices");
+    $("start-error").textContent = error.message;
   } finally {
     $("start-go").disabled = false;
   }

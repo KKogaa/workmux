@@ -666,19 +666,18 @@ fn create_pane(mux: &dyn Multiplexer, window_name: &str, place: &Placement) -> R
             after_window: None,
         })
     };
-    let pane_id = match place.session {
-        Some(session_name) => {
-            let created = mux.create_window_in_session(CreateWindowInSessionParams {
-                session_name,
-                name: Some(window_name),
-                cwd: place.dir,
-            });
-            match place.strict {
-                true => created,
-                false => created.or_else(|_| in_cwd()),
-            }
-        }
-        None => in_cwd(),
+    let Some(session_name) = place.session else {
+        return in_cwd().context("Failed to create orchestrator window");
+    };
+    let created = mux.create_window_in_session(CreateWindowInSessionParams {
+        session_name,
+        name: Some(window_name),
+        cwd: place.dir,
+    });
+    let pane_id = if place.strict {
+        created
+    } else {
+        created.or_else(|_| in_cwd())
     };
     pane_id.context("Failed to create orchestrator window")
 }
