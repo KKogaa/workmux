@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::fmt;
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use tracing::debug;
 
@@ -59,6 +60,39 @@ pub const DEFAULT_FOREMAN_MAX_ORCHESTRATORS: usize = 1;
 pub const DEFAULT_FOREMAN_DIGEST_AT: &str = "07:30";
 pub const DEFAULT_FOREMAN_POLICY_COMMAND: &str = "fleet-route foreman-cycle";
 pub const DEFAULT_FOREMAN_POLICY_TIMEOUT_SECS: u64 = 5 * 60;
+pub const DEFAULT_FOREMAN_BREAKER_MAX_ATTEMPTS: u32 = 2;
+pub const DEFAULT_FOREMAN_BREAKER_LOOP_FAILURES: u32 = 3;
+
+#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
+pub struct BreakerConfig {
+    #[serde(default)]
+    pub max_attempts: Option<NonZeroU32>,
+
+    #[serde(default)]
+    pub loop_failures: Option<NonZeroU32>,
+}
+
+impl BreakerConfig {
+    pub fn max_attempts(&self) -> u32 {
+        self.max_attempts
+            .map_or(DEFAULT_FOREMAN_BREAKER_MAX_ATTEMPTS, NonZeroU32::get)
+    }
+
+    pub fn loop_failures(&self) -> u32 {
+        self.loop_failures
+            .map_or(DEFAULT_FOREMAN_BREAKER_LOOP_FAILURES, NonZeroU32::get)
+    }
+
+    fn tightened_by(&self, project: &Self) -> Self {
+        let lower = |global: u32, project: Option<NonZeroU32>| {
+            NonZeroU32::new(project.map_or(global, |value| value.get().min(global)))
+        };
+        Self {
+            max_attempts: lower(self.max_attempts(), project.max_attempts),
+            loop_failures: lower(self.loop_failures(), project.loop_failures),
+        }
+    }
+}
 
 #[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
 pub struct ForemanConfig {
@@ -98,6 +132,9 @@ pub struct ForemanConfig {
         deserialize_with = "deserialize_foreman_duration"
     )]
     pub policy_timeout_secs: Option<u64>,
+
+    #[serde(default)]
+    pub breaker: BreakerConfig,
 }
 
 fn parse_clock(value: &str) -> Option<time::Time> {
@@ -4709,6 +4746,7 @@ impl Config {
             .foreman
             .policy_timeout_secs
             .or(self.foreman.policy_timeout_secs);
+        merged.foreman.breaker = self.foreman.breaker.tightened_by(&project.foreman.breaker);
 
         // Global codemaxxing ON wins; otherwise the project decides.
         merged.codemaxxing = merge_codemaxxing(self.codemaxxing, project.codemaxxing);
@@ -9804,6 +9842,24 @@ codemaxxing:
         ));
         assert_eq!(policy.foreman.policy_command(), "mine");
         assert_eq!(policy.foreman.policy_timeout().as_secs(), 60);
+    }
+
+    #[test]
+    fn foreman_breaker_defaults_and_a_project_can_only_tighten_it() {
+        let parse = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
+        let limits = |global: &str, project: &str| {
+            let breaker = parse(global).merge(parse(project)).foreman.breaker;
+            (breaker.max_attempts(), breaker.loop_failures())
+        };
+        let loose = "foreman:\n  breaker:\n    max_attempts: 5\n    loop_failures: 9";
+        let tight = "foreman:\n  breaker:\n    max_attempts: 1\n    loop_failures: 2";
+
+        assert_eq!(limits("{}", "{}"), (2, 3));
+        assert_eq!(limits(loose, "{}"), (5, 9));
+        assert_eq!(limits("{}", loose), (2, 3));
+        assert_eq!(limits(loose, tight), (1, 2));
+        let zero = "foreman:\n  breaker:\n    max_attempts: 0";
+        assert!(serde_yaml::from_str::<Config>(zero).is_err());
     }
 
     #[test]

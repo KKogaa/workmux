@@ -10,6 +10,7 @@ workmux foreman start --objective "clear the P0 backlog"
 workmux foreman status
 workmux foreman pause
 workmux foreman resume
+workmux foreman unpark owner/repo#123
 workmux foreman stop
 ```
 
@@ -21,6 +22,7 @@ workmux foreman stop
 | `status` | Show the state, objective, cycle, window, state directory and last 5 decisions           |
 | `pause`  | Run no more cycles after the current one. Orchestrators keep running                     |
 | `resume` | Undo `pause`                                                                             |
+| `unpark` | Reset a [parked item](#circuit-breaker)'s attempts so that it can be dispatched again    |
 | `stop`   | End the loop at the next cycle boundary and close its window. Orchestrators keep running |
 
 `start` refuses when the loop is already running, when [`codemaxxing audit`](/guide/configuration/) finds an exposed item that is not accepted, or when the state directory is not writable.
@@ -37,6 +39,9 @@ foreman:
   handover_timeout: 10s # how long start and stop wait for the loop process
   policy_command: fleet-route foreman-cycle # run with `sh -c` in the repository; global config only
   policy_timeout: 5m # the command is killed after this long
+  breaker:
+    max_attempts: 2 # failed attempts before an item is parked
+    loop_failures: 3 # failed attempts in a row, with no merge, before foreman pauses
 ```
 
 `start` records `cycle_interval` and `boundary_poll`, so a change to them applies at the next `start` of a loop that is not running. The loop reads `policy_command` and `policy_timeout` when its process starts.
@@ -50,6 +55,17 @@ Dispatch uses the default harness, model and effort of `orchestrator`, always in
 Only orchestrators the loop started count, and their tmux window carries `@workmux_foreman_loop` with the loop id. One counts for as long as its agent runs, also after its turn ended or its item merged: close it with `workmux orchestrator kill <name>` to free the slot. Lowering the cap kills nothing.
 
 At the cap, a `dispatch` answer is logged as `at-cap` and nothing is spawned; the item is not recorded as in flight. With `max_orchestrators: 0` the policy still runs, and each `dispatch` answer is logged as `would-dispatch` with its item and reason.
+
+## Circuit breaker
+
+The breaker stops foreman from burning a night on work that goes nowhere. An attempt fails when the policy reports the item as `failed`, which includes a pull request closed without merging.
+
+- **An item out of attempts** (`breaker.max_attempts`, default 2): the next `dispatch` of it is refused, the item is parked and a `parked` line lists why each attempt failed.
+- **A `gated` item** (the worker hit a hard stop or waits for a human) is parked at once. It stays in flight, so a later `merged` outcome clears it. Once its orchestrator's turn has ended, foreman closes it, which frees its [cap](#orchestrator-cap) slot; the item's workers keep running. A later `gated` report closes one that was still working.
+- **A loop with no merges** (`breaker.loop_failures`, default 3): after that many failed attempts in a row, across items, foreman pauses itself and logs `paused` with reason `breaker`. A merge, `resume` of a paused loop, or `start` of a stopped one restarts the count.
+
+A parked item is listed in the policy's stdin under `parked`. `workmux foreman unpark <item>`, or `unpark` in the policy's answer, resets its attempts and releases it if it was still in flight.
+A project's `.workmux.yaml` can lower the two limits but not raise them. The loop reads them when its process starts.
 
 ## Policy command
 
@@ -118,8 +134,8 @@ Each cycle, foreman runs `foreman.policy_command` with one JSON object on stdin 
 
 Foreman applies `outcomes`, `unpark` and `policy_state` first, then the action:
 
-- `merged` clears the item and its attempts. `failed` clears the item and adds an attempt. `gated` keeps it in flight.
-- `dispatch` starts an orchestrator in a window named `orchestrator-foreman-<cycle>`. It is refused, and logged as `idle`, when the item is in flight or parked, or foreman was paused while the command ran.
+- `merged` clears the item and its attempts. `failed` clears the item and adds an attempt. `gated` keeps it in flight and parks it.
+- `dispatch` starts an orchestrator in a window named `orchestrator-foreman-<cycle>`. It is refused, and logged as `idle`, when the item is in flight or parked, or foreman was paused while the command ran or by the [breaker](#circuit-breaker). An item out of attempts is logged as `parked` instead.
 - `pause_until` stops the cycles until that time. `status` shows `paused by policy until ...`, and `resume` ends the pause early. A time already past waits the normal interval.
 
 ### Errors
@@ -179,12 +195,13 @@ Replaced atomically on every change.
 | `in_flight`     | array          | `item`, `window`, `pane_id`, `started_at` per dispatched item                                            |
 | `paused_until`  | object or null | `until` and `reason` of a policy pause                                                                   |
 | `policy_errors` | number         | Policy errors in a row                                                                                   |
+| `breaker`       | object         | `failures`: reasons per item; `failure_streak`: failed attempts since the last merge or resume           |
 
 `state` does not say whether the process is alive; the loop holds a lock on `loop.lock` in the same directory for as long as it runs.
 
 ### `decisions.jsonl`
 
-Append-only, one JSON object per line. Each cycle adds one line (and a `paused` line when the third policy error pauses foreman), and `start`, `resume`, `pause` and `stop` add one each. Lines are never rewritten. Skip a line that does not parse: a crash can leave one incomplete.
+Append-only, one JSON object per line. Each cycle adds one line (and a `paused` line when the third policy error or the breaker pauses foreman, and a `parked` line for each newly gated item), and `start`, `resume`, `pause` and `stop` add one each. Lines are never rewritten. Skip a line that does not parse: a crash can leave one incomplete.
 
 ```json
 {
@@ -206,4 +223,4 @@ Append-only, one JSON object per line. Each cycle adds one line (and a `paused` 
 | `item`   | Work item (`owner/repo#n`) or `null` |
 | `reason` | Short text                           |
 
-Actions: `start` (also used by `resume`), `tick`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `revived`, `paused`, `stopped`. This version writes `start`, `dispatch`, `idle`, `pause_until`, `at-cap`, `would-dispatch`, `policy-error`, `paused` and `stopped`; older logs also contain `tick`.
+Actions: `start` (also used by `resume`), `tick`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `revived`, `paused`, `stopped`. This version writes `start`, `dispatch`, `idle`, `pause_until`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `paused` and `stopped`; older logs also contain `tick`.

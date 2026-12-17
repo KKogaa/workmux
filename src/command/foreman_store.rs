@@ -123,6 +123,14 @@ pub struct PolicyPause {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Breaker {
+    #[serde(default)]
+    pub failures: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub failure_streak: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub v: u32,
@@ -145,6 +153,8 @@ pub struct Record {
     pub parked: Vec<String>,
     #[serde(default)]
     pub in_flight: Vec<InFlight>,
+    #[serde(default)]
+    pub breaker: Breaker,
     #[serde(default)]
     pub paused_until: Option<PolicyPause>,
     /// Policy errors in a row.

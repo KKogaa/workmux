@@ -19,6 +19,7 @@ struct FakeHost {
     fails: bool,
     /// The store to pause while the cycle looks at its orchestrators.
     pauses: Option<Store>,
+    done: bool,
     released: Mutex<Vec<String>>,
     running: Mutex<Vec<Running>>,
     cap: Option<usize>,
@@ -30,7 +31,11 @@ impl Host for FakeHost {
         if let Some(store) = &self.pauses {
             pause(store)?;
         }
-        Ok(OrchestratorState::Running)
+        Ok(if self.done {
+            OrchestratorState::Done
+        } else {
+            OrchestratorState::Running
+        })
     }
 
     fn release(&self, orchestrator: &InFlight) {
@@ -76,6 +81,14 @@ impl Host for FakeHost {
             pane_id: "%9".to_string(),
         })
     }
+
+    fn close(&self, orchestrator: &InFlight, _: &str) -> Result<()> {
+        self.running
+            .lock()
+            .unwrap()
+            .retain(|live| live.window != orchestrator.window);
+        Ok(())
+    }
 }
 
 fn running(window: &str, loop_id: Option<&str>) -> Running {
@@ -112,6 +125,7 @@ fn run_cycle(store: &Store, command: &str, host: &FakeHost) -> Duration {
     store.save(&moved).unwrap();
     let cycle = Cycle {
         policy: policy(command, 30),
+        breaker: Default::default(),
         host,
         poll: FAST,
     };
@@ -194,6 +208,7 @@ fn start_loop(store: &Store) -> JoinHandle<Result<()>> {
             handle = Some(thread::spawn(move || {
                 let cycle = Cycle {
                     policy: policy(&answering(IDLE), 30),
+                    breaker: Default::default(),
                     host: &FakeHost::default(),
                     poll: FAST,
                 };
@@ -683,7 +698,7 @@ fn outcomes_unpark_and_policy_state_are_recorded() {
         record.attempts.into_iter().collect::<Vec<_>>(),
         [("o/r#2".to_string(), 1)]
     );
-    assert!(record.parked.is_empty());
+    assert_eq!(record.parked, ["o/r#3"]);
     assert_eq!(record.policy_state["seen"], 1);
     let reason = last(&store).reason;
     assert!(reason.contains("o/r#1 merged (PR 5)"), "{reason}");
@@ -725,6 +740,7 @@ fn an_elapsed_policy_pause_makes_the_cycle_due() {
     store.save(&slept).unwrap();
     let cycle = Cycle {
         policy: policy(&answering(IDLE), 30),
+        breaker: Default::default(),
         host: &FakeHost::default(),
         poll: FAST,
     };
@@ -803,6 +819,7 @@ fn a_slow_policy_is_killed_and_logged() {
     store.save(&moved).unwrap();
     let cycle = Cycle {
         policy: policy("sleep 30", 1),
+        breaker: Default::default(),
         host: &FakeHost::default(),
         poll: FAST,
     };
@@ -849,4 +866,178 @@ fn stop_interrupts_a_running_policy() {
     cycle.join().unwrap();
 
     assert_eq!(last(&store).action, Action::Stopped);
+}
+
+fn outcomes(entries: &[(&str, &str, &str)]) -> String {
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|(item, result, detail)| {
+            serde_json::json!({"item": item, "result": result, "detail": detail})
+        })
+        .collect();
+    let answer = serde_json::json!({"v":1,"action":"idle","reason":"r","outcomes":entries});
+    answering(&answer.to_string())
+}
+
+fn attempt(store: &Store, host: &FakeHost, item: &str, result: &str, detail: &str) {
+    run_cycle(store, &dispatch(item), host);
+    host.running.lock().unwrap().clear();
+    run_cycle(store, &outcomes(&[(item, result, detail)]), host);
+}
+
+#[test]
+fn an_item_out_of_attempts_is_parked_with_every_reason_instead_of_dispatched() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    attempt(&store, &host, "o/r#1", "failed", "PR #5 closed unmerged");
+    attempt(
+        &store,
+        &host,
+        "o/r#1",
+        "failed",
+        "the worker ended without a PR",
+    );
+
+    run_cycle(&store, &dispatch("O/R#1"), &host);
+
+    let decision = last(&store);
+    assert_eq!(decision.action, Action::Parked);
+    assert_eq!(decision.item.as_deref(), Some("O/R#1"));
+    assert_eq!(
+        decision.reason,
+        "2 failed attempts: [1] PR #5 closed unmerged; [2] the worker ended without a PR"
+    );
+    assert_eq!(record(&store).parked, ["O/R#1"]);
+    assert_eq!(record(&store).state, State::Running);
+    assert_eq!(host.prompts.lock().unwrap().len(), 2);
+
+    let seen = store.dir().join("stdin.json");
+    run_cycle(
+        &store,
+        &format!("cat > {}; {}", seen.display(), answering(IDLE)),
+        &host,
+    );
+    let input: serde_json::Value = serde_json::from_slice(&fs::read(seen).unwrap()).unwrap();
+    assert_eq!(input["parked"], serde_json::json!(["O/R#1"]));
+}
+
+#[test]
+fn a_gated_item_is_parked_once_and_the_loop_goes_on() {
+    let (_dir, store, _alive) = started();
+    let mut host = FakeHost::default();
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+    let gated = outcomes(&[("o/r#1", "gated", "asks a question")]);
+
+    run_cycle(&store, &gated, &host);
+    assert_eq!(host.running.lock().unwrap().len(), 1, "closed mid-turn");
+    host.done = true;
+    run_cycle(&store, &gated, &host);
+    run_cycle(&store, &dispatch("o/r#2"), &host);
+
+    let decisions = store.decisions().unwrap();
+    let parked: Vec<_> = decisions
+        .iter()
+        .filter(|d| d.action == Action::Parked)
+        .map(|d| (d.item.as_deref(), d.reason.as_str()))
+        .collect();
+    assert_eq!(parked, [(Some("o/r#1"), "gated: asks a question")]);
+    assert_eq!(record(&store).parked, ["o/r#1"]);
+    assert_eq!(last(&store).action, Action::Dispatch);
+
+    run_cycle(&store, &outcomes(&[("o/r#1", "merged", "PR #3")]), &host);
+    assert!(record(&store).parked.is_empty());
+}
+
+#[test]
+fn failures_in_a_row_across_items_pause_the_loop_until_resume() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    attempt(&store, &host, "o/r#1", "failed", "x");
+    attempt(&store, &host, "o/r#2", "failed", "x");
+    attempt(&store, &host, "o/r#3", "merged", "PR #4");
+    attempt(&store, &host, "o/r#4", "failed", "x");
+    attempt(&store, &host, "o/r#5", "failed", "x");
+    assert_eq!(record(&store).state, State::Running);
+
+    attempt(&store, &host, "o/r#6", "failed", "x");
+
+    assert_eq!(record(&store).state, State::Paused);
+    let decisions = store.decisions().unwrap();
+    let paused: Vec<_> = decisions
+        .iter()
+        .filter(|d| d.action == Action::Paused)
+        .map(|d| d.reason.as_str())
+        .collect();
+    assert_eq!(paused, ["breaker"]);
+
+    resume(&store).unwrap();
+    attempt(&store, &host, "o/r#7", "failed", "x");
+    assert_eq!(record(&store).state, State::Running);
+}
+
+#[test]
+fn a_breaker_that_trips_refuses_the_dispatch_of_the_same_answer() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    attempt(&store, &host, "o/r#1", "failed", "x");
+    attempt(&store, &host, "o/r#2", "failed", "x");
+    run_cycle(&store, &dispatch("o/r#3"), &host);
+    host.running.lock().unwrap().clear();
+    let answer = r#"{"v":1,"action":"dispatch","item":"o/r#4","prompt":"p","reason":"r",
+        "outcomes":[{"item":"o/r#3","result":"failed"}]}"#;
+
+    run_cycle(&store, &answering(answer), &host);
+
+    assert_eq!(record(&store).state, State::Paused);
+    assert_eq!(host.prompts.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn unpark_by_command_or_policy_allows_the_item_again() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    let by_policy = r#"{"v":1,"action":"idle","reason":"r","unpark":["O/R#1"]}"#;
+    let by_command = || unpark(&store, "o/r#1", |_| {}).map(drop);
+    let by_answer = || {
+        run_cycle(&store, &answering(by_policy), &host);
+        Ok(())
+    };
+    let unparkers: [&dyn Fn() -> Result<()>; 2] = [&by_command, &by_answer];
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+
+    for unparker in unparkers {
+        run_cycle(&store, &outcomes(&[("o/r#1", "gated", "asks")]), &host);
+        host.running.lock().unwrap().clear();
+
+        unparker().unwrap();
+
+        let unparked = record(&store);
+        assert!(unparked.parked.is_empty() && unparked.in_flight.is_empty());
+        assert!(unparked.attempts.is_empty() && unparked.breaker.failures.is_empty());
+        run_cycle(&store, &dispatch("o/r#1"), &host);
+        assert_eq!(last(&store).action, Action::Dispatch);
+    }
+}
+
+#[test]
+fn unpark_refuses_an_item_that_is_not_parked_and_leaves_it_in_flight() {
+    let (_dir, store, _alive) = started();
+    run_cycle(&store, &dispatch("o/r#1"), &FakeHost::default());
+
+    let error = unpark(&store, "o/r#1", |_| {}).unwrap_err().to_string();
+
+    assert_eq!(error, "o/r#1 is not parked");
+    assert_eq!(record(&store).in_flight.len(), 1);
+}
+
+#[test]
+fn starting_a_stopped_loop_restarts_the_failure_count() {
+    let (_dir, store, alive) = started();
+    attempt(&store, &FakeHost::default(), "o/r#1", "failed", "x");
+    drop(alive);
+    request_stop(&store).unwrap();
+
+    let _alive = start_fake(&store, None).unwrap();
+
+    assert_eq!(record(&store).breaker.failure_streak, 0);
 }
