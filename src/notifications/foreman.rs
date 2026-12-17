@@ -1,0 +1,307 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime, Time, UtcOffset};
+use tracing::warn;
+
+use super::ntfy::{self, NtfyConfig, NtfyEvent};
+use crate::command::foreman_store::{Action, Decision, Record, State, Store};
+use crate::util::write_atomic_durable;
+
+/// ntfy turns longer messages into attachments.
+const MAX_MESSAGE_BYTES: usize = 3500;
+
+#[derive(Default, Serialize, Deserialize)]
+struct Sent {
+    handled_decisions: usize,
+    digested_until_unix: i64,
+    pushed: BTreeSet<PushKey>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+struct PushKey {
+    window_start_unix: i64,
+    event: NtfyEvent,
+    item: String,
+}
+
+struct Push {
+    title: String,
+    message: String,
+}
+
+pub struct ForemanNotifier {
+    ntfy: NtfyConfig,
+    digest_at: Time,
+    offset: fn(OffsetDateTime) -> UtcOffset,
+    handled: Option<Decision>,
+}
+
+impl ForemanNotifier {
+    pub fn new(ntfy: Option<NtfyConfig>, digest_at: Time) -> Option<Self> {
+        let ntfy = ntfy.filter(|ntfy| ntfy.events.iter().any(|event| event.is_foreman()))?;
+        Some(Self {
+            ntfy,
+            digest_at,
+            offset: local_offset,
+            handled: None,
+        })
+    }
+
+    pub fn skip_history_on_first_use(&self, store: &Store) {
+        if sent_path(store).exists() && load(store).is_ok() {
+            return;
+        }
+        let fresh = store.decisions().and_then(|decisions| {
+            save(
+                store,
+                &Sent {
+                    handled_decisions: decisions.len(),
+                    ..Sent::default()
+                },
+            )
+        });
+        if let Err(error) = fresh {
+            warn!(error = %format!("{error:#}"), "failed to start foreman notifications");
+        }
+    }
+
+    pub fn after_boundary(&mut self, store: &Store) {
+        let config = self.ntfy.clone();
+        self.flush(store, OffsetDateTime::now_utc(), |push| {
+            ntfy::notify(&config, &push.title, &push.message);
+        });
+    }
+
+    fn flush(&mut self, store: &Store, now: OffsetDateTime, send: impl FnMut(&Push)) {
+        match self.take_due(store, now) {
+            Ok(pushes) => pushes.iter().for_each(send),
+            Err(error) => {
+                warn!(error = %format!("{error:#}"), "failed to prepare foreman notifications");
+            }
+        }
+    }
+
+    fn take_due(&mut self, store: &Store, now: OffsetDateTime) -> Result<Vec<Push>> {
+        let record = store.load()?.context("the foreman record is gone")?;
+        let mut sent = load(store)?;
+        let end = self.window_start(now)?;
+        let digest_due = sent.digested_until_unix < end.unix_timestamp();
+        if !digest_due && record.last_decision == self.handled {
+            return Ok(Vec::new());
+        }
+        let decisions = store.decisions()?;
+        let repo = repo_name(&record);
+        let mut pushes: Vec<Push> = decisions
+            .iter()
+            .skip(sent.handled_decisions)
+            .filter_map(|decision| self.event_push(&repo, decision, &mut sent))
+            .collect();
+        if digest_due {
+            pushes.extend(self.digest(&record, &decisions, end)?);
+            sent.digested_until_unix = end.unix_timestamp();
+        }
+        sent.handled_decisions = decisions.len();
+        let oldest = (end - Duration::days(2)).unix_timestamp();
+        sent.pushed.retain(|key| key.window_start_unix >= oldest);
+        save(store, &sent)?;
+        self.handled = record.last_decision;
+        Ok(pushes)
+    }
+
+    fn event_push(&self, repo: &str, decision: &Decision, sent: &mut Sent) -> Option<Push> {
+        let (event, verb) = match decision.action {
+            Action::Parked => (NtfyEvent::ForemanParked, "parked"),
+            Action::Paused | Action::PauseUntil => (NtfyEvent::ForemanPaused, "paused"),
+            Action::Idle => (NtfyEvent::ForemanIdle, "idle"),
+            Action::Stopped => (NtfyEvent::ForemanStopped, "stopped"),
+            _ => return None,
+        };
+        if !self.ntfy.events.contains(&event) {
+            return None;
+        }
+        let window = self.window_start(parse_time(&decision.time)?).ok()?;
+        let item = decision.item.clone().unwrap_or_default();
+        let message = match &decision.item {
+            Some(item) => format!("{item}: {}", decision.reason),
+            None => decision.reason.clone(),
+        };
+        sent.pushed
+            .insert(PushKey {
+                window_start_unix: window.unix_timestamp(),
+                event,
+                item,
+            })
+            .then(|| Push {
+                title: format!("{repo}: foreman {verb}"),
+                message: bounded(message),
+            })
+    }
+
+    fn digest(
+        &self,
+        record: &Record,
+        decisions: &[Decision],
+        end: OffsetDateTime,
+    ) -> Result<Option<Push>> {
+        let started_before = parse_time(&record.started_at).is_some_and(|at| at < end);
+        if !self.ntfy.events.contains(&NtfyEvent::ForemanDigest) || !started_before {
+            return Ok(None);
+        }
+        let start = self.window_start(end - Duration::seconds(1))?;
+        let window: Vec<&Decision> = decisions
+            .iter()
+            .filter(|d| parse_time(&d.time).is_some_and(|at| at >= start && at < end))
+            .collect();
+        Ok(Some(Push {
+            title: format!("{}: foreman digest", repo_name(record)),
+            message: bounded(digest_message(record, &window)),
+        }))
+    }
+
+    fn window_start(&self, at: OffsetDateTime) -> Result<OffsetDateTime> {
+        let local = at.to_offset((self.offset)(at));
+        let today = local.date();
+        let date = if local.time() < self.digest_at {
+            today.previous_day().context("no previous day")?
+        } else {
+            today
+        };
+        let guess = date.with_time(self.digest_at).assume_offset(local.offset());
+        Ok(guess.replace_offset((self.offset)(guess)))
+    }
+}
+
+fn digest_message(record: &Record, window: &[&Decision]) -> String {
+    let cycles: BTreeSet<u64> = window
+        .iter()
+        .filter(|d| !logged_by_user_command(d.action))
+        .map(|d| d.cycle)
+        .collect();
+    let errors: Vec<&&Decision> = window
+        .iter()
+        .filter(|d| d.action == Action::PolicyError)
+        .collect();
+    let errors = errors.last().map_or_else(
+        || "none".to_string(),
+        |last| format!("{}, last: {}", errors.len(), last.reason),
+    );
+    let quota = record.policy_state.get("quota").map_or_else(
+        || "not reported".to_string(),
+        |quota| {
+            quota
+                .as_str()
+                .map_or_else(|| quota.to_string(), str::to_string)
+        },
+    );
+    let ran = window.iter().any(|d| d.action == Action::Dispatch);
+    let idle_reason = (!ran).then(|| format!("nothing ran: {}", why_nothing_ran(record, window)));
+    idle_reason
+        .into_iter()
+        .chain([
+            format!("cycles: {}", cycles.len()),
+            "merged PRs: not recorded".to_string(),
+            "needs a yes: not recorded".to_string(),
+            format!("quota used: {quota}"),
+            format!("errors: {errors}"),
+            format!("parked: {}", parked(record, window)),
+        ])
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn logged_by_user_command(action: Action) -> bool {
+    matches!(action, Action::Start | Action::Paused | Action::Stopped)
+}
+
+fn why_nothing_ran(record: &Record, window: &[&Decision]) -> String {
+    if record.state == State::Paused {
+        return "paused".to_string();
+    }
+    let explains = |d: &&&Decision| !matches!(d.action, Action::Start | Action::OutsideWindow);
+    let last = window.iter().rev().find(explains).or(window.last());
+    last.map_or_else(
+        || "no cycle ran".to_string(),
+        |d| format!("{} ({})", d.action, d.reason),
+    )
+}
+
+fn parked(record: &Record, window: &[&Decision]) -> String {
+    let logged: Vec<(&str, &str)> = window
+        .iter()
+        .filter(|d| d.action == Action::Parked)
+        .filter_map(|d| Some((d.item.as_deref()?, d.reason.as_str())))
+        .collect();
+    let earlier = record
+        .parked
+        .iter()
+        .filter(|item| logged.iter().all(|(seen, _)| seen != item))
+        .cloned();
+    let items: Vec<String> = logged
+        .iter()
+        .map(|(item, reason)| format!("{item} ({reason})"))
+        .chain(earlier)
+        .collect();
+    if items.is_empty() {
+        "none".to_string()
+    } else {
+        items.join(", ")
+    }
+}
+
+fn bounded(mut message: String) -> String {
+    let end = message
+        .char_indices()
+        .map(|(start, c)| start + c.len_utf8())
+        .take_while(|end| *end <= MAX_MESSAGE_BYTES)
+        .last()
+        .unwrap_or_default();
+    message.truncate(end);
+    message
+}
+
+fn repo_name(record: &Record) -> String {
+    let name = record.repo.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+fn parse_time(time: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(time, &Rfc3339).ok()
+}
+
+fn local_offset(at: OffsetDateTime) -> UtcOffset {
+    let seconds = at.unix_timestamp() as libc::time_t;
+    let mut parts = std::mem::MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: both pointers are valid for the call, and a zeroed `tm` is a
+    // valid value if it fails.
+    let parts = unsafe {
+        libc::localtime_r(&seconds, parts.as_mut_ptr());
+        parts.assume_init()
+    };
+    UtcOffset::from_whole_seconds(parts.tm_gmtoff as i32).unwrap_or(UtcOffset::UTC)
+}
+
+fn sent_path(store: &Store) -> PathBuf {
+    store.dir().join("notify.json")
+}
+
+fn load(store: &Store) -> Result<Sent> {
+    let path = sent_path(store);
+    if !path.exists() {
+        return Ok(Sent::default());
+    }
+    let content = fs::read(&path).with_context(|| format!("Failed to read {}", path.display()))?;
+    serde_json::from_slice(&content).with_context(|| format!("Invalid {}", path.display()))
+}
+
+fn save(store: &Store, sent: &Sent) -> Result<()> {
+    write_atomic_durable(&sent_path(store), &serde_json::to_vec(sent)?)
+}
+
+#[cfg(test)]
+#[path = "foreman_tests.rs"]
+mod tests;

@@ -55,6 +55,7 @@ fn parse_stale_after(value: &str) -> Result<u64, String> {
 pub const DEFAULT_FOREMAN_CYCLE_INTERVAL_SECS: u64 = 10 * 60;
 pub const DEFAULT_FOREMAN_BOUNDARY_POLL_SECS: u64 = 1;
 pub const DEFAULT_FOREMAN_HANDOVER_TIMEOUT_SECS: u64 = 10;
+pub const DEFAULT_FOREMAN_DIGEST_AT: &str = "07:30";
 pub const DEFAULT_FOREMAN_POLICY_COMMAND: &str = "fleet-route foreman-cycle";
 pub const DEFAULT_FOREMAN_POLICY_TIMEOUT_SECS: u64 = 5 * 60;
 
@@ -81,6 +82,9 @@ pub struct ForemanConfig {
     )]
     pub handover_timeout_secs: Option<u64>,
 
+    #[serde(default, deserialize_with = "deserialize_digest_at")]
+    pub digest_at: Option<String>,
+
     #[serde(default)]
     pub policy_command: Option<String>,
 
@@ -92,7 +96,32 @@ pub struct ForemanConfig {
     pub policy_timeout_secs: Option<u64>,
 }
 
+fn parse_clock(value: &str) -> Option<time::Time> {
+    let (hour, minute) = value.split_once(':')?;
+    time::Time::from_hms(hour.parse().ok()?, minute.parse().ok()?, 0).ok()
+}
+
+fn deserialize_digest_at<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    match value.as_deref().map(parse_clock) {
+        Some(None) => Err(serde::de::Error::custom("foreman.digest_at must be HH:MM")),
+        _ => Ok(value),
+    }
+}
+
 impl ForemanConfig {
+    pub fn digest_at(&self) -> time::Time {
+        parse_clock(
+            self.digest_at
+                .as_deref()
+                .unwrap_or(DEFAULT_FOREMAN_DIGEST_AT),
+        )
+        .unwrap_or(time::Time::MIDNIGHT)
+    }
+
     pub fn cycle_interval_secs(&self) -> u64 {
         self.cycle_interval_secs
             .unwrap_or(DEFAULT_FOREMAN_CYCLE_INTERVAL_SECS)
@@ -4654,6 +4683,7 @@ impl Config {
             .foreman
             .handover_timeout_secs
             .or(self.foreman.handover_timeout_secs);
+        merged.foreman.digest_at = project.foreman.digest_at.or(self.foreman.digest_at);
         // Global only: a repository must not choose what the unattended loop runs.
         merged.foreman.policy_command = self.foreman.policy_command;
         merged.foreman.policy_timeout_secs = project
@@ -9734,5 +9764,20 @@ codemaxxing:
         ));
         assert_eq!(policy.foreman.policy_command(), "mine");
         assert_eq!(policy.foreman.policy_timeout().as_secs(), 60);
+    }
+
+    #[test]
+    fn foreman_digest_at_defaults_to_half_past_seven() {
+        let parse = |yaml: &str| serde_yaml::from_str::<Config>(yaml);
+        let at = |config: Config| config.foreman.digest_at().as_hms();
+        assert_eq!(at(Config::default()), (7, 30, 0));
+
+        let global = parse("foreman:\n  digest_at: '06:00'").unwrap();
+        assert_eq!(
+            at(global.merge(parse("foreman:\n  digest_at: '8:15'").unwrap())),
+            (8, 15, 0)
+        );
+        assert!(parse("foreman:\n  digest_at: '25:00'").is_err());
+        assert!(parse("foreman:\n  digest_at: soon").is_err());
     }
 }

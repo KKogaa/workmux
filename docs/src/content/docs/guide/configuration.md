@@ -519,13 +519,13 @@ notifications:
     priority: high
 ```
 
-| Option                             | Description                                                                                     | Default     |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------- | ----------- |
-| `notifications.ntfy.url`           | Topic URL (`https://` or `http://`). Required.                                                  |             |
-| `notifications.ntfy.events`        | Events that push: `waiting`, `done`, or both.                                                   | `[waiting]` |
-| `notifications.ntfy.token_env`     | Name of the environment variable holding an access token, sent as a bearer token.               | unset       |
-| `notifications.ntfy.priority`      | `min`, `low`, `default`, `high`, or `urgent`.                                                   | unset       |
-| `notifications.ntfy.click_web_url` | Open the [web panel](/reference/commands/web/) on tap, when it runs detached with a public URL. | `true`      |
+| Option                             | Description                                                                                               | Default     |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------- | ----------- |
+| `notifications.ntfy.url`           | Topic URL (`https://` or `http://`). Required.                                                            |             |
+| `notifications.ntfy.events`        | Events that push: `waiting`, `done`, or the [foreman events](/reference/commands/foreman/#notifications). | `[waiting]` |
+| `notifications.ntfy.token_env`     | Name of the environment variable holding an access token, sent as a bearer token.                         | unset       |
+| `notifications.ntfy.priority`      | `min`, `low`, `default`, `high`, or `urgent`.                                                             | unset       |
+| `notifications.ntfy.click_web_url` | Open the [web panel](/reference/commands/web/) on tap, when it runs detached with a public URL.           | `true`      |
 
 Pushes work independently of `notifications.desktop` and use the same `delay_seconds`. They are sent with `curl`, and a failed push is logged without affecting the agent.
 

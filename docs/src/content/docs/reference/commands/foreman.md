@@ -117,6 +117,31 @@ Foreman applies `outcomes`, `unpark` and `policy_state` first, then the action:
 
 A non-zero exit, a timeout, or an answer that does not match this contract dispatches nothing and logs `policy-error` with the last lines of stderr. The next cycle waits 2, then 4 intervals. After 3 errors in a row foreman pauses itself until `resume`. A command that cannot answer (unknown `v`, a failing dependency) should exit non-zero and print nothing on stdout. Never print secrets: stderr goes into the log.
 
+## Notifications
+
+With [ntfy](/guide/configuration/#push-notifications-with-ntfy) configured, list the foreman events you want pushed. None is sent by default.
+
+```yaml
+# ~/.config/workmux/config.yaml
+notifications:
+  ntfy:
+    url: https://ntfy.sh/your-private-topic
+    events:
+      - foreman-parked
+      - foreman-paused # also a policy `pause_until`
+      - foreman-idle
+      - foreman-stopped
+      - foreman-digest
+foreman:
+  digest_at: "07:30" # local time
+```
+
+A push names the repository, the item when there is one, and the reason. A window runs from one `digest_at` to the next: the same event for the same item is pushed once per window.
+
+When `digest_at` passes, the digest covers the window that just ended: cycles run, parked items with their reasons, errors, and the quota the policy stored as `policy_state.quota`. After a night with no dispatch it starts with why nothing ran. Merged pull requests and items that need a yes read `not recorded`, because the record and log do not carry policy outcomes yet.
+
+The loop process sends the pushes, so nothing is sent while it is not running; a digest or event missed this way goes out when the loop runs again. A failed push is logged and not retried. `start` the loop again after changing these settings.
+
 ## State files
 
 One directory per repository, under `$XDG_STATE_HOME/workmux/foreman/` (default `~/.local/state/workmux/foreman/`). `status` prints its path.

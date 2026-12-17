@@ -148,7 +148,7 @@ fn start_loop(store: &Store) -> JoinHandle<Result<()>> {
                     host: &FakeHost::default(),
                     poll: FAST,
                 };
-                serve(&loop_store, &cycle)
+                serve(&loop_store, &cycle, None)
             }));
             Ok(window())
         },

@@ -11,6 +11,7 @@ use crate::command::foreman_store::{
 };
 use crate::config::{Config, ForemanConfig};
 use crate::multiplexer::{CreateWindowParams, create_backend, detect_backend};
+use crate::notifications::ForemanNotifier;
 use crate::{git, shell, xdg};
 
 const WINDOW_NAME: &str = "foreman";
@@ -48,12 +49,14 @@ pub fn run(args: ForemanArgs) -> Result<()> {
     if let ForemanAction::Run { state_dir } = args.action {
         let store = Store::at(state_dir);
         let record = store.load()?.context("the foreman record is gone")?;
+        let config = Config::load(None)?;
         let cycle = Cycle {
-            policy: Policy::new(&Config::load(None)?.foreman),
+            policy: Policy::new(&config.foreman),
             host: &MuxHost,
             poll: Duration::from_secs(record.config.boundary_poll_secs),
         };
-        return serve(&store, &cycle);
+        let notifier = ForemanNotifier::new(config.notifications.ntfy, config.foreman.digest_at());
+        return serve(&store, &cycle, notifier);
     }
     let repo = git::get_main_worktree_root()?;
     let store = Store::for_repo(&xdg::state_dir()?, &repo);
@@ -267,11 +270,18 @@ fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
     })
 }
 
-fn serve(store: &Store, cycle: &Cycle<'_>) -> Result<()> {
+fn serve(store: &Store, cycle: &Cycle<'_>, mut notifier: Option<ForemanNotifier>) -> Result<()> {
     let _alive = store.lock_loop()?;
+    notifier
+        .iter()
+        .for_each(|notifier| notifier.skip_history_on_first_use(store));
     let mut next_due = Instant::now();
     std::iter::repeat_with(|| -> Result<bool> {
-        match boundary(store, Instant::now() >= next_due, cycle)? {
+        let reached = boundary(store, Instant::now() >= next_due, cycle)?;
+        notifier
+            .iter_mut()
+            .for_each(|notifier| notifier.after_boundary(store));
+        match reached {
             Boundary::Stop => return Ok(true),
             Boundary::Ran { next_in } => next_due = Instant::now() + next_in,
             Boundary::Waiting => {}

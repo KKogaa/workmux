@@ -13,15 +13,41 @@ use tracing::warn;
 
 use super::DesktopEvent;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NtfyEvent {
+    Waiting,
+    Done,
+    ForemanParked,
+    ForemanPaused,
+    ForemanIdle,
+    ForemanStopped,
+    ForemanDigest,
+}
+
+impl NtfyEvent {
+    pub fn is_foreman(self) -> bool {
+        !matches!(self, NtfyEvent::Waiting | NtfyEvent::Done)
+    }
+}
+
+impl From<DesktopEvent> for NtfyEvent {
+    fn from(event: DesktopEvent) -> Self {
+        match event {
+            DesktopEvent::Waiting => NtfyEvent::Waiting,
+            DesktopEvent::Done => NtfyEvent::Done,
+        }
+    }
+}
+
 /// The `notifications.ntfy` config section.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NtfyConfig {
     /// Topic URL, such as `https://ntfy.sh/my-topic`.
     pub url: String,
 
-    /// Agent events that send a push. Default: `[waiting]`.
     #[serde(default = "default_events")]
-    pub events: Vec<DesktopEvent>,
+    pub events: Vec<NtfyEvent>,
 
     /// Name of the environment variable holding the access token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,8 +84,8 @@ impl NtfyPriority {
     }
 }
 
-fn default_events() -> Vec<DesktopEvent> {
-    vec![DesktopEvent::Waiting]
+fn default_events() -> Vec<NtfyEvent> {
+    vec![NtfyEvent::Waiting]
 }
 
 fn default_click_web_url() -> bool {
@@ -203,7 +229,7 @@ mod tests {
     #[test]
     fn defaults_to_waiting_with_a_panel_link() {
         let config = parse("url: https://ntfy.example/topic");
-        assert_eq!(config.events, vec![DesktopEvent::Waiting]);
+        assert_eq!(config.events, vec![NtfyEvent::Waiting]);
         assert!(config.click_web_url);
         assert_eq!(config.token_env, None);
         assert_eq!(config.priority, None);
