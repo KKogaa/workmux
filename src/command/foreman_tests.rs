@@ -1180,7 +1180,10 @@ fn a_cycle_held_by_the_window_runs_when_it_opens() {
                 host: &FakeHost::default(),
                 poll: FAST,
                 window: ForemanConfig::default().window(),
-                clock: &|| local(1, if open.load(Ordering::SeqCst) { 23 } else { 14 }, 0),
+                clock: &|| match open.load(Ordering::SeqCst) {
+                    true => local(1, 23, 0),
+                    false => local(1, 22, 59) + time::Duration::seconds(59),
+                },
             };
             serve(&loop_store, &cycle, None)
         }));
@@ -1219,4 +1222,29 @@ fn a_closed_window_dispatches_nothing_and_leaves_orchestrators_running() {
     assert_eq!(host.running.lock().unwrap().len(), 1);
     assert!(host.released.lock().unwrap().is_empty());
     assert_eq!(record(&store).in_flight.len(), 1);
+}
+
+#[test]
+fn a_closed_window_still_checks_the_orchestrators() {
+    let (_dir, store, _alive) = started();
+    let host = capped(2);
+    assert!(night_boundary(
+        &store,
+        local(2, 2, 0),
+        &dispatch("o/r#1"),
+        &host
+    ));
+    let checked = FakeHost {
+        pauses: Some(Store::at(store.dir().to_path_buf())),
+        ..FakeHost::default()
+    };
+
+    assert!(!night_boundary(
+        &store,
+        local(2, 7, 0),
+        &answering(IDLE),
+        &checked
+    ));
+
+    assert_eq!(record(&store).state, State::Paused);
 }

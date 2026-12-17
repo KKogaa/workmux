@@ -432,6 +432,14 @@ impl Cycle<'_> {
         }
     }
 
+    pub fn observe(&self, record: &Record) {
+        for flight in &record.in_flight {
+            if let Err(error) = self.host.state(flight) {
+                tracing::warn!(item = flight.item, %error, "failed to check the foreman orchestrator");
+            }
+        }
+    }
+
     /// Change the reloaded record, unless foreman was stopped in the meantime.
     fn enforce<T>(
         &self,

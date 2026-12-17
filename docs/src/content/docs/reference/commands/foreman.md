@@ -54,7 +54,7 @@ Dispatch uses the default harness, model and effort of `orchestrator`, always in
 
 `window` (default `23:00-07:00`) is the local time of day in which cycles start. The start is inside the window and the end is not, and an end earlier than the start spans midnight. `always` turns the check off. Any other value, including equal start and end, is a config error that `start` shows.
 
-A cycle that comes due outside the window does not run the policy command. Foreman logs one `outside-window` line per gap and runs the cycle when the window opens. Orchestrators that are still working when the window closes keep running; their outcomes are handled in the next cycle inside the window. Only the start of a cycle is checked, so a dispatch from a policy command that started just before the window closed still happens.
+A cycle that comes due outside the window does not run the policy command. Foreman logs one `outside-window` line per gap and runs the cycle when the window opens. Orchestrators that are still working when the window closes keep running; their outcomes are handled in the next cycle inside the window. Meanwhile foreman checks them every `cycle_interval`, so that `workmux costs` records when they end. Only the start of a cycle is checked, so a dispatch from a policy command that started just before the window closed still happens.
 
 Only the global config sets `window`. The loop reads it when its process starts.
 
@@ -214,7 +214,7 @@ Replaced atomically on every change.
 | `parked`                | array          | Parked item ids                                                                                          |
 | `in_flight`             | array          | `item`, `window`, `pane_id`, `started_at` per dispatched item                                            |
 | `paused_until`          | object or null | `until` and `reason` of a policy pause                                                                   |
-| `logged_window_opening` | string or null | Local opening time of the last gap logged as `outside-window`                                            |
+| `logged_window_opening` | string or null | Local time the window opens, while it is closed                                                          |
 | `policy_errors`         | number         | Policy errors in a row                                                                                   |
 | `breaker`               | object         | `failures`: reasons per item; `failure_streak`: failed attempts since the last merge or resume           |
 

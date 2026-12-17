@@ -4743,6 +4743,7 @@ impl Config {
             ),
             None => self.foreman.max_orchestrators,
         };
+        // Global only: a repository must not choose what the unattended loop runs, or when.
         merged.foreman.window = self.foreman.window;
         merged.foreman.policy_command = self.foreman.policy_command;
         merged.foreman.policy_timeout_secs = project

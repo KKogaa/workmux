@@ -260,6 +260,7 @@ fn wait_for_loop(store: &Store, alive: bool, timeout: Duration) -> Result<bool> 
 enum Boundary {
     Stop,
     Waiting,
+    Closed { next_in: Duration },
     Ran { next_in: Duration },
 }
 
@@ -286,11 +287,18 @@ fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
         if !due {
             return Ok(Boundary::Waiting);
         }
-        if let Some(opens) = cycle.window.opens_after((cycle.clock)()) {
-            foreman_policy::log_outside_window_once(store, &mut record, cycle.window, opens)?;
-            return Ok(Boundary::Waiting);
-        }
         record.paused_until = None;
+        let at = (cycle.clock)();
+        if let Some(opens) = cycle.window.opens_after(at) {
+            foreman_policy::log_outside_window_once(store, &mut record, cycle.window, opens)?;
+            store.save(&record)?;
+            drop(_record);
+            cycle.observe(&record);
+            let interval = Duration::from_secs(record.config.cycle_interval_secs);
+            let next_in = interval.min((opens - at).unsigned_abs());
+            return Ok(Boundary::Closed { next_in });
+        }
+        record.logged_window_opening = None;
         record.cycle += 1;
         if let Ok(cap) = cycle.host.max_orchestrators() {
             record.config.max_orchestrators = Some(cap);
@@ -316,7 +324,9 @@ fn serve(store: &Store, cycle: &Cycle<'_>, mut notifier: Option<ForemanNotifier>
             .for_each(|notifier| notifier.after_boundary(store));
         match reached {
             Boundary::Stop => return Ok(true),
-            Boundary::Ran { next_in } => next_due = Instant::now() + next_in,
+            Boundary::Closed { next_in } | Boundary::Ran { next_in } => {
+                next_due = Instant::now() + next_in
+            }
             Boundary::Waiting => {}
         }
         std::thread::sleep(cycle.poll);
