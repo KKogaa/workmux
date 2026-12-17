@@ -72,7 +72,7 @@ At the cap, a `dispatch` answer is logged as `at-cap` and nothing is spawned; th
 Each cycle also looks after the orchestrators the loop started, with no dashboard open. It never revives or kills any other. Their workers keep running in every case.
 
 - **Merged**: when the policy reports an item as merged, its orchestrator is closed and the item cleared. One reported as `failed` is closed too, once its turn ended.
-- **Gone**: when the window of an item in flight is closed or its agent exited, a new orchestrator starts on the same item with a note that it is resuming. This logs `revived` and counts one failed attempt. Parked items are not revived, and nothing is started during a `pause_until`, after a policy error or outside the run window. Leftovers are still pruned then.
+- **Gone**: when the window of an item in flight is closed or its agent exited, a new orchestrator starts on the same item with a note that it is resuming. This logs `revived` and counts one failed attempt. A replacement that fails to launch logs `idle` with the error, counts one more failed attempt and is retried next cycle; once the item is [out of attempts](#circuit-breaker) it is parked. Parked items are not revived, and nothing is started during a `pause_until`, after a policy error or outside the run window. Leftovers are still pruned then.
 - **Idle**: an orchestrator whose item is not merged and that has been idle for `idle_after` (default `30m`) is killed. This logs `killed` and counts one failed attempt with reason `idle`. It happens only in a cycle where the policy answered, since a merge is learned from its answer. An orchestrator with a busy worker, or in the focused pane, is not idle.
 - **Leftovers**: other orchestrators of the loop, such as parked ones, are closed once idle for [`orchestrator.prune_after`](/reference/commands/orchestrator/).
 
@@ -80,9 +80,9 @@ Each cycle also looks after the orchestrators the loop started, with no dashboar
 
 ## Circuit breaker
 
-The breaker stops foreman from burning a night on work that goes nowhere. An attempt fails when the policy reports the item as `failed`, which includes a pull request closed without merging.
+The breaker stops foreman from burning a night on work that goes nowhere. An attempt fails when the policy reports the item as `failed`, which includes a pull request closed without merging. A [dead or idle orchestrator](#orchestrator-lifecycle) and a replacement that fails to launch count too.
 
-- **An item out of attempts** (`breaker.max_attempts`, default 2): the next `dispatch` of it is refused, the item is parked and a `parked` line lists why each attempt failed.
+- **An item out of attempts** (`breaker.max_attempts`, default 2): the next `dispatch` of it is refused (or, after a failed replacement launch, nothing more is tried), the item is parked and a `parked` line lists why each attempt failed.
 - **A `gated` item** (the worker hit a hard stop or waits for a human) is parked at once. It stays in flight, so a later `merged` outcome clears it. Once its orchestrator's turn has ended, foreman closes it, which frees its [cap](#orchestrator-cap) slot; the item's workers keep running. A later `gated` report closes one that was still working.
 - **A loop with no merges** (`breaker.loop_failures`, default 3): after that many failed attempts in a row, across items, foreman pauses itself and logs `paused` with reason `breaker`. A merge, `resume` of a paused loop, or `start` of a stopped one restarts the count.
 

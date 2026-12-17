@@ -1391,6 +1391,29 @@ fn a_second_death_parks_the_item_instead_of_reviving_it() {
 }
 
 #[test]
+fn a_replacement_that_always_fails_to_launch_parks_the_item() {
+    let (_dir, store, _alive, mut host) = in_flight();
+    die(&host, &store);
+    host.fails = true;
+
+    for _ in 0..3 {
+        run_cycle(&store, &answering(IDLE), &host);
+    }
+
+    let record = record(&store);
+    assert_eq!(record.parked, ["o/r#1"]);
+    assert_eq!(record.attempts["o/r#1"], 2);
+    assert_eq!(
+        record.breaker.failures["o/r#1"],
+        ["orchestrator gone", "revive failed: no harness"]
+    );
+    let parked = actions(&store)
+        .into_iter()
+        .filter(|action| *action == Action::Parked);
+    assert_eq!(parked.count(), 1);
+}
+
+#[test]
 fn a_death_is_counted_once_while_the_replacement_waits_for_the_cap() {
     let (_dir, store, _alive, mut host) = in_flight();
     die(&host, &store);
