@@ -11,6 +11,7 @@ workmux foreman status
 workmux foreman pause
 workmux foreman resume
 workmux foreman unpark owner/repo#123
+workmux foreman unpark "ci:Build and test"
 workmux foreman stop
 ```
 
@@ -64,12 +65,22 @@ The breaker stops foreman from burning a night on work that goes nowhere. An att
 - **A `gated` item** (the worker hit a hard stop or waits for a human) is parked at once. It stays in flight, so a later `merged` outcome clears it. Once its orchestrator's turn has ended, foreman closes it, which frees its [cap](#orchestrator-cap) slot; the item's workers keep running. A later `gated` report closes one that was still working.
 - **A loop with no merges** (`breaker.loop_failures`, default 3): after that many failed attempts in a row, across items, foreman pauses itself and logs `paused` with reason `breaker`. A merge, `resume` of a paused loop, or `start` of a stopped one restarts the count.
 
-A parked item is listed in the policy's stdin under `parked`. `workmux foreman unpark <item>`, or `unpark` in the policy's answer, resets its attempts and releases it if it was still in flight.
+A parked item is listed in the policy's stdin under `parked`. `workmux foreman unpark <item>` (quote an [item id](#item-ids) with spaces), or `unpark` in the policy's answer, resets its attempts and releases it if it was still in flight.
 A project's `.workmux.yaml` can lower the two limits but not raise them. The loop reads them when its process starts.
 
 ## Policy command
 
 Each cycle, foreman runs `foreman.policy_command` with one JSON object on stdin and reads one JSON object from stdout. This is contract version `1`.
+
+### Item ids
+
+| Form            | Work item                                                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `owner/repo#n`  | An issue or pull request                                                                                                       |
+| `ci:<workflow>` | A red workflow on the default branch. The name is not empty, may contain spaces, has no leading or trailing space and one line |
+| `alert:<n>`     | A code scanning alert. `n` is a positive integer without a sign or leading zero                                                |
+
+Items are compared without regard to case. The `ci:` and `alert:` prefixes of a `dispatch` item must be lowercase.
 
 ### stdin
 
@@ -125,7 +136,7 @@ Each cycle, foreman runs `foreman.policy_command` with one JSON object on stdin 
 | `v`            | `1`                                                                         |
 | `action`       | `dispatch`, `idle` or `pause_until`                                         |
 | `reason`       | Required for every action; logged                                           |
-| `item`         | `dispatch` only: `owner/repo#n`                                             |
+| `item`         | `dispatch` only: an [item id](#item-ids)                                    |
 | `prompt`       | `dispatch` only: the orchestrator's first prompt                            |
 | `until`        | `pause_until` only: ISO 8601 time with an offset                            |
 | `outcomes`     | Optional. `result` is `merged`, `failed` or `gated`; `detail` is short text |
@@ -190,8 +201,8 @@ Replaced atomically on every change.
 | `last_decision` | object or null | The last log line                                                                                        |
 | `window`        | object or null | `name`, `session`, `pane_id`                                                                             |
 | `policy_state`  | object         | Last state returned by the policy command                                                                |
-| `attempts`      | object         | Failed attempts per item (`owner/repo#n`)                                                                |
-| `parked`        | array          | Parked items (`owner/repo#n`)                                                                            |
+| `attempts`      | object         | Failed attempts per item id                                                                              |
+| `parked`        | array          | Parked item ids                                                                                          |
 | `in_flight`     | array          | `item`, `window`, `pane_id`, `started_at` per dispatched item                                            |
 | `paused_until`  | object or null | `until` and `reason` of a policy pause                                                                   |
 | `policy_errors` | number         | Policy errors in a row                                                                                   |
@@ -220,7 +231,7 @@ Append-only, one JSON object per line. Each cycle adds one line (and a `paused` 
 | `cycle`  | Cycle number at the time of the line |
 | `state`  | State after the decision             |
 | `action` | See below                            |
-| `item`   | Work item (`owner/repo#n`) or `null` |
+| `item`   | [Item id](#item-ids) or `null`       |
 | `reason` | Short text                           |
 
 Actions: `start` (also used by `resume`), `tick`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `revived`, `paused`, `stopped`. This version writes `start`, `dispatch`, `idle`, `pause_until`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `paused` and `stopped`; older logs also contain `tick`.

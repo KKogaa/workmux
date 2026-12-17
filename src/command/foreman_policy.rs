@@ -260,6 +260,21 @@ enum OutcomeResult {
 }
 
 fn is_item(item: &str) -> bool {
+    is_issue(item) || is_workflow(item) || is_alert(item)
+}
+
+fn is_workflow(item: &str) -> bool {
+    item.strip_prefix("ci:")
+        .is_some_and(|name| !name.is_empty() && name.trim() == name && !name.contains(['\n', '\r']))
+}
+
+fn is_alert(item: &str) -> bool {
+    item.strip_prefix("alert:").is_some_and(|number| {
+        !number.is_empty() && !number.starts_with('0') && number.chars().all(|c| c.is_ascii_digit())
+    })
+}
+
+fn is_issue(item: &str) -> bool {
     item.split_once('#').is_some_and(|(slug, number)| {
         slug.split('/').count() == 2
             && slug.split('/').all(|part| !part.is_empty())
@@ -277,7 +292,10 @@ fn parse_answer(stdout: &[u8]) -> Result<Answer> {
         answer.v
     );
     if let Verdict::Dispatch { item, prompt } = &answer.verdict {
-        ensure!(is_item(item), "item {item:?} is not owner/repo#n");
+        ensure!(
+            is_item(item),
+            "item {item:?} is not owner/repo#n, ci:<workflow> or alert:<n>"
+        );
         ensure!(!prompt.trim().is_empty(), "dispatch without a prompt");
     }
     if let Verdict::PauseUntil { until } = &answer.verdict {
