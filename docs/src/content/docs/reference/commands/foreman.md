@@ -1,5 +1,5 @@
 ---
-title: "foreman"
+title: 'foreman'
 description: A supervisor loop with a durable record and decision log
 ---
 
@@ -70,13 +70,13 @@ Each cycle, foreman runs `foreman.policy_command` with one JSON object on stdin 
 }
 ```
 
-| Field           | Description                                                                                                  |
-| --------------- | ------------------------------------------------------------------------------------------------------------ |
+| Field           | Description                                                                                               |
+| --------------- | --------------------------------------------------------------------------------------------------------- |
 | `orchestrators` | One per item in flight. `state` is `running`, `done` (its turn ended) or `gone` (window or agent is gone) |
-| `in_flight`     | Items dispatched and not yet merged or failed                                                                |
-| `parked`        | Items that must not be dispatched                                                                            |
-| `attempts`      | Failed attempts per item                                                                                     |
-| `policy_state`  | The object the policy last returned, or `{}`                                                                 |
+| `in_flight`     | Items dispatched and not yet merged or failed                                                             |
+| `parked`        | Items that must not be dispatched                                                                         |
+| `attempts`      | Failed attempts per item                                                                                  |
+| `policy_state`  | The object the policy last returned, or `{}`                                                              |
 
 ### stdout
 
@@ -87,23 +87,25 @@ Each cycle, foreman runs `foreman.policy_command` with one JSON object on stdin 
   "item": "owner/repo#123",
   "prompt": "<orchestrator prompt>",
   "reason": "board: P0 S #123",
-  "outcomes": [{ "item": "owner/repo#7", "result": "merged", "detail": "PR #8" }],
+  "outcomes": [
+    { "item": "owner/repo#7", "result": "merged", "detail": "PR #8" }
+  ],
   "unpark": ["owner/repo#99"],
   "policy_state": {}
 }
 ```
 
-| Field          | Description                                                                |
-| -------------- | -------------------------------------------------------------------------- |
-| `v`            | `1`                                                                        |
-| `action`       | `dispatch`, `idle` or `pause_until`                                        |
-| `reason`       | Required for every action; logged                                          |
-| `item`         | `dispatch` only: `owner/repo#n`                                            |
-| `prompt`       | `dispatch` only: the orchestrator's first prompt                           |
-| `until`        | `pause_until` only: ISO 8601 time with an offset                           |
+| Field          | Description                                                                 |
+| -------------- | --------------------------------------------------------------------------- |
+| `v`            | `1`                                                                         |
+| `action`       | `dispatch`, `idle` or `pause_until`                                         |
+| `reason`       | Required for every action; logged                                           |
+| `item`         | `dispatch` only: `owner/repo#n`                                             |
+| `prompt`       | `dispatch` only: the orchestrator's first prompt                            |
+| `until`        | `pause_until` only: ISO 8601 time with an offset                            |
 | `outcomes`     | Optional. `result` is `merged`, `failed` or `gated`; `detail` is short text |
-| `unpark`       | Optional. Items to remove from `parked` and reset their attempts           |
-| `policy_state` | Optional object, stored as is and sent back on the next cycle              |
+| `unpark`       | Optional. Items to remove from `parked` and reset their attempts            |
+| `policy_state` | Optional object, stored as is and sent back on the next cycle               |
 
 Foreman applies `outcomes`, `unpark` and `policy_state` first, then the action:
 
