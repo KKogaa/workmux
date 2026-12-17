@@ -786,6 +786,21 @@ fn outcomes_unpark_and_policy_state_are_recorded() {
     assert_eq!(record.policy_state["seen"], 1);
     let reason = last(&store).reason;
     assert!(reason.contains("o/r#1 merged (PR 5)"), "{reason}");
+    let logged: Vec<(Action, String, String)> = store
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .filter(|d| matches!(d.action, Action::Merged | Action::Failed | Action::Gated))
+        .filter_map(|d| Some((d.action, d.item?, d.reason)))
+        .collect();
+    assert_eq!(
+        logged,
+        [
+            (Action::Merged, "o/r#1".into(), "PR 5".into()),
+            (Action::Failed, "o/r#2".into(), "closed".into()),
+            (Action::Gated, "o/r#3".into(), "asks".into()),
+        ]
+    );
     assert_eq!(*host.released.lock().unwrap(), ["o/r#1", "o/r#2"]);
 }
 

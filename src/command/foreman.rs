@@ -70,7 +70,11 @@ pub fn run(args: ForemanArgs) -> Result<()> {
             clock: &local_time,
             idle_after: config.foreman.idle_after(),
         };
-        let notifier = ForemanNotifier::new(config.notifications.ntfy, config.foreman.digest_at());
+        let notifier = ForemanNotifier::new(
+            config.notifications.ntfy,
+            config.foreman.digest_at(),
+            config.foreman.window(),
+        );
         return serve(&store, &cycle, notifier);
     }
     let repo = git::get_main_worktree_root()?;

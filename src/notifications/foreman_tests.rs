@@ -4,6 +4,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::command::foreman_store::{ConfigSnapshot, SCHEMA_VERSION};
+use crate::command::foreman_window::parse_clock;
 
 const ALL_EVENTS: &str =
     "[foreman-parked, foreman-paused, foreman-idle, foreman-stopped, foreman-digest]";
@@ -19,7 +20,8 @@ fn at(time: &str) -> OffsetDateTime {
 
 fn notifier(events: &str) -> ForemanNotifier {
     let ntfy = serde_yaml::from_str(&format!("{{url: 'not-a-url', events: {events}}}")).unwrap();
-    let mut notifier = ForemanNotifier::new(Some(ntfy), Time::from_hms(7, 30, 0).unwrap()).unwrap();
+    let digest_at = Time::from_hms(7, 30, 0).unwrap();
+    let mut notifier = ForemanNotifier::new(Some(ntfy), digest_at, RunWindow::Always).unwrap();
     notifier.offset = utc;
     notifier
 }
@@ -160,7 +162,7 @@ fn only_the_configured_events_push() {
         [push("repo: foreman paused", "quota")]
     );
     let agent_only = serde_yaml::from_str("url: https://ntfy.example/t").unwrap();
-    assert!(ForemanNotifier::new(Some(agent_only), Time::MIDNIGHT).is_none());
+    assert!(ForemanNotifier::new(Some(agent_only), Time::MIDNIGHT, RunWindow::Always).is_none());
 }
 
 #[test]
@@ -189,8 +191,8 @@ fn one_digest_is_sent_when_digest_at_passes() {
         [push(
             "repo: foreman digest",
             "cycles: 3\n\
-             merged PRs: not recorded\n\
-             needs a yes: not recorded\n\
+             merged PRs: none\n\
+             needs a yes: none\n\
              quota used: 12%\n\
              errors: 1, last: gh failed\n\
              parked: octo/repo#1 (failed twice), octo/repo#3"
@@ -275,6 +277,87 @@ fn the_digest_counts_the_dry_run_picks() {
     );
 
     assert!(sent[0].1.contains("\nwould dispatch: 2\n"), "{}", sent[0].1);
+}
+
+#[test]
+fn the_digest_lists_merged_items_and_the_ones_that_need_a_yes() {
+    let (_dir, store) = setup();
+    let night = "2026-01-01T23:00:00Z";
+    for (action, item, detail) in [
+        (Action::Merged, ITEM, "PR #8 merged"),
+        (Action::Merged, "octo/repo#2", ""),
+        (Action::Gated, "octo/repo#3", "PR #9 waits"),
+        (Action::Gated, "octo/repo#3", "PR #9 waits"),
+        (Action::Gated, "octo/repo#4", "asks"),
+        (Action::Merged, "octo/repo#4", "PR #10 merged"),
+    ] {
+        log(&store, night, action, Some(item), detail);
+    }
+
+    let sent = pushes(
+        &mut notifier("[foreman-digest]"),
+        &store,
+        "2026-01-02T07:30:00Z",
+    );
+
+    assert!(
+        sent[0].1.contains(
+            "\nmerged PRs: octo/repo#1 (PR #8 merged), octo/repo#2, octo/repo#4 (PR #10 merged)\n\
+             needs a yes: octo/repo#3 (PR #9 waits)\n"
+        ),
+        "{}",
+        sent[0].1
+    );
+}
+
+fn merged_line_for(run_window: &str, digest_at: &str, now: &str) -> String {
+    let (_dir, store) = setup();
+    let mut record = store.load().unwrap().unwrap();
+    record.started_at = "2025-12-01T00:00:00Z".into();
+    store.save(&record).unwrap();
+    let decided = [
+        "2026-01-01T08:00:00Z",
+        "2026-01-01T12:00:00Z",
+        "2026-01-01T23:30:00Z",
+        "2026-01-02T07:10:00Z",
+        "2026-01-02T12:00:00Z",
+    ];
+    decided
+        .iter()
+        .enumerate()
+        .filter(|(_, time)| at(time) < at(now))
+        .for_each(|(index, time)| {
+            let item = (index + 1).to_string();
+            log(&store, time, Action::Merged, Some(&item), "");
+        });
+    let mut notifier = notifier("[foreman-digest]");
+    notifier.run_window = run_window.parse().unwrap();
+    notifier.digest_at = parse_clock(digest_at).unwrap();
+
+    let sent = pushes(&mut notifier, &store, now);
+
+    let merged = sent[0]
+        .1
+        .lines()
+        .find(|line| line.starts_with("merged PRs: "));
+    merged.unwrap().to_string()
+}
+
+#[test]
+fn the_digest_covers_the_run_window_that_just_ended() {
+    for (run_window, digest_at, now, covered) in [
+        ("23:00-07:00", "07:30", "2026-01-02T07:30:00Z", "3, 4"),
+        ("23:00-07:00", "07:00", "2026-01-02T07:15:00Z", "3, 4"),
+        ("09:00-17:00", "07:30", "2026-01-02T07:30:00Z", "2, 3, 4"),
+        ("23:00-07:00", "02:00", "2026-01-03T02:00:00Z", "3, 4, 5"),
+        ("always", "07:30", "2026-01-02T07:30:00Z", "1, 2, 3, 4"),
+    ] {
+        assert_eq!(
+            merged_line_for(run_window, digest_at, now),
+            format!("merged PRs: {covered}"),
+            "{run_window} digest_at {digest_at}"
+        );
+    }
 }
 
 #[test]

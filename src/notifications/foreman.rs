@@ -1,15 +1,16 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
-use time::{Duration, OffsetDateTime, Time, UtcOffset};
+use time::{Date, Duration, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 use tracing::warn;
 
 use super::ntfy::{self, NtfyConfig, NtfyEvent};
 use crate::command::foreman_store::{Action, Decision, Record, State, Store};
+use crate::command::foreman_window::RunWindow;
 use crate::util::write_atomic_durable;
 
 /// ntfy turns longer messages into attachments.
@@ -37,16 +38,18 @@ struct Push {
 pub struct ForemanNotifier {
     ntfy: NtfyConfig,
     digest_at: Time,
+    run_window: RunWindow,
     offset: fn(OffsetDateTime) -> UtcOffset,
     handled: Option<Decision>,
 }
 
 impl ForemanNotifier {
-    pub fn new(ntfy: Option<NtfyConfig>, digest_at: Time) -> Option<Self> {
+    pub fn new(ntfy: Option<NtfyConfig>, digest_at: Time, run_window: RunWindow) -> Option<Self> {
         let ntfy = ntfy.filter(|ntfy| ntfy.events.iter().any(|event| event.is_foreman()))?;
         Some(Self {
             ntfy,
             digest_at,
+            run_window,
             offset: local_offset,
             handled: None,
         })
@@ -156,10 +159,10 @@ impl ForemanNotifier {
         if !self.ntfy.events.contains(&NtfyEvent::ForemanDigest) || !started_before {
             return Ok(None);
         }
-        let start = self.window_start(end - Duration::seconds(1))?;
+        let (start, until) = self.digest_period(end)?;
         let window: Vec<&Decision> = decisions
             .iter()
-            .filter(|d| parse_time(&d.time).is_some_and(|at| at >= start && at < end))
+            .filter(|d| parse_time(&d.time).is_some_and(|at| at >= start && at < until))
             .collect();
         Ok(Some(Push {
             title: format!("{}: foreman digest", repo_name(record)),
@@ -171,13 +174,46 @@ impl ForemanNotifier {
         let local = at.to_offset((self.offset)(at));
         let today = local.date();
         let date = if local.time() < self.digest_at {
-            today.previous_day().context("no previous day")?
+            previous_day(today)?
         } else {
             today
         };
-        let guess = date.with_time(self.digest_at).assume_offset(local.offset());
-        Ok(guess.replace_offset((self.offset)(guess)))
+        Ok(self.instant(date.with_time(self.digest_at), local.offset()))
     }
+
+    fn digest_period(&self, end: OffsetDateTime) -> Result<(OffsetDateTime, OffsetDateTime)> {
+        let RunWindow::Daily {
+            start: opens,
+            end: closes,
+        } = self.run_window
+        else {
+            return Ok((self.window_start(end - Duration::seconds(1))?, end));
+        };
+        let local = end.to_offset((self.offset)(end));
+        let closed_on = if local.time() < closes {
+            previous_day(local.date())?
+        } else {
+            local.date()
+        };
+        let opened_on = if opens < closes {
+            closed_on
+        } else {
+            previous_day(closed_on)?
+        };
+        let opening = opened_on.with_time(opens);
+        let start = self.instant(opening, local.offset());
+        let next_opening = self.instant(opening + Duration::DAY, local.offset());
+        Ok((start, next_opening))
+    }
+
+    fn instant(&self, local: PrimitiveDateTime, near: UtcOffset) -> OffsetDateTime {
+        let guess = local.assume_offset(near);
+        guess.replace_offset((self.offset)(guess))
+    }
+}
+
+fn previous_day(date: Date) -> Result<Date> {
+    date.previous_day().context("no previous day")
 }
 
 fn digest_message(record: &Record, window: &[&Decision]) -> String {
@@ -214,14 +250,38 @@ fn digest_message(record: &Record, window: &[&Decision]) -> String {
         .chain([format!("cycles: {}", cycles.len())])
         .chain(would_dispatch)
         .chain([
-            "merged PRs: not recorded".to_string(),
-            "needs a yes: not recorded".to_string(),
+            format!("merged PRs: {}", ended_as(window, Action::Merged)),
+            format!("needs a yes: {}", ended_as(window, Action::Gated)),
             format!("quota used: {quota}"),
             format!("errors: {errors}"),
             format!("parked: {}", parked(record, window)),
         ])
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn ended_as(window: &[&Decision], result: Action) -> String {
+    let latest: BTreeMap<&str, &Decision> = window
+        .iter()
+        .filter(|d| matches!(d.action, Action::Merged | Action::Failed | Action::Gated))
+        .filter_map(|d| Some((d.item.as_deref()?, *d)))
+        .collect();
+    let items = latest
+        .into_iter()
+        .filter(|(_, d)| d.action == result)
+        .map(|(item, d)| match d.reason.as_str() {
+            "" => item.to_string(),
+            detail => format!("{item} ({detail})"),
+        });
+    listed(items.collect())
+}
+
+fn listed(items: Vec<String>) -> String {
+    if items.is_empty() {
+        "none".to_string()
+    } else {
+        items.join(", ")
+    }
 }
 
 fn ran_no_cycle(action: Action) -> bool {
@@ -259,11 +319,7 @@ fn parked(record: &Record, window: &[&Decision]) -> String {
         .map(|(item, reason)| format!("{item} ({reason})"))
         .chain(earlier)
         .collect();
-    if items.is_empty() {
-        "none".to_string()
-    } else {
-        items.join(", ")
-    }
+    listed(items)
 }
 
 fn bounded(mut message: String) -> String {
