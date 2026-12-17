@@ -219,6 +219,8 @@ pub struct RunCostRow {
     pub cost: CostSummary,
     #[serde(skip_serializing)]
     cost_acc: CostAccumulator,
+    #[serde(skip_serializing)]
+    shares_unassigned: bool,
     pub subagents: Vec<SubagentBreakdown>,
 }
 
@@ -426,7 +428,7 @@ pub fn aggregate_costs(
             continue;
         }
         let recorded = run.usage.as_ref().filter(|_| !shares_unassigned[idx]);
-        let row = build_run_row(
+        let mut row = build_run_row(
             run,
             &norm_paths[idx],
             matched,
@@ -435,6 +437,7 @@ pub fn aggregate_costs(
             live_statuses,
             now,
         );
+        row.shares_unassigned = shares_unassigned[idx];
         total_tokens.add(row.tokens);
         total_cost_acc.merge(row.cost_acc);
         run_rows.push(row);
@@ -515,7 +518,7 @@ fn match_entry_to_run(
     }
 }
 
-pub(super) fn run_usage(runs: &[RunRecord], run_id: &str, report: &CostReport) -> Option<RunUsage> {
+pub(super) fn run_usages(runs: &[RunRecord], report: &CostReport) -> HashMap<String, RunUsage> {
     let view = aggregate_costs(
         runs,
         Some(report),
@@ -524,18 +527,21 @@ pub(super) fn run_usage(runs: &[RunRecord], run_id: &str, report: &CostReport) -
         GroupBy::Run,
         0,
     );
-    let row = view
-        .runs
+    view.runs
         .into_iter()
-        .find(|row| row.id == run_id && !row.subagents.is_empty())?;
-    Some(RunUsage {
-        input: row.tokens.input,
-        output: row.tokens.output,
-        cache_read: row.tokens.cache_read,
-        cache_write: row.tokens.cache_write,
-        cost_usd: row.cost_usd,
-        price_known: !row.has_unknown_price,
-    })
+        .filter(|row| !row.shares_unassigned && !row.subagents.is_empty())
+        .map(|row| {
+            let usage = RunUsage {
+                input: row.tokens.input,
+                output: row.tokens.output,
+                cache_read: row.tokens.cache_read,
+                cache_write: row.tokens.cache_write,
+                cost_usd: row.cost_usd,
+                price_known: !row.has_unknown_price,
+            };
+            (row.id, usage)
+        })
+        .collect()
 }
 
 fn entry_time_overlap(prepared: &PreparedEntry, run: &RunRecord) -> Option<u64> {
@@ -688,6 +694,7 @@ fn build_run_row(
         has_unknown_price: cost.has_unknown_price(),
         cost,
         cost_acc,
+        shares_unassigned: false,
         subagents,
     }
 }

@@ -16,7 +16,7 @@ use crate::state::AgentState;
 use crate::util::{normalize_path, write_atomic};
 use crate::workflow::find_worktree_root;
 
-use super::aggregate::run_usage;
+use super::aggregate::run_usages;
 use super::parse::{
     RunMetaOverrides, normalize_harness, parse_iso8601_secs, parse_label_meta, resolve_run_meta,
 };
@@ -246,12 +246,12 @@ impl RunLedger {
         workdir: &Path,
         ended_at: u64,
         final_status: Option<&str>,
-    ) -> Result<Option<String>> {
+    ) -> Result<bool> {
         let _lock = LedgerLock::acquire(&self.base_path)?;
         let mut runs = read_runs_file(&self.runs_path())?;
         let canon = canonical_ledger_path(workdir);
         let Some(index) = find_open_run_index(&runs, &canon) else {
-            return Ok(None);
+            return Ok(false);
         };
 
         let run = &mut runs[index];
@@ -259,20 +259,23 @@ impl RunLedger {
         if let Some(status) = final_status {
             run.last_status = Some(status.to_string());
         }
-        let id = run.id.clone();
         write_runs_file(&self.runs_path(), &runs)?;
-        Ok(Some(id))
+        Ok(true)
     }
 
-    pub fn record_usage(&self, run_id: &str, report: &CostReport) -> Result<()> {
+    pub fn awaits_usage(&self, workdir: &Path) -> Result<bool> {
+        let canon = canonical_ledger_path(workdir);
+        Ok(self.load()?.iter().any(|run| lacks_usage(run, &canon)))
+    }
+
+    pub fn record_usage(&self, workdir: &Path, report: &CostReport) -> Result<()> {
         let _lock = LedgerLock::acquire(&self.base_path)?;
         let mut runs = read_runs_file(&self.runs_path())?;
-        let Some(usage) = run_usage(&runs, run_id, report) else {
-            return Ok(());
-        };
+        let canon = canonical_ledger_path(workdir);
+        let mut usages = run_usages(&runs, report);
         runs.iter_mut()
-            .filter(|run| run.id == run_id)
-            .for_each(|run| run.usage = Some(usage.clone()));
+            .filter(|run| lacks_usage(run, &canon))
+            .for_each(|run| run.usage = usages.remove(&run.id));
         write_runs_file(&self.runs_path(), &runs)
     }
 
@@ -370,13 +373,9 @@ pub fn record_run_end_best_effort(workdir: &Path, final_status: Option<&str>) {
         return;
     }
     match RunLedger::open_default() {
-        Ok(ledger) => end_run(
-            &ledger,
-            workdir,
-            now_unix_secs(),
-            final_status,
-            configured_cost_report,
-        ),
+        Ok(ledger) => end_removed_run(&ledger, workdir, now_unix_secs(), final_status, || {
+            configured_cost_report(workdir)
+        }),
         Err(error) => warn!(%error, "failed to record run end in ledger"),
     }
 }
@@ -412,44 +411,47 @@ pub fn record_run_end_at_best_effort(
     final_status: Option<&str>,
 ) {
     let ledger = RunLedger::at(state_base.to_path_buf());
-    end_run(
-        &ledger,
-        workdir,
-        ended_at,
-        final_status,
-        configured_cost_report,
-    );
+    if let Err(error) = ledger.record_end(workdir, ended_at, final_status) {
+        warn!(%error, "failed to record run end in ledger");
+    }
 }
 
-fn end_run(
+fn end_removed_run(
     ledger: &RunLedger,
     workdir: &Path,
     ended_at: u64,
     final_status: Option<&str>,
     cost_report: impl FnOnce() -> Option<CostReport>,
 ) {
-    let run_id = match ledger.record_end(workdir, ended_at, final_status) {
-        Ok(Some(run_id)) => run_id,
-        Ok(None) => return,
+    let awaits_usage = ledger
+        .record_end(workdir, ended_at, final_status)
+        .and_then(|_| ledger.awaits_usage(workdir));
+    match awaits_usage {
+        Ok(true) => {}
+        Ok(false) => return,
         Err(error) => {
             warn!(%error, "failed to record run end in ledger");
             return;
         }
-    };
+    }
     let Some(report) = cost_report() else {
         return;
     };
-    if let Err(error) = ledger.record_usage(&run_id, &report) {
+    if let Err(error) = ledger.record_usage(workdir, &report) {
         warn!(%error, "failed to record run cost in ledger");
     }
 }
 
-fn configured_cost_report() -> Option<CostReport> {
+fn lacks_usage(run: &RunRecord, canon_workdir: &Path) -> bool {
+    run.ended_at.is_some() && run.usage.is_none() && run.worktree_path.starts_with(canon_workdir)
+}
+
+fn configured_cost_report(workdir: &Path) -> Option<CostReport> {
     if cfg!(test) {
         return None;
     }
-    let config = match Config::load(None) {
-        Ok(config) => config,
+    let config = match Config::load_with_location_from(workdir, None) {
+        Ok((config, _)) => config,
         Err(error) => {
             warn!(%error, "failed to load config for the run cost");
             return None;
@@ -858,12 +860,7 @@ mod tests {
             .unwrap();
         assert_eq!(second.agent.as_deref(), Some("reviewer"));
 
-        assert!(
-            ledger
-                .record_end(&wt, 2500, Some("done"))
-                .unwrap()
-                .is_some()
-        );
+        assert!(ledger.record_end(&wt, 2500, Some("done")).unwrap());
 
         let runs = ledger.load().unwrap();
         assert_eq!(runs.len(), 2);
@@ -1021,7 +1018,7 @@ mod tests {
             fs::create_dir_all(&wt).unwrap();
             open_run(&ledger, harness, &wt, harness);
 
-            assert!(ledger.record_end(&wt, 2000, None).unwrap().is_some());
+            assert!(ledger.record_end(&wt, 2000, None).unwrap());
         }
 
         let runs = ledger.load().unwrap();
@@ -1185,7 +1182,7 @@ mod tests {
             })
             .unwrap();
 
-        end_run(&ledger, &wt, 4000, None, || {
+        end_removed_run(&ledger, &wt, 4000, None, || {
             assert_eq!(ledger.load().unwrap()[1].ended_at, Some(4000));
             LedgerLock::acquire(dir.path()).unwrap();
             None
@@ -1200,7 +1197,7 @@ mod tests {
         let (ledger, wt) = ended_run(dir.path());
 
         ledger
-            .record_usage("run-1", &report_with_cost(&wt, "1.5"))
+            .record_usage(&wt, &report_with_cost(&wt, "1.5"))
             .unwrap();
 
         let row = written_row(&ledger);
@@ -1218,7 +1215,7 @@ mod tests {
         let (ledger, wt) = ended_run(dir.path());
 
         ledger
-            .record_usage("run-1", &report_with_cost(&wt, "null"))
+            .record_usage(&wt, &report_with_cost(&wt, "null"))
             .unwrap();
 
         let row = written_row(&ledger);
@@ -1230,13 +1227,68 @@ mod tests {
     #[test]
     fn run_without_cost_entries_gets_no_usage_fields() {
         let dir = tempfile::tempdir().unwrap();
-        let (ledger, _) = ended_run(dir.path());
+        let (ledger, wt) = ended_run(dir.path());
 
         ledger
-            .record_usage("run-1", &report_with_cost(Path::new("/elsewhere"), "1.5"))
+            .record_usage(&wt, &report_with_cost(Path::new("/elsewhere"), "1.5"))
             .unwrap();
 
         assert!(written_row(&ledger).get("price_known").is_none());
+    }
+
+    #[test]
+    fn removal_records_usage_of_a_run_ended_earlier() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ledger, wt) = ended_run(dir.path());
+
+        end_removed_run(&ledger, &wt, 4000, None, || {
+            Some(report_with_cost(&wt, "1.5"))
+        });
+
+        assert_eq!(written_row(&ledger)["cost_usd"], 1.5);
+    }
+
+    #[test]
+    fn closing_a_window_records_no_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ledger, wt) = ended_run(dir.path());
+
+        record_run_end_at_best_effort(dir.path(), &wt, 4000, None);
+
+        assert_eq!(ledger.load().unwrap()[0].usage, None);
+    }
+
+    #[test]
+    fn run_sharing_a_cost_entry_with_another_run_gets_no_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ledger, wt) = ended_run(dir.path());
+        ledger
+            .record_start(RunStartInput {
+                id: Some("run-2".into()),
+                project: "repo".into(),
+                repo: None,
+                worktree_path: wt.clone(),
+                branch: "feat/a".into(),
+                handle: None,
+                label: None,
+                agent_command: None,
+                overrides: RunMetaOverrides::default(),
+                started_at: 3000,
+            })
+            .unwrap();
+        let mut report = report_with_cost(&wt, "1.5");
+        let own = report.entries[0].clone();
+        report.entries[0].first_at = Some("1970-01-01T00:20:00Z".into());
+        report.entries[0].last_at = Some("1970-01-01T01:00:00Z".into());
+        let mut early = own;
+        early.first_at = Some("1970-01-01T00:55:00Z".into());
+        early.last_at = early.first_at.clone();
+        report.entries.push(early);
+
+        end_removed_run(&ledger, &wt, 4000, None, || Some(report));
+
+        let runs = ledger.load().unwrap();
+        assert!(runs.iter().all(|run| run.usage.is_none()));
     }
 
     #[test]
