@@ -310,8 +310,11 @@ fn the_digest_lists_merged_items_and_the_ones_that_need_a_yes() {
     );
 }
 
-#[test]
-fn the_digest_covers_the_run_window_that_just_ended() {
+fn merged_line_for(run_window: &str, digest_at: &str, now: &str) -> String {
+    let (_dir, store) = setup();
+    let mut record = store.load().unwrap().unwrap();
+    record.started_at = "2025-12-01T00:00:00Z".into();
+    store.save(&record).unwrap();
     let decided = [
         "2026-01-01T08:00:00Z",
         "2026-01-01T12:00:00Z",
@@ -319,28 +322,38 @@ fn the_digest_covers_the_run_window_that_just_ended() {
         "2026-01-02T07:10:00Z",
         "2026-01-02T12:00:00Z",
     ];
+    decided
+        .iter()
+        .enumerate()
+        .filter(|(_, time)| at(time) < at(now))
+        .for_each(|(index, time)| {
+            let item = (index + 1).to_string();
+            log(&store, time, Action::Merged, Some(&item), "");
+        });
+    let mut notifier = notifier("[foreman-digest]");
+    notifier.run_window = run_window.parse().unwrap();
+    notifier.digest_at = parse_clock(digest_at).unwrap();
+
+    let sent = pushes(&mut notifier, &store, now);
+
+    let merged = sent[0].1.lines().find(|line| line.starts_with("merged PRs: "));
+    merged.unwrap().to_string()
+}
+
+#[test]
+fn the_digest_covers_the_run_window_that_just_ended() {
     for (run_window, digest_at, now, covered) in [
         ("23:00-07:00", "07:30", "2026-01-02T07:30:00Z", "3, 4"),
+        ("23:00-07:00", "07:00", "2026-01-02T07:15:00Z", "3, 4"),
         ("09:00-17:00", "07:30", "2026-01-02T07:30:00Z", "2, 3, 4"),
         ("23:00-07:00", "02:00", "2026-01-03T02:00:00Z", "3, 4, 5"),
         ("always", "07:30", "2026-01-02T07:30:00Z", "1, 2, 3, 4"),
     ] {
-        let (_dir, store) = setup();
-        let mut record = store.load().unwrap().unwrap();
-        record.started_at = "2025-12-01T00:00:00Z".into();
-        store.save(&record).unwrap();
-        for (index, time) in decided.iter().enumerate() {
-            let item = (index + 1).to_string();
-            log(&store, time, Action::Merged, Some(&item), "");
-        }
-        let mut notifier = notifier("[foreman-digest]");
-        notifier.run_window = run_window.parse().unwrap();
-        notifier.digest_at = parse_clock(digest_at).unwrap();
-
-        let sent = pushes(&mut notifier, &store, now);
-
-        let line = format!("\nmerged PRs: {covered}\n");
-        assert!(sent[0].1.contains(&line), "{run_window}: {}", sent[0].1);
+        assert_eq!(
+            merged_line_for(run_window, digest_at, now),
+            format!("merged PRs: {covered}"),
+            "{run_window} digest_at {digest_at}"
+        );
     }
 }
 

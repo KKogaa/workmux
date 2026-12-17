@@ -203,7 +203,7 @@ impl ForemanNotifier {
         let opening = opened_on.with_time(opens);
         let start = self.instant(opening, local.offset());
         let next_opening = self.instant(opening + Duration::DAY, local.offset());
-        Ok((start, next_opening.min(end)))
+        Ok((start, next_opening))
     }
 
     fn instant(&self, local: PrimitiveDateTime, near: UtcOffset) -> OffsetDateTime {

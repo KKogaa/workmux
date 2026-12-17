@@ -596,11 +596,7 @@ impl Cycle<'_> {
             record.policy_state = policy_state;
         }
         let mut reason = answer.reason;
-        let mut summary = Vec::new();
-        for (Outcome { item, detail, .. }, action) in applied {
-            summary.push(format!("{item} {action} ({detail})"));
-            log(store, record, action, Some(item.clone()), detail)?;
-        }
+        let summary = log_outcomes(store, record, applied)?;
         if !summary.is_empty() {
             reason = format!("{reason}; outcomes: {}", summary.join(", "));
         }
@@ -816,6 +812,20 @@ fn record_outcome(record: &mut Record, outcome: &Outcome) -> Option<Action> {
         }
         OutcomeResult::Gated => Action::Gated,
     })
+}
+
+fn log_outcomes(
+    store: &Store,
+    record: &mut Record,
+    applied: Vec<(&Outcome, Action)>,
+) -> Result<Vec<String>> {
+    applied
+        .into_iter()
+        .map(|(Outcome { item, detail, .. }, action)| {
+            log(store, record, action, Some(item.clone()), detail)?;
+            Ok(format!("{item} {action} ({detail})"))
+        })
+        .collect()
 }
 
 /// Log the failure, pausing foreman at the third in a row. Returns the count.
