@@ -16,7 +16,6 @@ const state = {
   dialog: null,
   draftPane: null,
   foremen: [],
-  // loop_id -> the control pressed and, once the server took it, when.
   pending: new Map(),
   foremanError: "",
   foremanNotice: "",
@@ -173,8 +172,6 @@ async function controlForeman(loopId, action) {
     const body = await response.json();
     if (!response.ok) throw new Error(body.error ?? response.statusText);
     pending.takenAt = Date.now();
-    // A resume of a dead loop says so here.
-    if (body.message.includes(";")) state.foremanNotice = body.message;
   } catch (error) {
     state.pending.delete(loopId);
     state.foremanNotice = error.message;
@@ -182,7 +179,12 @@ async function controlForeman(loopId, action) {
   }
 }
 
-// Its failures stay in the card, so that the agent list keeps working.
+const settleControlsTakenBefore = (askedAt) => {
+  for (const [loopId, { takenAt }] of state.pending) {
+    if (takenAt !== null && takenAt < askedAt) state.pending.delete(loopId);
+  }
+};
+
 async function refreshForeman() {
   const url = "/api/foreman";
   const askedAt = Date.now();
@@ -190,10 +192,7 @@ async function refreshForeman() {
     const body = await fetchChanged(url);
     if (body) state.foremen = body.foremen;
     state.foremanError = "";
-    // Only an answer asked for after the server took a control can show its effect.
-    for (const [loopId, { takenAt }] of state.pending) {
-      if (takenAt !== null && takenAt < askedAt) state.pending.delete(loopId);
-    }
+    settleControlsTakenBefore(askedAt);
   } catch (error) {
     if (error instanceof Unpaired) throw error;
     state.etags.delete(url);

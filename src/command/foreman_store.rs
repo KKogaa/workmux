@@ -174,7 +174,6 @@ impl Store {
         Self::at(state_dir.join("foreman").join(format!("{name}-{hash}")))
     }
 
-    /// One store per repository that has a foreman directory, in a stable order.
     pub fn all(state_dir: &Path) -> Result<Vec<Self>> {
         let root = state_dir.join("foreman");
         if !root.exists() {

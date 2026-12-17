@@ -19,7 +19,6 @@ pub struct App {
     pub token: SessionToken,
     pub agents: Box<dyn AgentSource>,
     pub settings: WebConfig,
-    /// Where the foreman records are.
     pub state_dir: PathBuf,
 }
 

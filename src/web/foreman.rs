@@ -1,5 +1,3 @@
-//! The foreman card: what each foreman is doing, and its pause, resume and stop.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -45,7 +43,6 @@ impl Control {
         match self {
             Self::Pause => foreman::pause(store),
             Self::Resume => foreman::resume(store),
-            // Not the CLI's `stop`, which also waits for the loop to exit.
             Self::Stop => foreman::request_stop(store).map(|()| "foreman stopping".to_string()),
         }
     }
@@ -74,15 +71,14 @@ fn records(state_dir: &Path) -> Result<Vec<(Store, Record)>> {
 }
 
 fn view(store: &Store, record: Record) -> Result<ForemanView> {
-    // Read by name so that a field the record does not have yet is an empty list.
     let fields = serde_json::to_value(&record)?;
-    let items = |name: &str| {
+    let optional_list = |name: &str| {
         fields
             .get(name)
             .cloned()
             .unwrap_or(Value::Array(Vec::new()))
     };
-    let (in_flight, parked) = (items("in_flight"), items("parked"));
+    let (in_flight, parked) = (optional_list("in_flight"), optional_list("parked"));
     let mut decisions = store.decisions()?;
     decisions.drain(..decisions.len().saturating_sub(DECISIONS));
     Ok(ForemanView {
@@ -105,7 +101,6 @@ pub fn list(state_dir: &Path) -> Result<Vec<ForemanView>> {
         .collect()
 }
 
-/// Apply `control` to the foreman that `target` names, or to the only one.
 pub fn control(state_dir: &Path, control: Control, target: Target) -> Result<Outcome> {
     let mut found = records(state_dir)?;
     if let Some(loop_id) = target.loop_id {
