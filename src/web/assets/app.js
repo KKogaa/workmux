@@ -2,6 +2,10 @@ const LIST_MS = 2000;
 const DETAIL_MS = 1500;
 const HIDDEN_MS = 10000;
 
+const NEAR_BOTTOM_PX = 24;
+const KEYBOARD_PX = 120;
+const RAW_KEY = "workmux.raw";
+
 const $ = (id) => document.getElementById(id);
 
 const state = {
@@ -20,7 +24,80 @@ const state = {
   pending: new Map(),
   foremanError: "",
   foremanNotice: "",
+  output: null,
+  offline: "",
+  raw: localStorage.getItem(RAW_KEY) === "1",
 };
+
+const FENCE = /^\s*```/;
+const BOX = /[\u2500-\u259f]/;
+const TABLE = /^\s*\|.*\|\s*$/;
+const DIFF = /^(@@ |diff --git |index [0-9a-f]|\+\+\+ |--- |[+-]\S)/;
+const INDENTED = /^( {4,}|\t)\S/;
+
+const isCodeLine = (text) => BOX.test(text) || TABLE.test(text) || DIFF.test(text) || INDENTED.test(text);
+
+const toBlocks = (output) => {
+  const blocks = [];
+  let fenced = false;
+  for (const text of output.split("\n")) {
+    const fence = FENCE.test(text);
+    if (fence) fenced = !fenced;
+    const code = fence || fenced || isCodeLine(text);
+    const last = blocks.at(-1);
+    const blank = text.trim() === "";
+    if (last && (last.code === code || blank)) last.lines.push(text);
+    else blocks.push({ code, lines: [text] });
+  }
+  return blocks;
+};
+
+const blockElement = ({ code, lines }) => {
+  const element = document.createElement(code ? "pre" : "p");
+  element.className = code ? "code" : "prose";
+  element.textContent = lines.join("\n");
+  return element;
+};
+
+const outputNodes = (output) => {
+  if (!state.raw) return toBlocks(output).map(blockElement);
+  const raw = line("pre", "code raw", output);
+  return [raw];
+};
+
+const createScroller = (scroller, pill) => {
+  let stuck = true;
+  const atBottom = () =>
+    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= NEAR_BOTTOM_PX;
+  const toBottom = () => {
+    scroller.scrollTop = scroller.scrollHeight;
+    stuck = true;
+    pill.hidden = true;
+  };
+  scroller.addEventListener("scroll", () => {
+    stuck = atBottom();
+    if (stuck) pill.hidden = true;
+  });
+  pill.addEventListener("click", toBottom);
+  return {
+    render(nodes, announce = true) {
+      const wasStuck = stuck;
+      const top = scroller.scrollTop;
+      scroller.replaceChildren(...nodes);
+      if (wasStuck) return toBottom();
+      scroller.scrollTop = top;
+      pill.hidden = !announce;
+    },
+    reset() {
+      scroller.replaceChildren();
+      toBottom();
+    },
+    keepBottom() {
+      if (stuck) toBottom();
+    },
+  };
+};
+
 
 const paneFromHash = () => {
   const match = location.hash.match(/^#agent=(.*)$/);
@@ -237,7 +314,7 @@ const renderDialog = (dialog) => {
 const enableActions = () => {
   const agent = state.list?.agents.find((a) => a.pane_id === paneFromHash());
   const noKeys = agent?.can_send_keys === false;
-  const busy = state.sending || !state.input;
+  const busy = state.sending || !state.input || Boolean(state.offline);
   for (const button of $("keys").children) button.disabled = busy || noKeys;
   $("send").disabled = busy;
 };
@@ -287,15 +364,37 @@ async function refreshDetail(pane) {
   $("meta").textContent = body.status;
   $("reason").hidden = !body.waiting_reason;
   $("reason").textContent = body.waiting_reason ?? "";
-  $("output").textContent = body.output;
+  renderOutput(body.output);
   renderDialog(body.dialog);
   state.input = body.input;
-  enableActions();
-  followOutput();
+  setOffline("");
 }
 
-const followOutput = () => {
-  if ($("follow").checked) $("output").scrollTop = $("output").scrollHeight;
+const renderOutput = (output) => {
+  if (output === state.output) return;
+  state.output = output;
+  stream.render(outputNodes(output));
+};
+
+const setOffline = (message) => {
+  state.offline = message;
+  $("offline").hidden = !message;
+  $("offline").textContent = message;
+  enableActions();
+};
+
+const showRaw = () => {
+  $("raw").setAttribute("aria-pressed", String(state.raw));
+  $("raw").classList.toggle("on", state.raw);
+};
+
+const fitViewport = () => {
+  const view = window.visualViewport;
+  if (!view) return;
+  document.documentElement.style.setProperty("--vh", `${view.height}px`);
+  document.body.classList.toggle("keyboard", window.innerHeight - view.height > KEYBOARD_PX);
+  window.scrollTo(0, 0);
+  stream.keepBottom();
 };
 
 const unpair = () => {
@@ -321,7 +420,7 @@ async function poll() {
     const link = error instanceof Gone ? "live" : "offline";
     setPill(link, link);
     show(pane ? "detail" : "list");
-    if (pane) $("meta").textContent = error.message;
+    if (pane) setOffline(error instanceof Gone ? error.message : `Server unreachable: ${error.message}`);
   }
   const interval = document.hidden ? HIDDEN_MS : pane ? DETAIL_MS : LIST_MS;
   state.timer = setTimeout(poll, interval);
@@ -329,7 +428,9 @@ async function poll() {
 
 const openViewFresh = () => {
   state.etags.clear();
-  $("output").textContent = "";
+  state.output = null;
+  stream.reset();
+  setOffline("");
   $("meta").textContent = "";
   $("reason").hidden = true;
   renderDialog(null);
@@ -379,11 +480,20 @@ $("composer").addEventListener("submit", async (event) => {
 $("back").addEventListener("click", () => {
   location.hash = "";
 });
-$("follow").addEventListener("change", followOutput);
+$("raw").addEventListener("click", () => {
+  state.raw = !state.raw;
+  localStorage.setItem(RAW_KEY, state.raw ? "1" : "0");
+  showRaw();
+  if (state.output !== null) stream.render(outputNodes(state.output), false);
+});
+window.visualViewport?.addEventListener("resize", fitViewport);
 window.addEventListener("hashchange", openViewFresh);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();
 });
 
+const stream = createScroller($("output"), $("new-output"));
+showRaw();
+fitViewport();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
 openViewFresh();

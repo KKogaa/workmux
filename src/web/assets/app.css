@@ -13,7 +13,12 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
+html, body { height: var(--vh, 100dvh); }
+
 body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   margin: 0;
   background: var(--bg);
   color: var(--text);
@@ -21,12 +26,11 @@ body {
 }
 
 header {
-  position: sticky;
-  top: 0;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  padding: calc(0.5rem + env(safe-area-inset-top)) 1rem 0.5rem;
+  padding: calc(0.5rem + env(safe-area-inset-top)) calc(1rem + env(safe-area-inset-right)) 0.5rem calc(1rem + env(safe-area-inset-left));
   background: var(--bg);
   border-bottom: 1px solid var(--card);
 }
@@ -52,7 +56,19 @@ button, input, textarea {
 button { min-width: 44px; padding: 0 1rem; }
 input[type="password"] { width: 100%; margin-bottom: 0.5rem; padding: 0 0.75rem; }
 
-main { padding: 0.75rem; }
+main {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0.75rem calc(0.75rem + env(safe-area-inset-right)) 0 calc(0.75rem + env(safe-area-inset-left));
+}
+
+#detail:not([hidden]) { display: flex; flex-direction: column; height: 100%; }
+#bar { display: flex; align-items: center; gap: 0.5rem; }
+#bar p { flex: 1; margin: 0; overflow-wrap: anywhere; }
+#raw.on { border-color: var(--working); color: var(--working); }
+#reason, #dialog { flex: none; max-height: 30vh; overflow-y: auto; margin: 0 0 0.5rem; }
 
 .pill {
   padding: 0.1rem 0.6rem;
@@ -101,23 +117,45 @@ ul { margin: 0; padding: 0; list-style: none; }
   overflow-wrap: anywhere;
 }
 
-.follow {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-height: 44px;
-}
+#stream { position: relative; flex: 1; min-height: 0; display: flex; }
 
-pre {
-  margin: 0;
+#output {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
   padding: 0.5rem;
-  max-height: 55vh;
-  overflow: auto;
   border-radius: 8px;
   background: #0a0b10;
+}
+
+.prose { margin: 0 0 0.5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+pre {
+  margin: 0 0 0.5rem;
   font: 12px/1.35 ui-monospace, monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+}
+
+.code {
+  overflow-x: auto;
+  padding: 0.25rem 0.5rem;
+  border-radius: 6px;
+  background: #151823;
+  white-space: pre;
+}
+
+.code.raw { white-space: pre-wrap; overflow-wrap: anywhere; background: none; padding: 0; }
+
+#new-output {
+  position: absolute;
+  left: 50%;
+  bottom: 0.75rem;
+  transform: translateX(-50%);
+  padding: 0 1rem;
+  border-radius: 999px;
+  border-color: var(--working);
+  box-shadow: 0 2px 8px #0008;
 }
 
 button:disabled { opacity: 0.5; }
@@ -125,16 +163,19 @@ button:disabled { opacity: 0.5; }
 #dialog pre { padding: 0; background: none; }
 
 #actions {
-  position: sticky;
-  bottom: 0;
+  flex: none;
   padding: 0.5rem 0 calc(0.5rem + env(safe-area-inset-bottom));
   background: var(--bg);
 }
+
+.keyboard #actions { padding-bottom: 0.5rem; }
+#offline { margin: 0 0 0.5rem; }
 
 #action-error { margin: 0 0 0.5rem; }
 #action-error:empty { display: none; }
 
 #keys, #composer { display: flex; gap: 0.5rem; }
 #keys { margin-bottom: 0.5rem; }
+#composer button { align-self: flex-end; }
 #keys button { flex: 1; padding: 0 0.25rem; white-space: nowrap; }
-#composer textarea { flex: 1; min-width: 0; padding: 0.5rem 0.75rem; resize: vertical; }
+#composer textarea { flex: 1; min-width: 0; max-height: 30vh; padding: 0.6rem 0.75rem; font-size: 16px; resize: none; }

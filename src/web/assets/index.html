@@ -36,15 +36,21 @@
     </section>
 
     <section id="detail" hidden>
-      <p id="meta" class="muted"></p>
+      <div id="bar">
+        <p id="meta" class="muted"></p>
+        <button id="raw" type="button" aria-pressed="false">Raw</button>
+      </div>
       <p id="reason" class="reason" hidden></p>
       <div id="dialog" class="reason" hidden>
         <strong id="question"></strong>
         <pre id="dialog-detail"></pre>
       </div>
-      <label class="follow"><input id="follow" type="checkbox" checked> Auto-scroll</label>
-      <pre id="output"></pre>
+      <div id="stream">
+        <div id="output"></div>
+        <button id="new-output" type="button" hidden>New output &#8595;</button>
+      </div>
       <div id="actions">
+        <p id="offline" class="reason" role="alert" hidden></p>
         <p id="action-error" class="error" role="alert"></p>
         <div id="keys">
           <button type="button" data-key="yes">Yes</button>
@@ -54,7 +60,7 @@
           <button type="button" data-key="ctrl-c">Ctrl-C</button>
         </div>
         <form id="composer">
-          <textarea id="prompt" rows="2" placeholder="Send a prompt" aria-label="Prompt"></textarea>
+          <textarea id="prompt" rows="1" placeholder="Send a prompt" aria-label="Prompt"></textarea>
           <button id="send" type="submit">Send</button>
         </form>
       </div>
