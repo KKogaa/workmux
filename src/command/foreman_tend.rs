@@ -161,8 +161,11 @@ impl Cycle<'_> {
                 )
             }
             Err(error) => {
-                let logged = format!("revive failed: {error:#}");
-                log(store, record, Action::Idle, Some(item), &logged)
+                let reason = format!("revive failed: {error:#}");
+                foreman_breaker::failed(record, &item, &reason);
+                log(store, record, Action::Idle, Some(item.clone()), &reason)?;
+                foreman_breaker::parks_instead_of_dispatch(store, record, &self.breaker, &item)?;
+                foreman_breaker::trip(store, record, &self.breaker)
             }
         }
     }
