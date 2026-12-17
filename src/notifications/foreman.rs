@@ -206,9 +206,9 @@ fn digest_message(record: &Record, window: &[&Decision]) -> String {
             format!("cycles: {}", cycles.len()),
             "merged PRs: not recorded".to_string(),
             "needs a yes: not recorded".to_string(),
-            format!("parked: {}", parked(record, window)),
             format!("quota used: {quota}"),
             format!("errors: {errors}"),
+            format!("parked: {}", parked(record, window)),
         ])
         .collect::<Vec<_>>()
         .join("\n")

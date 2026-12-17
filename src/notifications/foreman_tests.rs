@@ -184,9 +184,9 @@ fn one_digest_is_sent_when_digest_at_passes() {
             "cycles: 3\n\
              merged PRs: not recorded\n\
              needs a yes: not recorded\n\
-             parked: octo/repo#1 (failed twice), octo/repo#3\n\
              quota used: 12%\n\
-             errors: 1, last: gh failed"
+             errors: 1, last: gh failed\n\
+             parked: octo/repo#1 (failed twice), octo/repo#3"
         )]
     );
     assert_eq!(pushes(&mut notifier, &store, "2026-01-02T09:00:00Z"), []);
