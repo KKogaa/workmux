@@ -20,7 +20,6 @@ struct FakeHost {
     /// The store to pause while the cycle looks at its orchestrators.
     pauses: Option<Store>,
     running: Mutex<Vec<Running>>,
-    /// `None` stands for the default of 1.
     cap: Option<usize>,
 }
 

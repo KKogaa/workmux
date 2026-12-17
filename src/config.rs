@@ -4693,7 +4693,6 @@ impl Config {
             .handover_timeout_secs
             .or(self.foreman.handover_timeout_secs);
         merged.foreman.digest_at = project.foreman.digest_at.or(self.foreman.digest_at);
-        // A repository may lower the cap (a dry run, say) but never raise it.
         merged.foreman.max_orchestrators = match project.foreman.max_orchestrators {
             Some(cap) => Some(
                 cap.min(

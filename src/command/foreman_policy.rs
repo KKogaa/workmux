@@ -43,11 +43,9 @@ pub struct Launched {
     pub pane_id: String,
 }
 
-/// An orchestrator window with a running agent, whoever started it.
 #[derive(Debug, Clone)]
 pub struct Running {
     pub window: String,
-    /// The foreman loop that started it.
     pub loop_id: Option<String>,
     pub state: OrchestratorState,
 }
@@ -56,7 +54,6 @@ pub struct Running {
 pub trait Host {
     fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState>;
     fn running(&self) -> Result<Vec<Running>>;
-    /// Read afresh each time, so that a changed cap applies to the next cycle.
     fn max_orchestrators(&self) -> Result<usize>;
     /// Start a codemaxxed orchestrator that begins with the prompt in `prompt_file`.
     fn dispatch(
@@ -133,7 +130,6 @@ impl Host for MuxHost {
             false,
             Some(prompt_file),
         )?;
-        // Not fatal: the agent already runs, and its item in flight still counts it.
         if let Err(error) = mux.set_window_foreman_loop(&pane_id, loop_id) {
             tracing::warn!(pane_id, %error, "failed to tag the foreman orchestrator");
         }
@@ -399,7 +395,6 @@ impl Cycle<'_> {
             })
             .collect::<Result<Vec<_>>>()?;
         let running = self.host.running()?;
-        // v1 has no other place for them: no item and no start time.
         let others = running.iter().filter(|live| !is_in_flight(record, live));
         orchestrators.extend(others.map(|live| LiveOrchestrator {
             window: &live.window,
@@ -479,7 +474,6 @@ impl Cycle<'_> {
         }
     }
 
-    /// The action to log instead of dispatching, with a prefix for its reason.
     fn held_by_cap(&self, record: &Record) -> Result<Option<(Action, String)>> {
         let cap = self.host.max_orchestrators()?;
         if cap == 0 {
@@ -533,7 +527,6 @@ fn write_prompt(store: &Store, cycle: u64, prompt: &str) -> Result<PathBuf> {
     Ok(file)
 }
 
-/// The window name stands in for a tag that a resurrected window has lost.
 fn is_in_flight(record: &Record, live: &Running) -> bool {
     live.loop_id.as_ref().is_none_or(|id| *id == record.loop_id)
         && record.in_flight.iter().any(|f| f.window == live.window)

@@ -263,7 +263,6 @@ fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
         }
         record.paused_until = None;
         record.cycle += 1;
-        // An unreadable config keeps the last cap; the dispatch guard reports it.
         if let Ok(cap) = cycle.host.max_orchestrators() {
             record.config.max_orchestrators = Some(cap);
         }
