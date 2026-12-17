@@ -22,7 +22,7 @@ pub(super) fn join_wrapped(text: &str) -> String {
     let widest = text
         .lines()
         .map(str::trim_end)
-        .filter(|l| !is_framed(l.trim_start()))
+        .filter(|l| !is_framed(l.trim_start()) && l.trim().contains(' '))
         .map(|l| l.width())
         .max()
         .unwrap_or(0);
@@ -151,6 +151,23 @@ mod tests {
         assert!(out.contains("✦ I will read the configuration first, then trace where the web panel asks tmux for the pane so I can see why words are cut in the middle.\n"));
         assert!(out.contains("│ > Type your message or @path/to/file"));
         assert!(out.contains(" 1. Read src/web/agents.rs\n 2. Read src/multiplexer/tmux.rs\n"));
+    }
+
+    #[test]
+    fn leaves_a_live_claude_code_capture_untouched() {
+        let live = include_str!("testdata/claude_code_live.txt");
+        assert_eq!(join_wrapped(live), live);
+    }
+
+    #[test]
+    fn a_long_unbreakable_line_does_not_stop_paragraphs_joining() {
+        let url = "x".repeat(200);
+        let first = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda";
+        let text = format!("{first}\ncontinued words\n{url}\n");
+        assert_eq!(
+            join_wrapped(&text),
+            format!("{first} continued words\n{url}\n")
+        );
     }
 
     #[test]
