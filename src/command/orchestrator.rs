@@ -602,6 +602,95 @@ pub fn start_orchestrator_with_prompt(
     prompt_file: Option<&Path>,
     run_id: Option<&str>,
 ) -> Result<OrchestratorLaunchOutcome> {
+    launch(
+        mux,
+        config,
+        selection,
+        window_name,
+        Placement {
+            dir,
+            session,
+            strict: false,
+        },
+        LaunchOptions {
+            focus,
+            resume,
+            prompt_file,
+            run_id,
+        },
+    )
+}
+
+pub fn start_orchestrator_in_session(
+    mux: &dyn Multiplexer,
+    config: &Config,
+    selection: &OrchestratorSelection,
+    window_name: &str,
+    dir: &Path,
+    session: &str,
+) -> Result<OrchestratorLaunchOutcome> {
+    launch(
+        mux,
+        config,
+        selection,
+        window_name,
+        Placement {
+            dir,
+            session: Some(session),
+            strict: true,
+        },
+        LaunchOptions::default(),
+    )
+}
+
+struct Placement<'a> {
+    dir: &'a Path,
+    session: Option<&'a str>,
+    strict: bool,
+}
+
+#[derive(Default)]
+struct LaunchOptions<'a> {
+    focus: bool,
+    resume: bool,
+    prompt_file: Option<&'a Path>,
+    run_id: Option<&'a str>,
+}
+
+fn create_pane(mux: &dyn Multiplexer, window_name: &str, place: &Placement) -> Result<String> {
+    let in_cwd = || {
+        mux.create_window(CreateWindowParams {
+            prefix: "",
+            name: window_name,
+            cwd: place.dir,
+            after_window: None,
+        })
+    };
+    let pane_id = match place.session {
+        Some(session_name) => {
+            let created = mux.create_window_in_session(CreateWindowInSessionParams {
+                session_name,
+                name: Some(window_name),
+                cwd: place.dir,
+            });
+            match place.strict {
+                true => created,
+                false => created.or_else(|_| in_cwd()),
+            }
+        }
+        None => in_cwd(),
+    };
+    pane_id.context("Failed to create orchestrator window")
+}
+
+fn launch(
+    mux: &dyn Multiplexer,
+    config: &Config,
+    selection: &OrchestratorSelection,
+    window_name: &str,
+    place: Placement,
+    options: LaunchOptions,
+) -> Result<OrchestratorLaunchOutcome> {
     let harness_cfg = config
         .orchestrator
         .harness(&selection.harness)
@@ -621,13 +710,13 @@ pub fn start_orchestrator_with_prompt(
         &selection.model,
         selection.effort.as_deref(),
         selection.codemaxxing,
-        resume,
+        options.resume,
     )?;
-    let command = match prompt_file {
+    let command = match options.prompt_file {
         Some(file) => with_prompt(command, &harness_cfg.command, file)?,
         None => command,
     };
-    let command = match run_id {
+    let command = match options.run_id {
         Some(id) => format!("{RUN_ID_ENV}={} {command}", quote_arg(id)?),
         None => command,
     };
@@ -639,46 +728,57 @@ pub fn start_orchestrator_with_prompt(
     } else {
         command
     };
-    let pane_id = match session {
-        Some(session_name) => mux
-            .create_window_in_session(CreateWindowInSessionParams {
-                session_name,
-                name: Some(window_name),
-                cwd: dir,
-            })
-            .or_else(|_| {
-                mux.create_window(CreateWindowParams {
-                    prefix: "",
-                    name: window_name,
-                    cwd: dir,
-                    after_window: None,
-                })
-            })
-            .context("Failed to create orchestrator window")?,
-        None => mux
-            .create_window(CreateWindowParams {
-                prefix: "",
-                name: window_name,
-                cwd: dir,
-                after_window: None,
-            })
-            .context("Failed to create orchestrator window")?,
-    };
+    let pane_id = create_pane(mux, window_name, &place)?;
 
+    if let Err(err) = configure_and_send(
+        mux,
+        config,
+        selection,
+        &harness_cfg,
+        window_name,
+        &pane_id,
+        &command,
+    ) {
+        if let Err(kill) = mux.kill_pane(&pane_id) {
+            tracing::warn!(pane_id, %kill, "failed to remove the orchestrator window after a failed start");
+        }
+        return Err(err);
+    }
+
+    if options.focus {
+        focus_orchestrator_pane(mux, &pane_id, window_name)?;
+    }
+
+    Ok(OrchestratorLaunchOutcome::Started {
+        pane_id,
+        window_name: window_name.to_string(),
+        command,
+    })
+}
+
+fn configure_and_send(
+    mux: &dyn Multiplexer,
+    config: &Config,
+    selection: &OrchestratorSelection,
+    harness_cfg: &OrchestratorHarnessConfig,
+    window_name: &str,
+    pane_id: &str,
+    command: &str,
+) -> Result<()> {
     if mux.supports_window_ownership() {
-        mux.set_window_ownership(&pane_id, ORCHESTRATOR_TOKEN, true)
+        mux.set_window_ownership(pane_id, ORCHESTRATOR_TOKEN, true)
             .context("Failed to mark orchestrator window as workmux-owned")?;
     }
 
     let label = orchestrator_label(config.orchestrator.window_name(), window_name, selection);
-    mux.set_window_label(&pane_id, &label)
+    mux.set_window_label(pane_id, &label)
         .context("Failed to label orchestrator window")?;
 
-    mux.set_window_orchestrator_id(&pane_id, &new_orchestrator_id())
+    mux.set_window_orchestrator_id(pane_id, &new_orchestrator_id())
         .context("Failed to mark orchestrator window")?;
 
     mux.set_window_orchestrator_meta(
-        &pane_id,
+        pane_id,
         &OrchestratorStateMeta {
             harness: selection.harness.clone(),
             model: selection.model.clone(),
@@ -691,28 +791,19 @@ pub fn start_orchestrator_with_prompt(
     .context("Failed to record orchestrator settings")?;
 
     if selection.codemaxxing {
-        mux.set_orchestrator_codemaxxing(&pane_id, true)
+        mux.set_orchestrator_codemaxxing(pane_id, true)
             .context("Failed to enable orchestrator codemaxxing")?;
-        if harness_skip_flag(&harness_cfg).is_some()
-            && let Err(err) = mux.set_pane_codemaxxing(&pane_id, true)
+        if harness_skip_flag(harness_cfg).is_some()
+            && let Err(err) = mux.set_pane_codemaxxing(pane_id, true)
         {
             tracing::warn!(pane_id, %err, "failed to record codemaxxing pane option");
         }
     }
 
-    mux.send_keys(&pane_id, &command)
+    mux.send_keys(pane_id, command)
         .context("Failed to launch orchestrator command")?;
-    crate::state::persist_orchestrator_registration(mux, &pane_id);
-
-    if focus {
-        focus_orchestrator_pane(mux, &pane_id, window_name)?;
-    }
-
-    Ok(OrchestratorLaunchOutcome::Started {
-        pane_id,
-        window_name: window_name.to_string(),
-        command,
-    })
+    crate::state::persist_orchestrator_registration(mux, pane_id);
+    Ok(())
 }
 
 pub struct OrchestratorRunOptions {
