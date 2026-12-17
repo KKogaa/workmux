@@ -3,7 +3,7 @@ title: "web"
 description: Serve a mobile web panel to watch and answer the running agents
 ---
 
-Serves a small installable web app that shows every running agent, waiting ones first, and the recent output of each. From an agent's view you can also send it a prompt or press a key. It runs until you press Ctrl-C, or in the background with `--detach`.
+Serves a small installable web app that shows every running agent, waiting ones first, and the recent output of each. From an agent's view you can also send it a prompt or press a key. It also shows [foreman](#foreman), with pause, resume and stop. It runs until you press Ctrl-C, or in the background with `--detach`.
 
 ```bash
 workmux web [--port <port>] [--ts-port <port>] [--no-tailscale] [--detach | --toggle]
@@ -13,7 +13,7 @@ workmux web stop
 
 The server only listens on `127.0.0.1`. When Tailscale is available it is also published to your tailnet with `tailscale serve` (never `funnel`), and that one route is removed again when the server stops.
 
-At startup it prints a pairing link and a QR code. Open either on your phone to pair it. The token is new on every start, so pair again after a restart. Anyone with the link can read your agents' output and type into them.
+At startup it prints a pairing link and a QR code. Open either on your phone to pair it. The token is new on every start, so pair again after a restart. Anyone with the link can read your agents' output, type into them and stop foreman.
 
 ## Running in the background
 
@@ -54,6 +54,21 @@ The buttons above it press one key:
 `Yes` and `No` answer only the dialog the page showed you. If it has changed since, nothing is sent.
 
 Dialogs are read only for local Claude Code and Antigravity agents. For other agents, check the output before you press `Yes`. A remote agent with no local pane takes prompts but no keys.
+
+## Foreman
+
+Above the agent list, a card shows each [foreman](/reference/commands/foreman/): its repository, state, cycle, window, in-flight and parked items, and the last 20 decisions. `Pause`, `Resume` and `Stop` do what `workmux foreman pause`, `resume` and `stop` do, except that `Stop` does not wait for the loop to end: the card shows `stopping` until it has. A foreman the policy put to sleep shows `sleeping` and offers `Resume`.
+
+The card uses these routes, which need the access token like every `/api/` route:
+
+| Route                      | Description                                                              |
+| -------------------------- | ------------------------------------------------------------------------ |
+| `GET /api/foreman`         | `{"foremen": [...]}`; 404 with no foreman, 500 if a record is unreadable |
+| `POST /api/foreman/pause`  | Set the pause flag                                                       |
+| `POST /api/foreman/resume` | Clear it                                                                 |
+| `POST /api/foreman/stop`   | Ask the loop to end                                                      |
+
+With foremen for several repositories, name one in the body of a `POST`: `{"loop_id": "..."}`.
 
 ## Options
 

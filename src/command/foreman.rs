@@ -303,7 +303,7 @@ fn update<T>(store: &Store, change: impl FnOnce(&mut Record) -> Result<T>) -> Re
     change(&mut record)
 }
 
-fn pause(store: &Store) -> Result<String> {
+pub(crate) fn pause(store: &Store) -> Result<String> {
     update(store, |record| match record.state {
         State::Stopped => bail!("foreman is stopped"),
         State::Paused => bail!("foreman is already paused"),
@@ -316,7 +316,7 @@ fn pause(store: &Store) -> Result<String> {
     })
 }
 
-fn resume(store: &Store) -> Result<String> {
+pub(crate) fn resume(store: &Store) -> Result<String> {
     update(store, |record| {
         let sleeping = record
             .paused_until
@@ -338,7 +338,7 @@ fn resume(store: &Store) -> Result<String> {
     })
 }
 
-fn request_stop(store: &Store) -> Result<()> {
+pub(crate) fn request_stop(store: &Store) -> Result<()> {
     update(store, |record| {
         if record.state == State::Stopped {
             bail!("foreman is already stopped");

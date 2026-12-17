@@ -174,6 +174,23 @@ impl Store {
         Self::at(state_dir.join("foreman").join(format!("{name}-{hash}")))
     }
 
+    pub fn all(state_dir: &Path) -> Result<Vec<Self>> {
+        let root = state_dir.join("foreman");
+        if !root.exists() {
+            return Ok(Vec::new());
+        }
+        let mut dirs = fs::read_dir(&root)
+            .and_then(|entries| {
+                entries
+                    .map(|entry| entry.map(|e| e.path()))
+                    .collect::<std::io::Result<Vec<_>>>()
+            })
+            .with_context(|| format!("Failed to list {}", root.display()))?;
+        dirs.retain(|path| path.is_dir());
+        dirs.sort();
+        Ok(dirs.into_iter().map(Self::at).collect())
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }

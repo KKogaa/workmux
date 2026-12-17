@@ -1,4 +1,5 @@
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -9,6 +10,7 @@ use sha2::{Digest, Sha256};
 use super::agents::{AgentSource, KeyOutcome, SeenDialog, WebKey};
 use super::assets;
 use super::auth::{self, SessionToken};
+use super::foreman::{self, Control, Outcome, Target};
 use super::http::{self, Rejected, Reply, Request};
 use super::settings::WebConfig;
 use crate::agent_error::{self, AgentErrorKind};
@@ -17,6 +19,7 @@ pub struct App {
     pub token: SessionToken,
     pub agents: Box<dyn AgentSource>,
     pub settings: WebConfig,
+    pub state_dir: PathBuf,
 }
 
 pub fn bind(port: u16) -> Result<TcpListener> {
@@ -84,8 +87,10 @@ fn route(app: &App, request: &Request) -> Reply {
         ("POST", "/auth") => pair_by_form(app, request),
         ("GET", "/api/agents") => agent_list(app, request),
         ("GET", _) if path.starts_with("/api/agents/") => agent_output(app, request, path, query),
+        ("GET", "/api/foreman") => foreman_status(app, request),
         ("GET", _) => asset(path),
         ("POST", _) if path.starts_with("/api/agents/") => agent_input(app, request, path),
+        ("POST", _) if path.starts_with("/api/foreman/") => foreman_control(app, request, path),
         _ => failure(404, "not found"),
     }
 }
@@ -269,6 +274,52 @@ fn refused(error: anyhow::Error) -> Reply {
     }
 }
 
+fn unreadable(error: anyhow::Error) -> Reply {
+    tracing::warn!(error = %format!("{error:#}"), "web: failed to read foreman");
+    failure(500, &format!("{error:#}"))
+}
+
+fn no_foreman() -> Reply {
+    failure(404, "no foreman has been started")
+}
+
+fn foreman_status(app: &App, request: &Request) -> Reply {
+    match foreman::list(&app.state_dir) {
+        Ok(foremen) if foremen.is_empty() => no_foreman(),
+        Ok(foremen) => {
+            let body = serde_json::json!({
+                "foremen": foremen,
+                "timeout_ms": app.settings.input_timeout_ms(),
+            });
+            versioned(request, &body, &body)
+        }
+        Err(error) => unreadable(error),
+    }
+}
+
+fn foreman_control(app: &App, request: &Request, path: &str) -> Reply {
+    let Some(control) = path.strip_prefix("/api/foreman/").and_then(Control::parse) else {
+        return failure(404, "not found");
+    };
+    let target = if request.body.is_empty() {
+        Ok(Target::default())
+    } else {
+        serde_json::from_slice::<Target>(&request.body)
+    };
+    let Ok(target) = target else {
+        return failure(400, "expected {\"loop_id\": \"...\"}");
+    };
+    match foreman::control(&app.state_dir, control, target) {
+        Ok(Outcome::Done(message)) => {
+            json(200, &serde_json::json!({"ok": true, "message": message}))
+        }
+        Ok(Outcome::NoForeman) => no_foreman(),
+        Ok(Outcome::Ambiguous) => failure(409, "several foremen; name one with loop_id"),
+        Ok(Outcome::Refused(error)) => failure(409, &format!("{error:#}")),
+        Err(error) => unreadable(error),
+    }
+}
+
 fn asset(path: &str) -> Reply {
     let Some(asset) = assets::find(path) else {
         return failure(404, "not found");
@@ -285,7 +336,12 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
+    use tempfile::TempDir;
+
     use super::*;
+    use crate::command::foreman_store::{
+        Action, ConfigSnapshot, InFlight, PolicyPause, Record, State, Store, Window,
+    };
     use crate::web::agents::{AgentListResponse, AgentOutputResponse, InputTiming};
 
     #[derive(Default)]
@@ -346,6 +402,7 @@ mod tests {
         port: u16,
         token: String,
         inputs: Arc<Mutex<Vec<String>>>,
+        state_dir: TempDir,
     }
 
     impl Running {
@@ -357,15 +414,19 @@ mod tests {
             let listener = bind(0).unwrap();
             let token = SessionToken::generate().unwrap();
             let agents = FakeAgents::default();
+            let state_dir = TempDir::new().unwrap();
+            let state_path = state_dir.path().to_path_buf();
             let running = Self {
                 port: local_port(&listener).unwrap(),
                 token: token.expose().to_string(),
                 inputs: agents.inputs.clone(),
+                state_dir,
             };
             let app = App {
                 token,
                 agents: Box::new(agents),
                 settings,
+                state_dir: state_path,
             };
             spawn(listener, Arc::new(app));
             running
@@ -664,5 +725,202 @@ mod tests {
         }
         assert_eq!(status(&server.get("/api/agents/%257/output")), "404");
         assert_eq!(status(&server.get("/api/agents/%FF/output")), "400");
+    }
+
+    fn foreman(server: &Running, repo: &str) -> Store {
+        let repo = PathBuf::from(repo);
+        let store = Store::for_repo(server.state_dir.path(), &repo);
+        store.ensure_writable().unwrap();
+        let mut record = Record {
+            v: 1,
+            loop_id: format!("id-{}", repo.display()),
+            repo,
+            objective: "ship it".to_string(),
+            config: ConfigSnapshot {
+                cycle_interval_secs: 600,
+                boundary_poll_secs: 1,
+            },
+            cycle: 3,
+            state: State::Running,
+            paused_at: None,
+            started_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            last_decision: None,
+            window: Some(Window {
+                name: "foreman".to_string(),
+                session: None,
+                pane_id: "%1".to_string(),
+            }),
+            policy_state: Default::default(),
+            attempts: Default::default(),
+            parked: vec!["o/r#7".to_string()],
+            in_flight: vec![InFlight {
+                item: "o/r#8".to_string(),
+                window: "w".to_string(),
+                pane_id: "%2".to_string(),
+                started_at: "2026-01-01T00:00:00Z".to_string(),
+            }],
+            paused_until: None,
+            policy_errors: 0,
+        };
+        store
+            .record_decision(&mut record, Action::Start, "new loop")
+            .unwrap();
+        store
+    }
+
+    fn body(reply: &str) -> serde_json::Value {
+        serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+
+    fn state_of(store: &Store) -> State {
+        store.load().unwrap().unwrap().state
+    }
+
+    #[test]
+    fn foreman_status_has_the_record_and_the_last_twenty_decisions() {
+        let server = Running::start();
+        let store = foreman(&server, "/src/a");
+        let mut record = store.load().unwrap().unwrap();
+        for n in 0..25 {
+            let reason = format!("tick {n}");
+            store
+                .record_decision(&mut record, Action::Tick, &reason)
+                .unwrap();
+        }
+
+        let reply = server.get("/api/foreman");
+
+        assert_eq!(status(&reply), "200");
+        let shown = &body(&reply)["foremen"][0];
+        assert_eq!(shown["state"], "running");
+        assert_eq!(shown["cycle"], 3);
+        assert_eq!(shown["window"]["name"], "foreman");
+        assert_eq!(shown["in_flight"][0]["item"], "o/r#8");
+        assert_eq!(body(&reply)["timeout_ms"], 30_000);
+        assert_eq!(shown["parked"], serde_json::json!(["o/r#7"]));
+        let decisions = shown["decisions"].as_array().unwrap();
+        assert_eq!(decisions.len(), 20);
+        assert_eq!(decisions[19]["reason"], "tick 24");
+    }
+
+    #[test]
+    fn without_a_foreman_the_routes_say_so() {
+        let server = Running::start();
+
+        for reply in [
+            server.get("/api/foreman"),
+            server.post("/api/foreman/pause", ""),
+        ] {
+            assert_eq!(status(&reply), "404");
+            assert!(reply.contains("no foreman has been started"));
+        }
+    }
+
+    #[test]
+    fn an_unreadable_record_fails_only_the_foreman_routes() {
+        let server = Running::start();
+        let store = foreman(&server, "/src/a");
+        std::fs::write(store.dir().join("record.json"), "{").unwrap();
+
+        for reply in [
+            server.get("/api/foreman"),
+            server.post("/api/foreman/stop", ""),
+        ] {
+            assert_eq!(status(&reply), "500");
+            assert!(reply.contains("Invalid foreman record"));
+        }
+        assert_eq!(status(&server.get("/api/agents")), "200");
+    }
+
+    #[test]
+    fn foreman_routes_require_the_token_and_the_same_origin() {
+        let server = Running::start();
+        let store = foreman(&server, "/src/a");
+        let foreign = format!(
+            "Authorization: Bearer {}\r\nOrigin: http://evil.example\r\n",
+            server.token
+        );
+
+        assert_eq!(status(&server.send("GET", "/api/foreman", "", "")), "401");
+        for action in ["pause", "resume", "stop"] {
+            let path = format!("/api/foreman/{action}");
+
+            assert_eq!(status(&server.send("POST", &path, "", "")), "401");
+            assert_eq!(status(&server.send("POST", &path, &foreign, "")), "403");
+        }
+        assert_eq!(state_of(&store), State::Running);
+    }
+
+    #[test]
+    fn foreman_controls_change_the_record_like_the_cli() {
+        let server = Running::start();
+        let store = foreman(&server, "/src/a");
+        let cases = [
+            ("pause", "200", State::Paused),
+            ("pause", "409", State::Paused),
+            ("resume", "200", State::Running),
+            ("stop", "200", State::Stopped),
+            ("resume", "409", State::Stopped),
+        ];
+        for (action, expected, state) in cases {
+            let reply = server.post(&format!("/api/foreman/{action}"), "");
+
+            assert_eq!(status(&reply), expected, "{action}");
+            assert_eq!(state_of(&store), state, "{action}");
+        }
+        assert_eq!(
+            store.decisions().unwrap().last().unwrap().action,
+            Action::Stopped
+        );
+    }
+
+    #[test]
+    fn with_several_foremen_a_control_needs_to_name_one() {
+        let server = Running::start();
+        let a = foreman(&server, "/src/a");
+        let b = foreman(&server, "/src/b");
+
+        let unnamed = server.post("/api/foreman/pause", "");
+        let named = server.post("/api/foreman/pause", r#"{"loop_id":"id-/src/b"}"#);
+
+        assert_eq!(status(&unnamed), "409");
+        assert_eq!(status(&named), "200");
+        assert_eq!(state_of(&a), State::Running);
+        assert_eq!(state_of(&b), State::Paused);
+    }
+
+    #[test]
+    fn an_unreadable_record_does_not_block_a_named_foreman() {
+        let server = Running::start();
+        let bad = foreman(&server, "/src/a");
+        let good = foreman(&server, "/src/b");
+        std::fs::write(bad.dir().join("record.json"), "{").unwrap();
+
+        let reply = server.post("/api/foreman/stop", r#"{"loop_id":"id-/src/b"}"#);
+        let lost = server.post("/api/foreman/stop", r#"{"loop_id":"id-/src/a"}"#);
+
+        assert_eq!(status(&reply), "200");
+        assert_eq!(state_of(&good), State::Stopped);
+        assert_eq!(status(&lost), "500");
+    }
+
+    #[test]
+    fn a_sleeping_foreman_says_so_and_can_be_resumed() {
+        let server = Running::start();
+        let store = foreman(&server, "/src/a");
+        let mut record = store.load().unwrap().unwrap();
+        record.paused_until = Some(PolicyPause {
+            until: "2999-01-01T00:00:00Z".to_string(),
+            reason: "quota".to_string(),
+        });
+        store.save(&record).unwrap();
+
+        let shown = body(&server.get("/api/foreman"));
+        let reply = server.post("/api/foreman/resume", "");
+
+        assert_eq!(shown["foremen"][0]["sleeping"], true);
+        assert_eq!(status(&reply), "200");
+        assert!(store.load().unwrap().unwrap().paused_until.is_none());
     }
 }
