@@ -30,7 +30,7 @@ Each orchestrator that [foreman](/reference/commands/foreman/) dispatches is rec
 workmux costs --foreman --window all
 ```
 
-An orchestrator runs in the main checkout, so other sessions there while its run is open are charged to it. Its run ends when foreman finds it done or gone.
+An orchestrator runs in the main checkout, so other sessions there while its run is open are charged to it. Its run ends when foreman finds it done or gone, or records its item as merged or failed.
 
 ## Cost source
 

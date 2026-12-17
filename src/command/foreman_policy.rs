@@ -47,6 +47,8 @@ pub struct Launched {
 /// What a cycle needs from the terminal multiplexer.
 pub trait Host {
     fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState>;
+    /// Foreman no longer tracks `orchestrator`: nothing would see it end.
+    fn release(&self, orchestrator: &InFlight);
     /// Start a codemaxxed orchestrator that begins with the prompt in `prompt_file`.
     fn dispatch(&self, cycle: u64, repo: &Path, prompt_file: &Path) -> Result<Launched>;
 }
@@ -57,6 +59,10 @@ pub struct MuxHost {
 }
 
 impl Host for MuxHost {
+    fn release(&self, orchestrator: &InFlight) {
+        costs::record_loop_orchestrator_end_best_effort(&self.repo, &orchestrator.window);
+    }
+
     fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState> {
         let mux = create_backend(detect_backend());
         let panes = mux.get_all_live_pane_info()?;
@@ -379,11 +385,16 @@ impl Cycle<'_> {
 
     fn apply(&self, store: &Store, record: &mut Record, answer: Answer) -> Result<()> {
         record.policy_errors = 0;
+        let tracked = record.in_flight.clone();
         let outcomes: Vec<String> = answer
             .outcomes
             .iter()
             .filter_map(|outcome| record_outcome(record, outcome))
             .collect();
+        tracked
+            .iter()
+            .filter(|flight| !record.in_flight.contains(flight))
+            .for_each(|flight| self.host.release(flight));
         for item in &answer.unpark {
             record.parked.retain(|parked| !same_item(parked, item));
             record.attempts.retain(|tried, _| !same_item(tried, item));
