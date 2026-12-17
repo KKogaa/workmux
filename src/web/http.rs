@@ -174,6 +174,7 @@ pub fn respond(mut stream: &TcpStream, reply: Reply, settings: &WebConfig) -> io
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        500 => "Internal Server Error",
         303 => "See Other",
         304 => "Not Modified",
         400 => "Bad Request",

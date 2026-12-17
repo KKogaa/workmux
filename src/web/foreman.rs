@@ -2,10 +2,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::command::foreman;
-use crate::command::foreman_store::{Decision, Record, State, Store, Window};
+use crate::command::foreman_policy;
+use crate::command::foreman_store::{Decision, InFlight, Record, State, Store, Window};
 
 const DECISIONS: usize = 20;
 
@@ -15,10 +15,11 @@ pub struct ForemanView {
     repo: PathBuf,
     state: State,
     loop_alive: bool,
+    sleeping: bool,
     cycle: u64,
     window: Option<Window>,
-    in_flight: Value,
-    parked: Value,
+    in_flight: Vec<InFlight>,
+    parked: Vec<String>,
     decisions: Vec<Decision>,
 }
 
@@ -60,36 +61,32 @@ pub struct Target {
     loop_id: Option<String>,
 }
 
-fn records(state_dir: &Path) -> Result<Vec<(Store, Record)>> {
-    Store::all(state_dir)?
+fn records(state_dir: &Path) -> Result<Vec<Result<(Store, Record)>>> {
+    Ok(Store::all(state_dir)?
         .into_iter()
         .filter_map(|store| match store.load() {
             Ok(record) => record.map(|record| Ok((store, record))),
             Err(error) => Some(Err(error)),
         })
-        .collect()
+        .collect())
 }
 
-fn view(store: &Store, record: Record) -> Result<ForemanView> {
-    let fields = serde_json::to_value(&record)?;
-    let optional_list = |name: &str| {
-        fields
-            .get(name)
-            .cloned()
-            .unwrap_or(Value::Array(Vec::new()))
-    };
-    let (in_flight, parked) = (optional_list("in_flight"), optional_list("parked"));
+fn view((store, record): (Store, Record)) -> Result<ForemanView> {
     let mut decisions = store.decisions()?;
     decisions.drain(..decisions.len().saturating_sub(DECISIONS));
     Ok(ForemanView {
         loop_alive: store.loop_alive()?,
+        sleeping: record
+            .paused_until
+            .as_ref()
+            .is_some_and(foreman_policy::sleeping),
         loop_id: record.loop_id,
         repo: record.repo,
         state: record.state,
         cycle: record.cycle,
         window: record.window,
-        in_flight,
-        parked,
+        in_flight: record.in_flight,
+        parked: record.parked,
         decisions,
     })
 }
@@ -97,14 +94,28 @@ fn view(store: &Store, record: Record) -> Result<ForemanView> {
 pub fn list(state_dir: &Path) -> Result<Vec<ForemanView>> {
     records(state_dir)?
         .into_iter()
-        .map(|(store, record)| view(&store, record))
+        .map(|found| found.and_then(view))
         .collect()
 }
 
 pub fn control(state_dir: &Path, control: Control, target: Target) -> Result<Outcome> {
-    let mut found = records(state_dir)?;
-    if let Some(loop_id) = target.loop_id {
-        found.retain(|(_, record)| record.loop_id == loop_id);
+    let (readable, unreadable): (Vec<_>, Vec<_>) =
+        records(state_dir)?.into_iter().partition(Result::is_ok);
+    let mut found: Vec<_> = readable
+        .into_iter()
+        .flatten()
+        .filter(|(_, record)| {
+            target
+                .loop_id
+                .as_ref()
+                .is_none_or(|id| *id == record.loop_id)
+        })
+        .collect();
+    let named = target.loop_id.is_some() && !found.is_empty();
+    if let Some(Err(error)) = unreadable.into_iter().next()
+        && !named
+    {
+        return Err(error);
     }
     if found.len() > 1 {
         return Ok(Outcome::Ambiguous);

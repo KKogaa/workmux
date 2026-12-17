@@ -57,7 +57,7 @@ Dialogs are read only for local Claude Code and Antigravity agents. For other ag
 
 ## Foreman
 
-Above the agent list, a card shows each [foreman](/reference/commands/foreman/): its repository, state, cycle, window, in-flight and parked items, and the last 20 decisions. `Pause`, `Resume` and `Stop` do what `workmux foreman pause`, `resume` and `stop` do, except that `Stop` does not wait for the loop to end: the card shows `stopping` until it has.
+Above the agent list, a card shows each [foreman](/reference/commands/foreman/): its repository, state, cycle, window, in-flight and parked items, and the last 20 decisions. `Pause`, `Resume` and `Stop` do what `workmux foreman pause`, `resume` and `stop` do, except that `Stop` does not wait for the loop to end: the card shows `stopping` until it has. A foreman the policy put to sleep shows `sleeping` and offers `Resume`.
 
 The card uses these routes, which need the access token like every `/api/` route:
 

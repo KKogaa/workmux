@@ -287,7 +287,10 @@ fn foreman_status(app: &App, request: &Request) -> Reply {
     match foreman::list(&app.state_dir) {
         Ok(foremen) if foremen.is_empty() => no_foreman(),
         Ok(foremen) => {
-            let body = serde_json::json!({"foremen": foremen});
+            let body = serde_json::json!({
+                "foremen": foremen,
+                "timeout_ms": app.settings.input_timeout_ms(),
+            });
             versioned(request, &body, &body)
         }
         Err(error) => unreadable(error),
@@ -336,7 +339,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::command::foreman_store::{Action, ConfigSnapshot, Record, State, Store, Window};
+    use crate::command::foreman_store::{
+        Action, ConfigSnapshot, InFlight, PolicyPause, Record, State, Store, Window,
+    };
     use crate::web::agents::{AgentListResponse, AgentOutputResponse, InputTiming};
 
     #[derive(Default)]
@@ -749,6 +754,14 @@ mod tests {
             policy_state: Default::default(),
             attempts: Default::default(),
             parked: vec!["o/r#7".to_string()],
+            in_flight: vec![InFlight {
+                item: "o/r#8".to_string(),
+                window: "w".to_string(),
+                pane_id: "%2".to_string(),
+                started_at: "2026-01-01T00:00:00Z".to_string(),
+            }],
+            paused_until: None,
+            policy_errors: 0,
         };
         store
             .record_decision(&mut record, Action::Start, "new loop")
@@ -783,7 +796,8 @@ mod tests {
         assert_eq!(shown["state"], "running");
         assert_eq!(shown["cycle"], 3);
         assert_eq!(shown["window"]["name"], "foreman");
-        assert_eq!(shown["in_flight"], serde_json::json!([]));
+        assert_eq!(shown["in_flight"][0]["item"], "o/r#8");
+        assert_eq!(body(&reply)["timeout_ms"], 30_000);
         assert_eq!(shown["parked"], serde_json::json!(["o/r#7"]));
         let decisions = shown["decisions"].as_array().unwrap();
         assert_eq!(decisions.len(), 20);
@@ -874,5 +888,39 @@ mod tests {
         assert_eq!(status(&named), "200");
         assert_eq!(state_of(&a), State::Running);
         assert_eq!(state_of(&b), State::Paused);
+    }
+
+    #[test]
+    fn an_unreadable_record_does_not_block_a_named_foreman() {
+        let server = Running::start();
+        let bad = foreman(&server, "/src/a");
+        let good = foreman(&server, "/src/b");
+        std::fs::write(bad.dir().join("record.json"), "{").unwrap();
+
+        let reply = server.post("/api/foreman/stop", r#"{"loop_id":"id-/src/b"}"#);
+        let lost = server.post("/api/foreman/stop", r#"{"loop_id":"id-/src/a"}"#);
+
+        assert_eq!(status(&reply), "200");
+        assert_eq!(state_of(&good), State::Stopped);
+        assert_eq!(status(&lost), "500");
+    }
+
+    #[test]
+    fn a_sleeping_foreman_says_so_and_can_be_resumed() {
+        let server = Running::start();
+        let store = foreman(&server, "/src/a");
+        let mut record = store.load().unwrap().unwrap();
+        record.paused_until = Some(PolicyPause {
+            until: "2999-01-01T00:00:00Z".to_string(),
+            reason: "quota".to_string(),
+        });
+        store.save(&record).unwrap();
+
+        let shown = body(&server.get("/api/foreman"));
+        let reply = server.post("/api/foreman/resume", "");
+
+        assert_eq!(shown["foremen"][0]["sleeping"], true);
+        assert_eq!(status(&reply), "200");
+        assert!(store.load().unwrap().unwrap().paused_until.is_none());
     }
 }

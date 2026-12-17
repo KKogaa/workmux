@@ -16,6 +16,7 @@ const state = {
   dialog: null,
   draftPane: null,
   foremen: [],
+  foremanTimeoutMs: 0,
   pending: new Map(),
   foremanError: "",
   foremanNotice: "",
@@ -101,8 +102,8 @@ const card = (agent) => {
 };
 
 const CONTROLS = {
-  pause: { label: "Pause", busy: "pausing", offered: (f) => f.state === "running" },
-  resume: { label: "Resume", busy: "resuming", offered: (f) => f.state === "paused" },
+  pause: { label: "Pause", busy: "pausing", offered: (f) => f.state === "running" && !f.sleeping },
+  resume: { label: "Resume", busy: "resuming", offered: (f) => f.state === "paused" || (f.state === "running" && f.sleeping) },
   stop: { label: "Stop", busy: "stopping", offered: (f) => f.state !== "stopped" },
 };
 
@@ -110,10 +111,38 @@ const foremanState = (foreman) => {
   const pending = state.pending.get(foreman.loop_id);
   if (pending) return CONTROLS[pending.action].busy;
   if (foreman.state === "stopped") return foreman.loop_alive ? "stopping" : "stopped";
-  return foreman.loop_alive ? foreman.state : `${foreman.state} (loop not running)`;
+  const current = foreman.state === "running" && foreman.sleeping ? "sleeping" : foreman.state;
+  return foreman.loop_alive ? current : `${current} (loop not running)`;
 };
 
-const itemName = (item) => (typeof item === "string" ? item : JSON.stringify(item));
+const itemList = (label, names) =>
+  line("span", "muted", `${label}: ${names.join(", ") || "none"}`);
+
+const controlButton = (loopId, action) => {
+  const button = line("button", "", CONTROLS[action].label);
+  button.type = "button";
+  button.disabled = state.pending.has(loopId);
+  button.addEventListener("click", () => controlForeman(loopId, action));
+  return button;
+};
+
+const controlRow = (foreman) => {
+  const row = line("div", "controls", "");
+  const offered = Object.keys(CONTROLS).filter((action) => CONTROLS[action].offered(foreman));
+  row.append(...offered.map((action) => controlButton(foreman.loop_id, action)));
+  return row;
+};
+
+const decisionLine = (d) =>
+  line("span", "muted", `${d.time} · cycle ${d.cycle} · ${d.action} · ${d.reason}`);
+
+const decisionLog = (foreman) => {
+  const log = document.createElement("details");
+  log.dataset.loop = foreman.loop_id;
+  log.open = Boolean($("foreman").querySelector(`details[data-loop="${foreman.loop_id}"]`)?.open);
+  log.append(line("summary", "muted", "Decisions"), ...foreman.decisions.toReversed().map(decisionLine));
+  return log;
+};
 
 const foremanCard = (foreman) => {
   const box = line("div", `card foreman ${foreman.state}`, "");
@@ -122,29 +151,11 @@ const foremanCard = (foreman) => {
   box.append(
     line("strong", "", `Foreman ${repo}: ${foremanState(foreman)}`),
     line("span", "muted", `cycle ${foreman.cycle} · ${window}`),
+    itemList("In flight", foreman.in_flight.map((worker) => worker.item)),
+    itemList("Parked", foreman.parked),
+    controlRow(foreman),
+    decisionLog(foreman),
   );
-  for (const [label, items] of [["In flight", foreman.in_flight], ["Parked", foreman.parked]]) {
-    const names = Object.values(items ?? {}).map(itemName);
-    box.append(line("span", "muted", `${label}: ${names.join(", ") || "none"}`));
-  }
-  const controls = line("div", "controls", "");
-  for (const [action, control] of Object.entries(CONTROLS)) {
-    if (!control.offered(foreman)) continue;
-    const button = line("button", "", control.label);
-    button.type = "button";
-    button.disabled = state.pending.has(foreman.loop_id);
-    button.addEventListener("click", () => controlForeman(foreman.loop_id, action));
-    controls.append(button);
-  }
-  const log = document.createElement("details");
-  log.dataset.loop = foreman.loop_id;
-  log.open = Boolean($("foreman").querySelector(`details[data-loop="${foreman.loop_id}"]`)?.open);
-  log.append(
-    line("summary", "muted", "Decisions"),
-    ...foreman.decisions.toReversed().map((d) =>
-      line("span", "muted", `${d.time} · cycle ${d.cycle} · ${d.action} · ${d.reason}`)),
-  );
-  box.append(controls, log);
   return box;
 };
 
@@ -163,7 +174,7 @@ async function controlForeman(loopId, action) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ loop_id: loopId }),
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(state.foremanTimeoutMs),
     });
     if (response.status === 401) {
       state.pending.delete(loopId);
@@ -190,7 +201,10 @@ async function refreshForeman() {
   const askedAt = Date.now();
   try {
     const body = await fetchChanged(url);
-    if (body) state.foremen = body.foremen;
+    if (body) {
+      state.foremen = body.foremen;
+      state.foremanTimeoutMs = body.timeout_ms;
+    }
     state.foremanError = "";
     settleControlsTakenBefore(askedAt);
   } catch (error) {
