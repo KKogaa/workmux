@@ -361,6 +361,31 @@ fn the_digest_covers_the_run_window_that_just_ended() {
 }
 
 #[test]
+fn a_late_digest_leaves_out_the_next_run_window() {
+    let (_dir, store) = setup();
+    for (time, item) in [
+        ("2026-01-01T23:30:00Z", "in-window"),
+        ("2026-01-02T22:59:59Z", "before-next-opening"),
+        ("2026-01-02T23:00:00Z", "at-next-opening"),
+        ("2026-01-02T23:30:00Z", "after-next-opening"),
+    ] {
+        log(&store, time, Action::Merged, Some(item), "");
+    }
+    let mut notifier = notifier("[foreman-digest]");
+    notifier.run_window = "23:00-07:00".parse().unwrap();
+
+    let sent = pushes(&mut notifier, &store, "2026-01-02T23:45:00Z");
+
+    assert!(
+        sent[0]
+            .1
+            .contains("\nmerged PRs: before-next-opening, in-window\n"),
+        "{}",
+        sent[0].1
+    );
+}
+
+#[test]
 fn a_loop_younger_than_the_window_has_no_digest() {
     let (_dir, store) = setup();
     let mut notifier = notifier("[foreman-digest]");
