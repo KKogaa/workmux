@@ -1,0 +1,287 @@
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use nix::errno::Errno;
+use nix::fcntl::{Flock, FlockArg};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+use crate::util::write_atomic_durable;
+
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Running,
+    Paused,
+    Stopped,
+}
+
+impl std::fmt::Display for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Stopped => "stopped",
+        })
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Action {
+    #[serde(rename = "start")]
+    Start,
+    #[serde(rename = "tick")]
+    Tick,
+    #[serde(rename = "dispatch")]
+    Dispatch,
+    #[serde(rename = "idle")]
+    Idle,
+    #[serde(rename = "pause_until")]
+    PauseUntil,
+    #[serde(rename = "outside-window")]
+    OutsideWindow,
+    #[serde(rename = "at-cap")]
+    AtCap,
+    #[serde(rename = "policy-error")]
+    PolicyError,
+    #[serde(rename = "parked")]
+    Parked,
+    #[serde(rename = "revived")]
+    Revived,
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "stopped")]
+    Stopped,
+}
+
+impl std::fmt::Display for Action {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = serde_json::to_value(self).map_err(|_| std::fmt::Error)?;
+        f.write_str(name.as_str().unwrap_or_default())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    pub time: String,
+    pub cycle: u64,
+    pub state: State,
+    pub action: Action,
+    pub item: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigSnapshot {
+    pub cycle_interval_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Window {
+    pub name: String,
+    pub session: Option<String>,
+    pub pane_id: String,
+}
+
+impl std::fmt::Display for Window {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let session = self.session.as_deref().unwrap_or("unknown");
+        write!(
+            f,
+            "'{}' (session {session}, pane {})",
+            self.name, self.pane_id
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub v: u32,
+    pub loop_id: String,
+    pub repo: PathBuf,
+    pub objective: String,
+    pub config: ConfigSnapshot,
+    pub cycle: u64,
+    pub state: State,
+    pub paused_at: Option<String>,
+    pub started_at: String,
+    pub updated_at: String,
+    pub last_decision: Option<Decision>,
+    pub window: Option<Window>,
+    #[serde(default)]
+    pub policy_state: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    pub attempts: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub parked: Vec<String>,
+}
+
+pub fn now() -> Result<String> {
+    OffsetDateTime::now_utc()
+        .replace_nanosecond(0)?
+        .format(&Rfc3339)
+        .context("Failed to format the current time")
+}
+
+pub struct Lock {
+    _lock: Flock<File>,
+}
+
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn at(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    pub fn for_repo(state_dir: &Path, repo: &Path) -> Self {
+        let name = repo.file_name().unwrap_or_default().to_string_lossy();
+        let digest = Sha256::digest(repo.as_os_str().as_encoded_bytes());
+        let hash: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+        Self::at(state_dir.join("foreman").join(format!("{name}-{hash}")))
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn record_path(&self) -> PathBuf {
+        self.dir.join("record.json")
+    }
+
+    fn log_path(&self) -> PathBuf {
+        self.dir.join("decisions.jsonl")
+    }
+
+    pub fn ensure_writable(&self) -> Result<()> {
+        fs::create_dir_all(&self.dir)
+            .and_then(|()| tempfile::tempfile_in(&self.dir).map(drop))
+            .and_then(|()| self.open_log().map(drop))
+            .with_context(|| format!("foreman state dir {} is not writable", self.dir.display()))
+    }
+
+    fn open_log(&self) -> std::io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(self.log_path())
+    }
+
+    fn open_lock(&self, name: &str) -> Result<File> {
+        let path = self.dir.join(name);
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .with_context(|| format!("Failed to open {}", path.display()))
+    }
+
+    fn lock(&self, name: &str) -> Result<Lock> {
+        let lock = Flock::lock(self.open_lock(name)?, FlockArg::LockExclusive)
+            .map_err(|(_file, errno)| errno)
+            .with_context(|| format!("Failed to lock {name} in {}", self.dir.display()))?;
+        Ok(Lock { _lock: lock })
+    }
+
+    pub fn lock_record(&self) -> Result<Lock> {
+        self.lock("record.lock")
+    }
+
+    pub fn lock_loop(&self) -> Result<Lock> {
+        self.lock("loop.lock")
+    }
+
+    pub fn loop_alive(&self) -> Result<bool> {
+        if !self.dir.join("loop.lock").exists() {
+            return Ok(false);
+        }
+        let file = self.open_lock("loop.lock")?;
+        match Flock::lock(file, FlockArg::LockSharedNonblock) {
+            Ok(_free) => Ok(false),
+            Err((_file, Errno::EWOULDBLOCK)) => Ok(true),
+            Err((_file, errno)) => Err(errno).context("Failed to probe the foreman loop lock"),
+        }
+    }
+
+    pub fn load(&self) -> Result<Option<Record>> {
+        let path = self.record_path();
+        if !path.exists() {
+            return Ok(None);
+        }
+        let content =
+            fs::read(&path).with_context(|| format!("Failed to read {}", path.display()))?;
+        serde_json::from_slice(&content)
+            .with_context(|| format!("Invalid foreman record {}", path.display()))
+            .map(Some)
+    }
+
+    pub fn save(&self, record: &Record) -> Result<()> {
+        write_atomic_durable(&self.record_path(), &serde_json::to_vec_pretty(record)?)
+    }
+
+    pub fn record_decision(&self, record: &mut Record, action: Action, reason: &str) -> Result<()> {
+        let decision = Decision {
+            time: now()?,
+            cycle: record.cycle,
+            state: record.state,
+            action,
+            item: None,
+            reason: reason.to_string(),
+        };
+        self.append(&decision)?;
+        record.updated_at = decision.time.clone();
+        record.last_decision = Some(decision);
+        self.save(record)
+    }
+
+    fn append(&self, decision: &Decision) -> Result<()> {
+        let path = self.log_path();
+        let mut line = serde_json::to_vec(decision)?;
+        line.push(b'\n');
+        let mut file = self
+            .open_log()
+            .with_context(|| format!("Failed to open {}", path.display()))?;
+        if ends_mid_line(&mut file)? {
+            line.insert(0, b'\n');
+        }
+        file.write_all(&line)
+            .and_then(|()| file.sync_data())
+            .with_context(|| format!("Failed to append to {}", path.display()))
+    }
+
+    pub fn decisions(&self) -> Result<Vec<Decision>> {
+        let path = self.log_path();
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let content = fs::read_to_string(&path)
+            .with_context(|| format!("Failed to read {}", path.display()))?;
+        Ok(content
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect())
+    }
+}
+
+fn ends_mid_line(file: &mut File) -> std::io::Result<bool> {
+    if file.metadata()?.len() == 0 {
+        return Ok(false);
+    }
+    let mut last = [0];
+    file.seek(SeekFrom::End(-1))?;
+    file.read_exact(&mut last)?;
+    Ok(last[0] != b'\n')
+}

@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
 use crate::codemaxxing::{self, ApplyReport, Scope, deny};
-use crate::codemaxxing_audit::{self, Guards, Report, System};
+use crate::codemaxxing_audit::{self, Guards, Report, Status, System};
 use crate::codemaxxing_env;
 use crate::command::orchestrator;
 use crate::command::set_window_status::{HookInput, read_hook_input, run_for_status_target};
@@ -71,7 +71,17 @@ pub fn run(args: CodemaxxingArgs) -> Result<()> {
     }
 }
 
-fn run_audit(json: bool) -> Result<()> {
+pub fn exposed_items() -> Result<Vec<String>> {
+    let (report, accept) = audit_report()?;
+    Ok(report
+        .items
+        .iter()
+        .filter(|item| item.status == Status::Exposed && !item.is_accepted(&accept))
+        .map(|item| format!("{}:{}", item.kind, item.name))
+        .collect())
+}
+
+fn audit_report() -> Result<(Report, Vec<String>)> {
     let mut system = System::current()?;
     let config = Config::load(None)?;
     let accept = config::codemaxxing_accept(&system.cwd)?;
@@ -82,6 +92,11 @@ fn run_audit(json: bool) -> Result<()> {
     let hook_applies = codemaxxing_audit::hook_applies(&config);
     let guards = Guards::from_config(config, deny::rules_for(&system.cwd)?, hook_applies);
     let report = system.audit(&guards, &accept)?;
+    Ok((report, accept))
+}
+
+fn run_audit(json: bool) -> Result<()> {
+    let (report, accept) = audit_report()?;
     if json {
         println!("{}", serde_json::to_string(&report)?);
     } else {

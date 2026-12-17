@@ -52,6 +52,37 @@ fn parse_stale_after(value: &str) -> Result<u64, String> {
         .ok_or_else(|| "duration is too large".to_string())
 }
 
+pub const DEFAULT_FOREMAN_CYCLE_INTERVAL_SECS: u64 = 10 * 60;
+
+#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
+pub struct ForemanConfig {
+    #[serde(
+        default,
+        rename = "cycle_interval",
+        deserialize_with = "deserialize_cycle_interval"
+    )]
+    pub cycle_interval_secs: Option<u64>,
+}
+
+impl ForemanConfig {
+    pub fn cycle_interval_secs(&self) -> u64 {
+        self.cycle_interval_secs
+            .unwrap_or(DEFAULT_FOREMAN_CYCLE_INTERVAL_SECS)
+    }
+}
+
+fn deserialize_cycle_interval<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match deserialize_stale_after(deserializer)? {
+        Some(0) => Err(serde::de::Error::custom(
+            "foreman.cycle_interval must be greater than zero",
+        )),
+        value => Ok(value),
+    }
+}
+
 fn parse_prune_after(value: &str) -> Result<u64, String> {
     if value.trim().eq_ignore_ascii_case("off") {
         return Ok(0);
@@ -1589,6 +1620,9 @@ pub struct Config {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemaxxing: Option<CodemaxxingConfig>,
+
+    #[serde(default)]
+    pub foreman: ForemanConfig,
 }
 
 /// Environment scrubbing rules for codemaxxed panes.
@@ -4555,6 +4589,10 @@ impl Config {
         }
         merged.notifications = self.notifications;
         merged.web = project.web.or(self.web);
+        merged.foreman.cycle_interval_secs = project
+            .foreman
+            .cycle_interval_secs
+            .or(self.foreman.cycle_interval_secs);
 
         // Global codemaxxing ON wins; otherwise the project decides.
         merged.codemaxxing = merge_codemaxxing(self.codemaxxing, project.codemaxxing);
@@ -9606,5 +9644,17 @@ codemaxxing:
             parsed_off.codemaxxing.as_ref().unwrap().env.deny.as_deref(),
             Some(&["*_TOKEN".to_string()][..])
         );
+    }
+
+    #[test]
+    fn foreman_cycle_interval_defaults_to_ten_minutes_and_project_wins() {
+        let parse = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
+        assert_eq!(Config::default().foreman.cycle_interval_secs(), 600);
+
+        let merged =
+            parse("foreman:\n  cycle_interval: 1h").merge(parse("foreman:\n  cycle_interval: 90s"));
+
+        assert_eq!(merged.foreman.cycle_interval_secs(), 90);
+        assert!(serde_yaml::from_str::<Config>("foreman:\n  cycle_interval: 0").is_err());
     }
 }
