@@ -14,14 +14,15 @@ use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, PrimitiveDateTime};
 use wait_timeout::ChildExt;
 
 use crate::command::foreman_breaker::{self, same_item};
 use crate::command::foreman_store::{
     Action, InFlight, PolicyPause, Record, SCHEMA_VERSION, State, Store, now,
 };
+use crate::command::foreman_window::RunWindow;
 use crate::command::{orchestrator, orchestrator_lifecycle};
 use crate::config::{BreakerConfig, Config, ForemanConfig};
 use crate::costs;
@@ -399,6 +400,8 @@ pub struct Cycle<'a> {
     pub breaker: BreakerConfig,
     pub host: &'a dyn Host,
     pub poll: Duration,
+    pub window: RunWindow,
+    pub clock: &'a dyn Fn() -> PrimitiveDateTime,
 }
 
 impl Cycle<'_> {
@@ -426,6 +429,14 @@ impl Cycle<'_> {
             Err(error) => self
                 .enforce(store, |record| policy_error(store, record, &error))
                 .map(|errors| interval.saturating_mul(1 << errors.unwrap_or_default())),
+        }
+    }
+
+    pub fn observe(&self, record: &Record) {
+        for flight in &record.in_flight {
+            if let Err(error) = self.host.state(flight) {
+                tracing::warn!(item = flight.item, %error, "failed to check the foreman orchestrator");
+            }
         }
     }
 
@@ -709,6 +720,21 @@ fn log(
 ) -> Result<()> {
     let reason = reason.lines().collect::<Vec<_>>().join(" ");
     store.record_item_decision(record, action, item, &reason)
+}
+
+pub fn log_outside_window_once(
+    store: &Store,
+    record: &mut Record,
+    window: RunWindow,
+    opens: PrimitiveDateTime,
+) -> Result<()> {
+    let opens = format!("{} {:02}:{:02}", opens.date(), opens.hour(), opens.minute());
+    if record.logged_window_opening.as_ref() == Some(&opens) {
+        return Ok(());
+    }
+    let reason = format!("window {window}; opens {opens}");
+    record.logged_window_opening = Some(opens);
+    log(store, record, Action::OutsideWindow, None, &reason)
 }
 
 /// Whether the policy asked foreman to sleep past this moment.

@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::command::foreman_policy::{is_owned, sleeping};
-use crate::command::foreman_store::{Action, Record, State, Store};
+use crate::command::foreman_store::{Record, State, Store};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ForemanRow {
@@ -110,9 +110,9 @@ fn state(record: &Record, loop_alive: bool) -> ForemanState {
             until: pause.until.clone(),
         };
     }
-    match &record.last_decision {
-        Some(decision) if decision.action == Action::OutsideWindow => ForemanState::OutsideWindow,
-        _ => ForemanState::Running,
+    match record.logged_window_opening {
+        Some(_) => ForemanState::OutsideWindow,
+        None => ForemanState::Running,
     }
 }
 
@@ -208,10 +208,9 @@ mod tests {
         assert_eq!(state("paused", "paused", false), ForemanState::Stopped);
         assert_eq!(state("stopped", "stopped", false), ForemanState::Stopped);
         assert_eq!(state("running", "tick", false), ForemanState::Stopped);
-        assert_eq!(
-            state("running", "outside-window", true),
-            ForemanState::OutsideWindow
-        );
+        let mut closed = record("running", "start");
+        closed["logged_window_opening"] = json!("2026-01-01 23:00");
+        assert_eq!(shown(closed, true).state, ForemanState::OutsideWindow);
     }
 
     #[test]

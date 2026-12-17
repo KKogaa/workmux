@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
+use time::{OffsetDateTime, PrimitiveDateTime};
 
 use crate::command::codemaxxing;
 use crate::command::foreman_breaker;
@@ -13,7 +14,7 @@ use crate::command::foreman_store::{
 use crate::config::{Config, ForemanConfig};
 use crate::costs;
 use crate::multiplexer::{CreateWindowParams, create_backend, detect_backend};
-use crate::notifications::ForemanNotifier;
+use crate::notifications::{ForemanNotifier, local_offset};
 use crate::{git, shell, xdg};
 
 const WINDOW_NAME: &str = "foreman";
@@ -64,6 +65,8 @@ pub fn run(args: ForemanArgs) -> Result<()> {
                 repo: record.repo.clone(),
             },
             poll: Duration::from_secs(record.config.boundary_poll_secs),
+            window: config.foreman.window(),
+            clock: &local_time,
         };
         let notifier = ForemanNotifier::new(config.notifications.ntfy, config.foreman.digest_at());
         return serve(&store, &cycle, notifier);
@@ -222,6 +225,7 @@ fn new_record(request: &StartRequest<'_>) -> Result<Record> {
         in_flight: Vec::new(),
         breaker: Default::default(),
         paused_until: None,
+        logged_window_opening: None,
         policy_errors: 0,
     })
 }
@@ -256,7 +260,14 @@ fn wait_for_loop(store: &Store, alive: bool, timeout: Duration) -> Result<bool> 
 enum Boundary {
     Stop,
     Waiting,
+    Closed { next_in: Duration },
     Ran { next_in: Duration },
+}
+
+fn local_time() -> PrimitiveDateTime {
+    let now = OffsetDateTime::now_utc();
+    let local = now.to_offset(local_offset(now));
+    PrimitiveDateTime::new(local.date(), local.time())
 }
 
 fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
@@ -277,6 +288,17 @@ fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
             return Ok(Boundary::Waiting);
         }
         record.paused_until = None;
+        let at = (cycle.clock)();
+        if let Some(opens) = cycle.window.opens_after(at) {
+            foreman_policy::log_outside_window_once(store, &mut record, cycle.window, opens)?;
+            store.save(&record)?;
+            drop(_record);
+            cycle.observe(&record);
+            let interval = Duration::from_secs(record.config.cycle_interval_secs);
+            let next_in = interval.min((opens - at).unsigned_abs());
+            return Ok(Boundary::Closed { next_in });
+        }
+        record.logged_window_opening = None;
         record.cycle += 1;
         if let Ok(cap) = cycle.host.max_orchestrators() {
             record.config.max_orchestrators = Some(cap);
@@ -302,7 +324,9 @@ fn serve(store: &Store, cycle: &Cycle<'_>, mut notifier: Option<ForemanNotifier>
             .for_each(|notifier| notifier.after_boundary(store));
         match reached {
             Boundary::Stop => return Ok(true),
-            Boundary::Ran { next_in } => next_due = Instant::now() + next_in,
+            Boundary::Closed { next_in } | Boundary::Ran { next_in } => {
+                next_due = Instant::now() + next_in
+            }
             Boundary::Waiting => {}
         }
         std::thread::sleep(cycle.poll);

@@ -183,7 +183,7 @@ impl ForemanNotifier {
 fn digest_message(record: &Record, window: &[&Decision]) -> String {
     let cycles: BTreeSet<u64> = window
         .iter()
-        .filter(|d| !logged_by_user_command(d.action))
+        .filter(|d| !ran_no_cycle(d.action))
         .map(|d| d.cycle)
         .collect();
     let errors: Vec<&&Decision> = window
@@ -224,8 +224,11 @@ fn digest_message(record: &Record, window: &[&Decision]) -> String {
         .join("\n")
 }
 
-fn logged_by_user_command(action: Action) -> bool {
-    matches!(action, Action::Start | Action::Paused | Action::Stopped)
+fn ran_no_cycle(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Start | Action::Paused | Action::Stopped | Action::OutsideWindow
+    )
 }
 
 fn why_nothing_ran(record: &Record, window: &[&Decision]) -> String {
@@ -283,7 +286,7 @@ fn parse_time(time: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(time, &Rfc3339).ok()
 }
 
-fn local_offset(at: OffsetDateTime) -> UtcOffset {
+pub(crate) fn local_offset(at: OffsetDateTime) -> UtcOffset {
     let seconds = at.unix_timestamp() as libc::time_t;
     let mut parts = std::mem::MaybeUninit::<libc::tm>::zeroed();
     // SAFETY: both pointers are valid for the call, and a zeroed `tm` is a
