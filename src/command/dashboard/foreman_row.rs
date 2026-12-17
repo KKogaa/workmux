@@ -1,10 +1,6 @@
-//! What the dashboard's read-only foreman row shows.
-
 use std::collections::HashSet;
 
 use anyhow::Result;
-use serde::Deserialize;
-use serde_json::Value;
 
 use crate::command::foreman_policy::sleeping;
 use crate::command::foreman_store::{Action, Record, State, Store};
@@ -47,18 +43,6 @@ impl std::fmt::Display for ForemanState {
     }
 }
 
-/// The orchestrator cap is absent from the record until foreman enforces one.
-#[derive(Deserialize)]
-struct Cap {
-    config: CapConfig,
-}
-
-#[derive(Deserialize)]
-struct CapConfig {
-    max_orchestrators: Option<u32>,
-}
-
-/// `None` when foreman has never run for the repository.
 pub fn read(store: &Store, running_panes: &HashSet<&str>) -> Option<ForemanRow> {
     match status(store, running_panes) {
         Ok(status) => status.map(ForemanRow::Status),
@@ -70,11 +54,9 @@ pub fn read(store: &Store, running_panes: &HashSet<&str>) -> Option<ForemanRow> 
 }
 
 fn status(store: &Store, running_panes: &HashSet<&str>) -> Result<Option<ForemanStatus>> {
-    let Some(value) = store.load_as::<Value>()? else {
+    let Some(record) = store.load()? else {
         return Ok(None);
     };
-    let record = Record::deserialize(&value)?;
-    let cap = Cap::deserialize(&value)?;
     let state = state(&record, store.loop_alive()?);
     Ok(Some(ForemanStatus {
         state,
@@ -84,7 +66,7 @@ fn status(store: &Store, running_panes: &HashSet<&str>) -> Result<Option<Foreman
             .iter()
             .filter(|flight| running_panes.contains(flight.pane_id.as_str()))
             .count(),
-        max_orchestrators: cap.config.max_orchestrators,
+        max_orchestrators: record.config.max_orchestrators,
         parked: record.parked.len(),
         last_reason: record.last_decision.map(|decision| decision.reason),
         objective: record.objective,
@@ -112,7 +94,7 @@ fn state(record: &Record, loop_alive: bool) -> ForemanState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
     fn record(state: &str, action: &str) -> Value {
         json!({
             "v": 1,

@@ -1,5 +1,3 @@
-//! The read-only foreman row above the agents table.
-
 use ratatui::{
     Frame,
     layout::Rect,
@@ -29,8 +27,6 @@ pub(super) fn render_foreman_row(
     f.render_widget(Paragraph::new(line), area);
 }
 
-/// The counts come first so a narrow terminal cuts the free text, which the
-/// objective and the reason share.
 fn status_line(status: &ForemanStatus, palette: &ThemePalette, width: usize) -> Line<'static> {
     let max = status
         .max_orchestrators
@@ -48,7 +44,7 @@ fn status_line(status: &ForemanStatus, palette: &ThemePalette, width: usize) -> 
         width.saturating_sub(label.width() + counts.width() + separator.width() + last.width());
     let reason_width = reason.as_deref().map_or(0, UnicodeWidthStr::width);
     let objective_width = free.saturating_sub(reason_width).max(free / 2);
-    let objective = truncate(&objective, objective_width);
+    let objective = truncate(&objective, objective_width.max(1));
 
     let dimmed = Style::default().fg(palette.dimmed);
     let text = Style::default().fg(palette.text);
@@ -117,6 +113,12 @@ mod tests {
     fn a_long_objective_leaves_room_for_the_reason() {
         let line = drawn(&status(&"long objective ".repeat(20)), 110);
         assert!(line.ends_with("last: backlog empty"), "{line}");
+    }
+
+    #[test]
+    fn a_narrow_terminal_keeps_the_counts() {
+        let line = drawn(&status("ship it"), 72);
+        assert!(line.contains("orchestrators 1/2 \u{b7} parked 3"), "{line}");
     }
 
     #[test]

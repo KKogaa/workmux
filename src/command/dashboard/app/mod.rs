@@ -67,7 +67,6 @@ pub struct App {
     pub layout: grouping::Layout,
     /// Latest live pane snapshot from refresh(), used for backend-direct captures
     live_panes: HashMap<String, LivePaneInfo>,
-    /// The record of the repository the dashboard was opened in.
     foreman_store: Option<Store>,
     pub foreman_row: Option<ForemanRow>,
     pub table_state: TableState,

@@ -179,6 +179,7 @@ fn snapshot(config: &ForemanConfig) -> ConfigSnapshot {
     ConfigSnapshot {
         cycle_interval_secs: config.cycle_interval_secs(),
         boundary_poll_secs: config.boundary_poll_secs(),
+        max_orchestrators: None,
     }
 }
 
