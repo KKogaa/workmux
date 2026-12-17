@@ -536,7 +536,7 @@ fn cleanup_impl(
             Err(error) => return Err(error),
         };
 
-    crate::costs::record_run_end_best_effort(worktree_path, None);
+    crate::costs::record_run_removed_best_effort(worktree_path);
 
     if force_headless
         || !git::get_worktree_attachment_in(handle, Some(&context.execution_dir)).manages_mux()

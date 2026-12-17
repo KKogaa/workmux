@@ -373,7 +373,20 @@ pub fn record_run_end_best_effort(workdir: &Path, final_status: Option<&str>) {
         return;
     }
     match RunLedger::open_default() {
-        Ok(ledger) => end_removed_run(&ledger, workdir, now_unix_secs(), final_status, || {
+        Ok(ledger) => {
+            record_run_end_at_best_effort(&ledger.base_path, workdir, now_unix_secs(), final_status)
+        }
+        Err(error) => warn!(%error, "failed to record run end in ledger"),
+    }
+}
+
+pub fn record_run_removed_best_effort(workdir: &Path) {
+    #[cfg(test)]
+    if std::env::var_os("XDG_STATE_HOME").is_none() {
+        return;
+    }
+    match RunLedger::open_default() {
+        Ok(ledger) => end_removed_run(&ledger, workdir, now_unix_secs(), None, || {
             configured_cost_report(workdir)
         }),
         Err(error) => warn!(%error, "failed to record run end in ledger"),
