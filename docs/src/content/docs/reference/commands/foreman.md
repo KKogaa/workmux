@@ -32,9 +32,11 @@ If the loop crashes or its window is closed, `status` says the loop is not runni
 ```yaml
 foreman:
   cycle_interval: 10m # seconds, or a duration such as 90s, 10m, 1h
+  boundary_poll: 1s # how often a sleeping loop looks for pause and stop
+  handover_timeout: 10s # how long start and stop wait for the loop process
 ```
 
-`start` records the interval, so a change applies at the next `start` after a `stop`.
+`start` records `cycle_interval` and `boundary_poll`, so a change to them applies at the next `start` of a loop that is not running.
 
 ## State files
 
@@ -44,23 +46,23 @@ One directory per repository, under `$XDG_STATE_HOME/workmux/foreman/` (default 
 
 Replaced atomically on every change.
 
-| Field           | Type           | Description                                         |
-| --------------- | -------------- | --------------------------------------------------- |
-| `v`             | number         | Schema version, `1`                                 |
-| `loop_id`       | string         | UUID, kept across restarts                          |
-| `repo`          | string         | Main worktree path                                  |
-| `objective`     | string         | From `--objective`                                  |
-| `config`        | object         | Snapshot taken by `start`: `cycle_interval_secs`    |
-| `cycle`         | number         | Cycles run so far                                   |
-| `state`         | string         | `running`, `paused` or `stopped`                    |
-| `paused_at`     | string or null | RFC 3339 time of the pause                          |
-| `started_at`    | string         | RFC 3339 time of the first `start`                  |
-| `updated_at`    | string         | RFC 3339 time of the last decision                  |
-| `last_decision` | object or null | The last log line                                   |
-| `window`        | object or null | `name`, `session`, `pane_id`                        |
-| `policy_state`  | object         | Reserved for the dispatch policy; empty             |
-| `attempts`      | object         | Reserved: attempts per item (`owner/repo#n`); empty |
-| `parked`        | array          | Reserved: parked items (`owner/repo#n`); empty      |
+| Field           | Type           | Description                                                            |
+| --------------- | -------------- | ---------------------------------------------------------------------- |
+| `v`             | number         | Schema version, `1`                                                    |
+| `loop_id`       | string         | UUID, kept across restarts                                             |
+| `repo`          | string         | Main worktree path                                                     |
+| `objective`     | string         | From `--objective`                                                     |
+| `config`        | object         | Snapshot taken by `start`: `cycle_interval_secs`, `boundary_poll_secs` |
+| `cycle`         | number         | Cycles run so far                                                      |
+| `state`         | string         | `running`, `paused` or `stopped`                                       |
+| `paused_at`     | string or null | RFC 3339 time of the pause                                             |
+| `started_at`    | string         | RFC 3339 time of the first `start`                                     |
+| `updated_at`    | string         | RFC 3339 time of the last decision                                     |
+| `last_decision` | object or null | The last log line                                                      |
+| `window`        | object or null | `name`, `session`, `pane_id`                                           |
+| `policy_state`  | object         | Reserved for the dispatch policy; empty                                |
+| `attempts`      | object         | Reserved: attempts per item (`owner/repo#n`); empty                    |
+| `parked`        | array          | Reserved: parked items (`owner/repo#n`); empty                         |
 
 `state` does not say whether the process is alive; the loop holds a lock on `loop.lock` in the same directory for as long as it runs.
 

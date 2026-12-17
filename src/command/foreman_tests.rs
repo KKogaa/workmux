@@ -20,7 +20,10 @@ fn request(objective: Option<&str>) -> StartRequest<'static> {
     StartRequest {
         repo: Path::new("/work/repo"),
         objective: objective.map(String::from),
-        cycle_interval_secs: HOUR,
+        config: ForemanConfig {
+            cycle_interval_secs: Some(HOUR),
+            ..ForemanConfig::default()
+        },
     }
 }
 
@@ -68,14 +71,11 @@ fn actions(store: &Store) -> Vec<Action> {
 }
 
 fn wait_for_action(store: &Store, action: Action) {
-    let deadline = Instant::now() + HANDOVER_TIMEOUT;
-    loop {
-        if actions(store).contains(&action) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "no {action} decision");
+    let seen = (0..2000).any(|_| {
         thread::sleep(FAST);
-    }
+        actions(store).contains(&action)
+    });
+    assert!(seen, "no {action} decision");
 }
 
 fn record(store: &Store) -> Record {
@@ -204,7 +204,7 @@ fn stop_ends_the_running_loop() {
     let handle = start_loop(&store);
     wait_for_action(&store, Action::Tick);
 
-    stop(&store).unwrap();
+    stop(&store, &ForemanConfig::default()).unwrap();
 
     handle.join().unwrap().unwrap();
     assert_eq!(record(&store).state, State::Stopped);

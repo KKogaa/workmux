@@ -8,14 +8,12 @@ use crate::command::codemaxxing;
 use crate::command::foreman_store::{
     Action, ConfigSnapshot, Record, SCHEMA_VERSION, State, Store, Window, now,
 };
-use crate::config::Config;
+use crate::config::{Config, ForemanConfig};
 use crate::multiplexer::{CreateWindowParams, create_backend, detect_backend};
 use crate::{git, shell, xdg};
 
 const WINDOW_NAME: &str = "foreman";
-const BOUNDARY_POLL: Duration = Duration::from_secs(1);
-const HANDOVER_POLL: Duration = Duration::from_millis(50);
-const HANDOVER_TIMEOUT: Duration = Duration::from_secs(10);
+const HANDOVER_POLLS: u32 = 200;
 const STATUS_DECISIONS: usize = 5;
 
 #[derive(Args, Debug)]
@@ -47,7 +45,12 @@ pub enum ForemanAction {
 
 pub fn run(args: ForemanArgs) -> Result<()> {
     if let ForemanAction::Run { state_dir } = args.action {
-        return serve(&Store::at(state_dir), BOUNDARY_POLL);
+        let store = Store::at(state_dir);
+        let record = store.load()?.context("the foreman record is gone")?;
+        return serve(
+            &store,
+            Duration::from_secs(record.config.boundary_poll_secs),
+        );
     }
     let repo = git::get_main_worktree_root()?;
     let store = Store::for_repo(&xdg::state_dir()?, &repo);
@@ -56,7 +59,7 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         ForemanAction::Status => status(&store, &repo)?,
         ForemanAction::Pause => pause(&store)?,
         ForemanAction::Resume => resume(&store)?,
-        ForemanAction::Stop => stop(&store)?,
+        ForemanAction::Stop => stop(&store, &Config::load(None)?.foreman)?,
         ForemanAction::Run { .. } => bail!("handled above"),
     };
     println!("{message}");
@@ -66,14 +69,14 @@ pub fn run(args: ForemanArgs) -> Result<()> {
 struct StartRequest<'a> {
     repo: &'a Path,
     objective: Option<String>,
-    cycle_interval_secs: u64,
+    config: ForemanConfig,
 }
 
 fn run_start(store: &Store, repo: &Path, objective: Option<String>) -> Result<String> {
     let request = StartRequest {
         repo,
         objective,
-        cycle_interval_secs: Config::load(None)?.foreman.cycle_interval_secs(),
+        config: Config::load(None)?.foreman,
     };
     let mux = create_backend(detect_backend());
     if !mux.is_running().unwrap_or(false) {
@@ -135,7 +138,7 @@ fn start(
     if let Some(objective) = request.objective {
         record.objective = objective;
     }
-    record.config.cycle_interval_secs = request.cycle_interval_secs;
+    record.config = snapshot(&request.config);
     let logged = store
         .decisions()?
         .last()
@@ -155,7 +158,7 @@ fn start(
     let window = launch()?;
     record.window = Some(window.clone());
     store.save(&record)?;
-    if !wait_for_loop(store, true)? {
+    if !wait_for_loop(store, true, request.config.handover_timeout())? {
         bail!("the foreman loop did not start in window {window}; see the workmux log");
     }
     let paused = if record.state == State::Paused {
@@ -164,6 +167,13 @@ fn start(
         ""
     };
     Ok(format!("foreman started in window {window}{paused}"))
+}
+
+fn snapshot(config: &ForemanConfig) -> ConfigSnapshot {
+    ConfigSnapshot {
+        cycle_interval_secs: config.cycle_interval_secs(),
+        boundary_poll_secs: config.boundary_poll_secs(),
+    }
 }
 
 fn new_record(request: &StartRequest<'_>) -> Result<Record> {
@@ -177,9 +187,7 @@ fn new_record(request: &StartRequest<'_>) -> Result<Record> {
         loop_id: new_loop_id()?,
         repo: request.repo.to_path_buf(),
         objective,
-        config: ConfigSnapshot {
-            cycle_interval_secs: request.cycle_interval_secs,
-        },
+        config: snapshot(&request.config),
         cycle: 0,
         state: State::Running,
         paused_at: None,
@@ -209,17 +217,15 @@ fn new_loop_id() -> Result<String> {
     ))
 }
 
-fn wait_for_loop(store: &Store, alive: bool) -> Result<bool> {
-    let deadline = Instant::now() + HANDOVER_TIMEOUT;
-    loop {
+fn wait_for_loop(store: &Store, alive: bool, timeout: Duration) -> Result<bool> {
+    let interval = timeout / HANDOVER_POLLS;
+    for _ in 0..HANDOVER_POLLS {
         if store.loop_alive()? == alive {
             return Ok(true);
         }
-        if Instant::now() >= deadline {
-            return Ok(false);
-        }
-        std::thread::sleep(HANDOVER_POLL);
+        std::thread::sleep(interval);
     }
+    Ok(store.loop_alive()? == alive)
 }
 
 enum Boundary {
@@ -247,14 +253,18 @@ fn boundary(store: &Store, due: bool) -> Result<Boundary> {
 fn serve(store: &Store, poll: Duration) -> Result<()> {
     let _alive = store.lock_loop()?;
     let mut next_due = Instant::now();
-    loop {
+    std::iter::repeat_with(|| -> Result<bool> {
         match boundary(store, Instant::now() >= next_due)? {
-            Boundary::Stop => return Ok(()),
+            Boundary::Stop => return Ok(true),
             Boundary::Ran { next_in } => next_due = Instant::now() + next_in,
             Boundary::Waiting => {}
         }
         std::thread::sleep(poll);
-    }
+        Ok(false)
+    })
+    .find(|stopped| !matches!(stopped, Ok(false)))
+    .transpose()
+    .map(drop)
 }
 
 fn update<T>(store: &Store, change: impl FnOnce(&mut Record) -> Result<T>) -> Result<T> {
@@ -306,9 +316,10 @@ fn request_stop(store: &Store) -> Result<()> {
     })
 }
 
-fn stop(store: &Store) -> Result<String> {
+fn stop(store: &Store, config: &ForemanConfig) -> Result<String> {
     request_stop(store)?;
-    if !wait_for_loop(store, false)? {
+    let timeout = config.handover_timeout() + Duration::from_secs(config.boundary_poll_secs());
+    if !wait_for_loop(store, false, timeout)? {
         bail!("foreman was told to stop but its loop is still running");
     }
     Ok("foreman stopped".to_string())

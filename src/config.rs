@@ -53,15 +53,31 @@ fn parse_stale_after(value: &str) -> Result<u64, String> {
 }
 
 pub const DEFAULT_FOREMAN_CYCLE_INTERVAL_SECS: u64 = 10 * 60;
+pub const DEFAULT_FOREMAN_BOUNDARY_POLL_SECS: u64 = 1;
+pub const DEFAULT_FOREMAN_HANDOVER_TIMEOUT_SECS: u64 = 10;
 
 #[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
 pub struct ForemanConfig {
     #[serde(
         default,
         rename = "cycle_interval",
-        deserialize_with = "deserialize_cycle_interval"
+        deserialize_with = "deserialize_foreman_duration"
     )]
     pub cycle_interval_secs: Option<u64>,
+
+    #[serde(
+        default,
+        rename = "boundary_poll",
+        deserialize_with = "deserialize_foreman_duration"
+    )]
+    pub boundary_poll_secs: Option<u64>,
+
+    #[serde(
+        default,
+        rename = "handover_timeout",
+        deserialize_with = "deserialize_foreman_duration"
+    )]
+    pub handover_timeout_secs: Option<u64>,
 }
 
 impl ForemanConfig {
@@ -69,15 +85,27 @@ impl ForemanConfig {
         self.cycle_interval_secs
             .unwrap_or(DEFAULT_FOREMAN_CYCLE_INTERVAL_SECS)
     }
+
+    pub fn boundary_poll_secs(&self) -> u64 {
+        self.boundary_poll_secs
+            .unwrap_or(DEFAULT_FOREMAN_BOUNDARY_POLL_SECS)
+    }
+
+    pub fn handover_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(
+            self.handover_timeout_secs
+                .unwrap_or(DEFAULT_FOREMAN_HANDOVER_TIMEOUT_SECS),
+        )
+    }
 }
 
-fn deserialize_cycle_interval<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+fn deserialize_foreman_duration<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     match deserialize_stale_after(deserializer)? {
         Some(0) => Err(serde::de::Error::custom(
-            "foreman.cycle_interval must be greater than zero",
+            "foreman durations must be greater than zero",
         )),
         value => Ok(value),
     }
@@ -4593,6 +4621,14 @@ impl Config {
             .foreman
             .cycle_interval_secs
             .or(self.foreman.cycle_interval_secs);
+        merged.foreman.boundary_poll_secs = project
+            .foreman
+            .boundary_poll_secs
+            .or(self.foreman.boundary_poll_secs);
+        merged.foreman.handover_timeout_secs = project
+            .foreman
+            .handover_timeout_secs
+            .or(self.foreman.handover_timeout_secs);
 
         // Global codemaxxing ON wins; otherwise the project decides.
         merged.codemaxxing = merge_codemaxxing(self.codemaxxing, project.codemaxxing);
@@ -9651,10 +9687,15 @@ codemaxxing:
         let parse = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
         assert_eq!(Config::default().foreman.cycle_interval_secs(), 600);
 
-        let merged =
-            parse("foreman:\n  cycle_interval: 1h").merge(parse("foreman:\n  cycle_interval: 90s"));
+        assert_eq!(Config::default().foreman.boundary_poll_secs(), 1);
+        assert_eq!(Config::default().foreman.handover_timeout().as_secs(), 10);
+
+        let merged = parse("foreman:\n  cycle_interval: 1h\n  handover_timeout: 30s")
+            .merge(parse("foreman:\n  cycle_interval: 90s\n  boundary_poll: 2"));
 
         assert_eq!(merged.foreman.cycle_interval_secs(), 90);
+        assert_eq!(merged.foreman.boundary_poll_secs(), 2);
+        assert_eq!(merged.foreman.handover_timeout().as_secs(), 30);
         assert!(serde_yaml::from_str::<Config>("foreman:\n  cycle_interval: 0").is_err());
     }
 }
