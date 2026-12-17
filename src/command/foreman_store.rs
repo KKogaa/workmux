@@ -103,6 +103,21 @@ impl std::fmt::Display for Window {
     }
 }
 
+/// An item with an orchestrator working on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InFlight {
+    pub item: String,
+    pub window: String,
+    pub pane_id: String,
+    pub started_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyPause {
+    pub until: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub v: u32,
@@ -123,6 +138,13 @@ pub struct Record {
     pub attempts: BTreeMap<String, u32>,
     #[serde(default)]
     pub parked: Vec<String>,
+    #[serde(default)]
+    pub in_flight: Vec<InFlight>,
+    #[serde(default)]
+    pub paused_until: Option<PolicyPause>,
+    /// Policy errors in a row.
+    #[serde(default)]
+    pub policy_errors: u32,
 }
 
 pub fn now() -> Result<String> {
@@ -234,12 +256,22 @@ impl Store {
     }
 
     pub fn record_decision(&self, record: &mut Record, action: Action, reason: &str) -> Result<()> {
+        self.record_item_decision(record, action, None, reason)
+    }
+
+    pub fn record_item_decision(
+        &self,
+        record: &mut Record,
+        action: Action,
+        item: Option<String>,
+        reason: &str,
+    ) -> Result<()> {
         let decision = Decision {
             time: now()?,
             cycle: record.cycle,
             state: record.state,
             action,
-            item: None,
+            item,
             reason: reason.to_string(),
         };
         self.append(&decision)?;

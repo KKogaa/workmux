@@ -51,6 +51,9 @@ fn record() -> Record {
         policy_state: Default::default(),
         attempts: Default::default(),
         parked: Vec::new(),
+        in_flight: Vec::new(),
+        paused_until: None,
+        policy_errors: 0,
     }
 }
 

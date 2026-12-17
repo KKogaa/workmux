@@ -1,0 +1,529 @@
+//! One foreman cycle: ask the policy command what to do and enforce its answer.
+//! The JSON contract (v1) is documented in docs/src/content/docs/reference/commands/foreman.md.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{Read, Seek, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use wait_timeout::ChildExt;
+
+use crate::command::foreman_store::{
+    Action, InFlight, PolicyPause, Record, SCHEMA_VERSION, State, Store, now,
+};
+use crate::command::orchestrator;
+use crate::config::{Config, ForemanConfig};
+use crate::multiplexer::{create_backend, detect_backend};
+use crate::state::StateStore;
+
+const STDERR_LINES: usize = 5;
+const STDERR_BYTES: u64 = 2000;
+const MAX_POLICY_ERRORS: u32 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OrchestratorState {
+    Running,
+    Done,
+    Gone,
+}
+
+pub struct Launched {
+    pub window: String,
+    pub pane_id: String,
+}
+
+/// What a cycle needs from the terminal multiplexer.
+pub trait Host {
+    fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState>;
+    /// Start a codemaxxed orchestrator that begins with the prompt in `prompt_file`.
+    fn dispatch(&self, cycle: u64, repo: &Path, prompt_file: &Path) -> Result<Launched>;
+}
+
+pub struct MuxHost;
+
+impl Host for MuxHost {
+    fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState> {
+        let mux = create_backend(detect_backend());
+        let panes = mux.get_all_live_pane_info()?;
+        let alive = panes.get(&orchestrator.pane_id).is_some_and(|pane| {
+            pane.window.as_deref() == Some(orchestrator.window.as_str())
+                && !orchestrator::is_shell_command(pane.current_command.as_deref())
+        });
+        if !alive {
+            return Ok(OrchestratorState::Gone);
+        }
+        let done = StateStore::new()?
+            .load_reconciled_agents(mux.as_ref())?
+            .iter()
+            .any(|agent| {
+                agent.pane_id == orchestrator.pane_id
+                    && agent.status == Some(crate::multiplexer::AgentStatus::Done)
+            });
+        Ok(if done {
+            OrchestratorState::Done
+        } else {
+            OrchestratorState::Running
+        })
+    }
+
+    fn dispatch(&self, cycle: u64, repo: &Path, prompt_file: &Path) -> Result<Launched> {
+        let config = Config::load(None)?;
+        let mux = create_backend(detect_backend());
+        let (mut selection, _) =
+            orchestrator::resolve_selection(&config.orchestrator, None, None, None)?;
+        selection.codemaxxing = true;
+        let window = format!("{}-foreman-{cycle}", config.orchestrator.window_name());
+        let orchestrator::OrchestratorLaunchOutcome::Started {
+            pane_id,
+            window_name,
+            ..
+        } = orchestrator::start_orchestrator_with_prompt(
+            mux.as_ref(),
+            &config,
+            &selection,
+            &window,
+            repo,
+            mux.current_session().as_deref(),
+            false,
+            false,
+            Some(prompt_file),
+        )?;
+        Ok(Launched {
+            window: window_name,
+            pane_id,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct Input<'a> {
+    v: u32,
+    loop_id: &'a str,
+    objective: &'a str,
+    repo: &'a Path,
+    cycle: u64,
+    orchestrators: Vec<LiveOrchestrator<'a>>,
+    in_flight: Vec<&'a str>,
+    parked: &'a [String],
+    attempts: &'a BTreeMap<String, u32>,
+    policy_state: &'a Map<String, Value>,
+}
+
+#[derive(Serialize)]
+struct LiveOrchestrator<'a> {
+    window: &'a str,
+    item: &'a str,
+    started_at: &'a str,
+    state: OrchestratorState,
+}
+
+#[derive(Debug, Deserialize)]
+struct Answer {
+    v: u32,
+    #[serde(flatten)]
+    verdict: Verdict,
+    reason: String,
+    #[serde(default)]
+    outcomes: Vec<Outcome>,
+    #[serde(default)]
+    unpark: Vec<String>,
+    policy_state: Option<Map<String, Value>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum Verdict {
+    Dispatch { item: String, prompt: String },
+    Idle,
+    PauseUntil { until: String },
+}
+
+#[derive(Debug, Deserialize)]
+struct Outcome {
+    item: String,
+    result: OutcomeResult,
+    #[serde(default)]
+    detail: String,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum OutcomeResult {
+    Merged,
+    Failed,
+    Gated,
+}
+
+fn is_item(item: &str) -> bool {
+    item.split_once('#').is_some_and(|(slug, number)| {
+        slug.split('/').count() == 2
+            && slug.split('/').all(|part| !part.is_empty())
+            && !number.is_empty()
+            && number.chars().all(|c| c.is_ascii_digit())
+            && !item.contains(char::is_whitespace)
+    })
+}
+
+fn parse_answer(stdout: &[u8]) -> Result<Answer> {
+    let answer: Answer = serde_json::from_slice(stdout).context("invalid JSON answer")?;
+    ensure!(
+        answer.v == SCHEMA_VERSION,
+        "unknown contract version {}",
+        answer.v
+    );
+    if let Verdict::Dispatch { item, prompt } = &answer.verdict {
+        ensure!(is_item(item), "item {item:?} is not owner/repo#n");
+        ensure!(!prompt.trim().is_empty(), "dispatch without a prompt");
+    }
+    if let Verdict::PauseUntil { until } = &answer.verdict {
+        OffsetDateTime::parse(until, &Rfc3339)
+            .with_context(|| format!("until {until:?} is not an ISO 8601 time"))?;
+    }
+    Ok(answer)
+}
+
+pub struct Policy {
+    command: String,
+    timeout: Duration,
+}
+
+impl Policy {
+    pub fn new(config: &ForemanConfig) -> Self {
+        Self {
+            command: config.policy_command().to_string(),
+            timeout: config.policy_timeout(),
+        }
+    }
+
+    /// `None` when `cancelled` turned true while the command ran.
+    fn ask(
+        &self,
+        repo: &Path,
+        input: &[u8],
+        poll: Duration,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<Answer>> {
+        let mut stdin = tempfile::tempfile()?;
+        stdin.write_all(input)?;
+        stdin.rewind()?;
+        // Files, not pipes: a grandchild holding a pipe open would outlive the timeout.
+        let mut stdout = tempfile::tempfile()?;
+        let mut stderr = tempfile::tempfile()?;
+        let mut child = Command::new("sh")
+            .args(["-c", &self.command])
+            .current_dir(repo)
+            .process_group(0)
+            .stdin(Stdio::from(stdin))
+            .stdout(Stdio::from(stdout.try_clone()?))
+            .stderr(Stdio::from(stderr.try_clone()?))
+            .spawn()
+            .with_context(|| format!("could not run '{}'", self.command))?;
+        let group = Pid::from_raw(child.id().try_into()?);
+        let deadline = Instant::now() + self.timeout;
+        let ended = std::iter::repeat_with(|| -> Result<Option<Option<ExitStatus>>> {
+            if let Some(status) = child.wait_timeout(poll.min(self.timeout))? {
+                return Ok(Some(Some(status)));
+            }
+            Ok((cancelled() || Instant::now() >= deadline).then_some(None))
+        })
+        .find_map(Result::transpose)
+        .context("the policy wait ended early")??;
+        let Some(status) = ended else {
+            // The group may already be gone; either way the child is reaped below.
+            let _ = killpg(group, Signal::SIGKILL);
+            child.wait()?;
+            if cancelled() {
+                return Ok(None);
+            }
+            bail!(
+                "timed out after {}s{}",
+                self.timeout.as_secs(),
+                tail(&mut stderr)?
+            );
+        };
+        if !status.success() {
+            bail!("{status}{}", tail(&mut stderr)?);
+        }
+        let mut answer = Vec::new();
+        stdout.rewind()?;
+        stdout.read_to_end(&mut answer)?;
+        parse_answer(&answer)
+            .map_err(|error| anyhow!("{error:#}{}", tail(&mut stderr).unwrap_or_default()))
+            .map(Some)
+    }
+}
+
+/// The last lines of stderr, as a suffix for a log reason.
+fn tail(stderr: &mut File) -> Result<String> {
+    let length = stderr.metadata()?.len();
+    stderr.seek(std::io::SeekFrom::Start(
+        length.saturating_sub(STDERR_BYTES),
+    ))?;
+    let mut bytes = Vec::new();
+    stderr.read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.trim().lines().collect();
+    let last = &lines[lines.len().saturating_sub(STDERR_LINES)..];
+    Ok(if last.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", last.join(" | "))
+    })
+}
+
+pub struct Cycle<'a> {
+    pub policy: Policy,
+    pub host: &'a dyn Host,
+    pub poll: Duration,
+}
+
+impl Cycle<'_> {
+    /// Run the cycle `record` was just advanced to and return the time until the next one.
+    /// The record lock is not held while the policy runs.
+    pub fn run(&self, store: &Store, record: &Record) -> Result<Duration> {
+        let interval = Duration::from_secs(record.config.cycle_interval_secs);
+        let input = match self.input(record) {
+            Ok(input) => input,
+            Err(error) => {
+                let reason = format!("could not check the orchestrators: {error:#}");
+                return self
+                    .enforce(store, |record| {
+                        log(store, record, Action::Idle, None, &reason)
+                    })
+                    .map(|_| interval);
+            }
+        };
+        let stopped = || matches!(store.load(), Ok(Some(record)) if record.state == State::Stopped);
+        match self.policy.ask(&record.repo, &input, self.poll, stopped) {
+            Ok(None) => Ok(interval),
+            Ok(Some(answer)) => self
+                .enforce(store, |record| self.apply(store, record, answer))
+                .map(|_| interval),
+            Err(error) => self
+                .enforce(store, |record| policy_error(store, record, &error))
+                .map(|errors| interval.saturating_mul(1 << errors.unwrap_or_default())),
+        }
+    }
+
+    /// Change the reloaded record, unless foreman was stopped in the meantime.
+    fn enforce<T>(
+        &self,
+        store: &Store,
+        change: impl FnOnce(&mut Record) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let _record = store.lock_record()?;
+        let mut record = store.load()?.context("the foreman record is gone")?;
+        if record.state == State::Stopped {
+            return Ok(None);
+        }
+        change(&mut record).map(Some)
+    }
+
+    fn input(&self, record: &Record) -> Result<Vec<u8>> {
+        let orchestrators = record
+            .in_flight
+            .iter()
+            .map(|flight| {
+                Ok(LiveOrchestrator {
+                    window: &flight.window,
+                    item: &flight.item,
+                    started_at: &flight.started_at,
+                    state: self.host.state(flight)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(serde_json::to_vec(&Input {
+            v: SCHEMA_VERSION,
+            loop_id: &record.loop_id,
+            objective: &record.objective,
+            repo: &record.repo,
+            cycle: record.cycle,
+            orchestrators,
+            in_flight: record.in_flight.iter().map(|f| f.item.as_str()).collect(),
+            parked: &record.parked,
+            attempts: &record.attempts,
+            policy_state: &record.policy_state,
+        })?)
+    }
+
+    fn apply(&self, store: &Store, record: &mut Record, answer: Answer) -> Result<()> {
+        record.policy_errors = 0;
+        let outcomes: Vec<String> = answer
+            .outcomes
+            .iter()
+            .filter_map(|outcome| record_outcome(record, outcome))
+            .collect();
+        for item in &answer.unpark {
+            record.parked.retain(|parked| !same_item(parked, item));
+            record.attempts.retain(|tried, _| !same_item(tried, item));
+        }
+        if let Some(policy_state) = answer.policy_state {
+            record.policy_state = policy_state;
+        }
+        let mut reason = answer.reason;
+        if !outcomes.is_empty() {
+            reason = format!("{reason}; outcomes: {}", outcomes.join(", "));
+        }
+        match answer.verdict {
+            Verdict::Idle => log(store, record, Action::Idle, None, &reason),
+            Verdict::PauseUntil { until } => {
+                let logged = format!("until {until}: {reason}");
+                let pause = PolicyPause { until, reason };
+                // A time already past would make every boundary due; wait the interval.
+                record.paused_until = Some(pause).filter(sleeping);
+                log(store, record, Action::PauseUntil, None, &logged)
+            }
+            Verdict::Dispatch { item, prompt } => {
+                self.dispatch_unless_refused(store, record, item, &prompt, &reason)
+            }
+        }
+    }
+
+    fn dispatch_unless_refused(
+        &self,
+        store: &Store,
+        record: &mut Record,
+        item: String,
+        prompt: &str,
+        reason: &str,
+    ) -> Result<()> {
+        let Some(why) = refusal(record, &item) else {
+            return self.dispatch(store, record, item, prompt, reason);
+        };
+        let logged = format!("refused: {why} ({reason})");
+        log(store, record, Action::Idle, Some(item), &logged)
+    }
+
+    fn dispatch(
+        &self,
+        store: &Store,
+        record: &mut Record,
+        item: String,
+        prompt: &str,
+        reason: &str,
+    ) -> Result<()> {
+        // Recorded before the launch, so a crash in between cannot dispatch the item twice.
+        record.in_flight.push(InFlight {
+            item: item.clone(),
+            window: String::new(),
+            pane_id: String::new(),
+            started_at: now()?,
+        });
+        store.save(record)?;
+        let launched = write_prompt(store, record.cycle, prompt)
+            .and_then(|file| self.host.dispatch(record.cycle, &record.repo, &file));
+        match launched {
+            Ok(launched) => {
+                if let Some(flight) = record.in_flight.last_mut() {
+                    flight.window = launched.window;
+                    flight.pane_id = launched.pane_id;
+                }
+                log(store, record, Action::Dispatch, Some(item), reason)
+            }
+            Err(error) => {
+                record.in_flight.pop();
+                let logged = format!("dispatch failed: {error:#}");
+                log(store, record, Action::Idle, Some(item), &logged)
+            }
+        }
+    }
+}
+
+fn write_prompt(store: &Store, cycle: u64, prompt: &str) -> Result<PathBuf> {
+    let file = store.dir().join(format!("prompt-{cycle}.md"));
+    std::fs::write(&file, prompt).with_context(|| format!("Failed to write {}", file.display()))?;
+    Ok(file)
+}
+
+/// GitHub slugs are case-insensitive.
+fn same_item(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+fn refusal(record: &Record, item: &str) -> Option<String> {
+    if record.state != State::Running {
+        return Some("foreman was paused during the cycle".to_string());
+    }
+    if record.in_flight.iter().any(|f| same_item(&f.item, item)) {
+        return Some(format!("{item} is already in flight"));
+    }
+    record
+        .parked
+        .iter()
+        .any(|parked| same_item(parked, item))
+        .then(|| format!("{item} is parked"))
+}
+
+/// Gated items stay in flight: they still wait on the human.
+fn record_outcome(record: &mut Record, outcome: &Outcome) -> Option<String> {
+    let position = record
+        .in_flight
+        .iter()
+        .position(|f| same_item(&f.item, &outcome.item))?;
+    let result = match outcome.result {
+        OutcomeResult::Merged => {
+            let flight = record.in_flight.remove(position);
+            record.attempts.remove(&flight.item);
+            "merged"
+        }
+        OutcomeResult::Failed => {
+            let flight = record.in_flight.remove(position);
+            *record.attempts.entry(flight.item).or_default() += 1;
+            "failed"
+        }
+        OutcomeResult::Gated => "gated",
+    };
+    Some(format!("{} {result} ({})", outcome.item, outcome.detail))
+}
+
+/// Log the failure, pausing foreman at the third in a row. Returns the count.
+fn policy_error(store: &Store, record: &mut Record, error: &anyhow::Error) -> Result<u32> {
+    record.policy_errors += 1;
+    let errors = record.policy_errors;
+    log(
+        store,
+        record,
+        Action::PolicyError,
+        None,
+        &format!("{error:#}"),
+    )?;
+    if errors < MAX_POLICY_ERRORS {
+        return Ok(errors);
+    }
+    if record.state == State::Running {
+        record.state = State::Paused;
+        record.paused_at = Some(now()?);
+        let reason = format!("{errors} policy errors in a row");
+        log(store, record, Action::Paused, None, &reason)?;
+    }
+    // Paused now: `resume` should not be followed by a backed-off wait.
+    Ok(0)
+}
+
+fn log(
+    store: &Store,
+    record: &mut Record,
+    action: Action,
+    item: Option<String>,
+    reason: &str,
+) -> Result<()> {
+    let reason = reason.lines().collect::<Vec<_>>().join(" ");
+    store.record_item_decision(record, action, item, &reason)
+}
+
+/// Whether the policy asked foreman to sleep past this moment.
+pub fn sleeping(pause: &PolicyPause) -> bool {
+    OffsetDateTime::parse(&pause.until, &Rfc3339)
+        .is_ok_and(|until| OffsetDateTime::now_utc() < until)
+}
