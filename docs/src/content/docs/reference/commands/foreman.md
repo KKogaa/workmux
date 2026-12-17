@@ -1,5 +1,5 @@
 ---
-title: 'foreman'
+title: "foreman"
 description: A supervisor loop with a durable record and decision log
 ---
 
@@ -169,7 +169,7 @@ notifications:
       - foreman-stopped
       - foreman-digest
 foreman:
-  digest_at: '07:30' # local time
+  digest_at: "07:30" # local time
 ```
 
 A push names the repository, the item when there is one, and the reason. A window runs from one `digest_at` to the next: the same event for the same item is pushed once per window.
