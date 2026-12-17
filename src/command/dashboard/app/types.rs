@@ -45,6 +45,7 @@ pub enum AppEvent {
     SweepProgressUpdate(usize, usize, String),
     /// The web server started or stopped from the popup
     WebPanel(super::super::web_panel::WebPanelResult),
+    Foreman(super::super::foreman_panel::ForemanResult),
     /// Sweep operation completed
     SweepComplete(Result<SweepOutcome, String>),
     /// Capture of a remote agent's pane fetched from its node, by row pane id

@@ -193,6 +193,7 @@ pub struct Lock {
     _lock: Flock<File>,
 }
 
+#[derive(Clone)]
 pub struct Store {
     dir: PathBuf,
 }

@@ -24,6 +24,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::foreman_panel::{ForemanPanel, ForemanPerform, ForemanTarget, perform};
 use crate::codemaxxing::Scope;
 use crate::command::foreman_store::Store;
 use crate::config::Config;
@@ -45,10 +46,11 @@ const PR_FETCH_INTERVAL: Duration = Duration::from_secs(30);
 use super::settings::load_preview_size;
 use super::sort::{SortMode, WorktreeSortMode};
 
-fn foreman_store(worktree: &std::path::Path) -> Option<Store> {
+fn foreman_target(worktree: &std::path::Path) -> Option<ForemanTarget> {
     let repo = git::get_main_worktree_root_in(Some(worktree)).ok()?;
     let state_dir = crate::xdg::state_dir().ok()?;
-    Some(Store::for_repo(&state_dir, &repo))
+    let store = Store::for_repo(&state_dir, &repo);
+    Some(ForemanTarget { repo, store })
 }
 
 /// App state for the TUI
@@ -67,7 +69,10 @@ pub struct App {
     pub layout: grouping::Layout,
     /// Latest live pane snapshot from refresh(), used for backend-direct captures
     live_panes: HashMap<String, LivePaneInfo>,
-    foreman_store: Option<Store>,
+    pub foreman_target: Option<ForemanTarget>,
+    pub foreman_panel: Option<ForemanPanel>,
+    /// What the foreman popup runs; tests swap it to avoid tmux and config.
+    pub foreman_perform: ForemanPerform,
     pub foreman_row: Option<ForemanRow>,
     pub table_state: TableState,
     /// Track the selected item by pane_id to preserve selection across reorders
@@ -305,7 +310,9 @@ impl App {
             live_panes: HashMap::new(),
             table_state: TableState::default(),
             selected_pane_id: None,
-            foreman_store: current_worktree.as_deref().and_then(foreman_store),
+            foreman_target: current_worktree.as_deref().and_then(foreman_target),
+            foreman_panel: None,
+            foreman_perform: perform,
             foreman_row: None,
             current_worktree,
             stale_threshold_secs: config.stale_after_secs(),
@@ -592,7 +599,7 @@ impl App {
         self.codemaxxing_orchestrators = self.mux.codemaxxing_orchestrator_ids();
     }
 
-    fn refresh_foreman_row(&mut self) {
+    pub(in crate::command::dashboard) fn refresh_foreman_row(&mut self) {
         let running: Vec<RunningWindow> = self
             .orchestrator_windows
             .iter()
@@ -604,8 +611,10 @@ impl App {
                 })
             })
             .collect();
-        self.foreman_row = self.foreman_store.as_ref().and_then(|store| {
-            foreman_row::read(store, &running, |pane| self.mux.pane_foreman_loop(pane))
+        self.foreman_row = self.foreman_target.as_ref().and_then(|target| {
+            foreman_row::read(&target.store, &running, |pane| {
+                self.mux.pane_foreman_loop(pane)
+            })
         });
     }
 

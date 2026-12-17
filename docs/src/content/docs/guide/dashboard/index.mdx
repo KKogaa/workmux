@@ -73,6 +73,7 @@ The dashboard has two views, toggled with `Tab`:
 | `j`/`k`     | Navigate up/down                                         |
 | `T`         | Cycle theme                                              |
 | `W`         | Open the [web panel](/reference/commands/web/) popup     |
+| `F`         | Open the [foreman](#foreman) controls popup              |
 | `:`         | Open command palette                                     |
 | `q`         | Quit                                                     |
 | `Ctrl+c`    | Quit (works from any view)                               |
@@ -147,18 +148,37 @@ dashboard kills one that has been idle for `orchestrator.prune_after` (default
 ## Foreman
 
 In a repository where [foreman](/reference/commands/foreman/) has run, the
-agents view starts with a read-only row, wrapped when the terminal is narrow:
+agents view starts with a row, wrapped when the terminal is narrow:
 
 ```
 foreman: running · cycle 12 · orchestrators 1 · parked 0 · keep improving workmux · last: backlog empty
 ```
 
 It shows the state (`running`, `paused`, `outside window`,
-`paused by policy until ...` or `stopped`), the cycle, the live orchestrators
+`paused by policy until ...`, `stopping` or `stopped`), the cycle, the live orchestrators
 that foreman started (`1/2` when the loop records a cap), the parked items, the
-objective and the last decision's reason. `stopped` also covers a loop that died.
-The row follows the repository the dashboard was opened in, and reads
-`foreman: unreadable record` if the record is corrupt.
+objective and the last decision's reason. `stopping` is a stop that waits for the loop to end; `stopped` also covers a
+loop that died. The row follows the repository the dashboard was opened in, and
+reads `foreman: unreadable record` if the record is corrupt.
+
+Press `F`, click the row or click `F Foreman` in the footer to open the controls.
+They call the same code as `workmux foreman`, so the record and the decision log
+change in the same way:
+
+| Key       | Action                                                                     |
+| --------- | -------------------------------------------------------------------------- |
+| `s`       | Start. The first time it asks for the objective; later starts reuse it     |
+| `p`       | Pause                                                                      |
+| `r`       | Resume                                                                     |
+| `X`       | Stop, after a `y` to confirm. The row reads `stopping` until the loop ends |
+| `j`/`k`   | Move through the parked items                                              |
+| `u`       | Unpark the selected item                                                   |
+| `Esc`/`q` | Close                                                                      |
+
+Only the actions that apply to the state are offered: with no record only start,
+and with an unreadable record none. A refusal, such as a loop that is already
+running, an exposed item found by `codemaxxing audit` or a state directory that is
+not writable, is shown in the popup with the same message as the CLI.
 
 ## Recoverable agents
 

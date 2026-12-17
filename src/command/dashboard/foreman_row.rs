@@ -18,7 +18,7 @@ pub struct ForemanStatus {
     pub cycle: u64,
     pub live_orchestrators: usize,
     pub max_orchestrators: Option<u32>,
-    pub parked: usize,
+    pub parked: Vec<String>,
     pub last_reason: Option<String>,
 }
 
@@ -28,6 +28,7 @@ pub enum ForemanState {
     Paused,
     OutsideWindow,
     PausedByPolicy { until: String },
+    Stopping,
     Stopped,
 }
 
@@ -38,6 +39,7 @@ impl std::fmt::Display for ForemanState {
             Self::Paused => f.write_str("paused"),
             Self::OutsideWindow => f.write_str("outside window"),
             Self::PausedByPolicy { until } => write!(f, "paused by policy until {until}"),
+            Self::Stopping => f.write_str("stopping"),
             Self::Stopped => f.write_str("stopped"),
         }
     }
@@ -92,7 +94,7 @@ fn status(
             .filter(|window| is_owned(&record, window.name, loop_of(window.pane_id).as_deref()))
             .count(),
         max_orchestrators: cap.config.max_orchestrators,
-        parked: record.parked.len(),
+        parked: record.parked.clone(),
         last_reason: record.last_decision.map(|decision| decision.reason),
         objective: record.objective,
     }))
@@ -100,6 +102,7 @@ fn status(
 
 fn state(record: &Record, loop_alive: bool) -> ForemanState {
     match record.state {
+        State::Stopped if loop_alive => return ForemanState::Stopping,
         State::Stopped => return ForemanState::Stopped,
         _ if !loop_alive => return ForemanState::Stopped,
         State::Paused => return ForemanState::Paused,
@@ -185,7 +188,7 @@ mod tests {
                 cycle: 4,
                 live_orchestrators: 1,
                 max_orchestrators: None,
-                parked: 2,
+                parked: vec!["o/r#1".into(), "o/r#2".into()],
                 last_reason: Some("backlog empty".into()),
             }
         );
@@ -207,6 +210,7 @@ mod tests {
         assert_eq!(state("paused", "paused", true), ForemanState::Paused);
         assert_eq!(state("paused", "paused", false), ForemanState::Stopped);
         assert_eq!(state("stopped", "stopped", false), ForemanState::Stopped);
+        assert_eq!(state("stopped", "stopped", true), ForemanState::Stopping);
         assert_eq!(state("running", "tick", false), ForemanState::Stopped);
         let mut closed = record("running", "start");
         closed["logged_window_opening"] = json!("2026-01-01 23:00");

@@ -30,6 +30,7 @@ mod app;
 pub(crate) mod diff;
 mod diff_ops;
 mod diff_render;
+mod foreman_panel;
 mod foreman_row;
 mod grouping;
 pub(crate) mod keymap;
@@ -491,6 +492,11 @@ fn handle_terminal_event(
 
     if app.web_panel.is_some() {
         app.handle_web_panel_key(key.code);
+        return;
+    }
+
+    if app.foreman_panel.is_some() {
+        app.handle_foreman_panel_key(key.code);
         return;
     }
 

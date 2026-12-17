@@ -2038,6 +2038,7 @@ mod tests {
             can_merge: true,
             codemaxxing: true,
             web_running: true,
+            foreman: true,
             filter_text: "auth",
             next_tab: Some("Worktrees"),
             selected_recoverable: false,
