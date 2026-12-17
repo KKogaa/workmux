@@ -8,6 +8,14 @@ const RAW_KEY = "workmux.raw";
 
 const $ = (id) => document.getElementById(id);
 
+const readRaw = () => {
+  try {
+    return localStorage.getItem(RAW_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
+
 const state = {
   paired: true,
   timer: 0,
@@ -26,7 +34,7 @@ const state = {
   foremanNotice: "",
   output: null,
   offline: "",
-  raw: localStorage.getItem(RAW_KEY) === "1",
+  raw: readRaw(),
 };
 
 const FENCE = /^\s*```/;
@@ -367,7 +375,6 @@ async function refreshDetail(pane) {
   renderOutput(body.output);
   renderDialog(body.dialog);
   state.input = body.input;
-  setOffline("");
 }
 
 const renderOutput = (output) => {
@@ -381,6 +388,7 @@ const setOffline = (message) => {
   $("offline").hidden = !message;
   $("offline").textContent = message;
   enableActions();
+  stream.keepBottom();
 };
 
 const showRaw = () => {
@@ -413,6 +421,7 @@ async function poll() {
     await (pane ? refreshDetail(pane) : Promise.all([refreshList(), refreshForeman()]));
     if (generation !== state.generation) return;
     show(pane ? "detail" : "list");
+    if (pane) setOffline("");
     setPill("live", "live");
   } catch (error) {
     if (generation !== state.generation) return;
@@ -482,7 +491,11 @@ $("back").addEventListener("click", () => {
 });
 $("raw").addEventListener("click", () => {
   state.raw = !state.raw;
-  localStorage.setItem(RAW_KEY, state.raw ? "1" : "0");
+  try {
+    localStorage.setItem(RAW_KEY, state.raw ? "1" : "0");
+  } catch {
+    showRaw();
+  }
   showRaw();
   if (state.output !== null) stream.render(outputNodes(state.output), false);
 });
