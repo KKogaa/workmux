@@ -1,5 +1,5 @@
 ---
-title: 'foreman'
+title: "foreman"
 description: A supervisor loop with a durable record and decision log
 ---
 
