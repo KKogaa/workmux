@@ -401,7 +401,6 @@ pub struct Cycle<'a> {
     pub host: &'a dyn Host,
     pub poll: Duration,
     pub window: RunWindow,
-    /// The local time.
     pub clock: &'a dyn Fn() -> PrimitiveDateTime,
 }
 
@@ -715,19 +714,18 @@ fn log(
     store.record_item_decision(record, action, item, &reason)
 }
 
-/// Log the gap that lasts until `opens`, once.
-pub fn log_outside_window(
+pub fn log_outside_window_once(
     store: &Store,
     record: &mut Record,
     window: RunWindow,
     opens: PrimitiveDateTime,
 ) -> Result<()> {
     let opens = format!("{} {:02}:{:02}", opens.date(), opens.hour(), opens.minute());
-    if record.window_opens.as_ref() == Some(&opens) {
+    if record.logged_window_opening.as_ref() == Some(&opens) {
         return Ok(());
     }
     let reason = format!("window {window}; opens {opens}");
-    record.window_opens = Some(opens);
+    record.logged_window_opening = Some(opens);
     log(store, record, Action::OutsideWindow, None, &reason)
 }
 

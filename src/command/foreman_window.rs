@@ -1,17 +1,43 @@
-//! The time of day foreman may start cycles in.
-
+use serde::{Deserialize, Serialize};
 use time::{PrimitiveDateTime, Time};
 
 const ALWAYS: &str = "always";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub enum RunWindow {
     Always,
-    /// `start` is inside, `end` is outside; `end` before `start` spans midnight.
-    Daily {
-        start: Time,
-        end: Time,
-    },
+    Daily { start: Time, end: Time },
+}
+
+const fn on_the_hour(hour: u8) -> Time {
+    match Time::from_hms(hour, 0, 0) {
+        Ok(time) => time,
+        Err(_) => panic!("not an hour of the day"),
+    }
+}
+
+impl Default for RunWindow {
+    fn default() -> Self {
+        Self::Daily {
+            start: on_the_hour(23),
+            end: on_the_hour(7),
+        }
+    }
+}
+
+impl TryFrom<String> for RunWindow {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl From<RunWindow> for String {
+    fn from(window: RunWindow) -> Self {
+        window.to_string()
+    }
 }
 
 impl RunWindow {
@@ -23,7 +49,6 @@ impl RunWindow {
         }
     }
 
-    /// The next opening after the local time `at`, or `None` when `at` is inside.
     pub fn opens_after(self, at: PrimitiveDateTime) -> Option<PrimitiveDateTime> {
         let Self::Daily { start, .. } = self else {
             return None;

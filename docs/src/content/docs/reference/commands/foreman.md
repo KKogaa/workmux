@@ -214,7 +214,7 @@ Replaced atomically on every change.
 | `parked`        | array          | Parked item ids                                                                                          |
 | `in_flight`     | array          | `item`, `window`, `pane_id`, `started_at` per dispatched item                                            |
 | `paused_until`  | object or null | `until` and `reason` of a policy pause                                                                   |
-| `window_opens`  | string or null | Local opening time of the last gap logged as `outside-window`                                            |
+| `logged_window_opening`  | string or null | Local opening time of the last gap logged as `outside-window`                                            |
 | `policy_errors` | number         | Policy errors in a row                                                                                   |
 | `breaker`       | object         | `failures`: reasons per item; `failure_streak`: failed attempts since the last merge or resume           |
 

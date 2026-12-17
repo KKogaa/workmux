@@ -59,7 +59,6 @@ pub const DEFAULT_FOREMAN_BOUNDARY_POLL_SECS: u64 = 1;
 pub const DEFAULT_FOREMAN_HANDOVER_TIMEOUT_SECS: u64 = 10;
 pub const DEFAULT_FOREMAN_MAX_ORCHESTRATORS: usize = 1;
 pub const DEFAULT_FOREMAN_DIGEST_AT: &str = "07:30";
-pub const DEFAULT_FOREMAN_WINDOW: &str = "23:00-07:00";
 pub const DEFAULT_FOREMAN_POLICY_COMMAND: &str = "fleet-route foreman-cycle";
 pub const DEFAULT_FOREMAN_POLICY_TIMEOUT_SECS: u64 = 5 * 60;
 pub const DEFAULT_FOREMAN_BREAKER_MAX_ATTEMPTS: u32 = 2;
@@ -122,8 +121,8 @@ pub struct ForemanConfig {
     #[serde(default, deserialize_with = "deserialize_digest_at")]
     pub digest_at: Option<String>,
 
-    #[serde(default, deserialize_with = "deserialize_run_window")]
-    pub window: Option<String>,
+    #[serde(default)]
+    pub window: Option<RunWindow>,
 
     #[serde(default)]
     pub max_orchestrators: Option<usize>,
@@ -140,17 +139,6 @@ pub struct ForemanConfig {
 
     #[serde(default)]
     pub breaker: BreakerConfig,
-}
-
-fn deserialize_run_window<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = Option::<String>::deserialize(deserializer)?;
-    match value.as_deref().map(str::parse::<RunWindow>) {
-        Some(Err(error)) => Err(serde::de::Error::custom(error)),
-        _ => Ok(value),
-    }
 }
 
 fn deserialize_digest_at<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -175,12 +163,7 @@ impl ForemanConfig {
     }
 
     pub fn window(&self) -> RunWindow {
-        let value = self.window.as_deref();
-        value
-            .unwrap_or(DEFAULT_FOREMAN_WINDOW)
-            .parse()
-            // Unreachable: deserializing refused anything that does not parse.
-            .unwrap_or(RunWindow::Always)
+        self.window.unwrap_or_default()
     }
 
     pub fn cycle_interval_secs(&self) -> u64 {
@@ -4760,7 +4743,6 @@ impl Config {
             ),
             None => self.foreman.max_orchestrators,
         };
-        // Global only: a repository must not choose when the unattended loop runs, or what.
         merged.foreman.window = self.foreman.window;
         merged.foreman.policy_command = self.foreman.policy_command;
         merged.foreman.policy_timeout_secs = project

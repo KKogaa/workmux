@@ -1,5 +1,6 @@
 use std::fs;
-use std::sync::{Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
 use tempfile::TempDir;
@@ -129,7 +130,6 @@ fn noon() -> PrimitiveDateTime {
     local(1, 12, 0)
 }
 
-/// Run one boundary with the default window at the local time `at`.
 fn night_boundary(store: &Store, at: PrimitiveDateTime, command: &str, host: &FakeHost) -> bool {
     let mut moved = record(store);
     moved.repo = "/".into();
@@ -1159,6 +1159,42 @@ fn outside_the_window_the_policy_is_not_asked_and_the_gap_is_logged_once() {
 
     assert!(!night_boundary(&store, local(2, 7, 0), &command, &host));
     assert_eq!(logged(), 2);
+}
+
+#[test]
+fn a_cycle_held_by_the_window_runs_when_it_opens() {
+    let (_dir, store) = setup();
+    let open = Arc::new(AtomicBool::new(false));
+    let mut handle = None;
+    let request = StartRequest {
+        repo: Path::new("/"),
+        ..request(Some("ship it"))
+    };
+    let launch = || {
+        let loop_store = Store::at(store.dir().to_path_buf());
+        let open = Arc::clone(&open);
+        handle = Some(thread::spawn(move || {
+            let cycle = Cycle {
+                policy: policy(&answering(IDLE), 30),
+                breaker: Default::default(),
+                host: &FakeHost::default(),
+                poll: FAST,
+                window: ForemanConfig::default().window(),
+                clock: &|| local(1, if open.load(Ordering::SeqCst) { 23 } else { 14 }, 0),
+            };
+            serve(&loop_store, &cycle, None)
+        }));
+        Ok(window())
+    };
+    start(&store, request, || Ok(Vec::new()), launch).unwrap();
+    wait_for_action(&store, Action::OutsideWindow);
+    assert!(!actions(&store).contains(&Action::Idle));
+
+    open.store(true, Ordering::SeqCst);
+
+    wait_for_action(&store, Action::Idle);
+    request_stop(&store).unwrap();
+    handle.unwrap().join().unwrap().unwrap();
 }
 
 #[test]

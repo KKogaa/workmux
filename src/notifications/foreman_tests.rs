@@ -55,7 +55,7 @@ fn record() -> Record {
         breaker: Default::default(),
         in_flight: Vec::new(),
         paused_until: None,
-        window_opens: None,
+        logged_window_opening: None,
         policy_errors: 0,
     }
 }
@@ -177,7 +177,6 @@ fn one_digest_is_sent_when_digest_at_passes() {
     );
     log(&store, night, Action::Parked, Some(ITEM), "failed twice");
     log(&store, night, Action::PolicyError, None, "gh failed");
-    // A gap line carries the number of an earlier cycle: it is not a cycle of this digest.
     log(&store, night, Action::OutsideWindow, None, "07:00");
     let mut with_quota = store.load().unwrap().unwrap();
     with_quota.policy_state.insert("quota".into(), "12%".into());

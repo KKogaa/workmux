@@ -225,7 +225,7 @@ fn new_record(request: &StartRequest<'_>) -> Result<Record> {
         in_flight: Vec::new(),
         breaker: Default::default(),
         paused_until: None,
-        window_opens: None,
+        logged_window_opening: None,
         policy_errors: 0,
     })
 }
@@ -286,9 +286,8 @@ fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
         if !due {
             return Ok(Boundary::Waiting);
         }
-        // The cycle stays due, so it runs as soon as the window opens.
         if let Some(opens) = cycle.window.opens_after((cycle.clock)()) {
-            foreman_policy::log_outside_window(store, &mut record, cycle.window, opens)?;
+            foreman_policy::log_outside_window_once(store, &mut record, cycle.window, opens)?;
             return Ok(Boundary::Waiting);
         }
         record.paused_until = None;
