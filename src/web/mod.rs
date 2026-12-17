@@ -2,6 +2,7 @@ mod agents;
 mod assets;
 mod auth;
 mod daemon;
+mod foreman;
 mod http;
 mod qr;
 mod server;
@@ -54,6 +55,7 @@ impl Panel {
         let app = Arc::new(server::App {
             token,
             settings: config.web.clone(),
+            state_dir: crate::xdg::state_dir()?,
             agents: Box::new(agents::LiveAgents::new(config)),
         });
         server::spawn(listener, app.clone());

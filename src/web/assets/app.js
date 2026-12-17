@@ -15,6 +15,11 @@ const state = {
   input: null,
   dialog: null,
   draftPane: null,
+  foremen: [],
+  // loop_id -> the control pressed and, once the server took it, when.
+  pending: new Map(),
+  foremanError: "",
+  foremanNotice: "",
 };
 
 const paneFromHash = () => {
@@ -95,6 +100,108 @@ const card = (agent) => {
   item.append(button);
   return item;
 };
+
+const CONTROLS = {
+  pause: { label: "Pause", busy: "pausing", offered: (f) => f.state === "running" },
+  resume: { label: "Resume", busy: "resuming", offered: (f) => f.state === "paused" },
+  stop: { label: "Stop", busy: "stopping", offered: (f) => f.state !== "stopped" },
+};
+
+const foremanState = (foreman) => {
+  const pending = state.pending.get(foreman.loop_id);
+  if (pending) return CONTROLS[pending.action].busy;
+  if (foreman.state === "stopped") return foreman.loop_alive ? "stopping" : "stopped";
+  return foreman.loop_alive ? foreman.state : `${foreman.state} (loop not running)`;
+};
+
+const itemName = (item) => (typeof item === "string" ? item : JSON.stringify(item));
+
+const foremanCard = (foreman) => {
+  const box = line("div", `card foreman ${foreman.state}`, "");
+  const repo = foreman.repo.split("/").pop();
+  const window = foreman.window ? `window ${foreman.window.name}` : "no window";
+  box.append(
+    line("strong", "", `Foreman ${repo}: ${foremanState(foreman)}`),
+    line("span", "muted", `cycle ${foreman.cycle} · ${window}`),
+  );
+  for (const [label, items] of [["In flight", foreman.in_flight], ["Parked", foreman.parked]]) {
+    const names = Object.values(items ?? {}).map(itemName);
+    box.append(line("span", "muted", `${label}: ${names.join(", ") || "none"}`));
+  }
+  const controls = line("div", "controls", "");
+  for (const [action, control] of Object.entries(CONTROLS)) {
+    if (!control.offered(foreman)) continue;
+    const button = line("button", "", control.label);
+    button.type = "button";
+    button.disabled = state.pending.has(foreman.loop_id);
+    button.addEventListener("click", () => controlForeman(foreman.loop_id, action));
+    controls.append(button);
+  }
+  const log = document.createElement("details");
+  log.dataset.loop = foreman.loop_id;
+  log.open = Boolean($("foreman").querySelector(`details[data-loop="${foreman.loop_id}"]`)?.open);
+  log.append(
+    line("summary", "muted", "Decisions"),
+    ...foreman.decisions.toReversed().map((d) =>
+      line("span", "muted", `${d.time} · cycle ${d.cycle} · ${d.action} · ${d.reason}`)),
+  );
+  box.append(controls, log);
+  return box;
+};
+
+const renderForemen = () => {
+  $("foreman").replaceChildren(...state.foremen.map(foremanCard));
+  $("foreman-error").textContent = state.foremanError || state.foremanNotice;
+};
+
+async function controlForeman(loopId, action) {
+  const pending = { action, takenAt: null };
+  state.pending.set(loopId, pending);
+  state.foremanNotice = "";
+  renderForemen();
+  try {
+    const response = await fetch(`/api/foreman/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ loop_id: loopId }),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (response.status === 401) {
+      state.pending.delete(loopId);
+      return unpair();
+    }
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error ?? response.statusText);
+    pending.takenAt = Date.now();
+    // A resume of a dead loop says so here.
+    if (body.message.includes(";")) state.foremanNotice = body.message;
+  } catch (error) {
+    state.pending.delete(loopId);
+    state.foremanNotice = error.message;
+    renderForemen();
+  }
+}
+
+// Its failures stay in the card, so that the agent list keeps working.
+async function refreshForeman() {
+  const url = "/api/foreman";
+  const askedAt = Date.now();
+  try {
+    const body = await fetchChanged(url);
+    if (body) state.foremen = body.foremen;
+    state.foremanError = "";
+    // Only an answer asked for after the server took a control can show its effect.
+    for (const [loopId, { takenAt }] of state.pending) {
+      if (takenAt !== null && takenAt < askedAt) state.pending.delete(loopId);
+    }
+  } catch (error) {
+    if (error instanceof Unpaired) throw error;
+    state.etags.delete(url);
+    if (error instanceof Gone) state.foremen = [];
+    state.foremanError = error instanceof Gone ? "" : `Foreman: ${error.message}`;
+  }
+  renderForemen();
+}
 
 async function refreshList() {
   const body = await fetchChanged("/api/agents");
@@ -191,7 +298,7 @@ async function poll() {
   if (!state.paired) return;
   const pane = paneFromHash();
   try {
-    await (pane ? refreshDetail(pane) : refreshList());
+    await (pane ? refreshDetail(pane) : Promise.all([refreshList(), refreshForeman()]));
     if (generation !== state.generation) return;
     show(pane ? "detail" : "list");
     setPill("live", "live");

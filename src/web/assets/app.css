@@ -84,6 +84,14 @@ ul { margin: 0; padding: 0; list-style: none; }
 .card.working { border-left-color: var(--working); }
 .card.stale { opacity: 0.55; }
 
+.foreman { border: 1px solid #343949; border-left: 4px solid var(--muted); border-radius: 8px; background: var(--card); }
+.foreman.running { border-left-color: var(--working); }
+.foreman.paused { border-left-color: var(--waiting); }
+.foreman summary { min-height: 44px; line-height: 44px; }
+.controls { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
+.controls button { flex: 1; }
+#foreman-error:empty { display: none; }
+
 .card strong, .card span { display: block; overflow-wrap: anywhere; }
 
 .reason {
