@@ -395,7 +395,9 @@ impl Cycle<'_> {
             })
             .collect::<Result<Vec<_>>>()?;
         let running = self.host.running()?;
-        let others = running.iter().filter(|live| !is_in_flight(record, live));
+        let others = running
+            .iter()
+            .filter(|live| !is_in_flight(record, &live.window, live.loop_id.as_deref()));
         orchestrators.extend(others.map(|live| LiveOrchestrator {
             window: &live.window,
             item: "",
@@ -480,7 +482,10 @@ impl Cycle<'_> {
             return Ok(Some((Action::WouldDispatch, String::new())));
         }
         let running = self.host.running()?;
-        let owned = running.iter().filter(|live| is_owned(record, live)).count();
+        let owned = running
+            .iter()
+            .filter(|live| is_owned(record, &live.window, live.loop_id.as_deref()))
+            .count();
         Ok((owned >= cap).then(|| (Action::AtCap, format!("{owned} of {cap} running: "))))
     }
 
@@ -527,13 +532,14 @@ fn write_prompt(store: &Store, cycle: u64, prompt: &str) -> Result<PathBuf> {
     Ok(file)
 }
 
-fn is_in_flight(record: &Record, live: &Running) -> bool {
-    live.loop_id.as_ref().is_none_or(|id| *id == record.loop_id)
-        && record.in_flight.iter().any(|f| f.window == live.window)
+fn is_in_flight(record: &Record, window: &str, loop_id: Option<&str>) -> bool {
+    loop_id.is_none_or(|id| id == record.loop_id)
+        && record.in_flight.iter().any(|f| f.window == window)
 }
 
-fn is_owned(record: &Record, live: &Running) -> bool {
-    live.loop_id.as_ref() == Some(&record.loop_id) || is_in_flight(record, live)
+/// Whether the orchestrator in `window` holds one of the loop's slots.
+pub fn is_owned(record: &Record, window: &str, loop_id: Option<&str>) -> bool {
+    loop_id == Some(record.loop_id.as_str()) || is_in_flight(record, window, loop_id)
 }
 
 /// GitHub slugs are case-insensitive.

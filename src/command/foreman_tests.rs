@@ -21,6 +21,7 @@ struct FakeHost {
     pauses: Option<Store>,
     running: Mutex<Vec<Running>>,
     cap: Option<usize>,
+    unreadable_cap: bool,
 }
 
 impl Host for FakeHost {
@@ -36,6 +37,9 @@ impl Host for FakeHost {
     }
 
     fn max_orchestrators(&self) -> Result<usize> {
+        if self.unreadable_cap {
+            bail!("bad config");
+        }
         Ok(self
             .cap
             .unwrap_or(ForemanConfig::default().max_orchestrators()))
@@ -588,6 +592,22 @@ fn a_lowered_cap_stops_spawning_until_foreman_is_under_it() {
     run_cycle(&store, &dispatch("o/r#3"), &host);
 
     assert_eq!(last(&store).action, Action::Dispatch);
+}
+
+#[test]
+fn an_unreadable_cap_spawns_and_claims_nothing() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost {
+        unreadable_cap: true,
+        ..FakeHost::default()
+    };
+
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+
+    assert_eq!(last(&store).action, Action::Idle);
+    assert_eq!(last(&store).reason, "could not check the cap: bad config");
+    assert!(host.prompts.lock().unwrap().is_empty());
+    assert!(record(&store).in_flight.is_empty());
 }
 
 #[test]
