@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::multiplexer::AgentStatus;
 
-use super::ledger::{RunRecord, canonical_ledger_path};
+use super::ledger::{RunRecord, RunUsage, canonical_ledger_path};
 use super::parse::{normalize_harness, parse_iso8601_secs};
 use super::source::{CostEntry, CostReport, CostWindow};
 
@@ -219,6 +219,8 @@ pub struct RunCostRow {
     pub cost: CostSummary,
     #[serde(skip_serializing)]
     cost_acc: CostAccumulator,
+    #[serde(skip_serializing)]
+    shares_unassigned: bool,
     pub subagents: Vec<SubagentBreakdown>,
 }
 
@@ -293,7 +295,7 @@ struct PreparedEntry {
 enum EntryMatch {
     Unmatched,
     Matched(usize),
-    Ambiguous,
+    Ambiguous(Vec<usize>),
 }
 
 #[derive(Default)]
@@ -398,12 +400,18 @@ pub fn aggregate_costs(
 
     let mut entries_by_run: Vec<Vec<&CostEntry>> = vec![Vec::new(); runs.len()];
     let mut unassigned_acc = UnassignedAcc::default();
+    let mut shares_unassigned = vec![false; runs.len()];
     if let Some(report) = report {
         for entry in &report.entries {
             let prepared = prepare_entry(entry);
             match match_entry_to_run(&prepared, runs, &norm_paths, &unique_paths) {
                 EntryMatch::Matched(run_idx) => entries_by_run[run_idx].push(entry),
-                EntryMatch::Ambiguous => unassigned_acc.add_entry(entry),
+                EntryMatch::Ambiguous(candidates) => {
+                    candidates
+                        .into_iter()
+                        .for_each(|idx| shares_unassigned[idx] = true);
+                    unassigned_acc.add_entry(entry);
+                }
                 EntryMatch::Unmatched => {}
             }
         }
@@ -419,14 +427,17 @@ pub fn aggregate_costs(
         if !run_in_window(run, matched.len(), cutoff) {
             continue;
         }
-        let row = build_run_row(
+        let recorded = run.usage.as_ref().filter(|_| !shares_unassigned[idx]);
+        let mut row = build_run_row(
             run,
             &norm_paths[idx],
             matched,
+            recorded.filter(|_| matched.is_empty()),
             report.is_some(),
             live_statuses,
             now,
         );
+        row.shares_unassigned = shares_unassigned[idx];
         total_tokens.add(row.tokens);
         total_cost_acc.merge(row.cost_acc);
         run_rows.push(row);
@@ -494,19 +505,43 @@ fn match_entry_to_run(
         return EntryMatch::Unmatched;
     };
 
-    let mut candidates = runs
+    let candidates: Vec<usize> = runs
         .iter()
         .enumerate()
         .filter(|(idx, _)| norm_paths[*idx] == *deepest_path)
-        .filter_map(|(idx, run)| entry_time_overlap(prepared, run).map(|_| idx));
-    let Some(run_idx) = candidates.next() else {
-        return EntryMatch::Unmatched;
-    };
-    if candidates.next().is_some() {
-        EntryMatch::Ambiguous
-    } else {
-        EntryMatch::Matched(run_idx)
+        .filter_map(|(idx, run)| entry_time_overlap(prepared, run).map(|_| idx))
+        .collect();
+    match candidates.as_slice() {
+        [] => EntryMatch::Unmatched,
+        [run_idx] => EntryMatch::Matched(*run_idx),
+        _ => EntryMatch::Ambiguous(candidates),
     }
+}
+
+pub(super) fn run_usages(runs: &[RunRecord], report: &CostReport) -> HashMap<String, RunUsage> {
+    let view = aggregate_costs(
+        runs,
+        Some(report),
+        &HashMap::new(),
+        CostWindow::All,
+        GroupBy::Run,
+        0,
+    );
+    view.runs
+        .into_iter()
+        .filter(|row| !row.shares_unassigned && !row.subagents.is_empty())
+        .map(|row| {
+            let usage = RunUsage {
+                input: row.tokens.input,
+                output: row.tokens.output,
+                cache_read: row.tokens.cache_read,
+                cache_write: row.tokens.cache_write,
+                cost_usd: row.cost_usd,
+                price_known: !row.has_unknown_price,
+            };
+            (row.id, usage)
+        })
+        .collect()
 }
 
 fn entry_time_overlap(prepared: &PreparedEntry, run: &RunRecord) -> Option<u64> {
@@ -549,17 +584,39 @@ fn entry_tokens(entry: &CostEntry) -> TokenTotals {
     }
 }
 
+fn usage_tokens(usage: &RunUsage) -> TokenTotals {
+    TokenTotals {
+        input: usage.input,
+        output: usage.output,
+        cache_read: usage.cache_read,
+        cache_write: usage.cache_write,
+    }
+}
+
+fn add_usage_cost(cost_acc: &mut CostAccumulator, usage: &RunUsage) {
+    if let Some(usd) = usage.cost_usd {
+        cost_acc.add_entry(Some(usd));
+    }
+    if !usage.price_known {
+        cost_acc.add_entry(None);
+    }
+}
+
 fn build_run_row(
     run: &RunRecord,
     canon_path: &Path,
     matched: &[&CostEntry],
+    recorded: Option<&RunUsage>,
     has_cost_report: bool,
     live_statuses: &HashMap<PathBuf, AgentStatus>,
     now: u64,
 ) -> RunCostRow {
     let mut tokens = TokenTotals::default();
     let mut cost_acc = CostAccumulator::default();
-    if !has_cost_report {
+    if let Some(usage) = recorded {
+        tokens.add(usage_tokens(usage));
+        add_usage_cost(&mut cost_acc, usage);
+    } else if !has_cost_report {
         cost_acc.add_entry(None);
     }
     let mut sessions = 0u64;
@@ -637,6 +694,7 @@ fn build_run_row(
         has_unknown_price: cost.has_unknown_price(),
         cost,
         cost_acc,
+        shares_unassigned: false,
         subagents,
     }
 }
@@ -878,6 +936,7 @@ mod tests {
             ended_at,
             last_status: Some("done".into()),
             end_source: None,
+            usage: None,
         }
     }
 
@@ -1257,5 +1316,61 @@ mod tests {
             ]
         );
         assert_eq!(g, GroupBy::Run);
+    }
+
+    fn recorded_run(path: &str, cost_usd: Option<f64>, price_known: bool) -> RunRecord {
+        let meta = (None, None, None, None);
+        let mut run = make_run(path, "app", "feat", path, meta, (100, Some(200)));
+        run.usage = Some(RunUsage {
+            input: 1,
+            output: 2,
+            cache_read: 3,
+            cache_write: 4,
+            cost_usd,
+            price_known,
+        });
+        run
+    }
+
+    fn view_of(runs: &[RunRecord], report: Option<&CostReport>) -> CostView {
+        let live = HashMap::new();
+        aggregate_costs(runs, report, &live, CostWindow::All, GroupBy::Run, 300)
+    }
+
+    #[test]
+    fn recorded_usage_fills_runs_the_report_no_longer_has() {
+        let runs = [
+            recorded_run("/a", Some(1.25), true),
+            recorded_run("/b", None, false),
+        ];
+
+        let view = view_of(&runs, None);
+
+        assert_eq!(view.total_tokens.total(), 20);
+        assert_eq!(view.total_cost, CostSummary::Partial(1.25));
+    }
+
+    #[test]
+    fn recorded_usage_is_not_added_to_an_unassigned_entry() {
+        let mut second = recorded_run("/a", None, false);
+        second.id = "second".into();
+        second.usage = None;
+        second.started_at = 201;
+        second.ended_at = None;
+        let runs = [recorded_run("/a", Some(1.25), true), second];
+        let report = CostReport {
+            schema_version: 1,
+            entries: vec![make_entry(
+                "/a",
+                (None, None, None),
+                (None, None),
+                (1, 2, 3),
+                Some(2.0),
+            )],
+        };
+
+        let view = view_of(&runs, Some(&report));
+
+        assert_eq!(view.total_cost, CostSummary::Known(2.0));
     }
 }

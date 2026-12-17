@@ -33,6 +33,8 @@ costs:
 
 The cost command must print a JSON object with `schema_version: 1` and an `entries` array. Each entry has a canonical `cwd` and may include `harness`, `model`, `subagent`, `sessions`, `first_at`, `last_at`, token counts (`input`, `output`, `cache_read`, `cache_write`), and `cost_usd`. Unknown fields are ignored. Entries with unknown model prices have a null `cost_usd` and are reported as `n/a`, not as zero.
 
+When workmux removes a worktree and `costs.command` is configured for that repository, it runs the command with window `all` and writes the usage of each run in the worktree to its ledger row: `input`, `output`, `cache_read`, `cache_write`, `cost_usd` and `price_known`. `price_known` is false when any model in the run has no price; `cost_usd` then holds only the priced part, and is absent if nothing was priced. All these fields are absent for older runs, for worktrees workmux did not remove, when the command fails or reports nothing for the run, and when an entry could belong to more than one run. The recorded usage is shown when the cost command no longer reports the run.
+
 When an entry could match more than one run in a reused worktree, it is kept unassigned instead of being charged to an arbitrary run. Unassigned usage is included in the overall totals and exposed separately in JSON output.
 
 Without a configured cost source, the Costs dashboard tab is hidden. The CLI still lists recorded runs, with zero tokens and `n/a` costs until a source is configured.

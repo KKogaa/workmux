@@ -710,6 +710,7 @@ mod tests {
                 ended_at: Some(1600),
                 last_status: Some("done".into()),
                 end_source: None,
+                usage: None,
             },
             RunRecord {
                 id: "r2".into(),
@@ -730,6 +731,7 @@ mod tests {
                 ended_at: Some(1400),
                 last_status: Some("done".into()),
                 end_source: None,
+                usage: None,
             },
         ];
         let report = CostReport {
