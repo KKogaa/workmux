@@ -641,12 +641,9 @@ impl App {
                     .get(&agent.path)
                     .cloned()
                     .unwrap_or_else(|| agent.path.clone());
-                let main_root = self
-                    .repo_keys
-                    .get(&agent.path)
-                    .and_then(|common| common.parent())
-                    .map(std::path::Path::to_path_buf);
-                paths.entry(key).or_insert(main_root);
+                paths
+                    .entry(key)
+                    .or_insert_with(|| self.repo_keys.get(&agent.path).cloned());
             }
         }
         for wt in &self.all_worktrees {
@@ -655,8 +652,9 @@ impl App {
                 .get(&wt.path)
                 .cloned()
                 .unwrap_or_else(|| wt.path.clone());
-            let main_root = wt.repo_key.parent().map(std::path::Path::to_path_buf);
-            paths.entry(key).or_insert(main_root);
+            paths
+                .entry(key)
+                .or_insert_with(|| Some(wt.repo_key.clone()));
         }
         if let Some((_, root)) = &self.worktree_project_override {
             paths.entry(root.clone()).or_insert(None);
@@ -667,18 +665,23 @@ impl App {
                 .get(cwd)
                 .cloned()
                 .unwrap_or_else(|| cwd.clone());
-            let main_root = self
-                .repo_keys
-                .get(cwd)
-                .and_then(|common| common.parent())
-                .map(std::path::Path::to_path_buf);
-            paths.entry(key).or_insert(main_root);
+            paths
+                .entry(key)
+                .or_insert_with(|| self.repo_keys.get(cwd).cloned());
         }
         self.codemaxxing_projects.clear();
         let global = crate::config::global_codemaxxing_enabled();
-        for (path, main_root) in paths {
-            let project_dir = main_root.as_deref().unwrap_or(&path);
-            let enabled = global || crate::config::project_codemaxxing_in_dir(project_dir);
+        let overrides = crate::state::StateStore::open_read_only()
+            .and_then(|store| store.codemaxxing_overrides());
+        for (path, common_dir) in paths {
+            let enabled = global
+                || overrides.as_ref().is_ok_and(|overrides| {
+                    crate::config::project_codemaxxing_cached(
+                        overrides,
+                        &path,
+                        common_dir.as_deref(),
+                    )
+                });
             self.codemaxxing_projects.insert(path, enabled);
         }
     }
