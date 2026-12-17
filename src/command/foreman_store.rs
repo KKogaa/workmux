@@ -57,6 +57,12 @@ pub enum Action {
     PolicyError,
     #[serde(rename = "parked")]
     Parked,
+    #[serde(rename = "merged")]
+    Merged,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "gated")]
+    Gated,
     #[serde(rename = "revived")]
     Revived,
     #[serde(rename = "killed")]

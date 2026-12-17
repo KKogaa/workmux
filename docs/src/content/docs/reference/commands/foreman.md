@@ -193,9 +193,9 @@ foreman:
   digest_at: "07:30" # local time
 ```
 
-A push names the repository, the item when there is one, and the reason. A window runs from one `digest_at` to the next: the same event for the same item is pushed once per window.
+A push names the repository, the item when there is one, and the reason. The same event for the same item is pushed once between one `digest_at` and the next.
 
-When `digest_at` passes, the digest covers the window that just ended: cycles run, dry-run picks (`would-dispatch` lines), parked items with their reasons, errors, and the quota the policy stored as `policy_state.quota`. After a night with no dispatch it starts with why nothing ran. Merged pull requests and items that need a yes read `not recorded`, because the record and log do not carry policy outcomes yet.
+When `digest_at` passes, the digest covers the [run window](#run-window) that ended last, including what its last cycle logged after it closed. With `window: always` it covers the time since the previous `digest_at`. It lists: cycles run, dry-run picks (`would-dispatch` lines), parked items with their reasons, errors, and the quota the policy stored as `policy_state.quota`. After a night with no dispatch it starts with why nothing ran. Merged pull requests and items that need a yes come from the policy's [outcomes](#policy-command): the items last reported `merged` or `gated`, each with its `detail`.
 
 The loop process sends the pushes, so nothing is sent while it is not running; a digest or event missed this way goes out when the loop runs again. A failed push is logged and not retried. `start` the loop again after changing these settings.
 
@@ -234,7 +234,7 @@ Replaced atomically on every change.
 
 ### `decisions.jsonl`
 
-Append-only, one JSON object per line. Each cycle adds one line (and a `paused` line when the third policy error or the breaker pauses foreman, and a `parked` line for each newly gated item), and `start`, `resume`, `pause` and `stop` add one each. Lines are never rewritten. Skip a line that does not parse: a crash can leave one incomplete.
+Append-only, one JSON object per line. Each cycle adds one line (and one per applied outcome, a `paused` line when the third policy error or the breaker pauses foreman, and a `parked` line for each newly gated item), and `start`, `resume`, `pause` and `stop` add one each. Lines are never rewritten. Skip a line that does not parse: a crash can leave one incomplete.
 
 ```json
 {
@@ -256,4 +256,4 @@ Append-only, one JSON object per line. Each cycle adds one line (and a `paused` 
 | `item`   | [Item id](#item-ids) or `null`       |
 | `reason` | Short text                           |
 
-Actions: `start` (also used by `resume`), `tick`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `revived`, `killed`, `paused`, `stopped`. This version writes all of them but `tick`; older logs also contain `tick`.
+Actions: `start` (also used by `resume`), `tick`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `revived`, `killed`, `paused`, `stopped`, and `merged`, `failed`, `gated` (one per applied policy [outcome](#policy-command), with its `detail` as the reason). This version writes all of them but `tick`; older logs also contain `tick`.

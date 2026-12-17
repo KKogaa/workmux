@@ -578,10 +578,10 @@ impl Cycle<'_> {
         record.policy_errors = 0;
         self.close_ended(store, record, &answer.outcomes)?;
         let tracked = record.in_flight.clone();
-        let outcomes: Vec<String> = answer
+        let applied: Vec<(&Outcome, Action)> = answer
             .outcomes
             .iter()
-            .filter_map(|outcome| record_outcome(record, outcome))
+            .filter_map(|outcome| Some((outcome, record_outcome(record, outcome)?)))
             .collect();
         self.park_gated(store, record, &answer.outcomes)?;
         for item in &answer.unpark {
@@ -596,8 +596,13 @@ impl Cycle<'_> {
             record.policy_state = policy_state;
         }
         let mut reason = answer.reason;
-        if !outcomes.is_empty() {
-            reason = format!("{reason}; outcomes: {}", outcomes.join(", "));
+        let mut summary = Vec::new();
+        for (Outcome { item, detail, .. }, action) in applied {
+            summary.push(format!("{item} {action} ({detail})"));
+            log(store, record, action, Some(item.clone()), detail)?;
+        }
+        if !summary.is_empty() {
+            reason = format!("{reason}; outcomes: {}", summary.join(", "));
         }
         let tend = match answer.verdict {
             Verdict::PauseUntil { .. } => Tend::KillIdle,
@@ -793,25 +798,24 @@ fn refusal(record: &Record, item: &str) -> Option<String> {
         .then(|| format!("{item} is already in flight"))
 }
 
-fn record_outcome(record: &mut Record, outcome: &Outcome) -> Option<String> {
+fn record_outcome(record: &mut Record, outcome: &Outcome) -> Option<Action> {
     let position = record
         .in_flight
         .iter()
         .position(|f| same_item(&f.item, &outcome.item))?;
-    let result = match outcome.result {
+    Some(match outcome.result {
         OutcomeResult::Merged => {
             let flight = record.in_flight.remove(position);
             foreman_breaker::merged(record, &flight.item);
-            "merged"
+            Action::Merged
         }
         OutcomeResult::Failed => {
             let flight = record.in_flight.remove(position);
             foreman_breaker::failed(record, &flight.item, &outcome.detail);
-            "failed"
+            Action::Failed
         }
-        OutcomeResult::Gated => "gated",
-    };
-    Some(format!("{} {result} ({})", outcome.item, outcome.detail))
+        OutcomeResult::Gated => Action::Gated,
+    })
 }
 
 /// Log the failure, pausing foreman at the third in a row. Returns the count.
