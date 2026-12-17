@@ -812,6 +812,59 @@ fn bad_answers_are_policy_errors_with_stderr() {
 }
 
 #[test]
+fn every_item_id_form_is_dispatched() {
+    let items = [
+        "o/r#1",
+        "ci:build",
+        "ci:Build and test",
+        "ci:release: linux #2",
+        "alert:1",
+        "alert:120",
+    ];
+    for item in items {
+        let (_dir, store, _alive) = started();
+
+        run_cycle(&store, &dispatch(item), &FakeHost::default());
+
+        let decision = last(&store);
+        assert_eq!(decision.action, Action::Dispatch, "{item}");
+        assert_eq!(decision.item.as_deref(), Some(item));
+    }
+}
+
+#[test]
+fn a_malformed_item_id_is_a_policy_error() {
+    let items = [
+        "ci:", "ci: ", "ci: x", "ci:x ", r"ci:a\nb", r"ci:a\rb", r"ci:x\n", "CI:build", "alert:",
+        "alert:0", "alert:01", "alert:-1", "alert:+1", "alert:1a", "alert: 1", "alert:1 ",
+    ];
+    for item in items {
+        let (_dir, store, _alive) = started();
+        let host = FakeHost::default();
+
+        run_cycle(&store, &dispatch(item), &host);
+
+        assert_eq!(last(&store).action, Action::PolicyError, "{item}");
+        assert!(host.prompts.lock().unwrap().is_empty(), "{item}");
+    }
+}
+
+#[test]
+fn ci_and_alert_items_can_be_parked_and_unparked() {
+    for item in ["ci:Build and test", "alert:7"] {
+        let (_dir, store, _alive) = started();
+        let host = FakeHost::default();
+        run_cycle(&store, &dispatch(item), &host);
+        run_cycle(&store, &outcomes(&[(item, "gated", "asks")]), &host);
+        assert_eq!(record(&store).parked, [item]);
+
+        unpark(&store, item, |_| {}).unwrap();
+
+        assert!(record(&store).parked.is_empty(), "{item}");
+    }
+}
+
+#[test]
 fn a_slow_policy_is_killed_and_logged() {
     let (_dir, store, _alive) = started();
     let mut moved = record(&store);

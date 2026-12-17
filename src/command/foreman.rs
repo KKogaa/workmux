@@ -42,7 +42,7 @@ pub enum ForemanAction {
     Resume,
     /// Reset a parked item's attempts so that it can be dispatched again
     Unpark {
-        /// The item, as owner/repo#n
+        /// The item: owner/repo#n, ci:<workflow> or alert:<n>
         item: String,
     },
     /// End the loop and close its window; orchestrators and workers keep running
