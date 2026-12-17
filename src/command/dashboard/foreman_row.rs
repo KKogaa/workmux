@@ -5,9 +5,8 @@ use std::collections::HashSet;
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 
+use crate::command::foreman_policy::sleeping;
 use crate::command::foreman_store::{Action, Record, State, Store};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,37 +47,20 @@ impl std::fmt::Display for ForemanState {
     }
 }
 
-/// Record fields that are absent until the story that writes them lands.
+/// The orchestrator cap is absent from the record until foreman enforces one.
 #[derive(Deserialize)]
-struct Optional {
-    #[serde(default)]
-    in_flight: Vec<InFlight>,
-    paused_until: Option<PolicyPause>,
-    config: OptionalConfig,
+struct Cap {
+    config: CapConfig,
 }
 
 #[derive(Deserialize)]
-struct InFlight {
-    pane_id: String,
-}
-
-#[derive(Deserialize)]
-struct PolicyPause {
-    until: String,
-}
-
-#[derive(Deserialize)]
-struct OptionalConfig {
+struct CapConfig {
     max_orchestrators: Option<u32>,
 }
 
 /// `None` when foreman has never run for the repository.
-pub fn read(
-    store: &Store,
-    running_panes: &HashSet<&str>,
-    now: OffsetDateTime,
-) -> Option<ForemanRow> {
-    match status(store, running_panes, now) {
+pub fn read(store: &Store, running_panes: &HashSet<&str>) -> Option<ForemanRow> {
+    match status(store, running_panes) {
         Ok(status) => status.map(ForemanRow::Status),
         Err(error) => {
             tracing::debug!(%error, "unreadable foreman record");
@@ -87,49 +69,39 @@ pub fn read(
     }
 }
 
-fn status(
-    store: &Store,
-    running_panes: &HashSet<&str>,
-    now: OffsetDateTime,
-) -> Result<Option<ForemanStatus>> {
+fn status(store: &Store, running_panes: &HashSet<&str>) -> Result<Option<ForemanStatus>> {
     let Some(value) = store.load_as::<Value>()? else {
         return Ok(None);
     };
     let record = Record::deserialize(&value)?;
-    let optional = Optional::deserialize(&value)?;
-    let state = state(&record, optional.paused_until, store.loop_alive()?, now);
+    let cap = Cap::deserialize(&value)?;
+    let state = state(&record, store.loop_alive()?);
     Ok(Some(ForemanStatus {
         state,
         cycle: record.cycle,
-        live_orchestrators: optional
+        live_orchestrators: record
             .in_flight
             .iter()
             .filter(|flight| running_panes.contains(flight.pane_id.as_str()))
             .count(),
-        max_orchestrators: optional.config.max_orchestrators,
+        max_orchestrators: cap.config.max_orchestrators,
         parked: record.parked.len(),
         last_reason: record.last_decision.map(|decision| decision.reason),
         objective: record.objective,
     }))
 }
 
-fn state(
-    record: &Record,
-    pause: Option<PolicyPause>,
-    loop_alive: bool,
-    now: OffsetDateTime,
-) -> ForemanState {
+fn state(record: &Record, loop_alive: bool) -> ForemanState {
     match record.state {
         State::Stopped => return ForemanState::Stopped,
         State::Paused => return ForemanState::Paused,
         State::Running if !loop_alive => return ForemanState::Stopped,
         State::Running => {}
     }
-    let sleeping = pause.filter(|pause| {
-        OffsetDateTime::parse(&pause.until, &Rfc3339).is_ok_and(|until| until > now)
-    });
-    if let Some(PolicyPause { until }) = sleeping {
-        return ForemanState::PausedByPolicy { until };
+    if let Some(pause) = record.paused_until.as_ref().filter(|pause| sleeping(pause)) {
+        return ForemanState::PausedByPolicy {
+            until: pause.until.clone(),
+        };
     }
     match &record.last_decision {
         Some(decision) if decision.action == Action::OutsideWindow => ForemanState::OutsideWindow,
@@ -141,11 +113,6 @@ fn state(
 mod tests {
     use super::*;
     use serde_json::json;
-
-    fn noon() -> OffsetDateTime {
-        OffsetDateTime::parse("2026-01-01T12:00:00Z", &Rfc3339).unwrap()
-    }
-
     fn record(state: &str, action: &str) -> Value {
         json!({
             "v": 1,
@@ -171,6 +138,10 @@ mod tests {
         })
     }
 
+    fn flight(pane_id: &str) -> Value {
+        json!({"item": "o/r#3", "window": "w", "pane_id": pane_id, "started_at": "2026-01-01T00:00:00Z"})
+    }
+
     fn store(record: &str) -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("record.json"), record).unwrap();
@@ -181,14 +152,14 @@ mod tests {
     fn shown(record: Value, alive: bool) -> ForemanStatus {
         let (_dir, store) = store(&record.to_string());
         let _loop = alive.then(|| store.lock_loop().unwrap());
-        match read(&store, &HashSet::from(["%1"]), noon()) {
+        match read(&store, &HashSet::from(["%1"])) {
             Some(ForemanRow::Status(status)) => status,
             other => panic!("expected a status, got {other:?}"),
         }
     }
 
     #[test]
-    fn a_record_without_the_later_fields_is_shown() {
+    fn a_record_without_the_optional_fields_is_shown() {
         assert_eq!(
             shown(record("running", "tick"), true),
             ForemanStatus {
@@ -206,7 +177,7 @@ mod tests {
     #[test]
     fn only_orchestrators_in_running_panes_are_live() {
         let mut value = record("running", "dispatch");
-        value["in_flight"] = json!([{"pane_id": "%1"}, {"pane_id": "%2"}]);
+        value["in_flight"] = json!([flight("%1"), flight("%2")]);
         value["config"]["max_orchestrators"] = json!(3);
         let status = shown(value, true);
         assert_eq!(status.live_orchestrators, 1);
@@ -233,25 +204,22 @@ mod tests {
             shown(value, true).state
         };
         assert_eq!(
-            paused("2026-01-01T13:00:00Z").to_string(),
-            "paused by policy until 2026-01-01T13:00:00Z"
+            paused("9999-01-01T00:00:00Z").to_string(),
+            "paused by policy until 9999-01-01T00:00:00Z"
         );
-        assert_eq!(paused("2026-01-01T11:00:00Z"), ForemanState::Running);
+        assert_eq!(paused("2000-01-01T00:00:00Z"), ForemanState::Running);
     }
 
     #[test]
     fn no_record_means_no_row() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path().join("never-started"));
-        assert_eq!(read(&store, &HashSet::new(), noon()), None);
+        assert_eq!(read(&store, &HashSet::new()), None);
     }
 
     #[test]
     fn a_corrupt_record_is_reported() {
         let (_dir, store) = store("{not json");
-        assert_eq!(
-            read(&store, &HashSet::new(), noon()),
-            Some(ForemanRow::Unreadable)
-        );
+        assert_eq!(read(&store, &HashSet::new()), Some(ForemanRow::Unreadable));
     }
 }

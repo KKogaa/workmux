@@ -603,7 +603,7 @@ impl App {
         self.foreman_row = self
             .foreman_store
             .as_ref()
-            .and_then(|store| foreman_row::read(store, &running, time::OffsetDateTime::now_utc()));
+            .and_then(|store| foreman_row::read(store, &running));
     }
 
     pub fn is_orchestrator_codemaxxing(&self, pane_id: &str) -> bool {
