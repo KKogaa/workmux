@@ -55,6 +55,7 @@ fn parse_stale_after(value: &str) -> Result<u64, String> {
 pub const DEFAULT_FOREMAN_CYCLE_INTERVAL_SECS: u64 = 10 * 60;
 pub const DEFAULT_FOREMAN_BOUNDARY_POLL_SECS: u64 = 1;
 pub const DEFAULT_FOREMAN_HANDOVER_TIMEOUT_SECS: u64 = 10;
+pub const DEFAULT_FOREMAN_MAX_ORCHESTRATORS: usize = 1;
 pub const DEFAULT_FOREMAN_DIGEST_AT: &str = "07:30";
 pub const DEFAULT_FOREMAN_POLICY_COMMAND: &str = "fleet-route foreman-cycle";
 pub const DEFAULT_FOREMAN_POLICY_TIMEOUT_SECS: u64 = 5 * 60;
@@ -84,6 +85,9 @@ pub struct ForemanConfig {
 
     #[serde(default, deserialize_with = "deserialize_digest_at")]
     pub digest_at: Option<String>,
+
+    #[serde(default)]
+    pub max_orchestrators: Option<usize>,
 
     #[serde(default)]
     pub policy_command: Option<String>,
@@ -130,6 +134,11 @@ impl ForemanConfig {
     pub fn boundary_poll_secs(&self) -> u64 {
         self.boundary_poll_secs
             .unwrap_or(DEFAULT_FOREMAN_BOUNDARY_POLL_SECS)
+    }
+
+    pub fn max_orchestrators(&self) -> usize {
+        self.max_orchestrators
+            .unwrap_or(DEFAULT_FOREMAN_MAX_ORCHESTRATORS)
     }
 
     pub fn policy_command(&self) -> &str {
@@ -4684,6 +4693,17 @@ impl Config {
             .handover_timeout_secs
             .or(self.foreman.handover_timeout_secs);
         merged.foreman.digest_at = project.foreman.digest_at.or(self.foreman.digest_at);
+        // A repository may lower the cap (a dry run, say) but never raise it.
+        merged.foreman.max_orchestrators = match project.foreman.max_orchestrators {
+            Some(cap) => Some(
+                cap.min(
+                    self.foreman
+                        .max_orchestrators
+                        .unwrap_or(DEFAULT_FOREMAN_MAX_ORCHESTRATORS),
+                ),
+            ),
+            None => self.foreman.max_orchestrators,
+        };
         // Global only: a repository must not choose what the unattended loop runs.
         merged.foreman.policy_command = self.foreman.policy_command;
         merged.foreman.policy_timeout_secs = project
@@ -9741,6 +9761,27 @@ codemaxxing:
             parsed_off.codemaxxing.as_ref().unwrap().env.deny.as_deref(),
             Some(&["*_TOKEN".to_string()][..])
         );
+    }
+
+    #[test]
+    fn foreman_cap_defaults_to_one_and_a_project_can_only_lower_it() {
+        let parse = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
+        let cap = |global: &str, project: &str| {
+            parse(global)
+                .merge(parse(project))
+                .foreman
+                .max_orchestrators()
+        };
+        let three = "foreman:\n  max_orchestrators: 3";
+        let five = "foreman:\n  max_orchestrators: 5";
+        let dry = "foreman:\n  max_orchestrators: 0";
+
+        assert_eq!(cap("{}", "{}"), 1);
+        assert_eq!(cap(three, "{}"), 3);
+        assert_eq!(cap("{}", five), 1);
+        assert_eq!(cap(three, five), 3);
+        assert_eq!(cap(three, dry), 0);
+        assert_eq!(cap(dry, three), 0);
     }
 
     #[test]

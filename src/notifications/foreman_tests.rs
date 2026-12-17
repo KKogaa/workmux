@@ -251,6 +251,29 @@ fn a_night_without_dispatch_says_why() {
 }
 
 #[test]
+fn the_digest_counts_the_dry_run_picks() {
+    let (_dir, store) = setup();
+    for item in [ITEM, "octo/repo#2"] {
+        let night = "2026-01-01T23:00:00Z";
+        log(
+            &store,
+            night,
+            Action::WouldDispatch,
+            Some(item),
+            "board: P0",
+        );
+    }
+
+    let sent = pushes(
+        &mut notifier("[foreman-digest]"),
+        &store,
+        "2026-01-02T07:30:00Z",
+    );
+
+    assert!(sent[0].1.contains("\nwould dispatch: 2\n"), "{}", sent[0].1);
+}
+
+#[test]
 fn a_loop_younger_than_the_window_has_no_digest() {
     let (_dir, store) = setup();
     let mut notifier = notifier("[foreman-digest]");

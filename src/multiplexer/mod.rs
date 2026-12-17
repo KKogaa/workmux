@@ -287,6 +287,18 @@ pub trait Multiplexer: Send + Sync {
         None
     }
 
+    /// Tag the orchestrator window of `pane_id` with the foreman loop that started it.
+    fn set_window_foreman_loop(&self, pane_id: &str, loop_id: &str) -> Result<()> {
+        let _ = (pane_id, loop_id);
+        Ok(())
+    }
+
+    /// The tag set by [`Multiplexer::set_window_foreman_loop`].
+    fn pane_foreman_loop(&self, pane_id: &str) -> Option<String> {
+        let _ = pane_id;
+        None
+    }
+
     /// Orchestrator ids of all marked windows, keyed by window id.
     fn orchestrator_window_ids(&self) -> HashMap<String, String> {
         HashMap::new()

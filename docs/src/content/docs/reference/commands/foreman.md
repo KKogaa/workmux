@@ -31,6 +31,7 @@ If the loop crashes or its window is closed, `status` says the loop is not runni
 
 ```yaml
 foreman:
+  max_orchestrators: 1 # 0 is a dry run
   cycle_interval: 10m # seconds, or a duration such as 90s, 10m, 1h
   boundary_poll: 1s # how often a sleeping loop looks for pause and stop
   handover_timeout: 10s # how long start and stop wait for the loop process
@@ -41,6 +42,14 @@ foreman:
 `start` records `cycle_interval` and `boundary_poll`, so a change to them applies at the next `start` of a loop that is not running. The loop reads `policy_command` and `policy_timeout` when its process starts.
 
 Dispatch uses the default harness, model and effort of `orchestrator`, always in codemaxxing mode.
+
+### Orchestrator cap
+
+`max_orchestrators` (default 1) caps the orchestrators this loop runs at once. A project's `.workmux.yaml` can lower the global value but not raise it. The loop reads it every cycle, so a change needs no restart.
+
+Only orchestrators the loop started count, and their tmux window carries `@workmux_foreman_loop` with the loop id. One counts for as long as its agent runs, also after its turn ended or its item merged: close it with `workmux orchestrator kill <name>` to free the slot. Lowering the cap kills nothing.
+
+At the cap, a `dispatch` answer is logged as `at-cap` and nothing is spawned; the item is not recorded as in flight. With `max_orchestrators: 0` the policy still runs, and each `dispatch` answer is logged as `would-dispatch` with its item and reason.
 
 ## Policy command
 
@@ -70,13 +79,13 @@ Each cycle, foreman runs `foreman.policy_command` with one JSON object on stdin 
 }
 ```
 
-| Field           | Description                                                                                               |
-| --------------- | --------------------------------------------------------------------------------------------------------- |
-| `orchestrators` | One per item in flight. `state` is `running`, `done` (its turn ended) or `gone` (window or agent is gone) |
-| `in_flight`     | Items dispatched and not yet merged or failed                                                             |
-| `parked`        | Items that must not be dispatched                                                                         |
-| `attempts`      | Failed attempts per item                                                                                  |
-| `policy_state`  | The object the policy last returned, or `{}`                                                              |
+| Field           | Description                                                                                                                                                                                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `orchestrators` | One per item in flight, then every other running orchestrator (started by hand, by another loop, or for an item already merged or failed) with an empty `item` and `started_at`. `state` is `running`, `done` (its turn ended) or `gone` (window or agent is gone) |
+| `in_flight`     | Items dispatched and not yet merged or failed                                                                                                                                                                                                                      |
+| `parked`        | Items that must not be dispatched                                                                                                                                                                                                                                  |
+| `attempts`      | Failed attempts per item                                                                                                                                                                                                                                           |
+| `policy_state`  | The object the policy last returned, or `{}`                                                                                                                                                                                                                       |
 
 ### stdout
 
@@ -138,7 +147,7 @@ foreman:
 
 A push names the repository, the item when there is one, and the reason. A window runs from one `digest_at` to the next: the same event for the same item is pushed once per window.
 
-When `digest_at` passes, the digest covers the window that just ended: cycles run, parked items with their reasons, errors, and the quota the policy stored as `policy_state.quota`. After a night with no dispatch it starts with why nothing ran. Merged pull requests and items that need a yes read `not recorded`, because the record and log do not carry policy outcomes yet.
+When `digest_at` passes, the digest covers the window that just ended: cycles run, dry-run picks (`would-dispatch` lines), parked items with their reasons, errors, and the quota the policy stored as `policy_state.quota`. After a night with no dispatch it starts with why nothing ran. Merged pull requests and items that need a yes read `not recorded`, because the record and log do not carry policy outcomes yet.
 
 The loop process sends the pushes, so nothing is sent while it is not running; a digest or event missed this way goes out when the loop runs again. A failed push is logged and not retried. `start` the loop again after changing these settings.
 
@@ -197,4 +206,4 @@ Append-only, one JSON object per line. Each cycle adds one line (and a `paused` 
 | `item`   | Work item (`owner/repo#n`) or `null` |
 | `reason` | Short text                           |
 
-Actions: `start` (also used by `resume`), `tick`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `policy-error`, `parked`, `revived`, `paused`, `stopped`. This version writes `start`, `dispatch`, `idle`, `pause_until`, `policy-error`, `paused` and `stopped`; older logs also contain `tick`.
+Actions: `start` (also used by `resume`), `tick`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `revived`, `paused`, `stopped`. This version writes `start`, `dispatch`, `idle`, `pause_until`, `at-cap`, `would-dispatch`, `policy-error`, `paused` and `stopped`; older logs also contain `tick`.

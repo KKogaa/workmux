@@ -51,6 +51,8 @@ pub enum Action {
     OutsideWindow,
     #[serde(rename = "at-cap")]
     AtCap,
+    #[serde(rename = "would-dispatch")]
+    WouldDispatch,
     #[serde(rename = "policy-error")]
     PolicyError,
     #[serde(rename = "parked")]
