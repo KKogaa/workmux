@@ -6,7 +6,7 @@ description: Show recorded agent runs and token/cost totals
 Lists recorded agent runs with token usage and estimated costs, or groups totals by task, project, agent, model, or effort.
 
 ```bash
-workmux costs [--by run|task|project|agent|model|effort] [--window 30d] [--json]
+workmux costs [--by run|task|project|agent|model|effort] [--window 30d] [--json] [--foreman [LOOP_ID]]
 ```
 
 ## Options
@@ -16,8 +16,23 @@ workmux costs [--by run|task|project|agent|model|effort] [--window 30d] [--json]
 | `--by <dimension>`  | Group rows by `run` (default), `task`, `project`, `agent`, `model`, or `effort` |
 | `--window <window>` | Select `5h`, `24h`, `7d`, `30d` (default), or `all`                             |
 | `--json`            | Print machine-readable output                                                   |
+| `--foreman [id]`    | Only the runs under a foreman loop: this repository's, or the loop `id`         |
 
 Agent runs are recorded when workmux creates a worktree and retained in the workmux state directory after the worktree is removed. A run whose worktree is deleted by other means is ended the next time the ledger is read, and marked `end_source: "reconciled"`. When `costs.command` is configured, workmux runs it to retrieve usage and cost data and joins entries to runs by working directory and, when available, activity timestamps.
+
+## Foreman loops
+
+Each orchestrator that [foreman](/reference/commands/foreman/) dispatches is recorded as a run whose `parent_run_id` is the loop's id (`loop_id` in the foreman record). Runs created from inside it, or from inside their workers, chain under it. Runs started by hand have no loop.
+
+`workmux costs --foreman` lists and totals the runs under this repository's loop, over the selected `--window`:
+
+```bash
+workmux costs --foreman --window all
+```
+
+An orchestrator runs in the main checkout, so other sessions there while its run is open are charged to it. Its run ends when foreman finds it done or gone, or records its item as merged or failed.
+
+## Cost source
 
 Configure a compatible cost source in `.workmux.yaml` or the global config:
 

@@ -8,7 +8,7 @@ use crate::command::orchestrator_lifecycle;
 use crate::config::{Config, OrchestratorConfig, OrchestratorHarnessConfig};
 use crate::multiplexer::{
     CreateWindowInSessionParams, CreateWindowParams, LivePaneInfo, Multiplexer, OrchestratorRef,
-    create_backend, detect_backend,
+    RUN_ID_ENV, create_backend, detect_backend,
 };
 use crate::state::{OrchestratorStateMeta, StateStore};
 
@@ -569,10 +569,12 @@ pub fn start_orchestrator(
         focus,
         resume,
         None,
+        None,
     )
 }
 
-/// [`start_orchestrator`], with the harness starting on the prompt in `prompt_file`.
+/// [`start_orchestrator`], with the harness starting on the prompt in `prompt_file`
+/// and `run_id` exported to it as its cost ledger run.
 #[allow(clippy::too_many_arguments)]
 pub fn start_orchestrator_with_prompt(
     mux: &dyn Multiplexer,
@@ -584,6 +586,7 @@ pub fn start_orchestrator_with_prompt(
     focus: bool,
     resume: bool,
     prompt_file: Option<&Path>,
+    run_id: Option<&str>,
 ) -> Result<OrchestratorLaunchOutcome> {
     let harness_cfg = config
         .orchestrator
@@ -608,6 +611,10 @@ pub fn start_orchestrator_with_prompt(
     )?;
     let command = match prompt_file {
         Some(file) => with_prompt(command, &harness_cfg.command, file)?,
+        None => command,
+    };
+    let command = match run_id {
+        Some(id) => format!("{RUN_ID_ENV}={} {command}", quote_arg(id)?),
         None => command,
     };
     let command = if selection.codemaxxing {

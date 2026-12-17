@@ -19,6 +19,7 @@ struct FakeHost {
     fails: bool,
     /// The store to pause while the cycle looks at its orchestrators.
     pauses: Option<Store>,
+    released: Mutex<Vec<String>>,
     running: Mutex<Vec<Running>>,
     cap: Option<usize>,
     unreadable_cap: bool,
@@ -30,6 +31,13 @@ impl Host for FakeHost {
             pause(store)?;
         }
         Ok(OrchestratorState::Running)
+    }
+
+    fn release(&self, orchestrator: &InFlight) {
+        self.released
+            .lock()
+            .unwrap()
+            .push(orchestrator.item.clone());
     }
 
     fn running(&self) -> Result<Vec<Running>> {
@@ -679,6 +687,7 @@ fn outcomes_unpark_and_policy_state_are_recorded() {
     assert_eq!(record.policy_state["seen"], 1);
     let reason = last(&store).reason;
     assert!(reason.contains("o/r#1 merged (PR 5)"), "{reason}");
+    assert_eq!(*host.released.lock().unwrap(), ["o/r#1", "o/r#2"]);
 }
 
 #[test]

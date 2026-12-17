@@ -12,6 +12,7 @@ use tracing::warn;
 use crate::agent_display::extract_project_name;
 use crate::config::Config;
 use crate::git;
+use crate::multiplexer::RUN_ID_ENV;
 use crate::state::AgentState;
 use crate::util::{normalize_path, write_atomic};
 use crate::workflow::find_worktree_root;
@@ -90,6 +91,25 @@ pub struct RunStartInput {
     pub agent_command: Option<String>,
     pub overrides: RunMetaOverrides,
     pub started_at: u64,
+}
+
+impl RunStartInput {
+    /// The run of an orchestrator a foreman loop launched in `window`; `meta` names
+    /// the loop as its parent.
+    pub fn loop_orchestrator(meta: RunMetaOverrides, repo: &Path, window: &str) -> Self {
+        Self {
+            id: meta.run_id.clone(),
+            project: extract_project_name(repo),
+            repo: Some(repo.to_path_buf()),
+            worktree_path: repo.to_path_buf(),
+            branch: git::get_current_branch_in(repo).unwrap_or_default(),
+            handle: Some(window.to_string()),
+            label: None,
+            agent_command: None,
+            overrides: meta,
+            started_at: now_unix_secs(),
+        }
+    }
 }
 
 struct LedgerLock {
@@ -190,6 +210,40 @@ impl RunLedger {
         runs.push(record.clone());
         write_runs_file(&self.runs_path(), &runs)?;
         Ok(record)
+    }
+
+    /// Makes a run spawned from inside a foreman loop's run its child, so the loop's
+    /// cost includes it. `spawner` is the run id of the calling process.
+    pub fn chain_to_loop(
+        &self,
+        mut input: RunStartInput,
+        spawner: Option<String>,
+    ) -> Result<RunStartInput> {
+        let parent = &mut input.overrides.parent_run_id;
+        if parent.is_none() {
+            let runs = self.load()?;
+            *parent = spawner.filter(|id| {
+                runs.iter()
+                    .any(|run| run.id == *id && run.parent_run_id.is_some())
+            });
+        }
+        Ok(input)
+    }
+
+    /// Ends the open run `handle` in `workdir`.
+    pub fn record_handle_end(&self, workdir: &Path, handle: &str, ended_at: u64) -> Result<()> {
+        let _lock = LedgerLock::acquire(&self.base_path)?;
+        let mut runs = read_runs_file(&self.runs_path())?;
+        let canon = canonical_ledger_path(workdir);
+        let Some(run) = runs.iter_mut().find(|run| {
+            run.ended_at.is_none()
+                && run.worktree_path == canon
+                && run.handle.as_deref() == Some(handle)
+        }) else {
+            return Ok(());
+        };
+        run.ended_at = Some(ended_at.max(run.started_at));
+        write_runs_file(&self.runs_path(), &runs)
     }
 
     pub fn record_status(
@@ -361,9 +415,19 @@ pub fn record_run_start_best_effort(input: RunStartInput) {
     if std::env::var_os("XDG_STATE_HOME").is_none() {
         return;
     }
-    let result = RunLedger::open_default().and_then(|ledger| ledger.record_start(input));
+    let spawner = std::env::var(RUN_ID_ENV).ok();
+    let result = RunLedger::open_default()
+        .and_then(|ledger| ledger.record_start(ledger.chain_to_loop(input, spawner)?));
     if let Err(error) = result {
         warn!(%error, "failed to record run start in ledger");
+    }
+}
+
+pub fn record_loop_orchestrator_end_best_effort(repo: &Path, window: &str) {
+    let result = RunLedger::open_default()
+        .and_then(|ledger| ledger.record_handle_end(repo, window, now_unix_secs()));
+    if let Err(error) = result {
+        warn!(%error, "failed to record orchestrator run end in ledger");
     }
 }
 

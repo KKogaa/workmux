@@ -23,6 +23,7 @@ use crate::command::foreman_store::{
 };
 use crate::command::orchestrator;
 use crate::config::{Config, ForemanConfig};
+use crate::costs;
 use crate::multiplexer::{AgentStatus, Multiplexer, create_backend, detect_backend};
 use crate::state::StateStore;
 
@@ -53,6 +54,8 @@ pub struct Running {
 /// What a cycle needs from the terminal multiplexer.
 pub trait Host {
     fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState>;
+    /// Foreman no longer tracks `orchestrator`: nothing would see it end.
+    fn release(&self, orchestrator: &InFlight);
     fn running(&self) -> Result<Vec<Running>>;
     fn max_orchestrators(&self) -> Result<usize>;
     /// Start a codemaxxed orchestrator that begins with the prompt in `prompt_file`.
@@ -65,9 +68,15 @@ pub trait Host {
     ) -> Result<Launched>;
 }
 
-pub struct MuxHost;
+pub struct MuxHost {
+    pub repo: PathBuf,
+}
 
 impl Host for MuxHost {
+    fn release(&self, orchestrator: &InFlight) {
+        costs::record_loop_orchestrator_end_best_effort(&self.repo, &orchestrator.window);
+    }
+
     fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState> {
         let mux = create_backend(detect_backend());
         let panes = mux.get_all_live_pane_info()?;
@@ -76,9 +85,13 @@ impl Host for MuxHost {
                 && !orchestrator::is_shell_command(pane.current_command.as_deref())
         });
         if !alive {
+            costs::record_loop_orchestrator_end_best_effort(&self.repo, &orchestrator.window);
             return Ok(OrchestratorState::Gone);
         }
         let done = done_panes(mux.as_ref())?.contains(&orchestrator.pane_id);
+        if done {
+            costs::record_loop_orchestrator_end_best_effort(&self.repo, &orchestrator.window);
+        }
         Ok(live_state(done))
     }
 
@@ -115,6 +128,7 @@ impl Host for MuxHost {
             orchestrator::resolve_selection(&config.orchestrator, None, None, None)?;
         selection.codemaxxing = true;
         let window = format!("{}-foreman-{cycle}", config.orchestrator.window_name());
+        let run_id = costs::new_run_id();
         let orchestrator::OrchestratorLaunchOutcome::Started {
             pane_id,
             window_name,
@@ -129,7 +143,20 @@ impl Host for MuxHost {
             false,
             false,
             Some(prompt_file),
+            Some(&run_id),
         )?;
+        costs::record_run_start_best_effort(costs::RunStartInput::loop_orchestrator(
+            costs::RunMetaOverrides {
+                agent: Some(orchestrator::ORCHESTRATOR_LABEL.to_string()),
+                harness: Some(selection.harness),
+                model: Some(selection.model),
+                effort: selection.effort,
+                run_id: Some(run_id),
+                parent_run_id: Some(loop_id.to_string()),
+            },
+            repo,
+            &window_name,
+        ));
         if let Err(error) = mux.set_window_foreman_loop(&pane_id, loop_id) {
             tracing::warn!(pane_id, %error, "failed to tag the foreman orchestrator");
         }
@@ -420,11 +447,16 @@ impl Cycle<'_> {
 
     fn apply(&self, store: &Store, record: &mut Record, answer: Answer) -> Result<()> {
         record.policy_errors = 0;
+        let tracked = record.in_flight.clone();
         let outcomes: Vec<String> = answer
             .outcomes
             .iter()
             .filter_map(|outcome| record_outcome(record, outcome))
             .collect();
+        tracked
+            .iter()
+            .filter(|flight| !record.in_flight.contains(flight))
+            .for_each(|flight| self.host.release(flight));
         for item in &answer.unpark {
             record.parked.retain(|parked| !same_item(parked, item));
             record.attempts.retain(|tried, _| !same_item(tried, item));

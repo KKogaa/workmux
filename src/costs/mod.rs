@@ -1,5 +1,7 @@
 pub mod aggregate;
 pub mod events;
+#[cfg(test)]
+mod foreman_tests;
 pub mod ledger;
 pub mod parse;
 pub mod source;
@@ -12,14 +14,15 @@ use crate::state::StateStore;
 
 pub use aggregate::{
     CostSummary, CostView, GroupBy, GroupCostRow, RunCostRow, SubagentBreakdown, TokenTotals,
-    UnassignedCost, aggregate_costs, format_duration_compact, format_tokens_compact,
-    format_tokens_triple, format_usd,
+    UnassignedCost, aggregate_costs, aggregate_costs_of, format_duration_compact,
+    format_tokens_compact, format_tokens_triple, format_usd, runs_under,
 };
 pub use events::record_status_event_at_best_effort;
 pub use ledger::{
     RunLedger, RunRecord, RunStartInput, canonical_ledger_path, default_fleet_route_path,
-    new_run_id, now_unix_secs, record_run_end_at_best_effort, record_run_end_best_effort,
-    record_run_removed_best_effort, record_run_start_best_effort, record_run_status_at_best_effort,
+    new_run_id, now_unix_secs, record_loop_orchestrator_end_best_effort,
+    record_run_end_at_best_effort, record_run_end_best_effort, record_run_removed_best_effort,
+    record_run_start_best_effort, record_run_status_at_best_effort,
     record_worktree_move_best_effort,
 };
 pub use parse::RunMetaOverrides;
