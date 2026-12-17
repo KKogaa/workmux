@@ -23,6 +23,7 @@ use crate::command::foreman_store::{
 };
 use crate::command::orchestrator;
 use crate::config::{Config, ForemanConfig};
+use crate::costs;
 use crate::multiplexer::{create_backend, detect_backend};
 use crate::state::StateStore;
 
@@ -50,7 +51,10 @@ pub trait Host {
     fn dispatch(&self, cycle: u64, repo: &Path, prompt_file: &Path) -> Result<Launched>;
 }
 
-pub struct MuxHost;
+pub struct MuxHost {
+    pub loop_id: String,
+    pub repo: PathBuf,
+}
 
 impl Host for MuxHost {
     fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState> {
@@ -61,6 +65,7 @@ impl Host for MuxHost {
                 && !orchestrator::is_shell_command(pane.current_command.as_deref())
         });
         if !alive {
+            costs::record_loop_orchestrator_end_best_effort(&self.repo, &orchestrator.window);
             return Ok(OrchestratorState::Gone);
         }
         let done = StateStore::new()?
@@ -71,6 +76,7 @@ impl Host for MuxHost {
                     && agent.status == Some(crate::multiplexer::AgentStatus::Done)
             });
         Ok(if done {
+            costs::record_loop_orchestrator_end_best_effort(&self.repo, &orchestrator.window);
             OrchestratorState::Done
         } else {
             OrchestratorState::Running
@@ -84,6 +90,7 @@ impl Host for MuxHost {
             orchestrator::resolve_selection(&config.orchestrator, None, None, None)?;
         selection.codemaxxing = true;
         let window = format!("{}-foreman-{cycle}", config.orchestrator.window_name());
+        let run_id = costs::new_run_id();
         let orchestrator::OrchestratorLaunchOutcome::Started {
             pane_id,
             window_name,
@@ -98,7 +105,20 @@ impl Host for MuxHost {
             false,
             false,
             Some(prompt_file),
+            Some(&run_id),
         )?;
+        costs::record_run_start_best_effort(costs::RunStartInput::loop_orchestrator(
+            costs::RunMetaOverrides {
+                agent: Some(orchestrator::ORCHESTRATOR_LABEL.to_string()),
+                harness: Some(selection.harness),
+                model: Some(selection.model),
+                effort: selection.effort,
+                run_id: Some(run_id),
+                parent_run_id: Some(self.loop_id.clone()),
+            },
+            repo,
+            &window_name,
+        ));
         Ok(Launched {
             window: window_name,
             pane_id,

@@ -1,18 +1,20 @@
 use std::borrow::Cow;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use tabled::{
     Table, Tabled,
     settings::{Padding, Style, object::Columns},
 };
 
+use crate::command::foreman_store::Store;
 use crate::config::Config;
 use crate::costs::{
     CostView, CostWindow, GroupBy, GroupCostRow, RunCostRow, TokenTotals, UnassignedCost,
-    aggregate_costs, format_duration_compact, format_tokens_triple, load_ledger_with_backfill,
-    load_live_status_map, now_unix_secs, run_cost_command,
+    aggregate_costs_of, format_duration_compact, format_tokens_triple, load_ledger_with_backfill,
+    load_live_status_map, now_unix_secs, run_cost_command, runs_under,
 };
+use crate::{git, xdg};
 
 #[derive(Serialize)]
 struct JsonTokens {
@@ -127,7 +129,30 @@ impl Tabled for GroupTableRow {
     }
 }
 
-pub fn run(by: GroupBy, window: CostWindow, json: bool) -> Result<()> {
+/// The loop `--foreman` asks for: the given id, else the one in this repository's
+/// foreman record.
+fn loop_id(requested: Option<String>, store: impl FnOnce() -> Result<Store>) -> Result<String> {
+    if let Some(id) = requested {
+        return Ok(id);
+    }
+    let record = store()?
+        .load()?
+        .context("foreman has never been started for this repository")?;
+    Ok(record.loop_id)
+}
+
+fn repo_store() -> Result<Store> {
+    let repo = git::get_main_worktree_root()?;
+    Ok(Store::for_repo(&xdg::state_dir()?, &repo))
+}
+
+pub fn run(
+    by: GroupBy,
+    window: CostWindow,
+    json: bool,
+    foreman: Option<Option<String>>,
+) -> Result<()> {
+    let loop_id = foreman.map(|id| loop_id(id, repo_store)).transpose()?;
     let config = Config::load(None)?;
     let runs = load_ledger_with_backfill()?;
     let live_statuses = load_live_status_map();
@@ -148,8 +173,10 @@ pub fn run(by: GroupBy, window: CostWindow, json: bool) -> Result<()> {
         }
     };
 
-    let view = aggregate_costs(
+    let under_loop = loop_id.map(|id| runs_under(&runs, &id));
+    let view = aggregate_costs_of(
         &runs,
+        under_loop.as_ref(),
         report.as_ref(),
         &live_statuses,
         window,
@@ -299,7 +326,7 @@ mod tests {
 
     use super::*;
     use crate::costs::source::CostEntry;
-    use crate::costs::{CostReport, RunRecord};
+    use crate::costs::{CostReport, RunRecord, aggregate_costs};
 
     fn fixture_runs_and_report() -> (Vec<RunRecord>, CostReport) {
         let runs = vec![
@@ -401,6 +428,18 @@ mod tests {
             ],
         };
         (runs, report)
+    }
+
+    #[test]
+    fn foreman_flag_takes_the_given_loop_or_the_recorded_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = || Ok(Store::for_repo(dir.path(), dir.path()));
+
+        let given = loop_id(Some("loop-1".into()), store).unwrap();
+        let missing = loop_id(None, store).unwrap_err();
+
+        assert_eq!(given, "loop-1");
+        assert!(missing.to_string().contains("never been started"));
     }
 
     #[test]

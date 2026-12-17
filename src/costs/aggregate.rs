@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use clap::ValueEnum;
@@ -384,6 +384,22 @@ impl SubagentAcc {
     }
 }
 
+/// The ids of the runs descending from `root`, which need not have a run itself.
+pub fn runs_under(runs: &[RunRecord], root: &str) -> HashSet<String> {
+    let parents: HashMap<&str, &str> = runs
+        .iter()
+        .filter_map(|run| Some((run.id.as_str(), run.parent_run_id.as_deref()?)))
+        .collect();
+    runs.iter()
+        .filter(|run| {
+            std::iter::successors(run.parent_run_id.as_deref(), |id| parents.get(id).copied())
+                .take(runs.len())
+                .any(|id| id == root)
+        })
+        .map(|run| run.id.clone())
+        .collect()
+}
+
 pub fn aggregate_costs(
     runs: &[RunRecord],
     report: Option<&CostReport>,
@@ -392,6 +408,21 @@ pub fn aggregate_costs(
     group_by: GroupBy,
     now: u64,
 ) -> CostView {
+    aggregate_costs_of(runs, None, report, live_statuses, window, group_by, now)
+}
+
+/// [`aggregate_costs`] listing and totalling only the runs in `only`. Every run still
+/// takes part in matching usage, so no run is charged with another's.
+pub fn aggregate_costs_of(
+    runs: &[RunRecord],
+    only: Option<&HashSet<String>>,
+    report: Option<&CostReport>,
+    live_statuses: &HashMap<PathBuf, AgentStatus>,
+    window: CostWindow,
+    group_by: GroupBy,
+    now: u64,
+) -> CostView {
+    let selected = |idx: usize| only.is_none_or(|ids| ids.contains(&runs[idx].id));
     let norm_paths: Vec<PathBuf> = runs
         .iter()
         .map(|run| canonical_ledger_path(&run.worktree_path))
@@ -407,10 +438,12 @@ pub fn aggregate_costs(
             match match_entry_to_run(&prepared, runs, &norm_paths, &unique_paths) {
                 EntryMatch::Matched(run_idx) => entries_by_run[run_idx].push(entry),
                 EntryMatch::Ambiguous(candidates) => {
+                    if candidates.iter().all(|&idx| selected(idx)) {
+                        unassigned_acc.add_entry(entry);
+                    }
                     candidates
                         .into_iter()
                         .for_each(|idx| shares_unassigned[idx] = true);
-                    unassigned_acc.add_entry(entry);
                 }
                 EntryMatch::Unmatched => {}
             }
@@ -424,7 +457,7 @@ pub fn aggregate_costs(
 
     for (idx, run) in runs.iter().enumerate() {
         let matched = &entries_by_run[idx];
-        if !run_in_window(run, matched.len(), cutoff) {
+        if !selected(idx) || !run_in_window(run, matched.len(), cutoff) {
             continue;
         }
         let recorded = run.usage.as_ref().filter(|_| !shares_unassigned[idx]);

@@ -910,6 +910,13 @@ enum Commands {
 
         #[arg(long, help = "Output machine-readable JSON")]
         json: bool,
+
+        #[arg(
+            long,
+            value_name = "LOOP_ID",
+            help = "Only the runs under a foreman loop (default: this repository's)"
+        )]
+        foreman: Option<Option<String>>,
     },
 
     /// Manage global configuration
@@ -1632,7 +1639,12 @@ pub fn run() -> Result<()> {
             codemaxxing,
             dry_run,
         }),
-        Commands::Costs { by, window, json } => command::costs::run(by, window, json),
+        Commands::Costs {
+            by,
+            window,
+            json,
+            foreman,
+        } => command::costs::run(by, window, json, foreman),
         Commands::Codemaxxing(args) => command::codemaxxing::run(args),
         Commands::Foreman(args) => command::foreman::run(args),
         Commands::Config(args) => command::config::run(args),

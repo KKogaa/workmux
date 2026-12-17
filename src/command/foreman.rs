@@ -52,7 +52,10 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         let config = Config::load(None)?;
         let cycle = Cycle {
             policy: Policy::new(&config.foreman),
-            host: &MuxHost,
+            host: &MuxHost {
+                loop_id: record.loop_id.clone(),
+                repo: record.repo.clone(),
+            },
             poll: Duration::from_secs(record.config.boundary_poll_secs),
         };
         let notifier = ForemanNotifier::new(config.notifications.ntfy, config.foreman.digest_at());
