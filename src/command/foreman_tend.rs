@@ -6,8 +6,7 @@ use crate::command::foreman_store::{Action, InFlight, Record, State, Store, now}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tend {
-    /// The policy was not asked, so an item in flight may be merged already.
-    PruneOnly,
+    Unanswered,
     KillIdle,
     KillIdleAndRevive,
 }
@@ -35,9 +34,7 @@ impl Cycle<'_> {
     }
 
     pub fn tend(&self, store: &Store, record: &mut Record, tend: Tend) -> Result<()> {
-        if tend != Tend::PruneOnly
-            && let Err(error) = self.kill_idle(store, record)
-        {
+        if let Err(error) = self.kill_idle(store, record, tend) {
             tracing::warn!(%error, "failed to kill idle foreman orchestrators");
         }
         if let Err(error) = self.prune(record) {
@@ -52,7 +49,7 @@ impl Cycle<'_> {
         store.save(record)
     }
 
-    fn kill_idle(&self, store: &Store, record: &mut Record) -> Result<()> {
+    fn kill_idle(&self, store: &Store, record: &mut Record, tend: Tend) -> Result<()> {
         let idle = self.host.idle(self.idle_after.as_secs())?;
         let stuck: Vec<InFlight> = record
             .in_flight
@@ -64,8 +61,12 @@ impl Cycle<'_> {
         for flight in stuck {
             self.host.close(&flight, &record.loop_id)?;
             self.host.release(&flight);
-            record.in_flight.retain(|other| other != &flight);
-            foreman_breaker::failed(record, &flight.item, "idle");
+            if tend == Tend::Unanswered {
+                keep_in_flight_uncounted(record, &flight);
+            } else {
+                record.in_flight.retain(|other| other != &flight);
+                foreman_breaker::failed(record, &flight.item, "idle");
+            }
             log(store, record, Action::Killed, Some(flight.item), "idle")?;
         }
         Ok(())
@@ -169,6 +170,14 @@ impl Cycle<'_> {
             }
         }
     }
+}
+
+fn keep_in_flight_uncounted(record: &mut Record, flight: &InFlight) {
+    record
+        .in_flight
+        .iter_mut()
+        .filter(|other| *other == flight)
+        .for_each(|other| other.death_counted = true);
 }
 
 fn is_idle_flight(record: &Record, flight: &InFlight, idle: &Idle) -> bool {

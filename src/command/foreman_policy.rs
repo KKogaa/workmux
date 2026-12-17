@@ -508,7 +508,7 @@ impl Cycle<'_> {
             Err(error) => self
                 .enforce(store, |record| {
                     let errors = policy_error(store, record, &error)?;
-                    self.tend(store, record, Tend::PruneOnly)?;
+                    self.tend(store, record, Tend::Unanswered)?;
                     Ok(errors)
                 })
                 .map(|errors| interval.saturating_mul(1 << errors.unwrap_or_default())),

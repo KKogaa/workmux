@@ -1542,34 +1542,88 @@ fn orchestrators_foreman_did_not_start_are_never_touched() {
     assert_eq!(host.prompts.lock().unwrap().len(), 1);
 }
 
-#[test]
-fn an_item_that_may_be_merged_already_is_not_killed_as_idle() {
-    let (_dir, store, _alive) = started();
+fn idle_in_flight() -> (TempDir, Store, Lock, FakeHost) {
+    let (dir, store, alive) = started();
     let host = FakeHost::default();
-    assert!(night_boundary(
-        &store,
-        local(2, 2, 0),
-        &dispatch("o/r#1"),
-        &host
-    ));
-    let loop_id = record(&store).loop_id;
-    host.idle.lock().unwrap().push(idle_for(
-        IDLE_AFTER.as_secs(),
-        &record(&store).in_flight[0].window,
-        Some(&loop_id),
-    ));
+    night_boundary(&store, local(2, 2, 0), &dispatch("o/r#1"), &host);
+    idle(&host, &store, IDLE_AFTER.as_secs());
+    (dir, store, alive, host)
+}
 
-    assert!(!night_boundary(
-        &store,
-        local(2, 7, 0),
-        &answering(IDLE),
-        &host
-    ));
+fn assert_killed_without_a_failure(store: &Store, host: &FakeHost) {
+    assert_eq!(*host.closed.lock().unwrap(), [WINDOW_1]);
+    assert_eq!(*host.released.lock().unwrap(), ["o/r#1"]);
+    assert_eq!(host.prompts.lock().unwrap().len(), 1);
+    let killed = last_killed(store);
+    assert_eq!(killed.item.as_deref(), Some("o/r#1"));
+    assert_eq!(killed.reason, "idle");
+    let record = record(store);
+    assert_eq!(record.in_flight.len(), 1);
+    assert!(record.attempts.is_empty());
+    assert_eq!(record.breaker.failure_streak, 0);
+}
+
+fn last_killed(store: &Store) -> Decision {
+    store
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .rfind(|decision| decision.action == Action::Killed)
+        .expect("nothing was killed")
+}
+
+fn forget_closed(host: &FakeHost, store: &Store) {
+    let pane = record(store).in_flight[0].pane_id.clone();
+    host.gone.lock().unwrap().push(pane);
+    host.idle.lock().unwrap().clear();
+}
+
+#[test]
+fn an_idle_orchestrator_is_killed_outside_the_window_without_a_failure() {
+    let (_dir, store, _alive, host) = idle_in_flight();
+
+    night_boundary(&store, local(2, 7, 0), &answering(IDLE), &host);
+
+    assert_killed_without_a_failure(&store, &host);
+}
+
+#[test]
+fn an_idle_orchestrator_is_killed_after_a_policy_error_without_a_failure() {
+    let (_dir, store, _alive, host) = idle_in_flight();
+
     run_cycle(&store, "exit 1", &host);
 
-    assert!(host.closed.lock().unwrap().is_empty());
-    assert_eq!(record(&store).in_flight.len(), 1);
+    assert_killed_without_a_failure(&store, &host);
+}
+
+#[test]
+fn the_next_answered_cycle_restarts_an_idle_kill_without_a_failure() {
+    let (_dir, store, _alive, host) = idle_in_flight();
+    night_boundary(&store, local(2, 7, 0), &answering(IDLE), &host);
+    forget_closed(&host, &store);
+
+    night_boundary(&store, local(3, 2, 0), &answering(IDLE), &host);
+
+    assert_eq!(host.prompts.lock().unwrap().len(), 2);
+    assert!(actions(&store).contains(&Action::Revived));
+    let record = record(&store);
+    assert_eq!(record.in_flight[0].pane_id, "%2");
+    assert!(!record.in_flight[0].death_counted);
+    assert!(record.attempts.is_empty());
+    assert_eq!(record.breaker.failure_streak, 0);
+}
+
+#[test]
+fn an_item_merged_after_an_idle_kill_is_cleared_and_not_restarted() {
+    let (_dir, store, _alive, host) = idle_in_flight();
+    run_cycle(&store, "exit 1", &host);
+    forget_closed(&host, &store);
+
+    run_cycle(&store, &outcomes(&[("o/r#1", "merged", "done")]), &host);
+
+    assert!(record(&store).in_flight.is_empty());
     assert!(record(&store).attempts.is_empty());
+    assert_eq!(host.prompts.lock().unwrap().len(), 1);
 }
 
 #[test]
