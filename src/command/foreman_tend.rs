@@ -32,16 +32,16 @@ impl Cycle<'_> {
                 flight.pane_id = live.pane_id.clone();
                 flight.death_counted = false;
             }
-            // Seen on the new server: a later death there is a real one.
             if restored {
-                flight.started_at = now()?;
+                flight.restored_at = Some(now()?);
             }
         }
         Ok(())
     }
 
     fn server_restarted_since(&self, flight: &InFlight) -> bool {
-        let started = OffsetDateTime::parse(&flight.started_at, &Rfc3339);
+        let since = flight.restored_at.as_ref().unwrap_or(&flight.started_at);
+        let started = OffsetDateTime::parse(since, &Rfc3339);
         match (self.host.server_started_at(), started) {
             (Ok(server), Ok(flight)) => server > flight.unix_timestamp(),
             (Err(error), _) => {
@@ -173,6 +173,7 @@ impl Cycle<'_> {
                 revived.pane_id = launched.pane_id;
                 revived.orchestrator_id = launched.orchestrator_id;
                 revived.started_at = started_at;
+                revived.restored_at = None;
                 revived.launched_cycle = record.cycle;
                 revived.death_counted = false;
                 log(

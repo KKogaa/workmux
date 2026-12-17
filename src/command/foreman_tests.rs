@@ -25,7 +25,6 @@ struct FakeHost {
     pauses: Option<Store>,
     done: bool,
     released: Mutex<Vec<String>>,
-    /// Unreadable when unset.
     server_started_at: Option<i64>,
     running: Mutex<Vec<Running>>,
     cap: Option<usize>,

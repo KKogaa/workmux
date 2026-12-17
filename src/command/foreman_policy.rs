@@ -68,7 +68,6 @@ pub trait Host {
     fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState>;
     /// Foreman no longer tracks `orchestrator`: nothing would see it end.
     fn release(&self, orchestrator: &InFlight);
-    /// When the multiplexer server started, in seconds since the Unix epoch.
     fn server_started_at(&self) -> Result<i64>;
     fn running(&self) -> Result<Vec<Running>>;
     fn max_orchestrators(&self) -> Result<usize>;
