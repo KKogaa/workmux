@@ -3,7 +3,7 @@ title: "foreman"
 description: A supervisor loop with a durable record and decision log
 ---
 
-Runs a loop for the current repository in a tmux window named `foreman`. It wakes every `foreman.cycle_interval`, starting at once. A cycle only logs `tick`; it does not dispatch work yet.
+Runs a loop for the current repository in a tmux window named `foreman`. It wakes every `foreman.cycle_interval`, starting at once. Each cycle asks a [policy command](#policy-command) what to do and enforces its answer.
 
 ```bash
 workmux foreman start --objective "clear the P0 backlog"
@@ -34,9 +34,86 @@ foreman:
   cycle_interval: 10m # seconds, or a duration such as 90s, 10m, 1h
   boundary_poll: 1s # how often a sleeping loop looks for pause and stop
   handover_timeout: 10s # how long start and stop wait for the loop process
+  policy_command: fleet-route foreman-cycle # run with `sh -c` in the repository
+  policy_timeout: 5m # the command is killed after this long
 ```
 
-`start` records `cycle_interval` and `boundary_poll`, so a change to them applies at the next `start` of a loop that is not running.
+`start` records `cycle_interval` and `boundary_poll`, so a change to them applies at the next `start` of a loop that is not running. The loop reads `policy_command` and `policy_timeout` when its process starts.
+
+Dispatch uses the default harness, model and effort of `orchestrator`, always in codemaxxing mode.
+
+## Policy command
+
+Each cycle, foreman runs `foreman.policy_command` with one JSON object on stdin and reads one JSON object from stdout. This is contract version `1`.
+
+### stdin
+
+```json
+{
+  "v": 1,
+  "loop_id": "<uuid>",
+  "objective": "<text>",
+  "repo": "<absolute path>",
+  "cycle": 12,
+  "orchestrators": [
+    {
+      "window": "orchestrator-foreman-11",
+      "item": "owner/repo#123",
+      "started_at": "2026-01-01T12:00:00Z",
+      "state": "running"
+    }
+  ],
+  "in_flight": ["owner/repo#123"],
+  "parked": ["owner/repo#99"],
+  "attempts": { "owner/repo#123": 1 },
+  "policy_state": {}
+}
+```
+
+| Field           | Description                                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------------------------------ |
+| `orchestrators` | One per item in flight. `state` is `running`, `done` (its turn ended) or `gone` (window or agent is gone) |
+| `in_flight`     | Items dispatched and not yet merged or failed                                                                |
+| `parked`        | Items that must not be dispatched                                                                            |
+| `attempts`      | Failed attempts per item                                                                                     |
+| `policy_state`  | The object the policy last returned, or `{}`                                                                 |
+
+### stdout
+
+```json
+{
+  "v": 1,
+  "action": "dispatch",
+  "item": "owner/repo#123",
+  "prompt": "<orchestrator prompt>",
+  "reason": "board: P0 S #123",
+  "outcomes": [{ "item": "owner/repo#7", "result": "merged", "detail": "PR #8" }],
+  "unpark": ["owner/repo#99"],
+  "policy_state": {}
+}
+```
+
+| Field          | Description                                                                |
+| -------------- | -------------------------------------------------------------------------- |
+| `v`            | `1`                                                                        |
+| `action`       | `dispatch`, `idle` or `pause_until`                                        |
+| `reason`       | Required for every action; logged                                          |
+| `item`         | `dispatch` only: `owner/repo#n`                                            |
+| `prompt`       | `dispatch` only: the orchestrator's first prompt                           |
+| `until`        | `pause_until` only: ISO 8601 time with an offset                           |
+| `outcomes`     | Optional. `result` is `merged`, `failed` or `gated`; `detail` is short text |
+| `unpark`       | Optional. Items to remove from `parked` and reset their attempts           |
+| `policy_state` | Optional object, stored as is and sent back on the next cycle              |
+
+Foreman applies `outcomes`, `unpark` and `policy_state` first, then the action:
+
+- `merged` clears the item and its attempts. `failed` clears the item and adds an attempt. `gated` keeps it in flight.
+- `dispatch` starts an orchestrator in a window named `orchestrator-foreman-<cycle>`. It is refused, and logged as `idle`, when the item is in flight or parked, or foreman was paused while the command ran.
+- `pause_until` stops the cycles until that time. `status` shows `paused by policy until ...`, and `resume` ends the pause early.
+
+### Errors
+
+A non-zero exit, a timeout, or an answer that does not match this contract dispatches nothing and logs `policy-error` with the last lines of stderr. The next cycle waits 2, then 4 intervals. After 3 errors in a row foreman pauses itself until `resume`. A command that cannot answer (unknown `v`, a failing dependency) should exit non-zero and print nothing on stdout. Never print secrets: stderr goes into the log.
 
 ## State files
 
@@ -60,24 +137,27 @@ Replaced atomically on every change.
 | `updated_at`    | string         | RFC 3339 time of the last decision                                     |
 | `last_decision` | object or null | The last log line                                                      |
 | `window`        | object or null | `name`, `session`, `pane_id`                                           |
-| `policy_state`  | object         | Reserved for the dispatch policy; empty                                |
-| `attempts`      | object         | Reserved: attempts per item (`owner/repo#n`); empty                    |
-| `parked`        | array          | Reserved: parked items (`owner/repo#n`); empty                         |
+| `policy_state`  | object         | Last state returned by the policy command                              |
+| `attempts`      | object         | Failed attempts per item (`owner/repo#n`)                              |
+| `parked`        | array          | Parked items (`owner/repo#n`)                                          |
+| `in_flight`     | array          | `item`, `window`, `pane_id`, `started_at` per dispatched item          |
+| `paused_until`  | object or null | `until` and `reason` of a policy pause                                 |
+| `policy_errors` | number         | Policy errors in a row                                                 |
 
 `state` does not say whether the process is alive; the loop holds a lock on `loop.lock` in the same directory for as long as it runs.
 
 ### `decisions.jsonl`
 
-Append-only, one JSON object per line. Each cycle adds exactly one line, and `start`, `resume`, `pause` and `stop` add one each. Lines are never rewritten. Skip a line that does not parse: a crash can leave one incomplete.
+Append-only, one JSON object per line. Each cycle adds one line (and a `paused` line when the third policy error pauses foreman), and `start`, `resume`, `pause` and `stop` add one each. Lines are never rewritten. Skip a line that does not parse: a crash can leave one incomplete.
 
 ```json
 {
   "time": "2026-01-01T12:00:00Z",
   "cycle": 1,
   "state": "running",
-  "action": "tick",
+  "action": "idle",
   "item": null,
-  "reason": "no policy configured"
+  "reason": "backlog empty"
 }
 ```
 
@@ -90,4 +170,4 @@ Append-only, one JSON object per line. Each cycle adds exactly one line, and `st
 | `item`   | Work item (`owner/repo#n`) or `null` |
 | `reason` | Short text                           |
 
-Actions: `start` (also used by `resume`), `tick`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `policy-error`, `parked`, `revived`, `paused`, `stopped`. This version writes `start`, `tick`, `paused` and `stopped`.
+Actions: `start` (also used by `resume`), `tick`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `policy-error`, `parked`, `revived`, `paused`, `stopped`. This version writes `start`, `dispatch`, `idle`, `pause_until`, `policy-error`, `paused` and `stopped`; older logs also contain `tick`.

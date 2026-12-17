@@ -1,14 +1,91 @@
 use std::fs;
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
 use tempfile::TempDir;
 
 use super::*;
-use crate::command::foreman_store::{Decision, Lock};
+use crate::command::foreman_policy::{Host, Launched, OrchestratorState};
+use crate::command::foreman_store::{Decision, InFlight, Lock};
 
 const HOUR: u64 = 3600;
 const FAST: Duration = Duration::from_millis(5);
+const IDLE: &str = r#"{"v":1,"action":"idle","reason":"backlog empty"}"#;
+
+/// A multiplexer that launches nothing and remembers the prompts it was given.
+#[derive(Default)]
+struct FakeHost {
+    prompts: Mutex<Vec<String>>,
+    fails: bool,
+}
+
+impl Host for FakeHost {
+    fn state(&self, _: &InFlight) -> Result<OrchestratorState> {
+        Ok(OrchestratorState::Running)
+    }
+
+    fn dispatch(&self, cycle: u64, _: &Path, prompt_file: &Path) -> Result<Launched> {
+        if self.fails {
+            bail!("no harness");
+        }
+        self.prompts
+            .lock()
+            .unwrap()
+            .push(fs::read_to_string(prompt_file)?);
+        Ok(Launched {
+            window: format!("orchestrator-foreman-{cycle}"),
+            pane_id: "%9".to_string(),
+        })
+    }
+}
+
+fn policy(command: &str, timeout_secs: u64) -> Policy {
+    Policy::new(&ForemanConfig {
+        policy_command: Some(command.to_string()),
+        policy_timeout_secs: Some(timeout_secs),
+        ..ForemanConfig::default()
+    })
+}
+
+fn answering(answer: &str) -> String {
+    format!("cat <<'EOF'\n{answer}\nEOF")
+}
+
+/// Run one due cycle against `command`, in `/` so that the fake repo path need not exist.
+fn run_cycle(store: &Store, command: &str, host: &FakeHost) -> Duration {
+    let mut moved = record(store);
+    moved.repo = "/".into();
+    store.save(&moved).unwrap();
+    let cycle = Cycle {
+        policy: policy(command, 30),
+        host,
+        poll: FAST,
+    };
+    match boundary(store, true, &cycle).unwrap() {
+        Boundary::Ran { next_in } => next_in,
+        _ => Duration::ZERO,
+    }
+}
+
+fn tick(store: &Store) {
+    run_cycle(store, &answering(IDLE), &FakeHost::default());
+}
+
+fn started() -> (TempDir, Store, Lock) {
+    let (dir, store) = setup();
+    let (_, alive) = start_fake(&store, Some("ship it")).unwrap();
+    (dir, store, alive)
+}
+
+fn last(store: &Store) -> Decision {
+    store.decisions().unwrap().pop().unwrap()
+}
+
+fn dispatch(item: &str) -> String {
+    answering(&format!(
+        r#"{{"v":1,"action":"dispatch","item":"{item}","prompt":"do {item}","reason":"board: P0"}}"#
+    ))
+}
 
 fn setup() -> (TempDir, Store) {
     let dir = TempDir::new().unwrap();
@@ -53,11 +130,21 @@ fn start_loop(store: &Store) -> JoinHandle<Result<()>> {
     let mut handle = None;
     start(
         store,
-        request(Some("ship it")),
+        StartRequest {
+            repo: Path::new("/"),
+            ..request(Some("ship it"))
+        },
         || Ok(Vec::new()),
         || {
             let loop_store = Store::at(store.dir().to_path_buf());
-            handle = Some(thread::spawn(move || serve(&loop_store, FAST)));
+            handle = Some(thread::spawn(move || {
+                let cycle = Cycle {
+                    policy: policy(&answering(IDLE), 30),
+                    host: &FakeHost::default(),
+                    poll: FAST,
+                };
+                serve(&loop_store, &cycle)
+            }));
             Ok(window())
         },
     )
@@ -161,13 +248,13 @@ fn a_cycle_appends_exactly_one_line_and_keeps_earlier_ones() {
     let log = store.dir().join("decisions.jsonl");
     let before = fs::read_to_string(&log).unwrap();
 
-    boundary(&store, true).unwrap();
+    tick(&store);
 
     let after = fs::read_to_string(&log).unwrap();
     let added = after.strip_prefix(&before).unwrap();
     assert_eq!(added.lines().count(), 1);
     let line: serde_json::Value = serde_json::from_str(added).unwrap();
-    assert_eq!(line["action"], "tick");
+    assert_eq!(line["action"], "idle");
     assert_eq!(line["cycle"], 1);
     assert_eq!(line["state"], "running");
     assert!(line["item"].is_null());
@@ -180,7 +267,7 @@ fn pause_stops_cycles_until_resume() {
     let (_, _alive) = start_fake(&store, Some("ship it")).unwrap();
 
     pause(&store).unwrap();
-    boundary(&store, true).unwrap();
+    tick(&store);
 
     assert_eq!(record(&store).cycle, 0);
     assert_eq!(actions(&store), [Action::Start, Action::Paused]);
@@ -192,7 +279,7 @@ fn pause_stops_cycles_until_resume() {
     );
 
     resume(&store).unwrap();
-    boundary(&store, true).unwrap();
+    tick(&store);
 
     assert_eq!(record(&store).cycle, 1);
     assert_eq!(record(&store).paused_at, None);
@@ -202,7 +289,7 @@ fn pause_stops_cycles_until_resume() {
 fn stop_ends_the_running_loop() {
     let (_dir, store) = setup();
     let handle = start_loop(&store);
-    wait_for_action(&store, Action::Tick);
+    wait_for_action(&store, Action::Idle);
 
     stop(&store, &ForemanConfig::default()).unwrap();
 
@@ -210,7 +297,7 @@ fn stop_ends_the_running_loop() {
     assert_eq!(record(&store).state, State::Stopped);
     assert_eq!(
         actions(&store),
-        [Action::Start, Action::Tick, Action::Stopped]
+        [Action::Start, Action::Idle, Action::Stopped]
     );
 }
 
@@ -218,8 +305,8 @@ fn stop_ends_the_running_loop() {
 fn start_after_a_crash_carries_on_from_the_logged_cycle() {
     let (_dir, store) = setup();
     let (_, alive) = start_fake(&store, Some("ship it")).unwrap();
-    boundary(&store, true).unwrap();
-    boundary(&store, true).unwrap();
+    tick(&store);
+    tick(&store);
     let loop_id = record(&store).loop_id;
     let mut stale = record(&store);
     stale.cycle = 1;
@@ -256,10 +343,10 @@ fn a_partial_line_is_skipped_and_never_rewritten() {
     let torn = format!("{}{{\"time\":", fs::read_to_string(&log).unwrap());
     fs::write(&log, &torn).unwrap();
 
-    boundary(&store, true).unwrap();
+    tick(&store);
 
     assert!(fs::read_to_string(&log).unwrap().starts_with(&torn));
-    assert_eq!(actions(&store), [Action::Start, Action::Tick]);
+    assert_eq!(actions(&store), [Action::Start, Action::Idle]);
 }
 
 #[test]
@@ -267,7 +354,7 @@ fn status_shows_only_the_last_five_decisions() {
     let (_dir, store) = setup();
     let (_, _alive) = start_fake(&store, Some("ship it")).unwrap();
     (0..6).for_each(|_| {
-        boundary(&store, true).unwrap();
+        tick(&store);
     });
 
     let shown = status(&store, Path::new("/work/repo")).unwrap();
@@ -276,7 +363,7 @@ fn status_shows_only_the_last_five_decisions() {
     assert!(shown.contains("cycle: 6"), "{shown}");
     let listed: Vec<&str> = shown.lines().filter(|l| l.starts_with("  ")).collect();
     assert_eq!(listed.len(), 5);
-    assert!(listed[0].contains("cycle 2  tick"), "{shown}");
+    assert!(listed[0].contains("cycle 2  idle"), "{shown}");
 }
 
 #[test]
@@ -311,4 +398,240 @@ fn each_repository_gets_its_own_state_dir() {
     let second = Store::for_repo(state, Path::new("/b/repo"));
 
     assert_ne!(first.dir(), second.dir());
+}
+
+#[test]
+fn the_policy_reads_the_contract_on_stdin() {
+    let (_dir, store, _alive) = started();
+    let seen = store.dir().join("stdin.json");
+    let command = format!("cat > {}; {}", seen.display(), answering(IDLE));
+    run_cycle(&store, &dispatch("o/r#1"), &FakeHost::default());
+
+    run_cycle(&store, &command, &FakeHost::default());
+
+    let mut input: serde_json::Value = serde_json::from_slice(&fs::read(seen).unwrap()).unwrap();
+    let started_at = input["orchestrators"][0]["started_at"].take();
+    assert!(started_at.is_string());
+    assert_eq!(
+        input,
+        serde_json::json!({
+            "v": 1, "loop_id": record(&store).loop_id, "objective": "ship it", "repo": "/",
+            "cycle": 2,
+            "orchestrators": [{"window": "orchestrator-foreman-1", "item": "o/r#1",
+                "started_at": null, "state": "running"}],
+            "in_flight": ["o/r#1"], "parked": [], "attempts": {}, "policy_state": {}
+        })
+    );
+}
+
+#[test]
+fn dispatch_starts_an_orchestrator_and_records_the_item() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+
+    assert_eq!(*host.prompts.lock().unwrap(), ["do o/r#1"]);
+    let flight = record(&store).in_flight.remove(0);
+    assert_eq!(
+        (flight.item.as_str(), flight.pane_id.as_str()),
+        ("o/r#1", "%9")
+    );
+    let decision = last(&store);
+    assert_eq!(decision.action, Action::Dispatch);
+    assert_eq!(decision.item.as_deref(), Some("o/r#1"));
+    assert_eq!(decision.reason, "board: P0");
+}
+
+#[test]
+fn dispatch_refuses_items_in_flight_or_parked() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    let mut parked = record(&store);
+    parked.parked = vec!["o/r#2".to_string()];
+    store.save(&parked).unwrap();
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+
+    for (item, why) in [("O/R#1", "already in flight"), ("o/r#2", "is parked")] {
+        run_cycle(&store, &dispatch(item), &host);
+
+        assert_eq!(last(&store).action, Action::Idle);
+        assert!(last(&store).reason.contains(why), "{}", last(&store).reason);
+    }
+
+    assert_eq!(host.prompts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_failed_launch_leaves_the_item_free() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost {
+        fails: true,
+        ..FakeHost::default()
+    };
+
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+
+    assert!(record(&store).in_flight.is_empty());
+    assert_eq!(last(&store).reason, "dispatch failed: no harness");
+}
+
+#[test]
+fn outcomes_unpark_and_policy_state_are_recorded() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    ["o/r#1", "o/r#2", "o/r#3"].iter().for_each(|item| {
+        run_cycle(&store, &dispatch(item), &host);
+    });
+    let mut parked = record(&store);
+    parked.parked = vec!["o/r#4".to_string()];
+    parked.attempts.insert("o/r#4".to_string(), 2);
+    store.save(&parked).unwrap();
+    let answer = r#"{"v":1,"action":"idle","reason":"wait",
+        "outcomes":[{"item":"o/r#1","result":"merged","detail":"PR 5"},
+                    {"item":"o/r#2","result":"failed","detail":"closed"},
+                    {"item":"o/r#3","result":"gated","detail":"asks"}],
+        "unpark":["o/r#4"],"policy_state":{"seen":1}}"#;
+
+    run_cycle(&store, &answering(answer), &host);
+
+    let record = record(&store);
+    let in_flight: Vec<&str> = record.in_flight.iter().map(|f| f.item.as_str()).collect();
+    assert_eq!(in_flight, ["o/r#3"]);
+    assert_eq!(
+        record.attempts.into_iter().collect::<Vec<_>>(),
+        [("o/r#2".to_string(), 1)]
+    );
+    assert!(record.parked.is_empty());
+    assert_eq!(record.policy_state["seen"], 1);
+    let reason = last(&store).reason;
+    assert!(reason.contains("o/r#1 merged (PR 5)"), "{reason}");
+}
+
+#[test]
+fn pause_until_sleeps_and_shows_in_status() {
+    let (_dir, store, _alive) = started();
+    let answer =
+        r#"{"v":1,"action":"pause_until","until":"2999-01-01T00:00:00Z","reason":"quota"}"#;
+    run_cycle(&store, &answering(answer), &FakeHost::default());
+
+    tick(&store);
+
+    assert_eq!(record(&store).cycle, 1);
+    assert_eq!(last(&store).action, Action::PauseUntil);
+    let shown = status(&store, Path::new("/work/repo")).unwrap();
+    assert!(
+        shown.contains("foreman: paused by policy until 2999-01-01T00:00:00Z (quota)"),
+        "{shown}"
+    );
+
+    resume(&store).unwrap();
+    tick(&store);
+
+    assert_eq!(record(&store).cycle, 2);
+}
+
+#[test]
+fn an_elapsed_policy_pause_makes_the_cycle_due() {
+    let (_dir, store, _alive) = started();
+    let answer =
+        r#"{"v":1,"action":"pause_until","until":"2000-01-01T00:00:00Z","reason":"quota"}"#;
+    run_cycle(&store, &answering(answer), &FakeHost::default());
+    let cycle = Cycle {
+        policy: policy(&answering(IDLE), 30),
+        host: &FakeHost::default(),
+        poll: FAST,
+    };
+
+    boundary(&store, false, &cycle).unwrap();
+
+    assert_eq!(record(&store).cycle, 2);
+    assert_eq!(record(&store).paused_until, None);
+}
+
+#[test]
+fn bad_answers_are_policy_errors_with_stderr() {
+    let cases = [
+        ("echo boom >&2; exit 3", "boom"),
+        ("echo nonsense", "invalid JSON"),
+        (
+            r#"echo '{"v":2,"action":"idle","reason":"r"}'"#,
+            "version 2",
+        ),
+        (
+            r#"echo '{"v":1,"action":"dispatch","item":"x","prompt":"p","reason":"r"}'"#,
+            "owner/repo#n",
+        ),
+        (
+            r#"echo '{"v":1,"action":"pause_until","until":"soon","reason":"r"}'"#,
+            "ISO 8601",
+        ),
+    ];
+    for (command, expected) in cases {
+        let (_dir, store, _alive) = started();
+        let host = FakeHost::default();
+
+        run_cycle(&store, command, &host);
+
+        let decision = last(&store);
+        assert_eq!(decision.action, Action::PolicyError, "{command}");
+        assert!(decision.reason.contains(expected), "{}", decision.reason);
+        assert!(host.prompts.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_slow_policy_is_killed_and_logged() {
+    let (_dir, store, _alive) = started();
+    let mut moved = record(&store);
+    moved.repo = "/".into();
+    store.save(&moved).unwrap();
+    let cycle = Cycle {
+        policy: policy("sleep 30", 1),
+        host: &FakeHost::default(),
+        poll: FAST,
+    };
+    let begun = Instant::now();
+
+    boundary(&store, true, &cycle).unwrap();
+
+    assert!(begun.elapsed() < Duration::from_secs(10));
+    assert_eq!(last(&store).reason, "timed out after 1s");
+}
+
+#[test]
+fn errors_back_off_and_the_third_in_a_row_pauses() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    let interval = Duration::from_secs(HOUR);
+
+    assert_eq!(run_cycle(&store, "exit 1", &host), interval * 2);
+    tick(&store);
+    assert_eq!(run_cycle(&store, "exit 1", &host), interval * 2);
+    assert_eq!(run_cycle(&store, "exit 1", &host), interval * 4);
+    assert_eq!(record(&store).state, State::Running);
+    run_cycle(&store, "exit 1", &host);
+
+    assert_eq!(record(&store).state, State::Paused);
+    assert_eq!(last(&store).action, Action::Paused);
+    assert_eq!(last(&store).reason, "3 policy errors in a row");
+    resume(&store).unwrap();
+    assert_eq!(record(&store).policy_errors, 0);
+}
+
+#[test]
+fn stop_interrupts_a_running_policy() {
+    let (_dir, store, _alive) = started();
+    let running = Store::at(store.dir().to_path_buf());
+    let cycle = thread::spawn(move || run_cycle(&running, "sleep 30", &FakeHost::default()));
+    let advanced = (0..2000).any(|_| {
+        thread::sleep(FAST);
+        record(&store).cycle == 1
+    });
+    assert!(advanced);
+
+    request_stop(&store).unwrap();
+    cycle.join().unwrap();
+
+    assert_eq!(last(&store).action, Action::Stopped);
 }
