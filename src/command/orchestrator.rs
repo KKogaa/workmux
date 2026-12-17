@@ -268,6 +268,20 @@ pub fn caller_orchestrator(mux: &dyn Multiplexer, config: &Config) -> Option<Orc
     Some(parent)
 }
 
+pub fn tag_foreman_loop(mux: &dyn Multiplexer, pane_id: &str, loop_id: &str) -> Result<()> {
+    mux.set_window_foreman_loop(pane_id, loop_id)?;
+    let Some(meta) = mux.pane_orchestrator_meta(pane_id) else {
+        return Ok(());
+    };
+    let meta = OrchestratorStateMeta {
+        foreman_loop: Some(loop_id.to_string()),
+        ..meta
+    };
+    mux.set_window_orchestrator_meta(pane_id, &meta)?;
+    crate::state::persist_orchestrator_registration(mux, pane_id);
+    Ok(())
+}
+
 /// Set the flag on the orchestrator window of `pane_id`, giving it an id first if it has none.
 pub fn set_codemaxxing(mux: &dyn Multiplexer, pane_id: &str, enabled: bool) -> Result<()> {
     if mux.pane_orchestrator_id(pane_id).is_none() {
@@ -671,6 +685,7 @@ pub fn start_orchestrator_with_prompt(
             effort: selection.effort.clone(),
             window_name: window_name.to_string(),
             codemaxxing: selection.codemaxxing,
+            foreman_loop: None,
         },
     )
     .context("Failed to record orchestrator settings")?;

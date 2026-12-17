@@ -67,6 +67,7 @@ pub fn run(args: ForemanArgs) -> Result<()> {
             poll: Duration::from_secs(record.config.boundary_poll_secs),
             window: config.foreman.window(),
             clock: &local_time,
+            idle_after: config.foreman.idle_after(),
         };
         let notifier = ForemanNotifier::new(config.notifications.ntfy, config.foreman.digest_at());
         return serve(&store, &cycle, notifier);
@@ -291,7 +292,8 @@ fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
         let at = (cycle.clock)();
         if let Some(opens) = cycle.window.opens_after(at) {
             foreman_policy::log_outside_window_once(store, &mut record, cycle.window, opens)?;
-            store.save(&record)?;
+            adopt(cycle, &mut record);
+            cycle.tend(store, &mut record, false)?;
             drop(_record);
             cycle.observe(&record);
             let interval = Duration::from_secs(record.config.cycle_interval_secs);
@@ -303,12 +305,19 @@ fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
         if let Ok(cap) = cycle.host.max_orchestrators() {
             record.config.max_orchestrators = Some(cap);
         }
+        adopt(cycle, &mut record);
         store.save(&record)?;
         record
     };
     Ok(Boundary::Ran {
         next_in: cycle.run(store, &record)?,
     })
+}
+
+fn adopt(cycle: &Cycle<'_>, record: &mut Record) {
+    if let Err(error) = cycle.repoint_restored(record) {
+        tracing::warn!(%error, "failed to look for moved foreman orchestrators");
+    }
 }
 
 fn serve(store: &Store, cycle: &Cycle<'_>, mut notifier: Option<ForemanNotifier>) -> Result<()> {

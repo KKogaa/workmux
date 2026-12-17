@@ -1900,6 +1900,7 @@ mod tests {
                     effort: None,
                     window_name: window.to_string(),
                     codemaxxing: false,
+                    foreman_loop: None,
                 });
                 state
             })

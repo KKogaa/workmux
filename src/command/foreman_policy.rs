@@ -44,13 +44,22 @@ pub enum OrchestratorState {
 pub struct Launched {
     pub window: String,
     pub pane_id: String,
+    pub orchestrator_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Running {
     pub window: String,
+    pub pane_id: String,
     pub loop_id: Option<String>,
     pub state: OrchestratorState,
+}
+
+#[derive(Debug, Clone)]
+pub struct Idle {
+    pub window: String,
+    pub pane_id: String,
+    pub loop_id: Option<String>,
 }
 
 /// What a cycle needs from the terminal multiplexer.
@@ -60,6 +69,8 @@ pub trait Host {
     fn release(&self, orchestrator: &InFlight);
     fn running(&self) -> Result<Vec<Running>>;
     fn max_orchestrators(&self) -> Result<usize>;
+    fn idle(&self, secs: u64) -> Result<Vec<Idle>>;
+    fn prune_after(&self) -> Option<u64>;
     /// Start a codemaxxed orchestrator that begins with the prompt in `prompt_file`.
     fn dispatch(
         &self,
@@ -67,6 +78,7 @@ pub trait Host {
         repo: &Path,
         loop_id: &str,
         prompt_file: &Path,
+        orchestrator_id: Option<&str>,
     ) -> Result<Launched>;
     /// Close the loop's orchestrator of `orchestrator` if it still runs; its workers keep running.
     fn close(&self, orchestrator: &InFlight, loop_id: &str) -> Result<()>;
@@ -111,8 +123,44 @@ impl Host for MuxHost {
                 loop_id: mux.pane_foreman_loop(&live.pane_id),
                 state: live_state(done.contains(&live.pane_id)),
                 window: live.window_name,
+                pane_id: live.pane_id,
             })
             .collect())
+    }
+
+    fn idle(&self, secs: u64) -> Result<Vec<Idle>> {
+        let config = Config::load(None)?;
+        let mux = create_backend(detect_backend());
+        let worker_links = mux.orchestrator_window_ids();
+        if worker_links.is_empty() {
+            return Ok(Vec::new());
+        }
+        let agents = StateStore::new()?.load_reconciled_agents(mux.as_ref())?;
+        let now = OffsetDateTime::now_utc().unix_timestamp().try_into()?;
+        let active_pane = mux.active_pane_id();
+        Ok(orchestrator_lifecycle::prune_candidates(
+            &agents,
+            &worker_links,
+            config.orchestrator.window_name(),
+            now,
+            secs,
+            active_pane.as_deref(),
+        )
+        .into_iter()
+        .map(|agent| Idle {
+            window: agent.window_name.clone(),
+            pane_id: agent.pane_id.clone(),
+            loop_id: mux.pane_foreman_loop(&agent.pane_id),
+        })
+        .collect())
+    }
+
+    fn prune_after(&self) -> Option<u64> {
+        Config::load(None)
+            .inspect_err(|error| tracing::warn!(%error, "failed to load the prune age"))
+            .ok()?
+            .orchestrator
+            .prune_after()
     }
 
     fn close(&self, orchestrator: &InFlight, loop_id: &str) -> Result<()> {
@@ -138,13 +186,16 @@ impl Host for MuxHost {
         repo: &Path,
         loop_id: &str,
         prompt_file: &Path,
+        orchestrator_id: Option<&str>,
     ) -> Result<Launched> {
         let config = Config::load(None)?;
         let mux = create_backend(detect_backend());
         let (mut selection, _) =
             orchestrator::resolve_selection(&config.orchestrator, None, None, None)?;
         selection.codemaxxing = true;
-        let window = format!("{}-foreman-{cycle}", config.orchestrator.window_name());
+        let wanted = format!("{}-foreman-{cycle}", config.orchestrator.window_name());
+        let running = orchestrator::find_running_orchestrators(mux.as_ref(), &wanted, None)?;
+        let window = orchestrator::next_window_name(&running, &wanted);
         let run_id = costs::new_run_id();
         let orchestrator::OrchestratorLaunchOutcome::Started {
             pane_id,
@@ -174,11 +225,17 @@ impl Host for MuxHost {
             repo,
             &window_name,
         ));
-        if let Err(error) = mux.set_window_foreman_loop(&pane_id, loop_id) {
+        if let Err(error) = orchestrator::tag_foreman_loop(mux.as_ref(), &pane_id, loop_id) {
             tracing::warn!(pane_id, %error, "failed to tag the foreman orchestrator");
+        }
+        if let Some(id) = orchestrator_id
+            && let Err(error) = mux.set_window_orchestrator_id(&pane_id, id)
+        {
+            tracing::warn!(pane_id, %error, "failed to relink the workers");
         }
         Ok(Launched {
             window: window_name,
+            orchestrator_id: mux.pane_orchestrator_id(&pane_id),
             pane_id,
         })
     }
@@ -402,6 +459,7 @@ pub struct Cycle<'a> {
     pub poll: Duration,
     pub window: RunWindow,
     pub clock: &'a dyn Fn() -> PrimitiveDateTime,
+    pub idle_after: Duration,
 }
 
 impl Cycle<'_> {
@@ -427,7 +485,11 @@ impl Cycle<'_> {
                 .enforce(store, |record| self.apply(store, record, answer))
                 .map(|_| interval),
             Err(error) => self
-                .enforce(store, |record| policy_error(store, record, &error))
+                .enforce(store, |record| {
+                    let errors = policy_error(store, record, &error)?;
+                    self.tend(store, record, false)?;
+                    Ok(errors)
+                })
                 .map(|errors| interval.saturating_mul(1 << errors.unwrap_or_default())),
         }
     }
@@ -493,6 +555,7 @@ impl Cycle<'_> {
 
     fn apply(&self, store: &Store, record: &mut Record, answer: Answer) -> Result<()> {
         record.policy_errors = 0;
+        self.close_ended(store, record, &answer.outcomes)?;
         let tracked = record.in_flight.clone();
         let outcomes: Vec<String> = answer
             .outcomes
@@ -515,6 +578,8 @@ impl Cycle<'_> {
         if !outcomes.is_empty() {
             reason = format!("{reason}; outcomes: {}", outcomes.join(", "));
         }
+        let revive = !matches!(answer.verdict, Verdict::PauseUntil { .. });
+        self.tend(store, record, revive)?;
         match answer.verdict {
             Verdict::Idle => log(store, record, Action::Idle, None, &reason),
             Verdict::PauseUntil { until } => {
@@ -527,6 +592,36 @@ impl Cycle<'_> {
             Verdict::Dispatch { item, prompt } => {
                 self.dispatch_unless_refused(store, record, item, &prompt, &reason)
             }
+        }
+    }
+
+    fn close_ended(&self, store: &Store, record: &mut Record, outcomes: &[Outcome]) -> Result<()> {
+        for outcome in outcomes {
+            let Some(flight) = record
+                .in_flight
+                .iter()
+                .find(|f| same_item(&f.item, &outcome.item))
+                .cloned()
+            else {
+                continue;
+            };
+            let closed = match outcome.result {
+                OutcomeResult::Merged => self.host.close(&flight, &record.loop_id),
+                OutcomeResult::Failed => self.close_unless_running(&flight, &record.loop_id),
+                OutcomeResult::Gated => Ok(()),
+            };
+            if let Err(error) = closed {
+                let logged = format!("could not close the orchestrator: {error:#}");
+                log(store, record, Action::Idle, Some(flight.item), &logged)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn close_unless_running(&self, flight: &InFlight, loop_id: &str) -> Result<()> {
+        match self.host.state(flight)? {
+            OrchestratorState::Running => Ok(()),
+            _ => self.host.close(flight, loop_id),
         }
     }
 
@@ -545,10 +640,7 @@ impl Cycle<'_> {
                 continue;
             };
             foreman_breaker::park_gated(store, record, &outcome.item, &outcome.detail)?;
-            let closed = self.host.state(&flight).and_then(|state| match state {
-                OrchestratorState::Running => Ok(()),
-                _ => self.host.close(&flight, &record.loop_id),
-            });
+            let closed = self.close_unless_running(&flight, &record.loop_id);
             if let Err(error) = closed {
                 let logged = format!("could not close the parked orchestrator: {error:#}");
                 let item = Some(outcome.item.clone());
@@ -586,7 +678,7 @@ impl Cycle<'_> {
         }
     }
 
-    fn held_by_cap(&self, record: &Record) -> Result<Option<(Action, String)>> {
+    pub(super) fn held_by_cap(&self, record: &Record) -> Result<Option<(Action, String)>> {
         let cap = self.host.max_orchestrators()?;
         if cap == 0 {
             return Ok(Some((Action::WouldDispatch, String::new())));
@@ -608,22 +700,24 @@ impl Cycle<'_> {
         reason: &str,
     ) -> Result<()> {
         // Recorded before the launch, so a crash in between cannot dispatch the item twice.
+        let prompt_file = write_prompt(store, record.cycle, prompt);
         record.in_flight.push(InFlight {
             item: item.clone(),
-            window: String::new(),
-            pane_id: String::new(),
             started_at: now()?,
+            prompt_file: prompt_file.as_ref().ok().cloned(),
+            ..InFlight::default()
         });
         store.save(record)?;
-        let launched = write_prompt(store, record.cycle, prompt).and_then(|file| {
+        let launched = prompt_file.and_then(|file| {
             self.host
-                .dispatch(record.cycle, &record.repo, &record.loop_id, &file)
+                .dispatch(record.cycle, &record.repo, &record.loop_id, &file, None)
         });
         match launched {
             Ok(launched) => {
                 if let Some(flight) = record.in_flight.last_mut() {
                     flight.window = launched.window;
                     flight.pane_id = launched.pane_id;
+                    flight.orchestrator_id = launched.orchestrator_id;
                 }
                 log(store, record, Action::Dispatch, Some(item), reason)
             }
@@ -711,7 +805,7 @@ fn policy_error(store: &Store, record: &mut Record, error: &anyhow::Error) -> Re
     Ok(0)
 }
 
-fn log(
+pub(super) fn log(
     store: &Store,
     record: &mut Record,
     action: Action,

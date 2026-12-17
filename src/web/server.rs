@@ -761,6 +761,7 @@ mod tests {
                 window: "w".to_string(),
                 pane_id: "%2".to_string(),
                 started_at: "2026-01-01T00:00:00Z".to_string(),
+                ..InFlight::default()
             }],
             paused_until: None,
             logged_window_opening: None,
