@@ -102,7 +102,7 @@ const card = (agent) => {
 };
 
 const CONTROLS = {
-  pause: { label: "Pause", busy: "pausing", offered: (f) => f.state === "running" && !f.sleeping },
+  pause: { label: "Pause", busy: "pausing", offered: (f) => f.state === "running" },
   resume: { label: "Resume", busy: "resuming", offered: (f) => f.state === "paused" || (f.state === "running" && f.sleeping) },
   stop: { label: "Stop", busy: "stopping", offered: (f) => f.state !== "stopped" },
 };
