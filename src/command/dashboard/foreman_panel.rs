@@ -111,10 +111,7 @@ impl App {
             }
             ForemanPanel::Message(text) => message_key(code, text),
             ForemanPanel::Objective(text) => self.objective_key(code, text),
-            ForemanPanel::ConfirmStop => match code {
-                KeyCode::Char('y') => self.run_foreman_job(ForemanJob::Stop),
-                _ => Some(ForemanPanel::Menu { cursor: 0 }),
-            },
+            ForemanPanel::ConfirmStop => self.confirm_stop_key(code),
             ForemanPanel::Menu { cursor } => self.menu_key(code, cursor),
         };
     }
@@ -133,16 +130,27 @@ impl App {
                 self.run_foreman_job(ForemanJob::Resume)
             }
             KeyCode::Char('X') if offers.contains(&Offer::Stop) => Some(ForemanPanel::ConfirmStop),
-            KeyCode::Char('u') => match parked.get(cursor) {
-                Some(item) => self.run_foreman_job(ForemanJob::Unpark(item.clone())),
-                None => menu(cursor),
-            },
+            KeyCode::Char('u') => self.unpark_key(parked.get(cursor), cursor),
             KeyCode::Char('j') | KeyCode::Down => {
                 menu((cursor + 1).min(parked.len().saturating_sub(1)))
             }
             KeyCode::Char('k') | KeyCode::Up => menu(cursor.saturating_sub(1)),
             _ => menu(cursor),
         }
+    }
+
+    fn confirm_stop_key(&mut self, code: KeyCode) -> Option<ForemanPanel> {
+        if code == KeyCode::Char('y') {
+            return self.run_foreman_job(ForemanJob::Stop);
+        }
+        Some(ForemanPanel::Menu { cursor: 0 })
+    }
+
+    fn unpark_key(&mut self, item: Option<&String>, cursor: usize) -> Option<ForemanPanel> {
+        let Some(item) = item else {
+            return Some(ForemanPanel::Menu { cursor });
+        };
+        self.run_foreman_job(ForemanJob::Unpark(item.clone()))
     }
 
     /// The first start has no recorded objective to reuse, so it asks for one.
@@ -187,7 +195,7 @@ impl App {
 
     pub fn apply_foreman_result(&mut self, result: ForemanResult) {
         self.refresh_foreman_row();
-        if self.foreman_panel.is_none() {
+        if !matches!(self.foreman_panel, Some(ForemanPanel::Busy(_))) {
             let message = result.unwrap_or_else(|error| format!("Foreman: {error}"));
             self.set_status(message);
             return;
