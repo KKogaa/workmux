@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
 use anyhow::Result;
+use serde::Deserialize;
+use serde_json::Value;
 
 use crate::command::foreman_policy::sleeping;
 use crate::command::foreman_store::{Action, Record, State, Store};
@@ -43,6 +45,16 @@ impl std::fmt::Display for ForemanState {
     }
 }
 
+#[derive(Deserialize)]
+struct Cap {
+    config: CapConfig,
+}
+
+#[derive(Deserialize)]
+struct CapConfig {
+    max_orchestrators: Option<u32>,
+}
+
 pub fn read(store: &Store, running_panes: &HashSet<&str>) -> Option<ForemanRow> {
     match status(store, running_panes) {
         Ok(status) => status.map(ForemanRow::Status),
@@ -54,9 +66,11 @@ pub fn read(store: &Store, running_panes: &HashSet<&str>) -> Option<ForemanRow> 
 }
 
 fn status(store: &Store, running_panes: &HashSet<&str>) -> Result<Option<ForemanStatus>> {
-    let Some(record) = store.load()? else {
+    let Some(value) = store.load_as::<Value>()? else {
         return Ok(None);
     };
+    let record = Record::deserialize(&value)?;
+    let cap = Cap::deserialize(&value)?;
     let state = state(&record, store.loop_alive()?);
     Ok(Some(ForemanStatus {
         state,
@@ -66,7 +80,7 @@ fn status(store: &Store, running_panes: &HashSet<&str>) -> Result<Option<Foreman
             .iter()
             .filter(|flight| running_panes.contains(flight.pane_id.as_str()))
             .count(),
-        max_orchestrators: record.config.max_orchestrators,
+        max_orchestrators: cap.config.max_orchestrators,
         parked: record.parked.len(),
         last_reason: record.last_decision.map(|decision| decision.reason),
         objective: record.objective,
@@ -94,7 +108,7 @@ fn state(record: &Record, loop_alive: bool) -> ForemanState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::json;
     fn record(state: &str, action: &str) -> Value {
         json!({
             "v": 1,

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -83,8 +84,6 @@ pub struct Decision {
 pub struct ConfigSnapshot {
     pub cycle_interval_secs: u64,
     pub boundary_poll_secs: u64,
-    #[serde(default)]
-    pub max_orchestrators: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +241,10 @@ impl Store {
     }
 
     pub fn load(&self) -> Result<Option<Record>> {
+        self.load_as()
+    }
+
+    pub fn load_as<T: DeserializeOwned>(&self) -> Result<Option<T>> {
         let path = self.record_path();
         if !path.exists() {
             return Ok(None);
