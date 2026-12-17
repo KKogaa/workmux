@@ -45,6 +45,18 @@ pub(super) fn dashboard_content_areas(
     }
 }
 
+/// Take the foreman row, when there is one, off the top of the content area.
+pub(super) fn split_foreman_row(content: Rect, visible: bool) -> (Rect, Rect) {
+    let height = u16::from(visible).min(content.height);
+    let row = Rect { height, ..content };
+    let rest = Rect {
+        y: content.y + height,
+        height: content.height - height,
+        ..content
+    };
+    (row, rest)
+}
+
 /// Width of the right-pinned `? Help` hint in the footer.
 pub(super) const FOOTER_HELP_WIDTH: u16 = 7;
 

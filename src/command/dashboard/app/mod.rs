@@ -25,6 +25,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::codemaxxing::Scope;
+use crate::command::foreman_store::Store;
 use crate::config::Config;
 use crate::git::{self, GitStatus};
 use crate::github::{CheckSummary, PrSummary};
@@ -34,6 +35,7 @@ use crate::workflow::resurrect::{RecoverableKey, ResurrectCandidate};
 use crate::workflow::types::WorktreeInfo;
 
 use super::diff_render::DiffLayout;
+use super::foreman_row::{self, ForemanRow};
 use super::grouping;
 use super::keymap::Context;
 use super::ui::theme::ThemePalette;
@@ -42,6 +44,12 @@ const PR_FETCH_INTERVAL: Duration = Duration::from_secs(30);
 
 use super::settings::load_preview_size;
 use super::sort::{SortMode, WorktreeSortMode};
+
+fn foreman_store(worktree: &std::path::Path) -> Option<Store> {
+    let repo = git::get_main_worktree_root_in(Some(worktree)).ok()?;
+    let state_dir = crate::xdg::state_dir().ok()?;
+    Some(Store::for_repo(&state_dir, &repo))
+}
 
 /// App state for the TUI
 pub struct App {
@@ -59,6 +67,9 @@ pub struct App {
     pub layout: grouping::Layout,
     /// Latest live pane snapshot from refresh(), used for backend-direct captures
     live_panes: HashMap<String, LivePaneInfo>,
+    /// The record of the repository the dashboard was opened in.
+    foreman_store: Option<Store>,
+    pub foreman_row: Option<ForemanRow>,
     pub table_state: TableState,
     /// Track the selected item by pane_id to preserve selection across reorders
     selected_pane_id: Option<String>,
@@ -295,6 +306,8 @@ impl App {
             live_panes: HashMap::new(),
             table_state: TableState::default(),
             selected_pane_id: None,
+            foreman_store: current_worktree.as_deref().and_then(foreman_store),
+            foreman_row: None,
             current_worktree,
             stale_threshold_secs: config.stale_after_secs(),
             sleeping_pane_ids: HashSet::new(),
@@ -515,6 +528,7 @@ impl App {
 
         self.refresh_orchestrators();
         self.prune_idle_orchestrators(now_ts);
+        self.refresh_foreman_row();
 
         // Apply session scope filter after caching repo roots
         if self.session_only {
@@ -577,6 +591,19 @@ impl App {
             .cloned()
             .collect();
         self.codemaxxing_orchestrators = self.mux.codemaxxing_orchestrator_ids();
+    }
+
+    fn refresh_foreman_row(&mut self) {
+        let running: HashSet<&str> = self
+            .orchestrator_windows
+            .iter()
+            .filter(|window| window.running)
+            .flat_map(|window| window.panes.iter().map(String::as_str))
+            .collect();
+        self.foreman_row = self
+            .foreman_store
+            .as_ref()
+            .and_then(|store| foreman_row::read(store, &running, time::OffsetDateTime::now_utc()));
     }
 
     pub fn is_orchestrator_codemaxxing(&self, pane_id: &str) -> bool {

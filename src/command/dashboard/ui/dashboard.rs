@@ -25,10 +25,11 @@ use super::super::grouping;
 use super::super::layout::{
     AgentFooterHint, FOOTER_HELP_WIDTH, FooterToggleTone, TABLE_HEADER_HEIGHT,
     agent_footer_command_count, agent_footer_hints, dashboard_content_areas, dashboard_outer_areas,
-    remote_tip_footer,
+    remote_tip_footer, split_foreman_row,
 };
 use super::super::spinner::SPINNER_FRAMES;
 use super::costs::{render_costs_preview, render_costs_table};
+use super::foreman::render_foreman_row;
 use super::format;
 use super::format::{format_git_status, format_pr_status, truncate};
 use super::quota::quota_lines;
@@ -284,8 +285,16 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
     let outer = dashboard_outer_areas(area);
     let tab_area = outer[0];
     let footer_area = outer[2];
+    let foreman = app
+        .foreman_row
+        .as_ref()
+        .filter(|_| app.active_tab == DashboardTab::Agents);
+    let (foreman_area, content) = split_foreman_row(outer[1], foreman.is_some());
+    if let Some(row) = foreman {
+        render_foreman_row(f, row, &app.palette, foreman_area);
+    }
     let (table_area, preview_area) = dashboard_content_areas(
-        outer[1],
+        content,
         supports_preview,
         app.preview_size,
         app.config.dashboard.layout.unwrap_or_default(),

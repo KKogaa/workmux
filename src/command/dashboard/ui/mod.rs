@@ -3,6 +3,7 @@
 mod costs;
 mod dashboard;
 mod diff;
+mod foreman;
 mod format;
 mod help;
 mod popup;
