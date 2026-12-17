@@ -5,7 +5,7 @@ use std::thread::{self, JoinHandle};
 use tempfile::TempDir;
 
 use super::*;
-use crate::command::foreman_policy::{Host, Launched, OrchestratorState};
+use crate::command::foreman_policy::{Host, Launched, OrchestratorState, Running};
 use crate::command::foreman_store::{Decision, InFlight, Lock, PolicyPause};
 
 const HOUR: u64 = 3600;
@@ -20,6 +20,9 @@ struct FakeHost {
     /// The store to pause while the cycle looks at its orchestrators.
     pauses: Option<Store>,
     released: Mutex<Vec<String>>,
+    running: Mutex<Vec<Running>>,
+    cap: Option<usize>,
+    unreadable_cap: bool,
 }
 
 impl Host for FakeHost {
@@ -37,7 +40,26 @@ impl Host for FakeHost {
             .push(orchestrator.item.clone());
     }
 
-    fn dispatch(&self, cycle: u64, _: &Path, prompt_file: &Path) -> Result<Launched> {
+    fn running(&self) -> Result<Vec<Running>> {
+        Ok(self.running.lock().unwrap().clone())
+    }
+
+    fn max_orchestrators(&self) -> Result<usize> {
+        if self.unreadable_cap {
+            bail!("bad config");
+        }
+        Ok(self
+            .cap
+            .unwrap_or(ForemanConfig::default().max_orchestrators()))
+    }
+
+    fn dispatch(
+        &self,
+        cycle: u64,
+        _: &Path,
+        loop_id: &str,
+        prompt_file: &Path,
+    ) -> Result<Launched> {
         if self.fails {
             bail!("no harness");
         }
@@ -45,10 +67,29 @@ impl Host for FakeHost {
             .lock()
             .unwrap()
             .push(fs::read_to_string(prompt_file)?);
+        self.running.lock().unwrap().push(running(
+            &format!("orchestrator-foreman-{cycle}"),
+            Some(loop_id),
+        ));
         Ok(Launched {
             window: format!("orchestrator-foreman-{cycle}"),
             pane_id: "%9".to_string(),
         })
+    }
+}
+
+fn running(window: &str, loop_id: Option<&str>) -> Running {
+    Running {
+        window: window.to_string(),
+        loop_id: loop_id.map(String::from),
+        state: OrchestratorState::Running,
+    }
+}
+
+fn capped(cap: usize) -> FakeHost {
+    FakeHost {
+        cap: Some(cap),
+        ..FakeHost::default()
     }
 }
 
@@ -389,6 +430,7 @@ fn actions_use_the_contract_names() {
         "pause_until",
         "outside-window",
         "at-cap",
+        "would-dispatch",
         "policy-error",
         "parked",
         "revived",
@@ -476,6 +518,132 @@ fn dispatch_refuses_items_in_flight_or_parked() {
 }
 
 #[test]
+fn at_the_cap_nothing_is_spawned_or_claimed() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+
+    run_cycle(&store, &dispatch("o/r#2"), &host);
+
+    let decision = last(&store);
+    assert_eq!(decision.action, Action::AtCap);
+    assert_eq!(decision.item.as_deref(), Some("o/r#2"));
+    assert_eq!(decision.reason, "1 of 1 running: board: P0");
+    assert_eq!(host.prompts.lock().unwrap().len(), 1);
+    assert_eq!(record(&store).in_flight.len(), 1);
+}
+
+#[test]
+fn only_this_loops_orchestrators_count_and_the_policy_sees_the_others() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    *host.running.lock().unwrap() = vec![
+        running("orchestrator", None),
+        running("orchestrator-foreman-1", Some("another-loop")),
+    ];
+    let seen = store.dir().join("stdin.json");
+    let command = format!("cat > {}; {}", seen.display(), dispatch("o/r#1"));
+
+    run_cycle(&store, &command, &host);
+
+    assert_eq!(last(&store).action, Action::Dispatch);
+    let input: serde_json::Value = serde_json::from_slice(&fs::read(seen).unwrap()).unwrap();
+    assert_eq!(
+        input["orchestrators"],
+        serde_json::json!([
+            {"window": "orchestrator", "item": "", "started_at": "", "state": "running"},
+            {"window": "orchestrator-foreman-1", "item": "", "started_at": "", "state": "running"}
+        ])
+    );
+}
+
+#[test]
+fn a_merged_item_holds_its_slot_while_its_orchestrator_runs() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+    let merged = r#"{"v":1,"action":"dispatch","item":"o/r#2","prompt":"next","reason":"board",
+        "outcomes":[{"item":"o/r#1","result":"merged","detail":"PR 5"}]}"#;
+
+    run_cycle(&store, &answering(merged), &host);
+
+    assert_eq!(last(&store).action, Action::AtCap);
+    assert!(record(&store).in_flight.is_empty());
+}
+
+#[test]
+fn an_untagged_window_of_an_item_in_flight_still_counts() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+    host.running.lock().unwrap()[0].loop_id = None;
+
+    run_cycle(&store, &dispatch("o/r#2"), &host);
+
+    assert_eq!(last(&store).action, Action::AtCap);
+}
+
+#[test]
+fn a_lowered_cap_stops_spawning_until_foreman_is_under_it() {
+    let (_dir, store, _alive) = started();
+    let mut host = capped(2);
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+    run_cycle(&store, &dispatch("o/r#2"), &host);
+    host.cap = Some(1);
+
+    run_cycle(&store, &dispatch("o/r#3"), &host);
+
+    assert_eq!(last(&store).action, Action::AtCap);
+    assert_eq!(host.running.lock().unwrap().len(), 2);
+
+    host.running.lock().unwrap().clear();
+    run_cycle(&store, &dispatch("o/r#3"), &host);
+
+    assert_eq!(last(&store).action, Action::Dispatch);
+}
+
+#[test]
+fn an_unreadable_cap_spawns_and_claims_nothing() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost {
+        unreadable_cap: true,
+        ..FakeHost::default()
+    };
+
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+
+    assert_eq!(last(&store).action, Action::Idle);
+    assert_eq!(last(&store).reason, "could not check the cap: bad config");
+    assert!(host.prompts.lock().unwrap().is_empty());
+    assert!(record(&store).in_flight.is_empty());
+}
+
+#[test]
+fn the_record_carries_the_cap_in_force() {
+    let (_dir, store, _alive) = started();
+    assert_eq!(record(&store).config.max_orchestrators, Some(1));
+
+    run_cycle(&store, &answering(IDLE), &capped(3));
+
+    assert_eq!(record(&store).config.max_orchestrators, Some(3));
+}
+
+#[test]
+fn a_cap_of_zero_asks_the_policy_and_spawns_nothing() {
+    let (_dir, store, _alive) = started();
+    let host = capped(0);
+
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+
+    let decision = last(&store);
+    assert_eq!(decision.action, Action::WouldDispatch);
+    assert_eq!(decision.item.as_deref(), Some("o/r#1"));
+    assert_eq!(decision.reason, "board: P0");
+    assert!(host.prompts.lock().unwrap().is_empty());
+    assert!(record(&store).in_flight.is_empty());
+}
+
+#[test]
 fn a_failed_launch_leaves_the_item_free() {
     let (_dir, store, _alive) = started();
     let host = FakeHost {
@@ -492,7 +660,7 @@ fn a_failed_launch_leaves_the_item_free() {
 #[test]
 fn outcomes_unpark_and_policy_state_are_recorded() {
     let (_dir, store, _alive) = started();
-    let host = FakeHost::default();
+    let host = capped(3);
     ["o/r#1", "o/r#2", "o/r#3"].iter().for_each(|item| {
         run_cycle(&store, &dispatch(item), &host);
     });

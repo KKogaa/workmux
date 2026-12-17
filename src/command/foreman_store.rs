@@ -51,6 +51,8 @@ pub enum Action {
     OutsideWindow,
     #[serde(rename = "at-cap")]
     AtCap,
+    #[serde(rename = "would-dispatch")]
+    WouldDispatch,
     #[serde(rename = "policy-error")]
     PolicyError,
     #[serde(rename = "parked")]
@@ -84,6 +86,8 @@ pub struct Decision {
 pub struct ConfigSnapshot {
     pub cycle_interval_secs: u64,
     pub boundary_poll_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_orchestrators: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

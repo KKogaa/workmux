@@ -1074,6 +1074,24 @@ impl Multiplexer for TmuxBackend {
         (!id.is_empty()).then(|| id.to_string())
     }
 
+    fn set_window_foreman_loop(&self, pane_id: &str, loop_id: &str) -> Result<()> {
+        self.set_window_option(pane_id, "@workmux_foreman_loop", loop_id)
+    }
+
+    fn pane_foreman_loop(&self, pane_id: &str) -> Option<String> {
+        let output = self
+            .tmux_query(&[
+                "display-message",
+                "-t",
+                pane_id,
+                "-p",
+                "#{@workmux_foreman_loop}",
+            ])
+            .ok()?;
+        let id = output.trim();
+        (!id.is_empty()).then(|| id.to_string())
+    }
+
     fn set_window_orchestrator_meta(
         &self,
         pane_id: &str,

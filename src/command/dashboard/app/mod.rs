@@ -35,7 +35,7 @@ use crate::workflow::resurrect::{RecoverableKey, ResurrectCandidate};
 use crate::workflow::types::WorktreeInfo;
 
 use super::diff_render::DiffLayout;
-use super::foreman_row::{self, ForemanRow};
+use super::foreman_row::{self, ForemanRow, RunningWindow};
 use super::grouping;
 use super::keymap::Context;
 use super::ui::theme::ThemePalette;
@@ -593,16 +593,20 @@ impl App {
     }
 
     fn refresh_foreman_row(&mut self) {
-        let running: HashSet<&str> = self
+        let running: Vec<RunningWindow> = self
             .orchestrator_windows
             .iter()
             .filter(|window| window.running)
-            .flat_map(|window| window.panes.iter().map(String::as_str))
+            .filter_map(|window| {
+                Some(RunningWindow {
+                    name: &window.name,
+                    pane_id: window.panes.first()?,
+                })
+            })
             .collect();
-        self.foreman_row = self
-            .foreman_store
-            .as_ref()
-            .and_then(|store| foreman_row::read(store, &running));
+        self.foreman_row = self.foreman_store.as_ref().and_then(|store| {
+            foreman_row::read(store, &running, |pane| self.mux.pane_foreman_loop(pane))
+        });
     }
 
     pub fn is_orchestrator_codemaxxing(&self, pane_id: &str) -> bool {

@@ -1,10 +1,8 @@
-use std::collections::HashSet;
-
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::command::foreman_policy::sleeping;
+use crate::command::foreman_policy::{is_owned, sleeping};
 use crate::command::foreman_store::{Action, Record, State, Store};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,8 +53,18 @@ struct CapConfig {
     max_orchestrators: Option<u32>,
 }
 
-pub fn read(store: &Store, running_panes: &HashSet<&str>) -> Option<ForemanRow> {
-    match status(store, running_panes) {
+/// A running orchestrator window.
+pub struct RunningWindow<'a> {
+    pub name: &'a str,
+    pub pane_id: &'a str,
+}
+
+pub fn read(
+    store: &Store,
+    running: &[RunningWindow<'_>],
+    loop_of: impl Fn(&str) -> Option<String>,
+) -> Option<ForemanRow> {
+    match status(store, running, loop_of) {
         Ok(status) => status.map(ForemanRow::Status),
         Err(error) => {
             tracing::debug!(%error, "unreadable foreman record");
@@ -65,7 +73,11 @@ pub fn read(store: &Store, running_panes: &HashSet<&str>) -> Option<ForemanRow> 
     }
 }
 
-fn status(store: &Store, running_panes: &HashSet<&str>) -> Result<Option<ForemanStatus>> {
+fn status(
+    store: &Store,
+    running: &[RunningWindow<'_>],
+    loop_of: impl Fn(&str) -> Option<String>,
+) -> Result<Option<ForemanStatus>> {
     let Some(value) = store.load_as::<Value>()? else {
         return Ok(None);
     };
@@ -75,10 +87,9 @@ fn status(store: &Store, running_panes: &HashSet<&str>) -> Result<Option<Foreman
     Ok(Some(ForemanStatus {
         state,
         cycle: record.cycle,
-        live_orchestrators: record
-            .in_flight
+        live_orchestrators: running
             .iter()
-            .filter(|flight| running_panes.contains(flight.pane_id.as_str()))
+            .filter(|window| is_owned(&record, window.name, loop_of(window.pane_id).as_deref()))
             .count(),
         max_orchestrators: cap.config.max_orchestrators,
         parked: record.parked.len(),
@@ -145,10 +156,20 @@ mod tests {
         (dir, store)
     }
 
+    fn window<'a>(name: &'a str, pane_id: &'a str) -> RunningWindow<'a> {
+        RunningWindow { name, pane_id }
+    }
+
     fn shown(record: Value, alive: bool) -> ForemanStatus {
         let (_dir, store) = store(&record.to_string());
         let _loop = alive.then(|| store.lock_loop().unwrap());
-        match read(&store, &HashSet::from(["%1"])) {
+        let running = [
+            window("w", "%1"),
+            window("merged", "%2"),
+            window("orchestrator", "%3"),
+        ];
+        let loop_of = |pane: &str| (pane == "%2").then(|| "loop".to_string());
+        match read(&store, &running, loop_of) {
             Some(ForemanRow::Status(status)) => status,
             other => panic!("expected a status, got {other:?}"),
         }
@@ -162,7 +183,7 @@ mod tests {
                 objective: "ship it".into(),
                 state: ForemanState::Running,
                 cycle: 4,
-                live_orchestrators: 0,
+                live_orchestrators: 1,
                 max_orchestrators: None,
                 parked: 2,
                 last_reason: Some("backlog empty".into()),
@@ -171,12 +192,12 @@ mod tests {
     }
 
     #[test]
-    fn only_orchestrators_in_running_panes_are_live() {
+    fn the_row_counts_what_the_cap_counts() {
         let mut value = record("running", "dispatch");
-        value["in_flight"] = json!([flight("%1"), flight("%2")]);
+        value["in_flight"] = json!([flight("%1")]);
         value["config"]["max_orchestrators"] = json!(3);
         let status = shown(value, true);
-        assert_eq!(status.live_orchestrators, 1);
+        assert_eq!(status.live_orchestrators, 2);
         assert_eq!(status.max_orchestrators, Some(3));
     }
 
@@ -211,12 +232,12 @@ mod tests {
     fn no_record_means_no_row() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path().join("never-started"));
-        assert_eq!(read(&store, &HashSet::new()), None);
+        assert_eq!(read(&store, &[], |_| None), None);
     }
 
     #[test]
     fn a_corrupt_record_is_reported() {
         let (_dir, store) = store("{not json");
-        assert_eq!(read(&store, &HashSet::new()), Some(ForemanRow::Unreadable));
+        assert_eq!(read(&store, &[], |_| None), Some(ForemanRow::Unreadable));
     }
 }

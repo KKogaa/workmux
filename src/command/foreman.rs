@@ -53,7 +53,6 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         let cycle = Cycle {
             policy: Policy::new(&config.foreman),
             host: &MuxHost {
-                loop_id: record.loop_id.clone(),
                 repo: record.repo.clone(),
             },
             poll: Duration::from_secs(record.config.boundary_poll_secs),
@@ -182,6 +181,7 @@ fn snapshot(config: &ForemanConfig) -> ConfigSnapshot {
     ConfigSnapshot {
         cycle_interval_secs: config.cycle_interval_secs(),
         boundary_poll_secs: config.boundary_poll_secs(),
+        max_orchestrators: Some(config.max_orchestrators()),
     }
 }
 
@@ -265,6 +265,9 @@ fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
         }
         record.paused_until = None;
         record.cycle += 1;
+        if let Ok(cap) = cycle.host.max_orchestrators() {
+            record.config.max_orchestrators = Some(cap);
+        }
         store.save(&record)?;
         record
     };
