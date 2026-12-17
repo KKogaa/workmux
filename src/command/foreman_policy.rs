@@ -470,13 +470,7 @@ impl Cycle<'_> {
             .iter()
             .filter_map(|outcome| record_outcome(record, outcome))
             .collect();
-        for outcome in answer
-            .outcomes
-            .iter()
-            .filter(|outcome| matches!(outcome.result, OutcomeResult::Gated))
-        {
-            self.park_gated(store, record, outcome)?;
-        }
+        self.park_gated(store, record, &answer.outcomes)?;
         for item in &answer.unpark {
             foreman_breaker::unpark_and_release(record, item);
         }
@@ -507,31 +501,32 @@ impl Cycle<'_> {
         }
     }
 
-    fn park_gated(&self, store: &Store, record: &mut Record, outcome: &Outcome) -> Result<()> {
-        let Some(position) = record
-            .in_flight
-            .iter()
-            .position(|f| same_item(&f.item, &outcome.item))
-        else {
-            return Ok(());
-        };
-        foreman_breaker::park_gated(store, record, &outcome.item, &outcome.detail)?;
-        match self
-            .host
-            .close(&record.in_flight[position], &record.loop_id)
-        {
-            Ok(()) => Ok(()),
-            Err(error) => {
+    /// An orchestrator whose turn goes on is left to finish; a later report closes it.
+    fn park_gated(&self, store: &Store, record: &mut Record, outcomes: &[Outcome]) -> Result<()> {
+        for outcome in outcomes {
+            if !matches!(outcome.result, OutcomeResult::Gated) {
+                continue;
+            }
+            let Some(flight) = record
+                .in_flight
+                .iter()
+                .find(|f| same_item(&f.item, &outcome.item))
+                .cloned()
+            else {
+                continue;
+            };
+            foreman_breaker::park_gated(store, record, &outcome.item, &outcome.detail)?;
+            let closed = self.host.state(&flight).and_then(|state| match state {
+                OrchestratorState::Running => Ok(()),
+                _ => self.host.close(&flight, &record.loop_id),
+            });
+            if let Err(error) = closed {
                 let logged = format!("could not close the parked orchestrator: {error:#}");
-                log(
-                    store,
-                    record,
-                    Action::Idle,
-                    Some(outcome.item.clone()),
-                    &logged,
-                )
+                let item = Some(outcome.item.clone());
+                log(store, record, Action::Idle, item, &logged)?;
             }
         }
+        Ok(())
     }
 
     fn dispatch_unless_refused(

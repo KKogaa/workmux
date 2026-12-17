@@ -61,7 +61,7 @@ At the cap, a `dispatch` answer is logged as `at-cap` and nothing is spawned; th
 The breaker stops foreman from burning a night on work that goes nowhere. An attempt fails when the policy reports the item as `failed`, which includes a pull request closed without merging.
 
 - **An item out of attempts** (`breaker.max_attempts`, default 2): the next `dispatch` of it is refused, the item is parked and a `parked` line lists why each attempt failed.
-- **A `gated` item** (the worker hit a hard stop or waits for a human) is parked at once. It stays in flight, so a later `merged` outcome clears it. foreman closes its orchestrator, so it frees its [cap](#orchestrator-cap) slot and the loop goes on; the item's workers keep running.
+- **A `gated` item** (the worker hit a hard stop or waits for a human) is parked at once. It stays in flight, so a later `merged` outcome clears it. Once its orchestrator's turn has ended, foreman closes it, which frees its [cap](#orchestrator-cap) slot; the item's workers keep running. A later `gated` report closes one that was still working.
 - **A loop with no merges** (`breaker.loop_failures`, default 3): after that many failed attempts in a row, across items, foreman pauses itself and logs `paused` with reason `breaker`. A merge, `resume` of a paused loop, or `start` of a stopped one restarts the count.
 
 A parked item is listed in the policy's stdin under `parked`. `workmux foreman unpark <item>`, or `unpark` in the policy's answer, resets its attempts and releases it if it was still in flight.

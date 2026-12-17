@@ -19,6 +19,7 @@ struct FakeHost {
     fails: bool,
     /// The store to pause while the cycle looks at its orchestrators.
     pauses: Option<Store>,
+    done: bool,
     released: Mutex<Vec<String>>,
     running: Mutex<Vec<Running>>,
     cap: Option<usize>,
@@ -30,7 +31,11 @@ impl Host for FakeHost {
         if let Some(store) = &self.pauses {
             pause(store)?;
         }
-        Ok(OrchestratorState::Running)
+        Ok(if self.done {
+            OrchestratorState::Done
+        } else {
+            OrchestratorState::Running
+        })
     }
 
     fn release(&self, orchestrator: &InFlight) {
@@ -919,11 +924,13 @@ fn an_item_out_of_attempts_is_parked_with_every_reason_instead_of_dispatched() {
 #[test]
 fn a_gated_item_is_parked_once_and_the_loop_goes_on() {
     let (_dir, store, _alive) = started();
-    let host = FakeHost::default();
+    let mut host = FakeHost::default();
     run_cycle(&store, &dispatch("o/r#1"), &host);
     let gated = outcomes(&[("o/r#1", "gated", "asks a question")]);
 
     run_cycle(&store, &gated, &host);
+    assert_eq!(host.running.lock().unwrap().len(), 1, "closed mid-turn");
+    host.done = true;
     run_cycle(&store, &gated, &host);
     run_cycle(&store, &dispatch("o/r#2"), &host);
 
@@ -990,7 +997,7 @@ fn unpark_by_command_or_policy_allows_the_item_again() {
     let (_dir, store, _alive) = started();
     let host = FakeHost::default();
     let by_policy = r#"{"v":1,"action":"idle","reason":"r","unpark":["O/R#1"]}"#;
-    let by_command = || unpark(&store, "o/r#1").map(drop);
+    let by_command = || unpark(&store, "o/r#1", |_| {}).map(drop);
     let by_answer = || {
         run_cycle(&store, &answering(by_policy), &host);
         Ok(())
@@ -1017,8 +1024,20 @@ fn unpark_refuses_an_item_that_is_not_parked_and_leaves_it_in_flight() {
     let (_dir, store, _alive) = started();
     run_cycle(&store, &dispatch("o/r#1"), &FakeHost::default());
 
-    let error = unpark(&store, "o/r#1").unwrap_err().to_string();
+    let error = unpark(&store, "o/r#1", |_| {}).unwrap_err().to_string();
 
     assert_eq!(error, "o/r#1 is not parked");
     assert_eq!(record(&store).in_flight.len(), 1);
+}
+
+#[test]
+fn starting_a_stopped_loop_restarts_the_failure_count() {
+    let (_dir, store, alive) = started();
+    attempt(&store, &FakeHost::default(), "o/r#1", "failed", "x");
+    drop(alive);
+    request_stop(&store).unwrap();
+
+    let _alive = start_fake(&store, None).unwrap();
+
+    assert_eq!(record(&store).breaker.failure_streak, 0);
 }

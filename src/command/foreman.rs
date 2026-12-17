@@ -8,9 +8,10 @@ use crate::command::codemaxxing;
 use crate::command::foreman_breaker;
 use crate::command::foreman_policy::{self, Cycle, MuxHost, Policy};
 use crate::command::foreman_store::{
-    Action, ConfigSnapshot, Record, SCHEMA_VERSION, State, Store, Window, now,
+    Action, ConfigSnapshot, InFlight, Record, SCHEMA_VERSION, State, Store, Window, now,
 };
 use crate::config::{Config, ForemanConfig};
+use crate::costs;
 use crate::multiplexer::{CreateWindowParams, create_backend, detect_backend};
 use crate::notifications::ForemanNotifier;
 use crate::{git, shell, xdg};
@@ -74,7 +75,9 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         ForemanAction::Status => status(&store, &repo)?,
         ForemanAction::Pause => pause(&store)?,
         ForemanAction::Resume => resume(&store)?,
-        ForemanAction::Unpark { item } => unpark(&store, &item)?,
+        ForemanAction::Unpark { item } => unpark(&store, &item, |flight| {
+            costs::record_loop_orchestrator_end_best_effort(&repo, &flight.window)
+        })?,
         ForemanAction::Stop => stop(&store, &Config::load(None)?.foreman)?,
         ForemanAction::Run { .. } => bail!("handled above"),
     };
@@ -357,12 +360,17 @@ pub(crate) fn resume(store: &Store) -> Result<String> {
     })
 }
 
-fn unpark(store: &Store, item: &str) -> Result<String> {
+fn unpark(store: &Store, item: &str, release: impl Fn(&InFlight)) -> Result<String> {
     update(store, |record| {
+        let tracked = record.in_flight.clone();
         if !foreman_breaker::unpark_and_release(record, item) {
             bail!("{item} is not parked");
         }
         store.save(record)?;
+        tracked
+            .iter()
+            .filter(|flight| !record.in_flight.contains(flight))
+            .for_each(&release);
         Ok(format!("unparked {item}"))
     })
 }
