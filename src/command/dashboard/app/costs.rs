@@ -420,6 +420,7 @@ mod tests {
                 ended_at: Some(1300),
                 last_status: Some("done".into()),
                 end_source: None,
+                usage: None,
             },
             RunRecord {
                 id: "r2".into(),
@@ -440,6 +441,7 @@ mod tests {
                 ended_at: Some(1500),
                 last_status: Some("done".into()),
                 end_source: None,
+                usage: None,
             },
         ]
     }

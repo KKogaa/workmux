@@ -10,16 +10,30 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::agent_display::extract_project_name;
+use crate::config::Config;
 use crate::git;
 use crate::state::AgentState;
 use crate::util::{normalize_path, write_atomic};
 use crate::workflow::find_worktree_root;
 
+use super::aggregate::run_usage;
 use super::parse::{
     RunMetaOverrides, normalize_harness, parse_iso8601_secs, parse_label_meta, resolve_run_meta,
 };
+use super::source::{CostReport, CostWindow, run_cost_command};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RunUsage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    pub price_known: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RunRecord {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,6 +66,8 @@ pub struct RunRecord {
     pub last_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_source: Option<EndSource>,
+    #[serde(flatten)]
+    pub usage: Option<RunUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -169,6 +185,7 @@ impl RunLedger {
             ended_at: None,
             last_status: None,
             end_source: None,
+            usage: None,
         };
         runs.push(record.clone());
         write_runs_file(&self.runs_path(), &runs)?;
@@ -229,12 +246,12 @@ impl RunLedger {
         workdir: &Path,
         ended_at: u64,
         final_status: Option<&str>,
-    ) -> Result<bool> {
+    ) -> Result<Option<String>> {
         let _lock = LedgerLock::acquire(&self.base_path)?;
         let mut runs = read_runs_file(&self.runs_path())?;
         let canon = canonical_ledger_path(workdir);
         let Some(index) = find_open_run_index(&runs, &canon) else {
-            return Ok(false);
+            return Ok(None);
         };
 
         let run = &mut runs[index];
@@ -242,8 +259,21 @@ impl RunLedger {
         if let Some(status) = final_status {
             run.last_status = Some(status.to_string());
         }
+        let id = run.id.clone();
         write_runs_file(&self.runs_path(), &runs)?;
-        Ok(true)
+        Ok(Some(id))
+    }
+
+    pub fn record_usage(&self, run_id: &str, report: &CostReport) -> Result<()> {
+        let _lock = LedgerLock::acquire(&self.base_path)?;
+        let mut runs = read_runs_file(&self.runs_path())?;
+        let Some(usage) = run_usage(&runs, run_id, report) else {
+            return Ok(());
+        };
+        runs.iter_mut()
+            .filter(|run| run.id == run_id)
+            .for_each(|run| run.usage = Some(usage.clone()));
+        write_runs_file(&self.runs_path(), &runs)
     }
 
     /// Moves the open runs under `old` to `new`, so a renamed worktree keeps them.
@@ -339,10 +369,15 @@ pub fn record_run_end_best_effort(workdir: &Path, final_status: Option<&str>) {
     if std::env::var_os("XDG_STATE_HOME").is_none() {
         return;
     }
-    let result = RunLedger::open_default()
-        .and_then(|ledger| ledger.record_end(workdir, now_unix_secs(), final_status));
-    if let Err(error) = result {
-        warn!(%error, "failed to record run end in ledger");
+    match RunLedger::open_default() {
+        Ok(ledger) => end_run(
+            &ledger,
+            workdir,
+            now_unix_secs(),
+            final_status,
+            configured_cost_report,
+        ),
+        Err(error) => warn!(%error, "failed to record run end in ledger"),
     }
 }
 
@@ -377,9 +412,53 @@ pub fn record_run_end_at_best_effort(
     final_status: Option<&str>,
 ) {
     let ledger = RunLedger::at(state_base.to_path_buf());
-    if let Err(error) = ledger.record_end(workdir, ended_at, final_status) {
-        warn!(%error, "failed to record run end in ledger");
+    end_run(
+        &ledger,
+        workdir,
+        ended_at,
+        final_status,
+        configured_cost_report,
+    );
+}
+
+fn end_run(
+    ledger: &RunLedger,
+    workdir: &Path,
+    ended_at: u64,
+    final_status: Option<&str>,
+    cost_report: impl FnOnce() -> Option<CostReport>,
+) {
+    let run_id = match ledger.record_end(workdir, ended_at, final_status) {
+        Ok(Some(run_id)) => run_id,
+        Ok(None) => return,
+        Err(error) => {
+            warn!(%error, "failed to record run end in ledger");
+            return;
+        }
+    };
+    let Some(report) = cost_report() else {
+        return;
+    };
+    if let Err(error) = ledger.record_usage(&run_id, &report) {
+        warn!(%error, "failed to record run cost in ledger");
     }
+}
+
+fn configured_cost_report() -> Option<CostReport> {
+    if cfg!(test) {
+        return None;
+    }
+    let config = match Config::load(None) {
+        Ok(config) => config,
+        Err(error) => {
+            warn!(%error, "failed to load config for the run cost");
+            return None;
+        }
+    };
+    let command = config.costs.command()?;
+    run_cost_command(command, CostWindow::All, &config.costs)
+        .inspect_err(|error| warn!(%error, "failed to read the run cost"))
+        .ok()
 }
 
 fn ensure_unused_id(runs: &[RunRecord], id: &str) -> Result<()> {
@@ -585,6 +664,7 @@ fn import_fleet_route_workers(path: &Path, runs: &mut Vec<RunRecord>) {
             ended_at: None,
             last_status: None,
             end_source: None,
+            usage: None,
         });
     }
 }
@@ -668,6 +748,7 @@ fn import_live_agents(live_agents: &[AgentState], runs: &mut Vec<RunRecord>) {
             ended_at: None,
             last_status: status,
             end_source: None,
+            usage: None,
         });
     }
 }
@@ -777,7 +858,12 @@ mod tests {
             .unwrap();
         assert_eq!(second.agent.as_deref(), Some("reviewer"));
 
-        assert!(ledger.record_end(&wt, 2500, Some("done")).unwrap());
+        assert!(
+            ledger
+                .record_end(&wt, 2500, Some("done"))
+                .unwrap()
+                .is_some()
+        );
 
         let runs = ledger.load().unwrap();
         assert_eq!(runs.len(), 2);
@@ -935,7 +1021,7 @@ mod tests {
             fs::create_dir_all(&wt).unwrap();
             open_run(&ledger, harness, &wt, harness);
 
-            assert!(ledger.record_end(&wt, 2000, None).unwrap());
+            assert!(ledger.record_end(&wt, 2000, None).unwrap().is_some());
         }
 
         let runs = ledger.load().unwrap();
@@ -1038,5 +1124,132 @@ mod tests {
 
         assert_eq!(run.end_source, Some(EndSource::Other("later".into())));
         assert_eq!(serde_json::to_string(&run).unwrap(), row);
+    }
+
+    fn report_with_cost(cwd: &Path, cost_usd: &str) -> CostReport {
+        let json = serde_json::json!({
+            "schema_version": 1,
+            "entries": [{
+                "cwd": cwd,
+                "input": 10,
+                "output": 20,
+                "cache_read": 30,
+                "cache_write": 40,
+                "cost_usd": serde_json::from_str::<serde_json::Value>(cost_usd).unwrap(),
+            }],
+        });
+        crate::costs::source::parse_cost_report(&json.to_string()).unwrap()
+    }
+
+    fn ended_run(state: &Path) -> (RunLedger, PathBuf) {
+        let ledger = RunLedger::at(state.to_path_buf());
+        let wt = state.join("wt");
+        ledger
+            .record_start(RunStartInput {
+                id: Some("run-1".into()),
+                project: "repo".into(),
+                repo: None,
+                worktree_path: wt.clone(),
+                branch: "feat/a".into(),
+                handle: None,
+                label: None,
+                agent_command: None,
+                overrides: RunMetaOverrides::default(),
+                started_at: 1000,
+            })
+            .unwrap();
+        ledger.record_end(&wt, 2000, None).unwrap();
+        (ledger, wt)
+    }
+
+    fn written_row(ledger: &RunLedger) -> serde_json::Value {
+        serde_json::from_str(fs::read_to_string(ledger.runs_path()).unwrap().trim()).unwrap()
+    }
+
+    #[test]
+    fn cost_is_read_after_the_end_is_saved_and_without_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ledger, wt) = ended_run(dir.path());
+        ledger
+            .record_start(RunStartInput {
+                id: Some("run-2".into()),
+                project: "repo".into(),
+                repo: None,
+                worktree_path: wt.clone(),
+                branch: "feat/a".into(),
+                handle: None,
+                label: None,
+                agent_command: None,
+                overrides: RunMetaOverrides::default(),
+                started_at: 3000,
+            })
+            .unwrap();
+
+        end_run(&ledger, &wt, 4000, None, || {
+            assert_eq!(ledger.load().unwrap()[1].ended_at, Some(4000));
+            LedgerLock::acquire(dir.path()).unwrap();
+            None
+        });
+
+        assert_eq!(ledger.load().unwrap()[1].usage, None);
+    }
+
+    #[test]
+    fn ended_run_row_holds_tokens_and_cost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ledger, wt) = ended_run(dir.path());
+
+        ledger
+            .record_usage("run-1", &report_with_cost(&wt, "1.5"))
+            .unwrap();
+
+        let row = written_row(&ledger);
+        assert_eq!(row["input"], 10);
+        assert_eq!(row["output"], 20);
+        assert_eq!(row["cache_read"], 30);
+        assert_eq!(row["cache_write"], 40);
+        assert_eq!(row["cost_usd"], 1.5);
+        assert_eq!(row["price_known"], true);
+    }
+
+    #[test]
+    fn unpriced_model_is_recorded_as_price_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ledger, wt) = ended_run(dir.path());
+
+        ledger
+            .record_usage("run-1", &report_with_cost(&wt, "null"))
+            .unwrap();
+
+        let row = written_row(&ledger);
+        assert_eq!(row["price_known"], false);
+        assert!(row.get("cost_usd").is_none());
+        assert_eq!(row["input"], 10);
+    }
+
+    #[test]
+    fn run_without_cost_entries_gets_no_usage_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ledger, _) = ended_run(dir.path());
+
+        ledger
+            .record_usage("run-1", &report_with_cost(Path::new("/elsewhere"), "1.5"))
+            .unwrap();
+
+        assert!(written_row(&ledger).get("price_known").is_none());
+    }
+
+    #[test]
+    fn row_from_before_usage_fields_still_parses() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+        let old = r#"{"id":"old-1","project":"repo","worktree_path":"/repo/wt","branch":"feat/a","started_at":100,"ended_at":200,"last_status":"done"}"#;
+        fs::write(ledger.runs_path(), format!("{old}\n")).unwrap();
+
+        let runs = ledger.load().unwrap();
+
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].ended_at, Some(200));
+        assert_eq!(runs[0].usage, None);
     }
 }
