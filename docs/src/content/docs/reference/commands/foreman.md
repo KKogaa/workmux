@@ -38,6 +38,31 @@ foreman:
 
 `start` records `cycle_interval` and `boundary_poll`, so a change to them applies at the next `start` of a loop that is not running.
 
+## Notifications
+
+With [ntfy](/guide/configuration/#push-notifications-with-ntfy) configured, list the foreman events you want pushed. None is sent by default.
+
+```yaml
+# ~/.config/workmux/config.yaml
+notifications:
+  ntfy:
+    url: https://ntfy.sh/your-private-topic
+    events:
+      - foreman-parked
+      - foreman-paused # also a policy `pause_until`
+      - foreman-idle
+      - foreman-stopped
+      - foreman-digest
+foreman:
+  digest_at: "07:30" # local time
+```
+
+A push names the repository, the item when there is one, and the reason. A window runs from one `digest_at` to the next: the same event for the same item is pushed once per window.
+
+When `digest_at` passes, the digest covers the window that just ended: cycles run, parked items with their reasons, errors, and the quota the policy stored as `policy_state.quota`. After a night with no dispatch it starts with why nothing ran. Merged pull requests and items that need a yes read `not recorded`, because the record and log do not carry policy outcomes yet.
+
+The loop process sends the pushes, so nothing is sent while it is not running; a digest or event missed this way goes out when the loop runs again. A failed push is logged and not retried. `start` the loop again after changing these settings.
+
 ## State files
 
 One directory per repository, under `$XDG_STATE_HOME/workmux/foreman/` (default `~/.local/state/workmux/foreman/`). `status` prints its path.

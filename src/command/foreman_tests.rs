@@ -57,7 +57,7 @@ fn start_loop(store: &Store) -> JoinHandle<Result<()>> {
         || Ok(Vec::new()),
         || {
             let loop_store = Store::at(store.dir().to_path_buf());
-            handle = Some(thread::spawn(move || serve(&loop_store, FAST)));
+            handle = Some(thread::spawn(move || serve(&loop_store, FAST, None)));
             Ok(window())
         },
     )

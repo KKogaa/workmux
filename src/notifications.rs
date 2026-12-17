@@ -7,6 +7,7 @@
 //! transition. Status hooks never wait for the delay or the notification
 //! backend.
 
+pub mod foreman;
 mod ntfy;
 
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
+pub use foreman::ForemanNotifier;
 pub use ntfy::NtfyConfig;
 
 use crate::config::{Config, NotificationsConfig};
@@ -69,7 +71,7 @@ fn ntfy_for(config: &NotificationsConfig, event: DesktopEvent) -> Option<&NtfyCo
     config
         .ntfy
         .as_ref()
-        .filter(|ntfy| ntfy.events.contains(&event))
+        .filter(|ntfy| ntfy.events.contains(&event.into()))
 }
 
 /// Schedule a notification for `transition` if the configuration asks for
