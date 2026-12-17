@@ -336,7 +336,10 @@ fn merged_line_for(run_window: &str, digest_at: &str, now: &str) -> String {
 
     let sent = pushes(&mut notifier, &store, now);
 
-    let merged = sent[0].1.lines().find(|line| line.starts_with("merged PRs: "));
+    let merged = sent[0]
+        .1
+        .lines()
+        .find(|line| line.starts_with("merged PRs: "));
     merged.unwrap().to_string()
 }
 
