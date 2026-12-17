@@ -426,6 +426,17 @@ pub fn build_command(
     Ok(parts.join(" "))
 }
 
+fn with_prompt(command: String, harness: &str, prompt_file: &Path) -> Result<String> {
+    let file = prompt_file
+        .to_str()
+        .context("Prompt file path contains non-UTF8 characters")?;
+    let profile = crate::multiplexer::agent::resolve_profile(Some(harness.trim()));
+    Ok(format!(
+        "{command} {}",
+        profile.prompt_argument(&quote_arg(file)?)
+    ))
+}
+
 fn append_continue_flag(
     parts: &mut Vec<String>,
     harness: &OrchestratorHarnessConfig,
@@ -548,6 +559,32 @@ pub fn start_orchestrator(
     focus: bool,
     resume: bool,
 ) -> Result<OrchestratorLaunchOutcome> {
+    start_orchestrator_with_prompt(
+        mux,
+        config,
+        selection,
+        window_name,
+        dir,
+        session,
+        focus,
+        resume,
+        None,
+    )
+}
+
+/// [`start_orchestrator`], with the harness starting on the prompt in `prompt_file`.
+#[allow(clippy::too_many_arguments)]
+pub fn start_orchestrator_with_prompt(
+    mux: &dyn Multiplexer,
+    config: &Config,
+    selection: &OrchestratorSelection,
+    window_name: &str,
+    dir: &Path,
+    session: Option<&str>,
+    focus: bool,
+    resume: bool,
+    prompt_file: Option<&Path>,
+) -> Result<OrchestratorLaunchOutcome> {
     let harness_cfg = config
         .orchestrator
         .harness(&selection.harness)
@@ -569,6 +606,10 @@ pub fn start_orchestrator(
         selection.codemaxxing,
         resume,
     )?;
+    let command = match prompt_file {
+        Some(file) => with_prompt(command, &harness_cfg.command, file)?,
+        None => command,
+    };
     let command = if selection.codemaxxing {
         let shell = mux
             .get_default_shell()

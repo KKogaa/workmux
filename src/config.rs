@@ -55,6 +55,8 @@ fn parse_stale_after(value: &str) -> Result<u64, String> {
 pub const DEFAULT_FOREMAN_CYCLE_INTERVAL_SECS: u64 = 10 * 60;
 pub const DEFAULT_FOREMAN_BOUNDARY_POLL_SECS: u64 = 1;
 pub const DEFAULT_FOREMAN_HANDOVER_TIMEOUT_SECS: u64 = 10;
+pub const DEFAULT_FOREMAN_POLICY_COMMAND: &str = "fleet-route foreman-cycle";
+pub const DEFAULT_FOREMAN_POLICY_TIMEOUT_SECS: u64 = 5 * 60;
 
 #[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
 pub struct ForemanConfig {
@@ -78,6 +80,16 @@ pub struct ForemanConfig {
         deserialize_with = "deserialize_foreman_duration"
     )]
     pub handover_timeout_secs: Option<u64>,
+
+    #[serde(default)]
+    pub policy_command: Option<String>,
+
+    #[serde(
+        default,
+        rename = "policy_timeout",
+        deserialize_with = "deserialize_foreman_duration"
+    )]
+    pub policy_timeout_secs: Option<u64>,
 }
 
 impl ForemanConfig {
@@ -89,6 +101,19 @@ impl ForemanConfig {
     pub fn boundary_poll_secs(&self) -> u64 {
         self.boundary_poll_secs
             .unwrap_or(DEFAULT_FOREMAN_BOUNDARY_POLL_SECS)
+    }
+
+    pub fn policy_command(&self) -> &str {
+        self.policy_command
+            .as_deref()
+            .unwrap_or(DEFAULT_FOREMAN_POLICY_COMMAND)
+    }
+
+    pub fn policy_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(
+            self.policy_timeout_secs
+                .unwrap_or(DEFAULT_FOREMAN_POLICY_TIMEOUT_SECS),
+        )
     }
 
     pub fn handover_timeout(&self) -> std::time::Duration {
@@ -4629,6 +4654,12 @@ impl Config {
             .foreman
             .handover_timeout_secs
             .or(self.foreman.handover_timeout_secs);
+        // Global only: a repository must not choose what the unattended loop runs.
+        merged.foreman.policy_command = self.foreman.policy_command;
+        merged.foreman.policy_timeout_secs = project
+            .foreman
+            .policy_timeout_secs
+            .or(self.foreman.policy_timeout_secs);
 
         // Global codemaxxing ON wins; otherwise the project decides.
         merged.codemaxxing = merge_codemaxxing(self.codemaxxing, project.codemaxxing);
@@ -9697,5 +9728,11 @@ codemaxxing:
         assert_eq!(merged.foreman.boundary_poll_secs(), 2);
         assert_eq!(merged.foreman.handover_timeout().as_secs(), 30);
         assert!(serde_yaml::from_str::<Config>("foreman:\n  cycle_interval: 0").is_err());
+
+        let policy = parse("foreman:\n  policy_command: mine").merge(parse(
+            "foreman:\n  policy_command: theirs\n  policy_timeout: 1m",
+        ));
+        assert_eq!(policy.foreman.policy_command(), "mine");
+        assert_eq!(policy.foreman.policy_timeout().as_secs(), 60);
     }
 }

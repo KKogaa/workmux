@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 
 use crate::command::codemaxxing;
+use crate::command::foreman_policy::{self, Cycle, MuxHost, Policy};
 use crate::command::foreman_store::{
     Action, ConfigSnapshot, Record, SCHEMA_VERSION, State, Store, Window, now,
 };
@@ -47,10 +48,12 @@ pub fn run(args: ForemanArgs) -> Result<()> {
     if let ForemanAction::Run { state_dir } = args.action {
         let store = Store::at(state_dir);
         let record = store.load()?.context("the foreman record is gone")?;
-        return serve(
-            &store,
-            Duration::from_secs(record.config.boundary_poll_secs),
-        );
+        let cycle = Cycle {
+            policy: Policy::new(&Config::load(None)?.foreman),
+            host: &MuxHost,
+            poll: Duration::from_secs(record.config.boundary_poll_secs),
+        };
+        return serve(&store, &cycle);
     }
     let repo = git::get_main_worktree_root()?;
     let store = Store::for_repo(&xdg::state_dir()?, &repo);
@@ -198,6 +201,9 @@ fn new_record(request: &StartRequest<'_>) -> Result<Record> {
         policy_state: Default::default(),
         attempts: Default::default(),
         parked: Vec::new(),
+        in_flight: Vec::new(),
+        paused_until: None,
+        policy_errors: 0,
     })
 }
 
@@ -234,32 +240,43 @@ enum Boundary {
     Ran { next_in: Duration },
 }
 
-fn boundary(store: &Store, due: bool) -> Result<Boundary> {
-    let _record = store.lock_record()?;
-    let mut record = store.load()?.context("the foreman record is gone")?;
-    match record.state {
-        State::Stopped => Ok(Boundary::Stop),
-        State::Running if due => {
-            record.cycle += 1;
-            store.record_decision(&mut record, Action::Tick, "no policy configured")?;
-            Ok(Boundary::Ran {
-                next_in: Duration::from_secs(record.config.cycle_interval_secs),
-            })
+fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
+    let record = {
+        let _record = store.lock_record()?;
+        let mut record = store.load()?.context("the foreman record is gone")?;
+        match record.state {
+            State::Stopped => return Ok(Boundary::Stop),
+            State::Paused => return Ok(Boundary::Waiting),
+            State::Running => {}
         }
-        State::Running | State::Paused => Ok(Boundary::Waiting),
-    }
+        // A policy pause that ran out makes the cycle due at once.
+        let due = match &record.paused_until {
+            Some(pause) => !foreman_policy::sleeping(pause),
+            None => due,
+        };
+        if !due {
+            return Ok(Boundary::Waiting);
+        }
+        record.paused_until = None;
+        record.cycle += 1;
+        store.save(&record)?;
+        record
+    };
+    Ok(Boundary::Ran {
+        next_in: cycle.run(store, &record)?,
+    })
 }
 
-fn serve(store: &Store, poll: Duration) -> Result<()> {
+fn serve(store: &Store, cycle: &Cycle<'_>) -> Result<()> {
     let _alive = store.lock_loop()?;
     let mut next_due = Instant::now();
     std::iter::repeat_with(|| -> Result<bool> {
-        match boundary(store, Instant::now() >= next_due)? {
+        match boundary(store, Instant::now() >= next_due, cycle)? {
             Boundary::Stop => return Ok(true),
             Boundary::Ran { next_in } => next_due = Instant::now() + next_in,
             Boundary::Waiting => {}
         }
-        std::thread::sleep(poll);
+        std::thread::sleep(cycle.poll);
         Ok(false)
     })
     .find(|stopped| !matches!(stopped, Ok(false)))
@@ -291,11 +308,17 @@ fn pause(store: &Store) -> Result<String> {
 
 fn resume(store: &Store) -> Result<String> {
     update(store, |record| {
-        if record.state != State::Paused {
+        let sleeping = record
+            .paused_until
+            .as_ref()
+            .is_some_and(foreman_policy::sleeping);
+        if record.state != State::Paused && !(record.state == State::Running && sleeping) {
             bail!("foreman is not paused");
         }
         record.state = State::Running;
         record.paused_at = None;
+        record.paused_until = None;
+        record.policy_errors = 0;
         store.record_decision(record, Action::Start, "resumed by user")?;
         Ok(if store.loop_alive()? {
             "foreman resumed".to_string()
@@ -329,7 +352,12 @@ fn status(store: &Store, repo: &Path) -> Result<String> {
     let Some(record) = store.load()? else {
         return Ok(format!("foreman: never started for {}", repo.display()));
     };
-    let mut state = record.state.to_string();
+    let mut state = match &record.paused_until {
+        Some(pause) if record.state == State::Running && foreman_policy::sleeping(pause) => {
+            format!("paused by policy until {} ({})", pause.until, pause.reason)
+        }
+        _ => record.state.to_string(),
+    };
     if let Some(paused_at) = &record.paused_at {
         state.push_str(&format!(" since {paused_at}"));
     }
