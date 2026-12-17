@@ -11,6 +11,8 @@ pub mod costs;
 pub mod dashboard;
 pub mod docs;
 pub mod exec;
+pub mod foreman;
+pub mod foreman_store;
 pub mod host_exec;
 pub mod last_agent;
 pub mod last_done;

@@ -1,0 +1,362 @@
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Subcommand};
+
+use crate::command::codemaxxing;
+use crate::command::foreman_store::{
+    Action, ConfigSnapshot, Record, SCHEMA_VERSION, State, Store, Window, now,
+};
+use crate::config::{Config, ForemanConfig};
+use crate::multiplexer::{CreateWindowParams, create_backend, detect_backend};
+use crate::{git, shell, xdg};
+
+const WINDOW_NAME: &str = "foreman";
+const HANDOVER_POLLS: u32 = 200;
+const STATUS_DECISIONS: usize = 5;
+
+#[derive(Args, Debug)]
+pub struct ForemanArgs {
+    #[command(subcommand)]
+    pub action: ForemanAction,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ForemanAction {
+    /// Start the foreman for this repository, or recover it after a crash
+    Start {
+        /// What the loop works towards; required the first time
+        #[arg(long)]
+        objective: Option<String>,
+    },
+    /// Show the state, cycle and last decisions
+    Status,
+    /// Run no more cycles until `resume`; orchestrators keep running
+    Pause,
+    /// Undo `pause`
+    Resume,
+    /// End the loop and close its window; orchestrators and workers keep running
+    Stop,
+    /// The loop process inside the foreman window
+    #[command(hide = true)]
+    Run { state_dir: PathBuf },
+}
+
+pub fn run(args: ForemanArgs) -> Result<()> {
+    if let ForemanAction::Run { state_dir } = args.action {
+        let store = Store::at(state_dir);
+        let record = store.load()?.context("the foreman record is gone")?;
+        return serve(
+            &store,
+            Duration::from_secs(record.config.boundary_poll_secs),
+        );
+    }
+    let repo = git::get_main_worktree_root()?;
+    let store = Store::for_repo(&xdg::state_dir()?, &repo);
+    let message = match args.action {
+        ForemanAction::Start { objective } => run_start(&store, &repo, objective)?,
+        ForemanAction::Status => status(&store, &repo)?,
+        ForemanAction::Pause => pause(&store)?,
+        ForemanAction::Resume => resume(&store)?,
+        ForemanAction::Stop => stop(&store, &Config::load(None)?.foreman)?,
+        ForemanAction::Run { .. } => bail!("handled above"),
+    };
+    println!("{message}");
+    Ok(())
+}
+
+struct StartRequest<'a> {
+    repo: &'a Path,
+    objective: Option<String>,
+    config: ForemanConfig,
+}
+
+fn run_start(store: &Store, repo: &Path, objective: Option<String>) -> Result<String> {
+    let request = StartRequest {
+        repo,
+        objective,
+        config: Config::load(None)?.foreman,
+    };
+    let mux = create_backend(detect_backend());
+    if !mux.is_running().unwrap_or(false) {
+        bail!("No {} server running.", mux.name());
+    }
+    let exe = std::env::current_exe().context("Failed to locate the workmux binary")?;
+    // `exec` so that the window closes when the loop ends.
+    let command = format!(
+        "exec {} foreman run {}",
+        shell::shell_quote(&exe.to_string_lossy()),
+        shell::shell_quote(&store.dir().to_string_lossy()),
+    );
+    start(store, request, codemaxxing::exposed_items, || {
+        let pane_id = mux
+            .create_window(CreateWindowParams {
+                prefix: "",
+                name: WINDOW_NAME,
+                cwd: repo,
+                after_window: None,
+            })
+            .context("Failed to create the foreman window")?;
+        mux.send_keys(&pane_id, &command)
+            .context("Failed to launch the foreman loop")?;
+        Ok(Window {
+            name: WINDOW_NAME.to_string(),
+            session: mux.current_session(),
+            pane_id,
+        })
+    })
+}
+
+fn start(
+    store: &Store,
+    request: StartRequest<'_>,
+    exposed: impl FnOnce() -> Result<Vec<String>>,
+    launch: impl FnOnce() -> Result<Window>,
+) -> Result<String> {
+    store.ensure_writable()?;
+    let _record = store.lock_record()?;
+    let previous = store.load()?;
+    if store.loop_alive()? {
+        let window = previous.and_then(|record| record.window);
+        let window = window.map_or_else(|| format!("'{WINDOW_NAME}'"), |w| w.to_string());
+        bail!("foreman is already running for this repository in window {window}");
+    }
+    let exposed = exposed()?;
+    if !exposed.is_empty() {
+        bail!(
+            "codemaxxing audit found exposed items not listed in codemaxxing.accept:\n  {}",
+            exposed.join("\n  ")
+        );
+    }
+
+    let recovered = previous.is_some();
+    let mut record = match previous {
+        Some(record) => record,
+        None => new_record(&request)?,
+    };
+    if let Some(objective) = request.objective {
+        record.objective = objective;
+    }
+    record.config = snapshot(&request.config);
+    let logged = store
+        .decisions()?
+        .last()
+        .map_or(0, |decision| decision.cycle);
+    record.cycle = record.cycle.max(logged);
+    if record.state == State::Stopped {
+        record.state = State::Running;
+    }
+    record.window = None;
+    let reason = if recovered {
+        format!("continued from cycle {}", record.cycle)
+    } else {
+        "new loop".to_string()
+    };
+    store.record_decision(&mut record, Action::Start, &reason)?;
+
+    let window = launch()?;
+    record.window = Some(window.clone());
+    store.save(&record)?;
+    if !wait_for_loop(store, true, request.config.handover_timeout())? {
+        bail!("the foreman loop did not start in window {window}; see the workmux log");
+    }
+    let paused = if record.state == State::Paused {
+        "; it is still paused, run `workmux foreman resume`"
+    } else {
+        ""
+    };
+    Ok(format!("foreman started in window {window}{paused}"))
+}
+
+fn snapshot(config: &ForemanConfig) -> ConfigSnapshot {
+    ConfigSnapshot {
+        cycle_interval_secs: config.cycle_interval_secs(),
+        boundary_poll_secs: config.boundary_poll_secs(),
+    }
+}
+
+fn new_record(request: &StartRequest<'_>) -> Result<Record> {
+    let objective = request
+        .objective
+        .clone()
+        .context("--objective is required the first time foreman starts")?;
+    let started_at = now()?;
+    Ok(Record {
+        v: SCHEMA_VERSION,
+        loop_id: new_loop_id()?,
+        repo: request.repo.to_path_buf(),
+        objective,
+        config: snapshot(&request.config),
+        cycle: 0,
+        state: State::Running,
+        paused_at: None,
+        updated_at: started_at.clone(),
+        started_at,
+        last_decision: None,
+        window: None,
+        policy_state: Default::default(),
+        attempts: Default::default(),
+        parked: Vec::new(),
+    })
+}
+
+fn new_loop_id() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).context("Failed to generate a loop id")?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
+}
+
+fn wait_for_loop(store: &Store, alive: bool, timeout: Duration) -> Result<bool> {
+    let interval = timeout / HANDOVER_POLLS;
+    for _ in 0..HANDOVER_POLLS {
+        if store.loop_alive()? == alive {
+            return Ok(true);
+        }
+        std::thread::sleep(interval);
+    }
+    Ok(store.loop_alive()? == alive)
+}
+
+enum Boundary {
+    Stop,
+    Waiting,
+    Ran { next_in: Duration },
+}
+
+fn boundary(store: &Store, due: bool) -> Result<Boundary> {
+    let _record = store.lock_record()?;
+    let mut record = store.load()?.context("the foreman record is gone")?;
+    match record.state {
+        State::Stopped => Ok(Boundary::Stop),
+        State::Running if due => {
+            record.cycle += 1;
+            store.record_decision(&mut record, Action::Tick, "no policy configured")?;
+            Ok(Boundary::Ran {
+                next_in: Duration::from_secs(record.config.cycle_interval_secs),
+            })
+        }
+        State::Running | State::Paused => Ok(Boundary::Waiting),
+    }
+}
+
+fn serve(store: &Store, poll: Duration) -> Result<()> {
+    let _alive = store.lock_loop()?;
+    let mut next_due = Instant::now();
+    std::iter::repeat_with(|| -> Result<bool> {
+        match boundary(store, Instant::now() >= next_due)? {
+            Boundary::Stop => return Ok(true),
+            Boundary::Ran { next_in } => next_due = Instant::now() + next_in,
+            Boundary::Waiting => {}
+        }
+        std::thread::sleep(poll);
+        Ok(false)
+    })
+    .find(|stopped| !matches!(stopped, Ok(false)))
+    .transpose()
+    .map(drop)
+}
+
+fn update<T>(store: &Store, change: impl FnOnce(&mut Record) -> Result<T>) -> Result<T> {
+    if store.load()?.is_none() {
+        bail!("foreman has never been started for this repository");
+    }
+    let _record = store.lock_record()?;
+    let mut record = store.load()?.context("the foreman record is gone")?;
+    change(&mut record)
+}
+
+fn pause(store: &Store) -> Result<String> {
+    update(store, |record| match record.state {
+        State::Stopped => bail!("foreman is stopped"),
+        State::Paused => bail!("foreman is already paused"),
+        State::Running => {
+            record.state = State::Paused;
+            record.paused_at = Some(now()?);
+            store.record_decision(record, Action::Paused, "paused by user")?;
+            Ok("foreman paused".to_string())
+        }
+    })
+}
+
+fn resume(store: &Store) -> Result<String> {
+    update(store, |record| {
+        if record.state != State::Paused {
+            bail!("foreman is not paused");
+        }
+        record.state = State::Running;
+        record.paused_at = None;
+        store.record_decision(record, Action::Start, "resumed by user")?;
+        Ok(if store.loop_alive()? {
+            "foreman resumed".to_string()
+        } else {
+            "foreman resumed, but its loop is not running; run `workmux foreman start`".to_string()
+        })
+    })
+}
+
+fn request_stop(store: &Store) -> Result<()> {
+    update(store, |record| {
+        if record.state == State::Stopped {
+            bail!("foreman is already stopped");
+        }
+        record.state = State::Stopped;
+        record.paused_at = None;
+        store.record_decision(record, Action::Stopped, "stopped by user")
+    })
+}
+
+fn stop(store: &Store, config: &ForemanConfig) -> Result<String> {
+    request_stop(store)?;
+    let timeout = config.handover_timeout() + Duration::from_secs(config.boundary_poll_secs());
+    if !wait_for_loop(store, false, timeout)? {
+        bail!("foreman was told to stop but its loop is still running");
+    }
+    Ok("foreman stopped".to_string())
+}
+
+fn status(store: &Store, repo: &Path) -> Result<String> {
+    let Some(record) = store.load()? else {
+        return Ok(format!("foreman: never started for {}", repo.display()));
+    };
+    let mut state = record.state.to_string();
+    if let Some(paused_at) = &record.paused_at {
+        state.push_str(&format!(" since {paused_at}"));
+    }
+    if record.state != State::Stopped && !store.loop_alive()? {
+        state.push_str(" (loop not running; run `workmux foreman start` to recover)");
+    }
+    let mut lines = vec![
+        format!("foreman: {state}"),
+        format!("objective: {}", record.objective),
+        format!("cycle: {}", record.cycle),
+    ];
+    if let Some(window) = &record.window {
+        lines.push(format!("window: {window}"));
+    }
+    lines.push(format!("state dir: {}", store.dir().display()));
+    lines.push("last decisions:".to_string());
+    let decisions = store.decisions()?;
+    let skipped = decisions.len().saturating_sub(STATUS_DECISIONS);
+    lines.extend(decisions.iter().skip(skipped).map(|d| {
+        format!(
+            "  {}  cycle {}  {}  {}",
+            d.time, d.cycle, d.action, d.reason
+        )
+    }));
+    Ok(lines.join("\n"))
+}
+
+#[cfg(test)]
+#[path = "foreman_tests.rs"]
+mod tests;
