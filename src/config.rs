@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use tracing::debug;
 
+use crate::command::foreman_window::{RunWindow, parse_clock};
 use crate::state::StateStore;
 use crate::util::{PROJECT_PLACEHOLDER, expand_project_placeholder};
 use crate::{cmd, git, nerdfont};
@@ -122,6 +123,9 @@ pub struct ForemanConfig {
     pub digest_at: Option<String>,
 
     #[serde(default)]
+    pub window: Option<RunWindow>,
+
+    #[serde(default)]
     pub max_orchestrators: Option<usize>,
 
     #[serde(default)]
@@ -136,11 +140,6 @@ pub struct ForemanConfig {
 
     #[serde(default)]
     pub breaker: BreakerConfig,
-}
-
-fn parse_clock(value: &str) -> Option<time::Time> {
-    let (hour, minute) = value.split_once(':')?;
-    time::Time::from_hms(hour.parse().ok()?, minute.parse().ok()?, 0).ok()
 }
 
 fn deserialize_digest_at<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -162,6 +161,10 @@ impl ForemanConfig {
                 .unwrap_or(DEFAULT_FOREMAN_DIGEST_AT),
         )
         .unwrap_or(time::Time::MIDNIGHT)
+    }
+
+    pub fn window(&self) -> RunWindow {
+        self.window.unwrap_or_default()
     }
 
     pub fn cycle_interval_secs(&self) -> u64 {
@@ -4811,7 +4814,8 @@ impl Config {
             ),
             None => self.foreman.max_orchestrators,
         };
-        // Global only: a repository must not choose what the unattended loop runs.
+        // Global only: a repository must not choose what the unattended loop runs, or when.
+        merged.foreman.window = self.foreman.window;
         merged.foreman.policy_command = self.foreman.policy_command;
         merged.foreman.policy_timeout_secs = project
             .foreman
@@ -9767,19 +9771,55 @@ orchestrator:
             .unwrap()
     }
 
+    fn assert_toggle_everywhere(
+        store: &crate::state::StateStore,
+        main: &std::path::Path,
+        linked: &std::path::Path,
+        enabled: bool,
+    ) {
+        super::set_codemaxxing_in(store, &linked.join("backend"), enabled).unwrap();
+        for checkout in [main, linked, &main.join("backend")] {
+            let (actual, source) = super::codemaxxing_enabled_in(store, checkout).unwrap();
+            assert_eq!(actual, enabled);
+            assert_eq!(source, Some(store.codemaxxing_path()));
+            assert_eq!(porcelain(checkout), "");
+        }
+    }
+
     #[test]
     fn codemaxxing_toggle_applies_to_every_worktree_and_leaves_git_clean() {
         let (_dir, main, linked, store) = codemaxxing_project("agent: claude\n");
 
-        for enabled in [true, false] {
-            super::set_codemaxxing_in(&store, &linked.join("backend"), enabled).unwrap();
-            for checkout in [&main, &linked, &main.join("backend")] {
-                let (actual, source) = super::codemaxxing_enabled_in(&store, checkout).unwrap();
-                assert_eq!(actual, enabled);
-                assert_eq!(source, Some(store.codemaxxing_path()));
-                assert_eq!(porcelain(checkout), "");
-            }
+        assert_toggle_everywhere(&store, &main, &linked, true);
+        assert_toggle_everywhere(&store, &main, &linked, false);
+    }
+
+    #[test]
+    fn local_codemaxxing_toggle_overrides_the_loaded_config() {
+        use crate::test_support::{ISOLATED_TEST_CANARY, is_isolated_child, run_isolated_test};
+        const NAME: &str = "config::tests::local_codemaxxing_toggle_overrides_the_loaded_config";
+        if !is_isolated_child(NAME) {
+            let home = tempfile::tempdir().unwrap();
+            let envs = [
+                ("HOME", home.path()),
+                ("XDG_CONFIG_HOME", home.path()),
+                ("XDG_STATE_HOME", home.path()),
+            ];
+            run_isolated_test(NAME, home.path(), &envs);
+            return;
         }
+        println!("{}", ISOLATED_TEST_CANARY);
+        let (_dir, _main, linked, _store) = codemaxxing_project("codemaxxing: true\n");
+        let loaded = || {
+            Config::load_with_location_from(&linked, None)
+                .unwrap()
+                .0
+                .is_codemaxxing()
+        };
+
+        assert!(loaded());
+        super::set_project_codemaxxing(&linked, false).unwrap();
+        assert!(!loaded());
     }
 
     #[test]
@@ -9951,6 +9991,23 @@ codemaxxing:
         ));
         assert_eq!(policy.foreman.policy_command(), "mine");
         assert_eq!(policy.foreman.policy_timeout().as_secs(), 60);
+    }
+
+    #[test]
+    fn foreman_window_defaults_to_nights_and_only_the_global_config_sets_it() {
+        let parse = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
+        let window = |global: &str, project: &str| {
+            let merged = parse(global).merge(parse(project));
+            merged.foreman.window().to_string()
+        };
+        let day = "foreman:\n  window: 09:00-17:00";
+        let always = "foreman:\n  window: always";
+
+        assert_eq!(window("{}", "{}"), "23:00-07:00");
+        assert_eq!(window(day, always), "09:00-17:00");
+        assert_eq!(window("{}", always), "23:00-07:00");
+        let error = serde_yaml::from_str::<Config>("foreman:\n  window: nights").unwrap_err();
+        assert!(error.to_string().contains("got 'nights'"), "{error}");
     }
 
     #[test]

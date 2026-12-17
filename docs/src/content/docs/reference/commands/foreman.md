@@ -34,6 +34,7 @@ If the loop crashes or its window is closed, `status` says the loop is not runni
 
 ```yaml
 foreman:
+  window: "23:00-07:00" # local time, or always; global config only
   max_orchestrators: 1 # 0 is a dry run
   cycle_interval: 10m # seconds, or a duration such as 90s, 10m, 1h
   boundary_poll: 1s # how often a sleeping loop looks for pause and stop
@@ -48,6 +49,14 @@ foreman:
 `start` records `cycle_interval` and `boundary_poll`, so a change to them applies at the next `start` of a loop that is not running. The loop reads `policy_command` and `policy_timeout` when its process starts.
 
 Dispatch uses the default harness, model and effort of `orchestrator`, always in codemaxxing mode.
+
+### Run window
+
+`window` (default `23:00-07:00`) is the local time of day in which cycles start. The start is inside the window and the end is not, and an end earlier than the start spans midnight. `always` turns the check off. Any other value, including equal start and end, is a config error that `start` shows.
+
+A cycle that comes due outside the window does not run the policy command. Foreman logs one `outside-window` line per gap and runs the cycle when the window opens. Orchestrators that are still working when the window closes keep running; their outcomes are handled in the next cycle inside the window. Meanwhile foreman checks them every `cycle_interval`, so that `workmux costs` records when they end. Only the start of a cycle is checked, so a dispatch from a policy command that started just before the window closed still happens.
+
+Only the global config sets `window`. The loop reads it when its process starts.
 
 ### Orchestrator cap
 
@@ -186,27 +195,28 @@ One directory per repository, under `$XDG_STATE_HOME/workmux/foreman/` (default 
 
 Replaced atomically on every change.
 
-| Field           | Type           | Description                                                                                              |
-| --------------- | -------------- | -------------------------------------------------------------------------------------------------------- |
-| `v`             | number         | Schema version, `1`                                                                                      |
-| `loop_id`       | string         | UUID, kept across restarts                                                                               |
-| `repo`          | string         | Main worktree path                                                                                       |
-| `objective`     | string         | From `--objective`                                                                                       |
-| `config`        | object         | `cycle_interval_secs`, `boundary_poll_secs`, taken by `start`; `max_orchestrators`, refreshed each cycle |
-| `cycle`         | number         | Cycles run so far                                                                                        |
-| `state`         | string         | `running`, `paused` or `stopped`                                                                         |
-| `paused_at`     | string or null | RFC 3339 time of the pause                                                                               |
-| `started_at`    | string         | RFC 3339 time of the first `start`                                                                       |
-| `updated_at`    | string         | RFC 3339 time of the last decision                                                                       |
-| `last_decision` | object or null | The last log line                                                                                        |
-| `window`        | object or null | `name`, `session`, `pane_id`                                                                             |
-| `policy_state`  | object         | Last state returned by the policy command                                                                |
-| `attempts`      | object         | Failed attempts per item id                                                                              |
-| `parked`        | array          | Parked item ids                                                                                          |
-| `in_flight`     | array          | `item`, `window`, `pane_id`, `started_at` per dispatched item                                            |
-| `paused_until`  | object or null | `until` and `reason` of a policy pause                                                                   |
-| `policy_errors` | number         | Policy errors in a row                                                                                   |
-| `breaker`       | object         | `failures`: reasons per item; `failure_streak`: failed attempts since the last merge or resume           |
+| Field                   | Type           | Description                                                                                              |
+| ----------------------- | -------------- | -------------------------------------------------------------------------------------------------------- |
+| `v`                     | number         | Schema version, `1`                                                                                      |
+| `loop_id`               | string         | UUID, kept across restarts                                                                               |
+| `repo`                  | string         | Main worktree path                                                                                       |
+| `objective`             | string         | From `--objective`                                                                                       |
+| `config`                | object         | `cycle_interval_secs`, `boundary_poll_secs`, taken by `start`; `max_orchestrators`, refreshed each cycle |
+| `cycle`                 | number         | Cycles run so far                                                                                        |
+| `state`                 | string         | `running`, `paused` or `stopped`                                                                         |
+| `paused_at`             | string or null | RFC 3339 time of the pause                                                                               |
+| `started_at`            | string         | RFC 3339 time of the first `start`                                                                       |
+| `updated_at`            | string         | RFC 3339 time of the last decision                                                                       |
+| `last_decision`         | object or null | The last log line                                                                                        |
+| `window`                | object or null | `name`, `session`, `pane_id`                                                                             |
+| `policy_state`          | object         | Last state returned by the policy command                                                                |
+| `attempts`              | object         | Failed attempts per item id                                                                              |
+| `parked`                | array          | Parked item ids                                                                                          |
+| `in_flight`             | array          | `item`, `window`, `pane_id`, `started_at` per dispatched item                                            |
+| `paused_until`          | object or null | `until` and `reason` of a policy pause                                                                   |
+| `logged_window_opening` | string or null | Local time the window opens, while it is closed                                                          |
+| `policy_errors`         | number         | Policy errors in a row                                                                                   |
+| `breaker`               | object         | `failures`: reasons per item; `failure_streak`: failed attempts since the last merge or resume           |
 
 `state` does not say whether the process is alive; the loop holds a lock on `loop.lock` in the same directory for as long as it runs.
 
@@ -234,4 +244,4 @@ Append-only, one JSON object per line. Each cycle adds one line (and a `paused` 
 | `item`   | [Item id](#item-ids) or `null`       |
 | `reason` | Short text                           |
 
-Actions: `start` (also used by `resume`), `tick`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `revived`, `paused`, `stopped`. This version writes `start`, `dispatch`, `idle`, `pause_until`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `paused` and `stopped`; older logs also contain `tick`.
+Actions: `start` (also used by `resume`), `tick`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `revived`, `paused`, `stopped`. This version writes `start`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `paused` and `stopped`; older logs also contain `tick`.
