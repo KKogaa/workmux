@@ -883,3 +883,7 @@ pub fn sleeping(pause: &PolicyPause) -> bool {
     OffsetDateTime::parse(&pause.until, &Rfc3339)
         .is_ok_and(|until| OffsetDateTime::now_utc() < until)
 }
+
+#[cfg(test)]
+#[path = "foreman_policy_tests.rs"]
+mod tests;
