@@ -209,28 +209,28 @@ One directory per repository, under `$XDG_STATE_HOME/workmux/foreman/` (default 
 
 Replaced atomically on every change.
 
-| Field                   | Type           | Description                                                                                              |
-| ----------------------- | -------------- | -------------------------------------------------------------------------------------------------------- |
-| `v`                     | number         | Schema version, `1`                                                                                      |
-| `loop_id`               | string         | UUID, kept across restarts                                                                               |
-| `repo`                  | string         | Main worktree path                                                                                       |
-| `objective`             | string         | From `--objective`                                                                                       |
-| `config`                | object         | `cycle_interval_secs`, `boundary_poll_secs`, taken by `start`; `max_orchestrators`, refreshed each cycle |
-| `cycle`                 | number         | Cycles run so far                                                                                        |
-| `state`                 | string         | `running`, `paused` or `stopped`                                                                         |
-| `paused_at`             | string or null | RFC 3339 time of the pause                                                                               |
-| `started_at`            | string         | RFC 3339 time of the first `start`                                                                       |
-| `updated_at`            | string         | RFC 3339 time of the last decision                                                                       |
-| `last_decision`         | object or null | The last log line                                                                                        |
-| `window`                | object or null | `name`, `session`, `pane_id`                                                                             |
-| `policy_state`          | object         | Last state returned by the policy command                                                                |
-| `attempts`              | object         | Failed attempts per item id                                                                              |
-| `parked`                | array          | Parked item ids                                                                                          |
-| `in_flight`             | array          | `item`, `window`, `pane_id`, `started_at` per dispatched item                                            |
-| `paused_until`          | object or null | `until` and `reason` of a policy pause                                                                   |
-| `logged_window_opening` | string or null | Local time the window opens, while it is closed                                                          |
-| `policy_errors`         | number         | Policy errors in a row                                                                                   |
-| `breaker`               | object         | `failures`: reasons per item; `failure_streak`: failed attempts since the last merge or resume           |
+| Field                   | Type           | Description                                                                                                                                                                              |
+| ----------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v`                     | number         | Schema version, `1`                                                                                                                                                                      |
+| `loop_id`               | string         | UUID, kept across restarts                                                                                                                                                               |
+| `repo`                  | string         | Main worktree path                                                                                                                                                                       |
+| `objective`             | string         | From `--objective`                                                                                                                                                                       |
+| `config`                | object         | `cycle_interval_secs`, `boundary_poll_secs`, taken by `start`; `max_orchestrators`, refreshed each cycle                                                                                 |
+| `cycle`                 | number         | Cycles run so far                                                                                                                                                                        |
+| `state`                 | string         | `running`, `paused` or `stopped`                                                                                                                                                         |
+| `paused_at`             | string or null | RFC 3339 time of the pause                                                                                                                                                               |
+| `started_at`            | string         | RFC 3339 time of the first `start`                                                                                                                                                       |
+| `updated_at`            | string         | RFC 3339 time of the last decision                                                                                                                                                       |
+| `last_decision`         | object or null | The last log line                                                                                                                                                                        |
+| `window`                | object or null | `name`, `session`, `pane_id`                                                                                                                                                             |
+| `policy_state`          | object         | Last state returned by the policy command                                                                                                                                                |
+| `attempts`              | object         | Failed attempts per item id                                                                                                                                                              |
+| `parked`                | array          | Parked item ids                                                                                                                                                                          |
+| `in_flight`             | array          | `item`, `window`, `pane_id`, `started_at` per dispatched item, and `restored_at`: set when `workmux resurrect` restores an orchestrator, so a later death on the new server counts again |
+| `paused_until`          | object or null | `until` and `reason` of a policy pause                                                                                                                                                   |
+| `logged_window_opening` | string or null | Local time the window opens, while it is closed                                                                                                                                          |
+| `policy_errors`         | number         | Policy errors in a row                                                                                                                                                                   |
+| `breaker`               | object         | `failures`: reasons per item; `failure_streak`: failed attempts since the last merge or resume                                                                                           |
 
 `state` does not say whether the process is alive; the loop holds a lock on `loop.lock` in the same directory for as long as it runs.
 
