@@ -7,12 +7,13 @@ use tempfile::TempDir;
 use time::{Date, Month, PrimitiveDateTime};
 
 use super::*;
-use crate::command::foreman_policy::{Host, Launched, OrchestratorState, Running};
+use crate::command::foreman_policy::{Host, Idle, Launched, OrchestratorState, Running};
 use crate::command::foreman_store::{Decision, InFlight, Lock, PolicyPause};
 use crate::command::foreman_window::RunWindow;
 
 const HOUR: u64 = 3600;
 const FAST: Duration = Duration::from_millis(5);
+const IDLE_AFTER: Duration = Duration::from_secs(30 * 60);
 const IDLE: &str = r#"{"v":1,"action":"idle","reason":"backlog empty"}"#;
 
 /// A multiplexer that launches nothing and remembers the prompts it was given.
@@ -27,12 +28,23 @@ struct FakeHost {
     running: Mutex<Vec<Running>>,
     cap: Option<usize>,
     unreadable_cap: bool,
+    gone: Mutex<Vec<String>>,
+    /// Launched orchestrators stay on their shell, so `running` omits them.
+    slow_start: bool,
+    idle: Mutex<Vec<(u64, Idle)>>,
+    prune_after: Option<u64>,
+    closed: Mutex<Vec<String>>,
+    linked: Mutex<Vec<Option<String>>>,
+    relinked: Mutex<Vec<(String, String)>>,
 }
 
 impl Host for FakeHost {
-    fn state(&self, _: &InFlight) -> Result<OrchestratorState> {
+    fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState> {
         if let Some(store) = &self.pauses {
             pause(store)?;
+        }
+        if self.gone.lock().unwrap().contains(&orchestrator.pane_id) {
+            return Ok(OrchestratorState::Gone);
         }
         Ok(if self.done {
             OrchestratorState::Done
@@ -61,12 +73,36 @@ impl Host for FakeHost {
             .unwrap_or(ForemanConfig::default().max_orchestrators()))
     }
 
+    fn idle(&self, secs: u64) -> Result<Vec<Idle>> {
+        Ok(self
+            .idle
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(age, _)| *age >= secs)
+            .map(|(_, idle)| idle.clone())
+            .collect())
+    }
+
+    fn prune_after(&self) -> Option<u64> {
+        self.prune_after
+    }
+
+    fn relink(&self, pane_id: &str, orchestrator_id: &str) -> Result<()> {
+        self.relinked
+            .lock()
+            .unwrap()
+            .push((pane_id.to_string(), orchestrator_id.to_string()));
+        Ok(())
+    }
+
     fn dispatch(
         &self,
         cycle: u64,
         _: &Path,
         loop_id: &str,
         prompt_file: &Path,
+        orchestrator_id: Option<&str>,
     ) -> Result<Launched> {
         if self.fails {
             bail!("no harness");
@@ -75,17 +111,30 @@ impl Host for FakeHost {
             .lock()
             .unwrap()
             .push(fs::read_to_string(prompt_file)?);
-        self.running.lock().unwrap().push(running(
-            &format!("orchestrator-foreman-{cycle}"),
-            Some(loop_id),
-        ));
+        self.linked
+            .lock()
+            .unwrap()
+            .push(orchestrator_id.map(String::from));
+        let window = format!("orchestrator-foreman-{cycle}");
+        let pane_id = format!("%{cycle}");
+        if !self.slow_start {
+            self.running.lock().unwrap().push(Running {
+                pane_id: pane_id.clone(),
+                ..running(&window, Some(loop_id))
+            });
+        }
         Ok(Launched {
-            window: format!("orchestrator-foreman-{cycle}"),
-            pane_id: "%9".to_string(),
+            window,
+            pane_id,
+            orchestrator_id: Some(orchestrator_id.map_or(format!("orch-{cycle}"), String::from)),
         })
     }
 
     fn close(&self, orchestrator: &InFlight, _: &str) -> Result<()> {
+        self.closed
+            .lock()
+            .unwrap()
+            .push(orchestrator.window.clone());
         self.running
             .lock()
             .unwrap()
@@ -97,6 +146,7 @@ impl Host for FakeHost {
 fn running(window: &str, loop_id: Option<&str>) -> Running {
     Running {
         window: window.to_string(),
+        pane_id: "%0".to_string(),
         loop_id: loop_id.map(String::from),
         state: OrchestratorState::Running,
     }
@@ -139,6 +189,7 @@ fn night_boundary(store: &Store, at: PrimitiveDateTime, command: &str, host: &Fa
         breaker: Default::default(),
         host,
         poll: FAST,
+        idle_after: IDLE_AFTER,
         window: ForemanConfig::default().window(),
         clock: &move || at,
     };
@@ -155,6 +206,7 @@ fn run_cycle(store: &Store, command: &str, host: &FakeHost) -> Duration {
         breaker: Default::default(),
         host,
         poll: FAST,
+        idle_after: IDLE_AFTER,
         window: RunWindow::Always,
         clock: &noon,
     };
@@ -240,6 +292,7 @@ fn start_loop(store: &Store) -> JoinHandle<Result<()>> {
                     breaker: Default::default(),
                     host: &FakeHost::default(),
                     poll: FAST,
+                    idle_after: IDLE_AFTER,
                     window: RunWindow::Always,
                     clock: &noon,
                 };
@@ -536,7 +589,7 @@ fn dispatch_starts_an_orchestrator_and_records_the_item() {
     let flight = record(&store).in_flight.remove(0);
     assert_eq!(
         (flight.item.as_str(), flight.pane_id.as_str()),
-        ("o/r#1", "%9")
+        ("o/r#1", "%1")
     );
     let decision = last(&store);
     assert_eq!(decision.action, Action::Dispatch);
@@ -604,7 +657,7 @@ fn only_this_loops_orchestrators_count_and_the_policy_sees_the_others() {
 }
 
 #[test]
-fn a_merged_item_holds_its_slot_while_its_orchestrator_runs() {
+fn a_merged_item_frees_its_slot() {
     let (_dir, store, _alive) = started();
     let host = FakeHost::default();
     run_cycle(&store, &dispatch("o/r#1"), &host);
@@ -613,8 +666,8 @@ fn a_merged_item_holds_its_slot_while_its_orchestrator_runs() {
 
     run_cycle(&store, &answering(merged), &host);
 
-    assert_eq!(last(&store).action, Action::AtCap);
-    assert!(record(&store).in_flight.is_empty());
+    assert_eq!(last(&store).action, Action::Dispatch);
+    assert_eq!(record(&store).in_flight[0].item, "o/r#2");
 }
 
 #[test]
@@ -774,6 +827,7 @@ fn an_elapsed_policy_pause_makes_the_cycle_due() {
         breaker: Default::default(),
         host: &FakeHost::default(),
         poll: FAST,
+        idle_after: IDLE_AFTER,
         window: RunWindow::Always,
         clock: &noon,
     };
@@ -908,6 +962,7 @@ fn a_slow_policy_is_killed_and_logged() {
         breaker: Default::default(),
         host: &FakeHost::default(),
         poll: FAST,
+        idle_after: IDLE_AFTER,
         window: RunWindow::Always,
         clock: &noon,
     };
@@ -1179,6 +1234,7 @@ fn a_cycle_held_by_the_window_runs_when_it_opens() {
                 breaker: Default::default(),
                 host: &FakeHost::default(),
                 poll: FAST,
+                idle_after: IDLE_AFTER,
                 window: ForemanConfig::default().window(),
                 clock: &|| match open.load(Ordering::SeqCst) {
                     true => local(1, 23, 0),
@@ -1247,4 +1303,245 @@ fn a_closed_window_still_checks_the_orchestrators() {
     ));
 
     assert_eq!(record(&store).state, State::Paused);
+}
+
+const WINDOW_1: &str = "orchestrator-foreman-1";
+
+fn in_flight() -> (TempDir, Store, Lock, FakeHost) {
+    let (dir, store, alive) = started();
+    let host = FakeHost::default();
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+    (dir, store, alive, host)
+}
+
+fn die(host: &FakeHost, store: &Store) {
+    let pane = record(store).in_flight[0].pane_id.clone();
+    host.gone.lock().unwrap().push(pane);
+    host.running.lock().unwrap().clear();
+}
+
+fn idle_for(secs: u64, window: &str, loop_id: Option<&str>) -> (u64, Idle) {
+    let idle = Idle {
+        window: window.to_string(),
+        pane_id: "%1".to_string(),
+        loop_id: loop_id.map(String::from),
+    };
+    (secs, idle)
+}
+
+fn idle(host: &FakeHost, store: &Store, secs: u64) {
+    let loop_id = record(store).loop_id;
+    host.idle
+        .lock()
+        .unwrap()
+        .push(idle_for(secs, WINDOW_1, Some(&loop_id)));
+}
+
+#[test]
+fn a_dead_orchestrator_is_revived_with_a_resume_note() {
+    let (_dir, store, _alive, host) = in_flight();
+    die(&host, &store);
+
+    run_cycle(&store, &answering(IDLE), &host);
+
+    let prompts = host.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1].contains("You are resuming o/r#1"),
+        "{}",
+        prompts[1]
+    );
+    assert!(prompts[1].contains("do o/r#1"), "{}", prompts[1]);
+    let record = record(&store);
+    assert_eq!(record.in_flight[0].pane_id, "%2");
+    assert_eq!(record.attempts["o/r#1"], 1);
+    assert_eq!(record.breaker.failure_streak, 1);
+    assert_eq!(host.linked.lock().unwrap()[1].as_deref(), Some("orch-1"));
+    assert!(actions(&store).contains(&Action::Revived));
+}
+
+#[test]
+fn a_second_death_parks_the_item_instead_of_reviving_it() {
+    let (_dir, store, _alive, host) = in_flight();
+    die(&host, &store);
+    run_cycle(&store, &answering(IDLE), &host);
+    die(&host, &store);
+
+    run_cycle(&store, &answering(IDLE), &host);
+    run_cycle(&store, &answering(IDLE), &host);
+
+    assert_eq!(host.prompts.lock().unwrap().len(), 2);
+    assert_eq!(record(&store).parked, ["o/r#1"]);
+    assert_eq!(record(&store).attempts["o/r#1"], 2);
+}
+
+#[test]
+fn a_death_is_counted_once_while_the_replacement_waits_for_the_cap() {
+    let (_dir, store, _alive, mut host) = in_flight();
+    die(&host, &store);
+    host.cap = Some(0);
+
+    run_cycle(&store, &answering(IDLE), &host);
+    run_cycle(&store, &answering(IDLE), &host);
+    assert_eq!(record(&store).attempts["o/r#1"], 1);
+    assert_eq!(host.prompts.lock().unwrap().len(), 1);
+
+    host.cap = None;
+    run_cycle(&store, &answering(IDLE), &host);
+
+    assert_eq!(record(&store).attempts["o/r#1"], 1);
+    assert_eq!(host.prompts.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_dead_orchestrator_is_not_revived_without_a_go_ahead() {
+    let pause = r#"{"v":1,"action":"pause_until","until":"2999-01-01T00:00:00Z","reason":"quota"}"#;
+    for command in [answering(pause), "exit 1".to_string()] {
+        let (_dir, store, _alive, host) = in_flight();
+        die(&host, &store);
+
+        run_cycle(&store, &command, &host);
+
+        assert_eq!(host.prompts.lock().unwrap().len(), 1, "{command}");
+    }
+}
+
+#[test]
+fn an_orchestrator_restored_in_another_pane_is_adopted() {
+    let (_dir, store, _alive, host) = in_flight();
+    die(&host, &store);
+    let loop_id = record(&store).loop_id;
+    host.running.lock().unwrap().push(Running {
+        pane_id: "%40".to_string(),
+        ..running(WINDOW_1, Some(&loop_id))
+    });
+
+    run_cycle(&store, &answering(IDLE), &host);
+
+    assert_eq!(record(&store).in_flight[0].pane_id, "%40");
+    assert_eq!(
+        *host.relinked.lock().unwrap(),
+        [("%40".to_string(), "orch-1".to_string())]
+    );
+    assert!(record(&store).attempts.is_empty());
+    assert_eq!(host.prompts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn an_orchestrator_idle_for_too_long_is_killed_as_a_failed_attempt() {
+    let pause = r#"{"v":1,"action":"pause_until","until":"2999-01-01T00:00:00Z","reason":"quota"}"#;
+    for command in [answering(IDLE), answering(pause)] {
+        let (_dir, store, _alive, host) = in_flight();
+        idle(&host, &store, IDLE_AFTER.as_secs());
+
+        run_cycle(&store, &command, &host);
+
+        assert_eq!(*host.closed.lock().unwrap(), [WINDOW_1], "{command}");
+        let record = record(&store);
+        assert!(record.in_flight.is_empty());
+        assert_eq!(record.breaker.failures["o/r#1"], ["idle"]);
+        assert!(actions(&store).contains(&Action::Killed));
+        assert_eq!(*host.released.lock().unwrap(), ["o/r#1"]);
+    }
+}
+
+#[test]
+fn an_orchestrator_idle_for_less_is_left_alone() {
+    let (_dir, store, _alive, host) = in_flight();
+    idle(&host, &store, IDLE_AFTER.as_secs() - 1);
+
+    run_cycle(&store, &answering(IDLE), &host);
+
+    assert!(host.closed.lock().unwrap().is_empty());
+    assert_eq!(record(&store).in_flight.len(), 1);
+}
+
+#[test]
+fn a_merged_item_closes_its_orchestrator_and_is_cleared() {
+    let (_dir, store, _alive, host) = in_flight();
+    idle(&host, &store, IDLE_AFTER.as_secs());
+
+    run_cycle(&store, &outcomes(&[("o/r#1", "merged", "done")]), &host);
+
+    assert_eq!(*host.closed.lock().unwrap(), [WINDOW_1]);
+    assert!(record(&store).in_flight.is_empty());
+    assert!(record(&store).attempts.is_empty());
+}
+
+#[test]
+fn leftovers_are_pruned_without_a_dashboard() {
+    let (_dir, store, _alive) = started();
+    let loop_id = record(&store).loop_id;
+    let host = FakeHost {
+        prune_after: Some(HOUR),
+        ..FakeHost::default()
+    };
+    host.idle.lock().unwrap().extend([
+        idle_for(HOUR, "orchestrator-foreman-old", Some(&loop_id)),
+        idle_for(HOUR - 1, "orchestrator-foreman-recent", Some(&loop_id)),
+    ]);
+
+    run_cycle(&store, &answering(IDLE), &host);
+
+    assert_eq!(*host.closed.lock().unwrap(), ["orchestrator-foreman-old"]);
+    assert!(record(&store).attempts.is_empty());
+}
+
+#[test]
+fn orchestrators_foreman_did_not_start_are_never_touched() {
+    let (_dir, store, _alive, mut host) = in_flight();
+    host.prune_after = Some(HOUR);
+    host.idle.lock().unwrap().extend([
+        idle_for(10 * HOUR, "orchestrator", None),
+        idle_for(10 * HOUR, "orchestrator-2", Some("another loop")),
+        idle_for(10 * HOUR, WINDOW_1, None),
+    ]);
+
+    run_cycle(&store, &answering(IDLE), &host);
+
+    assert!(host.closed.lock().unwrap().is_empty());
+    assert_eq!(record(&store).in_flight.len(), 1);
+    assert_eq!(host.prompts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn an_item_that_may_be_merged_already_is_not_killed_as_idle() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    assert!(night_boundary(
+        &store,
+        local(2, 2, 0),
+        &dispatch("o/r#1"),
+        &host
+    ));
+    let loop_id = record(&store).loop_id;
+    host.idle.lock().unwrap().push(idle_for(
+        IDLE_AFTER.as_secs(),
+        &record(&store).in_flight[0].window,
+        Some(&loop_id),
+    ));
+
+    assert!(!night_boundary(
+        &store,
+        local(2, 7, 0),
+        &answering(IDLE),
+        &host
+    ));
+    run_cycle(&store, "exit 1", &host);
+
+    assert!(host.closed.lock().unwrap().is_empty());
+    assert_eq!(record(&store).in_flight.len(), 1);
+    assert!(record(&store).attempts.is_empty());
+}
+
+#[test]
+fn an_orchestrator_still_starting_holds_its_slot() {
+    let (_dir, store, _alive, mut host) = in_flight();
+    host.slow_start = true;
+    die(&host, &store);
+
+    run_cycle(&store, &dispatch("o/r#2"), &host);
+
+    assert_eq!(last(&store).action, Action::AtCap);
+    assert_eq!(host.prompts.lock().unwrap().len(), 2);
 }

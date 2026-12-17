@@ -1,0 +1,195 @@
+use anyhow::{Context, Result};
+
+use crate::command::foreman_breaker;
+use crate::command::foreman_policy::{Cycle, Idle, OrchestratorState, log};
+use crate::command::foreman_store::{Action, InFlight, Record, State, Store, now};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tend {
+    /// The policy was not asked, so an item in flight may be merged already.
+    PruneOnly,
+    KillIdle,
+    KillIdleAndRevive,
+}
+
+impl Cycle<'_> {
+    pub fn repoint_restored(&self, record: &mut Record) -> Result<()> {
+        let running = self.host.running()?;
+        let loop_id = record.loop_id.clone();
+        for flight in &mut record.in_flight {
+            let Some(live) = running.iter().find(|live| {
+                live.window == flight.window && live.loop_id.as_deref() == Some(loop_id.as_str())
+            }) else {
+                continue;
+            };
+            if live.pane_id != flight.pane_id && self.host.state(flight)? == OrchestratorState::Gone
+            {
+                if let Some(id) = &flight.orchestrator_id {
+                    self.host.relink(&live.pane_id, id)?;
+                }
+                flight.pane_id = live.pane_id.clone();
+                flight.death_counted = false;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn tend(&self, store: &Store, record: &mut Record, tend: Tend) -> Result<()> {
+        if tend != Tend::PruneOnly
+            && let Err(error) = self.kill_idle(store, record)
+        {
+            tracing::warn!(%error, "failed to kill idle foreman orchestrators");
+        }
+        if let Err(error) = self.prune(record) {
+            tracing::warn!(%error, "failed to prune foreman orchestrators");
+        }
+        foreman_breaker::trip(store, record, &self.breaker)?;
+        if tend == Tend::KillIdleAndRevive {
+            for flight in record.in_flight.clone() {
+                self.revive(store, record, &flight)?;
+            }
+        }
+        store.save(record)
+    }
+
+    fn kill_idle(&self, store: &Store, record: &mut Record) -> Result<()> {
+        let idle = self.host.idle(self.idle_after.as_secs())?;
+        let stuck: Vec<InFlight> = record
+            .in_flight
+            .iter()
+            .filter(|flight| !foreman_breaker::is_parked(record, &flight.item))
+            .filter(|flight| idle.iter().any(|idle| is_idle_flight(record, flight, idle)))
+            .cloned()
+            .collect();
+        for flight in stuck {
+            self.host.close(&flight, &record.loop_id)?;
+            self.host.release(&flight);
+            record.in_flight.retain(|other| other != &flight);
+            foreman_breaker::failed(record, &flight.item, "idle");
+            log(store, record, Action::Killed, Some(flight.item), "idle")?;
+        }
+        Ok(())
+    }
+
+    fn prune(&self, record: &Record) -> Result<()> {
+        let Some(prune_after) = self.host.prune_after() else {
+            return Ok(());
+        };
+        let leftovers = self.host.idle(prune_after)?.into_iter().filter(|idle| {
+            idle.loop_id.as_deref() == Some(record.loop_id.as_str())
+                && !record.in_flight.iter().any(|flight| {
+                    flight.window == idle.window
+                        && !foreman_breaker::is_parked(record, &flight.item)
+                })
+        });
+        for idle in leftovers {
+            let orchestrator = InFlight {
+                window: idle.window,
+                pane_id: idle.pane_id,
+                ..InFlight::default()
+            };
+            self.host.close(&orchestrator, &record.loop_id)?;
+        }
+        Ok(())
+    }
+
+    fn revive(&self, store: &Store, record: &mut Record, flight: &InFlight) -> Result<()> {
+        let item = flight.item.clone();
+        if record.state != State::Running || foreman_breaker::is_parked(record, &item) {
+            return Ok(());
+        }
+        match self.host.state(flight) {
+            Ok(OrchestratorState::Gone) => {}
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                tracing::warn!(item, %error, "failed to check the foreman orchestrator");
+                return Ok(());
+            }
+        }
+        let Some(position) = record.in_flight.iter().position(|other| other == flight) else {
+            return Ok(());
+        };
+        if !flight.death_counted {
+            record.in_flight[position].death_counted = true;
+            foreman_breaker::failed(record, &item, "orchestrator gone");
+            foreman_breaker::trip(store, record, &self.breaker)?;
+        }
+        if let Err(error) = self.host.close(flight, &record.loop_id) {
+            tracing::warn!(item, %error, "failed to close the dead foreman orchestrator");
+            return store.save(record);
+        }
+        if record.state != State::Running
+            || foreman_breaker::parks_instead_of_dispatch(store, record, &self.breaker, &item)?
+        {
+            return store.save(record);
+        }
+        match self.held_by_cap(record) {
+            Ok(None) => {}
+            Ok(Some(_)) => return store.save(record),
+            Err(error) => {
+                tracing::warn!(item, %error, "failed to check the foreman cap");
+                return store.save(record);
+            }
+        }
+        store.save(record)?;
+        let launched =
+            write_resume_prompt(store, record.cycle, position, flight).and_then(|prompt_file| {
+                self.host.dispatch(
+                    record.cycle,
+                    &record.repo,
+                    &record.loop_id,
+                    &prompt_file,
+                    flight.orchestrator_id.as_deref(),
+                )
+            });
+        match launched {
+            Ok(launched) => {
+                let started_at = now()?;
+                let revived = &mut record.in_flight[position];
+                revived.window = launched.window;
+                revived.pane_id = launched.pane_id;
+                revived.orchestrator_id = launched.orchestrator_id;
+                revived.started_at = started_at;
+                revived.launched_cycle = record.cycle;
+                revived.death_counted = false;
+                log(
+                    store,
+                    record,
+                    Action::Revived,
+                    Some(item),
+                    "orchestrator gone",
+                )
+            }
+            Err(error) => {
+                let logged = format!("revive failed: {error:#}");
+                log(store, record, Action::Idle, Some(item), &logged)
+            }
+        }
+    }
+}
+
+fn is_idle_flight(record: &Record, flight: &InFlight, idle: &Idle) -> bool {
+    idle.window == flight.window && idle.loop_id.as_deref() == Some(record.loop_id.as_str())
+}
+
+fn write_resume_prompt(
+    store: &Store,
+    cycle: u64,
+    position: usize,
+    flight: &InFlight,
+) -> Result<std::path::PathBuf> {
+    let original = match &flight.prompt_file {
+        Some(file) => std::fs::read_to_string(file)
+            .with_context(|| format!("Failed to read {}", file.display()))?,
+        None => String::new(),
+    };
+    let prompt = format!(
+        "You are resuming {}: the orchestrator that had it stopped before finishing. \
+         Its workers keep running, so check `workmux status`, the branches and the pull \
+         requests before you start anything new.\n\n{original}",
+        flight.item
+    );
+    let file = store.dir().join(format!("revive-{cycle}-{position}.md"));
+    std::fs::write(&file, prompt).with_context(|| format!("Failed to write {}", file.display()))?;
+    Ok(file)
+}

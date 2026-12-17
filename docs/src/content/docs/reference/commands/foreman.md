@@ -39,6 +39,7 @@ foreman:
   cycle_interval: 10m # seconds, or a duration such as 90s, 10m, 1h
   boundary_poll: 1s # how often a sleeping loop looks for pause and stop
   handover_timeout: 10s # how long start and stop wait for the loop process
+  idle_after: 30m # an orchestrator idle this long with its item not merged is killed
   policy_command: fleet-route foreman-cycle # run with `sh -c` in the repository; global config only
   policy_timeout: 5m # the command is killed after this long
   breaker:
@@ -46,7 +47,7 @@ foreman:
     loop_failures: 3 # failed attempts in a row, with no merge, before foreman pauses
 ```
 
-`start` records `cycle_interval` and `boundary_poll`, so a change to them applies at the next `start` of a loop that is not running. The loop reads `policy_command` and `policy_timeout` when its process starts.
+`start` records `cycle_interval` and `boundary_poll`, so a change to them applies at the next `start` of a loop that is not running. The loop reads `policy_command`, `policy_timeout` and `idle_after` when its process starts.
 
 Dispatch uses the default harness, model and effort of `orchestrator`, always in codemaxxing mode.
 
@@ -62,9 +63,20 @@ Only the global config sets `window`. The loop reads it when its process starts.
 
 `max_orchestrators` (default 1) caps the orchestrators this loop runs at once. A project's `.workmux.yaml` can lower the global value but not raise it. The loop reads it every cycle, so a change needs no restart.
 
-Only orchestrators the loop started count, and their tmux window carries `@workmux_foreman_loop` with the loop id. One counts for as long as its agent runs, also after its turn ended or its item merged: close it with `workmux orchestrator kill <name>` to free the slot. Lowering the cap kills nothing.
+Only orchestrators the loop started count, and their tmux window carries `@workmux_foreman_loop` with the loop id. One counts for as long as its agent runs, also after its turn ended, until [foreman closes it](#orchestrator-lifecycle). Lowering the cap kills nothing.
 
 At the cap, a `dispatch` answer is logged as `at-cap` and nothing is spawned; the item is not recorded as in flight. With `max_orchestrators: 0` the policy still runs, and each `dispatch` answer is logged as `would-dispatch` with its item and reason.
+
+### Orchestrator lifecycle
+
+Each cycle also looks after the orchestrators the loop started, with no dashboard open. It never revives or kills any other. Their workers keep running in every case.
+
+- **Merged**: when the policy reports an item as merged, its orchestrator is closed and the item cleared. One reported as `failed` is closed too, once its turn ended.
+- **Gone**: when the window of an item in flight is closed or its agent exited, a new orchestrator starts on the same item with a note that it is resuming. This logs `revived` and counts one failed attempt. Parked items are not revived, and nothing is started during a `pause_until`, after a policy error or outside the run window. Leftovers are still pruned then.
+- **Idle**: an orchestrator whose item is not merged and that has been idle for `idle_after` (default `30m`) is killed. This logs `killed` and counts one failed attempt with reason `idle`. It happens only in a cycle where the policy answered, since a merge is learned from its answer. An orchestrator with a busy worker, or in the focused pane, is not idle.
+- **Leftovers**: other orchestrators of the loop, such as parked ones, are closed once idle for [`orchestrator.prune_after`](/reference/commands/orchestrator/).
+
+`workmux resurrect` keeps the loop's mark on the orchestrators it restores.
 
 ## Circuit breaker
 
@@ -244,4 +256,4 @@ Append-only, one JSON object per line. Each cycle adds one line (and a `paused` 
 | `item`   | [Item id](#item-ids) or `null`       |
 | `reason` | Short text                           |
 
-Actions: `start` (also used by `resume`), `tick`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `revived`, `paused`, `stopped`. This version writes `start`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `paused` and `stopped`; older logs also contain `tick`.
+Actions: `start` (also used by `resume`), `tick`, `dispatch`, `idle`, `pause_until`, `outside-window`, `at-cap`, `would-dispatch`, `policy-error`, `parked`, `revived`, `killed`, `paused`, `stopped`. This version writes all of them but `tick`; older logs also contain `tick`.

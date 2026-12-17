@@ -59,6 +59,8 @@ pub enum Action {
     Parked,
     #[serde(rename = "revived")]
     Revived,
+    #[serde(rename = "killed")]
+    Killed,
     #[serde(rename = "paused")]
     Paused,
     #[serde(rename = "stopped")]
@@ -109,12 +111,20 @@ impl std::fmt::Display for Window {
 }
 
 /// An item with an orchestrator working on it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InFlight {
     pub item: String,
     pub window: String,
     pub pane_id: String,
     pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub death_counted: bool,
+    #[serde(default)]
+    pub launched_cycle: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

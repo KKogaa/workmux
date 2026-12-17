@@ -50,7 +50,7 @@ In `workmux dashboard`, `X` on an orchestrator's row does the same after asking.
 
 An orchestrator whose turn ended shows as **idle** (`status_icons.idle`, default 💤) instead of done in the dashboard, the sidebar and the `workmux status` table. Its stored status stays `done`, so `workmux status --json`, `workmux wait` and the tmux window icon are unchanged.
 
-While a dashboard is open, an orchestrator that has been idle for `orchestrator.prune_after` (default `1h`) is killed the same way. Idle time counts from the latest status change of the orchestrator or any of its agents. An orchestrator is never pruned while it is working, waiting or check, while one of its agents is working or waiting, while its pane is the active one, or before it has reported a status. A `check` agent in the same window also protects it. Nothing is pruned when no dashboard is open, or on a backend that cannot link agents to their orchestrator (only tmux can).
+While a dashboard is open, an orchestrator that has been idle for `orchestrator.prune_after` (default `1h`) is killed the same way. Idle time counts from the latest status change of the orchestrator or any of its agents. An orchestrator is never pruned while it is working, waiting or check, while one of its agents is working or waiting, while its pane is the active one, or before it has reported a status. A `check` agent in the same window also protects it. Without a dashboard only the [foreman](/reference/commands/foreman/#orchestrator-lifecycle) prunes, and only the orchestrators it started. Nothing is pruned on a backend that cannot link agents to their orchestrator (only tmux can).
 
 ```yaml
 # ~/.config/workmux/config.yaml

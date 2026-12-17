@@ -59,6 +59,7 @@ pub const DEFAULT_FOREMAN_CYCLE_INTERVAL_SECS: u64 = 10 * 60;
 pub const DEFAULT_FOREMAN_BOUNDARY_POLL_SECS: u64 = 1;
 pub const DEFAULT_FOREMAN_HANDOVER_TIMEOUT_SECS: u64 = 10;
 pub const DEFAULT_FOREMAN_MAX_ORCHESTRATORS: usize = 1;
+pub const DEFAULT_FOREMAN_IDLE_AFTER_SECS: u64 = 30 * 60;
 pub const DEFAULT_FOREMAN_DIGEST_AT: &str = "07:30";
 pub const DEFAULT_FOREMAN_POLICY_COMMAND: &str = "fleet-route foreman-cycle";
 pub const DEFAULT_FOREMAN_POLICY_TIMEOUT_SECS: u64 = 5 * 60;
@@ -119,6 +120,13 @@ pub struct ForemanConfig {
     )]
     pub handover_timeout_secs: Option<u64>,
 
+    #[serde(
+        default,
+        rename = "idle_after",
+        deserialize_with = "deserialize_foreman_duration"
+    )]
+    pub idle_after_secs: Option<u64>,
+
     #[serde(default, deserialize_with = "deserialize_digest_at")]
     pub digest_at: Option<String>,
 
@@ -175,6 +183,13 @@ impl ForemanConfig {
     pub fn boundary_poll_secs(&self) -> u64 {
         self.boundary_poll_secs
             .unwrap_or(DEFAULT_FOREMAN_BOUNDARY_POLL_SECS)
+    }
+
+    pub fn idle_after(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(
+            self.idle_after_secs
+                .unwrap_or(DEFAULT_FOREMAN_IDLE_AFTER_SECS),
+        )
     }
 
     pub fn max_orchestrators(&self) -> usize {
@@ -4803,6 +4818,10 @@ impl Config {
             .foreman
             .handover_timeout_secs
             .or(self.foreman.handover_timeout_secs);
+        merged.foreman.idle_after_secs = project
+            .foreman
+            .idle_after_secs
+            .or(self.foreman.idle_after_secs);
         merged.foreman.digest_at = project.foreman.digest_at.or(self.foreman.digest_at);
         merged.foreman.max_orchestrators = match project.foreman.max_orchestrators {
             Some(cap) => Some(
@@ -9976,6 +9995,14 @@ codemaxxing:
         assert_eq!(Config::default().foreman.cycle_interval_secs(), 600);
 
         assert_eq!(Config::default().foreman.boundary_poll_secs(), 1);
+        assert_eq!(Config::default().foreman.idle_after().as_secs(), 30 * 60);
+        assert_eq!(
+            parse("foreman:\n  idle_after: 1h")
+                .foreman
+                .idle_after()
+                .as_secs(),
+            3600
+        );
         assert_eq!(Config::default().foreman.handover_timeout().as_secs(), 10);
 
         let merged = parse("foreman:\n  cycle_interval: 1h\n  handover_timeout: 30s")

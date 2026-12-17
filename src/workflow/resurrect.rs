@@ -8,9 +8,9 @@ use tracing::{debug, info, warn};
 
 use crate::codemaxxing;
 use crate::command::orchestrator::{
-    OrchestratorSelection, RunningOrchestrator, is_orchestrator_window, is_shell_command,
-    next_window_name, parse_orchestrator_label, resolve_selection, running_orchestrators,
-    start_orchestrator,
+    OrchestratorLaunchOutcome, OrchestratorSelection, RunningOrchestrator, is_orchestrator_window,
+    is_shell_command, next_window_name, parse_orchestrator_label, resolve_selection,
+    running_orchestrators, start_orchestrator, tag_foreman_loop,
 };
 use crate::config::{Config, MuxMode};
 use crate::git;
@@ -65,6 +65,7 @@ pub enum ResurrectTarget {
         selection: OrchestratorSelection,
         /// Continue the directory's last conversation instead of starting one.
         resume: bool,
+        foreman_loop: Option<String>,
     },
     Worker {
         repo_root: PathBuf,
@@ -566,6 +567,10 @@ fn orchestrator_candidate(
             session_name: state.session_name.clone(),
             selection,
             resume: true,
+            foreman_loop: state
+                .orchestrator
+                .as_ref()
+                .and_then(|meta| meta.foreman_loop.clone()),
         },
         stale_sources: group.sources,
     })
@@ -789,15 +794,23 @@ pub fn execute_item(
             session_name,
             selection,
             resume,
-        } => open_orchestrator(
-            dir,
-            window_name,
-            session_name.as_deref(),
-            selection,
-            *resume,
-            mux.as_ref(),
-            default_session,
-        )?,
+            foreman_loop,
+        } => {
+            let pane_id = open_orchestrator(
+                dir,
+                window_name,
+                session_name.as_deref(),
+                selection,
+                *resume,
+                mux.as_ref(),
+                default_session,
+            )?;
+            if let Some(loop_id) = foreman_loop
+                && let Err(error) = tag_foreman_loop(mux.as_ref(), &pane_id, loop_id)
+            {
+                warn!(%error, "resurrect:exec failed to tag the foreman orchestrator");
+            }
+        }
         ResurrectTarget::Remote { record } => {
             let context = context_for(&record.project_root, mux)?;
             crate::remote::lifecycle::open_window(&context, record, false)?;
@@ -869,7 +882,7 @@ fn open_orchestrator(
     resume: bool,
     mux: &dyn Multiplexer,
     default_session: Option<&str>,
-) -> Result<()> {
+) -> Result<String> {
     let config = Config::load_with_location_from(dir, None)
         .map(|(config, _)| config)
         .or_else(|_| Config::load(None))?;
@@ -878,10 +891,10 @@ fn open_orchestrator(
         .filter(|session| sessions.contains(*session))
         .or(default_session);
     let window = free_window_name(mux, config.orchestrator.window_name(), window_name, session)?;
-    start_orchestrator(
+    let OrchestratorLaunchOutcome::Started { pane_id, .. } = start_orchestrator(
         mux, &config, selection, &window, dir, session, false, resume,
     )?;
-    Ok(())
+    Ok(pane_id)
 }
 
 /// The original window name unless the target session already has it. Every
@@ -1032,6 +1045,7 @@ mod tests {
                 effort: Some("high".to_string()),
                 window_name: window.to_string(),
                 codemaxxing: true,
+                foreman_loop: None,
             });
             state.window_name = Some(window.to_string());
             state.codemaxxing = true;
@@ -1220,6 +1234,31 @@ mod tests {
         assert!(!planned());
         crate::config::set_project_codemaxxing(&main, true).unwrap();
         assert!(planned());
+    }
+
+    #[test]
+    fn a_restored_orchestrator_keeps_its_foreman_loop() {
+        let (store, _dir) = temp_store();
+        let mux = TestMux::default();
+        let dir = TempDir::new().unwrap();
+        seed(
+            &store,
+            &mux,
+            1,
+            dir.path(),
+            Some(("orchestrator", "claude")),
+        );
+        let mut state = store.list_all_agents().unwrap().remove(0);
+        state.orchestrator.as_mut().unwrap().foreman_loop = Some("loop-1".to_string());
+        store.upsert_agent(&state).unwrap();
+
+        let plan = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+
+        assert!(matches!(
+            &plan.candidates[0].target,
+            ResurrectTarget::Orchestrator { foreman_loop, .. }
+                if foreman_loop.as_deref() == Some("loop-1")
+        ));
     }
 
     #[test]
