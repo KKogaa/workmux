@@ -1411,6 +1411,18 @@ fn a_death_on_the_same_server_counts_a_failure() {
 }
 
 #[test]
+fn a_death_with_an_unreadable_server_start_time_counts_a_failure() {
+    let (_dir, store, _alive, host) = in_flight();
+    die(&host, &store);
+    assert!(host.server_started_at().is_err());
+
+    run_cycle(&store, &answering(IDLE), &host);
+
+    assert_eq!(record(&store).attempts["o/r#1"], 1);
+    assert_eq!(record(&store).breaker.failure_streak, 1);
+}
+
+#[test]
 fn a_failed_launch_after_a_server_restart_still_counts() {
     let (_dir, store, _alive, mut host) = in_flight();
     die(&host, &store);
@@ -1676,6 +1688,25 @@ fn the_next_answered_cycle_restarts_an_idle_kill_without_a_failure() {
     let record = record(&store);
     assert_eq!(record.in_flight[0].pane_id, "%2");
     assert!(!record.in_flight[0].death_counted);
+    assert!(record.attempts.is_empty());
+    assert_eq!(record.breaker.failure_streak, 0);
+}
+
+#[test]
+fn a_pause_after_an_unanswered_idle_kill_restarts_nothing() {
+    let (_dir, store, _alive, host) = idle_in_flight();
+    run_cycle(&store, "exit 1", &host);
+    forget_closed(&host, &store);
+    let pause = r#"{"v":1,"action":"pause_until","until":"2999-01-01T00:00:00Z","reason":"quota"}"#;
+
+    run_cycle(&store, &answering(pause), &host);
+
+    assert_eq!(host.prompts.lock().unwrap().len(), 1);
+    assert!(!actions(&store).contains(&Action::Revived));
+    let record = record(&store);
+    assert!(record.paused_until.is_some());
+    assert_eq!(record.in_flight.len(), 1);
+    assert_eq!(record.in_flight[0].item, "o/r#1");
     assert!(record.attempts.is_empty());
     assert_eq!(record.breaker.failure_streak, 0);
 }
