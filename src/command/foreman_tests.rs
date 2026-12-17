@@ -29,10 +29,13 @@ struct FakeHost {
     cap: Option<usize>,
     unreadable_cap: bool,
     gone: Mutex<Vec<String>>,
+    /// Launched orchestrators stay on their shell, so `running` omits them.
+    slow_start: bool,
     idle: Mutex<Vec<(u64, Idle)>>,
     prune_after: Option<u64>,
     closed: Mutex<Vec<String>>,
     linked: Mutex<Vec<Option<String>>>,
+    relinked: Mutex<Vec<(String, String)>>,
 }
 
 impl Host for FakeHost {
@@ -85,6 +88,14 @@ impl Host for FakeHost {
         self.prune_after
     }
 
+    fn relink(&self, pane_id: &str, orchestrator_id: &str) -> Result<()> {
+        self.relinked
+            .lock()
+            .unwrap()
+            .push((pane_id.to_string(), orchestrator_id.to_string()));
+        Ok(())
+    }
+
     fn dispatch(
         &self,
         cycle: u64,
@@ -106,10 +117,12 @@ impl Host for FakeHost {
             .push(orchestrator_id.map(String::from));
         let window = format!("orchestrator-foreman-{cycle}");
         let pane_id = format!("%{cycle}");
-        self.running.lock().unwrap().push(Running {
-            pane_id: pane_id.clone(),
-            ..running(&window, Some(loop_id))
-        });
+        if !self.slow_start {
+            self.running.lock().unwrap().push(Running {
+                pane_id: pane_id.clone(),
+                ..running(&window, Some(loop_id))
+            });
+        }
         Ok(Launched {
             window,
             pane_id,
@@ -1406,13 +1419,18 @@ fn an_orchestrator_restored_in_another_pane_is_adopted() {
     run_cycle(&store, &answering(IDLE), &host);
 
     assert_eq!(record(&store).in_flight[0].pane_id, "%40");
+    assert_eq!(
+        *host.relinked.lock().unwrap(),
+        [("%40".to_string(), "orch-1".to_string())]
+    );
     assert!(record(&store).attempts.is_empty());
     assert_eq!(host.prompts.lock().unwrap().len(), 1);
 }
 
 #[test]
 fn an_orchestrator_idle_for_too_long_is_killed_as_a_failed_attempt() {
-    for command in [answering(IDLE), "exit 1".to_string()] {
+    let pause = r#"{"v":1,"action":"pause_until","until":"2999-01-01T00:00:00Z","reason":"quota"}"#;
+    for command in [answering(IDLE), answering(pause)] {
         let (_dir, store, _alive, host) = in_flight();
         idle(&host, &store, IDLE_AFTER.as_secs());
 
@@ -1487,26 +1505,19 @@ fn orchestrators_foreman_did_not_start_are_never_touched() {
 }
 
 #[test]
-fn a_closed_window_still_kills_idle_orchestrators_but_revives_none() {
+fn an_item_that_may_be_merged_already_is_not_killed_as_idle() {
     let (_dir, store, _alive) = started();
-    let host = capped(2);
+    let host = FakeHost::default();
     assert!(night_boundary(
         &store,
         local(2, 2, 0),
         &dispatch("o/r#1"),
         &host
     ));
-    assert!(night_boundary(
-        &store,
-        local(2, 2, 10),
-        &dispatch("o/r#2"),
-        &host
-    ));
-    die(&host, &store);
     let loop_id = record(&store).loop_id;
     host.idle.lock().unwrap().push(idle_for(
         IDLE_AFTER.as_secs(),
-        &record(&store).in_flight[1].window,
+        &record(&store).in_flight[0].window,
         Some(&loop_id),
     ));
 
@@ -1516,8 +1527,21 @@ fn a_closed_window_still_kills_idle_orchestrators_but_revives_none() {
         &answering(IDLE),
         &host
     ));
+    run_cycle(&store, "exit 1", &host);
 
-    assert_eq!(host.prompts.lock().unwrap().len(), 2);
+    assert!(host.closed.lock().unwrap().is_empty());
     assert_eq!(record(&store).in_flight.len(), 1);
-    assert_eq!(record(&store).breaker.failures["o/r#2"], ["idle"]);
+    assert!(record(&store).attempts.is_empty());
+}
+
+#[test]
+fn an_orchestrator_still_starting_holds_its_slot() {
+    let (_dir, store, _alive, mut host) = in_flight();
+    host.slow_start = true;
+    die(&host, &store);
+
+    run_cycle(&store, &dispatch("o/r#2"), &host);
+
+    assert_eq!(last(&store).action, Action::AtCap);
+    assert_eq!(host.prompts.lock().unwrap().len(), 2);
 }

@@ -123,6 +123,8 @@ pub struct InFlight {
     pub orchestrator_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub death_counted: bool,
+    #[serde(default)]
+    pub launched_cycle: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

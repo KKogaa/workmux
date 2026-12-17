@@ -71,9 +71,9 @@ At the cap, a `dispatch` answer is logged as `at-cap` and nothing is spawned; th
 
 Each cycle also looks after the orchestrators the loop started, with no dashboard open. It never revives or kills any other. Their workers keep running in every case.
 
-- **Merged**: when the policy reports an item as merged, its orchestrator is closed and the item cleared.
-- **Gone**: when the window of an item in flight is closed or its agent exited, a new orchestrator starts on the same item with a note that it is resuming. This logs `revived` and counts one failed attempt. Parked items are not revived, and nothing is started during a `pause_until`, after a policy error or outside the run window. Idle orchestrators are still killed and leftovers pruned then, but merged items are only learned from the policy, so inside the window.
-- **Idle**: an orchestrator whose item is not merged and that has been idle for `idle_after` (default `30m`) is killed. This logs `killed` and counts one failed attempt with reason `idle`. An orchestrator with a busy worker, or in the focused pane, is not idle.
+- **Merged**: when the policy reports an item as merged, its orchestrator is closed and the item cleared. One reported as `failed` is closed too, once its turn ended.
+- **Gone**: when the window of an item in flight is closed or its agent exited, a new orchestrator starts on the same item with a note that it is resuming. This logs `revived` and counts one failed attempt. Parked items are not revived, and nothing is started during a `pause_until`, after a policy error or outside the run window. Leftovers are still pruned then.
+- **Idle**: an orchestrator whose item is not merged and that has been idle for `idle_after` (default `30m`) is killed. This logs `killed` and counts one failed attempt with reason `idle`. It happens only in a cycle where the policy answered, since a merge is learned from its answer. An orchestrator with a busy worker, or in the focused pane, is not idle.
 - **Leftovers**: other orchestrators of the loop, such as parked ones, are closed once idle for [`orchestrator.prune_after`](/reference/commands/orchestrator/).
 
 `workmux resurrect` keeps the loop's mark on the orchestrators it restores.

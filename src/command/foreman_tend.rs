@@ -4,6 +4,14 @@ use crate::command::foreman_breaker;
 use crate::command::foreman_policy::{Cycle, Idle, OrchestratorState, log};
 use crate::command::foreman_store::{Action, InFlight, Record, State, Store, now};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tend {
+    /// The policy was not asked, so an item in flight may be merged already.
+    PruneOnly,
+    KillIdle,
+    KillIdleAndRevive,
+}
+
 impl Cycle<'_> {
     pub fn repoint_restored(&self, record: &mut Record) -> Result<()> {
         let running = self.host.running()?;
@@ -16,6 +24,9 @@ impl Cycle<'_> {
             };
             if live.pane_id != flight.pane_id && self.host.state(flight)? == OrchestratorState::Gone
             {
+                if let Some(id) = &flight.orchestrator_id {
+                    self.host.relink(&live.pane_id, id)?;
+                }
                 flight.pane_id = live.pane_id.clone();
                 flight.death_counted = false;
             }
@@ -23,15 +34,17 @@ impl Cycle<'_> {
         Ok(())
     }
 
-    pub fn tend(&self, store: &Store, record: &mut Record, revive: bool) -> Result<()> {
-        if let Err(error) = self.kill_idle(store, record) {
+    pub fn tend(&self, store: &Store, record: &mut Record, tend: Tend) -> Result<()> {
+        if tend != Tend::PruneOnly
+            && let Err(error) = self.kill_idle(store, record)
+        {
             tracing::warn!(%error, "failed to kill idle foreman orchestrators");
         }
         if let Err(error) = self.prune(record) {
             tracing::warn!(%error, "failed to prune foreman orchestrators");
         }
         foreman_breaker::trip(store, record, &self.breaker)?;
-        if revive {
+        if tend == Tend::KillIdleAndRevive {
             for flight in record.in_flight.clone() {
                 self.revive(store, record, &flight)?;
             }
@@ -137,6 +150,7 @@ impl Cycle<'_> {
                 revived.pane_id = launched.pane_id;
                 revived.orchestrator_id = launched.orchestrator_id;
                 revived.started_at = started_at;
+                revived.launched_cycle = record.cycle;
                 revived.death_counted = false;
                 log(
                     store,

@@ -11,6 +11,7 @@ use crate::command::foreman_policy::{self, Cycle, MuxHost, Policy};
 use crate::command::foreman_store::{
     Action, ConfigSnapshot, InFlight, Record, SCHEMA_VERSION, State, Store, Window, now,
 };
+use crate::command::foreman_tend::Tend;
 use crate::config::{Config, ForemanConfig};
 use crate::costs;
 use crate::multiplexer::{CreateWindowParams, create_backend, detect_backend};
@@ -293,7 +294,7 @@ fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
         if let Some(opens) = cycle.window.opens_after(at) {
             foreman_policy::log_outside_window_once(store, &mut record, cycle.window, opens)?;
             adopt(cycle, &mut record);
-            cycle.tend(store, &mut record, false)?;
+            cycle.tend(store, &mut record, Tend::PruneOnly)?;
             drop(_record);
             cycle.observe(&record);
             let interval = Duration::from_secs(record.config.cycle_interval_secs);

@@ -22,6 +22,7 @@ use crate::command::foreman_breaker::{self, same_item};
 use crate::command::foreman_store::{
     Action, InFlight, PolicyPause, Record, SCHEMA_VERSION, State, Store, now,
 };
+use crate::command::foreman_tend::Tend;
 use crate::command::foreman_window::RunWindow;
 use crate::command::{orchestrator, orchestrator_lifecycle};
 use crate::config::{BreakerConfig, Config, ForemanConfig};
@@ -71,6 +72,8 @@ pub trait Host {
     fn max_orchestrators(&self) -> Result<usize>;
     fn idle(&self, secs: u64) -> Result<Vec<Idle>>;
     fn prune_after(&self) -> Option<u64>;
+    /// Give the orchestrator in `pane_id` the id its workers know it by.
+    fn relink(&self, pane_id: &str, orchestrator_id: &str) -> Result<()>;
     /// Start a codemaxxed orchestrator that begins with the prompt in `prompt_file`.
     fn dispatch(
         &self,
@@ -155,6 +158,10 @@ impl Host for MuxHost {
         .collect())
     }
 
+    fn relink(&self, pane_id: &str, orchestrator_id: &str) -> Result<()> {
+        create_backend(detect_backend()).set_window_orchestrator_id(pane_id, orchestrator_id)
+    }
+
     fn prune_after(&self) -> Option<u64> {
         Config::load(None)
             .inspect_err(|error| tracing::warn!(%error, "failed to load the prune age"))
@@ -194,8 +201,22 @@ impl Host for MuxHost {
             orchestrator::resolve_selection(&config.orchestrator, None, None, None)?;
         selection.codemaxxing = true;
         let wanted = format!("{}-foreman-{cycle}", config.orchestrator.window_name());
-        let running = orchestrator::find_running_orchestrators(mux.as_ref(), &wanted, None)?;
-        let window = orchestrator::next_window_name(&running, &wanted);
+        // A window just opened still runs a shell, so it is taken without counting as running.
+        let taken: Vec<_> = mux
+            .get_all_live_pane_info()?
+            .into_iter()
+            .filter_map(|(pane_id, pane)| {
+                let window_name = pane
+                    .window
+                    .filter(|w| orchestrator::is_orchestrator_window(w, &wanted))?;
+                Some(orchestrator::RunningOrchestrator {
+                    pane_id,
+                    window_name,
+                    dir: pane.working_dir,
+                })
+            })
+            .collect();
+        let window = orchestrator::next_window_name(&taken, &wanted);
         let run_id = costs::new_run_id();
         let orchestrator::OrchestratorLaunchOutcome::Started {
             pane_id,
@@ -487,7 +508,7 @@ impl Cycle<'_> {
             Err(error) => self
                 .enforce(store, |record| {
                     let errors = policy_error(store, record, &error)?;
-                    self.tend(store, record, false)?;
+                    self.tend(store, record, Tend::PruneOnly)?;
                     Ok(errors)
                 })
                 .map(|errors| interval.saturating_mul(1 << errors.unwrap_or_default())),
@@ -578,8 +599,11 @@ impl Cycle<'_> {
         if !outcomes.is_empty() {
             reason = format!("{reason}; outcomes: {}", outcomes.join(", "));
         }
-        let revive = !matches!(answer.verdict, Verdict::PauseUntil { .. });
-        self.tend(store, record, revive)?;
+        let tend = match answer.verdict {
+            Verdict::PauseUntil { .. } => Tend::KillIdle,
+            _ => Tend::KillIdleAndRevive,
+        };
+        self.tend(store, record, tend)?;
         match answer.verdict {
             Verdict::Idle => log(store, record, Action::Idle, None, &reason),
             Verdict::PauseUntil { until } => {
@@ -684,10 +708,18 @@ impl Cycle<'_> {
             return Ok(Some((Action::WouldDispatch, String::new())));
         }
         let running = self.host.running()?;
-        let owned = running
+        // Just launched ones still run a shell, so `running` does not list them yet.
+        let starting = record
+            .in_flight
             .iter()
-            .filter(|live| is_owned(record, &live.window, live.loop_id.as_deref()))
+            .filter(|flight| flight.launched_cycle == record.cycle && !flight.window.is_empty())
+            .filter(|flight| !running.iter().any(|live| live.window == flight.window))
             .count();
+        let owned = starting
+            + running
+                .iter()
+                .filter(|live| is_owned(record, &live.window, live.loop_id.as_deref()))
+                .count();
         Ok((owned >= cap).then(|| (Action::AtCap, format!("{owned} of {cap} running: "))))
     }
 
@@ -718,6 +750,7 @@ impl Cycle<'_> {
                     flight.window = launched.window;
                     flight.pane_id = launched.pane_id;
                     flight.orchestrator_id = launched.orchestrator_id;
+                    flight.launched_cycle = record.cycle;
                 }
                 log(store, record, Action::Dispatch, Some(item), reason)
             }
