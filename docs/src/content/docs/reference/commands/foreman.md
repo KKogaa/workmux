@@ -166,6 +166,7 @@ Replaced atomically on every change.
 | `repo`          | string         | Main worktree path                                                     |
 | `objective`     | string         | From `--objective`                                                     |
 | `config`        | object         | Snapshot taken by `start`: `cycle_interval_secs`, `boundary_poll_secs` |
+|                 |                | `max_orchestrators` is in it too, and each cycle refreshes it          |
 | `cycle`         | number         | Cycles run so far                                                      |
 | `state`         | string         | `running`, `paused` or `stopped`                                       |
 | `paused_at`     | string or null | RFC 3339 time of the pause                                             |

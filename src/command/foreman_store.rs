@@ -86,6 +86,9 @@ pub struct Decision {
 pub struct ConfigSnapshot {
     pub cycle_interval_secs: u64,
     pub boundary_poll_secs: u64,
+    /// Refreshed every cycle. Absent in records written before the cap existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_orchestrators: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

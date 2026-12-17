@@ -592,6 +592,16 @@ fn a_lowered_cap_stops_spawning_until_foreman_is_under_it() {
 }
 
 #[test]
+fn the_record_carries_the_cap_in_force() {
+    let (_dir, store, _alive) = started();
+    assert_eq!(record(&store).config.max_orchestrators, Some(1));
+
+    run_cycle(&store, &answering(IDLE), &capped(3));
+
+    assert_eq!(record(&store).config.max_orchestrators, Some(3));
+}
+
+#[test]
 fn a_cap_of_zero_asks_the_policy_and_spawns_nothing() {
     let (_dir, store, _alive) = started();
     let host = capped(0);
