@@ -1,5 +1,5 @@
 ---
-title: 'web'
+title: "web"
 description: Serve a mobile web panel to watch and answer the running agents
 ---
 
