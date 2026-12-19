@@ -1774,6 +1774,11 @@ pub struct Config {
 
     #[serde(default)]
     pub foreman: ForemanConfig,
+
+    /// Maps GitHub repository owners (case-insensitive match against `origin`)
+    /// to `gh` CLI account logins. Global-only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub github_accounts: BTreeMap<String, String>,
 }
 
 pub const DEFAULT_REPOS_MAX_DEPTH: usize = 3;
@@ -4820,6 +4825,14 @@ impl Config {
             );
         }
         merged.remotes = self.remotes;
+
+        if !project.github_accounts.is_empty() {
+            tracing::warn!(
+                "github_accounts in project config (.workmux.yaml) is ignored -- \
+                move it to your global config (~/.config/workmux/config.yaml)"
+            );
+        }
+        merged.github_accounts = self.github_accounts;
 
         if !project.orchestrator.is_empty() {
             tracing::warn!(
@@ -10152,5 +10165,23 @@ codemaxxing:
         );
         assert!(parse("foreman:\n  digest_at: '25:00'").is_err());
         assert!(parse("foreman:\n  digest_at: soon").is_err());
+    }
+
+    #[test]
+    fn github_accounts_is_global_only() {
+        let global: Config =
+            serde_yaml::from_str("github_accounts:\n  ExampleOwner: example-login").unwrap();
+        let project: Config =
+            serde_yaml::from_str("github_accounts:\n  OtherOwner: other-login").unwrap();
+
+        let merged = global.merge(project);
+        assert_eq!(merged.github_accounts.len(), 1);
+        assert_eq!(
+            merged
+                .github_accounts
+                .get("ExampleOwner")
+                .map(String::as_str),
+            Some("example-login")
+        );
     }
 }

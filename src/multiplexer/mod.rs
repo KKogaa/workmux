@@ -649,6 +649,16 @@ pub trait Multiplexer: Send + Sync {
     /// Respawn a pane with optional command. Returns the (possibly new) pane ID.
     fn respawn_pane(&self, pane_id: &str, cwd: &Path, cmd: Option<&str>) -> Result<String>;
 
+    fn respawn_pane_with_env(
+        &self,
+        pane_id: &str,
+        cwd: &Path,
+        cmd: Option<&str>,
+        _env: &[(&str, &str)],
+    ) -> Result<String> {
+        self.respawn_pane(pane_id, cwd, cmd)
+    }
+
     /// Set a user-facing display name for a pane.
     ///
     /// Backends that do not support stable pane names can ignore this.
@@ -800,6 +810,20 @@ pub trait Multiplexer: Send + Sync {
         command: Option<&str>,
     ) -> Result<String>;
 
+    #[allow(clippy::too_many_arguments)]
+    fn split_pane_with_env(
+        &self,
+        target_pane_id: &str,
+        direction: &SplitDirection,
+        cwd: &Path,
+        size: Option<u16>,
+        percentage: Option<u8>,
+        command: Option<&str>,
+        _env: &[(&str, &str)],
+    ) -> Result<String> {
+        self.split_pane(target_pane_id, direction, cwd, size, percentage, command)
+    }
+
     /// Setup panes in a window according to configuration.
     ///
     /// Default implementation handles the full orchestration: command resolution,
@@ -826,6 +850,16 @@ pub trait Multiplexer: Send + Sync {
         let mut zoom_pane_id: Option<String> = None;
         let mut pane_ids: Vec<String> = vec![initial_pane_id.to_string()];
         let shell = self.get_default_shell()?;
+        let gh_token = crate::github_identity::resolve_gh_token(config, working_dir);
+        let pane_env: Vec<(&str, &str)> = gh_token
+            .as_deref()
+            .map(|token| vec![(crate::github_identity::GH_TOKEN_ENV, token)])
+            .unwrap_or_default();
+        let keep_env: &[&str] = if gh_token.is_some() {
+            &[crate::github_identity::GH_TOKEN_ENV]
+        } else {
+            &[]
+        };
 
         for (i, pane_config) in panes.iter().enumerate() {
             let is_first = i == 0;
@@ -855,20 +889,21 @@ pub trait Multiplexer: Send + Sync {
                 let script = handshake.script_content(&shell);
 
                 let spawned_id = if is_first {
-                    self.respawn_pane(&pane_ids[0], working_dir, Some(&script))?
+                    self.respawn_pane_with_env(&pane_ids[0], working_dir, Some(&script), &pane_env)?
                 } else {
                     let direction = pane_config.split.as_ref().unwrap();
                     let target_idx = pane_config.target.unwrap_or(pane_ids.len() - 1);
                     let target = pane_ids
                         .get(target_idx)
                         .ok_or_else(|| anyhow!("Invalid target pane index: {}", target_idx))?;
-                    self.split_pane(
+                    self.split_pane_with_env(
                         target,
                         direction,
                         working_dir,
                         pane_config.size,
                         pane_config.percentage,
                         Some(&script),
+                        &pane_env,
                     )?
                 };
 
@@ -1032,7 +1067,12 @@ pub trait Multiplexer: Send + Sync {
                 };
 
                 let final_command = if options.codemaxxing {
-                    crate::codemaxxing_env::wrap_command(&final_command, config, &shell)
+                    crate::codemaxxing_env::wrap_command_keeping(
+                        &final_command,
+                        config,
+                        &shell,
+                        keep_env,
+                    )
                 } else {
                     final_command
                 };
@@ -1066,8 +1106,20 @@ pub trait Multiplexer: Send + Sync {
 
                 spawned_id
             } else if is_first {
-                // No command for first pane - keep as-is
-                pane_ids[0].clone()
+                if !pane_env.is_empty() {
+                    let handshake = self.create_handshake()?;
+                    let script = handshake.script_content(&shell);
+                    let spawned_id = self.respawn_pane_with_env(
+                        &pane_ids[0],
+                        working_dir,
+                        Some(&script),
+                        &pane_env,
+                    )?;
+                    handshake.wait()?;
+                    spawned_id
+                } else {
+                    pane_ids[0].clone()
+                }
             } else {
                 // No command - just split
                 let direction = pane_config.split.as_ref().unwrap();
@@ -1075,14 +1127,30 @@ pub trait Multiplexer: Send + Sync {
                 let target = pane_ids
                     .get(target_idx)
                     .ok_or_else(|| anyhow!("Invalid target pane index: {}", target_idx))?;
-                self.split_pane(
-                    target,
-                    direction,
-                    working_dir,
-                    pane_config.size,
-                    pane_config.percentage,
-                    None,
-                )?
+                if !pane_env.is_empty() {
+                    let handshake = self.create_handshake()?;
+                    let script = handshake.script_content(&shell);
+                    let spawned_id = self.split_pane_with_env(
+                        target,
+                        direction,
+                        working_dir,
+                        pane_config.size,
+                        pane_config.percentage,
+                        Some(&script),
+                        &pane_env,
+                    )?;
+                    handshake.wait()?;
+                    spawned_id
+                } else {
+                    self.split_pane(
+                        target,
+                        direction,
+                        working_dir,
+                        pane_config.size,
+                        pane_config.percentage,
+                        None,
+                    )?
+                }
             };
 
             if !has_command {
@@ -1092,14 +1160,17 @@ pub trait Multiplexer: Send + Sync {
                         export_path_prefix(dir)
                     );
                     let cmd = if options.codemaxxing {
-                        crate::codemaxxing_env::wrap_command(&base_cmd, config, &shell)
+                        crate::codemaxxing_env::wrap_command_keeping(
+                            &base_cmd, config, &shell, keep_env,
+                        )
                     } else {
                         base_cmd
                     };
                     self.send_keys(&pane_id, &cmd)?;
                 } else if options.codemaxxing
-                    && let Some(cmd) =
-                        crate::codemaxxing_env::bare_pane_scrub_command(config, &shell)
+                    && let Some(cmd) = crate::codemaxxing_env::bare_pane_scrub_command_keeping(
+                        config, &shell, keep_env,
+                    )
                 {
                     self.send_keys(&pane_id, &cmd)?;
                 }

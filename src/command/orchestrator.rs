@@ -719,25 +719,46 @@ fn launch(
         Some(id) => format!("{RUN_ID_ENV}={} {command}", quote_arg(id)?),
         None => command,
     };
+    let gh_token = crate::github_identity::resolve_gh_token(config, place.dir);
+    let keep_env: &[&str] = if gh_token.is_some() {
+        &[crate::github_identity::GH_TOKEN_ENV]
+    } else {
+        &[]
+    };
+    let shell = mux
+        .get_default_shell()
+        .unwrap_or_else(|_| "/bin/sh".to_string());
     let command = if selection.codemaxxing {
-        let shell = mux
-            .get_default_shell()
-            .unwrap_or_else(|_| "/bin/sh".to_string());
-        crate::codemaxxing_env::wrap_command(&command, config, &shell)
+        crate::codemaxxing_env::wrap_command_keeping(&command, config, &shell, keep_env)
     } else {
         command
     };
     let pane_id = create_pane(mux, window_name, &place)?;
+    let start_result = (|| -> Result<()> {
+        if let Some(token) = gh_token.as_deref() {
+            let handshake = mux.create_handshake()?;
+            let script = handshake.script_content(&shell);
+            mux.respawn_pane_with_env(
+                &pane_id,
+                place.dir,
+                Some(&script),
+                &[(crate::github_identity::GH_TOKEN_ENV, token)],
+            )?;
+            handshake.wait()?;
+        }
 
-    if let Err(err) = configure_and_send(
-        mux,
-        config,
-        selection,
-        &harness_cfg,
-        window_name,
-        &pane_id,
-        &command,
-    ) {
+        configure_and_send(
+            mux,
+            config,
+            selection,
+            &harness_cfg,
+            window_name,
+            &pane_id,
+            &command,
+        )
+    })();
+
+    if let Err(err) = start_result {
         if let Err(kill) = mux.kill_pane(&pane_id) {
             tracing::warn!(pane_id, %kill, "failed to remove the orchestrator window after a failed start");
         }
