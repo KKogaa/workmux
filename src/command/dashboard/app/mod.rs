@@ -24,13 +24,14 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::foreman_panel::{ForemanPanel, ForemanPerform, ForemanTarget, perform};
+use super::foreman_panel::{ForemanEntry, ForemanPanel, ForemanPerform, ForemanTarget, perform};
 use crate::codemaxxing::Scope;
 use crate::command::foreman_store::Store;
 use crate::config::Config;
 use crate::git::{self, GitStatus};
 use crate::github::{CheckSummary, PrSummary};
 use crate::multiplexer::{AgentPane, LivePaneInfo, Multiplexer};
+use crate::repos::{self, KnownRepo, RepoSource};
 use crate::state::StateStore;
 use crate::workflow::resurrect::{RecoverableKey, ResurrectCandidate};
 use crate::workflow::types::WorktreeInfo;
@@ -46,11 +47,54 @@ const PR_FETCH_INTERVAL: Duration = Duration::from_secs(30);
 use super::settings::load_preview_size;
 use super::sort::{SortMode, WorktreeSortMode};
 
-fn foreman_target(worktree: &std::path::Path) -> Option<ForemanTarget> {
-    let repo = git::get_main_worktree_root_in(Some(worktree)).ok()?;
+fn repo_display_name(repo: &std::path::Path) -> String {
+    repo.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| repo.to_string_lossy().into_owned())
+}
+
+pub(in crate::command::dashboard) fn foreman_target_for(
+    repo: &std::path::Path,
+) -> Option<ForemanTarget> {
     let state_dir = crate::xdg::state_dir().ok()?;
-    let store = Store::for_repo(&state_dir, &repo);
-    Some(ForemanTarget { repo, store })
+    let store = Store::for_repo(&state_dir, repo);
+    Some(ForemanTarget {
+        name: repo_display_name(repo),
+        repo: repo.to_path_buf(),
+        store,
+    })
+}
+
+fn build_foreman_entries(
+    state_dir: &std::path::Path,
+    repos_config: &crate::config::ReposConfig,
+    default_repo: Option<&std::path::Path>,
+) -> Vec<ForemanEntry> {
+    if !repos_config.focus.is_empty() {
+        return repos::resolve_focus_repos(state_dir, repos_config)
+            .into_iter()
+            .map(|known| ForemanEntry {
+                target: ForemanTarget {
+                    name: known.name,
+                    store: Store::for_repo(state_dir, &known.path),
+                    repo: known.path,
+                },
+                row: None,
+            })
+            .collect();
+    }
+    default_repo
+        .map(|repo| ForemanEntry {
+            target: ForemanTarget {
+                name: repo_display_name(repo),
+                store: Store::for_repo(state_dir, repo),
+                repo: repo.to_path_buf(),
+            },
+            row: None,
+        })
+        .into_iter()
+        .collect()
 }
 
 /// App state for the TUI
@@ -69,11 +113,14 @@ pub struct App {
     pub layout: grouping::Layout,
     /// Latest live pane snapshot from refresh(), used for backend-direct captures
     live_panes: HashMap<String, LivePaneInfo>,
-    pub foreman_target: Option<ForemanTarget>,
+    pub default_foreman_repo: Option<PathBuf>,
+    pub active_foreman_repo: Option<PathBuf>,
+    pub foreman_entries: Vec<ForemanEntry>,
+    pub known_repos: Vec<KnownRepo>,
+    pub known_repo_rows: HashMap<PathBuf, ForemanRow>,
     pub foreman_panel: Option<ForemanPanel>,
     /// What the foreman popup runs; tests swap it to avoid tmux and config.
     pub foreman_perform: ForemanPerform,
-    pub foreman_row: Option<ForemanRow>,
     pub table_state: TableState,
     /// Track the selected item by pane_id to preserve selection across reorders
     selected_pane_id: Option<String>,
@@ -145,7 +192,7 @@ pub struct App {
     /// Current theme mode (dark/light)
     pub theme_mode: crate::config::ThemeMode,
     /// Path to the project config file (for persisting theme changes)
-    config_path: Option<PathBuf>,
+    pub(in crate::command::dashboard) config_path: Option<PathBuf>,
     /// Show only agents from the launch session (`dashboard --session`)
     pub session_only: bool,
     /// Session name at launch time (for session scope filtering)
@@ -299,6 +346,25 @@ impl App {
         let show_sidebar_tip = crate::tips::should_show_sidebar_tip();
         let show_remote_tip = !show_sidebar_tip && should_show_remote_tip(mux.as_ref(), &config);
 
+        let default_foreman_repo = current_worktree
+            .as_deref()
+            .and_then(|wt| git::get_main_worktree_root_in(Some(wt)).ok());
+        let state_dir_opt = crate::xdg::state_dir().ok();
+        if let (Some(state_dir), Some(repo)) = (&state_dir_opt, &default_foreman_repo) {
+            repos::remember(state_dir, repo, RepoSource::Remembered);
+        }
+        let known_repos = state_dir_opt
+            .as_deref()
+            .and_then(|sd| repos::list_known(sd, &config.repos, false).ok())
+            .unwrap_or_default();
+        let foreman_entries = state_dir_opt
+            .as_deref()
+            .map(|sd| build_foreman_entries(sd, &config.repos, default_foreman_repo.as_deref()))
+            .unwrap_or_default();
+        let active_foreman_repo = default_foreman_repo.clone();
+        let discovery_tx = (!config.repos.roots.is_empty()).then(|| event_tx.clone());
+        let discovery_cfg = config.repos.clone();
+
         let mut app = Self {
             terminal_area: Rect::default(),
             mux,
@@ -310,10 +376,13 @@ impl App {
             live_panes: HashMap::new(),
             table_state: TableState::default(),
             selected_pane_id: None,
-            foreman_target: current_worktree.as_deref().and_then(foreman_target),
+            default_foreman_repo,
+            active_foreman_repo,
+            foreman_entries,
+            known_repos,
+            known_repo_rows: HashMap::new(),
             foreman_panel: None,
             foreman_perform: perform,
-            foreman_row: None,
             current_worktree,
             stale_threshold_secs: config.stale_after_secs(),
             sleeping_pane_ids: HashSet::new(),
@@ -406,6 +475,14 @@ impl App {
         };
 
         app.refresh_with_snapshot(initial_snapshot);
+
+        if let (Some(tx), Some(state_dir)) = (discovery_tx, state_dir_opt) {
+            std::thread::spawn(move || {
+                if let Ok(found) = repos::sync_discovered(&state_dir, &discovery_cfg) {
+                    let _ = tx.send(AppEvent::ReposDiscovered(found));
+                }
+            });
+        }
 
         // Select first item if available
         if !app.agents.is_empty() {
@@ -599,6 +676,48 @@ impl App {
         self.codemaxxing_orchestrators = self.mux.codemaxxing_orchestrator_ids();
     }
 
+    pub(in crate::command::dashboard) fn reload_known_repos(&mut self) {
+        let Ok(state_dir) = crate::xdg::state_dir() else {
+            return;
+        };
+        if let Ok(known) = repos::list_known(&state_dir, &self.config.repos, false) {
+            self.known_repos = known;
+        }
+        self.foreman_entries = build_foreman_entries(
+            &state_dir,
+            &self.config.repos,
+            self.default_foreman_repo.as_deref(),
+        );
+        self.refresh_foreman_row();
+    }
+
+    pub(in crate::command::dashboard) fn active_foreman_target(&self) -> Option<ForemanTarget> {
+        let repo = self.active_foreman_repo.as_deref()?;
+        if let Some(entry) = self.foreman_entries.iter().find(|e| e.target.repo == repo) {
+            return Some(entry.target.clone());
+        }
+        foreman_target_for(repo)
+    }
+
+    pub(in crate::command::dashboard) fn active_foreman_row(&self) -> Option<&ForemanRow> {
+        let repo = self.active_foreman_repo.as_deref()?;
+        if let Some(entry) = self.foreman_entries.iter().find(|e| e.target.repo == repo) {
+            return entry.row.as_ref();
+        }
+        self.known_repo_rows.get(repo)
+    }
+
+    pub(in crate::command::dashboard) fn visible_foreman_entries(&self) -> Vec<&ForemanEntry> {
+        self.foreman_entries
+            .iter()
+            .filter(|entry| entry.row.is_some())
+            .collect()
+    }
+
+    pub(in crate::command::dashboard) fn is_single_default_foreman_view(&self) -> bool {
+        self.config.repos.focus.is_empty() && self.visible_foreman_entries().len() == 1
+    }
+
     pub(in crate::command::dashboard) fn refresh_foreman_row(&mut self) {
         let running: Vec<RunningWindow> = self
             .orchestrator_windows
@@ -611,11 +730,29 @@ impl App {
                 })
             })
             .collect();
-        self.foreman_row = self.foreman_target.as_ref().and_then(|target| {
-            foreman_row::read(&target.store, &running, |pane| {
+        for entry in &mut self.foreman_entries {
+            entry.row = foreman_row::read(&entry.target.store, &running, |pane| {
                 self.mux.pane_foreman_loop(pane)
-            })
-        });
+            });
+        }
+        let Ok(state_dir) = crate::xdg::state_dir() else {
+            return;
+        };
+        let mut cache = HashMap::new();
+        for known in &self.known_repos {
+            let store = Store::for_repo(&state_dir, &known.path);
+            if let Some(row) =
+                foreman_row::read(&store, &running, |pane| self.mux.pane_foreman_loop(pane))
+            {
+                cache.insert(known.path.clone(), row);
+            }
+        }
+        for entry in &self.foreman_entries {
+            if let Some(row) = &entry.row {
+                cache.insert(entry.target.repo.clone(), row.clone());
+            }
+        }
+        self.known_repo_rows = cache;
     }
 
     pub fn is_orchestrator_codemaxxing(&self, pane_id: &str) -> bool {

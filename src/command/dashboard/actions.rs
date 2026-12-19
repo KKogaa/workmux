@@ -103,6 +103,7 @@ pub enum Action {
     ToggleWebPanel,
 
     OpenForeman,
+    OpenForemanRepo(usize),
 
     // Resurrect
     ResurrectSelected,
@@ -172,6 +173,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
         Action::OpenForeman => {
             app.open_foreman_panel();
+            false
+        }
+        Action::OpenForemanRepo(index) => {
+            app.open_foreman_repo(index);
             false
         }
         Action::Quit => {
