@@ -17,6 +17,7 @@ mod dialog;
 mod frozen_config;
 mod git;
 mod github;
+mod github_identity;
 mod gitlab;
 mod jj;
 mod llm;

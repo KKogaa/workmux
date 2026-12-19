@@ -442,6 +442,35 @@ impl TmuxBackend {
         }
     }
 
+    /// Runs `tmux` directly instead of `Cmd` so `-e` values are never logged.
+    fn run_tmux_with_pane_env(
+        &self,
+        args: &[&str],
+        env: &[(&str, &str)],
+        tail: &[&str],
+        action: &str,
+    ) -> Result<String> {
+        let mut command = std::process::Command::new("tmux");
+        if let Some(socket_path) = self.socket_path.as_deref() {
+            command.args(["-S", socket_path]);
+        }
+        command.args(args);
+        for (key, value) in env {
+            command.arg("-e").arg(format!("{key}={value}"));
+        }
+        command.args(tail);
+        let output = command
+            .output()
+            .with_context(|| format!("Failed to {action}"))?;
+        if !output.status.success() {
+            return Err(anyhow!(
+                "Failed to {action} (tmux exit status: {:?})",
+                output.status.code()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
     fn shell_tmux_command(&self) -> String {
         self.socket_path.as_deref().map_or_else(
             || "tmux".to_string(),
@@ -1678,6 +1707,36 @@ impl Multiplexer for TmuxBackend {
         Ok(pane_id.to_string())
     }
 
+    fn respawn_pane_with_env(
+        &self,
+        pane_id: &str,
+        cwd: &Path,
+        cmd: Option<&str>,
+        env: &[(&str, &str)],
+    ) -> Result<String> {
+        if env.is_empty() {
+            return self.respawn_pane(pane_id, cwd, cmd);
+        }
+        let working_dir_str = cwd
+            .to_str()
+            .ok_or_else(|| anyhow!("Working directory path contains non-UTF8 characters"))?;
+        let wrapped;
+        let tail: Vec<&str> = match cmd {
+            Some(script) => {
+                wrapped = format!("sh -c \"{}\"", util::escape_for_double_quotes(script));
+                vec![&wrapped]
+            }
+            None => Vec::new(),
+        };
+        self.run_tmux_with_pane_env(
+            &["respawn-pane", "-t", pane_id, "-c", working_dir_str, "-k"],
+            env,
+            &tail,
+            "respawn pane",
+        )?;
+        Ok(pane_id.to_string())
+    }
+
     fn capture_pane(&self, pane_id: &str, lines: u16) -> Option<String> {
         let start_line = format!("-{}", lines);
         self.tmux_query(&["capture-pane", "-p", "-e", "-S", &start_line, "-t", pane_id])
@@ -1829,6 +1888,68 @@ impl Multiplexer for TmuxBackend {
         command: Option<&str>,
     ) -> Result<String> {
         self.split_pane_internal(target_pane_id, direction, cwd, size, percentage, command)
+    }
+
+    fn split_pane_with_env(
+        &self,
+        target_pane_id: &str,
+        direction: &crate::config::SplitDirection,
+        cwd: &Path,
+        size: Option<u16>,
+        percentage: Option<u8>,
+        command: Option<&str>,
+        env: &[(&str, &str)],
+    ) -> Result<String> {
+        if env.is_empty() {
+            return self.split_pane_internal(
+                target_pane_id,
+                direction,
+                cwd,
+                size,
+                percentage,
+                command,
+            );
+        }
+        let split_arg = match direction {
+            ConfigSplitDirection::Horizontal => "-h",
+            ConfigSplitDirection::Vertical => "-v",
+            ConfigSplitDirection::Stacked => {
+                return Err(anyhow!(
+                    "split: stacked is only supported by the Zellij backend"
+                ));
+            }
+        };
+        let working_dir_str = cwd
+            .to_str()
+            .ok_or_else(|| anyhow!("Working directory path contains non-UTF8 characters"))?;
+        let mut args = vec![
+            "split-window",
+            split_arg,
+            "-t",
+            target_pane_id,
+            "-c",
+            working_dir_str,
+            "-P",
+            "-F",
+            "#{pane_id}",
+        ];
+        let size_arg;
+        if let Some(p) = percentage {
+            size_arg = format!("{}%", p);
+            args.extend(["-l", &size_arg]);
+        } else if let Some(s) = size {
+            size_arg = s.to_string();
+            args.extend(["-l", &size_arg]);
+        }
+        let wrapped;
+        let tail: Vec<&str> = match command {
+            Some(script) => {
+                wrapped = format!("sh -c \"{}\"", util::escape_for_double_quotes(script));
+                vec![&wrapped]
+            }
+            None => Vec::new(),
+        };
+        self.run_tmux_with_pane_env(&args, env, &tail, "split pane")
     }
 
     // === State Reconciliation ===

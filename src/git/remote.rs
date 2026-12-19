@@ -337,7 +337,7 @@ fn parse_repo_identity_from_git_url(url: &str) -> Option<RepoIdentity> {
 
 /// Parse the repository owner from a git remote URL
 /// Supports both HTTPS and SSH formats for github.com and GitHub Enterprise domains
-fn parse_owner_from_git_url(url: &str) -> Option<&str> {
+pub(crate) fn parse_owner_from_git_url(url: &str) -> Option<&str> {
     parse_git_remote_url(url).map(|parsed| parsed.owner)
 }
 

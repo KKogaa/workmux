@@ -621,6 +621,21 @@ panes:
     focus: true
 ```
 
+## GitHub accounts (global config)
+
+Map GitHub repository owners to `gh` CLI account logins in `~/.config/workmux/config.yaml`:
+
+```yaml
+github_accounts:
+  my-personal-owner: my-personal-login
+```
+
+For security, `github_accounts` is global-only and ignored in project `.workmux.yaml` (with a warning). When workmux creates a pane for a repository whose `origin` remote owner matches a key (case-insensitive, supporting HTTPS and SSH URLs), workmux runs `gh auth token -u <login>` itself and injects `GH_TOKEN` directly into the pane process environment. Under codemaxxing, that injected `GH_TOKEN` is preserved by the environment scrub loop.
+
+- The token value is never placed in the pane command line, scrollback, logs, or frozen config.
+- If no owner matches, behavior is unchanged and `GH_TOKEN` is still scrubbed under codemaxxing.
+- If `gh auth token` fails or returns empty output, workmux logs a warning without the token and still starts the pane.
+
 ## Orchestrator (global config)
 
 Configure the fleet orchestrator launcher used by `workmux orchestrator` and the dashboard's `n` key in `~/.config/workmux/config.yaml`. For security, `orchestrator` is global-only and ignored in project `.workmux.yaml`.
