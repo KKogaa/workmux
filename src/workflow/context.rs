@@ -127,6 +127,14 @@ impl WorkflowContext {
         let main_worktree_root = git::get_main_worktree_root_in(Some(&execution_dir))
             .context("Could not find the main git worktree")?;
 
+        if let Ok(state_dir) = crate::xdg::state_dir() {
+            crate::repos::remember(
+                &state_dir,
+                &main_worktree_root,
+                crate::repos::RepoSource::Remembered,
+            );
+        }
+
         let git_common_dir = git::get_git_common_dir_in(Some(&execution_dir))
             .context("Could not find the git common directory")?;
 
