@@ -19,7 +19,7 @@ use crate::notifications::{ForemanNotifier, local_offset};
 use crate::repos::{self, RepoSource};
 use crate::{git, shell, xdg};
 
-const WINDOW_NAME: &str = "foreman";
+pub(crate) const WINDOW_NAME: &str = "foreman";
 const HANDOVER_POLLS: u32 = 200;
 const STATUS_DECISIONS: usize = 5;
 
@@ -113,6 +113,25 @@ struct StartRequest<'a> {
 }
 
 pub(crate) fn run_start(store: &Store, repo: &Path, objective: Option<String>) -> Result<String> {
+    let mux = create_backend(detect_backend());
+    run_start_with_mux(store, repo, objective, mux.as_ref(), false)
+}
+
+pub(crate) fn restart_if_running(
+    store: &Store,
+    repo: &Path,
+    mux: &dyn crate::multiplexer::Multiplexer,
+) -> Result<()> {
+    run_start_with_mux(store, repo, None, mux, true).map(drop)
+}
+
+fn run_start_with_mux(
+    store: &Store,
+    repo: &Path,
+    objective: Option<String>,
+    mux: &dyn crate::multiplexer::Multiplexer,
+    only_if_running: bool,
+) -> Result<String> {
     if let Ok(state_dir) = xdg::state_dir() {
         repos::remember(&state_dir, repo, RepoSource::Foreman);
     }
@@ -121,7 +140,6 @@ pub(crate) fn run_start(store: &Store, repo: &Path, objective: Option<String>) -
         objective,
         config: Config::load_with_location_from(repo, None)?.0.foreman,
     };
-    let mux = create_backend(detect_backend());
     if !mux.is_running().unwrap_or(false) {
         bail!("No {} server running.", mux.name());
     }
@@ -132,7 +150,7 @@ pub(crate) fn run_start(store: &Store, repo: &Path, objective: Option<String>) -
         shell::shell_quote(&exe.to_string_lossy()),
         shell::shell_quote(&store.dir().to_string_lossy()),
     );
-    start(
+    start_with_mode(
         store,
         request,
         || codemaxxing::exposed_items_in(repo),
@@ -153,18 +171,37 @@ pub(crate) fn run_start(store: &Store, repo: &Path, objective: Option<String>) -
                 pane_id,
             })
         },
+        only_if_running,
     )
 }
 
+#[cfg(test)]
 fn start(
     store: &Store,
     request: StartRequest<'_>,
     exposed: impl FnOnce() -> Result<Vec<String>>,
     launch: impl FnOnce() -> Result<Window>,
 ) -> Result<String> {
+    start_with_mode(store, request, exposed, launch, false)
+}
+
+fn start_with_mode(
+    store: &Store,
+    request: StartRequest<'_>,
+    exposed: impl FnOnce() -> Result<Vec<String>>,
+    launch: impl FnOnce() -> Result<Window>,
+    only_if_running: bool,
+) -> Result<String> {
     store.ensure_writable()?;
     let _record = store.lock_record()?;
     let previous = store.load()?;
+    if only_if_running
+        && !previous
+            .as_ref()
+            .is_some_and(|record| record.state == State::Running)
+    {
+        return Ok("foreman is not running; leaving it as is".to_string());
+    }
     if store.loop_alive()? {
         let window = previous.and_then(|record| record.window);
         let window = window.map_or_else(|| format!("'{WINDOW_NAME}'"), |w| w.to_string());
