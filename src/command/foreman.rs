@@ -355,7 +355,12 @@ fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
         if let Some(opens) = cycle.window.opens_after(at) {
             foreman_policy::log_outside_window_once(store, &mut record, cycle.window, opens)?;
             adopt(cycle, &mut record);
-            cycle.tend(store, &mut record, Tend::Unanswered)?;
+            cycle.tend(
+                store,
+                &mut record,
+                Tend::Unanswered,
+                &foreman_policy::OrchestratorSpec::default(),
+            )?;
             drop(_record);
             cycle.observe(&record);
             let interval = Duration::from_secs(record.config.cycle_interval_secs);

@@ -42,10 +42,20 @@ pub enum OrchestratorState {
     Gone,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OrchestratorSpec {
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 pub struct Launched {
     pub window: String,
     pub pane_id: String,
     pub orchestrator_id: Option<String>,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +93,7 @@ pub trait Host {
         loop_id: &str,
         prompt_file: &Path,
         orchestrator_id: Option<&str>,
+        spec: &OrchestratorSpec,
     ) -> Result<Launched>;
     /// Close the loop's orchestrator of `orchestrator` if it still runs; its workers keep running.
     fn close(&self, orchestrator: &InFlight, loop_id: &str) -> Result<()>;
@@ -203,11 +214,22 @@ impl Host for MuxHost {
         loop_id: &str,
         prompt_file: &Path,
         orchestrator_id: Option<&str>,
+        spec: &OrchestratorSpec,
     ) -> Result<Launched> {
         let config = Config::load(None)?;
         let mux = create_backend(detect_backend());
-        let (mut selection, _) =
-            orchestrator::resolve_selection(&config.orchestrator, None, None, None)?;
+        let (mut selection, _) = match spec.harness.as_deref() {
+            Some(harness) => orchestrator::resolve_selection(
+                &config.orchestrator,
+                Some(workmux_harness_name(harness)),
+                spec.model.as_deref(),
+                spec.effort.as_deref(),
+            )?,
+            None => orchestrator::resolve_selection(&config.orchestrator, None, None, None)?,
+        };
+        if spec.harness.is_some() && spec.effort.is_none() {
+            selection.effort = None;
+        }
         selection.codemaxxing = true;
         let wanted = format!("{}-foreman-{cycle}", config.orchestrator.window_name());
         // A window just opened still runs a shell, so it is taken without counting as running.
@@ -246,9 +268,9 @@ impl Host for MuxHost {
         costs::record_run_start_best_effort(costs::RunStartInput::loop_orchestrator(
             costs::RunMetaOverrides {
                 agent: Some(orchestrator::ORCHESTRATOR_LABEL.to_string()),
-                harness: Some(selection.harness),
-                model: Some(selection.model),
-                effort: selection.effort,
+                harness: Some(selection.harness.clone()),
+                model: Some(selection.model.clone()),
+                effort: selection.effort.clone(),
                 run_id: Some(run_id),
                 parent_run_id: Some(loop_id.to_string()),
             },
@@ -267,8 +289,36 @@ impl Host for MuxHost {
             window: window_name,
             orchestrator_id: mux.pane_orchestrator_id(&pane_id),
             pane_id,
+            harness: Some(selection.harness),
+            model: Some(selection.model),
+            effort: selection.effort,
         })
     }
+}
+
+fn workmux_harness_name(name: &str) -> &str {
+    match name {
+        "claude-code" => "claude",
+        other => other,
+    }
+}
+
+pub(super) fn format_launch_tag(
+    harness: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Option<String> {
+    let harness = harness.filter(|s| !s.is_empty())?;
+    let mut tag = harness.to_string();
+    if let Some(model) = model.filter(|s| !s.is_empty()) {
+        tag.push(' ');
+        tag.push_str(model);
+    }
+    if let Some(effort) = effort.filter(|s| !s.is_empty()) {
+        tag.push('/');
+        tag.push_str(effort);
+    }
+    Some(tag)
 }
 
 fn done_panes(mux: &dyn Multiplexer) -> Result<HashSet<String>> {
@@ -315,6 +365,10 @@ struct LiveOrchestrator<'a> {
     item: &'a str,
     started_at: &'a str,
     state: OrchestratorState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    harness: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<&'a str>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -324,10 +378,33 @@ struct Answer {
     verdict: Verdict,
     reason: String,
     #[serde(default)]
+    harness: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
     outcomes: Vec<Outcome>,
     #[serde(default)]
     unpark: Vec<String>,
     policy_state: Option<Map<String, Value>>,
+}
+
+impl Answer {
+    fn orchestrator_spec(&self) -> OrchestratorSpec {
+        let non_empty = |value: &Option<String>| {
+            value
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        OrchestratorSpec {
+            harness: non_empty(&self.harness),
+            model: non_empty(&self.model),
+            effort: non_empty(&self.effort),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -524,7 +601,12 @@ impl Cycle<'_> {
             Err(error) => self
                 .enforce(store, |record| {
                     let errors = policy_error(store, record, &error)?;
-                    self.tend(store, record, Tend::Unanswered)?;
+                    self.tend(
+                        store,
+                        record,
+                        Tend::Unanswered,
+                        &OrchestratorSpec::default(),
+                    )?;
                     Ok(errors)
                 })
                 .map(|errors| interval.saturating_mul(1 << errors.unwrap_or_default())),
@@ -563,6 +645,8 @@ impl Cycle<'_> {
                     item: &flight.item,
                     started_at: &flight.started_at,
                     state: self.host.state(flight)?,
+                    harness: flight.harness.as_deref(),
+                    model: flight.model.as_deref(),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -575,6 +659,8 @@ impl Cycle<'_> {
             item: "",
             started_at: "",
             state: live.state,
+            harness: None,
+            model: None,
         }));
         Ok(serde_json::to_vec(&Input {
             v: SCHEMA_VERSION,
@@ -592,6 +678,7 @@ impl Cycle<'_> {
 
     fn apply(&self, store: &Store, record: &mut Record, answer: Answer) -> Result<()> {
         record.policy_errors = 0;
+        let spec = answer.orchestrator_spec();
         self.close_ended(store, record, &answer.outcomes)?;
         let tracked = record.in_flight.clone();
         let applied: Vec<(&Outcome, Action)> = answer
@@ -620,7 +707,7 @@ impl Cycle<'_> {
             Verdict::PauseUntil { .. } => Tend::KillIdle,
             _ => Tend::KillIdleAndRevive,
         };
-        self.tend(store, record, tend)?;
+        self.tend(store, record, tend, &spec)?;
         match answer.verdict {
             Verdict::Idle => log(store, record, Action::Idle, None, &reason),
             Verdict::PauseUntil { until } => {
@@ -631,7 +718,7 @@ impl Cycle<'_> {
                 log(store, record, Action::PauseUntil, None, &logged)
             }
             Verdict::Dispatch { item, prompt } => {
-                self.dispatch_unless_refused(store, record, item, &prompt, &reason)
+                self.dispatch_unless_refused(store, record, item, &prompt, &reason, &spec)
             }
         }
     }
@@ -698,6 +785,7 @@ impl Cycle<'_> {
         item: String,
         prompt: &str,
         reason: &str,
+        spec: &OrchestratorSpec,
     ) -> Result<()> {
         if let Some(why) = refusal(record, &item) {
             let logged = format!("refused: {why} ({reason})");
@@ -707,7 +795,7 @@ impl Cycle<'_> {
             return Ok(());
         }
         match self.held_by_cap(record) {
-            Ok(None) => self.dispatch(store, record, item, prompt, reason),
+            Ok(None) => self.dispatch(store, record, item, prompt, reason, spec),
             Ok(Some((action, why))) => {
                 let logged = format!("{why}{reason}");
                 log(store, record, action, Some(item), &logged)
@@ -747,6 +835,7 @@ impl Cycle<'_> {
         item: String,
         prompt: &str,
         reason: &str,
+        spec: &OrchestratorSpec,
     ) -> Result<()> {
         // Recorded before the launch, so a crash in between cannot dispatch the item twice.
         let prompt_file = write_prompt(store, record.cycle, prompt);
@@ -758,8 +847,14 @@ impl Cycle<'_> {
         });
         store.save(record)?;
         let launched = prompt_file.and_then(|file| {
-            self.host
-                .dispatch(record.cycle, &record.repo, &record.loop_id, &file, None)
+            self.host.dispatch(
+                record.cycle,
+                &record.repo,
+                &record.loop_id,
+                &file,
+                None,
+                spec,
+            )
         });
         match launched {
             Ok(launched) => {
@@ -767,6 +862,9 @@ impl Cycle<'_> {
                     flight.window = launched.window;
                     flight.pane_id = launched.pane_id;
                     flight.orchestrator_id = launched.orchestrator_id;
+                    flight.harness = launched.harness;
+                    flight.model = launched.model;
+                    flight.effort = launched.effort;
                     flight.launched_cycle = record.cycle;
                 }
                 log(store, record, Action::Dispatch, Some(item), reason)

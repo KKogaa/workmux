@@ -74,7 +74,7 @@ foreman:
 
 `start` records `cycle_interval` and `boundary_poll`, so a change to them applies at the next `start` of a loop that is not running. The loop reads `policy_command`, `policy_timeout` and `idle_after` when its process starts.
 
-Dispatch uses the default harness, model and effort of `orchestrator`, always in codemaxxing mode.
+Dispatch uses the optional `harness`, `model` and `effort` returned by the policy command (falling back to the default `orchestrator` selection when omitted), always in codemaxxing mode.
 
 ### Run window
 
@@ -144,7 +144,9 @@ Items are compared without regard to case. The `ci:` and `alert:` prefixes of a 
       "window": "orchestrator-foreman-11",
       "item": "owner/repo#123",
       "started_at": "2026-01-01T12:00:00Z",
-      "state": "running"
+      "state": "running",
+      "harness": "claude",
+      "model": "sonnet"
     }
   ],
   "in_flight": ["owner/repo#123"],
@@ -154,13 +156,13 @@ Items are compared without regard to case. The `ci:` and `alert:` prefixes of a 
 }
 ```
 
-| Field           | Description                                                                                                                                                                                                                                                        |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `orchestrators` | One per item in flight, then every other running orchestrator (started by hand, by another loop, or for an item already merged or failed) with an empty `item` and `started_at`. `state` is `running`, `done` (its turn ended) or `gone` (window or agent is gone) |
-| `in_flight`     | Items dispatched and not yet merged or failed                                                                                                                                                                                                                      |
-| `parked`        | Items that must not be dispatched                                                                                                                                                                                                                                  |
-| `attempts`      | Failed attempts per item                                                                                                                                                                                                                                           |
-| `policy_state`  | The object the policy last returned, or `{}`                                                                                                                                                                                                                       |
+| Field           | Description                                                                                                                                                                                                                                                                                                            |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `orchestrators` | One per item in flight, then every other running orchestrator (started by hand, by another loop, or for an item already merged or failed) with an empty `item` and `started_at`. `state` is `running`, `done` (its turn ended) or `gone` (window or agent is gone). Includes optional `harness` and `model` when known |
+| `in_flight`     | Items dispatched and not yet merged or failed                                                                                                                                                                                                                                                                          |
+| `parked`        | Items that must not be dispatched                                                                                                                                                                                                                                                                                      |
+| `attempts`      | Failed attempts per item                                                                                                                                                                                                                                                                                               |
+| `policy_state`  | The object the policy last returned, or `{}`                                                                                                                                                                                                                                                                           |
 
 ### stdout
 
@@ -170,6 +172,8 @@ Items are compared without regard to case. The `ci:` and `alert:` prefixes of a 
   "action": "dispatch",
   "item": "owner/repo#123",
   "prompt": "<orchestrator prompt>",
+  "harness": "opencode",
+  "model": "zai-coding-plan/glm-5.4",
   "reason": "board: P0 S #123",
   "outcomes": [
     { "item": "owner/repo#7", "result": "merged", "detail": "PR #8" }
@@ -179,17 +183,20 @@ Items are compared without regard to case. The `ci:` and `alert:` prefixes of a 
 }
 ```
 
-| Field          | Description                                                                 |
-| -------------- | --------------------------------------------------------------------------- |
-| `v`            | `1`                                                                         |
-| `action`       | `dispatch`, `idle` or `pause_until`                                         |
-| `reason`       | Required for every action; logged                                           |
-| `item`         | `dispatch` only: an [item id](#item-ids)                                    |
-| `prompt`       | `dispatch` only: the orchestrator's first prompt                            |
-| `until`        | `pause_until` only: ISO 8601 time with an offset                            |
-| `outcomes`     | Optional. `result` is `merged`, `failed` or `gated`; `detail` is short text |
-| `unpark`       | Optional. Items to remove from `parked` and reset their attempts            |
-| `policy_state` | Optional object, stored as is and sent back on the next cycle               |
+| Field          | Description                                                                                                             |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `v`            | `1`                                                                                                                     |
+| `action`       | `dispatch`, `idle` or `pause_until`                                                                                     |
+| `reason`       | Required for every action; logged                                                                                       |
+| `item`         | `dispatch` only: an [item id](#item-ids)                                                                                |
+| `prompt`       | `dispatch` only: the orchestrator's first prompt                                                                        |
+| `harness`      | Optional (`dispatch` and `idle`): harness to launch or revive with (`claude-code` maps to `claude`)                     |
+| `model`        | Optional (`dispatch` and `idle`): model to launch or revive with                                                        |
+| `effort`       | Optional (`dispatch` and `idle`): effort level; when `harness` is set and `effort` is omitted, no effort flag is passed |
+| `until`        | `pause_until` only: ISO 8601 time with an offset                                                                        |
+| `outcomes`     | Optional. `result` is `merged`, `failed` or `gated`; `detail` is short text                                             |
+| `unpark`       | Optional. Items to remove from `parked` and reset their attempts                                                        |
+| `policy_state` | Optional object, stored as is and sent back on the next cycle                                                           |
 
 Foreman applies `outcomes`, `unpark` and `policy_state` first, then the action:
 
