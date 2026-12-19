@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -154,7 +154,7 @@ fn scan_directory_step(
     dir: &Path,
     depth: usize,
     max_depth: usize,
-    queue: &mut VecDeque<(PathBuf, usize)>,
+    next_frontier: &mut Vec<PathBuf>,
     found: &mut Vec<PathBuf>,
 ) {
     if dir.join(".git").is_dir() {
@@ -181,25 +181,29 @@ fn scan_directory_step(
         if should_skip_dir(name_str) {
             continue;
         }
-        queue.push_back((entry.path(), depth + 1));
+        next_frontier.push(entry.path());
     }
 }
 
 pub fn discover(roots: &[PathBuf], max_depth: usize) -> Vec<PathBuf> {
-    let mut queue = VecDeque::new();
     let mut visited = HashSet::new();
-    for root in roots {
-        if root.is_dir() {
-            let norm = normalize_path(root);
-            if visited.insert(norm.clone()) {
-                queue.push_back((norm, 0));
-            }
-        }
-    }
+    let mut frontier: Vec<PathBuf> = roots
+        .iter()
+        .filter(|root| root.is_dir())
+        .map(|root| normalize_path(root))
+        .filter(|norm| visited.insert(norm.clone()))
+        .collect();
 
     let mut found = Vec::new();
-    while let Some((dir, depth)) = queue.pop_front() {
-        scan_directory_step(&dir, depth, max_depth, &mut queue, &mut found);
+    for depth in 0..=max_depth {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next_frontier = Vec::new();
+        for dir in frontier {
+            scan_directory_step(&dir, depth, max_depth, &mut next_frontier, &mut found);
+        }
+        frontier = next_frontier;
     }
 
     found.sort();
@@ -394,14 +398,38 @@ pub fn remove(
     let trimmed = path_or_name.trim();
     let expanded = normalize_path(&expand_tilde(trimmed));
 
-    let idx = registry.repos.iter().position(|entry| {
-        let norm = normalize_path(&entry.path);
-        norm == expanded || repo_name(&norm) == trimmed
-    });
-    let removed = idx.map(|i| registry.repos.remove(i).path);
-    if removed.is_some() {
+    let path_idx = registry
+        .repos
+        .iter()
+        .position(|entry| normalize_path(&entry.path) == expanded);
+    if let Some(i) = path_idx {
+        let path = registry.repos.remove(i).path;
         save(state_dir, &registry)?;
-    } else if let Ok(resolved) = resolve_repo(trimmed, state_dir, repos_config) {
+        return Ok(Some(path));
+    }
+
+    let matches: Vec<usize> = registry
+        .repos
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| repo_name(&normalize_path(&entry.path)) == trimmed)
+        .map(|(i, _)| i)
+        .collect();
+    if matches.len() > 1 {
+        let choices = matches
+            .iter()
+            .map(|&i| format!("  {}", registry.repos[i].path.display()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        bail!("repository name '{trimmed}' is ambiguous:\n{choices}");
+    }
+    if let Some(&i) = matches.first() {
+        let path = registry.repos.remove(i).path;
+        save(state_dir, &registry)?;
+        return Ok(Some(path));
+    }
+
+    if let Ok(resolved) = resolve_repo(trimmed, state_dir, repos_config) {
         let idx = registry
             .repos
             .iter()
@@ -412,7 +440,7 @@ pub fn remove(
             return Ok(Some(path));
         }
     }
-    Ok(removed)
+    Ok(None)
 }
 
 fn format_focus_yaml(focus: &[String], indent: &str) -> Vec<String> {
@@ -432,35 +460,32 @@ fn format_focus_yaml(focus: &[String], indent: &str) -> Vec<String> {
 }
 
 fn find_block_end(lines: &[&str], start: usize, base_indent: usize) -> usize {
-    let mut end = start;
-    while end < lines.len() {
-        let trimmed = lines[end].trim_start();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            end += 1;
-            continue;
-        }
-        let indent = lines[end].len() - trimmed.len();
-        if indent <= base_indent {
-            break;
-        }
-        end += 1;
-    }
-    end
+    lines
+        .iter()
+        .enumerate()
+        .skip(start)
+        .find(|(_, line)| {
+            let trimmed = line.trim_start();
+            !trimmed.is_empty()
+                && !trimmed.starts_with('#')
+                && (line.len() - trimmed.len()) <= base_indent
+        })
+        .map_or(lines.len(), |(idx, _)| idx)
 }
 
 fn find_subkey_span(lines: &[&str], start: usize, end: usize, key: &str) -> Option<(usize, usize)> {
     let prefix = format!("{key}:");
-    let mut idx = start;
-    while idx < end {
-        let trimmed = lines[idx].trim_start();
-        if trimmed.starts_with(&prefix) {
-            let key_indent = lines[idx].len() - trimmed.len();
+    lines
+        .iter()
+        .enumerate()
+        .take(end)
+        .skip(start)
+        .find(|(_, line)| line.trim_start().starts_with(&prefix))
+        .map(|(idx, line)| {
+            let key_indent = line.len() - line.trim_start().len();
             let sub_end = find_block_end(lines, idx + 1, key_indent).min(end);
-            return Some((idx, sub_end));
-        }
-        idx += 1;
-    }
-    None
+            (idx, sub_end)
+        })
 }
 
 pub fn update_focus_in_config(contents: &str, focus: &[String]) -> Result<String> {
@@ -725,6 +750,26 @@ mod tests {
         assert!(ambig.to_string().contains("ambiguous"));
         let missing = resolve_repo("nope", &state, &cfg).unwrap_err();
         assert!(missing.to_string().contains("not found"));
+    }
+
+    #[test]
+    fn remove_rejects_ambiguous_name() {
+        let tmp = TempDir::new().unwrap();
+        let state = tmp.path().join("state");
+        let a = tmp.path().join("d1").join("dup");
+        let b = tmp.path().join("d2").join("dup");
+        make_git_dir(&a);
+        make_git_dir(&b);
+        remember(&state, &a, RepoSource::Manual);
+        remember(&state, &b, RepoSource::Manual);
+
+        let err = remove(&state, "dup", &ReposConfig::default()).unwrap_err();
+        assert!(err.to_string().contains("ambiguous"));
+        assert_eq!(load(&state).unwrap().repos.len(), 2);
+
+        let removed = remove(&state, a.to_str().unwrap(), &ReposConfig::default()).unwrap();
+        assert_eq!(removed, Some(normalize_path(&a)));
+        assert_eq!(load(&state).unwrap().repos.len(), 1);
     }
 
     #[test]

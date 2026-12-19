@@ -191,7 +191,7 @@ pub struct App {
     pub scheme: crate::config::ThemeScheme,
     /// Current theme mode (dark/light)
     pub theme_mode: crate::config::ThemeMode,
-    /// Path to the project config file (for persisting theme changes)
+    /// Path to the global config file (for persisting theme and repo focus changes)
     pub(in crate::command::dashboard) config_path: Option<PathBuf>,
     /// Show only agents from the launch session (`dashboard --session`)
     pub session_only: bool,
@@ -734,25 +734,57 @@ impl App {
             entry.row = foreman_row::read(&entry.target.store, &running, |pane| {
                 self.mux.pane_foreman_loop(pane)
             });
+            if let Some(row) = &entry.row {
+                self.known_repo_rows
+                    .insert(entry.target.repo.clone(), row.clone());
+            } else {
+                self.known_repo_rows.remove(&entry.target.repo);
+            }
+        }
+        let picker_open = matches!(self.foreman_panel, Some(ForemanPanel::PickRepo { .. }));
+        let active_outside_entries = self.active_foreman_repo.as_deref().is_some_and(|active| {
+            !self
+                .foreman_entries
+                .iter()
+                .any(|entry| entry.target.repo == active)
+        });
+        if !picker_open && !active_outside_entries {
+            return;
         }
         let Ok(state_dir) = crate::xdg::state_dir() else {
             return;
         };
-        let mut cache = HashMap::new();
-        for known in &self.known_repos {
-            let store = Store::for_repo(&state_dir, &known.path);
-            if let Some(row) =
-                foreman_row::read(&store, &running, |pane| self.mux.pane_foreman_loop(pane))
-            {
-                cache.insert(known.path.clone(), row);
+        let entry_repos: HashSet<PathBuf> = self
+            .foreman_entries
+            .iter()
+            .map(|e| e.target.repo.clone())
+            .collect();
+        if picker_open {
+            for known in &self.known_repos {
+                if entry_repos.contains(&known.path) {
+                    continue;
+                }
+                let store = Store::for_repo(&state_dir, &known.path);
+                match foreman_row::read(&store, &running, |pane| self.mux.pane_foreman_loop(pane)) {
+                    Some(row) => {
+                        self.known_repo_rows.insert(known.path.clone(), row);
+                    }
+                    None => {
+                        self.known_repo_rows.remove(&known.path);
+                    }
+                }
+            }
+        } else if let Some(active) = self.active_foreman_repo.clone() {
+            let store = Store::for_repo(&state_dir, &active);
+            match foreman_row::read(&store, &running, |pane| self.mux.pane_foreman_loop(pane)) {
+                Some(row) => {
+                    self.known_repo_rows.insert(active, row);
+                }
+                None => {
+                    self.known_repo_rows.remove(&active);
+                }
             }
         }
-        for entry in &self.foreman_entries {
-            if let Some(row) = &entry.row {
-                cache.insert(entry.target.repo.clone(), row.clone());
-            }
-        }
-        self.known_repo_rows = cache;
     }
 
     pub fn is_orchestrator_codemaxxing(&self, pane_id: &str) -> bool {

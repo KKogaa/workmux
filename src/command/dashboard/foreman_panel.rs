@@ -135,10 +135,10 @@ impl App {
         {
             self.known_repos = known;
         }
-        self.refresh_foreman_row();
         if let Some(repo) = self.default_foreman_repo.clone() {
             self.active_foreman_repo = Some(repo);
             self.foreman_panel = Some(ForemanPanel::Menu { cursor: 0 });
+            self.refresh_foreman_row();
             return;
         }
         self.foreman_panel = Some(ForemanPanel::PickRepo {
@@ -146,6 +146,7 @@ impl App {
             filter: String::new(),
             filtering: false,
         });
+        self.refresh_foreman_row();
     }
 
     pub fn open_foreman_repo(&mut self, index: usize) {
@@ -275,9 +276,13 @@ impl App {
                     Ok(focus) => {
                         self.config.repos.focus = focus;
                         self.reload_known_repos();
+                        let next_cursor = filtered_known_repos(&self.known_repos, &filter)
+                            .iter()
+                            .position(|r| r.path == selected.path)
+                            .unwrap_or(cursor);
                         let state = if next_focused { "Focused" } else { "Unfocused" };
                         self.set_status(format!("{state} {}", selected.name));
-                        stay(cursor, filter)
+                        stay(next_cursor, filter)
                     }
                     Err(err) => Some(ForemanPanel::Message(format!("{err:#}"))),
                 }
@@ -293,7 +298,12 @@ impl App {
         let menu = |cursor| Some(ForemanPanel::Menu { cursor });
         match code {
             KeyCode::Esc | KeyCode::Char('q') => None,
-            KeyCode::Tab => Some(self.open_picker_at_active()),
+            KeyCode::Tab => {
+                let picker = self.open_picker_at_active();
+                self.foreman_panel = Some(picker.clone());
+                self.refresh_foreman_row();
+                Some(picker)
+            }
             KeyCode::Char('s') if offers.contains(&Offer::Start) => self.start_key(),
             KeyCode::Char('p') if offers.contains(&Offer::Pause) => {
                 self.run_foreman_job(ForemanJob::Pause)

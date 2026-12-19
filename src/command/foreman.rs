@@ -114,7 +114,7 @@ struct StartRequest<'a> {
 
 pub(crate) fn run_start(store: &Store, repo: &Path, objective: Option<String>) -> Result<String> {
     if let Ok(state_dir) = xdg::state_dir() {
-        repos::remember(&state_dir, repo, RepoSource::Remembered);
+        repos::remember(&state_dir, repo, RepoSource::Foreman);
     }
     let request = StartRequest {
         repo,
