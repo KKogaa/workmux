@@ -196,6 +196,13 @@ mod tests {
 
         let secret = "super-secret-value-never-logged";
         tracing::subscriber::with_default(subscriber, || {
+            let ok_token = resolve_gh_token_with(
+                &config,
+                Some("https://github.com/ExampleOwner/repo.git"),
+                |_| Ok(format!("{secret}\n")),
+            );
+            assert_eq!(ok_token.as_deref(), Some(secret));
+
             let err_token = resolve_gh_token_with(
                 &config,
                 Some("https://github.com/ExampleOwner/repo.git"),
