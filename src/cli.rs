@@ -928,6 +928,9 @@ enum Commands {
     /// Run a supervisor loop for this repository with a durable decision log
     Foreman(command::foreman::ForemanArgs),
 
+    /// Manage the repository registry and focus set
+    Repos(command::repos::ReposArgs),
+
     /// Claude Code integration commands
     Claude {
         #[command(subcommand)]
@@ -1647,6 +1650,7 @@ pub fn run() -> Result<()> {
         } => command::costs::run(by, window, json, foreman),
         Commands::Codemaxxing(args) => command::codemaxxing::run(args),
         Commands::Foreman(args) => command::foreman::run(args),
+        Commands::Repos(args) => command::repos::run(args),
         Commands::Config(args) => command::config::run(args),
         Commands::Claude { command } => match command {
             ClaudeCommands::Prune => prune_claude_config(),
