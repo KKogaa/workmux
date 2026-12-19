@@ -28,6 +28,7 @@ mod nerdfont;
 mod notifications;
 mod prompt;
 mod remote;
+mod repos;
 mod sandbox;
 mod shell;
 mod skills;
