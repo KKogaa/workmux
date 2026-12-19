@@ -230,14 +230,10 @@ fn digest_message(record: &Record, window: &[&Decision]) -> String {
         || "none".to_string(),
         |last| format!("{}, last: {}", errors.len(), last.reason),
     );
-    let quota = record.policy_state.get("quota").map_or_else(
-        || "not reported".to_string(),
-        |quota| {
-            quota
-                .as_str()
-                .map_or_else(|| quota.to_string(), str::to_string)
-        },
-    );
+    let quota = record
+        .policy_state
+        .get("quota")
+        .map_or_else(|| "not reported".to_string(), format_quota);
     let ran = window.iter().any(|d| d.action == Action::Dispatch);
     let would_dispatch = window
         .iter()
@@ -258,6 +254,59 @@ fn digest_message(record: &Record, window: &[&Decision]) -> String {
         ])
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn format_quota(quota: &serde_json::Value) -> String {
+    if let Some(text) = quota.as_str() {
+        return text.to_string();
+    }
+    let Some(map) = quota.as_object() else {
+        return quota.to_string();
+    };
+    if let Some(flat) = format_window_map(map) {
+        return flat;
+    }
+    let mut keys = Vec::with_capacity(map.len());
+    for (key, value) in map {
+        let Some(windows) = value.as_object().and_then(format_window_map) else {
+            return quota.to_string();
+        };
+        keys.push(format!("{key} ({windows})"));
+    }
+    if keys.is_empty() {
+        quota.to_string()
+    } else {
+        keys.join("; ")
+    }
+}
+
+fn format_window_map(map: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    let mut parts = Vec::with_capacity(map.len());
+    for (window, value) in map {
+        let pct = window_pct(value)?;
+        parts.push(format!("{window}: {pct}%"));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+fn window_pct(value: &serde_json::Value) -> Option<String> {
+    if let Some(n) = value.as_f64() {
+        return Some(format_pct(n));
+    }
+    let obj = value.as_object()?;
+    let n = obj
+        .get("used_pct")
+        .or_else(|| obj.get("baseline_pct"))
+        .and_then(serde_json::Value::as_f64)?;
+    Some(format_pct(n))
+}
+
+fn format_pct(n: f64) -> String {
+    if n.fract() == 0.0 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
 }
 
 fn ended_as(window: &[&Decision], result: Action) -> String {

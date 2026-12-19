@@ -201,6 +201,31 @@ fn one_digest_is_sent_when_digest_at_passes() {
     assert_eq!(pushes(&mut notifier, &store, "2026-01-02T09:00:00Z"), []);
 }
 
+#[test]
+fn format_quota_handles_nested_flat_and_string_values() {
+    assert_eq!(format_quota(&serde_json::json!("12%")), "12%");
+    assert_eq!(
+        format_quota(&serde_json::json!({
+            "5h": { "used_pct": 3, "baseline_pct": 0 },
+            "weekly": { "used_pct": 57.5, "baseline_pct": 50 }
+        })),
+        "5h: 3%, weekly: 57.5%"
+    );
+    assert_eq!(
+        format_quota(&serde_json::json!({
+            "claude-code": {
+                "5h": { "used_pct": 3, "baseline_pct": 0 },
+                "weekly": { "used_pct": 57, "baseline_pct": 50 }
+            },
+            "opencode": {
+                "5h": { "used_pct": 0 },
+                "weekly": { "used_pct": 0 }
+            }
+        })),
+        "claude-code (5h: 3%, weekly: 57%); opencode (5h: 0%, weekly: 0%)"
+    );
+}
+
 fn digest_after(store: &Store) -> String {
     let sent = pushes(
         &mut notifier("[foreman-digest]"),

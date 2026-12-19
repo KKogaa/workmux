@@ -37,6 +37,7 @@ struct FakeHost {
     closed: Mutex<Vec<String>>,
     linked: Mutex<Vec<Option<String>>>,
     relinked: Mutex<Vec<(String, String)>>,
+    specs: Mutex<Vec<crate::command::foreman_policy::OrchestratorSpec>>,
 }
 
 impl Host for FakeHost {
@@ -108,6 +109,7 @@ impl Host for FakeHost {
         loop_id: &str,
         prompt_file: &Path,
         orchestrator_id: Option<&str>,
+        spec: &crate::command::foreman_policy::OrchestratorSpec,
     ) -> Result<Launched> {
         if self.fails {
             bail!("no harness");
@@ -120,6 +122,7 @@ impl Host for FakeHost {
             .lock()
             .unwrap()
             .push(orchestrator_id.map(String::from));
+        self.specs.lock().unwrap().push(spec.clone());
         let window = format!("orchestrator-foreman-{cycle}");
         let pane_id = format!("%{cycle}");
         if !self.slow_start {
@@ -132,6 +135,9 @@ impl Host for FakeHost {
             window,
             pane_id,
             orchestrator_id: Some(orchestrator_id.map_or(format!("orch-{cycle}"), String::from)),
+            harness: spec.harness.clone(),
+            model: spec.model.clone(),
+            effort: spec.effort.clone(),
         })
     }
 
@@ -1816,4 +1822,101 @@ fn a_recovered_foreman_outside_the_window_sleeps_until_it_opens() {
     }
     assert!(!marker.exists());
     assert_eq!(record(&store).cycle, 4);
+}
+
+#[test]
+fn dispatch_stores_spec_and_reports_harness_on_stdin() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    let answer = answering(
+        r#"{"v":1,"action":"dispatch","item":"octo/repo#10","prompt":"go","reason":"board: P0","harness":"opencode","model":"zai-coding-plan/glm-5.4"}"#,
+    );
+    run_cycle(&store, &answer, &host);
+
+    let rec = record(&store);
+    assert_eq!(rec.in_flight.len(), 1);
+    assert_eq!(rec.in_flight[0].harness.as_deref(), Some("opencode"));
+    assert_eq!(
+        rec.in_flight[0].model.as_deref(),
+        Some("zai-coding-plan/glm-5.4")
+    );
+    assert_eq!(rec.in_flight[0].effort, None);
+    assert_eq!(
+        host.specs.lock().unwrap().as_slice(),
+        &[crate::command::foreman_policy::OrchestratorSpec {
+            harness: Some("opencode".into()),
+            model: Some("zai-coding-plan/glm-5.4".into()),
+            effort: None,
+        }]
+    );
+
+    let seen = store.dir().join("seen-input.json");
+    let capture = format!("cat > '{}'; {}", seen.display(), answering(IDLE));
+    run_cycle(&store, &capture, &host);
+    let input: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(seen).unwrap()).unwrap();
+    let orch = &input["orchestrators"][0];
+    assert_eq!(orch["harness"], "opencode");
+    assert_eq!(orch["model"], "zai-coding-plan/glm-5.4");
+}
+
+#[test]
+fn revive_uses_new_spec_and_logs_launch_tag() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    let first = answering(
+        r#"{"v":1,"action":"dispatch","item":"octo/repo#11","prompt":"go","reason":"board","harness":"claude","model":"sonnet","effort":"high"}"#,
+    );
+    run_cycle(&store, &first, &host);
+
+    let dead_pane = record(&store).in_flight[0].pane_id.clone();
+    host.gone.lock().unwrap().push(dead_pane);
+    host.running.lock().unwrap().clear();
+
+    let idle_failover = answering(
+        r#"{"v":1,"action":"idle","reason":"backlog empty","harness":"opencode","model":"zai-coding-plan/glm-5.4"}"#,
+    );
+    run_cycle(&store, &idle_failover, &host);
+
+    let rec = record(&store);
+    assert_eq!(rec.in_flight[0].harness.as_deref(), Some("opencode"));
+    assert_eq!(
+        rec.in_flight[0].model.as_deref(),
+        Some("zai-coding-plan/glm-5.4")
+    );
+    assert_eq!(rec.in_flight[0].effort, None);
+    let revived = store
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.action == Action::Revived)
+        .unwrap();
+    assert_eq!(
+        revived.reason,
+        "orchestrator gone [opencode zai-coding-plan/glm-5.4]"
+    );
+}
+
+#[test]
+fn pause_until_does_not_revive_gone_orchestrator() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    run_cycle(&store, &dispatch("octo/repo#12"), &host);
+    let dead_pane = record(&store).in_flight[0].pane_id.clone();
+    host.gone.lock().unwrap().push(dead_pane);
+    host.running.lock().unwrap().clear();
+
+    let pause = answering(
+        r#"{"v":1,"action":"pause_until","until":"2099-01-01T00:00:00Z","reason":"all harnesses unavailable"}"#,
+    );
+    run_cycle(&store, &pause, &host);
+
+    assert_eq!(host.specs.lock().unwrap().len(), 1);
+    assert!(
+        store
+            .decisions()
+            .unwrap()
+            .into_iter()
+            .all(|d| d.action != Action::Revived)
+    );
 }

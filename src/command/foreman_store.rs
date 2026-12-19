@@ -129,6 +129,12 @@ pub struct InFlight {
     pub prompt_file: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub death_counted: bool,
     #[serde(default)]
