@@ -23,7 +23,7 @@ pub fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
 }
 
 /// Create a bordered rounded block with help border styling and an optional bold title.
-pub fn popup_block(title: Option<&'static str>, palette: &ThemePalette) -> Block<'static> {
+pub fn popup_block(title: Option<&str>, palette: &ThemePalette) -> Block<'static> {
     use ratatui::text::Span;
     use ratatui::widgets::BorderType;
 
@@ -35,7 +35,7 @@ pub fn popup_block(title: Option<&'static str>, palette: &ThemePalette) -> Block
         block = block.title(Line::from(vec![
             Span::styled(" ", Style::default()),
             Span::styled(
-                title,
+                title.to_string(),
                 Style::default()
                     .fg(palette.header)
                     .add_modifier(Modifier::BOLD),

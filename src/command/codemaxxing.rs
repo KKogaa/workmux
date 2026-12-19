@@ -71,8 +71,8 @@ pub fn run(args: CodemaxxingArgs) -> Result<()> {
     }
 }
 
-pub fn exposed_items() -> Result<Vec<String>> {
-    let (report, accept) = audit_report()?;
+pub fn exposed_items_in(repo: &Path) -> Result<Vec<String>> {
+    let (report, accept) = audit_report_in(repo)?;
     Ok(report
         .items
         .iter()
@@ -82,8 +82,13 @@ pub fn exposed_items() -> Result<Vec<String>> {
 }
 
 fn audit_report() -> Result<(Report, Vec<String>)> {
+    audit_report_in(&std::env::current_dir()?)
+}
+
+fn audit_report_in(cwd: &Path) -> Result<(Report, Vec<String>)> {
     let mut system = System::current()?;
-    let config = Config::load(None)?;
+    system.cwd = cwd.to_path_buf();
+    let (config, _) = Config::load_with_location_from(cwd, None)?;
     let accept = config::codemaxxing_accept(&system.cwd)?;
     system
         .secret_patterns
@@ -355,5 +360,30 @@ mod tests {
             .unwrap()
             .args;
         assert_eq!(hook.action, Some(CodemaxxingAction::Hook));
+    }
+
+    #[test]
+    fn audit_report_in_uses_target_repo_not_cwd() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let target = tmp.path().join("target-repo");
+        std::fs::create_dir_all(&target).unwrap();
+        let status = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&target)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::write(
+            target.join(".workmux.yaml"),
+            "codemaxxing:\n  accept:\n    - env:FAKE_TARGET_ACCEPT\n",
+        )
+        .unwrap();
+
+        let (report, accept) = audit_report_in(&target).unwrap();
+        let _ = report;
+        assert!(
+            accept.contains(&"env:FAKE_TARGET_ACCEPT".to_string()),
+            "expected target repo accept entry, got {accept:?}"
+        );
     }
 }

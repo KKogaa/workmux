@@ -10,7 +10,9 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use super::super::app::App;
-use super::super::foreman_panel::{ForemanPanel, Offer, offered, parked};
+use super::super::foreman_panel::{
+    ForemanEntry, ForemanPanel, Offer, filtered_known_repos, offered, parked,
+};
 use super::super::foreman_row::{ForemanRow, ForemanStatus};
 use super::format::truncate;
 use super::help::render_modal_footer_row;
@@ -20,7 +22,102 @@ use super::theme::ThemePalette;
 const SEPARATOR: &str = " \u{b7} ";
 const INDENT: &str = "  ";
 const LABEL_WIDTH: usize = "  foreman: ".len();
+const MAX_MULTI_FOREMAN_ROWS: usize = 4;
 
+pub(in crate::command::dashboard) fn foreman_stack_height(app: &App, area: Rect) -> u16 {
+    let visible = app.visible_foreman_entries();
+    if visible.is_empty() {
+        return 0;
+    }
+    if app.is_single_default_foreman_view() {
+        return visible[0].row.as_ref().map_or(0, |row| {
+            foreman_lines(row, &app.palette, area.width).len() as u16
+        });
+    }
+    let cap = usize::from(area.height.saturating_sub(12)).min(MAX_MULTI_FOREMAN_ROWS);
+    visible.len().min(cap.max(1)) as u16
+}
+
+pub(in crate::command::dashboard) fn foreman_stack_lines(
+    app: &App,
+    area: Rect,
+) -> Vec<Line<'static>> {
+    let visible = app.visible_foreman_entries();
+    if visible.is_empty() {
+        return Vec::new();
+    }
+    if app.is_single_default_foreman_view() {
+        return visible[0]
+            .row
+            .as_ref()
+            .map_or_else(Vec::new, |row| foreman_lines(row, &app.palette, area.width));
+    }
+    let cap = usize::from(area.height.saturating_sub(12)).clamp(1, MAX_MULTI_FOREMAN_ROWS);
+    let width = usize::from(area.width);
+    if visible.len() <= cap {
+        return visible
+            .into_iter()
+            .map(|entry| compact_foreman_line(entry, &app.palette, width))
+            .collect();
+    }
+    let shown = cap.saturating_sub(1);
+    let mut lines: Vec<Line<'static>> = visible
+        .iter()
+        .take(shown)
+        .map(|entry| compact_foreman_line(entry, &app.palette, width))
+        .collect();
+    let hidden = visible.len() - shown;
+    let suffix = if hidden == 1 { "" } else { "s" };
+    lines.push(Line::styled(
+        truncate(
+            &format!("  +{hidden} more foreman repo{suffix} (F)"),
+            width.max(1),
+        ),
+        Style::default().fg(app.palette.dimmed),
+    ));
+    lines
+}
+
+fn compact_foreman_line(
+    entry: &ForemanEntry,
+    palette: &ThemePalette,
+    width: usize,
+) -> Line<'static> {
+    let name = one_line(&entry.target.name);
+    match &entry.row {
+        Some(ForemanRow::Unreadable) => Line::styled(
+            truncate(&format!("  {name}: unreadable record"), width.max(1)),
+            Style::default().fg(palette.danger),
+        ),
+        Some(ForemanRow::Status(status)) => {
+            let max = status
+                .max_orchestrators
+                .map_or_else(String::new, |max| format!("/{max}"));
+            let text = format!(
+                "  {name}{SEPARATOR}{}{SEPARATOR}cycle {}{SEPARATOR}orch {}{max}{SEPARATOR}parked {}",
+                status.state,
+                status.cycle,
+                status.live_orchestrators,
+                status.parked.len()
+            );
+            Line::styled(
+                truncate(&text, width.max(1)),
+                Style::default().fg(palette.text),
+            )
+        }
+        None => Line::styled(
+            truncate(&format!("  {name}{SEPARATOR}never started"), width.max(1)),
+            Style::default().fg(palette.dimmed),
+        ),
+    }
+}
+
+pub(super) fn render_foreman_stack(f: &mut Frame, app: &App, area: Rect) {
+    let lines = foreman_stack_lines(app, area);
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+#[cfg(test)]
 pub(super) fn render_foreman_row(
     f: &mut Frame,
     row: &ForemanRow,
@@ -32,12 +129,38 @@ pub(super) fn render_foreman_row(
 }
 
 pub(super) fn render_foreman_panel(f: &mut Frame, app: &App) {
-    let (Some(panel), Some(target)) = (&app.foreman_panel, &app.foreman_target) else {
+    let Some(panel) = &app.foreman_panel else {
         return;
     };
     let area = f.area();
-    let row = app.foreman_row.as_ref();
-    let lines = panel_lines(panel, row, target.store.dir(), &app.palette);
+    let max_width = usize::from(area.width.saturating_sub(4)).max(20);
+    let (title, lines) = match panel {
+        ForemanPanel::PickRepo {
+            cursor,
+            filter,
+            filtering,
+        } => (
+            "Foreman \u{b7} Repositories".to_string(),
+            picker_lines(app, *cursor, filter, *filtering, max_width),
+        ),
+        _ => {
+            let Some(target) = app.active_foreman_target() else {
+                return;
+            };
+            let title = if app.known_repos.len() > 1
+                || app.default_foreman_repo.as_ref() != Some(&target.repo)
+            {
+                format!("Foreman \u{b7} {}", one_line(&target.name))
+            } else {
+                "Foreman".to_string()
+            };
+            let row = app.active_foreman_row();
+            (
+                title,
+                panel_lines(panel, row, target.store.dir(), &app.palette),
+            )
+        }
+    };
     let content = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
     let width = content.saturating_add(4).clamp(44, area.width.max(44));
     let inner = usize::from(width.min(area.width).saturating_sub(2)).max(1);
@@ -47,9 +170,99 @@ pub(super) fn render_foreman_panel(f: &mut Frame, app: &App) {
         .sum();
     let popup = Paragraph::new(Text::from(lines))
         .wrap(Wrap { trim: false })
-        .block(popup_block(Some("Foreman"), &app.palette));
-    let height = (rows as u16).saturating_add(2);
+        .block(popup_block(Some(&title), &app.palette));
+    let height = (rows as u16)
+        .saturating_add(2)
+        .min(area.height.saturating_sub(2).max(3));
     render_popup(f, centered_rect(area, width, height), popup);
+}
+
+fn picker_lines(
+    app: &App,
+    cursor: usize,
+    filter: &str,
+    filtering: bool,
+    max_width: usize,
+) -> Vec<Line<'static>> {
+    let text = Style::default().fg(app.palette.text);
+    let dimmed = Style::default().fg(app.palette.dimmed);
+    let accent = Style::default()
+        .fg(app.palette.header)
+        .add_modifier(Modifier::BOLD);
+    let mut lines = Vec::new();
+
+    if filtering || !filter.is_empty() {
+        let suffix = if filtering { "_" } else { "" };
+        lines.push(Line::styled(
+            truncate(&format!("/ {filter}{suffix}"), max_width),
+            accent,
+        ));
+    }
+
+    let items = filtered_known_repos(&app.known_repos, filter);
+    if app.known_repos.is_empty() {
+        lines.push(Line::styled("No repositories found.", text));
+        lines.push(Line::styled(
+            "Configure repos.roots in config.yaml or run:",
+            dimmed,
+        ));
+        lines.push(Line::styled("  workmux repos add <path>", text));
+        lines.push(Line::from(""));
+        lines.push(render_modal_footer_row(&app.palette, &[("Esc", " close")]));
+        return lines;
+    }
+
+    if items.is_empty() {
+        lines.push(Line::styled("No matching repositories.", dimmed));
+    } else {
+        let has_focused = items.iter().any(|r| r.focused);
+        let has_other = items.iter().any(|r| !r.focused);
+        let mixed = has_focused && has_other;
+        let selected = cursor.min(items.len().saturating_sub(1));
+        let mut saw_other = false;
+        if mixed {
+            lines.push(Line::styled("Focus", dimmed));
+        }
+        for (idx, repo) in items.iter().enumerate() {
+            if mixed && !repo.focused && !saw_other {
+                saw_other = true;
+                lines.push(Line::styled("Known", dimmed));
+            }
+            let pointer = if idx == selected { ">" } else { " " };
+            let star = if repo.focused { "*" } else { " " };
+            let summary = match app.known_repo_rows.get(&repo.path) {
+                Some(ForemanRow::Unreadable) => "unreadable".to_string(),
+                Some(ForemanRow::Status(status)) => {
+                    let mut s = format!("{}{SEPARATOR}c{}", status.state, status.cycle);
+                    if !status.parked.is_empty() {
+                        s.push_str(&format!("{SEPARATOR}p{}", status.parked.len()));
+                    }
+                    s
+                }
+                None => "never started".to_string(),
+            };
+            let line = format!(
+                "{pointer} {star} {}{SEPARATOR}{summary}",
+                one_line(&repo.name)
+            );
+            let style = if idx == selected { accent } else { text };
+            lines.push(Line::styled(truncate(&line, max_width), style));
+        }
+    }
+
+    lines.push(Line::from(""));
+    let footer = if filtering {
+        vec![("Enter/Esc", " done")]
+    } else {
+        vec![
+            ("Enter", " open  "),
+            ("f", " focus  "),
+            ("/", " filter  "),
+            ("Esc", " close"),
+        ]
+    };
+    lines.push(render_modal_footer_row(&app.palette, &footer));
+    lines
 }
 
 fn panel_lines(
@@ -80,6 +293,7 @@ fn panel_lines(
             vec![Line::styled("Stop the foreman?", text)],
             vec![("y", " stop  "), ("Esc", " cancel")],
         ),
+        ForemanPanel::PickRepo { .. } => (Vec::new(), Vec::new()),
         ForemanPanel::Menu { cursor } => menu_lines(*cursor, row, store_dir, palette),
     };
     lines.push(Line::from(""));
@@ -130,6 +344,7 @@ fn menu_lines(
         keys.push(("j/k", " move  "));
         keys.push(("u", " Unpark  "));
     }
+    keys.push(("Tab", " repos  "));
     keys.push(("Esc", " close"));
     (lines, keys)
 }
@@ -294,5 +509,21 @@ mod tests {
             drawn(&ForemanRow::Unreadable, 60),
             ["  foreman: unreadable record"]
         );
+    }
+
+    #[test]
+    fn compact_multi_repo_lines_truncate_cleanly_at_60_cols() {
+        let palette = ThemePalette::from_config(&ThemeConfig::default(), ThemeMode::Dark);
+        let entry = ForemanEntry {
+            target: super::super::super::foreman_panel::ForemanTarget {
+                repo: std::path::PathBuf::from("/tmp/very-long-repository-name-for-layout-test"),
+                name: "very-long-repository-name-for-layout-test".into(),
+                store: crate::command::foreman_store::Store::at(std::path::PathBuf::from("/tmp/s")),
+            },
+            row: Some(status("objective")),
+        };
+        let line = compact_foreman_line(&entry, &palette, 60);
+        assert!(line.width() <= 60, "width={}", line.width());
+        assert!(line.to_string().contains("very-long-repository"));
     }
 }

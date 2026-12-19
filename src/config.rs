@@ -1762,6 +1762,10 @@ pub struct Config {
     #[serde(default)]
     pub notifications: NotificationsConfig,
 
+    /// Repository registry discovery roots and pinned focus repos. Global-only.
+    #[serde(default)]
+    pub repos: ReposConfig,
+
     #[serde(default)]
     pub web: crate::web::WebConfig,
 
@@ -1770,6 +1774,35 @@ pub struct Config {
 
     #[serde(default)]
     pub foreman: ForemanConfig,
+}
+
+pub const DEFAULT_REPOS_MAX_DEPTH: usize = 3;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReposConfig {
+    /// Directories scanned (up to `max_depth`) for git repositories.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<String>,
+    /// Pinned focus repositories (absolute, `~`-prefixed path, or unique repo name).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub focus: Vec<String>,
+    /// Maximum directory depth when scanning `roots` (default: 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<usize>,
+}
+
+impl ReposConfig {
+    pub fn max_depth(&self) -> usize {
+        self.max_depth.unwrap_or(DEFAULT_REPOS_MAX_DEPTH).max(1)
+    }
+
+    pub fn expanded_roots(&self) -> Vec<PathBuf> {
+        self.roots
+            .iter()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| crate::util::expand_tilde(s))
+            .collect()
+    }
 }
 
 /// Environment scrubbing rules for codemaxxed panes.
@@ -4805,6 +4838,14 @@ impl Config {
             );
         }
         merged.notifications = self.notifications;
+
+        if project.repos != ReposConfig::default() {
+            tracing::warn!(
+                "repos in project config (.workmux.yaml) is ignored -- \
+                move it to your global config (~/.config/workmux/config.yaml)"
+            );
+        }
+        merged.repos = self.repos;
         merged.web = project.web.or(self.web);
         merged.foreman.cycle_interval_secs = project
             .foreman
@@ -9556,6 +9597,49 @@ orchestrator:
         .unwrap();
         let merged = global.merge(project);
         assert_eq!(merged.orchestrator.window_name(), "global-orch");
+    }
+
+    #[test]
+    fn repos_config_deserializes_and_is_global_only_on_merge() {
+        let global: Config = serde_yaml::from_str(
+            r#"
+repos:
+  roots:
+    - ~/projects
+  focus:
+    - workmux
+  max_depth: 4
+"#,
+        )
+        .unwrap();
+        let project: Config = serde_yaml::from_str(
+            r#"
+repos:
+  roots:
+    - /tmp/evil
+  focus:
+    - evil
+  max_depth: 1
+"#,
+        )
+        .unwrap();
+        assert_eq!(global.repos.max_depth(), 4);
+        assert_eq!(
+            crate::config::ReposConfig::default().max_depth(),
+            crate::config::DEFAULT_REPOS_MAX_DEPTH
+        );
+        assert_eq!(
+            crate::config::ReposConfig {
+                max_depth: Some(0),
+                ..Default::default()
+            }
+            .max_depth(),
+            1
+        );
+        let merged = global.merge(project);
+        assert_eq!(merged.repos.roots, vec!["~/projects"]);
+        assert_eq!(merged.repos.focus, vec!["workmux"]);
+        assert_eq!(merged.repos.max_depth(), 4);
     }
 
     #[test]

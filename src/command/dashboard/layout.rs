@@ -204,7 +204,7 @@ pub(super) fn agent_footer_hints(app: &App) -> Vec<AgentFooterHint> {
         can_merge: app.selected_agent_can_merge(),
         codemaxxing: app.selection_codemaxxing(),
         web_running: app.web_running,
-        foreman: app.foreman_target.is_some(),
+        foreman: true,
         filter_text: app.filter_text.as_str(),
         next_tab: (next_tab != DashboardTab::Agents).then(|| next_tab.label()),
         selected_recoverable: app.selected_recoverable().is_some(),

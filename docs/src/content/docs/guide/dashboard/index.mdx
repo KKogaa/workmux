@@ -159,9 +159,14 @@ It shows the state (`running`, `paused`, `outside window`,
 that foreman started (`1/2` when the loop records a cap), the parked items, the
 objective and the last decision's reason. `stopping` is a stop that waits for the loop to end; `stopped` also covers a
 loop that died. The row follows the repository the dashboard was opened in, and
-reads `foreman: unreadable record` if the record is corrupt.
+reads `foreman: unreadable record` if the record is corrupt. When `repos.focus` is
+set in `~/.config/workmux/config.yaml`, the agents view shows one compact row per
+focused repository (capped to keep room for the agent table, with a `+<N> more`
+line that opens the picker).
 
-Press `F`, click the row or click `F Foreman` in the footer to open the controls.
+Press `F`, click a row or click `F Foreman` in the footer to open the controls.
+Inside a git repository, `F` opens that repository's menu directly; outside a
+git repository, `F` opens the repository picker (`Foreman · Repositories`).
 They call the same code as `workmux foreman`, so the record and the decision log
 change in the same way:
 
@@ -173,7 +178,14 @@ change in the same way:
 | `X`       | Stop, after a `y` to confirm. The row reads `stopping` until the loop ends |
 | `j`/`k`   | Move through the parked items                                              |
 | `u`       | Unpark the selected item                                                   |
+| `Tab`     | Switch to the repository picker                                            |
 | `Esc`/`q` | Close                                                                      |
+
+Inside the repository picker, `j`/`k` move, `Enter` opens the selected
+repository's controls, `f` toggles whether it is pinned in `repos.focus`, `/`
+filters by name or path (`Enter`/`Esc` exits filter input), and `Esc`/`q` close.
+Known repositories come from repos you have used workmux in, existing foreman
+stores, `workmux repos add`, and background discovery under `repos.roots`.
 
 Only the actions that apply to the state are offered: with no record only start,
 and with an unreadable record none. A refusal, such as a loop that is already

@@ -29,7 +29,7 @@ use super::super::layout::{
 };
 use super::super::spinner::SPINNER_FRAMES;
 use super::costs::{render_costs_preview, render_costs_table};
-use super::foreman::{foreman_lines, render_foreman_row};
+use super::foreman::{foreman_stack_height, render_foreman_stack};
 use super::format;
 use super::format::{format_git_status, format_pr_status, truncate};
 use super::quota::quota_lines;
@@ -285,16 +285,14 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
     let outer = dashboard_outer_areas(area);
     let tab_area = outer[0];
     let footer_area = outer[2];
-    let foreman = app
-        .foreman_row
-        .as_ref()
-        .filter(|_| app.active_tab == DashboardTab::Agents);
-    let lines = foreman.map_or(0, |row| {
-        foreman_lines(row, &app.palette, outer[1].width).len() as u16
-    });
+    let lines = if app.active_tab == DashboardTab::Agents {
+        foreman_stack_height(app, outer[1])
+    } else {
+        0
+    };
     let (foreman_area, content) = split_foreman_row(outer[1], lines);
-    if let Some(row) = foreman {
-        render_foreman_row(f, row, &app.palette, foreman_area);
+    if lines > 0 {
+        render_foreman_stack(f, app, foreman_area);
     }
     let (table_area, preview_area) = dashboard_content_areas(
         content,

@@ -14,7 +14,7 @@ use super::layout::{
     RemoteTipFooter, TABLE_HEADER_HEIGHT, agent_footer_command_count, agent_footer_hints,
     dashboard_content_areas, dashboard_outer_areas, remote_tip_footer, split_foreman_row,
 };
-use super::ui::foreman_lines;
+use super::ui::foreman_stack_height;
 use crate::config::DashboardLayout;
 
 const SCROLL_LINES: usize = 3;
@@ -468,10 +468,9 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
             layout: app.config.dashboard.layout.unwrap_or_default(),
             offset,
             count,
-            foreman_lines: app.foreman_row.as_ref().map_or(0, |row| {
-                let width = dashboard_outer_areas(area)[1].width;
-                foreman_lines(row, &app.palette, width).len() as u16
-            }),
+            foreman_lines: foreman_stack_height(app, dashboard_outer_areas(area)[1]),
+            foreman_multi: !app.is_single_default_foreman_view(),
+            foreman_visible_count: app.visible_foreman_entries().len(),
         },
         (column, row),
     );
@@ -497,6 +496,8 @@ struct SurfaceLayout {
     offset: usize,
     count: usize,
     foreman_lines: u16,
+    foreman_multi: bool,
+    foreman_visible_count: usize,
 }
 
 fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> MouseTarget {
@@ -541,6 +542,14 @@ fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> Mo
     };
     let (foreman_area, content) = split_foreman_row(outer[1], lines);
     if lines > 0 && contains(foreman_area, column, row) {
+        if surface.foreman_multi {
+            let idx = usize::from(row - foreman_area.y);
+            let capped = surface.foreman_visible_count > usize::from(lines);
+            if capped && idx + 1 >= usize::from(lines) {
+                return MouseTarget::Action(Action::OpenForeman);
+            }
+            return MouseTarget::Action(Action::OpenForemanRepo(idx));
+        }
         return MouseTarget::Action(Action::OpenForeman);
     }
     let (table_area, preview_area) = dashboard_content_areas(
@@ -1013,6 +1022,8 @@ mod tests {
             offset: 0,
             count: 20,
             foreman_lines: 0,
+            foreman_multi: false,
+            foreman_visible_count: 0,
         };
         assert_eq!(
             dashboard_surface_target(&surface, (3, 0)),
@@ -1046,6 +1057,8 @@ mod tests {
             offset: 0,
             count: 5,
             foreman_lines: 2,
+            foreman_multi: false,
+            foreman_visible_count: 1,
         };
         let first_row = dashboard_outer_areas(surface.area)[1].y + TABLE_HEADER_HEIGHT;
 
@@ -1067,6 +1080,38 @@ mod tests {
     }
 
     #[test]
+    fn clicking_multi_repo_foreman_rows_targets_each_repo_and_overflow() {
+        let surface = SurfaceLayout {
+            area: Rect::new(0, 0, 80, 24),
+            active_tab: DashboardTab::Agents,
+            has_worktrees_tab: false,
+            has_usage_tab: false,
+            has_costs_tab: false,
+            supports_preview: true,
+            preview_size: 40,
+            layout: DashboardLayout::Stacked,
+            offset: 0,
+            count: 5,
+            foreman_lines: 4,
+            foreman_multi: true,
+            foreman_visible_count: 6,
+        };
+        let foreman_y = dashboard_outer_areas(surface.area)[1].y;
+        assert_eq!(
+            dashboard_surface_target(&surface, (3, foreman_y)),
+            MouseTarget::Action(Action::OpenForemanRepo(0))
+        );
+        assert_eq!(
+            dashboard_surface_target(&surface, (3, foreman_y + 2)),
+            MouseTarget::Action(Action::OpenForemanRepo(2))
+        );
+        assert_eq!(
+            dashboard_surface_target(&surface, (3, foreman_y + 3)),
+            MouseTarget::Action(Action::OpenForeman)
+        );
+    }
+
+    #[test]
     fn dashboard_tabs_and_visible_rows_are_hit_tested() {
         let surface = SurfaceLayout {
             area: Rect::new(0, 0, 100, 24),
@@ -1080,6 +1125,8 @@ mod tests {
             offset: 7,
             count: 20,
             foreman_lines: 0,
+            foreman_multi: false,
+            foreman_visible_count: 0,
         };
 
         assert_eq!(
@@ -1177,6 +1224,8 @@ mod tests {
             offset: 0,
             count: 10,
             foreman_lines: 0,
+            foreman_multi: false,
+            foreman_visible_count: 0,
         };
 
         assert_eq!(
@@ -1199,6 +1248,8 @@ mod tests {
             offset: 7,
             count: 30,
             foreman_lines: 0,
+            foreman_multi: false,
+            foreman_visible_count: 0,
         };
         assert_eq!(
             dashboard_surface_target(&surface, (20, 3)),

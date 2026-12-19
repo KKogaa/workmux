@@ -16,6 +16,7 @@ use crate::config::{Config, ForemanConfig};
 use crate::costs;
 use crate::multiplexer::{CreateWindowParams, create_backend, detect_backend};
 use crate::notifications::{ForemanNotifier, local_offset};
+use crate::repos::{self, RepoSource};
 use crate::{git, shell, xdg};
 
 const WINDOW_NAME: &str = "foreman";
@@ -24,6 +25,9 @@ const STATUS_DECISIONS: usize = 5;
 
 #[derive(Args, Debug)]
 pub struct ForemanArgs {
+    /// Target repository path or known name (defaults to the current git repo)
+    #[arg(long, global = true, value_name = "PATH|NAME")]
+    pub repo: Option<String>,
     #[command(subcommand)]
     pub action: ForemanAction,
 }
@@ -77,15 +81,25 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         );
         return serve(&store, &cycle, notifier);
     }
-    let repo = git::get_main_worktree_root()?;
-    let store = Store::for_repo(&xdg::state_dir()?, &repo);
+    let state_dir = xdg::state_dir()?;
+    let repo = match args.repo.as_deref() {
+        Some(query) => {
+            let config = Config::load(None)?;
+            repos::resolve_repo(query, &state_dir, &config.repos)?
+        }
+        None => git::get_main_worktree_root()?,
+    };
+    let store = Store::for_repo(&state_dir, &repo);
     let message = match args.action {
         ForemanAction::Start { objective } => run_start(&store, &repo, objective)?,
         ForemanAction::Status => status(&store, &repo)?,
         ForemanAction::Pause => pause(&store)?,
         ForemanAction::Resume => resume(&store)?,
         ForemanAction::Unpark { item } => unpark_item(&store, &repo, &item)?,
-        ForemanAction::Stop => stop(&store, &Config::load(None)?.foreman)?,
+        ForemanAction::Stop => {
+            let foreman_cfg = Config::load_with_location_from(&repo, None)?.0.foreman;
+            stop(&store, &foreman_cfg)?
+        }
         ForemanAction::Run { .. } => bail!("handled above"),
     };
     println!("{message}");
@@ -99,10 +113,13 @@ struct StartRequest<'a> {
 }
 
 pub(crate) fn run_start(store: &Store, repo: &Path, objective: Option<String>) -> Result<String> {
+    if let Ok(state_dir) = xdg::state_dir() {
+        repos::remember(&state_dir, repo, RepoSource::Foreman);
+    }
     let request = StartRequest {
         repo,
         objective,
-        config: Config::load(None)?.foreman,
+        config: Config::load_with_location_from(repo, None)?.0.foreman,
     };
     let mux = create_backend(detect_backend());
     if !mux.is_running().unwrap_or(false) {
@@ -115,23 +132,28 @@ pub(crate) fn run_start(store: &Store, repo: &Path, objective: Option<String>) -
         shell::shell_quote(&exe.to_string_lossy()),
         shell::shell_quote(&store.dir().to_string_lossy()),
     );
-    start(store, request, codemaxxing::exposed_items, || {
-        let pane_id = mux
-            .create_window(CreateWindowParams {
-                prefix: "",
-                name: WINDOW_NAME,
-                cwd: repo,
-                after_window: None,
+    start(
+        store,
+        request,
+        || codemaxxing::exposed_items_in(repo),
+        || {
+            let pane_id = mux
+                .create_window(CreateWindowParams {
+                    prefix: "",
+                    name: WINDOW_NAME,
+                    cwd: repo,
+                    after_window: None,
+                })
+                .context("Failed to create the foreman window")?;
+            mux.send_keys(&pane_id, &command)
+                .context("Failed to launch the foreman loop")?;
+            Ok(Window {
+                name: WINDOW_NAME.to_string(),
+                session: mux.current_session(),
+                pane_id,
             })
-            .context("Failed to create the foreman window")?;
-        mux.send_keys(&pane_id, &command)
-            .context("Failed to launch the foreman loop")?;
-        Ok(Window {
-            name: WINDOW_NAME.to_string(),
-            session: mux.current_session(),
-            pane_id,
-        })
-    })
+        },
+    )
 }
 
 fn start(

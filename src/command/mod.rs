@@ -33,6 +33,7 @@ pub mod rebase;
 pub mod remote;
 pub mod remove;
 pub mod rename;
+pub mod repos;
 pub mod resurrect;
 pub mod run;
 pub mod sandbox;
