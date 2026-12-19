@@ -2,6 +2,7 @@ name: Nix
 
 on:
   pull_request:
+    branches: [main]
     paths:
       - '.github/workflows/nix.yml'
       - 'flake.nix'
