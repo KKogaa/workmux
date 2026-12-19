@@ -51,7 +51,7 @@ The buttons above it press one key:
 | `Esc`    | Escape.                                                                                        |
 | `Ctrl-C` | Ctrl-C.                                                                                        |
 
-`Yes` and `No` answer only the dialog the page showed you. If it has changed since, nothing is sent.
+`Yes`, `No` and the dialog's numbered choices answer only the dialog the page showed you (the request carries its `dialog` id). If it has changed since, the server replies 409 and nothing is sent.
 
 Dialogs are read only for local Claude Code and Antigravity agents. For other agents, check the output before you press `Yes`. A remote agent with no local pane takes prompts but no keys.
 
