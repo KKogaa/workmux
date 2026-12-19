@@ -1735,3 +1735,85 @@ fn an_orchestrator_still_starting_holds_its_slot() {
     assert_eq!(last(&store).action, Action::AtCap);
     assert_eq!(host.prompts.lock().unwrap().len(), 2);
 }
+
+#[test]
+fn restart_if_running_leaves_paused_or_stopped_foreman_alone() {
+    for target in [State::Paused, State::Stopped] {
+        let (_dir, store) = setup();
+        let (_msg, alive) = start_fake(&store, Some("ship it")).unwrap();
+        let mut rec = record(&store);
+        rec.state = target;
+        store.save(&rec).unwrap();
+        drop(alive);
+
+        let launched = AtomicBool::new(false);
+        start_with_mode(
+            &store,
+            request(None),
+            || Ok(Vec::new()),
+            || {
+                launched.store(true, Ordering::SeqCst);
+                Ok(window())
+            },
+            true,
+        )
+        .unwrap();
+
+        assert!(!launched.load(Ordering::SeqCst));
+        assert_eq!(record(&store).state, target);
+    }
+}
+
+#[test]
+fn a_recovered_foreman_outside_the_window_sleeps_until_it_opens() {
+    let (_dir, store) = setup();
+    let (_msg, alive) = start_fake(&store, Some("ship it")).unwrap();
+    let mut rec = record(&store);
+    rec.cycle = 4;
+    rec.config.cycle_interval_secs = 24 * 60 * 60;
+    store.save(&rec).unwrap();
+    drop(alive);
+
+    let (_msg, _alive) = start_fake(&store, None).unwrap();
+    let interval = record(&store).config.cycle_interval_secs;
+    let marker = store.dir().join("asked");
+    let command = format!("touch '{}'; {}", marker.display(), answering(IDLE));
+    let host = FakeHost::default();
+    let at = local(1, 14, 0);
+    let clock = || at;
+    let cycle = Cycle {
+        policy: policy(&command, 5),
+        breaker: crate::config::BreakerConfig::default(),
+        host: &host,
+        poll: Duration::from_millis(10),
+        window: "23:00-07:00".parse().unwrap(),
+        clock: &clock,
+        idle_after: Duration::from_secs(3600),
+    };
+
+    let reached = boundary(&store, true, &cycle).unwrap();
+    match reached {
+        Boundary::Closed { next_in } => {
+            assert_eq!(next_in, Duration::from_secs(interval));
+        }
+        _ => panic!("expected foreman to sleep until the run window opens"),
+    }
+    assert!(!marker.exists());
+    assert_eq!(record(&store).cycle, 4);
+    assert_eq!(last(&store).action, Action::OutsideWindow);
+
+    let soon = local(1, 22, 45);
+    let soon_clock = || soon;
+    let soon_cycle = Cycle {
+        clock: &soon_clock,
+        ..cycle
+    };
+    match boundary(&store, true, &soon_cycle).unwrap() {
+        Boundary::Closed { next_in } => {
+            assert_eq!(next_in, Duration::from_secs(15 * 60));
+        }
+        _ => panic!("expected foreman to sleep until the run window opens"),
+    }
+    assert!(!marker.exists());
+    assert_eq!(record(&store).cycle, 4);
+}

@@ -12,6 +12,7 @@ use crate::command::orchestrator::{
     is_shell_command, next_window_name, parse_orchestrator_label, resolve_selection,
     running_orchestrators, start_orchestrator, tag_foreman_loop,
 };
+use crate::command::{foreman, foreman_store};
 use crate::config::{Config, MuxMode};
 use crate::git;
 use crate::multiplexer::types::ResumeMode;
@@ -54,6 +55,9 @@ pub enum RecoverableKey {
         remote: String,
         ws_id: String,
     },
+    Foreman {
+        repo_root: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +80,10 @@ pub enum ResurrectTarget {
     },
     Remote {
         record: Box<WorkspaceRecord>,
+    },
+    Foreman {
+        repo_root: PathBuf,
+        state_dir: PathBuf,
     },
 }
 
@@ -459,6 +467,7 @@ pub fn plan(
     resume_one_per_directory(&mut candidates, &live, &planner.window_bases);
     let (remote, forgotten_remote_sources) = plan_remote(planner.remotes, scope, mux)?;
     candidates.extend(remote);
+    candidates.extend(plan_foreman(store.base_path(), scope)?);
     candidates.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
 
     Ok(ResurrectPlan {
@@ -513,6 +522,7 @@ fn sort_key(candidate: &ResurrectCandidate) -> (u8, &str, &str) {
         ResurrectTarget::Orchestrator { .. } => 0,
         ResurrectTarget::Worker { .. } => 1,
         ResurrectTarget::Remote { .. } => 2,
+        ResurrectTarget::Foreman { .. } => 3,
     };
     (kind, &candidate.repo_name, &candidate.handle)
 }
@@ -752,6 +762,59 @@ fn plan_remote(
     Ok((candidates, forgotten))
 }
 
+fn plan_foreman(state_dir: &Path, scope: &ResurrectScope) -> Result<Vec<ResurrectCandidate>> {
+    let mut candidates = Vec::new();
+    for foreman_store in foreman_store::Store::all(state_dir)? {
+        let record = match foreman_store.load() {
+            Ok(Some(record)) => record,
+            Ok(None) => continue,
+            Err(error) => {
+                warn!(%error, dir = %foreman_store.dir().display(), "resurrect:plan failed to read foreman record");
+                continue;
+            }
+        };
+        if let ResurrectScope::CurrentRepo(root) = scope
+            && canon_or_self(&record.repo) != canon_or_self(root)
+        {
+            continue;
+        }
+        if record.state != foreman_store::State::Running {
+            continue;
+        }
+        let alive = match foreman_store.loop_alive() {
+            Ok(alive) => alive,
+            Err(error) => {
+                warn!(%error, dir = %foreman_store.dir().display(), "resurrect:plan failed to check foreman loop lock");
+                continue;
+            }
+        };
+        let action = if !record.repo.is_dir() {
+            ResurrectAction::SkipMissingPath
+        } else if alive {
+            ResurrectAction::SkipAlreadyOpen
+        } else {
+            ResurrectAction::Restore
+        };
+        candidates.push(ResurrectCandidate {
+            key: RecoverableKey::Foreman {
+                repo_root: record.repo.clone(),
+            },
+            repo_name: dir_name(&record.repo),
+            handle: foreman::WINDOW_NAME.to_string(),
+            agent_display: format!("foreman · cycle {}", record.cycle),
+            action,
+            last_active_ts: None,
+            pane_title: Some(record.objective),
+            target: ResurrectTarget::Foreman {
+                repo_root: record.repo,
+                state_dir: foreman_store.dir().to_path_buf(),
+            },
+            stale_sources: Vec::new(),
+        });
+    }
+    Ok(candidates)
+}
+
 /// Whether the remote, as last observed and still connected, reports every
 /// pane of the workspace's execution ended. Unknown counts as running.
 fn execution_ended(record: &WorkspaceRecord) -> bool {
@@ -814,6 +877,13 @@ pub fn execute_item(
         ResurrectTarget::Remote { record } => {
             let context = context_for(&record.project_root, mux)?;
             crate::remote::lifecycle::open_window(&context, record, false)?;
+        }
+        ResurrectTarget::Foreman {
+            repo_root,
+            state_dir,
+        } => {
+            let foreman_store = foreman_store::Store::at(state_dir.clone());
+            foreman::restart_if_running(&foreman_store, repo_root, mux.as_ref())?;
         }
     }
     info!(handle = candidate.handle, "resurrect:exec restored");
@@ -1474,5 +1544,149 @@ mod tests {
             selected.map(|choice| choice.command),
             Some("pi".to_string())
         );
+    }
+
+    fn seed_foreman_record(
+        state_dir: &Path,
+        repo: &Path,
+        state: foreman_store::State,
+        cycle: u64,
+    ) -> foreman_store::Store {
+        let foreman_store = foreman_store::Store::for_repo(state_dir, repo);
+        foreman_store.ensure_writable().unwrap();
+        let now = foreman_store::now().unwrap();
+        let record = foreman_store::Record {
+            v: foreman_store::SCHEMA_VERSION,
+            loop_id: "loop-1".to_string(),
+            repo: repo.to_path_buf(),
+            objective: "ship it".to_string(),
+            config: foreman_store::ConfigSnapshot {
+                cycle_interval_secs: 60,
+                boundary_poll_secs: 1,
+                max_orchestrators: Some(2),
+            },
+            cycle,
+            state,
+            paused_at: None,
+            started_at: now.clone(),
+            updated_at: now,
+            last_decision: None,
+            window: None,
+            policy_state: Default::default(),
+            attempts: Default::default(),
+            parked: Vec::new(),
+            in_flight: Vec::new(),
+            breaker: Default::default(),
+            paused_until: None,
+            logged_window_opening: None,
+            policy_errors: 0,
+        };
+        foreman_store.save(&record).unwrap();
+        foreman_store
+    }
+
+    #[test]
+    fn a_running_foreman_is_planned_for_restore_and_respects_scope() {
+        let (store, dir) = temp_store();
+        let mux = TestMux::default();
+        let repo_a = TempDir::new().unwrap();
+        let repo_b = TempDir::new().unwrap();
+        seed_foreman_record(dir.path(), repo_a.path(), foreman_store::State::Running, 7);
+
+        let all = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+        assert_eq!(all.candidates.len(), 1);
+        let candidate = &all.candidates[0];
+        assert_eq!(
+            candidate.key,
+            RecoverableKey::Foreman {
+                repo_root: repo_a.path().to_path_buf(),
+            }
+        );
+        assert_eq!(candidate.handle, foreman::WINDOW_NAME);
+        assert_eq!(candidate.agent_display, "foreman · cycle 7");
+        assert_eq!(candidate.action, ResurrectAction::Restore);
+        assert!(matches!(
+            &candidate.target,
+            ResurrectTarget::Foreman { repo_root, .. } if repo_root == repo_a.path()
+        ));
+
+        let same_repo = plan(
+            &store,
+            &mux,
+            &ResurrectScope::CurrentRepo(repo_a.path().to_path_buf()),
+        )
+        .unwrap();
+        assert_eq!(same_repo.candidates.len(), 1);
+
+        let other_repo = plan(
+            &store,
+            &mux,
+            &ResurrectScope::CurrentRepo(repo_b.path().to_path_buf()),
+        )
+        .unwrap();
+        assert!(other_repo.candidates.is_empty());
+    }
+
+    #[test]
+    fn a_paused_or_stopped_foreman_is_not_restored() {
+        let (store, dir) = temp_store();
+        let mux = TestMux::default();
+        let paused_repo = TempDir::new().unwrap();
+        let stopped_repo = TempDir::new().unwrap();
+        seed_foreman_record(
+            dir.path(),
+            paused_repo.path(),
+            foreman_store::State::Paused,
+            3,
+        );
+        seed_foreman_record(
+            dir.path(),
+            stopped_repo.path(),
+            foreman_store::State::Stopped,
+            5,
+        );
+
+        let plan = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+        assert!(plan.candidates.is_empty());
+    }
+
+    #[test]
+    fn a_running_foreman_whose_loop_is_alive_is_skipped() {
+        let (store, dir) = temp_store();
+        let mux = TestMux::default();
+        let repo = TempDir::new().unwrap();
+        let foreman_store =
+            seed_foreman_record(dir.path(), repo.path(), foreman_store::State::Running, 2);
+        let _alive = foreman_store.lock_loop().unwrap();
+
+        let plan = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+        assert_eq!(plan.candidates.len(), 1);
+        assert_eq!(plan.candidates[0].action, ResurrectAction::SkipAlreadyOpen);
+    }
+
+    #[test]
+    fn a_running_foreman_sorts_after_its_orchestrator() {
+        let (store, dir) = temp_store();
+        let mux = TestMux::default();
+        let repo = TempDir::new().unwrap();
+        seed(
+            &store,
+            &mux,
+            1,
+            repo.path(),
+            Some(("orchestrator", "claude")),
+        );
+        seed_foreman_record(dir.path(), repo.path(), foreman_store::State::Running, 2);
+
+        let plan = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+        assert_eq!(plan.candidates.len(), 2);
+        assert!(matches!(
+            plan.candidates[0].target,
+            ResurrectTarget::Orchestrator { .. }
+        ));
+        assert!(matches!(
+            plan.candidates[1].target,
+            ResurrectTarget::Foreman { .. }
+        ));
     }
 }
