@@ -7,6 +7,7 @@ Runs a loop for the current repository in a tmux window named `foreman`. It wake
 
 ```bash
 workmux foreman start --objective "clear the P0 backlog"
+workmux foreman --repo my-repo status
 workmux foreman status
 workmux foreman pause
 workmux foreman resume
@@ -26,7 +27,29 @@ workmux foreman stop
 | `unpark` | Reset a [parked item](#circuit-breaker)'s attempts so that it can be dispatched again    |
 | `stop`   | End the loop at the next cycle boundary and close its window. Orchestrators keep running |
 
-The [dashboard](/guide/dashboard/#foreman) offers the same controls with `F`. Its stop does not wait for the loop to end: the foreman row reads `stopping` meanwhile.
+The [dashboard](/guide/dashboard/#foreman) offers the same controls with `F`, including from outside a git repository via the repository picker. Its stop does not wait for the loop to end: the foreman row reads `stopping` meanwhile.
+
+Pass `--repo <path|name>` to target a repository other than the current working directory. Use `workmux repos` to inspect and manage known and focused repositories:
+
+```bash
+workmux repos list [--focused] [--all] [--json]
+workmux repos scan
+workmux repos add <path>
+workmux repos rm <path|name>
+workmux repos focus <path|name>
+workmux repos unfocus <path|name>
+```
+
+Configure discovery roots and pinned focus repositories in global config (`~/.config/workmux/config.yaml`; global-only, ignored in project `.workmux.yaml`):
+
+```yaml
+repos:
+  roots:
+    - ~/projects
+  focus:
+    - workmux
+  max_depth: 3
+```
 
 `start` refuses when the loop is already running, when [`codemaxxing audit`](/guide/configuration/) finds an exposed item that is not accepted, or when the state directory is not writable.
 
