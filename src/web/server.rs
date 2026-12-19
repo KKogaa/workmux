@@ -7,7 +7,7 @@ use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::agents::{AgentSource, KeyOutcome, SeenDialog, WebKey};
+use super::agents::{AgentSource, KeyOutcome, WebKey};
 use super::assets;
 use super::auth::{self, SessionToken};
 use super::foreman::{self, Control, Outcome, Target};
@@ -233,7 +233,7 @@ struct SendPromptRequest {
 #[derive(serde::Deserialize)]
 struct SendKeyRequest {
     key: WebKey,
-    dialog: Option<SeenDialog>,
+    dialog: Option<String>,
 }
 
 fn send_prompt(app: &App, pane_id: &str, body: &[u8]) -> Reply {
@@ -255,8 +255,10 @@ fn send_key(app: &App, pane_id: &str, body: &[u8]) -> Reply {
     let Ok(request) = serde_json::from_slice::<SendKeyRequest>(body) else {
         return failure(400, "unknown key");
     };
-    let seen = request.dialog.as_ref();
-    match app.agents.send_key(pane_id, request.key, seen) {
+    match app
+        .agents
+        .send_key(pane_id, request.key, request.dialog.as_deref())
+    {
         Ok(KeyOutcome::Sent(keys)) => json(
             200,
             &serde_json::json!({"ok": true, "sent": keys.join(" ")}),
@@ -411,12 +413,11 @@ mod tests {
             Ok(pane_id == "%42")
         }
 
-        fn send_key(
-            &self,
-            pane_id: &str,
-            key: WebKey,
-            _seen: Option<&SeenDialog>,
-        ) -> Result<KeyOutcome> {
+        fn send_key(&self, pane_id: &str, key: WebKey, seen: Option<&str>) -> Result<KeyOutcome> {
+            if seen == Some("stale") {
+                let kind = agent_error::AgentErrorKind::Waiting;
+                return Err(agent_error::AgentError::error(kind, "the dialog changed"));
+            }
             self.record(format!("{pane_id} {key:?}"));
             Ok(match pane_id {
                 "%42" => KeyOutcome::Sent(vec!["C-c".to_string()]),
@@ -712,12 +713,18 @@ mod tests {
     #[test]
     fn a_long_dialog_can_still_be_answered() {
         let server = Running::start();
-        let body = format!(
-            r#"{{"key":"yes","dialog":{{"question":"Proceed?","detail":["{}"]}}}}"#,
-            "x".repeat(10_000)
-        );
+        let body = format!(r#"{{"key":"yes","dialog":"{}"}}"#, "x".repeat(10_000));
 
         assert_eq!(status(&server.post("/api/agents/%2542/key", &body)), "200");
+    }
+
+    #[test]
+    fn a_key_for_a_changed_dialog_is_refused_and_not_pressed() {
+        let server = Running::start();
+        let reply = server.post("/api/agents/%2542/key", r#"{"key":"2","dialog":"stale"}"#);
+
+        assert_eq!(status(&reply), "409");
+        assert!(server.inputs.lock().unwrap().is_empty());
     }
 
     #[test]

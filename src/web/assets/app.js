@@ -312,11 +312,36 @@ async function refreshList() {
   $("agents").replaceChildren(...agents.map(card));
 }
 
+const DETAIL_LINES = 6;
+
 const renderDialog = (dialog) => {
+  if (dialog?.id === state.dialog?.id && dialog) return;
   state.dialog = dialog;
   $("dialog").hidden = !dialog;
   $("question").textContent = dialog?.question ?? "";
-  $("dialog-detail").textContent = dialog?.detail.join("\n") ?? "";
+  renderDetail(dialog?.detail ?? []);
+  $("choices").replaceChildren(
+    ...(dialog?.options ?? []).map(({ key, label }) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.choice = key;
+      button.textContent = `${key}. ${label}`;
+      return button;
+    }),
+  );
+  $("keys").classList.toggle("has-choices", Boolean(dialog?.options.length));
+};
+
+const renderDetail = (lines) => {
+  const long = lines.length > DETAIL_LINES;
+  const more = $("dialog-more");
+  more.hidden = !long;
+  const show = (expanded) => {
+    $("dialog-detail").textContent = (expanded || !long ? lines : lines.slice(0, DETAIL_LINES)).join("\n");
+    more.textContent = expanded ? "Show less" : `Show more (${lines.length - DETAIL_LINES} more lines)`;
+    more.onclick = () => show(!expanded);
+  };
+  show(false);
 };
 
 const enableActions = () => {
@@ -348,6 +373,7 @@ async function post(pane, action, payload) {
       unpair();
       return false;
     }
+    if (response.status === 409) refreshSoon();
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
       throw new Error(body.error ?? response.statusText);
@@ -473,8 +499,14 @@ $("pair-form").addEventListener("submit", async (event) => {
 $("keys").addEventListener("click", (event) => {
   const { key } = event.target.dataset;
   if (!key) return;
-  const dialog = key === "yes" || key === "no" ? state.dialog : null;
+  const dialog = key === "yes" || key === "no" ? (state.dialog?.id ?? null) : null;
   post(paneFromHash(), "key", { key, dialog });
+});
+
+$("choices").addEventListener("click", (event) => {
+  const { choice } = event.target.dataset;
+  if (!choice || !state.dialog) return;
+  post(paneFromHash(), "key", { key: choice, dialog: state.dialog.id });
 });
 
 $("composer").addEventListener("submit", async (event) => {

@@ -140,12 +140,16 @@ def test_panel_types_prompts_and_keys_into_a_listed_agent(
         lambda: get(f"{mine}/output", token)["dialog"] is not None, timeout=10
     ), "the dialog was not read"
     shown = get(f"{mine}/output", token)["dialog"]
-    stale = {**shown, "detail": ["rm -rf build"]}
+    stale = "0" * len(shown["id"])
 
     assert post(f"{mine}/send", token, {"text": "typed into a dialog"}) == 409
     assert post(f"{mine}/key", token, {"key": "yes"}) == 409
     assert post(f"{mine}/key", token, {"key": "yes", "dialog": stale}) == 409
-    assert post(f"{mine}/key", token, {"key": "yes", "dialog": shown}) == 200
+    assert post(f"{mine}/key", token, {"key": "9", "dialog": shown["id"]}) == 409
+    assert post(f"{mine}/key", token, {"key": "1"}) == 409
+    old_shape = {"question": shown["question"], "detail": shown["detail"]}
+    assert post(f"{mine}/key", token, {"key": "yes", "dialog": old_shape}) == 400
+    assert post(f"{mine}/key", token, {"key": "yes", "dialog": shown["id"]}) == 200
     assert post(f"{mine}/key", token, {"key": "enter"}) == 200
 
     expected += ["open a dialog", "1"]

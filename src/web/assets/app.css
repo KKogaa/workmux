@@ -188,3 +188,8 @@ button:disabled { opacity: 0.5; }
 #composer button { align-self: flex-end; }
 #keys button { flex: 1; padding: 0 0.25rem; white-space: nowrap; }
 #composer textarea { flex: 1; min-width: 0; max-height: 30vh; padding: 0.6rem 0.75rem; font-size: 16px; resize: none; }
+#keys.has-choices [data-key="yes"], #keys.has-choices [data-key="no"] { display: none; }
+#choices { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.5rem; }
+#choices:empty { display: none; }
+#choices button { width: 100%; min-height: 44px; padding: 0.5rem 0.75rem; text-align: left; overflow-wrap: anywhere; }
+#dialog-more { margin-top: 0.25rem; min-height: 44px; background: none; border: 0; color: inherit; text-decoration: underline; }
