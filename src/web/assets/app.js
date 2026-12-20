@@ -28,6 +28,7 @@ const state = {
   dialog: null,
   draftPane: null,
   foremen: [],
+  foremanRows: [],
   foremanTimeoutMs: 0,
   pending: new Map(),
   foremanError: "",
@@ -196,7 +197,7 @@ const foremanState = (foreman) => {
   if (pending) return CONTROLS[pending.action].busy;
   if (foreman.state === "stopped") return foreman.loop_alive ? "stopping" : "stopped";
   const current = foreman.state === "running" && foreman.sleeping ? "sleeping" : foreman.state;
-  return foreman.loop_alive ? current : `${current} (loop not running)`;
+  return foreman.loop_alive ? current : "dead";
 };
 
 const itemList = (label, names) =>
@@ -291,7 +292,17 @@ const foremanCard = (foreman) => {
   return box;
 };
 
+const foremanRow = (row) => {
+  const name = row.repo.split("/").pop();
+  const parts = [row.state.replace("_", " "), `window ${row.window_live ? "live" : "none"}`];
+  if (row.cycle !== null) parts.push(`cycle ${row.cycle}`);
+  if (row.last_decision) parts.push(`last ${row.last_decision.action} at ${row.last_decision.time}`);
+  if (row.orchestrator_without_foreman) parts.push("orchestrator without foreman");
+  return line("p", `foreman-row ${row.state}`, `${name}: ${parts.join(" · ")}`);
+};
+
 const renderForemen = () => {
+  $("foreman-rows").replaceChildren(...state.foremanRows.map(foremanRow));
   $("foreman").replaceChildren(...state.foremen.map(foremanCard));
   renderAgents();
   $("foreman-error").textContent = state.foremanError || state.foremanNotice;
@@ -337,6 +348,7 @@ async function refreshForeman() {
     const body = await fetchChanged(url);
     if (body) {
       state.foremen = body.foremen;
+      state.foremanRows = body.rows;
       state.foremanWarnings = body.warnings;
       state.foremanTimeoutMs = body.timeout_ms;
     }
@@ -347,6 +359,7 @@ async function refreshForeman() {
     state.etags.delete(url);
     if (error instanceof Gone) {
       state.foremen = [];
+      state.foremanRows = [];
       state.foremanWarnings = [];
     }
     state.foremanError = error instanceof Gone ? "" : `Foreman: ${error.message}`;

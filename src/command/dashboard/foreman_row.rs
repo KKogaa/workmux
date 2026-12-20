@@ -8,6 +8,8 @@ use crate::command::foreman_store::{Record, State, Store};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ForemanRow {
     Unreadable,
+    /// No record, yet an orchestrator or worker is live in the repo.
+    Unmanaged,
     Status(ForemanStatus),
 }
 
@@ -27,9 +29,13 @@ pub enum ForemanState {
     Running,
     Paused,
     OutsideWindow,
-    PausedByPolicy { until: String },
+    PausedByPolicy {
+        until: String,
+    },
     Stopping,
     Stopped,
+    /// The record says the loop runs, but no process holds it.
+    Dead,
 }
 
 impl std::fmt::Display for ForemanState {
@@ -41,6 +47,7 @@ impl std::fmt::Display for ForemanState {
             Self::PausedByPolicy { until } => write!(f, "paused by policy until {until}"),
             Self::Stopping => f.write_str("stopping"),
             Self::Stopped => f.write_str("stopped"),
+            Self::Dead => f.write_str("dead"),
         }
     }
 }
@@ -104,7 +111,7 @@ fn state(record: &Record, loop_alive: bool) -> ForemanState {
     match record.state {
         State::Stopped if loop_alive => return ForemanState::Stopping,
         State::Stopped => return ForemanState::Stopped,
-        _ if !loop_alive => return ForemanState::Stopped,
+        _ if !loop_alive => return ForemanState::Dead,
         State::Paused => return ForemanState::Paused,
         State::Running => {}
     }
@@ -208,10 +215,10 @@ mod tests {
     fn state_reflects_the_record_and_the_loop() {
         let state = |name, action, alive| shown(record(name, action), alive).state;
         assert_eq!(state("paused", "paused", true), ForemanState::Paused);
-        assert_eq!(state("paused", "paused", false), ForemanState::Stopped);
+        assert_eq!(state("paused", "paused", false), ForemanState::Dead);
         assert_eq!(state("stopped", "stopped", false), ForemanState::Stopped);
         assert_eq!(state("stopped", "stopped", true), ForemanState::Stopping);
-        assert_eq!(state("running", "tick", false), ForemanState::Stopped);
+        assert_eq!(state("running", "tick", false), ForemanState::Dead);
         let mut closed = record("running", "start");
         closed["logged_window_opening"] = json!("2026-01-01 23:00");
         assert_eq!(shown(closed, true).state, ForemanState::OutsideWindow);

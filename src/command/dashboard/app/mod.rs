@@ -41,6 +41,7 @@ use super::foreman_row::{self, ForemanRow, RunningWindow};
 use super::grouping;
 use super::keymap::Context;
 use super::ui::theme::ThemePalette;
+use crate::command::foreman_overview;
 
 const PR_FETCH_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -118,6 +119,7 @@ pub struct App {
     pub foreman_entries: Vec<ForemanEntry>,
     pub known_repos: Vec<KnownRepo>,
     pub known_repo_rows: HashMap<PathBuf, ForemanRow>,
+    repo_roots: HashMap<PathBuf, PathBuf>,
     pub foreman_panel: Option<ForemanPanel>,
     /// What the foreman popup runs; tests swap it to avoid tmux and config.
     pub foreman_perform: ForemanPerform,
@@ -172,7 +174,7 @@ pub struct App {
     /// Unified event sender (cloned by all background threads)
     pub event_tx: mpsc::Sender<AppEvent>,
     /// Cache of repo roots for agent paths
-    repo_roots: HashMap<PathBuf, PathBuf>,
+    main_roots: HashMap<PathBuf, PathBuf>,
     /// Common Git directory keys for agent paths, separate from checkout roots.
     repo_keys: HashMap<PathBuf, PathBuf>,
     /// Cached per-project codemaxxing status keyed by project/worktree path.
@@ -381,6 +383,7 @@ impl App {
             foreman_entries,
             known_repos,
             known_repo_rows: HashMap::new(),
+            repo_roots: HashMap::new(),
             foreman_panel: None,
             foreman_perform: perform,
             current_worktree,
@@ -411,7 +414,7 @@ impl App {
             usage: usage::UsageState::detect(),
             costs: costs::CostsState::default(),
             event_tx,
-            repo_roots: HashMap::new(),
+            main_roots: HashMap::new(),
             repo_keys: HashMap::new(),
             codemaxxing_projects: HashMap::new(),
             codemaxxing_orchestrators: HashSet::new(),
@@ -718,7 +721,22 @@ impl App {
         self.config.repos.focus.is_empty() && self.visible_foreman_entries().len() == 1
     }
 
+    fn agent_repos(&mut self) -> HashSet<PathBuf> {
+        let roots = &mut self.main_roots;
+        self.all_agents
+            .iter()
+            .filter(|agent| agent.remote.is_none())
+            .map(|agent| {
+                roots
+                    .entry(agent.path.clone())
+                    .or_insert_with(|| foreman_overview::main_root(&agent.path))
+                    .clone()
+            })
+            .collect()
+    }
+
     pub(in crate::command::dashboard) fn refresh_foreman_row(&mut self) {
+        let agent_repos = self.agent_repos();
         let running: Vec<RunningWindow> = self
             .orchestrator_windows
             .iter()
@@ -730,10 +748,16 @@ impl App {
                 })
             })
             .collect();
+        let unmanaged = |repo: &std::path::Path, row: Option<ForemanRow>| {
+            row.or_else(|| agent_repos.contains(repo).then_some(ForemanRow::Unmanaged))
+        };
         for entry in &mut self.foreman_entries {
-            entry.row = foreman_row::read(&entry.target.store, &running, |pane| {
-                self.mux.pane_foreman_loop(pane)
-            });
+            entry.row = unmanaged(
+                &entry.target.repo,
+                foreman_row::read(&entry.target.store, &running, |pane| {
+                    self.mux.pane_foreman_loop(pane)
+                }),
+            );
             if let Some(row) = &entry.row {
                 self.known_repo_rows
                     .insert(entry.target.repo.clone(), row.clone());
@@ -765,7 +789,9 @@ impl App {
                     continue;
                 }
                 let store = Store::for_repo(&state_dir, &known.path);
-                match foreman_row::read(&store, &running, |pane| self.mux.pane_foreman_loop(pane)) {
+                let read =
+                    foreman_row::read(&store, &running, |pane| self.mux.pane_foreman_loop(pane));
+                match unmanaged(&known.path, read) {
                     Some(row) => {
                         self.known_repo_rows.insert(known.path.clone(), row);
                     }
@@ -776,7 +802,8 @@ impl App {
             }
         } else if let Some(active) = self.active_foreman_repo.clone() {
             let store = Store::for_repo(&state_dir, &active);
-            match foreman_row::read(&store, &running, |pane| self.mux.pane_foreman_loop(pane)) {
+            let read = foreman_row::read(&store, &running, |pane| self.mux.pane_foreman_loop(pane));
+            match unmanaged(&active, read) {
                 Some(row) => {
                     self.known_repo_rows.insert(active, row);
                 }

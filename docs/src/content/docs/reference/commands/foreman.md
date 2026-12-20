@@ -9,6 +9,7 @@ Runs a loop for the current repository in a tmux window named `foreman`. It wake
 workmux foreman start --objective "clear the P0 backlog"
 workmux foreman --repo my-repo status
 workmux foreman status
+workmux foreman status --all
 workmux foreman pause
 workmux foreman resume
 workmux foreman unpark owner/repo#123
@@ -26,6 +27,7 @@ workmux foreman watchdog uninstall
 | -------------------- | ---------------------------------------------------------------------------------------- |
 | `start`              | Open the window and run the loop. `--objective` is required the first time               |
 | `status`             | Show the state, objective, cycle, window, state directory and last 5 decisions           |
+| `status --all [--json]` | One row per repo: state (`running`, `paused`, `stopped`, `dead` or `never started`), live window, cycle and last decision. A repo with live agents but no record is `never started` and flagged `orchestrator without foreman`; a record that says running with no loop process is `dead`. Prints `no foreman and no orchestrators` when there is nothing to show |
 | `pause`              | Run no more cycles after the current one. Orchestrators keep running                     |
 | `resume`             | Undo `pause`                                                                             |
 | `unpark`             | Reset a [parked item](#circuit-breaker)'s attempts so that it can be dispatched again    |

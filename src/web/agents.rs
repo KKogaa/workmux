@@ -12,6 +12,8 @@ use crate::agent_staleness::is_stale;
 use crate::command::agent_scope::retain_workmux_agents;
 use crate::command::capture::capture_output_joined;
 use crate::command::dashboard::keymap::modified_char;
+use crate::command::foreman_overview as overview;
+use crate::command::foreman_watchdog;
 use crate::command::send::send_text_now;
 use crate::config::Config;
 use crate::dialog::{self, Dialog};
@@ -167,6 +169,10 @@ pub trait AgentSource: Send + Sync {
     fn start_orchestrator(&self, request: &StartRequest) -> Result<Started, StartError>;
 
     fn start_foreman(&self, request: &StartForeman) -> Result<String, StartError>;
+
+    fn foreman_rows(&self) -> Result<Vec<overview::Row>> {
+        Ok(Vec::new())
+    }
 }
 
 pub struct LiveAgents {
@@ -206,6 +212,14 @@ impl LiveAgents {
 }
 
 impl AgentSource for LiveAgents {
+    fn foreman_rows(&self) -> Result<Vec<overview::Row>> {
+        let mux = create_backend(detect_backend_strict()?);
+        let repos = overview::agent_repos(mux.as_ref())?;
+        overview::rows(&self.state_dir, &repos, &|record| {
+            foreman_watchdog::window_live(mux.as_ref(), record)
+        })
+    }
+
     fn list(&self) -> Result<AgentListResponse> {
         let mux = create_backend(detect_backend_strict()?);
         let agents = self.load(mux.as_ref())?;
