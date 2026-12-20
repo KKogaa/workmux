@@ -10,8 +10,9 @@ use sha2::{Digest, Sha256};
 use super::agents::{AgentSource, KeyOutcome, SeenDialog, WebKey};
 use super::assets;
 use super::auth::{self, SessionToken};
-use super::foreman::{self, Control, Outcome, Target};
+use super::foreman::{self, Control, ForemanView, Outcome, Target};
 use super::http::{self, Rejected, Reply, Request};
+use super::nesting::{self, TitleSource};
 use super::settings::WebConfig;
 use super::start::{StartError, StartRequest};
 use crate::agent_error::{self, AgentErrorKind};
@@ -21,6 +22,7 @@ pub struct App {
     pub agents: Box<dyn AgentSource>,
     pub settings: WebConfig,
     pub state_dir: PathBuf,
+    pub titles: Box<dyn TitleSource>,
 }
 
 pub fn bind(port: u16) -> Result<TcpListener> {
@@ -289,7 +291,8 @@ fn no_foreman() -> Reply {
 fn foreman_status(app: &App, request: &Request) -> Reply {
     match foreman::list(&app.state_dir) {
         Ok(listing) if listing.foremen.is_empty() => no_foreman(),
-        Ok(listing) => {
+        Ok(mut listing) => {
+            nest(app, &mut listing.foremen);
             let body = serde_json::json!({
                 "foremen": listing.foremen,
                 "warnings": listing.warnings,
@@ -298,6 +301,22 @@ fn foreman_status(app: &App, request: &Request) -> Reply {
             versioned(request, &body, &body)
         }
         Err(error) => unreadable(error),
+    }
+}
+
+fn nest(app: &App, foremen: &mut [ForemanView]) {
+    let agents = app
+        .agents
+        .list()
+        .map(|list| list.agents)
+        .unwrap_or_default();
+    let runs = crate::xdg::state_dir()
+        .ok()
+        .and_then(|dir| Some(dir.parent()?.join("dotagents/run-facts.jsonl")))
+        .map(|path| nesting::read_runs(&path))
+        .unwrap_or_default();
+    for foreman in foremen {
+        foreman.items = nesting::items(foreman.in_flight(), &agents, &runs, app.titles.as_ref());
     }
 }
 
@@ -372,6 +391,14 @@ mod tests {
     };
     use crate::web::agents::{AgentListResponse, AgentOutputResponse, InputTiming};
     use crate::web::start::{Place, StartOptions, Started};
+
+    struct NoTitles;
+
+    impl TitleSource for NoTitles {
+        fn title(&self, _repo: &str, _issue: u64) -> Option<String> {
+            None
+        }
+    }
 
     #[derive(Default)]
     struct FakeAgents {
@@ -484,6 +511,7 @@ mod tests {
                 agents: Box::new(agents),
                 settings,
                 state_dir: state_path,
+                titles: Box::new(NoTitles),
             };
             spawn(listener, Arc::new(app));
             running

@@ -4,6 +4,7 @@ mod auth;
 mod daemon;
 mod foreman;
 mod http;
+mod nesting;
 mod qr;
 mod reflow;
 mod server;
@@ -60,6 +61,7 @@ impl Panel {
             settings: config.web.clone(),
             state_dir: state_dir.clone(),
             agents: Box::new(agents::LiveAgents::new(config, state_dir)),
+            titles: Box::new(nesting::GhTitles::default()),
         });
         server::spawn(listener, app.clone());
         Ok(Self {

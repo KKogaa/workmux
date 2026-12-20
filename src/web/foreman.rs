@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::command::foreman;
 use crate::command::foreman_policy;
 use crate::command::foreman_store::{Decision, InFlight, Record, State, Store, Window};
+use crate::web::nesting::ItemView;
 
 const DECISIONS: usize = 20;
 
@@ -19,6 +20,7 @@ pub struct ForemanView {
     cycle: u64,
     window: Option<Window>,
     in_flight: Vec<InFlight>,
+    pub items: Vec<ItemView>,
     parked: Vec<String>,
     decisions: Vec<Decision>,
 }
@@ -86,9 +88,16 @@ fn view((store, record): (Store, Record)) -> Result<ForemanView> {
         cycle: record.cycle,
         window: record.window,
         in_flight: record.in_flight,
+        items: Vec::new(),
         parked: record.parked,
         decisions,
     })
+}
+
+impl ForemanView {
+    pub fn in_flight(&self) -> &[InFlight] {
+        &self.in_flight
+    }
 }
 
 pub struct Listing {

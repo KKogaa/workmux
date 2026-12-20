@@ -179,9 +179,7 @@ const card = (agent) => {
   );
   const note = agent.waiting_reason || agent.title;
   if (note) button.append(line("span", "", note));
-  button.addEventListener("click", () => {
-    location.hash = `agent=${encodeURIComponent(agent.pane_id)}`;
-  });
+  button.addEventListener("click", () => openAgent(agent));
   const item = document.createElement("li");
   item.append(button);
   return item;
@@ -230,6 +228,53 @@ const decisionLog = (foreman) => {
   return log;
 };
 
+const openAgent = (agent) => {
+  location.hash = `agent=${encodeURIComponent(agent.pane_id)}`;
+};
+
+const nestedRow = (role, agent) => {
+  const button = line("button", `nested ${agent.status}${agent.stale ? " stale" : ""}`, "");
+  button.type = "button";
+  button.append(
+    line("strong", "", `${role} · ${agent.worktree}`),
+    line("span", "muted", describe(agent)),
+  );
+  button.addEventListener("click", () => openAgent(agent));
+  return button;
+};
+
+const sinceStart = (startedAt) => {
+  const secs = Math.floor((Date.now() - Date.parse(startedAt)) / 1000);
+  return Number.isFinite(secs) ? `in flight ${formatElapsed(Math.max(secs, 0))}` : "";
+};
+
+const itemRow = (item) => {
+  const agents = state.list?.agents ?? [];
+  const named = (pane) => agents.find((agent) => agent.pane_id === pane);
+  const row = line("div", "item", "");
+  const issue = item.item.split("#").pop();
+  const heading = line("strong", "", "");
+  if (item.url) {
+    const link = line("a", "", `#${issue}`);
+    link.href = item.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    heading.append(link, ` ${item.title ?? ""}`);
+  } else {
+    heading.textContent = `${item.item} ${item.title ?? ""}`;
+  }
+  row.append(heading, line("span", "muted", sinceStart(item.started_at)));
+  const orchestrator = named(item.orchestrator);
+  if (orchestrator) row.append(nestedRow("orchestrator", orchestrator));
+  row.append(...item.workers.map(named).filter(Boolean).map((agent) => nestedRow("worker", agent)));
+  return row;
+};
+
+const nestedPanes = () => new Set(state.foremen.flatMap((foreman) => [
+  foreman.window?.pane_id,
+  ...foreman.items.flatMap((item) => [item.orchestrator, ...item.workers]),
+]));
+
 const foremanCard = (foreman) => {
   const box = line("div", `card foreman ${foreman.state}`, "");
   const repo = foreman.repo.split("/").pop();
@@ -237,7 +282,8 @@ const foremanCard = (foreman) => {
   box.append(
     line("strong", "", `Foreman ${repo}: ${foremanState(foreman)}`),
     line("span", "muted", `cycle ${foreman.cycle} · ${window}`),
-    itemList("In flight", foreman.in_flight.map((worker) => worker.item)),
+    ...foreman.items.map(itemRow),
+    ...(foreman.items.length ? [] : [itemList("In flight", [])]),
     itemList("Parked", foreman.parked),
     controlRow(foreman),
     decisionLog(foreman),
@@ -247,6 +293,7 @@ const foremanCard = (foreman) => {
 
 const renderForemen = () => {
   $("foreman").replaceChildren(...state.foremen.map(foremanCard));
+  renderAgents();
   $("foreman-error").textContent = state.foremanError || state.foremanNotice;
   $("foreman-warnings").replaceChildren(...state.foremanWarnings.map((text) => line("p", "muted", text)));
 };
@@ -307,15 +354,21 @@ async function refreshForeman() {
   renderForemen();
 }
 
+function renderAgents() {
+  const nested = nestedPanes();
+  const agents = (state.list?.agents ?? []).filter((agent) => !nested.has(agent.pane_id));
+  $("empty").hidden = (state.list?.agents ?? []).length > 0;
+  $("other").hidden = !(state.foremen.length && agents.length);
+  $("agents").replaceChildren(...agents.map(card));
+}
+
 async function refreshList() {
   const body = await fetchChanged("/api/agents");
   if (body) {
     state.list = body;
     state.listAt = Date.now();
   }
-  const agents = state.list?.agents ?? [];
-  $("empty").hidden = agents.length > 0;
-  $("agents").replaceChildren(...agents.map(card));
+  renderForemen();
 }
 
 const renderDialog = (dialog) => {

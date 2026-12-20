@@ -104,6 +104,16 @@ ul { margin: 0; padding: 0; list-style: none; }
 .foreman.running { border-left-color: var(--working); }
 .foreman.paused { border-left-color: var(--waiting); }
 .foreman summary { min-height: 44px; line-height: 44px; }
+.foreman .item { margin-top: 0.5rem; min-width: 0; overflow-wrap: anywhere; }
+.foreman .item a { color: inherit; }
+.foreman .item strong, .foreman .item span { display: block; }
+button.nested { display: block; width: calc(100% - 1rem); margin: 0.25rem 0 0 1rem; padding: 0.5rem 0.75rem; border-left: 4px solid var(--muted); text-align: left; overflow-wrap: anywhere; }
+button.nested.waiting, button.nested.check { border-left-color: var(--waiting); }
+button.nested.done { border-left-color: var(--done); }
+button.nested.working { border-left-color: var(--working); }
+button.nested.stale { opacity: 0.55; }
+button.nested strong, button.nested span { display: block; }
+#other { margin: 1rem 0 0.5rem; font-weight: 600; }
 .controls { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
 .controls button { flex: 1; }
 #foreman-error:empty { display: none; }
