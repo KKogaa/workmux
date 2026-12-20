@@ -218,7 +218,17 @@ Items are compared without regard to case. The `ci:` and `alert:` prefixes of a 
 The web panel's foreman card shows `policy_state.quota` when it has this shape: one object per harness or pool, each with one object per window (`5h`, `weekly`):
 
 ```json
-{ "claude-code": { "5h": { "used_pct": 40, "resets_at": "2026-12-20T15:00:00Z", "ceiling_pct": 60, "fetched_at": "2026-12-20T11:55:00Z" } }, "copilot": null }
+{
+  "claude-code": {
+    "5h": {
+      "used_pct": 40,
+      "resets_at": "2026-12-20T15:00:00Z",
+      "ceiling_pct": 60,
+      "fetched_at": "2026-12-20T11:55:00Z"
+    }
+  },
+  "copilot": null
+}
 ```
 
 `used_pct` (or `baseline_pct`) and `resets_at` give the bar and the reset time. `ceiling_pct` is the foreman's cap: a window at or over it marks the harness "skipped by router" until it resets, and without it the panel shows no cap and never marks the window over. `fetched_at` is when the quota was read; the panel says how old it is once that passes 15 minutes. A harness stored as `null` or with no windows shows "no quota reading". When every harness is over its cap the panel shows "all harnesses over cap until" the earliest reset at the top.
