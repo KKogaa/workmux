@@ -19,15 +19,15 @@ workmux foreman watchdog
 
 ## Commands
 
-| Command  | Description                                                                              |
-| -------- | ---------------------------------------------------------------------------------------- |
-| `start`  | Open the window and run the loop. `--objective` is required the first time               |
-| `status` | Show the state, objective, cycle, window, state directory and last 5 decisions           |
-| `pause`  | Run no more cycles after the current one. Orchestrators keep running                     |
-| `resume` | Undo `pause`                                                                             |
-| `unpark` | Reset a [parked item](#circuit-breaker)'s attempts so that it can be dispatched again    |
-| `stop`     | End the loop at the next cycle boundary and close its window. Orchestrators keep running     |
-| `watchdog` | From outside tmux, restore the server if down and restart every foreman that should run      |
+| Command    | Description                                                                              |
+| ---------- | ---------------------------------------------------------------------------------------- |
+| `start`    | Open the window and run the loop. `--objective` is required the first time               |
+| `status`   | Show the state, objective, cycle, window, state directory and last 5 decisions           |
+| `pause`    | Run no more cycles after the current one. Orchestrators keep running                     |
+| `resume`   | Undo `pause`                                                                             |
+| `unpark`   | Reset a [parked item](#circuit-breaker)'s attempts so that it can be dispatched again    |
+| `stop`     | End the loop at the next cycle boundary and close its window. Orchestrators keep running |
+| `watchdog` | From outside tmux, restore the server if down and restart every foreman that should run  |
 
 The [dashboard](/guide/dashboard/#foreman) offers the same controls with `F`, including from outside a git repository via the repository picker. Its stop does not wait for the loop to end: the foreman row reads `stopping` meanwhile.
 
