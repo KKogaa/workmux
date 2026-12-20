@@ -73,7 +73,12 @@ impl ClaudeForker {
             .collect()
     }
 
-    fn projects_dir(&self) -> PathBuf {
+    #[cfg(test)]
+    pub fn with_config_dir(config_dir: PathBuf) -> Self {
+        Self { config_dir }
+    }
+
+    pub fn projects_dir(&self) -> PathBuf {
         self.config_dir.join("projects")
     }
 

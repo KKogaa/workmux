@@ -89,6 +89,9 @@ fn route(app: &App, request: &Request) -> Reply {
         ("GET", "/auth") => pair_by_link(app, request, query),
         ("POST", "/auth") => pair_by_form(app, request),
         ("GET", "/api/agents") => agent_list(app, request),
+        ("GET", _) if path.starts_with("/api/agents/") && path.ends_with("/messages") => {
+            agent_messages(app, path, query)
+        }
         ("GET", _) if path.starts_with("/api/agents/") => agent_output(app, request, path, query),
         ("GET", "/api/foreman") => foreman_status(app, request),
         ("GET", "/api/start-options") => start_options(app),
@@ -206,6 +209,24 @@ fn agent_output(app: &App, request: &Request, path: &str, query: &str) -> Reply 
     let lines = app.settings.output_lines(requested);
     match app.agents.output(&pane_id, lines) {
         Ok(Some(output)) => versioned(request, &output, &output),
+        Ok(None) => failure(404, "no such agent"),
+        Err(error) => unavailable(error),
+    }
+}
+
+fn agent_messages(app: &App, path: &str, query: &str) -> Reply {
+    let Some(segment) = path
+        .strip_prefix("/api/agents/")
+        .and_then(|rest| rest.strip_suffix("/messages"))
+    else {
+        return failure(404, "not found");
+    };
+    let Ok(pane_id) = percent_decode_str(segment).decode_utf8() else {
+        return failure(400, "bad pane id encoding");
+    };
+    let after = query_param(query, "after").unwrap_or("");
+    match app.agents.messages(&pane_id, after) {
+        Ok(Some(response)) => json(200, &response),
         Ok(None) => failure(404, "no such agent"),
         Err(error) => unavailable(error),
     }
@@ -410,6 +431,7 @@ mod tests {
         Action, ConfigSnapshot, InFlight, PolicyPause, Record, State, Store, Window,
     };
     use crate::web::agents::{AgentListResponse, AgentOutputResponse, InputTiming};
+    use crate::web::conversation::MessagesResponse;
     use crate::web::start::{Place, StartOptions, Started};
 
     struct NoTitles;
@@ -453,6 +475,11 @@ mod tests {
                 dialog: None,
                 input: InputTiming::from(&WebConfig::default()),
             }))
+        }
+
+        fn messages(&self, pane_id: &str, after: &str) -> Result<Option<MessagesResponse>> {
+            self.record(format!("messages {pane_id} after={after}"));
+            Ok((pane_id == "%42").then(MessagesResponse::pane))
         }
 
         fn send_prompt(&self, pane_id: &str, text: &str) -> Result<bool> {
@@ -672,6 +699,7 @@ mod tests {
             ("/app.css", "text/css"),
             ("/app.js", "text/javascript"),
             ("/manifest.webmanifest", "application/manifest+json"),
+            ("/markdown.js", "text/javascript"),
             ("/sw.js", "text/javascript"),
             ("/icon-192.png", "image/png"),
             ("/icon-512.png", "image/png"),
@@ -842,6 +870,24 @@ mod tests {
         let own = format!("{bearer}Origin: http://localhost\r\n");
         let reply = server.send("POST", "/api/agents/%2542/send", &own, r#"{"text":"hi"}"#);
         assert_eq!(status(&reply), "200");
+    }
+
+    #[test]
+    fn messages_are_token_protected_and_pass_the_cursor() {
+        let server = Running::start();
+
+        let denied = server.send("GET", "/api/agents/%2542/messages", "", "");
+        let reply = server.get("/api/agents/%2542/messages?after=12");
+
+        assert_eq!(status(&denied), "401");
+        assert_eq!(status(&reply), "200");
+        assert!(reply.contains(r#""source":"pane""#));
+        assert_eq!(
+            server.inputs.lock().unwrap().as_slice(),
+            ["messages %42 after=12"]
+        );
+        assert_eq!(status(&server.get("/api/agents/%257/messages")), "404");
+        assert_eq!(status(&server.get("/api/agents/%FF/messages")), "400");
     }
 
     #[test]

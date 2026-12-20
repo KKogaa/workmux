@@ -218,3 +218,32 @@ button:disabled { opacity: 0.5; }
 .quota-bar::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--used); background: var(--working); }
 .quota-window.over .quota-bar::before { background: var(--waiting); }
 .quota-bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: var(--cap, 100%); width: 2px; background: var(--text); }
+
+.chat { display: flex; flex-direction: column; gap: 0.5rem; }
+.bubble {
+  max-width: 88%;
+  padding: 0.4rem 0.7rem;
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.bubble.user { align-self: flex-end; background: #25407a; white-space: pre-wrap; }
+.bubble.assistant { align-self: flex-start; background: var(--card); }
+.bubble p, .bubble ul, .bubble ol, .bubble h3, .bubble h4, .bubble h5, .bubble h6 { margin: 0 0 0.4rem; }
+.bubble > :last-child { margin-bottom: 0; }
+.bubble ul, .bubble ol { padding-left: 1.2rem; }
+.bubble h3, .bubble h4, .bubble h5, .bubble h6 { font-size: 1rem; }
+.bubble code { font: 0.85em ui-monospace, monospace; padding: 0 0.25em; border-radius: 4px; background: #0a0b10; }
+.bubble pre.code { margin: 0 0 0.4rem; white-space: pre; }
+.bubble pre.code code, .bubble a { padding: 0; }
+.bubble a { color: var(--working); }
+.tool { align-self: stretch; font-size: 0.85rem; color: var(--muted); }
+.tool summary { cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool summary.flat { cursor: default; list-style: none; }
+.tool pre.code { margin: 0.25rem 0 0; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-tail:empty { display: none; }
+.chat-tail { margin-top: 0.5rem; }
+.typing { color: var(--working); letter-spacing: 0.2em; animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .typing { animation: none; } }
+#note { margin: 0 0 0.25rem; }

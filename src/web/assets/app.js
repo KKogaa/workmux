@@ -1,3 +1,5 @@
+import { renderMarkdown } from "/markdown.js";
+
 const LIST_MS = 2000;
 const DETAIL_MS = 1500;
 const HIDDEN_MS = 10000;
@@ -35,6 +37,9 @@ const state = {
   foremanWarnings: [],
   foremanNotice: "",
   output: null,
+  detail: null,
+  view: null,
+  chat: { pane: null, count: 0, list: null, tail: null, tailKey: null },
   offline: "",
   raw: readRaw(),
 };
@@ -104,6 +109,10 @@ const createScroller = (scroller, pill) => {
     },
     keepBottom() {
       if (stuck) toBottom();
+    },
+    appended() {
+      if (stuck) toBottom();
+      else pill.hidden = false;
     },
   };
 };
@@ -465,7 +474,7 @@ async function refreshList() {
 
 const renderDialog = (dialog) => {
   state.dialog = dialog;
-  $("dialog").hidden = !dialog;
+  $("dialog").hidden = !dialog || state.view === "chat";
   $("question").textContent = dialog?.question ?? "";
   $("dialog-detail").textContent = dialog?.detail.join("\n") ?? "";
 };
@@ -514,23 +523,118 @@ async function post(pane, action, payload) {
   }
 }
 
+const toolBubble = (message) => {
+  const [first, ...rest] = message.text.split("\n");
+  const result = message.role === "user";
+  const body = result ? message.text : rest.join("\n");
+  const summary = document.createElement("summary");
+  summary.append(line("strong", "", result ? `${message.tool} result` : message.tool));
+  summary.append(line("span", "muted", ` ${first || (result ? "(empty)" : "")}`));
+  const details = document.createElement("details");
+  details.className = `tool ${result ? "result" : "call"}`;
+  details.append(summary);
+  if (body.trim()) details.append(line("pre", "code", body));
+  else summary.classList.add("flat");
+  return details;
+};
+
+const bubble = (message) => {
+  if (message.kind === "tool") return toolBubble(message);
+  const element = document.createElement("div");
+  element.className = `bubble ${message.role}`;
+  if (message.role === "user") element.textContent = message.text;
+  else element.append(...renderMarkdown(message.text));
+  return element;
+};
+
+const tailNodes = (detail) => {
+  const nodes = [];
+  if (detail.dialog) {
+    const card = line("div", "reason", "");
+    card.append(line("strong", "", detail.dialog.question));
+    card.append(line("pre", "", detail.dialog.detail.join("\n")));
+    for (const [key, label] of [["yes", "Yes"], ["no", "No"]]) {
+      const button = line("button", "", label);
+      button.type = "button";
+      button.dataset.key = key;
+      card.append(button);
+    }
+    nodes.push(card);
+  }
+  if (detail.status === "working") {
+    const typing = line("div", "typing", "● ● ●");
+    typing.setAttribute("role", "status");
+    typing.setAttribute("aria-label", "Working");
+    nodes.push(typing);
+  }
+  return nodes;
+};
+
+const startChat = (pane) => {
+  const chat = state.chat;
+  chat.pane = pane;
+  chat.count = 0;
+  chat.tailKey = null;
+  chat.list = line("div", "chat", "");
+  chat.tail = line("div", "chat-tail", "");
+  state.view = "chat";
+  stream.render([chat.list, chat.tail], false);
+};
+
+const renderChat = (pane, conversation, detail) => {
+  const chat = state.chat;
+  if (state.view !== "chat" || chat.pane !== pane) startChat(pane);
+  const first = conversation.messages[0];
+  if (first && Number(first.id) < chat.count) startChat(pane);
+  const fresh = conversation.messages.filter((message) => Number(message.id) >= chat.count);
+  chat.list.append(...fresh.map(bubble));
+  chat.count = Number(conversation.cursor) || chat.count;
+  const tailKey = JSON.stringify([detail.status, detail.dialog]);
+  const tailChanged = tailKey !== chat.tailKey;
+  if (tailChanged) {
+    chat.tailKey = tailKey;
+    chat.tail.replaceChildren(...tailNodes(detail));
+  }
+  if (fresh.length || tailChanged) stream.appended();
+};
+
+async function fetchMessages(pane) {
+  const after = state.view === "chat" && state.chat.pane === pane ? state.chat.count : 0;
+  const response = await fetch(`/api/agents/${encodeURIComponent(pane)}/messages?after=${after}`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(10000),
+  });
+  if (response.status === 401) throw new Unpaired();
+  if (response.status === 404) throw new Gone("This agent has exited.");
+  return response.ok ? response.json().catch(() => null) : null;
+}
+
 async function refreshDetail(pane) {
   const body = await fetchChanged(`/api/agents/${encodeURIComponent(pane)}/output`);
-  if (!body || pane !== paneFromHash()) return;
-  show("detail");
+  if (body) state.detail = body;
+  if (pane !== paneFromHash() || !state.detail) return;
   const agent = state.list?.agents.find((a) => a.pane_id === pane);
+  const wantsChat = agent?.agent_kind === "claude" && !state.raw;
+  const conversation = wantsChat ? await fetchMessages(pane) : null;
+  if (pane !== paneFromHash()) return;
+  const detail = state.detail;
+  show("detail");
   $("title").textContent = agent ? `${agent.project} / ${agent.worktree}` : pane;
-  $("meta").textContent = body.status;
-  $("reason").hidden = !body.waiting_reason;
-  $("reason").textContent = body.waiting_reason ?? "";
-  renderOutput(body.output);
-  renderDialog(body.dialog);
-  state.input = body.input;
+  $("meta").textContent = detail.status;
+  $("reason").hidden = !detail.waiting_reason;
+  $("reason").textContent = detail.waiting_reason ?? "";
+  const chat = conversation?.source === "transcript";
+  $("note").hidden = !wantsChat || chat;
+  if (chat) renderChat(pane, conversation, detail);
+  else renderOutput(detail.output);
+  renderDialog(detail.dialog);
+  state.input = detail.input;
 }
 
 const renderOutput = (output) => {
-  if (output === state.output) return;
+  if (output === state.output && state.view === "pane") return;
   state.output = output;
+  state.view = "pane";
   stream.render(outputNodes(output));
 };
 
@@ -589,6 +693,8 @@ async function poll() {
 const openViewFresh = () => {
   state.etags.clear();
   state.output = null;
+  state.detail = null;
+  state.view = null;
   stream.reset();
   setOffline("");
   $("meta").textContent = "";
@@ -621,12 +727,14 @@ $("pair-form").addEventListener("submit", async (event) => {
   openViewFresh();
 });
 
-$("keys").addEventListener("click", (event) => {
+const pressKey = (event) => {
   const { key } = event.target.dataset;
   if (!key) return;
   const dialog = key === "yes" || key === "no" ? state.dialog : null;
   post(paneFromHash(), "key", { key, dialog });
-});
+};
+$("keys").addEventListener("click", pressKey);
+$("output").addEventListener("click", pressKey);
 
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -926,7 +1034,9 @@ $("raw").addEventListener("click", () => {
     showRaw();
   }
   showRaw();
-  if (state.output !== null) stream.render(outputNodes(state.output), false);
+  state.output = null;
+  state.view = null;
+  poll();
 });
 window.visualViewport?.addEventListener("resize", fitViewport);
 window.addEventListener("hashchange", openViewFresh);
