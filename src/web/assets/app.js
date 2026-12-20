@@ -368,7 +368,7 @@ async function refreshList() {
     state.list = body;
     state.listAt = Date.now();
   }
-  renderAgents();
+  renderForemen();
 }
 
 const renderDialog = (dialog) => {

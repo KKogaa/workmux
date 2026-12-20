@@ -4,12 +4,14 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use wait_timeout::ChildExt;
 
 use super::agents::AgentCard;
 use crate::command::foreman_store::InFlight;
 
 const FOUND_TTL: Duration = Duration::from_secs(600);
 const MISSED_TTL: Duration = Duration::from_secs(60);
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct ItemView {
@@ -34,13 +36,22 @@ pub struct GhTitles {
 
 impl GhTitles {
     fn lookup(repo: &str, issue: u64) -> Option<String> {
-        let output = std::process::Command::new("gh")
+        let mut child = std::process::Command::new("gh")
             .args(["issue", "view", &issue.to_string(), "-R", repo])
             .args(["--json", "title", "--jq", ".title"])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())?;
-        let title = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let status = child.wait_timeout(LOOKUP_TIMEOUT).ok().flatten();
+        if !status.is_some_and(|status| status.success()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        let mut title = String::new();
+        std::io::Read::read_to_string(&mut child.stdout.take()?, &mut title).ok()?;
+        let title = title.trim().to_string();
         (!title.is_empty()).then_some(title)
     }
 }
@@ -48,20 +59,22 @@ impl GhTitles {
 impl TitleSource for GhTitles {
     fn title(&self, repo: &str, issue: u64) -> Option<String> {
         let key = (repo.to_string(), issue);
-        let fresh = |(at, title): &(Instant, Option<String>)| {
+        let known = self.seen.lock().ok()?.get(&key).cloned();
+        if let Some((at, title)) = known {
             let ttl = if title.is_some() {
                 FOUND_TTL
             } else {
                 MISSED_TTL
             };
-            at.elapsed() < ttl
-        };
-        let mut seen = self.seen.lock().ok()?;
-        if let Some(known) = seen.get(&key).filter(|known| fresh(known)) {
-            return known.1.clone();
+            if at.elapsed() < ttl {
+                return title;
+            }
         }
         let title = Self::lookup(repo, issue);
-        seen.insert(key, (Instant::now(), title.clone()));
+        self.seen
+            .lock()
+            .ok()?
+            .insert(key, (Instant::now(), title.clone()));
         title
     }
 }
