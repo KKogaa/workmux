@@ -7,6 +7,7 @@ use crate::command::foreman;
 use crate::command::foreman_policy;
 use crate::command::foreman_store::{Decision, InFlight, Record, State, Store, Window};
 use crate::multiplexer::Multiplexer;
+use crate::web::foreman_words::{self, Summary, Words};
 use crate::web::nesting::ItemView;
 use crate::web::start::{Place, StartError};
 
@@ -25,7 +26,16 @@ pub struct ForemanView {
     in_flight: Vec<InFlight>,
     pub items: Vec<ItemView>,
     parked: Vec<String>,
-    decisions: Vec<Decision>,
+    decisions: Vec<DecisionView>,
+    summary: Summary,
+}
+
+#[derive(Serialize)]
+struct DecisionView {
+    #[serde(flatten)]
+    decision: Decision,
+    #[serde(flatten)]
+    words: Words,
 }
 
 #[derive(Clone, Copy)]
@@ -79,12 +89,27 @@ fn records(state_dir: &Path) -> Result<Vec<Result<(Store, Record)>>> {
 fn view((store, record): (Store, Record)) -> Result<ForemanView> {
     let mut decisions = store.decisions()?;
     decisions.drain(..decisions.len().saturating_sub(DECISIONS));
+    let sleeping = record
+        .paused_until
+        .as_ref()
+        .is_some_and(foreman_policy::sleeping);
+    let summary = foreman_words::summarize(
+        record.state,
+        record.paused_until.as_ref(),
+        sleeping,
+        record.last_decision.as_ref(),
+        record.in_flight.len(),
+    );
+    let decisions = decisions
+        .into_iter()
+        .map(|decision| DecisionView {
+            words: foreman_words::translate(&decision),
+            decision,
+        })
+        .collect();
     Ok(ForemanView {
         loop_alive: store.loop_alive()?,
-        sleeping: record
-            .paused_until
-            .as_ref()
-            .is_some_and(foreman_policy::sleeping),
+        sleeping,
         loop_id: record.loop_id,
         repo: record.repo,
         objective: record.objective,
@@ -95,6 +120,7 @@ fn view((store, record): (Store, Record)) -> Result<ForemanView> {
         items: Vec::new(),
         parked: record.parked,
         decisions,
+        summary,
     })
 }
 

@@ -941,6 +941,8 @@ mod tests {
         let decisions = shown["decisions"].as_array().unwrap();
         assert_eq!(decisions.len(), 20);
         assert_eq!(decisions[19]["reason"], "tick 24");
+        assert_eq!(decisions[19]["label"], "checked in");
+        assert!(shown["summary"]["waiting_on"].is_string());
     }
 
     fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
