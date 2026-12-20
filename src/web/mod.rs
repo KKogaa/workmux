@@ -3,6 +3,7 @@ mod assets;
 mod auth;
 mod daemon;
 mod foreman;
+mod foreman_quota;
 mod foreman_words;
 mod http;
 mod nesting;
