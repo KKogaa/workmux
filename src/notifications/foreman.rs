@@ -35,6 +35,13 @@ struct Push {
     message: String,
 }
 
+pub fn notify_watchdog(ntfy: Option<&NtfyConfig>, title: &str, message: &str) {
+    let Some(config) = ntfy else {
+        return;
+    };
+    ntfy::notify(config, title, &bounded(message.to_string()));
+}
+
 pub struct ForemanNotifier {
     ntfy: NtfyConfig,
     digest_at: Time,
@@ -336,7 +343,7 @@ fn listed(items: Vec<String>) -> String {
 fn ran_no_cycle(action: Action) -> bool {
     matches!(
         action,
-        Action::Start | Action::Paused | Action::Stopped | Action::OutsideWindow
+        Action::Start | Action::Paused | Action::Stopped | Action::OutsideWindow | Action::Watchdog
     )
 }
 

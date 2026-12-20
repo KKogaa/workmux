@@ -16,6 +16,7 @@ pub mod foreman_breaker;
 pub mod foreman_policy;
 pub mod foreman_store;
 pub mod foreman_tend;
+pub mod foreman_watchdog;
 pub mod foreman_window;
 pub mod host_exec;
 pub mod last_agent;

@@ -12,6 +12,7 @@ use crate::command::foreman_store::{
     Action, ConfigSnapshot, InFlight, Record, SCHEMA_VERSION, State, Store, Window, now,
 };
 use crate::command::foreman_tend::Tend;
+use crate::command::foreman_watchdog;
 use crate::config::{Config, ForemanConfig};
 use crate::costs;
 use crate::multiplexer::{CreateWindowParams, create_backend, detect_backend};
@@ -53,12 +54,17 @@ pub enum ForemanAction {
     },
     /// End the loop and close its window; orchestrators and workers keep running
     Stop,
+    /// Restore the tmux server and every foreman whose record says running
+    Watchdog,
     /// The loop process inside the foreman window
     #[command(hide = true)]
     Run { state_dir: PathBuf },
 }
 
 pub fn run(args: ForemanArgs) -> Result<()> {
+    if matches!(args.action, ForemanAction::Watchdog) {
+        return foreman_watchdog::run();
+    }
     if let ForemanAction::Run { state_dir } = args.action {
         let store = Store::at(state_dir);
         let record = store.load()?.context("the foreman record is gone")?;
@@ -100,7 +106,7 @@ pub fn run(args: ForemanArgs) -> Result<()> {
             let foreman_cfg = Config::load_with_location_from(&repo, None)?.0.foreman;
             stop(&store, &foreman_cfg)?
         }
-        ForemanAction::Run { .. } => bail!("handled above"),
+        ForemanAction::Watchdog | ForemanAction::Run { .. } => bail!("handled above"),
     };
     println!("{message}");
     Ok(())
@@ -112,9 +118,15 @@ struct StartRequest<'a> {
     config: ForemanConfig,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RestartOutcome {
+    Restarted,
+    Skipped,
+}
+
 pub(crate) fn run_start(store: &Store, repo: &Path, objective: Option<String>) -> Result<String> {
     let mux = create_backend(detect_backend());
-    run_start_with_mux(store, repo, objective, mux.as_ref(), false)
+    run_start_with_mux(store, repo, objective, mux.as_ref(), false).map(|(_, msg)| msg)
 }
 
 pub(crate) fn restart_if_running(
@@ -122,7 +134,15 @@ pub(crate) fn restart_if_running(
     repo: &Path,
     mux: &dyn crate::multiplexer::Multiplexer,
 ) -> Result<()> {
-    run_start_with_mux(store, repo, None, mux, true).map(drop)
+    restart_if_running_outcome(store, repo, mux).map(drop)
+}
+
+pub(crate) fn restart_if_running_outcome(
+    store: &Store,
+    repo: &Path,
+    mux: &dyn crate::multiplexer::Multiplexer,
+) -> Result<RestartOutcome> {
+    run_start_with_mux(store, repo, None, mux, true).map(|(outcome, _)| outcome)
 }
 
 fn run_start_with_mux(
@@ -131,7 +151,7 @@ fn run_start_with_mux(
     objective: Option<String>,
     mux: &dyn crate::multiplexer::Multiplexer,
     only_if_running: bool,
-) -> Result<String> {
+) -> Result<(RestartOutcome, String)> {
     if let Ok(state_dir) = xdg::state_dir() {
         repos::remember(&state_dir, repo, RepoSource::Foreman);
     }
@@ -182,7 +202,7 @@ fn start(
     exposed: impl FnOnce() -> Result<Vec<String>>,
     launch: impl FnOnce() -> Result<Window>,
 ) -> Result<String> {
-    start_with_mode(store, request, exposed, launch, false)
+    start_with_mode(store, request, exposed, launch, false).map(|(_, msg)| msg)
 }
 
 fn start_with_mode(
@@ -191,7 +211,7 @@ fn start_with_mode(
     exposed: impl FnOnce() -> Result<Vec<String>>,
     launch: impl FnOnce() -> Result<Window>,
     only_if_running: bool,
-) -> Result<String> {
+) -> Result<(RestartOutcome, String)> {
     store.ensure_writable()?;
     let _record = store.lock_record()?;
     let previous = store.load()?;
@@ -200,9 +220,18 @@ fn start_with_mode(
             .as_ref()
             .is_some_and(|record| record.state == State::Running)
     {
-        return Ok("foreman is not running; leaving it as is".to_string());
+        return Ok((
+            RestartOutcome::Skipped,
+            "foreman is not running; leaving it as is".to_string(),
+        ));
     }
     if store.loop_alive()? {
+        if only_if_running {
+            return Ok((
+                RestartOutcome::Skipped,
+                "foreman is already running".to_string(),
+            ));
+        }
         let window = previous.and_then(|record| record.window);
         let window = window.map_or_else(|| format!("'{WINDOW_NAME}'"), |w| w.to_string());
         bail!("foreman is already running for this repository in window {window}");
@@ -234,6 +263,9 @@ fn start_with_mode(
         record.breaker.failure_streak = 0;
     }
     record.window = None;
+    if only_if_running {
+        record.logged_window_opening = None;
+    }
     let reason = if recovered {
         format!("continued from cycle {}", record.cycle)
     } else {
@@ -252,7 +284,10 @@ fn start_with_mode(
     } else {
         ""
     };
-    Ok(format!("foreman started in window {window}{paused}"))
+    Ok((
+        RestartOutcome::Restarted,
+        format!("foreman started in window {window}{paused}"),
+    ))
 }
 
 fn snapshot(config: &ForemanConfig) -> ConfigSnapshot {

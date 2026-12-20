@@ -14,6 +14,7 @@ workmux foreman resume
 workmux foreman unpark owner/repo#123
 workmux foreman unpark "ci:Build and test"
 workmux foreman stop
+workmux foreman watchdog
 ```
 
 ## Commands
@@ -25,7 +26,8 @@ workmux foreman stop
 | `pause`  | Run no more cycles after the current one. Orchestrators keep running                     |
 | `resume` | Undo `pause`                                                                             |
 | `unpark` | Reset a [parked item](#circuit-breaker)'s attempts so that it can be dispatched again    |
-| `stop`   | End the loop at the next cycle boundary and close its window. Orchestrators keep running |
+| `stop`     | End the loop at the next cycle boundary and close its window. Orchestrators keep running     |
+| `watchdog` | From outside tmux, restore the server if down and restart every foreman that should run      |
 
 The [dashboard](/guide/dashboard/#foreman) offers the same controls with `F`, including from outside a git repository via the repository picker. Its stop does not wait for the loop to end: the foreman row reads `stopping` meanwhile.
 
@@ -54,6 +56,8 @@ repos:
 `start` refuses when the loop is already running, when [`codemaxxing audit`](/guide/configuration/) finds an exposed item that is not accepted, or when the state directory is not writable.
 
 If the loop crashes or its window is closed, `status` says the loop is not running. Run `start` again: it keeps the loop id, objective and cycle count, and a paused loop stays paused. The same applies after `stop`, except that the loop runs again.
+
+Run `workmux foreman watchdog` from outside tmux to bring back a dead tmux server (via `workmux resurrect --all`) and any foreman whose record says `running` but whose loop or window is gone. It is a no-op when no foreman is `running`, sends an ntfy push only when it acts (and once per failure streak), and logs a `watchdog` decision only on loops it acted on. To keep a loop down, use `pause` or `stop`; closing its window is not enough.
 
 ## Configuration
 
