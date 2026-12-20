@@ -290,11 +290,16 @@ fn no_foreman() -> Reply {
 }
 
 fn foreman_status(app: &App, request: &Request) -> Reply {
+    let rows = match app.agents.foreman_rows() {
+        Ok(rows) => rows,
+        Err(error) => return unreadable(error),
+    };
     match foreman::list(&app.state_dir) {
-        Ok(listing) if listing.foremen.is_empty() => no_foreman(),
+        Ok(listing) if listing.foremen.is_empty() && rows.is_empty() => no_foreman(),
         Ok(mut listing) => {
             nest(app, &mut listing.foremen);
             let body = serde_json::json!({
+                "rows": rows,
                 "foremen": listing.foremen,
                 "warnings": listing.warnings,
                 "timeout_ms": app.settings.input_timeout_ms(),
@@ -418,6 +423,7 @@ mod tests {
     #[derive(Default)]
     struct FakeAgents {
         inputs: Arc<Mutex<Vec<String>>>,
+        rows: Vec<crate::command::foreman_overview::Row>,
     }
 
     impl FakeAgents {
@@ -427,6 +433,10 @@ mod tests {
     }
 
     impl AgentSource for FakeAgents {
+        fn foreman_rows(&self) -> Result<Vec<crate::command::foreman_overview::Row>> {
+            Ok(self.rows.clone())
+        }
+
         fn list(&self) -> Result<AgentListResponse> {
             Ok(AgentListResponse {
                 generated_at: 1,
@@ -528,9 +538,16 @@ mod tests {
         }
 
         fn with(settings: WebConfig) -> Self {
+            Self::build(settings, Vec::new())
+        }
+
+        fn build(settings: WebConfig, rows: Vec<crate::command::foreman_overview::Row>) -> Self {
             let listener = bind(0).unwrap();
             let token = SessionToken::generate().unwrap();
-            let agents = FakeAgents::default();
+            let agents = FakeAgents {
+                rows,
+                ..FakeAgents::default()
+            };
             let state_dir = TempDir::new().unwrap();
             let state_path = state_dir.path().to_path_buf();
             let running = Self {
@@ -999,6 +1016,28 @@ mod tests {
         let warnings = shown["warnings"].as_array().unwrap();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].as_str().unwrap().contains("a-aaaaaaaaaaaa"));
+    }
+
+    #[test]
+    fn foreman_status_lists_repos_that_never_had_a_foreman() {
+        use crate::command::foreman_overview::{Row, RowState};
+        let row = Row {
+            repo: "/src/bare".into(),
+            state: RowState::NeverStarted,
+            window_live: false,
+            cycle: None,
+            last_decision: None,
+            orchestrator_without_foreman: true,
+        };
+        let server = Running::build(WebConfig::default(), vec![row]);
+
+        let reply = server.get("/api/foreman");
+
+        assert_eq!(status(&reply), "200");
+        let shown = body(&reply);
+        assert_eq!(shown["rows"][0]["state"], "never_started");
+        assert_eq!(shown["rows"][0]["orchestrator_without_foreman"], true);
+        assert_eq!(shown["foremen"], serde_json::json!([]));
     }
 
     #[test]

@@ -95,7 +95,7 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-fn window_live(mux: &dyn Multiplexer, record: &Record) -> Result<bool> {
+pub(crate) fn window_live(mux: &dyn Multiplexer, record: &Record) -> Result<bool> {
     let Some(window) = &record.window else {
         return Ok(false);
     };

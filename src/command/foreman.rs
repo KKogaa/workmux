@@ -7,6 +7,7 @@ use time::{OffsetDateTime, PrimitiveDateTime};
 
 use crate::command::codemaxxing;
 use crate::command::foreman_breaker;
+use crate::command::foreman_overview;
 use crate::command::foreman_policy::{self, Cycle, MuxHost, Policy};
 use crate::command::foreman_store::{
     Action, ConfigSnapshot, InFlight, Record, SCHEMA_VERSION, State, Store, Window, now,
@@ -45,7 +46,14 @@ pub enum ForemanAction {
         objective: Option<String>,
     },
     /// Show the state, cycle and last decisions
-    Status,
+    Status {
+        /// Show every repo: records, and repos with agents but no foreman
+        #[arg(long)]
+        all: bool,
+        /// With --all, print the rows as JSON
+        #[arg(long, requires = "all")]
+        json: bool,
+    },
     /// Run no more cycles until `resume`; orchestrators keep running
     Pause,
     /// Undo `pause`
@@ -108,6 +116,10 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         );
         return serve(&store, &cycle, notifier);
     }
+    if let ForemanAction::Status { all: true, json } = args.action {
+        println!("{}", status_all(&xdg::state_dir()?, json)?);
+        return Ok(());
+    }
     let state_dir = xdg::state_dir()?;
     let repo = match args.repo.as_deref() {
         Some(query) => {
@@ -119,7 +131,7 @@ pub fn run(args: ForemanArgs) -> Result<()> {
     let store = Store::for_repo(&state_dir, &repo);
     let message = match args.action {
         ForemanAction::Start { objective } => run_start(&store, &repo, objective)?,
-        ForemanAction::Status => status(&store, &repo)?,
+        ForemanAction::Status { .. } => status(&store, &repo)?,
         ForemanAction::Pause => pause(&store)?,
         ForemanAction::Resume => resume(&store)?,
         ForemanAction::Unpark { item } => unpark_item(&store, &repo, &item)?,
@@ -576,6 +588,15 @@ fn stop(store: &Store, config: &ForemanConfig) -> Result<String> {
         bail!("foreman was told to stop but its loop is still running");
     }
     Ok("foreman stopped".to_string())
+}
+
+fn status_all(state_dir: &Path, json: bool) -> Result<String> {
+    let mux = create_backend(detect_backend());
+    let agents = foreman_overview::agent_repos(mux.as_ref(), &mut Default::default())?;
+    let rows = foreman_overview::rows(state_dir, &agents, &|record| {
+        foreman_watchdog::window_live(mux.as_ref(), record)
+    })?;
+    foreman_overview::report(&rows, json)
 }
 
 fn status(store: &Store, repo: &Path) -> Result<String> {

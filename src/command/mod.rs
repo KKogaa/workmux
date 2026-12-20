@@ -13,6 +13,7 @@ pub mod docs;
 pub mod exec;
 pub mod foreman;
 pub mod foreman_breaker;
+pub mod foreman_overview;
 pub mod foreman_policy;
 pub mod foreman_store;
 pub mod foreman_tend;

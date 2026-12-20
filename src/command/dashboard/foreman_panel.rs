@@ -78,6 +78,7 @@ pub fn offered(row: Option<&ForemanRow>) -> Vec<Offer> {
     let status = match row {
         None => return vec![Offer::Start],
         Some(ForemanRow::Unreadable) => return Vec::new(),
+        Some(ForemanRow::Unmanaged) => return vec![Offer::Start],
         Some(ForemanRow::Status(status)) => status,
     };
     match status.state {
@@ -85,7 +86,7 @@ pub fn offered(row: Option<&ForemanRow>) -> Vec<Offer> {
         ForemanState::PausedByPolicy { .. } => vec![Offer::Pause, Offer::Resume, Offer::Stop],
         ForemanState::Paused => vec![Offer::Resume, Offer::Stop],
         ForemanState::Stopping => Vec::new(),
-        ForemanState::Stopped => vec![Offer::Start],
+        ForemanState::Stopped | ForemanState::Dead => vec![Offer::Start],
     }
 }
 
@@ -584,7 +585,7 @@ mod tests {
         fn state(&self) -> Option<ForemanState> {
             match self.app.active_foreman_row()? {
                 ForemanRow::Status(status) => Some(status.state.clone()),
-                ForemanRow::Unreadable => None,
+                ForemanRow::Unreadable | ForemanRow::Unmanaged => None,
             }
         }
     }

@@ -9,6 +9,7 @@ Runs a loop for the current repository in a tmux window named `foreman`. It wake
 workmux foreman start --objective "clear the P0 backlog"
 workmux foreman --repo my-repo status
 workmux foreman status
+workmux foreman status --all
 workmux foreman pause
 workmux foreman resume
 workmux foreman unpark owner/repo#123
@@ -22,18 +23,19 @@ workmux foreman watchdog uninstall
 
 ## Commands
 
-| Command              | Description                                                                              |
-| -------------------- | ---------------------------------------------------------------------------------------- |
-| `start`              | Open the window and run the loop. `--objective` is required the first time               |
-| `status`             | Show the state, objective, cycle, window, state directory and last 5 decisions           |
-| `pause`              | Run no more cycles after the current one. Orchestrators keep running                     |
-| `resume`             | Undo `pause`                                                                             |
-| `unpark`             | Reset a [parked item](#circuit-breaker)'s attempts so that it can be dispatched again    |
-| `stop`               | End the loop at the next cycle boundary and close its window. Orchestrators keep running |
-| `watchdog`           | From outside tmux, restore the server if down and restart every foreman that should run  |
-| `watchdog install`   | Write, enable and start the systemd user timer (`workmux-watchdog.{service,timer}`)      |
-| `watchdog status`    | Show whether the timer is installed and enabled, last/next run, last result and linger   |
-| `watchdog uninstall` | Stop, disable and remove the systemd user timer and service units                        |
+| Command                 | Description                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `start`                 | Open the window and run the loop. `--objective` is required the first time                                                                                                                                                                                                                                                                                        |
+| `status`                | Show the state, objective, cycle, window, state directory and last 5 decisions                                                                                                                                                                                                                                                                                    |
+| `status --all [--json]` | One row per repo: state (`running`, `paused`, `stopped`, `dead` or `never started`), live window, cycle and last decision. A repo with live agents but no record is `never started` and flagged `orchestrator without foreman`; a record that says running with no loop process is `dead`. Prints `no foreman and no orchestrators` when there is nothing to show |
+| `pause`                 | Run no more cycles after the current one. Orchestrators keep running                                                                                                                                                                                                                                                                                              |
+| `resume`                | Undo `pause`                                                                                                                                                                                                                                                                                                                                                      |
+| `unpark`                | Reset a [parked item](#circuit-breaker)'s attempts so that it can be dispatched again                                                                                                                                                                                                                                                                             |
+| `stop`                  | End the loop at the next cycle boundary and close its window. Orchestrators keep running                                                                                                                                                                                                                                                                          |
+| `watchdog`              | From outside tmux, restore the server if down and restart every foreman that should run                                                                                                                                                                                                                                                                           |
+| `watchdog install`      | Write, enable and start the systemd user timer (`workmux-watchdog.{service,timer}`)                                                                                                                                                                                                                                                                               |
+| `watchdog status`       | Show whether the timer is installed and enabled, last/next run, last result and linger                                                                                                                                                                                                                                                                            |
+| `watchdog uninstall`    | Stop, disable and remove the systemd user timer and service units                                                                                                                                                                                                                                                                                                 |
 
 The [dashboard](/guide/dashboard/#foreman) offers the same controls with `F`, including from outside a git repository via the repository picker. Its stop does not wait for the loop to end: the foreman row reads `stopping` meanwhile.
 

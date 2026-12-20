@@ -21,6 +21,7 @@ use super::theme::ThemePalette;
 
 const SEPARATOR: &str = " \u{b7} ";
 const INDENT: &str = "  ";
+const UNMANAGED: &str = "never started \u{b7} orchestrator without foreman";
 const LABEL_WIDTH: usize = "  foreman: ".len();
 const MAX_MULTI_FOREMAN_ROWS: usize = 4;
 
@@ -105,6 +106,10 @@ fn compact_foreman_line(
                 Style::default().fg(palette.text),
             )
         }
+        Some(ForemanRow::Unmanaged) => Line::styled(
+            truncate(&format!("  {name}{SEPARATOR}{UNMANAGED}"), width.max(1)),
+            Style::default().fg(palette.danger),
+        ),
         None => Line::styled(
             truncate(&format!("  {name}{SEPARATOR}never started"), width.max(1)),
             Style::default().fg(palette.dimmed),
@@ -232,6 +237,7 @@ fn picker_lines(
             let star = if repo.focused { "*" } else { " " };
             let summary = match app.known_repo_rows.get(&repo.path) {
                 Some(ForemanRow::Unreadable) => "unreadable".to_string(),
+                Some(ForemanRow::Unmanaged) => UNMANAGED.to_string(),
                 Some(ForemanRow::Status(status)) => {
                     let mut s = format!("{}{SEPARATOR}c{}", status.state, status.cycle);
                     if !status.parked.is_empty() {
@@ -315,6 +321,10 @@ fn menu_lines(
             format!("record unreadable: {}", store_dir.display()),
             Style::default().fg(palette.danger),
         )],
+        Some(ForemanRow::Unmanaged) => vec![Line::styled(
+            format!("{UNMANAGED} in this repository."),
+            Style::default().fg(palette.danger),
+        )],
         Some(ForemanRow::Status(status)) => vec![Line::styled(
             format!("{} \u{b7} cycle {}", status.state, status.cycle),
             text,
@@ -357,6 +367,10 @@ pub(in crate::command::dashboard) fn foreman_lines(
     match row {
         ForemanRow::Unreadable => vec![Line::from(Span::styled(
             "  foreman: unreadable record",
+            Style::default().fg(palette.danger),
+        ))],
+        ForemanRow::Unmanaged => vec![Line::from(Span::styled(
+            format!("  foreman: {UNMANAGED}"),
             Style::default().fg(palette.danger),
         ))],
         ForemanRow::Status(status) => status_lines(status, palette, usize::from(width)),
@@ -508,6 +522,14 @@ mod tests {
         assert_eq!(
             drawn(&ForemanRow::Unreadable, 60),
             ["  foreman: unreadable record"]
+        );
+    }
+
+    #[test]
+    fn an_unmanaged_repo_row_flags_the_orchestrator_without_foreman() {
+        assert_eq!(
+            drawn(&ForemanRow::Unmanaged, 80),
+            ["  foreman: never started \u{b7} orchestrator without foreman"]
         );
     }
 

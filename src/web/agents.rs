@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
@@ -12,6 +14,8 @@ use crate::agent_staleness::is_stale;
 use crate::command::agent_scope::retain_workmux_agents;
 use crate::command::capture::capture_output_joined;
 use crate::command::dashboard::keymap::modified_char;
+use crate::command::foreman_overview as overview;
+use crate::command::foreman_watchdog;
 use crate::command::send::send_text_now;
 use crate::config::Config;
 use crate::dialog::{self, Dialog};
@@ -167,16 +171,25 @@ pub trait AgentSource: Send + Sync {
     fn start_orchestrator(&self, request: &StartRequest) -> Result<Started, StartError>;
 
     fn start_foreman(&self, request: &StartForeman) -> Result<String, StartError>;
+
+    fn foreman_rows(&self) -> Result<Vec<overview::Row>> {
+        Ok(Vec::new())
+    }
 }
 
 pub struct LiveAgents {
     config: Config,
     state_dir: PathBuf,
+    main_roots: Mutex<HashMap<PathBuf, PathBuf>>,
 }
 
 impl LiveAgents {
     pub fn new(config: Config, state_dir: PathBuf) -> Self {
-        Self { config, state_dir }
+        Self {
+            config,
+            state_dir,
+            main_roots: Mutex::default(),
+        }
     }
 
     fn places(&self, mux: &dyn Multiplexer) -> Result<Vec<start::Place>> {
@@ -206,6 +219,20 @@ impl LiveAgents {
 }
 
 impl AgentSource for LiveAgents {
+    fn foreman_rows(&self) -> Result<Vec<overview::Row>> {
+        let mux = create_backend(detect_backend_strict()?);
+        let repos = {
+            let mut roots = self
+                .main_roots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            overview::agent_repos(mux.as_ref(), &mut roots)?
+        };
+        overview::rows(&self.state_dir, &repos, &|record| {
+            foreman_watchdog::window_live(mux.as_ref(), record)
+        })
+    }
+
     fn list(&self) -> Result<AgentListResponse> {
         let mux = create_backend(detect_backend_strict()?);
         let agents = self.load(mux.as_ref())?;
