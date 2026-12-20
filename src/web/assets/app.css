@@ -113,6 +113,9 @@ ul { margin: 0; padding: 0; list-style: none; }
 .foreman summary { min-height: 44px; line-height: 44px; }
 .foreman .item { margin-top: 0.5rem; min-width: 0; overflow-wrap: anywhere; }
 .foreman .item a { color: inherit; }
+.foreman .plain { display: block; margin-top: 0.25rem; overflow-wrap: anywhere; }
+.foreman details details { margin-left: 0.75rem; }
+.foreman details details span { display: block; overflow-wrap: anywhere; }
 .foreman .item strong, .foreman .item span { display: block; }
 button.nested { display: block; width: calc(100% - 1rem); margin: 0.25rem 0 0 1rem; padding: 0.5rem 0.75rem; border-left: 4px solid var(--muted); text-align: left; overflow-wrap: anywhere; }
 button.nested.waiting, button.nested.check { border-left-color: var(--waiting); }

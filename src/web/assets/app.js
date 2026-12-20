@@ -221,15 +221,48 @@ const controlRow = (foreman) => {
   return row;
 };
 
-const decisionLine = (d) =>
-  line("span", "muted", `${d.time} · cycle ${d.cycle} · ${d.action} · ${d.reason}`);
+const localTime = (iso, options) => {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString([], options);
+};
+
+const SOON = { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false };
+const STAMP = { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false };
+
+const inLocalTime = (words) =>
+  words.text.replace("{time}", words.until ? localTime(words.until, SOON) : "later");
+
+const wasOpen = (selector) => Boolean($("foreman").querySelector(selector)?.open);
+
+const decisionLine = (loopId) => (d) => {
+  const entry = document.createElement("details");
+  entry.dataset.decision = `${loopId}|${d.time}|${d.action}|${d.item ?? ""}`;
+  entry.open = wasOpen(`details[data-decision="${entry.dataset.decision}"]`);
+  entry.append(
+    line("summary", "muted", `${localTime(d.time, STAMP)} · ${d.label} · ${inLocalTime(d)}`),
+    line("span", "muted", `cycle ${d.cycle} · ${d.action} · ${d.reason}`),
+    ...d.skipped.map((text) => line("span", "muted", text)),
+  );
+  return entry;
+};
 
 const decisionLog = (foreman) => {
   const log = document.createElement("details");
   log.dataset.loop = foreman.loop_id;
-  log.open = Boolean($("foreman").querySelector(`details[data-loop="${foreman.loop_id}"]`)?.open);
-  log.append(line("summary", "muted", "Decisions"), ...foreman.decisions.toReversed().map(decisionLine));
+  log.open = wasOpen(`details[data-loop="${foreman.loop_id}"]`);
+  log.append(
+    line("summary", "muted", "Decisions"),
+    ...foreman.decisions.toReversed().map(decisionLine(foreman.loop_id)),
+  );
   return log;
+};
+
+const plainWords = (foreman) => {
+  const now = foreman.items.map((item) => `#${item.item.split("#").pop()} ${item.title ?? ""}`.trim());
+  const rows = [["Now", now.join("; ") || "nothing running"]];
+  if (foreman.summary.next) rows.push(["Next", foreman.summary.next]);
+  rows.push(["Waiting on", inLocalTime({ text: foreman.summary.waiting_on, until: foreman.summary.until })]);
+  return rows.map(([name, text]) => line("span", "plain", `${name}: ${text}`));
 };
 
 const openAgent = (agent) => {
@@ -289,6 +322,7 @@ const foremanCard = (foreman) => {
     ...foreman.items.map(itemRow),
     ...(foreman.items.length ? [] : [itemList("In flight", [])]),
     itemList("Parked", foreman.parked),
+    ...plainWords(foreman),
     controlRow(foreman),
     decisionLog(foreman),
   );
