@@ -4,52 +4,55 @@ const FENCE = /^\s*```\s*([\w+-]*)\s*$/;
 const HEADING = /^(#{1,6})\s+(.*)$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
-const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\s][^*\n]*)\*|\b_([^_\s][^_\n]*)_\b|\[([^\]\n]+)\]\(([^)\s]+)\)/;
+const INLINE = new RegExp(/`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\s][^*\n]*)\*|\b_([^_\s][^_\n]*)_\b|\[([^\]\n]+)\]\(([^)\s]+)\)/.source, "g");
+
+const matchNode = (match) => {
+  const [whole, code, strong, strong2, em, em2, label, href] = match;
+  if (code !== undefined) return { t: "code", text: code };
+  if (strong !== undefined || strong2 !== undefined) return { t: "strong", children: parseInline(strong ?? strong2) };
+  if (em !== undefined || em2 !== undefined) return { t: "em", children: parseInline(em ?? em2) };
+  if (SAFE_URL.test(href)) return { t: "link", href, children: parseInline(label) };
+  return { t: "text", text: whole };
+};
+
+const textBetween = (text, from, to) => (to > from ? [{ t: "text", text: text.slice(from, to) }] : []);
 
 export const parseInline = (text) => {
-  const nodes = [];
-  let rest = text;
-  while (rest) {
-    const match = INLINE.exec(rest);
-    if (!match) break;
-    if (match.index) nodes.push({ t: "text", text: rest.slice(0, match.index) });
-    const [, code, strong, strong2, em, em2, label, href] = match;
-    if (code !== undefined) nodes.push({ t: "code", text: code });
-    else if (strong !== undefined || strong2 !== undefined) nodes.push({ t: "strong", children: parseInline(strong ?? strong2) });
-    else if (em !== undefined || em2 !== undefined) nodes.push({ t: "em", children: parseInline(em ?? em2) });
-    else if (SAFE_URL.test(href)) nodes.push({ t: "link", href, children: parseInline(label) });
-    else nodes.push({ t: "text", text: match[0] });
-    rest = rest.slice(match.index + match[0].length);
-  }
-  if (rest) nodes.push({ t: "text", text: rest });
-  return nodes;
+  const matches = [...text.matchAll(INLINE)];
+  const nodes = matches.flatMap((match, index) => {
+    const from = index ? matches[index - 1].index + matches[index - 1][0].length : 0;
+    return [...textBetween(text, from, match.index), matchNode(match)];
+  });
+  const last = matches.at(-1);
+  return [...nodes, ...textBetween(text, last ? last.index + last[0].length : 0, text.length)];
 };
 
 const listKind = (line) => (BULLET.test(line) ? "ul" : NUMBERED.test(line) ? "ol" : null);
 const listText = (line) => (BULLET.exec(line) ?? NUMBERED.exec(line))[1];
 
+const lengthUntil = (lines, start, stops) => {
+  const found = lines.slice(start).findIndex(stops);
+  return found < 0 ? lines.length - start : found;
+};
+
 const takeFence = (lines, start) => {
-  const body = [];
-  let end = start + 1;
-  while (end < lines.length && !FENCE.test(lines[end])) body.push(lines[end++]);
-  return { block: { t: "code", lang: FENCE.exec(lines[start])[1], text: body.join("\n") }, next: end + 1 };
+  const body = lines.slice(start + 1, start + 1 + lengthUntil(lines, start + 1, (line) => FENCE.test(line)));
+  return { block: { t: "code", lang: FENCE.exec(lines[start])[1], text: body.join("\n") }, next: start + body.length + 2 };
 };
 
 const takeList = (lines, start) => {
   const kind = listKind(lines[start]);
-  const items = [];
-  let end = start;
-  while (end < lines.length && listKind(lines[end]) === kind) items.push(parseInline(listText(lines[end++])));
-  return { block: { t: kind, items }, next: end };
+  const count = lengthUntil(lines, start, (line) => listKind(line) !== kind);
+  const items = lines.slice(start, start + count).map((line) => parseInline(listText(line)));
+  return { block: { t: kind, items }, next: start + count };
 };
 
 const startsBlock = (line) => FENCE.test(line) || HEADING.test(line) || listKind(line) || !line.trim();
 
 const takeParagraph = (lines, start) => {
-  let end = start;
-  while (end < lines.length && (end === start || !startsBlock(lines[end]))) end++;
-  const text = lines.slice(start, end).map((line) => line.trim()).join("\n");
-  return { block: { t: "p", children: parseInline(text) }, next: end };
+  const count = 1 + lengthUntil(lines, start + 1, startsBlock);
+  const text = lines.slice(start, start + count).map((line) => line.trim()).join("\n");
+  return { block: { t: "p", children: parseInline(text) }, next: start + count };
 };
 
 const takeBlock = (lines, start) => {
@@ -64,15 +67,11 @@ const takeBlock = (lines, start) => {
 export const parseMarkdown = (text) => {
   const lines = String(text).replace(/\r\n?/g, "\n").split("\n");
   const blocks = [];
-  let at = 0;
-  while (at < lines.length) {
-    if (!lines[at].trim()) {
-      at++;
-      continue;
-    }
-    const { block, next } = takeBlock(lines, at);
-    blocks.push(block);
-    at = next;
+  for (let at = 0; at < lines.length; ) {
+    const blank = !lines[at].trim();
+    const taken = blank ? { next: at + 1 } : takeBlock(lines, at);
+    if (taken.block) blocks.push(taken.block);
+    at = taken.next;
   }
   return blocks;
 };
