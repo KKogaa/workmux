@@ -347,10 +347,12 @@ mod tests {
         assert!(bad.contains("window"), "{bad}");
 
         fs::remove_file(repo.join(".workmux.yaml")).unwrap();
-        fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o500)).unwrap();
-        let blocked = message(start(&mux, &state_dir, &places, &ask("p1", Some("ship"))));
-        fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(blocked.contains("not writable"), "{blocked}");
+        if unsafe { libc::geteuid() } != 0 {
+            fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o500)).unwrap();
+            let blocked = message(start(&mux, &state_dir, &places, &ask("p1", Some("ship"))));
+            fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(blocked.contains("not writable"), "{blocked}");
+        }
 
         assert!(!windows().lines().any(|name| name == "foreman"));
         tmux(&socket, &["kill-server"]);
