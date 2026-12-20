@@ -85,7 +85,7 @@ pub struct WorkerRun {
     pub branch: String,
 }
 
-fn issue_of_branch(branch: &str) -> Option<u64> {
+pub(super) fn issue_of_branch(branch: &str) -> Option<u64> {
     let (kind, rest) = branch.split_once(['/', '-'])?;
     if kind.is_empty() || !kind.bytes().all(|b| b.is_ascii_lowercase()) {
         return None;
@@ -199,6 +199,10 @@ mod tests {
             stale: false,
             elapsed_secs: None,
             title: None,
+            role: None,
+            item: None,
+            runtime: None,
+            summary: None,
             waiting_reason: None,
             codemaxxing: false,
             remote_name: None,

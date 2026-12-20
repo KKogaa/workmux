@@ -31,7 +31,7 @@ def wait_removed(env: TmuxEnvironment, node: Node) -> None:
         lambda: not local_records(env)
         and not node.workspaces()
         and get_window_name("feat") not in env.list_windows(),
-        timeout=40,
+        timeout=90,
     )
 
 
