@@ -1844,6 +1844,25 @@ impl CodemaxxingEnvConfig {
     }
 }
 
+/// Per-pane guards for codemaxxed panes, set in the pane's environment and PATH.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuardsConfig {
+    /// Hide kubectl, docker, az and vercel credentials from codemaxxed panes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub work_cloud_cli: bool,
+
+    /// The only gh account codemaxxed panes can use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_gh_account: Option<String>,
+}
+
+impl GuardsConfig {
+    pub fn is_empty(&self) -> bool {
+        !self.work_cloud_cli && self.work_gh_account.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct CodemaxxingConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1854,6 +1873,10 @@ pub struct CodemaxxingConfig {
 
     #[serde(default, skip_serializing_if = "CodemaxxingEnvConfig::is_empty")]
     pub env: CodemaxxingEnvConfig,
+
+    /// Pane guards. Like `env`, only the global config sets them.
+    #[serde(default, skip_serializing_if = "GuardsConfig::is_empty")]
+    pub guards: GuardsConfig,
 
     /// Audit findings the owner accepts, as `name` or `kind:name`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1869,6 +1892,8 @@ struct CodemaxxingMapping {
     deny: Vec<DenyRule>,
     #[serde(default)]
     env: CodemaxxingEnvConfig,
+    #[serde(default)]
+    guards: GuardsConfig,
     #[serde(default)]
     accept: Vec<String>,
 }
@@ -1910,6 +1935,7 @@ impl<'de> Deserialize<'de> for CodemaxxingConfig {
                     enabled: raw.enabled,
                     deny: raw.deny,
                     env: raw.env,
+                    guards: raw.guards,
                     accept: raw.accept,
                 })
             }
@@ -3568,6 +3594,12 @@ fn merge_codemaxxing(
     global: Option<CodemaxxingConfig>,
     project: Option<CodemaxxingConfig>,
 ) -> Option<CodemaxxingConfig> {
+    if project.as_ref().is_some_and(|p| !p.guards.is_empty()) {
+        tracing::warn!(
+            "codemaxxing.guards in project config (.workmux.yaml) is ignored -- \
+            move it to your global config (~/.config/workmux/config.yaml)"
+        );
+    }
     if project.as_ref().is_some_and(|p| !p.env.is_empty()) {
         tracing::warn!(
             "codemaxxing.env in project config (.workmux.yaml) is ignored -- \
@@ -3577,6 +3609,7 @@ fn merge_codemaxxing(
     if global.is_none() {
         return project.map(|mut p| {
             p.env = CodemaxxingEnvConfig::default();
+            p.guards = GuardsConfig::default();
             p
         });
     }
@@ -3594,6 +3627,7 @@ fn merge_codemaxxing(
         },
         deny,
         env: global.env,
+        guards: global.guards,
         accept,
     })
 }
