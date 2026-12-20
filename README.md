@@ -2640,7 +2640,11 @@ Generated directories live under workmux's state directory. A codemaxxed pane
 doesn't start when a guard can't be set up (for example the account isn't
 signed in to gh), and the error names the guard. The audit runs each guard
 inside a launch with every harness's own environment and reports `exposed` if
-a harness overrides it. Your own shell and non-codemaxxed panes are untouched.
+a harness overrides it. The gh token of the allowed account is written (mode 0600) into that generated
+directory. A harness binary that resets its own environment after it starts
+can't be seen from outside; the probe covers the pane launch path and the
+environment each harness is configured with. Your own shell and non-codemaxxed
+panes are untouched.
 
 Accept the exposed ones you mean to leave in place, by name or `kind:name`:
 

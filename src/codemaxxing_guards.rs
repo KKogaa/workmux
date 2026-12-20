@@ -18,7 +18,7 @@ const GH_HOST: &str = "github.com";
 
 /// Variables the guards own. A harness that sets one of them defeats the guard.
 const CLOUD_VARS: &[&str] = &["KUBECONFIG", "DOCKER_CONFIG", "AZURE_CONFIG_DIR", "PATH"];
-const GH_VARS: &[&str] = &["GH_CONFIG_DIR", "PATH"];
+const GH_VARS: &[&str] = &["GH_CONFIG_DIR", "PATH", "GH_TOKEN", "GITHUB_TOKEN"];
 
 /// Where the guards keep what they generate for panes.
 pub struct Paths {
@@ -194,22 +194,21 @@ fn harness_envs(config: &Config) -> Vec<(String, Vec<(String, String)>)> {
 
 /// Harness-configured variables that would override a guard's.
 fn overriding(config: &Config, vars: &[&str]) -> Vec<String> {
-    let mut found = Vec::new();
-    for (name, env) in harness_envs(config) {
-        for (key, _) in env {
-            if vars.contains(&key.as_str()) {
-                found.push(format!("harness {name} sets {key}"));
-            }
-        }
-    }
-    for (name, entry) in &config.agents {
-        for key in entry.env.keys() {
-            if vars.contains(&key.as_str()) {
-                found.push(format!("agent {name} sets {key}"));
-            }
-        }
-    }
-    found
+    let from_harnesses = harness_envs(config).into_iter().flat_map(|(name, env)| {
+        env.into_iter()
+            .map(move |(key, _)| (format!("harness {name}"), key))
+    });
+    let from_agents = config.agents.iter().flat_map(|(name, entry)| {
+        entry
+            .env
+            .keys()
+            .map(move |key| (format!("agent {name}"), key.clone()))
+    });
+    from_harnesses
+        .chain(from_agents)
+        .filter(|(_, key)| vars.contains(&key.as_str()))
+        .map(|(who, key)| format!("{who} sets {key}"))
+        .collect()
 }
 
 const PROBE: &str = "printf 'KUBECONFIG=%s\\nDOCKER_CONFIG=%s\\nAZURE_CONFIG_DIR=%s\\nGH_CONFIG_DIR=%s\\n' \"${KUBECONFIG-}\" \"${DOCKER_CONFIG-}\" \"${AZURE_CONFIG_DIR-}\" \"${GH_CONFIG_DIR-}\"; vercel audit-probe 2>&1; printf 'VERCEL_EXIT=%s\\n' \"$?\"";
@@ -217,10 +216,19 @@ const PROBE: &str = "printf 'KUBECONFIG=%s\\nDOCKER_CONFIG=%s\\nAZURE_CONFIG_DIR
 /// Run the real launch prelude plus each harness's own environment around a
 /// probe, and report which guards hold. Nothing is assumed.
 pub fn probe(config: &Config) -> Probe {
-    probe_in(config, Paths::current(), &fetch_token)
+    // The pane's own launch path: env scrub, guard prelude, then the command.
+    let launch = |command: &str| {
+        crate::codemaxxing_env::wrap_command_keeping(command, config, "/bin/sh", &[])
+    };
+    probe_in(config, Paths::current(), &fetch_token, &launch)
 }
 
-fn probe_in(config: &Config, paths: Result<Paths>, token: TokenSource) -> Probe {
+fn probe_in(
+    config: &Config,
+    paths: Result<Paths>,
+    token: TokenSource,
+    launch: &dyn Fn(&str) -> Result<String>,
+) -> Probe {
     let mut result = Probe::default();
     let want_cloud = cloud_enabled(config);
     let want_gh = gh_account(config);
@@ -242,8 +250,8 @@ fn probe_in(config: &Config, paths: Result<Paths>, token: TokenSource) -> Probe 
             return result;
         }
     };
-    let prelude = match prelude_in(config, &paths, token) {
-        Ok(Some(p)) => p,
+    match prelude_in(config, &paths, token) {
+        Ok(Some(_)) => {}
         Ok(None) => return result,
         Err(e) => {
             let text = format!("{e:#}");
@@ -258,7 +266,7 @@ fn probe_in(config: &Config, paths: Result<Paths>, token: TokenSource) -> Probe 
             }
             return result;
         }
-    };
+    }
 
     let mut launches = vec![("the default launch".to_string(), Vec::new())];
     launches.extend(harness_envs(config));
@@ -279,7 +287,15 @@ fn probe_in(config: &Config, paths: Result<Paths>, token: TokenSource) -> Probe 
             .iter()
             .map(|(k, v)| format!("{k}={} ", shell_quote(v)))
             .collect();
-        let script = format!("{prelude}; {assignments}sh -c {}", shell_quote(PROBE));
+        let script = match launch(&format!("{assignments}sh -c {}", shell_quote(PROBE))) {
+            Ok(script) => script,
+            Err(e) => {
+                let reason = format!("launch for {label} failed ({e:#})");
+                cloud_err.get_or_insert(reason.clone());
+                gh_err.get_or_insert(reason);
+                continue;
+            }
+        };
         let text = match Command::new("sh")
             .arg("-c")
             .arg(&script)
@@ -471,6 +487,12 @@ mod tests {
                 root: p.root.clone(),
             }),
             &fake_token,
+            &|cmd| {
+                Ok(format!(
+                    "{}; {cmd}",
+                    prelude_in(&config(true, Some("work")), &p, &fake_token)?.unwrap_or_default()
+                ))
+            },
         );
         assert_eq!(ok.cloud, Some(Ok(())));
         assert_eq!(ok.gh, Some(Ok(())));
@@ -482,6 +504,12 @@ mod tests {
                 root: p.root.clone(),
             }),
             &fake_token,
+            &|cmd| {
+                Ok(format!(
+                    "{}; {cmd}",
+                    prelude_in(&config(true, Some("other")), &p, &fake_token)?.unwrap_or_default()
+                ))
+            },
         );
         assert!(bad.failures().iter().any(|f| f.starts_with(GH_GUARD)));
     }
@@ -500,6 +528,12 @@ mod tests {
                 root: p.root.clone(),
             }),
             &fake_token,
+            &|cmd| {
+                Ok(format!(
+                    "{}; {cmd}",
+                    prelude_in(&cfg, &p, &fake_token)?.unwrap_or_default()
+                ))
+            },
         );
         let reason = result.cloud.unwrap().unwrap_err();
         assert!(reason.contains("resetter"), "{reason}");
