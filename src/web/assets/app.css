@@ -98,6 +98,13 @@ ul { margin: 0; padding: 0; list-style: none; }
 .card.waiting, .card.check { border-left-color: var(--waiting); }
 .card.done { border-left-color: var(--done); }
 .card.working { border-left-color: var(--working); }
+.card .summary {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-line;
+}
 .card.stale { opacity: 0.55; }
 
 .foreman { border: 1px solid #343949; border-left: 4px solid var(--muted); border-radius: 8px; background: var(--card); }

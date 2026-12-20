@@ -7,8 +7,9 @@ use anyhow::Result;
 use crossterm::event::KeyModifiers;
 use serde::{Deserialize, Serialize};
 
+use super::nesting::issue_of_branch;
 use super::reflow::join_wrapped;
-use crate::agent_display::{extract_project_name, extract_worktree_name};
+use crate::agent_display::{extract_project_name, extract_worktree_name, sanitize_pane_title};
 use crate::agent_error::{AgentError, AgentErrorKind};
 use crate::agent_staleness::is_stale;
 use crate::command::agent_scope::retain_workmux_agents;
@@ -62,6 +63,10 @@ pub struct AgentCard {
     pub stale: bool,
     pub elapsed_secs: Option<u64>,
     pub title: Option<String>,
+    pub role: Option<&'static str>,
+    pub item: Option<String>,
+    pub runtime: Option<String>,
+    pub summary: Option<String>,
     pub waiting_reason: Option<String>,
     pub codemaxxing: bool,
     pub remote_name: Option<String>,
@@ -456,6 +461,17 @@ fn card(agent: &AgentPane, config: &Config, stale: bool, now: u64) -> AgentCard 
             .0,
         ),
     };
+    let role = role_of(agent, config.orchestrator.window_name());
+    let item = issue_of_branch(&worktree).map(|issue| format!("#{issue}"));
+    let summary = summary_line(
+        agent
+            .waiting_reason
+            .as_deref()
+            .or(agent.pane_title.as_deref()),
+        &worktree,
+        &project,
+        config.post_create.as_deref().unwrap_or_default(),
+    );
     AgentCard {
         pane_id: agent.pane_id.clone(),
         project,
@@ -467,11 +483,46 @@ fn card(agent: &AgentPane, config: &Config, stale: bool, now: u64) -> AgentCard 
         stale,
         elapsed_secs: agent.status_ts.map(|ts| now.saturating_sub(ts)),
         title: agent.pane_title.clone(),
+        role,
+        item,
+        runtime: agent.label.clone().or_else(|| agent.agent_kind.clone()),
+        summary,
         waiting_reason: agent.waiting_reason.clone(),
         codemaxxing: agent.codemaxxing,
         remote_name: agent.remote.as_ref().map(|r| r.at.remote.clone()),
         can_send_keys: agent.remote.as_ref().is_none_or(|r| r.attached),
     }
+}
+
+fn role_of(agent: &AgentPane, orchestrator_window: &str) -> Option<&'static str> {
+    if agent.window_name.starts_with(orchestrator_window) {
+        Some("orchestrator")
+    } else if agent.window_name.contains("review") {
+        Some("reviewer")
+    } else if agent.parent.is_some() {
+        Some("worker")
+    } else {
+        None
+    }
+}
+
+fn injected_by_workmux(line: &str, post_create: &[String]) -> bool {
+    let line = line.trim();
+    line.contains("_wm_v") || post_create.iter().any(|hook| hook.trim() == line)
+}
+
+fn summary_line(
+    raw: Option<&str>,
+    worktree: &str,
+    project: &str,
+    post_create: &[String],
+) -> Option<String> {
+    let title = sanitize_pane_title(raw, worktree, project)?;
+    if injected_by_workmux(title, post_create) {
+        return None;
+    }
+    let text = title.lines().take(2).collect::<Vec<_>>().join("\n");
+    Some(text)
 }
 
 fn collapse_blank_runs(text: &str, max_run: usize) -> String {
@@ -505,6 +556,53 @@ mod tests {
             "status_ts": ts,
         }))
         .unwrap()
+    }
+
+    fn summary(raw: &str) -> Option<String> {
+        summary_line(Some(raw), "feature", "app", &["bun install".to_string()])
+    }
+
+    #[test]
+    fn a_status_text_is_the_summary_cut_to_two_lines() {
+        assert_eq!(
+            summary("Fixing the cache\nstep 2\nstep 3").as_deref(),
+            Some("Fixing the cache\nstep 2")
+        );
+    }
+
+    #[test]
+    fn commands_workmux_injected_are_never_the_summary() {
+        let scrub = "for _wm_v in $(awk 'BEGIN{}'); do unset \"$_wm_v\"; done; unset _wm_v";
+        assert_eq!(summary(scrub), None);
+        assert_eq!(summary(" bun install "), None);
+        assert_eq!(summary("zsh"), None);
+        assert_eq!(summary_line(None, "feature", "app", &[]), None);
+    }
+
+    #[test]
+    fn a_card_names_role_item_and_runtime() {
+        let mut worker = agent("%1", Some("working"), 90);
+        worker.label = Some("claude · sonnet/high".to_string());
+        worker.pane_title = Some("bun install".to_string());
+        worker.parent = Some(crate::multiplexer::types::OrchestratorRef {
+            id: "@1".to_string(),
+            name: "orchestrator".to_string(),
+        });
+        let config = Config {
+            post_create: Some(vec!["bun install".to_string()]),
+            ..Config::default()
+        };
+        let mut feature = worker.clone();
+        feature.path = "/code/app__worktrees/feat-128-cards".into();
+        feature.window_name = "wm-feat-128-cards".to_string();
+        let shown = card(&feature, &config, false, 100);
+        assert_eq!(shown.role, Some("worker"));
+        assert_eq!(shown.item.as_deref(), Some("#128"));
+        assert_eq!(shown.runtime.as_deref(), Some("claude · sonnet/high"));
+        assert_eq!(shown.summary, None);
+        let mut lead = agent("%2", None, 90);
+        lead.window_name = "orchestrator-2".to_string();
+        assert_eq!(card(&lead, &config, false, 100).role, Some("orchestrator"));
     }
 
     #[test]

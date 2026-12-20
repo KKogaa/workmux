@@ -157,11 +157,14 @@ const describe = (agent) => {
   return [
     agent.stale ? "stale" : agent.status,
     since,
-    agent.agent_kind,
+    agent.runtime ? null : agent.agent_kind,
     agent.remote_name && `@${agent.remote_name}`,
     agent.codemaxxing && "⚡",
   ].filter(Boolean).join(" · ");
 };
+
+const identity = (agent) =>
+  [agent.role, agent.item, agent.runtime].filter(Boolean).join(" · ") || "no role";
 
 const line = (tag, className, text) => {
   const element = document.createElement(tag);
@@ -176,10 +179,10 @@ const card = (agent) => {
   button.className = `card ${agent.status}${agent.stale ? " stale" : ""}`;
   button.append(
     line("strong", "", `${agent.project} / ${agent.worktree}`),
+    line("span", "muted", identity(agent)),
     line("span", "muted", describe(agent)),
+    line("span", agent.summary ? "summary" : "summary muted", agent.summary || "no output yet"),
   );
-  const note = agent.waiting_reason || agent.title;
-  if (note) button.append(line("span", "", note));
   button.addEventListener("click", () => openAgent(agent));
   const item = document.createElement("li");
   item.append(button);
