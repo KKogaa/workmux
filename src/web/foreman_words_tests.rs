@@ -87,12 +87,15 @@ fn skipped_harnesses_read_as_sentences() {
 
 #[test]
 fn outside_window_gives_the_opening_time() {
-    let same_day = words(
+    let tonight = words(
         Action::OutsideWindow,
         None,
         "window 23:00-06:00; opens 2026-12-20 23:00",
     );
-    assert_eq!(same_day.text, "Outside the run window; it opens 23:00");
+    assert_eq!(
+        tonight.text,
+        "Outside the run window; it opens 2026-12-20 23:00"
+    );
     let later = words(
         Action::OutsideWindow,
         None,
@@ -179,7 +182,7 @@ fn waiting_on_the_run_window_names_when_it_opens() {
         "window 23:00-06:00; opens 2026-12-20 23:00",
     );
     let summary = waiting(State::Running, None, false, Some(last), 0);
-    assert_eq!(summary.waiting_on, "run window opens 23:00");
+    assert_eq!(summary.waiting_on, "run window opens 2026-12-20 23:00");
     assert_eq!(summary.next, None);
 }
 

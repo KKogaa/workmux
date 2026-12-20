@@ -130,16 +130,10 @@ fn next_text(reason: &str, item: &str) -> String {
     }
 }
 
-fn window_opens(reason: &str, decided_at: &str) -> Option<String> {
+fn window_opens(reason: &str) -> Option<String> {
     let (_, opens) = reason.split_once("opens ")?;
     let (date, time) = opens.trim().split_once(' ')?;
-    time.contains(':').then_some(())?;
-    let same_day = decided_at.starts_with(date);
-    Some(if same_day {
-        time.to_string()
-    } else {
-        format!("{date} {time}")
-    })
+    time.contains(':').then(|| format!("{date} {time}"))
 }
 
 fn pause_target(reason: &str) -> Option<(&str, &str)> {
@@ -155,17 +149,12 @@ pub fn translate(decision: &Decision) -> Words {
         (Action::AtCap, _) => format!("Waiting for {}", slot_text(reason, item)),
         (Action::Dispatch, Some(item)) => format!("Started {}", next_text(reason, item)),
         (Action::WouldDispatch, Some(item)) => format!("Would start {}", next_text(reason, item)),
-        (Action::OutsideWindow, _) => match window_opens(reason, &decision.time) {
-            Some(opens) => format!("Outside the run window; it opens {opens}"),
-            None => "Outside the run window".to_string(),
-        },
-        (Action::PauseUntil, _) => match pause_target(reason) {
-            Some((when, why)) => {
-                until = Some(when.to_string());
-                format!("Paused until {{time}}: {why}")
-            }
-            None => format!("Paused: {reason}"),
-        },
+        (Action::OutsideWindow, _) => outside_window_text(reason),
+        (Action::PauseUntil, _) => {
+            let (text, pause_end) = pause_text(reason);
+            until = pause_end;
+            text
+        }
         (Action::Paused, _) => format!("Paused: {}", paused_why(reason)),
         (Action::Merged, Some(item)) => format!("{} merged", issue(item)),
         (Action::Failed, Some(item)) => format!("{} failed", issue(item)),
@@ -179,6 +168,25 @@ pub fn translate(decision: &Decision) -> Words {
         until,
         skipped: skipped(reason),
     }
+}
+
+fn outside_window_text(reason: &str) -> String {
+    window_opens(reason).map_or_else(
+        || "Outside the run window".to_string(),
+        |opens| format!("Outside the run window; it opens {opens}"),
+    )
+}
+
+fn pause_text(reason: &str) -> (String, Option<String>) {
+    pause_target(reason).map_or_else(
+        || (format!("Paused: {reason}"), None),
+        |(when, why)| {
+            (
+                format!("Paused until {{time}}: {why}"),
+                Some(when.to_string()),
+            )
+        },
+    )
 }
 
 fn capitalised(text: &str) -> String {
@@ -226,7 +234,7 @@ pub fn summarize(
             Some(pause.until.clone()),
         ),
         (_, _, Some(last)) if last.action == Action::OutsideWindow => {
-            let opens = window_opens(&last.reason, &last.time);
+            let opens = window_opens(&last.reason);
             (
                 opens.map_or("the run window to open".to_string(), |opens| {
                     format!("run window opens {opens}")
