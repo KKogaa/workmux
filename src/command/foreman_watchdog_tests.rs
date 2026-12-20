@@ -64,6 +64,7 @@ fn noop_when_no_records_or_all_paused_or_stopped() {
             checked_server.set(true);
             Ok(false)
         },
+        start_server: &|_| bail!("must not start server"),
         resurrect: &|| {
             resurrected.set(true);
             Ok(())
@@ -78,6 +79,7 @@ fn noop_when_no_records_or_all_paused_or_stopped() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        fallback_state: None,
     };
 
     let report = run_with(state_dir, &deps).unwrap();
@@ -108,13 +110,21 @@ fn restores_server_once_and_restarts_running_foremen() {
     let (store_b, _) = seed_repo(state_dir, "beta", State::Running, 2);
     let (store_paused, _) = seed_repo(state_dir, "gamma", State::Paused, 1);
 
+    let server_up = Cell::new(false);
+    let started_server = Cell::new(0);
     let resurrect_calls = Cell::new(0);
     let restarted = RefCell::new(Vec::<String>::new());
     let pushes = RefCell::new(Vec::<(String, String)>::new());
 
     let deps = WatchdogDeps {
-        server_running: &|| Ok(false),
+        server_running: &|| Ok(server_up.get()),
+        start_server: &|_| {
+            started_server.set(started_server.get() + 1);
+            server_up.set(true);
+            Ok(())
+        },
         resurrect: &|| {
+            assert!(server_up.get());
             resurrect_calls.set(resurrect_calls.get() + 1);
             Ok(())
         },
@@ -128,9 +138,11 @@ fn restores_server_once_and_restarts_running_foremen() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        fallback_state: None,
     };
 
     let report = run_with(state_dir, &deps).unwrap();
+    assert_eq!(started_server.get(), 1);
     assert_eq!(resurrect_calls.get(), 1);
     assert!(report.restored_server);
     assert_eq!(report.restarted.len(), 2);
@@ -168,6 +180,7 @@ fn server_up_restarts_only_dead_foreman_and_logs_only_when_acted() {
 
     let deps = WatchdogDeps {
         server_running: &|| Ok(true),
+        start_server: &|_| bail!("must not start server"),
         resurrect: &|| {
             resurrect_calls.set(resurrect_calls.get() + 1);
             Ok(())
@@ -182,6 +195,7 @@ fn server_up_restarts_only_dead_foreman_and_logs_only_when_acted() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        fallback_state: None,
     };
 
     let report = run_with(state_dir, &deps).unwrap();
@@ -216,6 +230,7 @@ fn server_up_and_all_alive_is_noop() {
     let pushes = RefCell::new(Vec::<(String, String)>::new());
     let deps = WatchdogDeps {
         server_running: &|| Ok(true),
+        start_server: &|_| bail!("must not start server"),
         resurrect: &|| bail!("must not resurrect"),
         window_live: &|_| Ok(true),
         restart: &|_, _| bail!("must not restart"),
@@ -224,6 +239,7 @@ fn server_up_and_all_alive_is_noop() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        fallback_state: None,
     };
 
     let report = run_with(state_dir, &deps).unwrap();
@@ -241,6 +257,7 @@ fn overlapping_run_skips_when_already_restarted() {
     let pushes = RefCell::new(Vec::<(String, String)>::new());
     let deps = WatchdogDeps {
         server_running: &|| Ok(true),
+        start_server: &|_| bail!("must not start server"),
         resurrect: &|| bail!("must not resurrect"),
         window_live: &|_| Ok(false),
         restart: &|_, _| Ok(RestartOutcome::Skipped),
@@ -249,6 +266,7 @@ fn overlapping_run_skips_when_already_restarted() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        fallback_state: None,
     };
 
     let report = run_with(state_dir, &deps).unwrap();
@@ -264,9 +282,16 @@ fn failure_pushes_once_per_streak_and_resets_after_recovery() {
     seed_repo(state_dir, "alpha", State::Running, 1);
 
     let pushes = RefCell::new(Vec::<(String, String)>::new());
+    let server_up = Cell::new(false);
     let should_fail = Cell::new(true);
     let deps = WatchdogDeps {
-        server_running: &|| Ok(false),
+        server_running: &|| Ok(server_up.get()),
+        start_server: &|_| {
+            if !should_fail.get() {
+                server_up.set(true);
+            }
+            Ok(())
+        },
         resurrect: &|| {
             if should_fail.get() {
                 bail!("tmux unavailable");
@@ -280,6 +305,7 @@ fn failure_pushes_once_per_streak_and_resets_after_recovery() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        fallback_state: None,
     };
 
     assert!(run_with(state_dir, &deps).is_err());
@@ -295,6 +321,95 @@ fn failure_pushes_once_per_streak_and_resets_after_recovery() {
     assert_eq!(pushes.borrow()[1].0, "foreman watchdog");
 
     should_fail.set(true);
+    server_up.set(false);
     assert!(run_with(state_dir, &deps).is_err());
     assert_eq!(pushes.borrow().len(), 3);
+}
+
+#[test]
+fn server_still_down_after_resurrect_fails_without_claiming_restored() {
+    let tmp = TempDir::new().unwrap();
+    let state_dir = tmp.path();
+    let (store, _) = seed_repo(state_dir, "alpha", State::Running, 1);
+
+    let pushes = RefCell::new(Vec::<(String, String)>::new());
+    let deps = WatchdogDeps {
+        server_running: &|| Ok(false),
+        start_server: &|_| Ok(()),
+        resurrect: &|| Ok(()),
+        window_live: &|_| Ok(false),
+        restart: &|_, _| bail!("must not restart when server is down"),
+        notify: &|title, msg| {
+            pushes
+                .borrow_mut()
+                .push((title.to_string(), msg.to_string()))
+        },
+        fallback_state: None,
+    };
+
+    let err = run_with(state_dir, &deps).unwrap_err();
+    assert!(err.to_string().contains("still not running"));
+    assert_eq!(pushes.borrow().len(), 1);
+    assert!(pushes.borrow()[0].0.contains("failed"));
+    assert!(store.decisions().unwrap().is_empty());
+}
+
+#[test]
+fn held_watchdog_lock_exits_quietly_without_double_logging_or_pushing() {
+    let tmp = TempDir::new().unwrap();
+    let state_dir = tmp.path();
+    let (store, _) = seed_repo(state_dir, "alpha", State::Running, 2);
+    let _held = try_lock_watchdog(state_dir).unwrap().unwrap();
+
+    let pushes = RefCell::new(Vec::<(String, String)>::new());
+    let deps = WatchdogDeps {
+        server_running: &|| bail!("must not probe server while locked"),
+        start_server: &|_| bail!("must not start server while locked"),
+        resurrect: &|| bail!("must not resurrect while locked"),
+        window_live: &|_| bail!("must not check window while locked"),
+        restart: &|_, _| bail!("must not restart while locked"),
+        notify: &|title, msg| {
+            pushes
+                .borrow_mut()
+                .push((title.to_string(), msg.to_string()))
+        },
+        fallback_state: None,
+    };
+
+    let report = run_with(state_dir, &deps).unwrap();
+    assert!(!report.acted());
+    assert!(pushes.borrow().is_empty());
+    assert!(store.decisions().unwrap().is_empty());
+}
+
+#[test]
+fn unwritable_state_dir_deduplicates_failure_push_via_fallback() {
+    let tmp = TempDir::new().unwrap();
+    let state_dir = tmp.path();
+    seed_repo(state_dir, "alpha", State::Running, 1);
+    fs::create_dir(state_dir.join("foreman").join("watchdog.lock")).unwrap();
+    fs::create_dir(state_dir.join("foreman").join("watchdog.json")).unwrap();
+    let fallback = tmp.path().join("fallback").join("watchdog.json");
+
+    let pushes = RefCell::new(Vec::<(String, String)>::new());
+    let deps = WatchdogDeps {
+        server_running: &|| Ok(false),
+        start_server: &|_| Ok(()),
+        resurrect: &|| Ok(()),
+        window_live: &|_| Ok(false),
+        restart: &|_, _| Ok(RestartOutcome::Restarted),
+        notify: &|title, msg| {
+            pushes
+                .borrow_mut()
+                .push((title.to_string(), msg.to_string()))
+        },
+        fallback_state: Some(&fallback),
+    };
+
+    assert!(run_with(state_dir, &deps).is_err());
+    assert_eq!(pushes.borrow().len(), 1);
+    assert!(fallback.exists());
+
+    assert!(run_with(state_dir, &deps).is_err());
+    assert_eq!(pushes.borrow().len(), 1);
 }
