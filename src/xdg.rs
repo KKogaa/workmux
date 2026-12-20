@@ -39,3 +39,10 @@ pub fn cache_dir() -> Result<PathBuf> {
 pub fn state_dir() -> Result<PathBuf> {
     Ok(base_dir("XDG_STATE_HOME", ".local/state")?.join("workmux"))
 }
+
+/// `$XDG_CONFIG_HOME/systemd/user` (default: `~/.config/systemd/user`)
+pub fn systemd_user_dir() -> Result<PathBuf> {
+    Ok(base_dir("XDG_CONFIG_HOME", ".config")?
+        .join("systemd")
+        .join("user"))
+}
