@@ -288,10 +288,11 @@ fn no_foreman() -> Reply {
 
 fn foreman_status(app: &App, request: &Request) -> Reply {
     match foreman::list(&app.state_dir) {
-        Ok(foremen) if foremen.is_empty() => no_foreman(),
-        Ok(foremen) => {
+        Ok(listing) if listing.foremen.is_empty() => no_foreman(),
+        Ok(listing) => {
             let body = serde_json::json!({
-                "foremen": foremen,
+                "foremen": listing.foremen,
+                "warnings": listing.warnings,
                 "timeout_ms": app.settings.input_timeout_ms(),
             });
             versioned(request, &body, &body)
@@ -862,6 +863,81 @@ mod tests {
         let decisions = shown["decisions"].as_array().unwrap();
         assert_eq!(decisions.len(), 20);
         assert_eq!(decisions[19]["reason"], "tick 24");
+    }
+
+    fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+
+    fn sibling(store: &Store, suffix: &str) -> PathBuf {
+        let name = store.dir().file_name().unwrap().to_string_lossy();
+        store.dir().with_file_name(format!("{name}{suffix}"))
+    }
+
+    #[test]
+    fn a_backup_copy_of_a_foreman_is_not_listed() {
+        let server = Running::start();
+        let store = foreman(&server, "/src/workmux");
+        let backup = sibling(&store, ".bak-2026-12-19");
+        copy_dir(store.dir(), &backup);
+        let mut stopped = Store::at(backup.clone()).load().unwrap().unwrap();
+        stopped.state = State::Stopped;
+        Store::at(backup.clone()).save(&stopped).unwrap();
+
+        let reply = server.get("/api/foreman");
+
+        let shown = body(&reply);
+        assert_eq!(shown["foremen"].as_array().unwrap().len(), 1);
+        assert_eq!(shown["foremen"][0]["state"], "running");
+        assert_eq!(shown["warnings"], serde_json::json!([]));
+        assert!(backup.join("record.json").exists());
+    }
+
+    #[test]
+    fn directories_that_are_not_foremen_are_skipped() {
+        let server = Running::start();
+        let store = foreman(&server, "/src/a");
+        let root = store.dir().parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(root.join("empty-4ca055736785")).unwrap();
+        copy_dir(store.dir(), &root.join("not-a-slug"));
+        let locked = root.join("locked-4ca055736785");
+        std::fs::create_dir_all(&locked).unwrap();
+        let record = locked.join("record.json");
+        std::fs::write(&record, "{}").unwrap();
+        std::fs::set_permissions(&record, std::os::unix::fs::PermissionsExt::from_mode(0o000))
+            .unwrap();
+
+        let reply = server.get("/api/foreman");
+
+        assert_eq!(status(&reply), "200");
+        assert_eq!(body(&reply)["foremen"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn two_foremen_for_one_repo_show_the_newest_and_warn_about_the_other() {
+        let server = Running::start();
+        let store = foreman(&server, "/src/a");
+        let other = server.state_dir.path().join("foreman/a-aaaaaaaaaaaa");
+        copy_dir(store.dir(), &other);
+        let mut older = Store::at(other).load().unwrap().unwrap();
+        older.updated_at = "2025-01-01T00:00:00Z".to_string();
+        older.loop_id = "older".to_string();
+        Store::at(server.state_dir.path().join("foreman/a-aaaaaaaaaaaa"))
+            .save(&older)
+            .unwrap();
+
+        let shown = body(&server.get("/api/foreman"));
+
+        let foremen = shown["foremen"].as_array().unwrap();
+        assert_eq!(foremen.len(), 1);
+        assert_eq!(foremen[0]["loop_id"], "id-/src/a");
+        let warnings = shown["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].as_str().unwrap().contains("a-aaaaaaaaaaaa"));
     }
 
     #[test]

@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use nix::errno::Errno;
@@ -190,6 +191,36 @@ pub struct Record {
     pub policy_errors: u32,
 }
 
+const HASH_LEN: usize = 12;
+
+fn is_slug(name: &str) -> bool {
+    name.rsplit_once('-').is_some_and(|(repo, hash)| {
+        !repo.is_empty()
+            && hash.len() == HASH_LEN
+            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+fn log_skip_once(dir: &Path, reason: &str) {
+    static LOGGED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    let first = LOGGED
+        .lock()
+        .is_ok_and(|mut logged| logged.insert(dir.to_path_buf()));
+    if first {
+        tracing::debug!(dir = %dir.display(), reason, "skipping foreman state directory");
+    }
+}
+
+fn skip_reason(dir: &Path) -> Option<&'static str> {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    if !is_slug(&name) {
+        return Some("not a foreman slug");
+    }
+    File::open(dir.join("record.json"))
+        .err()
+        .map(|_| "no readable record.json")
+}
+
 pub fn now() -> Result<String> {
     OffsetDateTime::now_utc()
         .replace_nanosecond(0)?
@@ -232,7 +263,17 @@ impl Store {
             .with_context(|| format!("Failed to list {}", root.display()))?;
         dirs.retain(|path| path.is_dir());
         dirs.sort();
-        Ok(dirs.into_iter().map(Self::at).collect())
+        Ok(dirs
+            .into_iter()
+            .filter(|path| match skip_reason(path) {
+                Some(reason) => {
+                    log_skip_once(path, reason);
+                    false
+                }
+                None => true,
+            })
+            .map(Self::at)
+            .collect())
     }
 
     pub fn dir(&self) -> &Path {

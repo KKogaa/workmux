@@ -91,11 +91,54 @@ fn view((store, record): (Store, Record)) -> Result<ForemanView> {
     })
 }
 
-pub fn list(state_dir: &Path) -> Result<Vec<ForemanView>> {
-    records(state_dir)?
+pub struct Listing {
+    pub foremen: Vec<ForemanView>,
+    pub warnings: Vec<String>,
+}
+
+fn newest_per_repo(found: Vec<(Store, Record)>) -> (Vec<(Store, Record)>, Vec<String>) {
+    let mut shown: Vec<(Store, Record)> = Vec::new();
+    let mut warnings = Vec::new();
+    for mut entry in found {
+        let Some(slot) = shown
+            .iter()
+            .position(|(_, record)| record.repo == entry.1.repo)
+        else {
+            shown.push(entry);
+            continue;
+        };
+        if entry.1.updated_at > shown[slot].1.updated_at {
+            std::mem::swap(&mut entry, &mut shown[slot]);
+        }
+        warnings.push(ignored(&entry.0, &shown[slot].0, &shown[slot].1));
+    }
+    (shown, warnings)
+}
+
+fn ignored(older: &Store, newer: &Store, record: &Record) -> String {
+    let name = |store: &Store| {
+        store
+            .dir()
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    format!(
+        "{} also records a foreman for {}; showing {}, which is newer",
+        name(older),
+        record.repo.display(),
+        name(newer)
+    )
+}
+
+pub fn list(state_dir: &Path) -> Result<Listing> {
+    let found = records(state_dir)?
         .into_iter()
-        .map(|found| found.and_then(view))
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    let (shown, warnings) = newest_per_repo(found);
+    let foremen = shown.into_iter().map(view).collect::<Result<_>>()?;
+    Ok(Listing { foremen, warnings })
 }
 
 pub fn places(state_dir: &Path) -> Result<Vec<(PathBuf, Option<String>)>> {
