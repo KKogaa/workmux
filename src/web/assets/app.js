@@ -697,6 +697,112 @@ async function startOrchestrator() {
   }
 }
 
+const foremanStart = { places: [], place: null, step: "place" };
+
+const recordedForeman = () =>
+  state.foremen.find((foreman) => foreman.repo === foremanStart.place.dir);
+
+const showForemanStep = (step) => {
+  foremanStart.step = step;
+  $("fs-place").hidden = step !== "place";
+  $("fs-details").hidden = step !== "details";
+  $("fs-confirm").hidden = step !== "confirm";
+  $("fs-back").hidden = step === "place";
+  $("fs-go").hidden = step === "place";
+  $("fs-go").textContent = step === "confirm" ? "Confirm and start" : "Continue";
+  $("fs-error").textContent = "";
+};
+
+const chooseForemanPlace = (place) => {
+  foremanStart.place = place;
+  const recorded = recordedForeman();
+  $("fs-where").textContent = place.label;
+  $("fs-recorded").hidden = !recorded;
+  $("fs-recorded").textContent = recorded ? `Objective: ${recorded.objective}` : "";
+  $("fs-objective-row").hidden = Boolean(recorded);
+  $("fs-objective").value = "";
+  showForemanStep("details");
+};
+
+const openForemanStart = async () => {
+  showForemanStep("place");
+  $("fs-places").replaceChildren();
+  $("foreman-start").showModal();
+  try {
+    const response = await fetch("/api/start-options", { cache: "no-store", signal: AbortSignal.timeout(10000) });
+    if (response.status === 401) {
+      $("foreman-start").close();
+      return unpair();
+    }
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error ?? response.statusText);
+    foremanStart.places = body.places;
+  } catch (error) {
+    $("fs-error").textContent = error.message;
+    return;
+  }
+  if (!foremanStart.places.length) {
+    $("fs-error").textContent = "No known tmux session or repository.";
+    return;
+  }
+  $("fs-places").replaceChildren(
+    ...foremanStart.places.map((place) => {
+      const button = line("button", "", place.label);
+      button.type = "button";
+      button.addEventListener("click", () => chooseForemanPlace(place));
+      return button;
+    }),
+  );
+};
+
+async function startForeman() {
+  const objective = $("fs-objective").value.trim();
+  const body = { place: foremanStart.place.id };
+  if (!recordedForeman()) body.objective = objective;
+  $("fs-go").disabled = true;
+  $("fs-error").textContent = "";
+  try {
+    const response = await fetch("/api/foreman/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (response.status === 401) {
+      $("foreman-start").close();
+      return unpair();
+    }
+    const reply = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(reply.error ?? response.statusText);
+    $("foreman-start").close();
+    state.foremanNotice = reply.message ?? "";
+    await refreshForeman();
+    renderForemen();
+  } catch (error) {
+    $("fs-error").textContent = error.message;
+  } finally {
+    $("fs-go").disabled = false;
+  }
+}
+
+$("new-foreman").addEventListener("click", openForemanStart);
+$("fs-cancel").addEventListener("click", () => $("foreman-start").close());
+$("fs-back").addEventListener("click", () =>
+  showForemanStep(foremanStart.step === "confirm" ? "details" : "place"));
+$("foreman-start-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (foremanStart.step === "details") {
+    if (!recordedForeman() && !$("fs-objective").value.trim()) {
+      $("fs-error").textContent = "The objective is required.";
+      return;
+    }
+    $("fs-confirm-text").textContent =
+      `Foreman for ${foremanStart.place.label} dispatches orchestrators in codemaxxing mode inside its run window. Those orchestrators run without permission prompts.`;
+    return showForemanStep("confirm");
+  }
+  startForeman();
+});
+
 $("new-orchestrator").addEventListener("click", openStart);
 $("start-cancel").addEventListener("click", () => $("start").close());
 $("start-another").addEventListener("click", () => chooseHarnessAndModel(startState.place));

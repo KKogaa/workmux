@@ -16,7 +16,9 @@ use crate::command::foreman_watchdog;
 use crate::command::foreman_watchdog_timer;
 use crate::config::{Config, ForemanConfig};
 use crate::costs;
-use crate::multiplexer::{CreateWindowParams, create_backend, detect_backend};
+use crate::multiplexer::{
+    CreateWindowInSessionParams, CreateWindowParams, create_backend, detect_backend,
+};
 use crate::notifications::{ForemanNotifier, local_offset};
 use crate::repos::{self, RepoSource};
 use crate::{git, shell, xdg};
@@ -145,7 +147,19 @@ pub(crate) enum RestartOutcome {
 
 pub(crate) fn run_start(store: &Store, repo: &Path, objective: Option<String>) -> Result<String> {
     let mux = create_backend(detect_backend());
-    run_start_with_mux(store, repo, objective, mux.as_ref(), false).map(|(_, msg)| msg)
+    run_start_with_mux(store, repo, objective, mux.as_ref(), None, false).map(|(_, msg)| msg)
+}
+
+/// `workmux foreman start --repo <repo>` with the foreman window opened in
+/// `session` instead of the session the caller happens to be in.
+pub(crate) fn start_in_session(
+    store: &Store,
+    repo: &Path,
+    objective: Option<String>,
+    mux: &dyn crate::multiplexer::Multiplexer,
+    session: &str,
+) -> Result<String> {
+    run_start_with_mux(store, repo, objective, mux, Some(session), false).map(|(_, msg)| msg)
 }
 
 pub(crate) fn restart_if_running(
@@ -161,7 +175,7 @@ pub(crate) fn restart_if_running_outcome(
     repo: &Path,
     mux: &dyn crate::multiplexer::Multiplexer,
 ) -> Result<RestartOutcome> {
-    run_start_with_mux(store, repo, None, mux, true).map(|(outcome, _)| outcome)
+    run_start_with_mux(store, repo, None, mux, None, true).map(|(outcome, _)| outcome)
 }
 
 fn run_start_with_mux(
@@ -169,6 +183,7 @@ fn run_start_with_mux(
     repo: &Path,
     objective: Option<String>,
     mux: &dyn crate::multiplexer::Multiplexer,
+    session: Option<&str>,
     only_if_running: bool,
 ) -> Result<(RestartOutcome, String)> {
     if let Ok(state_dir) = xdg::state_dir() {
@@ -194,19 +209,27 @@ fn run_start_with_mux(
         request,
         || codemaxxing::exposed_items_in(repo),
         || {
-            let pane_id = mux
-                .create_window(CreateWindowParams {
+            let created = match session {
+                Some(session_name) => mux.create_window_in_session(CreateWindowInSessionParams {
+                    session_name,
+                    name: Some(WINDOW_NAME),
+                    cwd: repo,
+                }),
+                None => mux.create_window(CreateWindowParams {
                     prefix: "",
                     name: WINDOW_NAME,
                     cwd: repo,
                     after_window: None,
-                })
-                .context("Failed to create the foreman window")?;
+                }),
+            };
+            let pane_id = created.context("Failed to create the foreman window")?;
             mux.send_keys(&pane_id, &command)
                 .context("Failed to launch the foreman loop")?;
             Ok(Window {
                 name: WINDOW_NAME.to_string(),
-                session: mux.current_session(),
+                session: session
+                    .map(str::to_string)
+                    .or_else(|| mux.current_session()),
                 pane_id,
             })
         },

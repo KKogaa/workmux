@@ -85,6 +85,14 @@ The card uses these routes, which need the access token like every `/api/` route
 
 With foremen for several repositories, name one in the body of a `POST`: `{"loop_id": "..."}`.
 
+**Start foreman** at the top of the agent list starts a foreman without a terminal. Pick a repository from the same known places as **New orchestrator**. If the repository has no foreman record yet, type an objective: an empty one is refused in the form and nothing is sent. If it has one, the recorded objective is shown and used. A confirm step says that foreman dispatches orchestrators in codemaxxing mode inside its run window. Confirming does what `workmux foreman start --repo <repository>` does, with the foreman window opened in the place's tmux session, and the card appears in the list.
+
+| Route                     | Description                                                                                               |
+| ------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `POST /api/foreman/start` | `{"place", "objective"?}`; returns `{"ok": true, "message"}`. `objective` is ignored when a record exists |
+
+A place that is unknown, or an empty `objective` for a repository without a record, gets 400. Start refusals get 409 with the CLI's message and nothing starts: a foreman already running, an exposed `codemaxxing audit` item not listed in `codemaxxing.accept`, a state directory that is not writable, or an invalid `foreman.window`. The route needs the access token and the same origin, like the other `POST` routes.
+
 ## Options
 
 | Option             | Description                                     |

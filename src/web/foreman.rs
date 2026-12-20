@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::command::foreman;
 use crate::command::foreman_policy;
 use crate::command::foreman_store::{Decision, InFlight, Record, State, Store, Window};
+use crate::multiplexer::Multiplexer;
 use crate::web::nesting::ItemView;
+use crate::web::start::{Place, StartError};
 
 const DECISIONS: usize = 20;
 
@@ -14,6 +16,7 @@ const DECISIONS: usize = 20;
 pub struct ForemanView {
     loop_id: String,
     repo: PathBuf,
+    objective: String,
     state: State,
     loop_alive: bool,
     sleeping: bool,
@@ -84,6 +87,7 @@ fn view((store, record): (Store, Record)) -> Result<ForemanView> {
             .is_some_and(foreman_policy::sleeping),
         loop_id: record.loop_id,
         repo: record.repo,
+        objective: record.objective,
         state: record.state,
         cycle: record.cycle,
         window: record.window,
@@ -189,4 +193,168 @@ pub fn control(state_dir: &Path, control: Control, target: Target) -> Result<Out
     Ok(control
         .apply(&store)
         .map_or_else(Outcome::Refused, Outcome::Done))
+}
+
+#[derive(Deserialize)]
+pub struct StartForeman {
+    pub place: String,
+    pub objective: Option<String>,
+}
+
+/// Starts the foreman for a place as `workmux foreman start` would; the
+/// recorded objective wins when the repository already has a record.
+pub fn start(
+    mux: &dyn Multiplexer,
+    state_dir: &Path,
+    places: &[Place],
+    request: &StartForeman,
+) -> Result<String, StartError> {
+    let Some(place) = places.iter().find(|place| place.id == request.place) else {
+        return Err(StartError::Invalid("unknown place".to_string()));
+    };
+    let store = Store::for_repo(state_dir, &place.dir);
+    let recorded = store.load().map_err(StartError::Failed)?.is_some();
+    let objective = request
+        .objective
+        .as_deref()
+        .map(str::trim)
+        .filter(|objective| !objective.is_empty() && !recorded);
+    if !recorded && objective.is_none() {
+        return Err(StartError::Invalid(
+            "an objective is required the first time a foreman starts for a repository".to_string(),
+        ));
+    }
+    foreman::start_in_session(
+        &store,
+        &place.dir,
+        objective.map(str::to_string),
+        mux,
+        &place.session,
+    )
+    .map_err(StartError::Failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    use super::*;
+    use crate::test_support::{is_isolated_child, run_isolated_test};
+
+    const TEST: &str = "web::foreman::tests::refuses_before_starting_anything";
+
+    fn tmux(socket: &Path, args: &[&str]) -> String {
+        let output = Command::new("tmux")
+            .env_remove("TMUX")
+            .arg("-S")
+            .arg(socket)
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    fn message(result: Result<String, StartError>) -> String {
+        match result {
+            Ok(message) => panic!("started: {message}"),
+            Err(StartError::Invalid(message)) => message,
+            Err(StartError::Failed(error)) => format!("{error:#}"),
+        }
+    }
+
+    #[test]
+    fn refuses_before_starting_anything() {
+        let home = if is_isolated_child(TEST) {
+            println!("{}", crate::test_support::ISOLATED_TEST_CANARY);
+            std::env::current_dir().unwrap()
+        } else {
+            if Command::new("tmux").arg("-V").output().is_err() {
+                return;
+            }
+            let temp = tempfile::tempdir().unwrap();
+            let home = temp.path();
+            fs::write(home.join(".zshrc"), "").unwrap();
+            run_isolated_test(
+                TEST,
+                home,
+                &[
+                    ("HOME", home),
+                    ("XDG_CONFIG_HOME", &home.join("config")),
+                    ("XDG_STATE_HOME", &home.join("state")),
+                    ("TMUX", Path::new("")),
+                    ("TMUX_PANE", Path::new("")),
+                ],
+            );
+            return;
+        };
+        let socket = home.join("tmux.sock");
+        let repo = home.join("app");
+        fs::create_dir(&repo).unwrap();
+        assert!(
+            Command::new("git")
+                .arg("init")
+                .arg("-q")
+                .arg(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        tmux(
+            &socket,
+            &[
+                "new-session",
+                "-d",
+                "-s",
+                "main",
+                "-c",
+                home.to_str().unwrap(),
+                "sleep 20",
+            ],
+        );
+        let mux = crate::multiplexer::TmuxBackend::for_socket(socket.to_str().unwrap());
+        let places = [Place {
+            id: "p1".to_string(),
+            session: "main".to_string(),
+            dir: repo.clone(),
+            label: "main · app".to_string(),
+            orchestrators: Vec::new(),
+        }];
+        let state_dir = home.join("foreman-state");
+        fs::create_dir(&state_dir).unwrap();
+        let windows = || tmux(&socket, &["list-windows", "-a", "-F", "#{window_name}"]);
+        let ask = |place: &str, objective: Option<&str>| StartForeman {
+            place: place.to_string(),
+            objective: objective.map(str::to_string),
+        };
+
+        assert_eq!(
+            message(start(
+                &mux,
+                &state_dir,
+                &places,
+                &ask("elsewhere", Some("x"))
+            )),
+            "unknown place"
+        );
+        assert!(
+            message(start(&mux, &state_dir, &places, &ask("p1", Some("  ")))).contains("objective")
+        );
+
+        fs::write(repo.join(".workmux.yaml"), "foreman:\n  window: nonsense\n").unwrap();
+        let bad = message(start(&mux, &state_dir, &places, &ask("p1", Some("ship"))));
+        assert!(bad.contains("window"), "{bad}");
+
+        fs::remove_file(repo.join(".workmux.yaml")).unwrap();
+        if unsafe { libc::geteuid() } != 0 {
+            fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o500)).unwrap();
+            let blocked = message(start(&mux, &state_dir, &places, &ask("p1", Some("ship"))));
+            fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(blocked.contains("not writable"), "{blocked}");
+        }
+
+        assert!(!windows().lines().any(|name| name == "foreman"));
+        tmux(&socket, &["kill-server"]);
+    }
 }

@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::agents::{AgentSource, KeyOutcome, SeenDialog, WebKey};
 use super::assets;
 use super::auth::{self, SessionToken};
-use super::foreman::{self, Control, ForemanView, Outcome, Target};
+use super::foreman::{self, Control, ForemanView, Outcome, StartForeman, Target};
 use super::http::{self, Rejected, Reply, Request};
 use super::nesting::{self, TitleSource};
 use super::settings::WebConfig;
@@ -94,6 +94,7 @@ fn route(app: &App, request: &Request) -> Reply {
         ("GET", "/api/start-options") => start_options(app),
         ("GET", _) => asset(path),
         ("POST", _) if path.starts_with("/api/agents/") => agent_input(app, request, path),
+        ("POST", "/api/foreman/start") => start_foreman(app, request),
         ("POST", _) if path.starts_with("/api/foreman/") => foreman_control(app, request, path),
         ("POST", "/api/orchestrators") => start_orchestrator(app, request),
         _ => failure(404, "not found"),
@@ -367,6 +368,20 @@ fn start_orchestrator(app: &App, request: &Request) -> Reply {
     }
 }
 
+fn start_foreman(app: &App, request: &Request) -> Reply {
+    let Ok(start) = serde_json::from_slice::<StartForeman>(&request.body) else {
+        return failure(400, "expected {\"place\", \"objective\"?}");
+    };
+    match app.agents.start_foreman(&start) {
+        Ok(message) => json(200, &serde_json::json!({"ok": true, "message": message})),
+        Err(StartError::Invalid(message)) => failure(400, &message),
+        Err(StartError::Failed(error)) => {
+            tracing::warn!(error = %format!("{error:#}"), "web: failed to start the foreman");
+            failure(409, &format!("{error:#}"))
+        }
+    }
+}
+
 fn asset(path: &str) -> Reply {
     let Some(asset) = assets::find(path) else {
         return failure(404, "not found");
@@ -477,6 +492,24 @@ mod tests {
                     started: true,
                 }),
                 "gone" => Err(StartError::Failed(anyhow::anyhow!("session main is gone"))),
+                _ => Err(StartError::Invalid("unknown place".to_string())),
+            }
+        }
+
+        fn start_foreman(&self, request: &StartForeman) -> Result<String, StartError> {
+            self.record(format!(
+                "foreman {} {}",
+                request.place,
+                request.objective.as_deref().unwrap_or("-")
+            ));
+            match request.place.as_str() {
+                "p1" => Ok("foreman started in window 'foreman'".to_string()),
+                "busy" => Err(StartError::Failed(anyhow::anyhow!(
+                    "foreman is already running for this repository"
+                ))),
+                "bare" if request.objective.is_none() => {
+                    Err(StartError::Invalid("an objective is required".to_string()))
+                }
                 _ => Err(StartError::Invalid("unknown place".to_string())),
             }
         }
@@ -1140,6 +1173,45 @@ mod tests {
                 &format!("{bearer}{foreign}"),
                 START,
             );
+            assert_eq!(status(&reply), "403", "{foreign}");
+        }
+        assert!(inputs.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn starting_the_foreman_answers_for_what_the_start_did() {
+        let server = Running::start();
+        let post = |body: &str| server.post("/api/foreman/start", body);
+
+        let started = post(r#"{"place":"p1","objective":"ship it"}"#);
+        assert_eq!(status(&started), "200");
+        assert!(started.contains("foreman started"));
+        assert_eq!(status(&post(r#"{"place":"busy"}"#)), "409");
+        assert!(post(r#"{"place":"busy"}"#).contains("already running"));
+        assert_eq!(status(&post(r#"{"place":"bare"}"#)), "400");
+        assert_eq!(status(&post(r#"{"place":"elsewhere"}"#)), "400");
+        for malformed in ["", "{}", "not json", r#"{"place":1}"#] {
+            assert_eq!(status(&post(malformed)), "400", "{malformed}");
+        }
+    }
+
+    #[test]
+    fn starting_the_foreman_requires_the_token_and_the_same_origin() {
+        let server = Running::start();
+        let inputs = server.inputs.clone();
+        let start = r#"{"place":"p1","objective":"x"}"#;
+
+        assert_eq!(
+            status(&server.send("POST", "/api/foreman/start", "", start)),
+            "401"
+        );
+        let bearer = format!("Authorization: Bearer {}\r\n", server.token);
+        for foreign in [
+            "Origin: http://evil.example\r\n",
+            "Sec-Fetch-Site: cross-site\r\n",
+        ] {
+            let headers = format!("{bearer}{foreign}");
+            let reply = server.send("POST", "/api/foreman/start", &headers, start);
             assert_eq!(status(&reply), "403", "{foreign}");
         }
         assert!(inputs.lock().unwrap().is_empty());
