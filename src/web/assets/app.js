@@ -31,6 +31,7 @@ const state = {
   foremanTimeoutMs: 0,
   pending: new Map(),
   foremanError: "",
+  foremanWarnings: [],
   foremanNotice: "",
   output: null,
   offline: "",
@@ -247,6 +248,7 @@ const foremanCard = (foreman) => {
 const renderForemen = () => {
   $("foreman").replaceChildren(...state.foremen.map(foremanCard));
   $("foreman-error").textContent = state.foremanError || state.foremanNotice;
+  $("foreman-warnings").replaceChildren(...state.foremanWarnings.map((text) => line("p", "muted", text)));
 };
 
 async function controlForeman(loopId, action) {
@@ -288,6 +290,7 @@ async function refreshForeman() {
     const body = await fetchChanged(url);
     if (body) {
       state.foremen = body.foremen;
+      state.foremanWarnings = body.warnings;
       state.foremanTimeoutMs = body.timeout_ms;
     }
     state.foremanError = "";
@@ -295,7 +298,10 @@ async function refreshForeman() {
   } catch (error) {
     if (error instanceof Unpaired) throw error;
     state.etags.delete(url);
-    if (error instanceof Gone) state.foremen = [];
+    if (error instanceof Gone) {
+      state.foremen = [];
+      state.foremanWarnings = [];
+    }
     state.foremanError = error instanceof Gone ? "" : `Foreman: ${error.message}`;
   }
   renderForemen();
