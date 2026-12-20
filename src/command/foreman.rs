@@ -592,7 +592,7 @@ fn stop(store: &Store, config: &ForemanConfig) -> Result<String> {
 
 fn status_all(state_dir: &Path, json: bool) -> Result<String> {
     let mux = create_backend(detect_backend());
-    let agents = foreman_overview::agent_repos(mux.as_ref())?;
+    let agents = foreman_overview::agent_repos(mux.as_ref(), &mut Default::default())?;
     let rows = foreman_overview::rows(state_dir, &agents, &|record| {
         foreman_watchdog::window_live(mux.as_ref(), record)
     })?;

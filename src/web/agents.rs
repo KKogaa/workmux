@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
@@ -178,11 +180,16 @@ pub trait AgentSource: Send + Sync {
 pub struct LiveAgents {
     config: Config,
     state_dir: PathBuf,
+    main_roots: Mutex<HashMap<PathBuf, PathBuf>>,
 }
 
 impl LiveAgents {
     pub fn new(config: Config, state_dir: PathBuf) -> Self {
-        Self { config, state_dir }
+        Self {
+            config,
+            state_dir,
+            main_roots: Mutex::default(),
+        }
     }
 
     fn places(&self, mux: &dyn Multiplexer) -> Result<Vec<start::Place>> {
@@ -214,7 +221,13 @@ impl LiveAgents {
 impl AgentSource for LiveAgents {
     fn foreman_rows(&self) -> Result<Vec<overview::Row>> {
         let mux = create_backend(detect_backend_strict()?);
-        let repos = overview::agent_repos(mux.as_ref())?;
+        let repos = {
+            let mut roots = self
+                .main_roots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            overview::agent_repos(mux.as_ref(), &mut roots)?
+        };
         overview::rows(&self.state_dir, &repos, &|record| {
             foreman_watchdog::window_live(mux.as_ref(), record)
         })

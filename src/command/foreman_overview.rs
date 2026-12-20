@@ -1,7 +1,7 @@
 //! One row per repository: what the foreman there is doing, or that none was ever started.
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -99,13 +99,21 @@ pub fn report(rows: &[Row], json: bool) -> Result<String> {
 }
 
 /// Repos where an agent is live, as the main worktree root.
-pub fn agent_repos(mux: &dyn Multiplexer) -> Result<BTreeSet<PathBuf>> {
+pub fn agent_repos(
+    mux: &dyn Multiplexer,
+    roots: &mut HashMap<PathBuf, PathBuf>,
+) -> Result<BTreeSet<PathBuf>> {
     let report = StateStore::open_read_only()?.load_reconciled_agent_report(mux)?;
     Ok(report
         .agents
         .iter()
         .filter(|agent| agent.remote.is_none())
-        .map(|agent| main_root(&agent.path))
+        .map(|agent| {
+            roots
+                .entry(agent.path.clone())
+                .or_insert_with(|| main_root(&agent.path))
+                .clone()
+        })
         .collect())
 }
 
@@ -152,11 +160,14 @@ pub fn rows(
             newest.insert(record.repo, (stamp, row));
         }
     }
+    let unmanaged: Vec<&PathBuf> = agent_repos
+        .iter()
+        .filter(|repo| !newest.contains_key(*repo))
+        .collect();
     let mut rows: Vec<Row> = newest.into_values().map(|(_, row)| row).collect();
     rows.extend(
-        agent_repos
-            .iter()
-            .filter(|repo| !rows.iter().any(|row| &row.repo == *repo))
+        unmanaged
+            .into_iter()
             .map(|repo| Row {
                 repo: repo.clone(),
                 state: RowState::NeverStarted,
