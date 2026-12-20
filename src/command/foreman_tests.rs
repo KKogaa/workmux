@@ -1920,3 +1920,57 @@ fn pause_until_does_not_revive_gone_orchestrator() {
             .all(|d| d.action != Action::Revived)
     );
 }
+
+#[test]
+fn restart_if_running_skips_when_alive_and_clears_window_opening_on_restart() {
+    let (_dir, store, alive) = started();
+    let mut rec = record(&store);
+    let loop_id = rec.loop_id.clone();
+    let objective = rec.objective.clone();
+    rec.cycle = 4;
+    rec.logged_window_opening = Some("2026-12-19 23:00:00".to_string());
+    store.save(&rec).unwrap();
+
+    let (outcome, _) = start_with_mode(
+        &store,
+        StartRequest {
+            repo: &rec.repo,
+            ..request(None)
+        },
+        || Ok(Vec::new()),
+        || panic!("must not launch while alive"),
+        true,
+    )
+    .unwrap();
+    assert_eq!(outcome, RestartOutcome::Skipped);
+
+    drop(alive);
+    let launched = std::cell::Cell::new(false);
+    let (outcome, _) = start_with_mode(
+        &store,
+        StartRequest {
+            repo: &rec.repo,
+            ..request(None)
+        },
+        || Ok(Vec::new()),
+        || {
+            launched.set(true);
+            let _lock = store.lock_loop().unwrap();
+            std::mem::forget(_lock);
+            Ok(Window {
+                name: WINDOW_NAME.to_string(),
+                session: Some("main".to_string()),
+                pane_id: "%2".to_string(),
+            })
+        },
+        true,
+    )
+    .unwrap();
+    assert_eq!(outcome, RestartOutcome::Restarted);
+    assert!(launched.get());
+    let restarted = record(&store);
+    assert_eq!(restarted.loop_id, loop_id);
+    assert_eq!(restarted.objective, objective);
+    assert_eq!(restarted.cycle, 4);
+    assert_eq!(restarted.logged_window_opening, None);
+}
