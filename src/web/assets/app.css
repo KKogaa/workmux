@@ -209,3 +209,12 @@ button:disabled { opacity: 0.5; }
 #composer button { align-self: flex-end; }
 #keys button { flex: 1; padding: 0 0.25rem; white-space: nowrap; }
 #composer textarea { flex: 1; min-width: 0; max-height: 30vh; padding: 0.6rem 0.75rem; font-size: 16px; resize: none; }
+.quota { margin-top: 0.5rem; overflow-wrap: anywhere; }
+.quota.all-over { border: 1px solid var(--waiting); border-radius: 8px; padding: 0.5rem; margin-bottom: 0.75rem; }
+.quota-harness { margin-top: 0.5rem; }
+.quota-harness > * { display: block; }
+.quota-skipped { color: var(--waiting); }
+.quota-bar { position: relative; height: 0.5rem; margin: 0.25rem 0; border-radius: 4px; background: #343949; overflow: hidden; }
+.quota-bar::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--used); background: var(--working); }
+.quota-window.over .quota-bar::before { background: var(--waiting); }
+.quota-bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: var(--cap, 100%); width: 2px; background: var(--text); }

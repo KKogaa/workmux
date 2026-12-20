@@ -7,6 +7,7 @@ use crate::command::foreman;
 use crate::command::foreman_policy;
 use crate::command::foreman_store::{Decision, InFlight, Record, State, Store, Window};
 use crate::multiplexer::Multiplexer;
+use crate::web::foreman_quota::{self, QuotaView};
 use crate::web::foreman_words::{self, Summary, Words};
 use crate::web::nesting::ItemView;
 use crate::web::start::{Place, StartError};
@@ -28,6 +29,7 @@ pub struct ForemanView {
     parked: Vec<String>,
     decisions: Vec<DecisionView>,
     summary: Summary,
+    quota: Option<QuotaView>,
 }
 
 #[derive(Serialize)]
@@ -107,6 +109,10 @@ fn view((store, record): (Store, Record)) -> Result<ForemanView> {
             decision,
         })
         .collect();
+    let quota = foreman_quota::view(
+        record.policy_state.get("quota"),
+        time::OffsetDateTime::now_utc(),
+    );
     Ok(ForemanView {
         loop_alive: store.loop_alive()?,
         sleeping,
@@ -121,6 +127,7 @@ fn view((store, record): (Store, Record)) -> Result<ForemanView> {
         parked: record.parked,
         decisions,
         summary,
+        quota,
     })
 }
 
