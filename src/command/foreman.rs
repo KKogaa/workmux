@@ -13,6 +13,7 @@ use crate::command::foreman_store::{
 };
 use crate::command::foreman_tend::Tend;
 use crate::command::foreman_watchdog;
+use crate::command::foreman_watchdog_timer;
 use crate::config::{Config, ForemanConfig};
 use crate::costs;
 use crate::multiplexer::{CreateWindowParams, create_backend, detect_backend};
@@ -55,15 +56,33 @@ pub enum ForemanAction {
     /// End the loop and close its window; orchestrators and workers keep running
     Stop,
     /// Restore the tmux server and every foreman whose record says running
-    Watchdog,
+    Watchdog {
+        #[command(subcommand)]
+        action: Option<WatchdogAction>,
+    },
     /// The loop process inside the foreman window
     #[command(hide = true)]
     Run { state_dir: PathBuf },
 }
 
+#[derive(Subcommand, Debug)]
+pub enum WatchdogAction {
+    /// Install and enable the systemd user timer that runs the watchdog
+    Install,
+    /// Stop, disable and remove the systemd user timer
+    Uninstall,
+    /// Show the watchdog timer and linger status
+    Status,
+}
+
 pub fn run(args: ForemanArgs) -> Result<()> {
-    if matches!(args.action, ForemanAction::Watchdog) {
-        return foreman_watchdog::run();
+    if let ForemanAction::Watchdog { action } = args.action {
+        return match action {
+            None => foreman_watchdog::run(),
+            Some(WatchdogAction::Install) => foreman_watchdog_timer::install(),
+            Some(WatchdogAction::Uninstall) => foreman_watchdog_timer::uninstall(),
+            Some(WatchdogAction::Status) => foreman_watchdog_timer::status(),
+        };
     }
     if let ForemanAction::Run { state_dir } = args.action {
         let store = Store::at(state_dir);
@@ -106,7 +125,7 @@ pub fn run(args: ForemanArgs) -> Result<()> {
             let foreman_cfg = Config::load_with_location_from(&repo, None)?.0.foreman;
             stop(&store, &foreman_cfg)?
         }
-        ForemanAction::Watchdog | ForemanAction::Run { .. } => bail!("handled above"),
+        ForemanAction::Watchdog { .. } | ForemanAction::Run { .. } => bail!("handled above"),
     };
     println!("{message}");
     Ok(())

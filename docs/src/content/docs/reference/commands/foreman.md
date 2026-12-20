@@ -15,19 +15,25 @@ workmux foreman unpark owner/repo#123
 workmux foreman unpark "ci:Build and test"
 workmux foreman stop
 workmux foreman watchdog
+workmux foreman watchdog install
+workmux foreman watchdog status
+workmux foreman watchdog uninstall
 ```
 
 ## Commands
 
-| Command    | Description                                                                              |
-| ---------- | ---------------------------------------------------------------------------------------- |
-| `start`    | Open the window and run the loop. `--objective` is required the first time               |
-| `status`   | Show the state, objective, cycle, window, state directory and last 5 decisions           |
-| `pause`    | Run no more cycles after the current one. Orchestrators keep running                     |
-| `resume`   | Undo `pause`                                                                             |
-| `unpark`   | Reset a [parked item](#circuit-breaker)'s attempts so that it can be dispatched again    |
-| `stop`     | End the loop at the next cycle boundary and close its window. Orchestrators keep running |
-| `watchdog` | From outside tmux, restore the server if down and restart every foreman that should run  |
+| Command              | Description                                                                              |
+| -------------------- | ---------------------------------------------------------------------------------------- |
+| `start`              | Open the window and run the loop. `--objective` is required the first time               |
+| `status`             | Show the state, objective, cycle, window, state directory and last 5 decisions           |
+| `pause`              | Run no more cycles after the current one. Orchestrators keep running                     |
+| `resume`             | Undo `pause`                                                                             |
+| `unpark`             | Reset a [parked item](#circuit-breaker)'s attempts so that it can be dispatched again    |
+| `stop`               | End the loop at the next cycle boundary and close its window. Orchestrators keep running |
+| `watchdog`           | From outside tmux, restore the server if down and restart every foreman that should run  |
+| `watchdog install`   | Write, enable and start the systemd user timer (`workmux-watchdog.{service,timer}`)      |
+| `watchdog status`    | Show whether the timer is installed and enabled, last/next run, last result and linger   |
+| `watchdog uninstall` | Stop, disable and remove the systemd user timer and service units                        |
 
 The [dashboard](/guide/dashboard/#foreman) offers the same controls with `F`, including from outside a git repository via the repository picker. Its stop does not wait for the loop to end: the foreman row reads `stopping` meanwhile.
 
@@ -59,6 +65,8 @@ If the loop crashes or its window is closed, `status` says the loop is not runni
 
 Run `workmux foreman watchdog` from outside tmux to bring back a dead tmux server (via `workmux resurrect --all`) and any foreman whose record says `running` but whose loop or window is gone. It is a no-op when no foreman is `running`, sends an ntfy push only when it acts (and once per failure streak), and logs a `watchdog` decision only on loops it acted on. To keep a loop down, use `pause` or `stop`; closing its window is not enough.
 
+On Linux with systemd user sessions, run `workmux foreman watchdog install` to schedule it automatically via `workmux-watchdog.service` (oneshot, with the current binary path and `PATH`) and `workmux-watchdog.timer`. When `foreman.watchdog_interval` is a whole number of minutes dividing 60 (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30), the timer uses `OnCalendar=*:0/<N>` with `Persistent=true`; otherwise it uses `OnBootSec=<interval>` and `OnUnitActiveSec=<interval>`. Re-running `install` rewrites the units only when they change (for example after `PATH` or `watchdog_interval` changes) and reports `already installed` otherwise. If `loginctl` reports `Linger=no`, `install` warns that the timer will not run after a reboot until you log in and prints `loginctl enable-linger $USER`. On macOS or machines without a systemd user session, `install` exits non-zero and prints a cron example instead.
+
 ## Configuration
 
 ```yaml
@@ -66,6 +74,7 @@ foreman:
   window: "23:00-07:00" # local time, or always; global config only
   max_orchestrators: 1 # 0 is a dry run
   cycle_interval: 10m # seconds, or a duration such as 90s, 10m, 1h
+  watchdog_interval: 5m # how often the systemd watchdog timer runs; global config only
   boundary_poll: 1s # how often a sleeping loop looks for pause and stop
   handover_timeout: 10s # how long start and stop wait for the loop process
   idle_after: 30m # an orchestrator idle this long with its item not merged is killed

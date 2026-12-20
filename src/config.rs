@@ -56,6 +56,7 @@ fn parse_stale_after(value: &str) -> Result<u64, String> {
 }
 
 pub const DEFAULT_FOREMAN_CYCLE_INTERVAL_SECS: u64 = 10 * 60;
+pub const DEFAULT_FOREMAN_WATCHDOG_INTERVAL_SECS: u64 = 5 * 60;
 pub const DEFAULT_FOREMAN_BOUNDARY_POLL_SECS: u64 = 1;
 pub const DEFAULT_FOREMAN_HANDOVER_TIMEOUT_SECS: u64 = 10;
 pub const DEFAULT_FOREMAN_MAX_ORCHESTRATORS: usize = 1;
@@ -105,6 +106,13 @@ pub struct ForemanConfig {
         deserialize_with = "deserialize_foreman_duration"
     )]
     pub cycle_interval_secs: Option<u64>,
+
+    #[serde(
+        default,
+        rename = "watchdog_interval",
+        deserialize_with = "deserialize_foreman_duration"
+    )]
+    pub watchdog_interval_secs: Option<u64>,
 
     #[serde(
         default,
@@ -178,6 +186,11 @@ impl ForemanConfig {
     pub fn cycle_interval_secs(&self) -> u64 {
         self.cycle_interval_secs
             .unwrap_or(DEFAULT_FOREMAN_CYCLE_INTERVAL_SECS)
+    }
+
+    pub fn watchdog_interval_secs(&self) -> u64 {
+        self.watchdog_interval_secs
+            .unwrap_or(DEFAULT_FOREMAN_WATCHDOG_INTERVAL_SECS)
     }
 
     pub fn boundary_poll_secs(&self) -> u64 {
@@ -4890,6 +4903,7 @@ impl Config {
         // Global only: a repository must not choose what the unattended loop runs, or when.
         merged.foreman.window = self.foreman.window;
         merged.foreman.policy_command = self.foreman.policy_command;
+        merged.foreman.watchdog_interval_secs = self.foreman.watchdog_interval_secs;
         merged.foreman.policy_timeout_secs = project
             .foreman
             .policy_timeout_secs
@@ -10114,6 +10128,18 @@ codemaxxing:
             "foreman:\n  policy_command: theirs\n  policy_timeout: 1m",
         ));
         assert_eq!(policy.foreman.policy_command(), "mine");
+
+        assert_eq!(Config::default().foreman.watchdog_interval_secs(), 300);
+        assert_eq!(
+            parse("foreman:\n  watchdog_interval: 15m")
+                .foreman
+                .watchdog_interval_secs(),
+            900
+        );
+        let global_watchdog = parse("foreman:\n  watchdog_interval: 10m")
+            .merge(parse("foreman:\n  watchdog_interval: 2m"));
+        assert_eq!(global_watchdog.foreman.watchdog_interval_secs(), 600);
+        assert!(serde_yaml::from_str::<Config>("foreman:\n  watchdog_interval: 0").is_err());
         assert_eq!(policy.foreman.policy_timeout().as_secs(), 60);
     }
 
