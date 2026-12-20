@@ -1,0 +1,15 @@
+{"type":"file-history-snapshot","messageId":"m0","snapshot":{}}
+{"type":"queue-operation","operation":"enqueue","content":"x"}
+{"type":"user","isSidechain":false,"message":{"role":"user","content":"Add a **retry** to the client"}}
+{"type":"user","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>skip</local-command-caveat>"}}
+{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"hmm"}]}}
+{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"I'll look at the client.\n\n- read it\n- edit it"}]}}
+{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Edit","input":{"file_path":"src/web/app.js","old_string":"a","new_string":"b"}}]}}
+{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"The file src/web/app.js has been updated."}]}}
+{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"from a subagent"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_2","name":"Bash","input":{"command":"cargo test\n--quiet"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_2","content":[{"type":"text","text":"ok"},{"type":"image","source":{}}]}]}}
+{"type":"ai-title","title":"x"}
+{"type":"user","message":{"role":"user","content":[{"type":"future-block","data":1}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Done <script>alert(1)</script>"}]}}
+{"type":"assistant","message":{"role":"assist

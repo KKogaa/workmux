@@ -7,6 +7,7 @@ use anyhow::Result;
 use crossterm::event::KeyModifiers;
 use serde::{Deserialize, Serialize};
 
+use super::conversation::{self, MessagesResponse};
 use super::nesting::issue_of_branch;
 use super::reflow::join_wrapped;
 use crate::agent_display::{extract_project_name, extract_worktree_name, sanitize_pane_title};
@@ -20,6 +21,7 @@ use crate::command::foreman_watchdog;
 use crate::command::send::send_text_now;
 use crate::config::Config;
 use crate::dialog::{self, Dialog};
+use crate::multiplexer::conversation::ClaudeForker;
 use crate::multiplexer::{
     AgentPane, AgentStatus, Multiplexer, create_backend, detect_backend_strict,
 };
@@ -180,6 +182,10 @@ pub trait AgentSource: Send + Sync {
     fn foreman_rows(&self) -> Result<Vec<overview::Row>> {
         Ok(Vec::new())
     }
+
+    fn messages(&self, _pane_id: &str, _after: &str) -> Result<Option<MessagesResponse>> {
+        Ok(None)
+    }
 }
 
 pub struct LiveAgents {
@@ -262,6 +268,20 @@ impl AgentSource for LiveAgents {
             output: collapse_blank_runs(&join_wrapped(&output), self.config.web.max_blank_lines()),
             dialog: dialog::read(mux.as_ref(), agent).map(DialogInfo::from),
             input: InputTiming::from(&self.config.web),
+        }))
+    }
+
+    fn messages(&self, pane_id: &str, after: &str) -> Result<Option<MessagesResponse>> {
+        let mux = create_backend(detect_backend_strict()?);
+        let agents = self.load(mux.as_ref())?;
+        let Some(agent) = listed(&agents, pane_id) else {
+            return Ok(None);
+        };
+        let local_claude = agent.agent_kind.as_deref() == Some("claude") && agent.remote.is_none();
+        Ok(Some(if local_claude {
+            conversation::messages(&ClaudeForker::new(), &agent.path, after)
+        } else {
+            MessagesResponse::pane()
         }))
     }
 

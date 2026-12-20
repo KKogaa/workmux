@@ -17,6 +17,7 @@ pub fn find(path: &str) -> Option<Asset> {
         "/" => asset!("text/html; charset=utf-8", "index.html"),
         "/app.css" => asset!("text/css; charset=utf-8", "app.css"),
         "/app.js" => asset!("text/javascript; charset=utf-8", "app.js"),
+        "/markdown.js" => asset!("text/javascript; charset=utf-8", "markdown.js"),
         "/sw.js" => asset!("text/javascript; charset=utf-8", "sw.js"),
         "/manifest.webmanifest" => asset!("application/manifest+json", "manifest.webmanifest"),
         "/icon.svg" => asset!("image/svg+xml", "icon.svg"),
