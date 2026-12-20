@@ -30,6 +30,7 @@
 
     <section id="list" hidden>
       <button id="new-orchestrator" type="button">New orchestrator</button>
+      <button id="new-foreman" type="button">Start foreman</button>
       <div id="foreman"></div>
       <div id="foreman-warnings"></div>
       <p id="foreman-error" class="error" role="alert"></p>
@@ -98,6 +99,31 @@
         <button id="start-cancel" type="button">Cancel</button>
         <button id="start-back" type="button" hidden>Back</button>
         <button id="start-go" type="submit" hidden>Start</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="foreman-start">
+    <form id="foreman-start-form" method="dialog">
+      <h2>Start foreman</h2>
+      <div id="fs-place" hidden>
+        <p class="muted">Repository</p>
+        <div id="fs-places"></div>
+      </div>
+      <div id="fs-details" hidden>
+        <p id="fs-where" class="muted"></p>
+        <p id="fs-recorded" hidden></p>
+        <label id="fs-objective-row">Objective <textarea id="fs-objective" rows="3"></textarea></label>
+      </div>
+      <div id="fs-confirm" class="reason" hidden>
+        <strong>Start foreman?</strong>
+        <p id="fs-confirm-text"></p>
+      </div>
+      <p id="fs-error" class="error" role="alert"></p>
+      <div class="controls">
+        <button id="fs-cancel" type="button">Cancel</button>
+        <button id="fs-back" type="button" hidden>Back</button>
+        <button id="fs-go" type="submit" hidden>Continue</button>
       </div>
     </form>
   </dialog>

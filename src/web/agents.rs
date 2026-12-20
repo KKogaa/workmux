@@ -21,6 +21,7 @@ use crate::multiplexer::{
 use crate::remote;
 use crate::state::StateStore;
 use crate::web::foreman;
+use crate::web::foreman::StartForeman;
 use crate::web::settings::WebConfig;
 use crate::web::start::{self, StartError, StartOptions, StartRequest, Started};
 
@@ -164,6 +165,8 @@ pub trait AgentSource: Send + Sync {
     fn start_options(&self) -> Result<StartOptions>;
 
     fn start_orchestrator(&self, request: &StartRequest) -> Result<Started, StartError>;
+
+    fn start_foreman(&self, request: &StartForeman) -> Result<String, StartError>;
 }
 
 pub struct LiveAgents {
@@ -288,6 +291,12 @@ impl AgentSource for LiveAgents {
         let mux = create_backend(detect_backend_strict().map_err(StartError::Failed)?);
         let places = self.places(mux.as_ref()).map_err(StartError::Failed)?;
         start::start(mux.as_ref(), &self.config, &places, request)
+    }
+
+    fn start_foreman(&self, request: &StartForeman) -> Result<String, StartError> {
+        let mux = create_backend(detect_backend_strict().map_err(StartError::Failed)?);
+        let places = self.places(mux.as_ref()).map_err(StartError::Failed)?;
+        foreman::start(mux.as_ref(), &self.state_dir, &places, request)
     }
 }
 

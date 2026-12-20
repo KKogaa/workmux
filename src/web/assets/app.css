@@ -170,7 +170,8 @@ pre {
 
 button:disabled { opacity: 0.5; }
 
-#new-orchestrator { width: 100%; min-height: 44px; margin-bottom: 0.75rem; }
+#new-orchestrator, #new-foreman { width: 100%; min-height: 44px; margin-bottom: 0.75rem; }
+#fs-objective { width: 100%; font-size: 16px; }
 #start { width: min(32rem, calc(100% - 2rem)); max-height: 90vh; overflow-y: auto; color: var(--text); background: var(--bg); border: 1px solid #343949; border-radius: 8px; }
 #start::backdrop { background: rgba(0, 0, 0, 0.6); }
 #start label { display: block; margin: 0.5rem 0; }
