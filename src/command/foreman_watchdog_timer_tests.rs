@@ -76,7 +76,12 @@ fn install_writes_units_enables_timer_and_prints_next_run() {
     assert!(
         recorded
             .iter()
-            .any(|c| c == &["--user", "enable", "--now", TIMER_UNIT])
+            .any(|c| c == &["--user", "enable", TIMER_UNIT])
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|c| c == &["--user", "restart", TIMER_UNIT])
     );
     assert!(
         report
@@ -138,8 +143,37 @@ fn reinstall_reports_already_installed_when_unchanged_and_rewrites_when_changed(
             .iter()
             .any(|c| c == &["--user", "daemon-reload"])
     );
+    assert!(
+        calls
+            .borrow()
+            .iter()
+            .any(|c| c == &["--user", "enable", "--now", TIMER_UNIT])
+    );
     let service = fs::read_to_string(units_dir.join(SERVICE_UNIT)).unwrap();
     assert!(service.contains("Environment=\"PATH=/custom/bin:/usr/bin\""));
+    calls.borrow_mut().clear();
+
+    let fourth = install_with(&units_dir, &make_deps("/custom/bin:/usr/bin", 420)).unwrap();
+    assert!(fourth.rewrote_units);
+    assert!(!fourth.already_installed);
+    assert!(
+        calls
+            .borrow()
+            .iter()
+            .any(|c| c == &["--user", "daemon-reload"])
+    );
+    assert!(
+        calls
+            .borrow()
+            .iter()
+            .any(|c| c == &["--user", "enable", TIMER_UNIT])
+    );
+    assert!(
+        calls
+            .borrow()
+            .iter()
+            .any(|c| c == &["--user", "restart", TIMER_UNIT])
+    );
 }
 
 #[test]

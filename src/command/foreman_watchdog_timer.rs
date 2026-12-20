@@ -361,7 +361,12 @@ fn install_with(units_dir: &Path, deps: &TimerDeps<'_>) -> Result<InstallReport>
             write_atomic_durable(&timer_path, timer_content.as_bytes())?;
         }
         run_systemctl_checked(deps, &["--user", "daemon-reload"])?;
-        run_systemctl_checked(deps, &["--user", "enable", "--now", TIMER_UNIT])?;
+        if timer_changed {
+            run_systemctl_checked(deps, &["--user", "enable", TIMER_UNIT])?;
+            run_systemctl_checked(deps, &["--user", "restart", TIMER_UNIT])?;
+        } else {
+            run_systemctl_checked(deps, &["--user", "enable", "--now", TIMER_UNIT])?;
+        }
     } else {
         let state = (deps.run_systemctl)(&[
             "--user",
@@ -457,19 +462,11 @@ fn status_with(units_dir: &Path, deps: &TimerDeps<'_>) -> Result<StatusReport> {
     .map(|res| parse_key_values(&res.stdout))
     .unwrap_or_default();
 
-    let service_props = (deps.run_systemctl)(&[
-        "--user",
-        "show",
-        SERVICE_UNIT,
-        "-p",
-        "Result",
-        "-p",
-        "ExecMainStatus",
-    ])
-    .ok()
-    .filter(|res| res.success)
-    .map(|res| parse_key_values(&res.stdout))
-    .unwrap_or_default();
+    let service_props = (deps.run_systemctl)(&["--user", "show", SERVICE_UNIT, "-p", "Result"])
+        .ok()
+        .filter(|res| res.success)
+        .map(|res| parse_key_values(&res.stdout))
+        .unwrap_or_default();
 
     let enabled = timer_props
         .get("UnitFileState")
