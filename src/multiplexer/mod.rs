@@ -1072,7 +1072,7 @@ pub trait Multiplexer: Send + Sync {
                         config,
                         &shell,
                         keep_env,
-                    )
+                    )?
                 } else {
                     final_command
                 };
@@ -1162,7 +1162,7 @@ pub trait Multiplexer: Send + Sync {
                     let cmd = if options.codemaxxing {
                         crate::codemaxxing_env::wrap_command_keeping(
                             &base_cmd, config, &shell, keep_env,
-                        )
+                        )?
                     } else {
                         base_cmd
                     };
@@ -1170,7 +1170,7 @@ pub trait Multiplexer: Send + Sync {
                 } else if options.codemaxxing
                     && let Some(cmd) = crate::codemaxxing_env::bare_pane_scrub_command_keeping(
                         config, &shell, keep_env,
-                    )
+                    )?
                 {
                     self.send_keys(&pane_id, &cmd)?;
                 }

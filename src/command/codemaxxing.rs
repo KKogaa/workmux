@@ -95,7 +95,8 @@ fn audit_report_in(cwd: &Path) -> Result<(Report, Vec<String>)> {
         .extend(codemaxxing_env::resolve_policy(&config).deny);
     system.live_agents = codemaxxing_audit::switched_live_agents(&system.cwd)?;
     let hook_applies = codemaxxing_audit::hook_applies(&config);
-    let guards = Guards::from_config(config, deny::rules_for(&system.cwd)?, hook_applies);
+    let probe = crate::codemaxxing_guards::probe(&config);
+    let guards = Guards::from_config(config, deny::rules_for(&system.cwd)?, hook_applies, probe);
     let report = system.audit(&guards, &accept)?;
     Ok((report, accept))
 }
@@ -126,10 +127,17 @@ fn print_audit(report: &Report, accept: &[String]) {
         } else {
             ""
         };
+        let mechanism = item
+            .mechanism
+            .map(|m| format!(" ({m})"))
+            .unwrap_or_default();
         println!(
-            "{:<16}  {:<7}  {}{accepted}",
+            "{:<16}  {:<7}  {}{mechanism}{accepted}",
             item.status, item.kind, item.name
         );
+    }
+    for failure in &report.guard_failures {
+        eprintln!("guard not in effect: {failure}");
     }
 }
 

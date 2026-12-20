@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::codemaxxing::{self, deny};
 use crate::codemaxxing_env::{self, DEFAULT_DENY_PATTERNS, EnvScrubPolicy};
+use crate::codemaxxing_guards::Probe;
 use crate::config::{Config, DenyRule};
 use crate::multiplexer::{AgentPane, Multiplexer, agent, create_backend, detect_backend};
 use crate::remote::transport::run_bounded;
@@ -95,6 +96,8 @@ pub enum Status {
     Scrubbed,
     #[serde(rename = "denied by policy")]
     Denied,
+    #[serde(rename = "guarded")]
+    Guarded,
     #[serde(rename = "exposed")]
     Exposed,
 }
@@ -104,6 +107,7 @@ impl fmt::Display for Status {
         let label = match self {
             Status::Scrubbed => "scrubbed",
             Status::Denied => "denied by policy",
+            Status::Guarded => "guarded",
             Status::Exposed => "exposed",
         };
         f.pad(label)
@@ -112,6 +116,8 @@ impl fmt::Display for Status {
 
 type Scrubbed = Box<dyn Fn(&str) -> bool>;
 type Denied = Box<dyn Fn(Kind, &str) -> bool>;
+/// The mechanism of the per-pane guard that covers a kind, when one holds.
+type Guarded = Box<dyn Fn(Kind) -> Option<&'static str>>;
 
 /// What protects a finding from a worker.
 pub struct Guards {
@@ -119,13 +125,32 @@ pub struct Guards {
     pub scrubbed: Scrubbed,
     /// Whether the permission hook denies the use of a finding.
     pub denied: Denied,
+    /// Whether a per-pane guard (environment, PATH shim or gh config) covers the kind.
+    pub guarded: Guarded,
+    /// Configured guards that could not be set up or did not hold in a probe.
+    pub guard_failures: Vec<String>,
 }
 
 impl Guards {
     /// The guards a new codemaxxed worker gets under `config`. `hook_applies`
     /// is whether that worker's agent runs the permission hook at all.
-    pub fn from_config(config: Config, rules: Vec<DenyRule>, hook_applies: bool) -> Self {
+    pub fn from_config(
+        config: Config,
+        rules: Vec<DenyRule>,
+        hook_applies: bool,
+        probe: Probe,
+    ) -> Self {
+        let guard_failures = probe.failures();
+        let cloud = matches!(probe.cloud, Some(Ok(())));
+        let gh = matches!(probe.gh, Some(Ok(())));
         Self {
+            guarded: Box::new(move |kind| match kind {
+                Kind::Kubectl | Kind::Docker | Kind::Az if cloud => Some("env"),
+                Kind::Vercel if cloud => Some("shim"),
+                Kind::Gh if gh => Some("gh config"),
+                _ => None,
+            }),
+            guard_failures,
             // The scrub snippet only unsets names a shell can spell.
             scrubbed: Box::new(move |name| {
                 is_shell_name(name) && codemaxxing_env::would_scrub(name, &config)
@@ -141,12 +166,17 @@ impl Guards {
         Self {
             scrubbed: Box::new(|_| false),
             denied: Box::new(|_, _| false),
+            guarded: Box::new(|_| None),
+            guard_failures: Vec::new(),
         }
     }
 
     fn status(&self, kind: Kind, name: &str) -> Status {
         if kind == Kind::Env && (self.scrubbed)(name) {
             return Status::Scrubbed;
+        }
+        if (self.guarded)(kind).is_some() {
+            return Status::Guarded;
         }
         if (self.denied)(kind, name) {
             return Status::Denied;
@@ -227,6 +257,9 @@ pub struct Item {
     pub kind: Kind,
     pub name: String,
     pub status: Status,
+    /// How a guarded item is covered: env, shim or gh config.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mechanism: Option<&'static str>,
 }
 
 impl Item {
@@ -243,23 +276,36 @@ pub struct Report {
     pub items: Vec<Item>,
     /// Items that are exposed and not accepted.
     pub exposed: usize,
+    /// Guards that are configured but failed, so their items stay exposed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guard_failures: Vec<String>,
 }
 
 impl Report {
     fn new(findings: Vec<(Kind, String)>, guards: &Guards, accept: &[String]) -> Self {
         let items: Vec<Item> = findings
             .into_iter()
-            .map(|(kind, name)| Item {
-                status: guards.status(kind, &name),
-                kind,
-                name,
+            .map(|(kind, name)| {
+                let status = guards.status(kind, &name);
+                Item {
+                    mechanism: (status == Status::Guarded)
+                        .then(|| (guards.guarded)(kind))
+                        .flatten(),
+                    status,
+                    kind,
+                    name,
+                }
             })
             .collect();
         let exposed = items
             .iter()
             .filter(|item| item.status == Status::Exposed && !item.is_accepted(accept))
             .count();
-        Self { items, exposed }
+        Self {
+            items,
+            exposed,
+            guard_failures: guards.guard_failures.clone(),
+        }
     }
 }
 
@@ -817,6 +863,8 @@ printf 'origin\\thttps://x:s3cr3t-value@github.com/o/r.git (push)\\n'",
         let guards = Guards {
             scrubbed: Box::new(|name| name == "A_TOKEN"),
             denied: Box::new(|kind, _| kind == Kind::Kubectl),
+            guarded: Box::new(|_| None),
+            guard_failures: Vec::new(),
         };
         let findings = vec![
             (Kind::Env, "A_TOKEN".to_string()),
@@ -842,7 +890,7 @@ printf 'origin\\thttps://x:s3cr3t-value@github.com/o/r.git (push)\\n'",
         let config: Config =
             serde_yaml::from_str("codemaxxing:\n  env:\n    allow: [KEPT_TOKEN]\n").unwrap();
         let rules = deny::default_rules(&["main".to_string()]);
-        let guards = Guards::from_config(config, rules, true);
+        let guards = Guards::from_config(config, rules, true, Probe::default());
 
         assert_eq!(guards.status(Kind::Env, "A_TOKEN"), Status::Scrubbed);
         assert_eq!(guards.status(Kind::Env, "KEPT_TOKEN"), Status::Exposed);
@@ -863,7 +911,13 @@ printf 'origin\\thttps://x:s3cr3t-value@github.com/o/r.git (push)\\n'",
     #[test]
     fn only_a_rule_covering_the_whole_access_denies_it() {
         let status = |pattern: &str, hook_applies, kind, name: &str| {
-            Guards::from_config(Config::default(), rule(pattern), hook_applies).status(kind, name)
+            Guards::from_config(
+                Config::default(),
+                rule(pattern),
+                hook_applies,
+                Probe::default(),
+            )
+            .status(kind, name)
         };
 
         assert_eq!(
@@ -930,5 +984,63 @@ printf 'origin\\thttps://x:s3cr3t-value@github.com/o/r.git (push)\\n'",
 
         assert_eq!(names(&report, Kind::Agent), ["wm-x"]);
         assert_eq!(report.exposed, 1);
+    }
+
+    fn guarded_report(probe: Probe) -> Report {
+        let guards = Guards::from_config(Config::default(), Vec::new(), false, probe);
+        let findings = [
+            Kind::Kubectl,
+            Kind::Docker,
+            Kind::Az,
+            Kind::Vercel,
+            Kind::Gh,
+            Kind::Aws,
+        ]
+        .into_iter()
+        .map(|kind| (kind, "x".to_string()))
+        .collect();
+        Report::new(findings, &guards, &[])
+    }
+
+    #[test]
+    fn held_guards_cover_their_items_without_accept() {
+        let report = guarded_report(Probe {
+            cloud: Some(Ok(())),
+            gh: Some(Ok(())),
+        });
+        let seen: Vec<_> = report
+            .items
+            .iter()
+            .map(|i| (i.kind, i.status, i.mechanism))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (Kind::Kubectl, Status::Guarded, Some("env")),
+                (Kind::Docker, Status::Guarded, Some("env")),
+                (Kind::Az, Status::Guarded, Some("env")),
+                (Kind::Vercel, Status::Guarded, Some("shim")),
+                (Kind::Gh, Status::Guarded, Some("gh config")),
+                (Kind::Aws, Status::Exposed, None),
+            ]
+        );
+        assert_eq!(report.exposed, 1);
+        let json = serde_json::to_string(&report.items[3]).unwrap();
+        assert!(
+            json.contains("\"guarded\"") && json.contains("\"shim\""),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn failed_guards_leave_items_exposed_and_name_the_guard() {
+        let report = guarded_report(Probe {
+            cloud: Some(Err("not in effect in harness x".into())),
+            gh: Some(Err("account work is not signed in to gh".into())),
+        });
+        assert_eq!(report.exposed, 6);
+        assert_eq!(report.guard_failures.len(), 2);
+        assert!(report.guard_failures[0].starts_with("work-cloud-cli guard"));
+        assert!(report.guard_failures[1].starts_with("work-gh-account guard"));
     }
 }

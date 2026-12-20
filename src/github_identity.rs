@@ -59,7 +59,7 @@ where
     }
 }
 
-fn fetch_token_from_gh(login: &str) -> Result<String, String> {
+pub(crate) fn fetch_token_from_gh(login: &str) -> Result<String, String> {
     let output = Command::new("gh")
         .args(["auth", "token", "-u", login])
         .stdin(Stdio::null())

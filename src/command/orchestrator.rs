@@ -729,7 +729,7 @@ fn launch(
         .get_default_shell()
         .unwrap_or_else(|_| "/bin/sh".to_string());
     let command = if selection.codemaxxing {
-        crate::codemaxxing_env::wrap_command_keeping(&command, config, &shell, keep_env)
+        crate::codemaxxing_env::wrap_command_keeping(&command, config, &shell, keep_env)?
     } else {
         command
     };
@@ -901,7 +901,7 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         let shell = mux
             .get_default_shell()
             .unwrap_or_else(|_| "/bin/sh".to_string());
-        crate::codemaxxing_env::wrap_command(&command, &config, &shell)
+        crate::codemaxxing_env::wrap_command(&command, &config, &shell)?
     } else {
         command
     };

@@ -9,6 +9,7 @@ mod cmd;
 mod codemaxxing;
 mod codemaxxing_audit;
 mod codemaxxing_env;
+mod codemaxxing_guards;
 mod command;
 mod config;
 mod costs;
