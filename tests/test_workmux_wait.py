@@ -61,14 +61,12 @@ def test_wait_timeout_exits_with_code_1(
     run_workmux_add(env, workmux_exe_path, mux_repo_path, "feature-wait-to")
     wait_for_window_ready(env, window_name)
 
-    # Create agent state with "working" status
     status_cmd = build_status_cmd(env, workmux_exe_path, "working")
     env.send_keys(window_name, status_cmd)
     assert poll_until(lambda: len(list_agent_state_files(env)) > 0, timeout=5.0), (
         "Agent state file not created"
     )
 
-    # Wait for "done" but agent is "working", so it should timeout
     result = run_workmux_command(
         env,
         workmux_exe_path,
@@ -92,14 +90,12 @@ def test_wait_succeeds_when_already_in_target_status(
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
     wait_for_window_ready(env, window_name)
 
-    # Create agent state with "done" status
     status_cmd = build_status_cmd(env, workmux_exe_path, "done")
     env.send_keys(window_name, status_cmd)
     assert poll_until(lambda: len(list_agent_state_files(env)) > 0, timeout=5.0), (
         "Agent state file not created"
     )
 
-    # Wait for "done" - should succeed immediately
     result = run_workmux_command(
         env,
         workmux_exe_path,

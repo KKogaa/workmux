@@ -83,12 +83,10 @@ def test_waiting_and_done_notify_once_per_transition(
     _report(env, workmux_exe_path, window, log, "waiting")
     assert poll_until(lambda: len(_messages(log)) == 1, timeout=5.0)
     assert _messages(log) == [f"{window} needs input"]
-    # The title names the agent's session.
     session = read_agent_state(list_agent_state_files(env)[0])["session_name"]
     assert session
     assert _notifications(log)[0][0] == session
 
-    # A repeated report is not a new transition.
     _report(env, workmux_exe_path, window, log, "waiting")
     _report(env, workmux_exe_path, window, log, "done")
     assert poll_until(lambda: len(_messages(log)) == 2, timeout=5.0)
@@ -125,7 +123,6 @@ def test_unlisted_events_and_missing_config_stay_silent(
     time.sleep(1.0)
     assert _messages(log) == []
 
-    # Project config cannot enable notifications.
     _write_global_notifications(env, "{}\n")
     project_config = get_worktree_path(mux_repo_path, "notify-filter") / ".workmux.yaml"
     project_config.write_text(
@@ -145,15 +142,12 @@ def test_delay_drops_transient_states_and_keeps_held_ones(
     )
     window, log = _setup_agent(env, workmux_exe_path, mux_repo_path, "notify-delay")
 
-    # Waiting that resolves within the delay never notifies.
     _report(env, workmux_exe_path, window, log, "working")
     _report(env, workmux_exe_path, window, log, "waiting")
     _report(env, workmux_exe_path, window, log, "working")
     time.sleep(3.0)
     assert _messages(log) == []
 
-    # Waiting held past the delay notifies once, even when repeated: a
-    # repeated report does not restart or cancel the pending notification.
     started = time.monotonic()
     _report(env, workmux_exe_path, window, log, "waiting")
     _report(env, workmux_exe_path, window, log, "waiting")

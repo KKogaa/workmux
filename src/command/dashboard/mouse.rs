@@ -475,7 +475,6 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
         (column, row),
     );
     match target {
-        // Agent rows are offset by the group headings between them.
         MouseTarget::Row(display) if app.active_tab == DashboardTab::Agents => app
             .layout
             .agent_at(display, app.total_agent_rows())
@@ -636,8 +635,6 @@ fn dashboard_footer_target(app: &App, column: u16) -> MouseTarget {
     }
 }
 
-/// Whether the agents footer is in the state that draws the remote servers
-/// tip, if it has room for it.
 fn remote_tip_may_show(app: &App) -> bool {
     app.show_remote_tip
         && app.active_tab == DashboardTab::Agents
@@ -647,8 +644,6 @@ fn remote_tip_may_show(app: &App) -> bool {
         && app.status_message.is_none()
 }
 
-/// The agents footer layout with the remote servers tip, while it is on
-/// screen.
 pub(super) fn visible_remote_tip_footer(app: &App) -> Option<RemoteTipFooter> {
     if !remote_tip_may_show(app) {
         return None;
@@ -658,8 +653,6 @@ pub(super) fn visible_remote_tip_footer(app: &App) -> Option<RemoteTipFooter> {
     remote_tip_footer(footer, &item_widths(&agent_footer_items(app)), commands)
 }
 
-/// Hit-test an agents footer that shows the remote servers tip when it fits,
-/// in place of the hints it displaces.
 fn agent_footer_target_with_tip(
     footer: Rect,
     items: Vec<FooterItem>,
@@ -1306,7 +1299,6 @@ mod tests {
 
     use crate::command::dashboard::layout::REMOTE_TIP_WIDTH;
 
-    /// The agents footer hints as the dashboard lists them with no filter.
     fn agent_items() -> Vec<FooterItem> {
         vec![
             FooterItem::action("i Input", Action::EnterInputMode),
@@ -1350,14 +1342,11 @@ mod tests {
 
     #[test]
     fn hints_beside_the_tip_follow_the_compact_footer() {
-        // At 80 columns only `Tab Worktrees │ q Quit` stay beside the tip,
-        // so they move left into the space of the dropped hints.
         assert_eq!(tip_target(80, 2), MouseTarget::Action(Action::SwitchTab));
         assert_eq!(
             tip_target(80, 2 + 13 + 3),
             MouseTarget::Action(Action::Quit)
         );
-        // At 120 columns Codemaxxing, Web and Kill give way; Tab follows Orchestrator.
         let tab = 2 + 7 + 3 + 6 + 3 + 4 + 3 + 14 + 3;
         assert_eq!(tip_target(120, tab), MouseTarget::Action(Action::SwitchTab));
     }
@@ -1365,7 +1354,6 @@ mod tests {
     #[test]
     fn clicking_codemaxxing_footer_item_dispatches_toggle() {
         let items = agent_items();
-        // Leading 2 spaces + 4 items before Codemaxxing, each separated by ` │ ` (3 cols).
         let codemaxxing_start = 2 + 7 + 3 + 6 + 3 + 4 + 3 + 14 + 3;
         assert_eq!(
             footer_target_at(2, codemaxxing_start, &items),

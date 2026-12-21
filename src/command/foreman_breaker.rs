@@ -9,7 +9,6 @@ const SAME_OUTPUT_MAX_LINES: usize = 40;
 const SAME_OUTPUT_MAX_CHARS: usize = 4000;
 const SAME_OUTPUT_SIMILARITY: f64 = 0.9;
 
-/// GitHub slugs are case-insensitive.
 pub fn same_item(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }

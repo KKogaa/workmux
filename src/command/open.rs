@@ -31,7 +31,6 @@ pub fn run(
         bail!("--parent-session is not supported from inside a sandbox");
     }
 
-    // Resolve names: use provided names, or infer from current directory with --new
     let resolved_names: Vec<String> = if names.is_empty() {
         if new_window {
             let inferred = super::resolve_name(None).context(
@@ -45,7 +44,6 @@ pub fn run(
         names.to_vec()
     };
 
-    // Disallow prompt args when opening multiple worktrees
     if resolved_names.len() > 1 && prompt_args.has_any() {
         bail!("Prompt arguments (-p, -P, -e) cannot be used when opening multiple worktrees");
     }
@@ -66,8 +64,6 @@ pub fn run(
         .iter()
         .map(|name| crate::remote::cache::find_here(name))
         .collect();
-    // A name that is neither a local worktree nor a known remote workspace
-    // may belong to a workspace a remote agent spawned; ask the remotes.
     let unknown: Vec<usize> = (0..resolved_names.len())
         .filter(|&i| {
             remote_records[i].is_none()
@@ -124,7 +120,6 @@ pub fn run(
         bail!("--new is not supported in session mode. Each worktree can only have one session.");
     }
 
-    // Load prompt if any prompt argument is provided
     let prompt = load_prompt(&PromptLoadArgs {
         prompt_editor: prompt_args.prompt_editor,
         prompt_inline: prompt_args.prompt.as_deref(),
@@ -145,9 +140,6 @@ pub fn run(
             continue;
         }
 
-        // Write prompt to temp file if provided (unique per worktree).
-        // In file-only mode, skip writing here; the prompt is passed to
-        // workflow::open which writes to the worktree before pane setup.
         let prompt_file_path = if let Some(ref p) = prompt {
             if prompt_file_only {
                 None
@@ -166,7 +158,6 @@ pub fn run(
             None
         };
 
-        // Construct setup options (pane commands always run on open)
         let mut options = SetupOptions::new(run_hooks, force_files, true);
         options.mode = preliminary_mode;
         options.focus_window = !background;
@@ -178,7 +169,6 @@ pub fn run(
         options.target_session_name = target_name.clone();
         options.window_session_name = parent_session.clone();
 
-        // Only announce hooks if we're forcing a new target (otherwise we might just switch)
         if new_window {
             super::announce_hooks(
                 &context.config,
@@ -187,8 +177,6 @@ pub fn run(
             );
         }
 
-        // In file-only mode, pass the prompt to workflow::open so it can write the
-        // file before pane commands start (avoids race with editor startup).
         let file_only_prompt = if prompt_file_only {
             prompt.as_ref()
         } else {
@@ -246,7 +234,6 @@ pub fn run(
     if errors.is_empty() {
         Ok(())
     } else if resolved_names.len() == 1 {
-        // Single worktree: error already printed, just exit
         std::process::exit(1);
     } else if errors.len() == resolved_names.len() {
         bail!("Failed to open all {} worktrees", errors.len())

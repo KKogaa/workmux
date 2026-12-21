@@ -9,8 +9,6 @@ use super::cleanup::{self, get_worktree_mode};
 use super::context::WorkflowContext;
 use super::types::MergeResult;
 
-/// A merge that stopped on conflicts, left for the user to resolve in the
-/// source worktree. Found with `downcast_ref` on the error `merge` returns.
 #[derive(Debug)]
 pub struct MergeConflict(pub String);
 
@@ -22,7 +20,6 @@ impl std::fmt::Display for MergeConflict {
 
 impl std::error::Error for MergeConflict {}
 
-/// Merge a branch into the target branch and clean up
 #[allow(clippy::too_many_arguments)]
 pub fn merge(
     name: &str,
@@ -48,11 +45,8 @@ pub fn merge(
         "merge:start"
     );
 
-    // Change CWD to main worktree to prevent errors if the command is run from within
-    // the worktree that is about to be deleted.
     context.chdir_to_main_worktree()?;
 
-    // Smart resolution: try handle first, then branch name
     let (worktree_path, branch_to_merge) = git::find_worktree(name).map_err(|_| {
         anyhow!(
             "Worktree '{}' not found. Use 'workmux list' to see available worktrees.",
@@ -70,7 +64,6 @@ pub fn merge(
         ));
     }
 
-    // The handle is the basename of the worktree directory (used for tmux operations)
     let handle = worktree_path
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
@@ -81,7 +74,6 @@ pub fn merge(
             )
         })?;
 
-    // Capture metadata before cleanup removes it.
     let mode = get_worktree_mode(handle);
     let attachment = git::get_worktree_attachment_in(handle, Some(&context.execution_dir));
 
@@ -93,16 +85,11 @@ pub fn merge(
         "merge:worktree resolved"
     );
 
-    // Determine the target branch:
-    // 1. Use explicit --into if provided
-    // 2. Otherwise, check if branch has a stored base (from workmux add)
-    // 3. Fall back to main_branch
     let detected_base: Option<String> = if into_branch.is_some() {
-        None // User explicitly specified target, no auto-detection needed
+        None
     } else {
         match git::get_branch_base(&branch_to_merge) {
             Ok(base) => {
-                // Verify the base branch still exists locally.
                 if git::local_branch_exists(&base)? {
                     info!(
                         branch = %branch_to_merge,
@@ -193,17 +180,12 @@ pub fn merge(
         );
     }
 
-    // Resolve the worktree path and window handle for the TARGET branch.
-    // We prioritize finding an existing worktree for the target branch to support
-    // workflows where 'main' is checked out in a linked worktree (issue #29).
+    // Prioritize an existing worktree for the target branch when 'main' is checked out in a linked worktree (issue #29).
     let (target_worktree_path, target_window_name) = match git::get_worktree_path(target_branch) {
         Ok(path) => {
-            // Target is checked out in a worktree (could be main root or a linked worktree)
             if path == context.main_worktree_root {
-                // It's in the main root. Use the main branch name as the window handle.
                 (path, context.main_branch.clone())
             } else {
-                // It's in a linked worktree. Use the directory name as the handle.
                 let handle = path
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -213,8 +195,6 @@ pub fn merge(
             }
         }
         Err(_) => {
-            // Target branch is NOT checked out anywhere.
-            // We fallback to using the main worktree root to perform the merge.
             debug!(
                 target = target_branch,
                 "merge:target branch has no worktree, using main worktree"
@@ -226,9 +206,6 @@ pub fn merge(
         }
     };
 
-    // Handle changes in the source worktree
-    // Only check for unstaged/untracked when worktree will be deleted (!keep)
-    // With --keep, the worktree persists so no data loss risk
     let has_unstaged = !keep && git::has_unstaged_changes(&worktree_path)?;
     let has_untracked = !keep && git::has_untracked_files(&worktree_path)?;
 
@@ -249,7 +226,6 @@ pub fn merge(
 
     let had_staged_changes = git::has_staged_changes(&worktree_path)?;
     if had_staged_changes && !ignore_uncommitted {
-        // Commit using git's editor (respects $EDITOR or git config)
         info!(path = %worktree_path.display(), "merge:committing staged changes");
         git::commit_with_editor(&worktree_path).context("Failed to commit staged changes")?;
     }
@@ -260,8 +236,6 @@ pub fn merge(
         "merge:target branch resolved"
     );
 
-    // Safety check: Abort if the target worktree has uncommitted tracked changes.
-    // Untracked files are allowed; git will fail safely if they collide with merged files.
     if git::has_tracked_changes(&target_worktree_path)? {
         return Err(anyhow!(
             "Target worktree ({}) has uncommitted changes. Please commit or stash them before merging.",
@@ -269,15 +243,10 @@ pub fn merge(
         ));
     }
 
-    // Explicitly switch the target worktree to the target branch.
-    // This ensures that if we are reusing the main worktree for a feature branch merge,
-    // it is checked out to the correct branch.
     git::switch_branch_in_worktree(&target_worktree_path, target_branch)?;
 
-    // Run pre-merge hooks after all validations pass but before any merge operations begin.
     run_hooks()?;
 
-    // Helper closure to generate the error message for merge conflicts
     let conflict_err = |branch: &str| -> anyhow::Error {
         let retry_cmd = if into_branch.is_some() {
             format!("workmux merge {} --into {}", branch, target_branch)
@@ -299,8 +268,6 @@ pub fn merge(
     };
 
     if rebase {
-        // Rebase the feature branch on top of target inside its own worktree.
-        // This is where conflicts will be detected.
         println!("Rebasing '{}' onto '{}'...", branch_to_merge, target_branch);
         info!(
             branch = %branch_to_merge,
@@ -316,29 +283,23 @@ pub fn merge(
             ))
         })?;
 
-        // After a successful rebase, merge into target. This will be a fast-forward.
         git::merge_in_worktree(&target_worktree_path, &branch_to_merge)
             .context("Failed to merge rebased branch. This should have been a fast-forward.")?;
         info!(branch = %branch_to_merge, "merge:fast-forward complete");
     } else if squash {
-        // Perform the squash merge. This stages all changes from the feature branch but does not commit.
         if let Err(e) = git::merge_squash_in_worktree(&target_worktree_path, &branch_to_merge) {
             info!(branch = %branch_to_merge, error = %e, "merge:squash merge failed, resetting target worktree");
-            // Best effort to reset; ignore failure as the user message is the priority.
             let _ = git::reset_hard(&target_worktree_path);
             return Err(conflict_err(&branch_to_merge));
         }
 
-        // Prompt the user to provide a commit message for the squashed changes.
         println!("Staged squashed changes. Please provide a commit message in your editor.");
         git::commit_with_editor(&target_worktree_path)
             .context("Failed to commit squashed changes. You may need to commit them manually.")?;
         info!(branch = %branch_to_merge, "merge:squash merge committed");
     } else {
-        // Default merge commit workflow
         if let Err(e) = git::merge_in_worktree(&target_worktree_path, &branch_to_merge) {
             info!(branch = %branch_to_merge, error = %e, "merge:standard merge failed, aborting merge in target worktree");
-            // Best effort to abort; ignore failure as the user message is the priority.
             let _ = git::abort_merge_in_worktree(&target_worktree_path);
             return Err(conflict_err(&branch_to_merge));
         }
@@ -371,7 +332,6 @@ struct FinishOptions {
     attachment: git::WorktreeAttachment,
 }
 
-/// Notify, then clean up the merged worktree unless it is kept.
 #[allow(clippy::too_many_arguments)]
 fn finish(
     context: &WorkflowContext,
@@ -391,8 +351,6 @@ fn finish(
         attachment,
     } = options;
     let branch_to_merge = branch_to_merge.to_string();
-    // Show notification before cleanup or early return (--keep),
-    // since cleanup may kill the window and terminate this process
     if notification {
         crate::notifications::show_notification(
             "workmux",
@@ -400,7 +358,6 @@ fn finish(
         );
     }
 
-    // Skip cleanup when keep behavior is enabled
     if keep {
         info!(branch = %branch_to_merge, "merge:skipping cleanup");
         return Ok(MergeResult {
@@ -412,7 +369,6 @@ fn finish(
         });
     }
 
-    // Always force cleanup after a successful merge
     info!(branch = %branch_to_merge, "merge:cleanup start");
     let cleanup_result = match cleanup::cleanup(
         context,

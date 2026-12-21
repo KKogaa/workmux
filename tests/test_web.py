@@ -115,7 +115,6 @@ def test_panel_types_prompts_and_keys_into_a_listed_agent(
     agents = f"http://127.0.0.1:{port}/api/agents"
     mine = f"{agents}/{quote(pane, safe='')}"
     untracked = f"{agents}/{quote(cast(str, env.runner_pane_id), safe='')}"
-    # A done state from this second would hold the send back to the next.
     time.sleep(1)
 
     assert post(f"{untracked}/send", token, {"text": "stray"}) == 404
@@ -162,7 +161,6 @@ def test_detached_server_starts_once_reports_and_stops(
     env = mux_server
     state_dir = Path(env.env["XDG_STATE_HOME"]) / "workmux"
     record = state_dir / "web.json"
-    # Without TMUX the detached server would read the default tmux server.
     env.env["TMUX"] = f"{env.socket_path},0,0"
 
     def web(*args: str) -> str:
@@ -210,7 +208,6 @@ def test_detached_server_starts_once_reports_and_stops(
         assert "Web panel stopped." in web("--toggle")
         assert not record.exists()
 
-        # A server that was killed leaves its record behind.
         web("--detach", "--no-tailscale")
         pid = json.loads(record.read_text())["pid"]
         os.kill(pid, signal.SIGKILL)

@@ -102,8 +102,6 @@ def test_pane_event_wakes_sidebar_daemon(
                 timeout=10,
             )
 
-            # Forward one actual hook signal to the daemon. Waiting for the signal,
-            # rather than timing a sidebar update, cannot pass via fallback polling.
             with subprocess.Popen(
                 [
                     sys.executable,
@@ -131,8 +129,6 @@ def test_pane_event_wakes_sidebar_daemon(
                             str(relay.pid),
                         ]
                     )
-                    # The affected window is in the background: do not mistake the
-                    # active pane/window for the one whose content is exiting.
                     if event == "pane-focus":
                         assert survivor is not None
                         env.tmux(["select-pane", "-t", survivor])

@@ -384,7 +384,6 @@ impl SubagentAcc {
     }
 }
 
-/// The ids of the runs descending from `root`, which need not have a run itself.
 pub fn runs_under(runs: &[RunRecord], root: &str) -> HashSet<String> {
     let parents: HashMap<&str, &str> = runs
         .iter()
@@ -411,8 +410,6 @@ pub fn aggregate_costs(
     aggregate_costs_of(runs, None, report, live_statuses, window, group_by, now)
 }
 
-/// [`aggregate_costs`] listing and totalling only the runs in `only`. Every run still
-/// takes part in matching usage, so no run is charged with another's.
 pub fn aggregate_costs_of(
     runs: &[RunRecord],
     only: Option<&HashSet<String>>,

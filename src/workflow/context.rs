@@ -8,25 +8,16 @@ use tracing::debug;
 
 const AUTO_BASE_BRANCH: &str = "auto";
 
-/// Shared context for workflow operations
-///
-/// This struct centralizes pre-flight checks and holds essential data
-/// needed by workflow modules, reducing code duplication.
 pub struct WorkflowContext {
     pub execution_dir: PathBuf,
     pub main_worktree_root: PathBuf,
     pub git_common_dir: PathBuf,
-    /// Whether the repository is a colocated jj repository.
     pub jj: bool,
     pub main_branch: String,
     pub prefix: String,
     pub config: config::Config,
     pub mux: Arc<dyn Multiplexer>,
-    /// Relative path from repo root to config directory.
-    /// Empty if config is at repo root or using defaults.
     pub config_rel_dir: PathBuf,
-    /// Absolute path to the directory where config was found.
-    /// Used as source for file operations (copy/symlink).
     pub config_source_dir: PathBuf,
 }
 
@@ -65,8 +56,6 @@ fn paths_identify_same_worktree(path: &Path, main_worktree_root: &Path) -> bool 
 }
 
 impl WorkflowContext {
-    /// Directory new worktrees of this repository go in: `worktree_dir`, or
-    /// `<project>__worktrees` beside the main worktree.
     pub fn worktree_base_dir(&self) -> Result<PathBuf> {
         if let Some(ref worktree_dir) = self.config.worktree_dir {
             let project_name = if worktree_dir.contains(crate::util::PROJECT_PLACEHOLDER) {
@@ -92,11 +81,6 @@ impl WorkflowContext {
             .join(format!("{}__worktrees", project_name)))
     }
 
-    /// Create a new workflow context
-    ///
-    /// Performs the git repository check and gathers all commonly needed data.
-    /// Does NOT check if multiplexer is running or change the current directory - those
-    /// are optional operations that can be performed via helper methods.
     pub fn new(
         config: config::Config,
         mux: Arc<dyn Multiplexer>,
@@ -106,7 +90,6 @@ impl WorkflowContext {
         Self::new_in(&execution_dir, config, mux, config_location)
     }
 
-    /// Create a new workflow context for an explicit repository path
     pub fn new_in(
         repo_path: &Path,
         config: config::Config,
@@ -176,14 +159,10 @@ impl WorkflowContext {
         })
     }
 
-    /// Return whether a path identifies the main worktree.
     pub fn is_main_worktree(&self, path: &Path) -> bool {
         paths_identify_same_worktree(path, &self.main_worktree_root)
     }
 
-    /// Ensure the terminal multiplexer is running, returning an error if not
-    ///
-    /// Call this at the start of workflows that require a multiplexer.
     pub fn ensure_mux_running(&self) -> Result<()> {
         if !self.mux.is_running()? {
             return Err(anyhow!(
@@ -195,18 +174,12 @@ impl WorkflowContext {
         Ok(())
     }
 
-    /// Ensure tmux is running (backward-compat alias for ensure_mux_running)
     #[deprecated(note = "Use ensure_mux_running() instead")]
     #[allow(dead_code)]
     pub fn ensure_tmux_running(&self) -> Result<()> {
         self.ensure_mux_running()
     }
 
-    /// Change working directory to main worktree root
-    ///
-    /// This is necessary for destructive operations (merge, remove) to prevent
-    /// "Unable to read current working directory" errors when the command is run
-    /// from within a worktree that is about to be deleted.
     pub fn chdir_to_main_worktree(&self) -> Result<()> {
         debug!(
             safe_cwd = %self.main_worktree_root.display(),

@@ -157,8 +157,6 @@ pub fn run(args: RemoteArgs) -> Result<()> {
 
 fn pull(config: Config, handle: &str, run_hooks: bool) -> Result<()> {
     use crate::remote::cache::{self, Homecoming};
-    // A pulled workspace whose remote cleanup is pending is found too, so
-    // pulling it again finishes that cleanup.
     let pulled = || {
         let root = crate::git::get_main_worktree_root().ok()?;
         cache::for_project(&root).into_iter().find(|record| {

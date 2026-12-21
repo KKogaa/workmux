@@ -47,11 +47,6 @@ from .support.agent_state import (
 )
 
 
-# -----------------------------------------------------------------------------
-# Tests
-# -----------------------------------------------------------------------------
-
-
 def test_set_window_status_creates_state_file(
     mux_server: MuxEnvironment, workmux_exe_path: Path, mux_repo_path: Path
 ):
@@ -60,26 +55,20 @@ def test_set_window_status_creates_state_file(
     branch_name = "feature-state-test"
     window_name = get_window_name(branch_name)
 
-    # Configure with a pane that starts a shell (no blocking command)
-    # so we can send keys to it
     write_workmux_config(
         mux_repo_path,
         panes=[
-            {"focus": True},  # Just a shell, no command
+            {"focus": True},
         ],
     )
 
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
 
-    # Wait for window/shell to be ready
     wait_for_window_ready(env, window_name)
 
-    # Send set-window-status command to the pane using tab title
-    # This simulates what Claude hooks do when agent starts working
     status_cmd = build_status_cmd(env, workmux_exe_path, "working")
     env.send_keys(window_name, status_cmd)
 
-    # Wait for state file to be created
     def state_file_exists():
         files = list_agent_state_files(env)
         return len(files) > 0
@@ -576,14 +565,13 @@ def test_state_file_has_correct_fields(
     write_workmux_config(
         mux_repo_path,
         panes=[
-            {"focus": True},  # Just a shell
+            {"focus": True},
         ],
     )
 
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
     wait_for_window_ready(env, window_name)
 
-    # Trigger state file creation using tab title
     status_cmd = build_status_cmd(env, workmux_exe_path, "working")
     env.send_keys(window_name, status_cmd)
 
@@ -592,30 +580,25 @@ def test_state_file_has_correct_fields(
 
     assert poll_until(state_file_exists, timeout=5.0), "State file not created"
 
-    # Read and verify state file contents
     state_files = list_agent_state_files(env)
     state = read_agent_state(state_files[0])
 
-    # Check required fields exist
     assert "pane_key" in state, "Missing pane_key field"
     assert "pane_pid" in state, "Missing pane_pid field"
     assert "command" in state, "Missing command field"
     assert "workdir" in state, "Missing workdir field"
     assert "status" in state, "Missing status field"
 
-    # Check pane_key structure
     pane_key = state["pane_key"]
     assert "backend" in pane_key, "Missing backend in pane_key"
     assert "instance" in pane_key, "Missing instance in pane_key"
     assert "pane_id" in pane_key, "Missing pane_id in pane_key"
 
-    # Verify values are sensible
     assert pane_key["backend"] == env.backend_name
     assert state["pane_pid"] > 0, "pane_pid should be positive"
     assert state["status"] == "working", (
         f"Expected status 'working', got '{state['status']}'"
     )
-    # Command could be "workmux" (if captured during set-window-status) or the shell
     assert state["command"], "command should not be empty"
 
 
@@ -634,14 +617,13 @@ def test_state_file_contains_pane_info(
     write_workmux_config(
         mux_repo_path,
         panes=[
-            {"focus": True},  # Just a shell
+            {"focus": True},
         ],
     )
 
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
     wait_for_window_ready(env, window_name)
 
-    # Create state file
     marker_path = env.tmp_path / "pane-info-status-finished"
     status_cmd = build_status_cmd_with_marker(
         env,
@@ -658,21 +640,17 @@ def test_state_file_contains_pane_info(
 
     assert poll_until(state_file_exists, timeout=5.0), "State file not created"
 
-    # Read state file and verify reconciliation-relevant fields
     state_files = list_agent_state_files(env)
     state = read_agent_state(state_files[0])
 
-    # Verify pane_key has all required fields for pane identification
     pane_key = state["pane_key"]
     assert pane_key["pane_id"], "pane_id should be set"
 
-    # Verify we have PID and command for stale detection
     assert state["pane_pid"] > 0, (
         "pane_pid should be positive (for PID-based stale detection)"
     )
     assert state["command"], "command should be set (for command-change detection)"
 
-    # Verify workdir is set (useful for context)
     assert state["workdir"], "workdir should be set"
 
 
@@ -857,7 +835,6 @@ def test_persistence_combines_tmux_pane_and_boot_queries(
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             release.touch()
             assert poll_until(returned.exists, timeout=5)
-            # Cross a clock tick with the query returned and the OS lock held.
             query_second = int(time.time())
             assert poll_until(lambda: int(time.time()) > query_second, timeout=3)
             accepted_after = int(time.time())
@@ -982,7 +959,6 @@ def test_persistence_does_not_retry_on_unrelated_pane_write(
         release.touch()
         stdout, stderr = child.communicate(timeout=10)
         assert child.returncode == 0, (stdout, stderr)
-        # Only the held write on pane_id and the single unrelated write run.
         assert calls.read_text().splitlines() == ["held", "fresh"]
         states = {
             state["pane_key"]["pane_id"]: state
@@ -1044,7 +1020,6 @@ def test_persistence_stops_after_repeated_snapshot_conflicts(
         f"    calls = Path({str(calls)!r})\n"
         "    count = int(calls.read_text()) + 1 if calls.exists() else 1\n"
         "    calls.write_text(str(count))\n"
-        # Fail promptly if the caller exceeds its retry budget.
         "    if count > 3: sys.exit(2)\n"
         f"    result = subprocess.run([{real_tmux!r}, *args], capture_output=True)\n"
         f"    subprocess.run([{str(workmux_exe_path)!r}, 'set-window-status', 'clear'],\n"
@@ -1152,7 +1127,6 @@ def test_persistence_retries_snapshot_without_holding_state_lock(
     try:
         assert poll_until(captured.exists, timeout=5), child.poll()
         lock_path = Path(env.env["XDG_STATE_HOME"]) / "workmux" / "agent-state.lock"
-        # A separate process must be able to take the OS lock during the query.
         subprocess.run(
             [
                 sys.executable,
@@ -1198,7 +1172,6 @@ def test_persistence_retries_snapshot_without_holding_state_lock(
         release.touch()
         stdout, stderr = child.communicate(timeout=10)
         assert child.returncode == 0, (stdout, stderr)
-        # Two intervening writes plus the rejected writer's fresh observation.
         assert calls.read_text().splitlines() == ["held", "fresh", "fresh", "fresh"]
         states = [read_agent_state(path) for path in list_agent_state_files(env)]
         assert {state["pane_key"]["pane_id"] for state in states} == {
@@ -1363,14 +1336,13 @@ def test_status_update_overwrites_state(
     write_workmux_config(
         mux_repo_path,
         panes=[
-            {"focus": True},  # Just a shell
+            {"focus": True},
         ],
     )
 
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
     wait_for_window_ready(env, window_name)
 
-    # Create initial state with "working" status
     status_cmd = build_status_cmd(env, workmux_exe_path, "working")
     env.send_keys(window_name, status_cmd)
 
@@ -1379,17 +1351,14 @@ def test_status_update_overwrites_state(
 
     assert poll_until(state_file_exists, timeout=5.0), "State file not created"
 
-    # Verify initial status
     state_files = list_agent_state_files(env)
     assert len(state_files) == 1, f"Expected 1 state file, got {len(state_files)}"
     state = read_agent_state(state_files[0])
     assert state["status"] == "working", f"Expected 'working', got '{state['status']}'"
 
-    # Update to "done" status
     status_cmd = build_status_cmd(env, workmux_exe_path, "done")
     env.send_keys(window_name, status_cmd)
 
-    # Poll for status to be updated (more reliable than fixed sleep under load)
     def status_is_done():
         files = list_agent_state_files(env)
         if not files:
@@ -1398,12 +1367,10 @@ def test_status_update_overwrites_state(
             state = read_agent_state(files[0])
             return state.get("status") == "done"
         except json.JSONDecodeError:
-            # File might be partially written, keep polling
             return False
 
     assert poll_until(status_is_done, timeout=5.0), "Status was not updated to 'done'"
 
-    # Should still be exactly 1 state file (updated, not duplicated)
     state_files = list_agent_state_files(env)
     assert len(state_files) == 1, (
         f"Expected 1 state file after update, got {len(state_files)}"

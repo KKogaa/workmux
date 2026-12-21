@@ -1,7 +1,3 @@
-//! Backend-agnostic utility functions for multiplexer operations.
-//!
-//! These helpers are shared between tmux, WezTerm, and any future backends.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,14 +11,10 @@ use super::PaneHandshake;
 use super::handshake::UnixPipeHandshake;
 use super::types::LivePaneInfo;
 
-/// Helper function to add prefix to window name.
-///
-/// Used by all backends to construct full window names from prefix and base name.
 pub fn prefixed(prefix: &str, window_name: &str) -> String {
     format!("{}{}", prefix, window_name)
 }
 
-/// Create a named window in an existing parent session, or as its first window.
 pub fn create_window_in_parent_session(
     mux: &dyn super::Multiplexer,
     session: &str,
@@ -48,8 +40,6 @@ pub fn create_window_in_parent_session(
 }
 
 /// Check if a shell is POSIX-compatible (supports `$(...)` syntax).
-///
-/// Used to determine whether agent commands need to be wrapped in `sh -c '...'`
 /// for shells like nushell or fish that don't support POSIX command substitution.
 pub fn is_posix_shell(shell: &str) -> bool {
     let shell_name = Path::new(shell)
@@ -59,14 +49,12 @@ pub fn is_posix_shell(shell: &str) -> bool {
     matches!(shell_name, "bash" | "zsh" | "sh" | "dash" | "ksh" | "ash")
 }
 
-/// Return the last `lines` lines from terminal output.
 pub fn tail_lines(output: &str, lines: u16) -> String {
     let all_lines: Vec<&str> = output.lines().collect();
     let start = all_lines.len().saturating_sub(lines as usize);
     all_lines[start..].join("\n")
 }
 
-/// Build a `LivePaneInfo` from shared pane fields.
 pub fn build_live_pane_info(
     pid: Option<u32>,
     current_command: Option<String>,
@@ -92,7 +80,6 @@ pub fn build_live_pane_info(
     }
 }
 
-/// Snapshot of live pane fields before conversion to `LivePaneInfo`.
 pub struct LivePaneSnapshot {
     pub pane_id: String,
     pub pid: Option<u32>,
@@ -118,7 +105,6 @@ impl LivePaneSnapshot {
     }
 }
 
-/// Build a pane ID map from live pane snapshots.
 pub fn live_pane_map<I>(snapshots: I) -> HashMap<String, LivePaneInfo>
 where
     I: IntoIterator<Item = LivePaneSnapshot>,
@@ -129,17 +115,14 @@ where
         .collect()
 }
 
-/// Resolve the default shell from `$SHELL`, falling back when unset.
 pub fn default_shell(fallback: &str) -> Result<String> {
     std::env::var("SHELL").or_else(|_| Ok(fallback.to_string()))
 }
 
-/// Create a Unix pipe handshake for shell startup synchronization.
 pub fn unix_pipe_handshake() -> Result<Box<dyn PaneHandshake>> {
     Ok(Box::new(UnixPipeHandshake::new()?))
 }
 
-/// Run a shell script detached via `nohup sh -c`.
 pub fn run_detached_sh_c(script: &str) -> Result<()> {
     Command::new("nohup")
         .arg("sh")
@@ -153,20 +136,10 @@ pub fn run_detached_sh_c(script: &str) -> Result<()> {
         .map_err(Into::into)
 }
 
-/// Resolve a pane's command: handle `<agent>` placeholder, auto-detect known
-/// agents, and adjust for prompt injection.
-///
-/// Returns the final command to send to the pane, or None if no command should be sent.
-/// This consolidates the duplicated command resolution logic from both backends' setup_panes.
-/// Result of resolving a pane command.
 pub struct ResolvedCommand {
-    /// The command string to send to the pane.
     pub command: String,
-    /// Whether the command was rewritten to inject a prompt (needs auto-status).
     pub prompt_injected: bool,
-    /// Selected agent metadata for agent panes.
     pub selected_agent: Option<SelectedAgent>,
-    /// Command before prompt injection, so `render_command` stays idempotent.
     base_command: String,
     prompt_argument: Option<String>,
     posix_shell: bool,
@@ -324,12 +297,6 @@ fn parse_agent_placeholder_with_args(raw_command: &str) -> Option<(Option<&str>,
     Some((selector, extra_args))
 }
 
-/// Escape a string for embedding inside a double-quoted shell context.
-///
-/// Escapes: backslash, double quote, dollar sign, backtick.
-/// Does NOT add surrounding quotes - caller controls the quoting.
-///
-/// Example: `$HOME` -> `\$HOME`
 pub fn escape_for_double_quotes(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('"', "\\\"")
@@ -337,26 +304,12 @@ pub fn escape_for_double_quotes(s: &str) -> String {
         .replace('`', "\\`")
 }
 
-/// Escape a command to be safely embedded inside `sh -c "..."`.
-///
-/// This handles the two-step nesting complexity:
-/// 1. Inner single-quoted context (for paths/args inside the command)
-/// 2. Outer double-quoted context (for the sh -c wrapper)
-///
-/// Use when you need to pass a value that will be single-quoted inside
-/// a double-quoted sh -c command.
-///
-/// Example: `/bin/user's shell` inside `sh -c "exec '/bin/user's shell'"`:
-/// - Step 1: `'\''` escaping -> `/bin/user'\''s shell`
-/// - Step 2: double-quote escaping -> `/bin/user'\''s shell` (no change here)
 pub fn escape_for_sh_c_inner_single_quote(s: &str) -> String {
     let single_escaped = s.replace('\'', "'\\''");
     escape_for_double_quotes(&single_escaped)
 }
 
 /// Wrap a command in `sh -c '...'` for execution in non-POSIX shells.
-///
-/// Used when the default shell (nushell, fish, etc.) doesn't support
 /// POSIX command substitution like `$(...)`.
 pub fn wrap_for_non_posix_shell(command: &str) -> String {
     let escaped = command.replace('\'', "'\\''");
@@ -395,8 +348,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(output).unwrap(), hostile);
         assert!(!marker.exists());
     }
-
-    // --- prefixed tests ---
 
     #[test]
     fn test_tail_lines() {
@@ -443,8 +394,6 @@ mod tests {
         assert!(!is_posix_shell("/opt/homebrew/bin/fish"));
     }
 
-    // --- escape_for_double_quotes tests ---
-
     #[test]
     fn test_escape_for_double_quotes_simple() {
         assert_eq!(escape_for_double_quotes("hello"), "hello");
@@ -467,14 +416,11 @@ mod tests {
 
     #[test]
     fn test_escape_for_double_quotes_combined() {
-        // Test multiple special chars together
         assert_eq!(
             escape_for_double_quotes("echo \"$HOME\" `pwd`"),
             "echo \\\"\\$HOME\\\" \\`pwd\\`"
         );
     }
-
-    // --- escape_for_sh_c_inner_single_quote tests ---
 
     #[test]
     fn test_escape_for_sh_c_inner_single_quote_simple() {
@@ -483,9 +429,6 @@ mod tests {
 
     #[test]
     fn test_escape_for_sh_c_inner_single_quote_with_single_quote() {
-        // Shell path with single quote
-        // Step 1: ' -> '\'' (single quote escaping)
-        // Step 2: backslash in '\'' gets doubled for double-quote context -> '\\''
         assert_eq!(
             escape_for_sh_c_inner_single_quote("/bin/user's shell"),
             "/bin/user'\\\\''s shell"
@@ -494,7 +437,6 @@ mod tests {
 
     #[test]
     fn test_escape_for_sh_c_inner_single_quote_with_dollar() {
-        // Dollar sign needs double-quote escaping
         assert_eq!(
             escape_for_sh_c_inner_single_quote("/path/$dir/shell"),
             "/path/\\$dir/shell"
@@ -503,9 +445,6 @@ mod tests {
 
     #[test]
     fn test_escape_for_sh_c_inner_single_quote_combined() {
-        // Both single quote and dollar sign
-        // Single quote becomes '\'' then backslash is doubled -> '\\''
-        // Dollar sign becomes \$ (escaped for double quotes)
         assert_eq!(
             escape_for_sh_c_inner_single_quote("it's $HOME"),
             "it'\\\\''s \\$HOME"
@@ -529,7 +468,6 @@ mod tests {
 
     #[test]
     fn test_wrap_for_non_posix_shell_with_dollar() {
-        // Dollar sign doesn't need escaping in single quotes
         assert_eq!(wrap_for_non_posix_shell("echo $HOME"), "sh -c 'echo $HOME'");
     }
 
@@ -540,8 +478,6 @@ mod tests {
             "sh -c 'claude -- \"$(cat PROMPT.md)\"'"
         );
     }
-
-    // --- structured agent resolver tests ---
 
     fn config_with_agent(agent: &str) -> Config {
         Config {

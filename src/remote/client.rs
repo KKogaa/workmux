@@ -1,5 +1,3 @@
-//! Laptop side of the node verbs.
-
 use std::io::IsTerminal;
 use std::path::Path;
 use std::time::Duration;
@@ -14,16 +12,12 @@ use super::protocol::{self, ErrorEnvelope, NodeError, first_line};
 use super::transport::{Input, Output, Transport};
 use crate::shell::shell_quote;
 
-/// Bound for verbs that never run user hooks.
 const QUICK_VERB_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Exit status of a verb script when the pinned binary is absent.
 const MISSING_STATUS: i32 = 100;
 
-/// Host name in the push URL; the git-ssh helper ignores it.
 const PUSH_HOST: &str = "workmux-node";
 
-/// A connected node running the pinned binary.
 pub struct Node {
     pub spec: RemoteSpec,
     pub transport: Transport,
@@ -31,7 +25,6 @@ pub struct Node {
 }
 
 impl Node {
-    /// Connect, installing the pinned binary when it is missing.
     pub fn connect(spec: &RemoteSpec) -> Result<Self> {
         let transport = Transport::open(spec)?;
         transport.connect()?;
@@ -76,10 +69,6 @@ impl Node {
         })
     }
 
-    /// Connect to read from the node without installing anything: the
-    /// laptop's pin when it is installed and serves `verb`, else the newest
-    /// pin of a recorded execution on the remote that does, since an
-    /// execution keeps the binary that started it.
     pub fn connect_reader(spec: &RemoteSpec, verb: &str) -> Result<Self> {
         let transport = Transport::open(spec)?;
         transport.connect()?;
@@ -115,7 +104,6 @@ impl Node {
         )
     }
 
-    /// Script that runs `workmux node <verb> --json` with the pinned binary.
     pub fn verb_script(&self, verb: &str) -> String {
         let missing = MISSING_STATUS.to_string();
         self.spec.script(
@@ -132,9 +120,6 @@ impl Node {
         )
     }
 
-    /// Run `workmux node <verb> --json` with `request` on stdin. With
-    /// `streaming`, the verb's stderr (hook output) is shown as it arrives
-    /// and there is no time limit.
     pub fn call<Req: Serialize, Resp: DeserializeOwned>(
         &self,
         verb: &str,
@@ -152,8 +137,6 @@ impl Node {
         parse_reply(&self.spec.name, verb, &output)
     }
 
-    /// Send one compressed provisioning stream using disk-backed staging so
-    /// file contents never accumulate in memory.
     pub fn provision(
         &self,
         request: &protocol::ProvisionRequest,
@@ -176,8 +159,6 @@ impl Node {
         parse_reply(&self.spec.name, protocol::PROVISION_WORKSPACE, &output)
     }
 
-    /// Push `sha` to the workspace base and the project's transfer ref.
-    /// The latter advertises history after all workspace refs are removed.
     pub fn push_base(
         &self,
         project_root: &Path,
@@ -198,8 +179,6 @@ impl Node {
         .with_context(|| format!("Failed to push the base commit to '{}'", self.spec.name))
     }
 
-    /// Push `sha` from the local repository to `refname` in the node's
-    /// project repository at `repo_path`.
     pub fn push_ref(
         &self,
         project_root: &Path,
@@ -222,8 +201,6 @@ impl Node {
             .iter()
             .map(|name| format!("+{sha}:{name}"))
             .collect();
-        // `--quiet` hides the ref summary, which names internal refs;
-        // `--progress` still reports the transfer.
         let status = self
             .git_over_ssh(project_root)?
             .args(["push", "--no-verify", "--atomic", "--quiet"])
@@ -238,9 +215,6 @@ impl Node {
         Ok(())
     }
 
-    /// Fetch the commits `export` stored for `ws_id` into the local
-    /// repository as `refs/workmux/remote/<ws_id>/{index,worktree}`, and
-    /// check they hold `snapshot`.
     pub fn fetch_export(
         &self,
         project_root: &Path,
@@ -295,7 +269,6 @@ impl Node {
         format!("ssh://{PUSH_HOST}{repo_path}")
     }
 
-    /// Hardened git in `project_root` whose ssh is the git-ssh helper.
     fn git_over_ssh(&self, project_root: &Path) -> Result<std::process::Command> {
         let exe = std::env::current_exe().context("Failed to locate the workmux binary")?;
         let ssh_command = format!(
@@ -310,9 +283,6 @@ impl Node {
         Ok(command)
     }
 
-    /// Command that attaches the calling terminal to session `slot` (a pane
-    /// index or a shell) of execution `ex_id`; exits with the `node attach`
-    /// status.
     pub fn attach_command(&self, ex_id: &str, slot: &str) -> std::process::Command {
         let script = self.spec.script(
             &[("pin", &self.pin.name), ("ex", ex_id), ("slot", slot)],
@@ -322,8 +292,6 @@ impl Node {
         self.transport.terminal_command(&script, &[])
     }
 
-    /// Command that runs `node login <args>` on the calling terminal,
-    /// forwarding `ports` for the login's browser callbacks.
     pub fn login_command(&self, args: &[String], ports: &[u16]) -> std::process::Command {
         let args: Vec<String> = args.iter().map(|arg| shell_quote(arg)).collect();
         let script = self.spec.script(
@@ -368,13 +336,10 @@ fn parse_reply<Resp: DeserializeOwned>(name: &str, verb: &str, output: &Output) 
     Err(anyhow!("remote '{name}': {verb} failed: {detail}"))
 }
 
-/// The error code a node attached to `err`, if any.
 pub fn error_code(err: &anyhow::Error) -> Option<&str> {
     err.downcast_ref::<NodeError>().map(|err| err.code.as_str())
 }
 
-/// Serve a push into or a fetch from `$path` only when it is
-/// `$root/projects/<id>/repo`.
 const GIT_SSH_SCRIPT: &str = "\
 root=${root%/}
 rest=${path#\"$root/projects/\"}
@@ -390,10 +355,6 @@ esac
 exit 1
 ";
 
-/// `workmux remote git-ssh <name> <host> <command>`: the `GIT_SSH_COMMAND`
-/// of [`Node::push_ref`] and [`Node::fetch_export`]. Serves only
-/// `git-receive-pack` and `git-upload-pack` for a project repository under
-/// the node root.
 pub fn git_ssh(spec: &RemoteSpec, args: &[String]) -> Result<i32> {
     let command = args
         .last()
@@ -403,7 +364,6 @@ pub fn git_ssh(spec: &RemoteSpec, args: &[String]) -> Result<i32> {
     transport.exec_inherit(&spec.script(&[("service", service), ("path", &path)], GIT_SSH_SCRIPT))
 }
 
-/// The service and repository of a git ssh command line.
 fn served_command(command: &str) -> Result<(&'static str, String)> {
     let (service, rest) = if let Some(rest) = command.strip_prefix("git-receive-pack ") {
         ("receive-pack", rest)

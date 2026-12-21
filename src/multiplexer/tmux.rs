@@ -1,8 +1,3 @@
-//! tmux backend implementation for the Multiplexer trait.
-//!
-//! This module provides TmuxBackend, which wraps all tmux-specific operations
-//! and exposes them through the Multiplexer trait interface.
-
 use anyhow::{Context, Result, anyhow};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,10 +12,6 @@ use super::handshake::TmuxHandshake;
 use super::types::*;
 use super::{Multiplexer, PaneHandshake, submit, util};
 
-/// tmux backend implementation.
-///
-/// This struct wraps all tmux-specific operations and implements the Multiplexer
-/// trait to provide a unified interface with other backends.
 #[derive(Clone, Debug, Default)]
 pub struct TmuxBackend {
     socket_path: Option<String>,
@@ -38,8 +29,6 @@ macro_rules! server_boot_format {
     };
 }
 
-// Registered agents use persisted workdirs; live CWD chooses views for windows
-// without registered agents.
 const SIDEBAR_STATE_FORMAT: &str = concat!(
     "\x1e#{pane_id}\x1f#{pane_pid}\x1f#{pane_current_command}\x1f#{pane_title}",
     "\x1f#{session_name}\x1f#{window_name}\x1f#{window_id}\x1f#{@workmux_pane_status}",
@@ -50,7 +39,6 @@ const SIDEBAR_STATE_FORMAT: &str = concat!(
     "\x1f#{@workmux_sidebar_group_by}\x1f#{@workmux_sidebar_expanded}\x1f#{@workmux_sidebar_views_enabled}\x1f#{pane_current_path}"
 );
 
-/// One tmux server observation containing every input needed by a daemon tick.
 #[derive(Debug)]
 pub(crate) struct TmuxSidebarSnapshot {
     pub live_panes: HashMap<String, LivePaneInfo>,
@@ -198,7 +186,6 @@ fn parse_sidebar_snapshot(output: &str) -> Result<TmuxSidebarSnapshot> {
             return Err(anyhow!("tmux returned malformed sidebar state: {record:?}"));
         }
         let status = nonempty(fields[7]);
-        // Linked windows appear once per session, but their panes are shared.
         let first_occurrence = !snapshot.live_panes.contains_key(&pane_id);
         snapshot.live_panes.insert(
             pane_id.clone(),
@@ -423,7 +410,6 @@ fn select_session_for_cwd(
 }
 
 impl TmuxBackend {
-    /// Create a new TmuxBackend instance.
     pub fn new() -> Self {
         Self::default()
     }
@@ -434,7 +420,6 @@ impl TmuxBackend {
         }
     }
 
-    /// A tmux command addressed to this server.
     pub(crate) fn tmux_command(&self) -> Cmd<'_> {
         match self.socket_path.as_deref() {
             Some(socket_path) => Cmd::new("tmux").args(&["-S", socket_path]),
@@ -442,7 +427,6 @@ impl TmuxBackend {
         }
     }
 
-    /// Runs `tmux` directly instead of `Cmd` so `-e` values are never logged.
     fn run_tmux_with_pane_env(
         &self,
         args: &[&str],
@@ -478,7 +462,6 @@ impl TmuxBackend {
         )
     }
 
-    /// Resolve location without assigning pane ownership to popup processes.
     fn location_target(&self) -> Option<String> {
         if let Some(pane) = self.current_pane_id() {
             return Some(pane);
@@ -504,7 +487,6 @@ impl TmuxBackend {
         (identity.trim() == format!("{pid},${session}")).then_some(target)
     }
 
-    /// Prefer intentional destinations only for clients still viewing the source.
     fn session_navigation_script(&self, id: &str, preferred: Option<&str>) -> Result<String> {
         let tmux = self.shell_tmux_command();
         let target = Self::shell_escape(id);
@@ -534,9 +516,6 @@ impl TmuxBackend {
                 Self::shell_escape(&destination)
             )
         });
-        // A pure format condition and its switch branch execute consecutively
-        // in tmux's queue. Shell-side checks would race with client focus changes.
-        // Reject unsafe selectors and exact session names shadowing a TTY alias.
         Ok(format!(
             "{tmux} list-clients -t {target} -F '#{{client_name}}' 2>/dev/null | \
              while IFS= read -r client; do \
@@ -549,7 +528,6 @@ impl TmuxBackend {
         ))
     }
 
-    /// Query all tmux state consumed by one sidebar daemon refresh.
     pub(crate) fn sidebar_snapshot(&self) -> Result<TmuxSidebarSnapshot> {
         let output = self.tmux_query(&["list-panes", "-a", "-F", SIDEBAR_STATE_FORMAT])?;
         parse_sidebar_snapshot(&output)
@@ -560,7 +538,6 @@ impl TmuxBackend {
             .map(|value| nonempty(value.trim()))
     }
 
-    /// Remove a pane's manual sleep flag when the agent starts working again.
     pub(crate) fn wake_agent(&self, pane_id: &str) -> Result<()> {
         let Some(value) = self.global_option("@workmux_sleeping_panes")? else {
             return Ok(());
@@ -593,7 +570,6 @@ impl TmuxBackend {
         self.tmux_cmd(&["set-option", "-gu", name])
     }
 
-    /// Run a tmux command, returning an error with context on failure.
     fn tmux_cmd(&self, args: &[&str]) -> Result<()> {
         self.tmux_command()
             .args(args)
@@ -602,7 +578,6 @@ impl TmuxBackend {
         Ok(())
     }
 
-    /// Submit the text just typed or pasted into an agent pane.
     fn submit_typed(&self, pane_id: &str, content: &str) -> Result<()> {
         thread::sleep(submit::SUBMIT_DELAY);
         submit::enter_until_submitted(
@@ -642,7 +617,6 @@ impl TmuxBackend {
         Ok(())
     }
 
-    /// Run a tmux command and capture stdout.
     fn tmux_query(&self, args: &[&str]) -> Result<String> {
         self.tmux_command()
             .args(args)
@@ -705,7 +679,6 @@ impl TmuxBackend {
         self.active_window_id(&session_id)
     }
 
-    /// Get the default shell configured in tmux.
     fn get_default_shell_internal(&self) -> Result<String> {
         let output = self.tmux_query(&["show-option", "-gqv", "default-shell"])?;
         let shell = output.trim();
@@ -716,7 +689,6 @@ impl TmuxBackend {
         }
     }
 
-    /// Execute a shell script via tmux run-shell.
     fn run_shell(&self, script: &str) -> Result<()> {
         let escaped_script = script.replace('#', "##");
         self.tmux_cmd(&["run-shell", "-b", &escaped_script])
@@ -733,8 +705,6 @@ impl TmuxBackend {
         }
     }
 
-    /// Close command for a session name, preferring `destination` for any
-    /// clients tmux has to relocate.
     fn shell_kill_session_cmd_to(
         &self,
         full_name: &str,
@@ -753,18 +723,11 @@ impl TmuxBackend {
         format!("'{}'", value.replace('\'', r#"'\''"#))
     }
 
-    /// Clear the window status display (status bar icon).
     fn clear_window_status_internal(&self, pane_id: &str) {
         let _ = self.tmux_cmd(&["set-option", "-uw", "-t", pane_id, "@workmux_status"]);
     }
 
-    /// Updates a single tmux format option for the target window to include workmux status.
     fn update_format_option(&self, pane: &str, option: &str) -> Result<()> {
-        // Read current format. Try window-level first, fall back to global.
-        //
-        // Uses run() instead of tmux_query()/run_and_capture_stdout() because the latter
-        // calls .trim() which strips meaningful whitespace from format strings (e.g.,
-        // padding spaces in tmux themes). We only strip trailing newlines from command output.
         let window_format = self
             .tmux_command()
             .args(&["show-option", "-wv", "-t", pane, option])
@@ -789,13 +752,11 @@ impl TmuxBackend {
 
         if !current.contains("@workmux_status") {
             let new_format = inject_status_format(&current);
-            // Set per-window to avoid affecting other windows/sessions
             self.tmux_cmd(&["set-option", "-w", "-t", pane, option, &new_format])?;
         }
         Ok(())
     }
 
-    /// Internal split pane implementation.
     fn split_pane_internal(
         &self,
         target_pane_id: &str,
@@ -880,8 +841,6 @@ impl Multiplexer for TmuxBackend {
         true
     }
 
-    // === Server/Session ===
-
     fn is_running(&self) -> Result<bool> {
         self.tmux_command().arg("has-session").run_as_check()
     }
@@ -915,8 +874,6 @@ impl Multiplexer for TmuxBackend {
         Ok(PathBuf::from(path))
     }
 
-    // === Window/Tab Management ===
-
     fn create_window(&self, params: CreateWindowParams) -> Result<String> {
         let prefixed_name = util::prefixed(params.prefix, params.name);
         let working_dir_str = params
@@ -926,12 +883,10 @@ impl Multiplexer for TmuxBackend {
 
         let mut cmd = self.tmux_command().args(&["new-window", "-d", "-a"]);
 
-        // With no explicit target, tmux inserts after the current window.
         if let Some(target) = params.after_window {
             cmd = cmd.args(&["-t", target]);
         }
 
-        // Use -P to print pane info, -F to format output to just the pane ID
         let pane_id = cmd
             .args(&[
                 "-n",
@@ -955,11 +910,6 @@ impl Multiplexer for TmuxBackend {
             .to_str()
             .ok_or_else(|| anyhow!("Working directory path contains non-UTF8 characters"))?;
 
-        // Create a new detached session with the specified name and working directory
-        // -d: detached (don't switch to it yet)
-        // -s: session name
-        // -c: start directory
-        // -P -F: print the pane ID of the initial window
         let mut cmd = self.tmux_command().args(&[
             "new-session",
             "-d",
@@ -969,7 +919,6 @@ impl Multiplexer for TmuxBackend {
             working_dir_str,
         ]);
 
-        // Optionally name the initial window
         if let Some(window_name) = params.initial_window_name {
             cmd = cmd.args(&["-n", window_name]);
         }
@@ -981,7 +930,6 @@ impl Multiplexer for TmuxBackend {
 
         let pane_id = pane_id.trim().to_string();
 
-        // Disable automatic window renaming for named windows so the name stays
         if params.initial_window_name.is_some() {
             let _ = self.tmux_cmd(&[
                 "set-window-option",
@@ -1002,14 +950,12 @@ impl Multiplexer for TmuxBackend {
             .to_str()
             .ok_or_else(|| anyhow!("Working directory path contains non-UTF8 characters"))?;
 
-        // Target the specific session with trailing colon (creates window at next index)
         let target = format!("={}:", params.session_name);
 
         let mut cmd =
             self.tmux_command()
                 .args(&["new-window", "-d", "-t", &target, "-c", working_dir_str]);
 
-        // Optionally name the window
         if let Some(window_name) = params.name {
             cmd = cmd.args(&["-n", window_name]);
         }
@@ -1021,7 +967,6 @@ impl Multiplexer for TmuxBackend {
 
         let pane_id = pane_id.trim().to_string();
 
-        // Disable automatic window renaming for named windows
         if params.name.is_some() {
             let _ = self.tmux_cmd(&[
                 "set-window-option",
@@ -1311,7 +1256,6 @@ impl Multiplexer for TmuxBackend {
     }
 
     fn session_exists(&self, full_name: &str) -> Result<bool> {
-        // has-session returns 0 if session exists, 1 if not
         self.tmux_command()
             .args(&["has-session", "-t", &format!("={full_name}")])
             .run_as_check()
@@ -1342,7 +1286,6 @@ impl Multiplexer for TmuxBackend {
     }
 
     fn rename_window(&self, old_full_name: &str, new_full_name: &str) -> Result<()> {
-        // `=` prefix forces exact-name match so we don't hit similarly-named windows.
         let target = format!("={}", old_full_name);
         self.tmux_cmd(&["rename-window", "-t", &target, new_full_name])
     }
@@ -1352,7 +1295,6 @@ impl Multiplexer for TmuxBackend {
     }
 
     fn rename_session(&self, old_full_name: &str, new_full_name: &str) -> Result<()> {
-        // `=` prefix forces exact-name match so we don't hit similarly-named sessions.
         let target = format!("={}", old_full_name);
         self.tmux_cmd(&["rename-session", "-t", &target, new_full_name])
     }
@@ -1496,8 +1438,6 @@ impl Multiplexer for TmuxBackend {
         let tmux = self.shell_tmux_command();
         let target = Self::shell_escape(id);
         let navigation = self.session_navigation_script(id, preferred_session)?;
-        // tmux relocates attached clients as part of session destruction. Keep
-        // the option local, and restore its value or inheritance if closure fails.
         Ok(format!(
             "if {tmux} has-session -t {target} 2>/dev/null; then \
              {navigation}\
@@ -1666,8 +1606,6 @@ impl Multiplexer for TmuxBackend {
         }
     }
 
-    // === Pane Management ===
-
     fn select_pane(&self, pane_id: &str) -> Result<()> {
         self.tmux_cmd(&["select-pane", "-t", pane_id])
     }
@@ -1703,7 +1641,6 @@ impl Multiplexer for TmuxBackend {
 
         command.run().context("Failed to respawn pane")?;
 
-        // tmux respawn-pane keeps the same pane_id
         Ok(pane_id.to_string())
     }
 
@@ -1758,8 +1695,6 @@ impl Multiplexer for TmuxBackend {
         .ok()
     }
 
-    // === Text I/O ===
-
     fn send_text_fragment(&self, pane_id: &str, text: &str) -> Result<()> {
         self.tmux_cmd(&["send-keys", "-t", pane_id, "-l", text])
     }
@@ -1795,8 +1730,6 @@ impl Multiplexer for TmuxBackend {
         self.submit_typed(pane_id, prompt)
     }
 
-    // === Shell ===
-
     fn get_default_shell(&self) -> Result<String> {
         self.get_default_shell_internal()
     }
@@ -1805,18 +1738,12 @@ impl Multiplexer for TmuxBackend {
         Ok(Box::new(TmuxHandshake::new(self.socket_path.as_deref())?))
     }
 
-    // === Status ===
-
     fn set_status(&self, pane_id: &str, icon: &str, auto_clear_on_focus: bool) -> Result<()> {
-        // Window-level option for tmux status bar display (shared across panes in a window).
         if let Err(e) = self.tmux_cmd(&["set-option", "-w", "-t", pane_id, "@workmux_status", icon])
         {
             eprintln!("workmux: failed to set window status: {}", e);
         }
 
-        // Pane-level option for per-agent sidebar tracking. Unlike the window option,
-        // this is unique per pane so the sidebar can track individual agent statuses
-        // even when multiple agents share a window.
         let _ = self.tmux_cmd(&[
             "set-option",
             "-p",
@@ -1826,15 +1753,7 @@ impl Multiplexer for TmuxBackend {
             icon,
         ]);
 
-        // Set up hook to auto-clear status when a pane receives focus.
-        // Used for "waiting" and "done" statuses so they clear once the user sees them.
         if auto_clear_on_focus {
-            // The hook body is constant, so it never carries the icon as tmux command
-            // syntax. It compares the window status against a separate pane option
-            // holding the icon that is awaiting acknowledgement. The pane-focus-in hook
-            // fires in the context of the focused pane, so `set-option -up` targets that
-            // specific pane's option, which makes auto-clear work per-agent even with
-            // multiple agents in one window.
             let _ = self.tmux_cmd(&[
                 "set-option",
                 "-p",
@@ -1846,8 +1765,6 @@ impl Multiplexer for TmuxBackend {
             let hook_cmd = auto_clear_status_hook();
             let _ = self.tmux_cmd(&["set-hook", "-w", "-t", pane_id, "pane-focus-in", &hook_cmd]);
 
-            // A status in the focused pane is already acknowledged. Background
-            // panes retain the status until their pane-focus-in hook runs.
             let _ = self.tmux_cmd(&[
                 "if-shell",
                 "-F",
@@ -1857,8 +1774,6 @@ impl Multiplexer for TmuxBackend {
                 &hook_cmd,
             ]);
         } else {
-            // Statuses that are not acknowledged on focus must clear the option, so a
-            // hook left installed by an earlier acknowledgeable status does not match.
             let _ = self.tmux_cmd(&["set-option", "-up", "-t", pane_id, "@workmux_ack_status"]);
         }
 
@@ -1952,8 +1867,6 @@ impl Multiplexer for TmuxBackend {
         self.run_tmux_with_pane_env(&args, env, &tail, "split pane")
     }
 
-    // === State Reconciliation ===
-
     fn instance_id(&self) -> String {
         self.resolve_instance_id()
             .unwrap_or_else(|_| "default".to_string())
@@ -1964,8 +1877,6 @@ impl Multiplexer for TmuxBackend {
             return Ok(socket_path.clone());
         }
 
-        // TMUX env var format: /path/to/socket,pid,session_index
-        // The socket path identifies the server shared by all of its sessions.
         if let Some(socket_path) = std::env::var("TMUX")
             .ok()
             .and_then(|tmux| tmux.split(',').next().map(String::from))
@@ -2005,9 +1916,6 @@ impl Multiplexer for TmuxBackend {
     }
 
     fn server_boot_id(&self) -> Result<Option<String>> {
-        // Server start time plus PID distinguishes rapid restarts while remaining
-        // stable for the server lifetime. Legacy start-time-only IDs require
-        // pane PID validation when merging state from the same start time.
         self.tmux_query(&["display-message", "-p", server_boot_format!()])
             .map(|s| {
                 let trimmed = s.trim().to_string();
@@ -2020,7 +1928,6 @@ impl Multiplexer for TmuxBackend {
     }
 
     fn get_all_live_pane_info(&self) -> Result<std::collections::HashMap<String, LivePaneInfo>> {
-        // Use list-panes -a to query ALL panes across all sessions at once
         let output = self.tmux_query(&["list-panes", "-a", "-F", LIVE_PANE_FORMAT])?;
 
         Ok(parse_live_pane_snapshot_lossy(&output))
@@ -2033,23 +1940,14 @@ impl Multiplexer for TmuxBackend {
         parse_live_pane_snapshot(&output)
     }
 }
-/// A pane is focused when it is selected in a visible, attached session.
 const FOCUSED_PANE_FORMAT: &str = "#{&&:#{pane_active},#{&&:#{window_active},#{session_attached}}}";
 
-/// Build the pane-focus hook that acknowledges a status and refreshes sidebar clients.
-///
-/// The body is a constant. The icon reaches tmux only as an option value, which tmux
-/// does not re-expand as a command, so a hostile icon cannot become tmux command syntax.
 fn auto_clear_status_hook() -> String {
-    // The acknowledgement option is tested for emptiness rather than truth, because
-    // tmux treats the literal "0" as false and that is a usable icon.
     "if-shell -F \"#{&&:#{!=:#{@workmux_ack_status},},#{==:#{@workmux_status},#{@workmux_ack_status}}}\" \"set-option -uw @workmux_status\" ; set-option -up @workmux_pane_status ; set-option -up @workmux_ack_status ; run-shell -b 'kill -USR1 $(tmux show-option -gqv @workmux_sidebar_daemon_pid) 2>/dev/null || true'".to_string()
 }
 
-/// Format string to inject into tmux window-status-format.
 const WORKMUX_STATUS_FORMAT: &str = "#{?@workmux_status, #{@workmux_status},}";
 
-/// Injects workmux status format into an existing format string.
 fn inject_status_format(format: &str) -> String {
     let patterns = ["#{window_flags", "#{?window_flags", "#{F}"];
     let insert_pos = patterns.iter().filter_map(|p| format.find(p)).min();
@@ -2105,7 +2003,6 @@ mod tests {
             .unwrap();
         let backend = TmuxBackend::for_socket(&socket_text);
         let literal = format!("#{{session_name}} #(touch {})", marker.display());
-        // Publish only after printf finishes; redirection creates the file before writing.
         let script = format!(
             "printf %s {} > {} && mv {} {}",
             crate::shell::shell_quote(&literal),
@@ -2612,7 +2509,6 @@ mod tests {
 
     #[test]
     fn test_inject_status_format_preserves_whitespace() {
-        // Leading and trailing spaces from tmux themes must be preserved
         let input = " #I:#W#{window_flags} ";
         let result = inject_status_format(input);
         assert_eq!(
@@ -2623,8 +2519,6 @@ mod tests {
 
     #[test]
     fn test_trim_end_newlines_preserves_spaces() {
-        // Simulates processing tmux show-option output: trailing newlines are
-        // stripped but meaningful whitespace (padding spaces) is kept intact.
         let raw_output = " #I:#W#{window_flags} \n";
         let processed = raw_output.trim_end_matches('\n').to_string();
         assert_eq!(processed, " #I:#W#{window_flags} ");

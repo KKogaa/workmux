@@ -76,7 +76,6 @@ def test_node_hello_reports_protocol_version_and_platform(
     hello = json.loads(result.stdout)
     version = loopback_cli.run("--version").stdout.split()[-1]
     assert hello["protocol"] == 1
-    # --version may add a git describe suffix to the crate version the node reports.
     assert version == hello["version"] or version.startswith(f"{hello['version']}-")
     assert hello["os"] and hello["arch"]
     assert "hello" in hello["capabilities"]
@@ -255,8 +254,6 @@ def test_setup_refuses_binary_replaced_during_setup(
     rebuilt = write_script(tmp_path / "rebuilt", hello_v1.replace("VERSION", "1.0.1"))
     original_pin = dev_pin(first)
     bin_dir = configure_loopback(loopback_cli, first)
-    # setup runs `uname` on the remote after computing the pin and before the
-    # upload; replace the binary there, as `just remote-dev-binary` does.
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
     real_uname = shutil.which("uname")

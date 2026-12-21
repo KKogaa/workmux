@@ -1,5 +1,3 @@
-//! Application state and business logic for the dashboard TUI.
-
 mod agents;
 pub use agents::{PendingApprove, PendingKind, PendingOrchestrator};
 mod appearance;
@@ -98,21 +96,14 @@ fn build_foreman_entries(
         .collect()
 }
 
-/// App state for the TUI
 pub struct App {
-    /// Terminal area used to route mouse coordinates against the rendered frame.
     pub terminal_area: Rect,
-    /// The multiplexer backend
     pub mux: Arc<dyn Multiplexer>,
     pub agents: Vec<AgentPane>,
-    /// Full agent list before name filtering (populated by refresh())
     all_agents: Vec<AgentPane>,
-    /// Orchestrator windows, and their agent rows from before any filtering.
     orchestrator_windows: Vec<grouping::OrchestratorWindow>,
     orchestrator_candidates: Vec<AgentPane>,
-    /// Where the orchestrator groups and headings fall in `agents`.
     pub layout: grouping::Layout,
-    /// Latest live pane snapshot from refresh(), used for backend-direct captures
     live_panes: HashMap<String, LivePaneInfo>,
     pub default_foreman_repo: Option<PathBuf>,
     pub active_foreman_repo: Option<PathBuf>,
@@ -121,173 +112,96 @@ pub struct App {
     pub known_repo_rows: HashMap<PathBuf, ForemanRow>,
     repo_roots: HashMap<PathBuf, PathBuf>,
     pub foreman_panel: Option<ForemanPanel>,
-    /// What the foreman popup runs; tests swap it to avoid tmux and config.
     pub foreman_perform: ForemanPerform,
     pub table_state: TableState,
-    /// Track the selected item by pane_id to preserve selection across reorders
     selected_pane_id: Option<String>,
-    /// The directory from which the dashboard was launched (used to indicate the active worktree).
     pub current_worktree: Option<PathBuf>,
     pub stale_threshold_secs: u64,
-    /// Pane IDs manually marked as sleeping in the current tmux server.
     pub sleeping_pane_ids: HashSet<String>,
     pub config: Config,
     pub should_quit: bool,
     pub sort_mode: SortMode,
-    /// Current view mode (Dashboard or Diff modal)
     pub view_mode: ViewMode,
     pub diff_layout: Option<DiffLayout>,
-    /// Cached preview of the currently selected agent's terminal output
     pub preview: Option<String>,
-    /// Track which pane_id the preview was captured from (to detect selection changes)
     preview_pane_id: Option<String>,
-    /// Last capture of each remote agent no local pane relays, fetched from
-    /// its node in the background.
     remote_previews: HashMap<String, String>,
-    /// When the last remote preview fetch started, and whether it is still
-    /// running.
     remote_preview_fetch: Option<(std::time::Instant, bool)>,
-    /// Input mode: keystrokes are sent directly to the selected agent's pane
     pub input_mode: bool,
-    /// Manual scroll offset for the preview (None = auto-scroll to bottom)
     pub preview_scroll: Option<u16>,
-    /// Number of lines in the current preview content
     pub preview_line_count: u16,
-    /// Height of the preview area (updated during rendering)
     pub preview_height: u16,
-    /// Git status for each worktree path
     pub git_statuses: HashMap<PathBuf, GitStatus>,
-    /// Last time git status was fetched (to throttle background fetches)
     last_git_fetch: std::time::Instant,
-    /// Flag to track if a git fetch is in progress (prevents thread pile-up)
     pub is_git_fetching: Arc<AtomicBool>,
-    /// PR info indexed by canonical common Git directory, then branch name
     pr_statuses: HashMap<PathBuf, HashMap<String, PrSummary>>,
-    /// GitHub check info indexed by canonical common Git directory, then branch name
     check_statuses: HashMap<PathBuf, HashMap<String, CheckSummary>>,
-    /// Last PR fetch time
     last_pr_fetch: std::time::Instant,
-    /// Flag to prevent concurrent PR fetches
     is_pr_fetching: Arc<AtomicBool>,
     pub usage: usage::UsageState,
     pub costs: costs::CostsState,
-    /// Unified event sender (cloned by all background threads)
     pub event_tx: mpsc::Sender<AppEvent>,
     pub(in crate::command::dashboard) broker_connected: bool,
     pending_broker_refreshes: super::events::RefreshBatch,
-    /// Cache of repo roots for agent paths
     main_roots: HashMap<PathBuf, PathBuf>,
-    /// Common Git directory keys for agent paths, separate from checkout roots.
     repo_keys: HashMap<PathBuf, PathBuf>,
-    /// Cached per-project codemaxxing status keyed by project/worktree path.
     codemaxxing_projects: HashMap<PathBuf, bool>,
-    /// Orchestrator window ids that currently have codemaxxing enabled.
     codemaxxing_orchestrators: HashSet<String>,
-    /// Frame counter for spinner animation (increments each tick)
     pub spinner_frame: u8,
-    /// Whether to show the help overlay
     pub show_help: bool,
-    /// Preview pane size as percentage (1-90). Higher = larger preview.
     pub preview_size: u8,
-    /// Color palette based on the configured theme
     pub palette: ThemePalette,
-    /// Current color scheme
     pub scheme: crate::config::ThemeScheme,
-    /// Current theme mode (dark/light)
     pub theme_mode: crate::config::ThemeMode,
-    /// Path to the global config file (for persisting theme and repo focus changes)
     pub(in crate::command::dashboard) config_path: Option<PathBuf>,
-    /// Show only agents from the launch session (`dashboard --session`)
     pub session_only: bool,
-    /// Session name at launch time (for session scope filtering)
     launch_session: Option<String>,
-    /// Whether the filter input is active (accepting keystrokes)
     pub filter_active: bool,
-    /// Text filter for filtering agents by name. Empty string means no filter.
     pub filter_text: String,
-    /// Pane ID awaiting kill confirmation (set when pressing x on a working agent)
     pub pending_kill_pane_id: Option<String>,
     pub pending_approve: Option<PendingApprove>,
     dialog_panes: Vec<String>,
-    /// Which tab is active (Agents or Worktrees)
     pub active_tab: DashboardTab,
-    /// Full worktree list from background fetch (baseline for filtering/sorting)
     all_worktrees: Vec<WorktreeInfo>,
-    /// Filtered and sorted worktree list for display
     pub worktrees: Vec<WorktreeInfo>,
-    /// Table state for the worktree view
     pub worktree_table_state: TableState,
-    /// Track selected worktree by path for stable selection
     selected_worktree_path: Option<PathBuf>,
-    /// Filter text for worktree view (separate from agent filter)
     pub worktree_filter_text: String,
-    /// Whether worktree filter input is active
     pub worktree_filter_active: bool,
-    /// Current sort mode for the worktree list
     pub worktree_sort_mode: WorktreeSortMode,
-    /// Pending worktree removal (shown in confirmation modal)
     pub pending_remove: Option<RemovePlan>,
     pub removals: WorktreeRemovals,
-    /// Pending bulk sweep state (shown in sweep modal)
     pub pending_sweep: Option<SweepState>,
-    /// Pending project picker state (shown in project picker modal)
     pub pending_project_picker: Option<ProjectPicker>,
-    /// Pending base branch picker state (shown in base picker modal)
     pub pending_base_picker: Option<BaseBranchPicker>,
-    /// Pending orchestrator picker state (shown in orchestrator modal)
     pub pending_orchestrator_picker: Option<super::orchestrator_picker::OrchestratorPicker>,
-    /// Running orchestrators offered by `n`
     pub pending_orchestrator_list: Option<super::orchestrator_list::OrchestratorList>,
-    /// Orchestrator to select once it shows up as an agent; any input drops it
     pub pending_orchestrator: Option<PendingOrchestrator>,
-    /// Pending add-worktree modal state
     pub pending_add_worktree: Option<AddWorktreeState>,
-    /// Active sweep progress overlay (blocks input while removing worktrees)
     pub sweep_progress: Option<SweepProgress>,
-    /// Override which repo's worktrees are shown (name, git root path)
     pub worktree_project_override: Option<(String, PathBuf)>,
-    /// Flag to prevent concurrent worktree fetches
     is_worktree_fetching: Arc<AtomicBool>,
-    /// Last time worktree list was fetched
     last_worktree_fetch: std::time::Instant,
-    /// Cached git log preview for selected worktree
     pub worktree_preview: Option<String>,
-    /// Path of the worktree whose preview is cached
     worktree_preview_path: Option<PathBuf>,
-    /// Temporary status message shown in the footer (auto-clears after timeout)
     pub status_message: Option<(String, std::time::Instant)>,
-    /// Whether to show the "New: workmux sidebar" tip in the tab header
     pub show_sidebar_tip: bool,
-    /// Whether the agents footer may show the remote servers tip; it is
-    /// drawn only when the footer has room for it.
     pub show_remote_tip: bool,
-    /// Whether this session has counted a drawn remote servers tip.
     remote_tip_counted: bool,
-    /// Every agent that can be restored, before name filtering.
     all_recoverable: Vec<ResurrectCandidate>,
-    /// Restorable agents shown below the live ones.
     pub recoverable: Vec<ResurrectCandidate>,
     selected_recoverable_key: Option<RecoverableKey>,
     is_resurrect_fetching: Arc<AtomicBool>,
     last_resurrect_fetch: Option<std::time::Instant>,
-    /// Bumped after each restore so older plans are dropped.
     resurrect_generation: u64,
-    /// Batch awaiting confirmation (shown in the resurrect-all modal)
     pub pending_resurrect_all: Option<Vec<ResurrectCandidate>>,
-    /// Active restore overlay (blocks input while restoring)
     pub resurrect_progress: Option<ResurrectProgress>,
-    /// Why the last restore of an item failed.
     pub resurrect_errors: HashMap<RecoverableKey, String>,
-    /// Pane IDs of agents detected as interrupted by the sidebar daemon.
     pub interrupted_pane_ids: std::collections::HashSet<String>,
-    /// Pending command palette state (shown in command palette modal)
     pub pending_command_palette: Option<CommandPaletteState>,
     pub web_panel: Option<super::web_panel::WebPanelModal>,
-    /// Whether the detached web server runs, for the footer
     pub web_running: bool,
-    /// Context actions opened for an agent or worktree row.
     pub pending_row_context: Option<RowContextMenu>,
-    /// Last selected row click used to recognize double-click activation.
     pub last_mouse_row_click: Option<MouseRowClick>,
 }
 
@@ -299,13 +213,8 @@ impl App {
     ) -> Result<Self> {
         let config = Config::load(None)?;
 
-        // Fetch one live pane snapshot up front so backends that derive the
-        // active pane, launch session, and reconciled agents from the same
-        // query avoid repeating it during startup.
         let initial_snapshot = mux.get_all_live_pane_info_with_boot_id(false).ok();
 
-        // Get the active pane's directory to indicate the active worktree.
-        // Try multiplexer first (handles popup case), fall back to current_dir.
         let current_worktree = match &initial_snapshot {
             Some((live_panes, _)) => mux.client_active_pane_path_from(live_panes),
             None => mux.get_client_active_pane_path(),
@@ -313,13 +222,10 @@ impl App {
         .or_else(|_| std::env::current_dir())
         .ok();
 
-        // Preview size: CLI override > tmux saved > config default
-        // Clamp to 10-90 to handle manually corrupted tmux variables
         let preview_size = load_preview_size()
             .unwrap_or_else(|| config.dashboard.preview_size())
             .clamp(10, 90);
 
-        // Determine theme mode: config override or auto-detect from terminal
         let theme_mode = config
             .theme
             .mode
@@ -330,7 +236,6 @@ impl App {
         let scheme = config.theme.scheme;
         let palette = ThemePalette::from_config(&config.theme, theme_mode);
         let config_path = crate::config::global_config_path();
-        // Sort mode: persisted preference > config.yaml default > priority
         let sort_mode = SortMode::load_with_default(
             config
                 .dashboard
@@ -346,7 +251,6 @@ impl App {
         let git_statuses = git::load_status_cache();
         let pr_statuses = crate::github::load_pr_cache();
         let check_statuses = crate::github::load_check_cache();
-        // One feature tip at a time: the remote tip waits for the sidebar tip.
         let show_sidebar_tip = crate::tips::should_show_sidebar_tip();
         let show_remote_tip = !show_sidebar_tip && should_show_remote_tip(mux.as_ref(), &config);
 
@@ -405,12 +309,10 @@ impl App {
             preview_line_count: 0,
             preview_height: 0,
             git_statuses,
-            // Set to past to trigger immediate fetch on first refresh
             last_git_fetch: std::time::Instant::now() - Duration::from_secs(60),
             is_git_fetching: Arc::new(AtomicBool::new(false)),
             pr_statuses,
             check_statuses,
-            // Set to past to trigger immediate fetch on first refresh
             last_pr_fetch: std::time::Instant::now() - PR_FETCH_INTERVAL,
             is_pr_fetching: Arc::new(AtomicBool::new(false)),
             usage: usage::UsageState::detect(),
@@ -455,7 +357,6 @@ impl App {
             pending_add_worktree: None,
             worktree_project_override: None,
             is_worktree_fetching: Arc::new(AtomicBool::new(false)),
-            // Set to past so first switch triggers immediate fetch
             last_worktree_fetch: std::time::Instant::now() - Duration::from_secs(60),
             worktree_preview: None,
             worktree_preview_path: None,
@@ -491,15 +392,12 @@ impl App {
             });
         }
 
-        // Select first item if available
         if !app.agents.is_empty() {
             app.set_selection(Some(0));
         }
 
-        // Initial preview fetch
         app.update_preview();
 
-        // Fetch worktree list early so PR fetching can include worktree repo roots
         app.spawn_worktree_fetch();
         app.spawn_resurrect_fetch(true);
 
@@ -568,7 +466,6 @@ impl App {
         self.refresh_web_state();
         self.refresh_agents_state(snapshot);
 
-        // Trigger background git status fetch every 5 seconds
         if self.last_git_fetch.elapsed() >= Duration::from_secs(5) {
             self.last_git_fetch = std::time::Instant::now();
             self.spawn_git_status_fetch();
@@ -580,12 +477,10 @@ impl App {
             self.maybe_spawn_costs_fetch();
         }
 
-        // Trigger PR fetch every 30 seconds (only update timer if fetch actually started)
         if self.last_pr_fetch.elapsed() >= PR_FETCH_INTERVAL && self.spawn_pr_status_fetch() {
             self.last_pr_fetch = std::time::Instant::now();
         }
 
-        // Trigger background worktree fetch every 5 seconds
         if self.active_tab == DashboardTab::Worktrees
             && self.last_worktree_fetch.elapsed() >= Duration::from_secs(5)
         {
@@ -600,7 +495,6 @@ impl App {
         &mut self,
         snapshot: Option<(HashMap<String, LivePaneInfo>, Option<String>)>,
     ) {
-        // Load agents from StateStore with reconciliation against live pane state
         let now_ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -636,7 +530,6 @@ impl App {
 
         self.dialog_panes = crate::dialog::overlay(&mut self.all_agents, self.mux.as_ref());
 
-        // Load interrupted pane IDs from daemon runtime state
         if let Ok(store) = StateStore::new() {
             let backend = self.mux.name();
             let instance = self.mux.instance_id();
@@ -645,7 +538,6 @@ impl App {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
-            // Ignore stale runtime state (daemon not running for >15s)
             if now.saturating_sub(runtime.updated_ts) <= 15 {
                 self.interrupted_pane_ids = runtime.interrupted_pane_ids;
             } else {
@@ -653,8 +545,6 @@ impl App {
             }
         }
 
-        // Cache repo roots for ALL agents before filtering (project picker needs all projects).
-        // A remote agent's path is not a local checkout.
         for agent in &self.all_agents {
             if let Some(remote) = &agent.remote {
                 self.repo_roots
@@ -672,7 +562,6 @@ impl App {
             .collect();
 
         if !paths_to_resolve.is_empty() {
-            // Resolve repo roots in parallel using threads
             let results: Vec<_> = paths_to_resolve
                 .into_iter()
                 .map(|path| {
@@ -702,18 +591,14 @@ impl App {
         self.prune_idle_orchestrators(now_ts);
         self.refresh_foreman_row();
 
-        // Apply session scope filter after caching repo roots
         if self.session_only {
             agents::retain_session(&mut self.all_agents, self.launch_session.as_deref());
         }
 
-        // Apply name filter, sort, and restore selection
         self.apply_filters();
         self.resolve_pending_orchestrator();
     }
 
-    /// Find the orchestrator windows and keep their rows from `all_agents`, so
-    /// call this before anything narrows that list.
     fn refresh_orchestrators(&mut self) {
         self.orchestrator_windows = grouping::orchestrator_windows(
             &self.live_panes,
@@ -1092,8 +977,6 @@ impl App {
     }
 }
 
-/// Remote agents run in tmux windows on the local machine, so the tip only
-/// shows in a local tmux dashboard.
 fn should_show_remote_tip(mux: &dyn Multiplexer, config: &Config) -> bool {
     mux.name() == "tmux"
         && !crate::remote::node::operation::in_session()

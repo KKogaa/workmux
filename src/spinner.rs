@@ -2,7 +2,6 @@ use anyhow::Result;
 use indicatif::{ProgressBar, ProgressStyle};
 use std::time::Duration;
 
-/// Create a spinner with consistent styling.
 fn create_spinner(msg: &str) -> ProgressBar {
     let pb = ProgressBar::new_spinner();
     pb.enable_steady_tick(Duration::from_millis(120));
@@ -16,7 +15,6 @@ fn create_spinner(msg: &str) -> ProgressBar {
     pb
 }
 
-/// Run an operation with a spinner, showing success/failure.
 pub fn with_spinner<T, F>(msg: &str, op: F) -> Result<T>
 where
     F: FnOnce() -> Result<T>,
@@ -30,21 +28,11 @@ where
     result
 }
 
-/// Run a command with a spinner, streaming its output above the spinner line.
-///
-/// Shows a spinner with the given message while the command runs. Lines from
-/// the command's stdout and stderr are printed above the spinner in real time.
-/// On completion, the spinner shows success/failure.
 #[allow(dead_code)]
 pub fn with_streaming_command(msg: &str, cmd: std::process::Command) -> Result<()> {
     with_streaming_command_formatted(msg, cmd, |line| Some(line.to_string()))
 }
 
-/// Run a command with a spinner, formatting stderr lines through a formatter.
-///
-/// Like `with_streaming_command`, but each stderr line is passed through `stderr_formatter`.
-/// Returning `None` filters the line out; returning `Some(s)` prints `s` above the spinner.
-/// Stdout lines are passed through unchanged.
 pub fn with_streaming_command_formatted(
     msg: &str,
     mut cmd: std::process::Command,
@@ -64,7 +52,6 @@ pub fn with_streaming_command_formatted(
             anyhow::anyhow!("Failed to spawn command: {}", e)
         })?;
 
-    // Stream stdout and stderr in separate threads, printing above the spinner
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let pb_out = pb.clone();

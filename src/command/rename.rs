@@ -5,8 +5,6 @@ use crate::multiplexer::{create_backend, detect_backend};
 use crate::workflow::{self, WorkflowContext};
 
 pub fn run(names: Vec<String>, rename_branch: bool) -> Result<()> {
-    // Capture the caller's CWD before any chdir operations, so we can warn
-    // accurately at the end if it's rooted inside the worktree being moved.
     let original_cwd = std::env::current_dir().ok();
 
     let (old_name, new_name) = match names.len() {
@@ -55,7 +53,6 @@ pub fn run(names: Vec<String>, rename_branch: bool) -> Result<()> {
         println!("✓ Updated {} agent state {}", result.agents_migrated, noun);
     }
 
-    // Warn if the caller's shell is still rooted inside the old (now moved) path.
     if let Some(cwd) = original_cwd
         && cwd.starts_with(&result.old_path)
     {

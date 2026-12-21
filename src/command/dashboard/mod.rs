@@ -1,28 +1,3 @@
-//! Dashboard TUI for monitoring and managing workmux agents.
-//!
-//! This module provides an interactive terminal UI that displays:
-//! - All running agent panes across tmux sessions
-//! - Git status for each worktree
-//! - Agent status (working/waiting/done) with elapsed time
-//! - Live preview of selected agent's terminal output
-//!
-//! # Module Structure
-//!
-//! - `app`: Application state and business logic
-//! - `actions`: Action enum and dispatcher for all dashboard actions
-//! - `agent`: Pure helper functions for agent data extraction
-//! - `ansi`: ANSI escape sequence parsing and stripping
-//! - `diff`: Diff domain types and helper functions
-//! - `keymap`: Key-to-action mapping per context with help text
-//! - `settings`: Tmux-persisted dashboard settings
-//! - `sort`: Sort mode enum and tmux persistence
-//! - `spinner`: Spinner animation constants
-//! - `ui/`: TUI rendering modules
-//!   - `dashboard`: Table, preview, and footer
-//!   - `diff`: Normal diff, patch mode, file list
-//!   - `format`: Git status formatting
-//!   - `help`: Help overlay
-
 mod actions;
 pub mod agent;
 mod ansi;
@@ -79,7 +54,6 @@ use self::mouse::handle_mouse_event;
 use self::spinner::SPINNER_FRAME_COUNT;
 use self::ui::ui;
 
-/// Determine the current keymap context based on app state.
 fn get_context(app: &App) -> Context {
     app.keymap_context()
 }
@@ -141,7 +115,6 @@ impl Drop for TerminalSession {
 const PREVIEW_REFRESH_INTERVAL_NORMAL: Duration = Duration::from_millis(500);
 const PREVIEW_REFRESH_INTERVAL_INPUT: Duration = Duration::from_millis(100);
 
-/// Time until the next enabled timer deadline.
 fn next_timeout(
     tick_rate: Duration,
     since_tick: Duration,
@@ -163,27 +136,20 @@ pub fn run(
 ) -> Result<()> {
     let mux = create_backend(detect_backend());
 
-    // Check if multiplexer is running
     if !mux.is_running().unwrap_or(false) {
         println!("No {} server running.", mux.name());
         return Ok(());
     }
 
-    // Setup terminal
     let mut terminal_session = TerminalSession::start()?;
     let stdout = io::stdout();
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = ratatui::Terminal::new(backend)?;
 
-    // Unified event channel: all background threads and the input thread send here
     let (event_tx, event_rx) = mpsc::channel::<AppEvent>();
 
-    // Create app state before spawning the input thread to avoid a race condition
-    // where stray terminal events (e.g. the Enter key used to launch the command)
-    // get queued and processed before the app is ready.
     let mut app = App::new(mux, session_filter, event_tx.clone())?;
 
-    // CLI preview size overrides config and saved preference if provided
     if let Some(size) = cli_preview_size {
         app.preview_size = size;
     }
@@ -192,17 +158,14 @@ pub fn run(
         app.select_tab(initial_tab);
     }
 
-    // Open diff view for current worktree if requested
-    if open_diff && let Some(ref current_path) = app.current_worktree {
-        // Find the agent matching the current worktree path
-        if let Some(idx) = app.agents.iter().position(|a| &a.path == current_path) {
-            app.table_state.select(Some(idx));
-            app.load_diff(false); // WIP diff (uncommitted changes)
-        }
+    if open_diff
+        && let Some(ref current_path) = app.current_worktree
+        && let Some(idx) = app.agents.iter().position(|a| &a.path == current_path)
+    {
+        app.table_state.select(Some(idx));
+        app.load_diff(false);
     }
 
-    // Discard any terminal events buffered during startup (e.g. the Enter used to
-    // launch the command from the shell). Intentionally discards typeahead.
     while crossterm::event::poll(Duration::ZERO).unwrap_or(false) {
         if crossterm::event::read().is_err() {
             break;
@@ -211,31 +174,25 @@ pub fn run(
 
     let _event_sub = events::spawn_subscriber(app.mux.instance_id(), event_tx.clone());
 
-    // Dedicated input thread: reads crossterm events and forwards them.
-    // Spawned after init + drain so stray keypresses can't trigger actions.
     let input_tx = event_tx;
     std::thread::spawn(move || {
         while let Ok(ev) = event::read() {
             if input_tx.send(AppEvent::Terminal(ev)).is_err() {
-                break; // receiver dropped, app is shutting down
+                break;
             }
         }
     });
 
-    // Main loop
     let tick_rate = Duration::from_millis(250);
     let mut last_tick = std::time::Instant::now();
     let refresh_interval = Duration::from_secs(2);
     let mut last_refresh = std::time::Instant::now();
     let mut last_safety_net_refresh = std::time::Instant::now();
-    // Preview refreshes more frequently than the agent list
-    // Use a faster refresh rate when in input mode for responsive typing feedback
     let mut last_preview_refresh = std::time::Instant::now();
 
     loop {
         terminal.draw(|f| ui(f, &mut app))?;
 
-        // Calculate timeout: wake for the earliest timer deadline
         let current_preview_interval = app.mux.supports_preview().then_some(if app.input_mode {
             PREVIEW_REFRESH_INTERVAL_INPUT
         } else {
@@ -248,12 +205,10 @@ pub fn run(
             last_preview_refresh.elapsed(),
         );
 
-        // Block until an event arrives OR the timeout fires
         match event_rx.recv_timeout(timeout) {
             Ok(event) => {
                 handle_event(&mut app, event, &mut last_preview_refresh);
 
-                // Drain any other pending events to coalesce bursts
                 while let Ok(event) = event_rx.try_recv() {
                     handle_event(&mut app, event, &mut last_preview_refresh);
                 }
@@ -264,7 +219,6 @@ pub fn run(
 
         if last_tick.elapsed() >= tick_rate {
             last_tick = std::time::Instant::now();
-            // Advance spinner animation frame (wrap at frame count to avoid skip artifact)
             app.spinner_frame = (app.spinner_frame + 1) % SPINNER_FRAME_COUNT;
         }
 
@@ -281,8 +235,6 @@ pub fn run(
             last_safety_net_refresh = std::time::Instant::now();
         }
 
-        // Auto-refresh preview more frequently for live updates
-        // Uses faster refresh rate in input mode (set at top of loop)
         if let Some(interval) = current_preview_interval
             && last_preview_refresh.elapsed() >= interval
         {
@@ -295,10 +247,8 @@ pub fn run(
         }
     }
 
-    // Save git status cache before exiting
     git::save_status_cache(&app.git_statuses);
 
-    // Save GitHub status caches before exiting
     github::save_pr_cache(app.pr_statuses());
     github::save_check_cache(app.check_statuses());
 
@@ -307,7 +257,6 @@ pub fn run(
     Ok(())
 }
 
-/// Handle a single AppEvent, dispatching terminal input or applying background data.
 fn handle_event(app: &mut App, event: AppEvent, last_preview_refresh: &mut std::time::Instant) {
     match event {
         AppEvent::Terminal(terminal_event) => {
@@ -317,13 +266,11 @@ fn handle_event(app: &mut App, event: AppEvent, last_preview_refresh: &mut std::
     }
 }
 
-/// Handle a crossterm terminal event (key press, mouse scroll, etc.)
 fn handle_terminal_event(
     app: &mut App,
     event: Event,
     last_preview_refresh: &mut std::time::Instant,
 ) {
-    // Sweep or restore in progress - block all input except Ctrl+C until complete
     if app.sweep_progress.is_some() || app.resurrect_progress.is_some() {
         if let Event::Key(key) = &event
             && key.kind == KeyEventKind::Press
@@ -337,7 +284,6 @@ fn handle_terminal_event(
         return;
     }
 
-    // Input mode must not switch on once the user has moved on to something else.
     if matches!(
         &event,
         Event::Key(crossterm::event::KeyEvent {
@@ -354,7 +300,6 @@ fn handle_terminal_event(
         app.pending_orchestrator = None;
     }
 
-    // Mouse input is routed against the most recently rendered frame.
     if let Event::Mouse(mouse) = event {
         if handle_mouse_event(app, mouse) {
             *last_preview_refresh = std::time::Instant::now();
@@ -371,13 +316,11 @@ fn handle_terminal_event(
         return;
     }
 
-    // Handle key events
     let Event::Key(key) = event else { return };
     if key.kind != KeyEventKind::Press {
         return;
     }
 
-    // Help overlay handling - close on any key if open
     if app.show_help {
         app.show_help = false;
         return;
@@ -420,7 +363,6 @@ fn handle_terminal_event(
         return;
     }
 
-    // Kill confirmation popup - y confirms, anything else cancels
     if app.pending_kill_pane_id.is_some() {
         if key.code == crossterm::event::KeyCode::Char('y') {
             app.confirm_kill();
@@ -430,7 +372,6 @@ fn handle_terminal_event(
         return;
     }
 
-    // Approve confirmation popup - y confirms, anything else cancels
     if app.pending_approve.is_some() {
         if key.code == crossterm::event::KeyCode::Char('y') {
             app.confirm_approve();
@@ -445,18 +386,17 @@ fn handle_terminal_event(
             crossterm::event::KeyCode::Char('y') | crossterm::event::KeyCode::Enter => {
                 app.confirm_resurrect_all()
             }
-            _ => app.pending_resurrect_all = None, // n, Esc, or any other key cancels
+            _ => app.pending_resurrect_all = None,
         }
         return;
     }
 
-    // Remove worktree confirmation modal
     if app.pending_remove.is_some() {
         match key.code {
             crossterm::event::KeyCode::Char('y') => app.confirm_remove(),
             crossterm::event::KeyCode::Char('k') => app.toggle_remove_keep_branch(),
             crossterm::event::KeyCode::Char('f') => app.arm_remove_force(),
-            _ => app.pending_remove = None, // n, Esc, or any other key cancels
+            _ => app.pending_remove = None,
         }
         return;
     }
@@ -466,13 +406,11 @@ fn handle_terminal_event(
         return;
     }
 
-    // Orchestrator picker modal
     if app.pending_orchestrator_picker.is_some() {
         app.handle_orchestrator_picker_key(key);
         return;
     }
 
-    // Base branch picker modal
     if app.pending_base_picker.is_some() {
         match key.code {
             crossterm::event::KeyCode::Char('j') | crossterm::event::KeyCode::Down => {
@@ -490,7 +428,6 @@ fn handle_terminal_event(
         return;
     }
 
-    // Project picker modal
     if app.pending_project_picker.is_some() {
         match key.code {
             crossterm::event::KeyCode::Char('j') | crossterm::event::KeyCode::Down => {
@@ -518,7 +455,6 @@ fn handle_terminal_event(
         return;
     }
 
-    // Command palette modal
     if app.pending_command_palette.is_some() {
         match key.code {
             crossterm::event::KeyCode::Esc => app.pending_command_palette = None,
@@ -601,10 +537,8 @@ fn handle_terminal_event(
         return;
     }
 
-    // Add worktree modal
     if let Some(ref state) = app.pending_add_worktree {
         if state.editing_base {
-            // Base branch editing mode
             match key.code {
                 crossterm::event::KeyCode::Tab => app.add_worktree_base_tab_complete(),
                 crossterm::event::KeyCode::Enter => app.add_worktree_toggle_base(),
@@ -635,7 +569,6 @@ fn handle_terminal_event(
                 _ => {}
             }
         } else {
-            // Main picker mode
             match key.code {
                 crossterm::event::KeyCode::Down => app.add_worktree_down(),
                 crossterm::event::KeyCode::Up => app.add_worktree_up(),
@@ -678,7 +611,6 @@ fn handle_terminal_event(
         return;
     }
 
-    // Sweep modal
     if app.pending_sweep.is_some() {
         match key.code {
             crossterm::event::KeyCode::Char(' ') => app.sweep_toggle(),
@@ -687,15 +619,13 @@ fn handle_terminal_event(
             }
             crossterm::event::KeyCode::Char('k') | crossterm::event::KeyCode::Up => app.sweep_up(),
             crossterm::event::KeyCode::Enter => app.confirm_sweep(),
-            _ => app.pending_sweep = None, // Esc or any other key cancels
+            _ => app.pending_sweep = None,
         }
         return;
     }
 
-    // Get current context and map key to action
     let ctx = get_context(app);
 
-    // Special case: EnterPatchMode only works in WIP diff view (not branch diff)
     if ctx == Context::DiffNormal
         && let ViewMode::Diff(ref diff) = app.view_mode
         && diff.is_branch_diff

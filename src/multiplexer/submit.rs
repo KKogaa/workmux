@@ -1,6 +1,3 @@
-//! Submitting a typed prompt: an agent's TUI can swallow the Enter that
-//! arrives while it is still taking in the text, leaving it in the input box.
-
 use std::time::Duration;
 
 use anyhow::Result;
@@ -8,16 +5,11 @@ use anyhow::Result;
 use crate::agent_error::{AgentError, AgentErrorKind};
 use crate::turn_end::input_box;
 
-/// Pause between typing or pasting a prompt and the Enter that submits it.
 pub const SUBMIT_DELAY: Duration = Duration::from_millis(200);
-/// How long the TUI gets to redraw before the input box is checked.
 const REDRAW_DELAY: Duration = Duration::from_millis(300);
 const ENTER_RETRIES: usize = 2;
-/// How much of the prompt's last line must show at the end of the input box.
 const TAIL_CHARS: usize = 40;
 
-/// Press Enter until the input box no longer holds `content`. A screen
-/// without a recognizable box gets one Enter: a retry could answer a dialog.
 pub fn enter_until_submitted(
     content: &str,
     mut press_enter: impl FnMut() -> Result<()>,
@@ -38,13 +30,10 @@ pub fn enter_until_submitted(
     ))
 }
 
-/// Whether the input box on `screen` still ends with `content`, or with the
-/// placeholder a TUI shows for a long paste.
 fn holds_unsubmitted(screen: &str, content: &str) -> bool {
     let Some(typed) = input_box(screen) else {
         return false;
     };
-    // Wrapping adds line breaks and indentation, so compare without spaces.
     let typed = without_spaces(&typed);
     if typed.contains("[Pastedtext#") {
         return true;
@@ -112,8 +101,6 @@ mod tests {
         assert!(!holds_unsubmitted("$ echo hi", "echo hi"));
     }
 
-    /// Run a submit against a TUI that swallows the first `swallowed` Enters,
-    /// returning how many were pressed and whether it succeeded.
     fn enters_pressed(swallowed: usize) -> (usize, bool) {
         let pressed = Cell::new(0);
         let result = enter_until_submitted(

@@ -1,11 +1,3 @@
-//! `node provision-workspace`.
-//!
-//! Without a payload the verb only claims the workspace and prepares the
-//! project repository, so the laptop can push the base commit. With one it
-//! creates the worktree and provisions it step by step; every step is
-//! recorded as it completes, so a retry with the same workspace id resumes
-//! where the previous call stopped.
-
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
@@ -26,7 +18,6 @@ use crate::remote::transfer;
 
 const DOCKER_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Branch the node repository's own (never used) checkout is on.
 const UNBORN_BRANCH: &str = "workmux-node-unborn";
 
 pub fn provision(root: &NodeRoot, request: ProvisionRequest) -> Result<ProvisionResponse> {
@@ -81,8 +72,6 @@ fn response(workspace: &Workspace, has_base: bool) -> ProvisionResponse {
     }
 }
 
-/// Record a new workspace after checking the runtime and that no other
-/// workspace of the project uses its handle or branch.
 pub(super) fn claim(
     root: &NodeRoot,
     identity: &WorkspaceIdentity,
@@ -180,8 +169,6 @@ pub(super) fn provision_worktree(
         root.save(workspace)?;
     }
 
-    // Each attempt brings the laptop's current config, so a resumed call
-    // runs with what the user fixed and the laptop lays out the same panes.
     let config_path = root.config_path(&ws_id);
     crate::frozen_config::write_document(&config_path, &payload.config)?;
     super::secrets::save_workspace(root, &ws_id, &payload.secrets)?;
@@ -192,8 +179,6 @@ pub(super) fn provision_worktree(
     let rel_dir = location
         .map(|location| location.rel_dir)
         .unwrap_or_default();
-    // A spawned workspace checks out a commit a remote agent made, which
-    // may hold symlinks aimed at paths outside the worktree.
     if workspace.origin.is_some() {
         refuse_symlinks(workspace, &rel_dir, &payload)?;
     }
@@ -256,9 +241,6 @@ pub(super) fn provision_worktree(
     root.save(workspace)
 }
 
-/// What the laptop sent for `remote_files`, kept so workspaces a remote agent
-/// spawns from this one get the same files without reading the agent's
-/// worktree.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct FileRecipe {
     pub copies: Vec<FileEntry>,
@@ -281,8 +263,6 @@ fn save_recipe(root: &NodeRoot, ws_id: &str, payload: &ProvisionPayload) -> Resu
     Ok(())
 }
 
-/// The recipe workspace `ws_id` was provisioned with, if it ran file
-/// operations.
 pub(super) fn load_recipe(
     root: &NodeRoot,
     ws_id: &str,
@@ -299,10 +279,6 @@ pub(super) fn load_recipe(
     Ok(Some((recipe, stage)))
 }
 
-/// Refuse to provision when a path the node writes into the worktree goes
-/// through a symlink: the config directory, the prompt file and the
-/// destinations of `remote_files.symlink`. `remote_files.copy` results are confined by
-/// [`write_entries`].
 fn refuse_symlinks(
     workspace: &Workspace,
     rel_dir: &Path,
@@ -345,7 +321,6 @@ fn refuse_symlinks(
     Ok(())
 }
 
-/// Check out the workspace branch, adopting what an interrupted call left.
 fn create_worktree(workspace: &Workspace) -> Result<()> {
     let repo = &workspace.repo_path;
     let path = &workspace.worktree_path;
@@ -411,8 +386,6 @@ fn create_worktree(workspace: &Workspace) -> Result<()> {
     Ok(())
 }
 
-/// The branch ref checked out at `path` when git has it registered as a
-/// worktree (`Some(None)` for a detached one).
 fn registered_branch(repo: &Path, path: &Path) -> Result<Option<Option<String>>> {
     let listing = git(repo, &["worktree", "list", "--porcelain"])?;
     let wanted = crate::util::canon_or_self(path);
@@ -434,8 +407,6 @@ fn registered_branch(repo: &Path, path: &Path) -> Result<Option<Option<String>>>
     Ok(None)
 }
 
-/// Write `remote_files.copy` results into the worktree, seed missing symlink
-/// sources into the project directory, then link them.
 fn apply_files(workspace: &Workspace, seed_root: &Path, payload: &ProvisionPayload) -> Result<()> {
     let destination = workspace.working_dir().to_path_buf();
     write_entries(&destination, &payload.copies).context("Failed to copy files")?;
@@ -452,8 +423,6 @@ fn apply_files(workspace: &Workspace, seed_root: &Path, payload: &ProvisionPaylo
         .context("Failed to create symlinks")
 }
 
-/// Make git on the node ignore the transferred paths the laptop ignores, so
-/// they never look like unsaved work or get committed by an agent.
 fn exclude_ignored(workspace: &Workspace, ignored: &[String]) -> Result<()> {
     let worktree = &workspace.worktree_path;
     let mut paths = Vec::new();
@@ -496,8 +465,6 @@ fn exclude_ignored(workspace: &Workspace, ignored: &[String]) -> Result<()> {
         .with_context(|| format!("Failed to write {}", exclude.display()))
 }
 
-/// Match seed installation's first-copy-wins rule without following a leaf
-/// symlink. Ancestors must stay inside the project, even for missing paths.
 fn seed_exists(root: &Path, name: &str) -> Result<bool> {
     let relative = safe_relative(name)?;
     let canonical_root = root.canonicalize()?;
@@ -519,10 +486,6 @@ fn seed_exists(root: &Path, name: &str) -> Result<bool> {
     Ok(false)
 }
 
-/// Write `entries` under `root` where nothing exists yet; an existing entry
-/// is kept along with everything below it. New entries are built in a
-/// staging directory and renamed into place whole, so an interrupted call
-/// leaves no partial tree for a retry to keep.
 fn seed_entries(root: &Path, entries: &[FileEntry]) -> Result<()> {
     let mut missing = Vec::new();
     let mut kept = Vec::new();
@@ -565,7 +528,6 @@ fn seed_entries(root: &Path, entries: &[FileEntry]) -> Result<()> {
     Ok(())
 }
 
-/// Create the parent of `path`, refusing one that resolves outside `root`.
 fn create_parent_within(root: &Path, path: &Path, name: &str) -> Result<()> {
     let Some(parent) = path.parent() else {
         return Ok(());
@@ -580,7 +542,6 @@ fn create_parent_within(root: &Path, path: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Write `entries` under `root`, replacing what is there.
 fn write_entries<'a>(root: &Path, entries: impl IntoIterator<Item = &'a FileEntry>) -> Result<()> {
     for entry in entries {
         let relative = safe_relative(&entry.path)?;
@@ -626,8 +587,6 @@ pub(crate) fn safe_relative(path: &str) -> Result<PathBuf> {
     Ok(relative)
 }
 
-/// Run the `post_create` hooks that have not finished yet. A hook is
-/// recorded before it starts, so one that was cut off runs again.
 fn run_hooks(root: &NodeRoot, workspace: &mut Workspace, config: &Config) -> Result<()> {
     let hooks = config.post_create.clone().unwrap_or_default();
     if workspace.progress.hooks_done >= hooks.len() {

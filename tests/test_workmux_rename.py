@@ -31,7 +31,6 @@ def test_rename_renames_worktree_dir_and_tmux_window(
     write_workmux_config(mux_repo_path)
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch)
 
-    # Sanity: old dir + old window exist.
     old_path = get_worktree_path(mux_repo_path, old_handle)
     new_path = old_path.parent / new_handle
     assert old_path.exists()
@@ -42,16 +41,13 @@ def test_rename_renames_worktree_dir_and_tmux_window(
         env, workmux_exe_path, mux_repo_path, f"rename {old_handle} {new_handle}"
     )
 
-    # Worktree dir renamed.
     assert not old_path.exists()
     assert new_path.exists()
 
-    # tmux window renamed.
     windows = env.list_windows()
     assert get_window_name(old_handle) not in windows
     assert f"{DEFAULT_WINDOW_PREFIX}{new_handle}" in windows
 
-    # Branch unchanged (we didn't pass --branch).
     branches = _git(mux_repo_path, "branch", "--list")
     assert branch in branches
     assert new_handle not in branches.replace(branch, "")
@@ -79,7 +75,6 @@ def test_rename_with_branch_also_renames_branch(
     assert branch not in branches.split()
     assert new_handle in branches
 
-    # The worktree path checkout is the new branch.
     checkout = _git(
         mux_repo_path.parent / f"{mux_repo_path.name}__worktrees" / new_handle,
         "rev-parse",
@@ -116,7 +111,6 @@ def test_rename_rejects_main_worktree(
     env = mux_server
 
     write_workmux_config(mux_repo_path)
-    # mux_repo_path is the main worktree; its handle is the dir basename.
     main_handle = mux_repo_path.name
 
     result = run_workmux_command(
@@ -126,8 +120,6 @@ def test_rename_rejects_main_worktree(
         f"rename {main_handle} whatever",
         expect_fail=True,
     )
-    # Could fail with either "main worktree" or "not found" depending on
-    # how the main worktree is registered vs lookup.
     stderr = result.stderr + result.stdout
     assert "main worktree" in stderr or "not found" in stderr
 
@@ -169,14 +161,12 @@ def test_rename_accepts_branch_name_as_target(
     """
     env = mux_server
     branch = "feature/with-slash"
-    # With default naming (Full), handle slugifies to "feature-with-slash".
     old_handle = "feature-with-slash"
     new_handle = "feature-renamed"
 
     write_workmux_config(mux_repo_path)
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch)
 
-    # Verify the handle-keyed metadata exists before rename.
     old_mode = _git(
         mux_repo_path,
         "config",
@@ -186,12 +176,10 @@ def test_rename_accepts_branch_name_as_target(
     )
     assert old_mode in ("window", "session")
 
-    # Pass the BRANCH name (not the handle) as the rename target.
     run_workmux_command(
         env, workmux_exe_path, mux_repo_path, f"rename {branch} {new_handle}"
     )
 
-    # Metadata should have migrated to the new handle-keyed section.
     new_mode = _git(
         mux_repo_path,
         "config",
@@ -201,7 +189,6 @@ def test_rename_accepts_branch_name_as_target(
     )
     assert new_mode == old_mode
 
-    # Old metadata section is gone.
     probe = subprocess.run(
         [
             "git",
@@ -228,7 +215,6 @@ def test_rename_migrates_worktree_metadata(
     write_workmux_config(mux_repo_path)
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch)
 
-    # Old metadata should exist.
     old_mode = _git(
         mux_repo_path,
         "config",
@@ -242,7 +228,6 @@ def test_rename_migrates_worktree_metadata(
         env, workmux_exe_path, mux_repo_path, f"rename {branch} {new_handle}"
     )
 
-    # New metadata exists, old metadata is gone.
     new_mode = _git(
         mux_repo_path,
         "config",
@@ -252,7 +237,6 @@ def test_rename_migrates_worktree_metadata(
     )
     assert new_mode == old_mode
 
-    # Old key should no longer exist (git config exits 1 if unset).
     probe = subprocess.run(
         [
             "git",

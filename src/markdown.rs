@@ -4,7 +4,6 @@ use std::io::{IsTerminal, Write};
 use std::process::{Command, Stdio};
 use textwrap::{Options as WrapOptions, wrap};
 
-/// Represents a segment of text with optional styling
 #[derive(Clone)]
 struct StyledSegment {
     text: String,
@@ -26,7 +25,6 @@ impl StyledSegment {
     }
 }
 
-/// Buffer for collecting content that will be wrapped together
 struct TextBuffer {
     segments: Vec<StyledSegment>,
     bold: bool,
@@ -84,7 +82,6 @@ impl TextBuffer {
         self.segments.is_empty() || self.segments.iter().all(|s| s.text.trim().is_empty())
     }
 
-    /// Get plain text for wrapping calculation
     fn plain_text(&self) -> String {
         self.segments
             .iter()
@@ -98,7 +95,6 @@ impl TextBuffer {
             .collect()
     }
 
-    /// Render with styles applied
     fn render(&self, styles: &Styles) -> String {
         self.segments
             .iter()
@@ -155,7 +151,6 @@ impl Default for Styles {
     }
 }
 
-/// Wrap text while preserving ANSI codes
 fn wrap_styled_text(text: &str, width: usize, subsequent_indent: &str) -> Vec<String> {
     let opts = WrapOptions::new(width).subsequent_indent(subsequent_indent);
     wrap(text, opts)
@@ -164,7 +159,6 @@ fn wrap_styled_text(text: &str, width: usize, subsequent_indent: &str) -> Vec<St
         .collect()
 }
 
-/// Render markdown to terminal-formatted text
 pub fn render(input: &str) -> String {
     let mut output = String::new();
     let term_width = Term::stdout().size().1 as usize;
@@ -173,20 +167,17 @@ pub fn render(input: &str) -> String {
     let parser = Parser::new_ext(input, Options::all());
     let styles = Styles::default();
 
-    // State
     let mut text_buf = TextBuffer::new();
     let mut list_item_lines: Vec<String> = Vec::new();
     let mut list_depth: usize = 0;
     let mut in_code_block = false;
     let mut heading_level = 0;
 
-    // Table state
     let mut in_table = false;
     let mut table_rows: Vec<Vec<String>> = Vec::new();
     let mut current_row: Vec<String> = Vec::new();
     let mut cell_buf = String::new();
 
-    // Helper to flush text buffer to output or list
     let flush_text = |buf: &mut TextBuffer,
                       output: &mut String,
                       list_lines: &mut Vec<String>,
@@ -230,7 +221,6 @@ pub fn render(input: &str) -> String {
 
     for event in parser {
         match event {
-            // === Table handling ===
             Event::Start(Tag::Table(_)) => {
                 in_table = true;
                 table_rows.clear();
@@ -255,7 +245,6 @@ pub fn render(input: &str) -> String {
                 cell_buf.clear();
             }
 
-            // === Headings ===
             Event::Start(Tag::Heading { level, .. }) => {
                 heading_level = match level {
                     HeadingLevel::H1 => 1,
@@ -279,7 +268,6 @@ pub fn render(input: &str) -> String {
                 text_buf.clear();
             }
 
-            // === Paragraphs ===
             Event::Start(Tag::Paragraph) => {}
             Event::End(TagEnd::Paragraph) => {
                 flush_text(
@@ -295,7 +283,6 @@ pub fn render(input: &str) -> String {
                 }
             }
 
-            // === Code blocks ===
             Event::Start(Tag::CodeBlock(_)) => {
                 flush_text(
                     &mut text_buf,
@@ -314,7 +301,6 @@ pub fn render(input: &str) -> String {
                 }
             }
 
-            // === Lists ===
             Event::Start(Tag::List(_)) => {
                 list_depth += 1;
             }
@@ -356,7 +342,6 @@ pub fn render(input: &str) -> String {
                 list_item_lines.clear();
             }
 
-            // === Inline styles ===
             Event::Start(Tag::Strong) => {
                 text_buf.bold = true;
             }
@@ -378,7 +363,6 @@ pub fn render(input: &str) -> String {
                 }
             }
 
-            // === Content ===
             Event::Code(text) => {
                 if in_table {
                     cell_buf.push_str(&format!("`{text}`"));
@@ -442,7 +426,6 @@ pub fn render(input: &str) -> String {
         &styles,
     );
 
-    // Clean up excessive newlines
     let mut result = String::new();
     let mut newline_count = 0;
     for c in output.chars() {
@@ -527,7 +510,6 @@ fn render_table(rows: &[Vec<String>], output: &mut String, max_width: usize, sty
     output.push('\n');
 }
 
-/// Display markdown content with pager when in a terminal, or raw when piped
 pub fn display(content: &str, raw: &str) {
     if !std::io::stdout().is_terminal() {
         print!("{raw}");

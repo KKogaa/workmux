@@ -136,7 +136,6 @@ class TestGlobalPlaceholderFiles:
         env = mux_server
         branch_name = "feature-global-files"
 
-        # Create files/directories that will be copied or symlinked.
         repo_builder.with_files(
             {
                 "global.env": "GLOBAL",
@@ -309,23 +308,16 @@ class TestGlobalAgentDefault:
         branch_name = "feature-global-agent-default"
         window_name = get_window_name(branch_name)
 
-        # Ensure CLAUDE.md does not exist so we isolate the global agent config behavior
         assert not (mux_repo_path / "CLAUDE.md").exists()
 
-        # Use absolute path for output to avoid cwd/shell-init races
         agent_output = env.tmp_path / "global_agent_ran.txt"
 
-        # Install fake agent; use absolute path for both agent command and output
-        # to avoid PATH resolution issues when the login shell re-initializes PATH
         agent_path = fake_agent_installer.install(
             "global_agent",
             f"#!/bin/sh\necho ran > {agent_output}\n",
         )
 
-        # Write global config with absolute agent path but NO explicit panes
         write_global_workmux_config(env, agent=str(agent_path))
-
-        # Do NOT write project-level .workmux.yaml
 
         worktree_path = add_branch_and_get_worktree(
             env, workmux_exe_path, mux_repo_path, branch_name
@@ -383,22 +375,17 @@ class TestBaseBranchConfig:
         new_branch = "feature-from-config-base"
         commit_msg = "Commit on config base"
 
-        # Create a branch with a unique commit
         env.run_command(["git", "checkout", "-b", base_branch], cwd=mux_repo_path)
         create_commit(env, mux_repo_path, commit_msg)
 
-        # Go back to main so the current branch is NOT the base
         env.run_command(["git", "checkout", "main"], cwd=mux_repo_path)
 
-        # Write config with base_branch pointing to our branch
         write_workmux_config(mux_repo_path, base_branch=base_branch)
 
-        # Add without --base; config should kick in
         worktree_path = add_branch_and_get_worktree(
             env, workmux_exe_path, mux_repo_path, new_branch
         )
 
-        # The new worktree should have the commit from the configured base branch
         expected_file = file_for_commit(worktree_path, commit_msg)
         assert expected_file.exists()
 
@@ -689,19 +676,15 @@ class TestBaseBranchConfig:
         config_commit = "Commit on config base branch"
         cli_commit = "Commit on cli base branch"
 
-        # Create the config base branch with a commit
         env.run_command(["git", "checkout", "-b", config_base], cwd=mux_repo_path)
         create_commit(env, mux_repo_path, config_commit)
 
-        # Create the CLI base branch with a different commit
         env.run_command(["git", "checkout", "main"], cwd=mux_repo_path)
         env.run_command(["git", "checkout", "-b", cli_base], cwd=mux_repo_path)
         create_commit(env, mux_repo_path, cli_commit)
 
-        # Go back to main
         env.run_command(["git", "checkout", "main"], cwd=mux_repo_path)
 
-        # Config points to config_base, but we pass --base cli_base
         write_workmux_config(mux_repo_path, base_branch=config_base)
 
         worktree_path = add_branch_and_get_worktree(
@@ -712,7 +695,6 @@ class TestBaseBranchConfig:
             extra_args=f"--base {cli_base}",
         )
 
-        # Should have the CLI base commit, not the config base commit
         assert file_for_commit(worktree_path, cli_commit).exists()
         assert not file_for_commit(worktree_path, config_commit).exists()
 
@@ -731,10 +713,8 @@ class TestConfigOverride:
         branch_name = "feature-config-override"
         override_prefix = "override-"
 
-        # Write the default project config with a different prefix
         write_workmux_config(mux_repo_path, window_prefix="default-")
 
-        # Write an alternate config file
         alt_config = mux_repo_path / ".workmux.alt.yaml"
         alt_config.write_text(f"window_prefix: {override_prefix}\nnerdfont: false\n")
 
@@ -749,7 +729,6 @@ class TestConfigOverride:
         override_window = f"{override_prefix}{branch_name}"
         assert_window_exists(env, override_window)
 
-        # The default prefix should NOT have been used
         existing_windows = env.list_windows()
         assert f"default-{branch_name}" not in existing_windows
 
@@ -814,7 +793,6 @@ class TestConfigOverride:
 
         write_global_workmux_config(env, post_create=[f"touch {global_hook}"])
 
-        # Alternate config only overrides window_prefix, not post_create
         alt_config = mux_repo_path / ".workmux.merge.yaml"
         alt_config.write_text(f"window_prefix: {override_prefix}\nnerdfont: false\n")
 
@@ -826,10 +804,8 @@ class TestConfigOverride:
             extra_args=f"--config {alt_config}",
         )
 
-        # Global post_create should still have run
         assert (worktree_path / global_hook).exists()
 
-        # Override prefix should have been used
         assert_window_exists(env, f"{override_prefix}{branch_name}")
 
 
@@ -847,9 +823,6 @@ class TestWorktreeDirPlaceholders:
         env = mux_server
         branch_name = "feature-placeholder"
 
-        # Write directly to the global config: the existing helper does not
-        # accept `worktree_dir`, but we want to exercise the actual user flow
-        # of setting this once globally.
         global_config_dir = env.home_path / ".config" / "workmux"
         global_config_dir.mkdir(parents=True, exist_ok=True)
         (global_config_dir / "config.yaml").write_text(

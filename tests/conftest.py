@@ -19,11 +19,6 @@ import yaml
 from .support.executable import SCRIPT_RUNNER, install_script
 
 
-# =============================================================================
-# Shell Testing Configuration
-# =============================================================================
-
-# Shell names to test - paths are discovered dynamically via shutil.which()
 SHELL_NAMES = ["bash", "zsh", "fish", "nu"]
 
 
@@ -97,7 +92,6 @@ class ShellCommands:
             case "fish":
                 return f"alias {name} '{command}'"
             case "nu":
-                # Use ^ to call external command, avoiding infinite recursion
                 return f"alias {name} = ^{command}"
             case _:
                 return f"alias {name}='{command}'"
@@ -121,37 +115,14 @@ def get_shells_to_test() -> list[str]:
     Uses shutil.which() to discover actual shell paths rather than hardcoding,
     ensuring portability across different systems (Linux, macOS, Homebrew, etc.).
     """
-    # Test a specific shell
     if specific_shell := os.environ.get("TEST_SHELL"):
         path = shutil.which(specific_shell)
         if path:
             return [path]
         raise ValueError(f"Shell '{specific_shell}' not found")
 
-    # Default: test all installed shells
     shells = [p for p in (shutil.which(name) for name in SHELL_NAMES) if p]
     return shells if shells else ["/bin/sh"]
-
-
-# =============================================================================
-# Backend Selection for Tests
-# =============================================================================
-#
-# By default, tests run against tmux only (for CI compatibility).
-# To run tests against WezTerm:
-#   pytest --backend=wezterm tests/
-#   WORKMUX_TEST_BACKEND=wezterm pytest tests/
-#
-# To run against both backends:
-#   pytest --backend=tmux,wezterm tests/
-#
-# Tests automatically skip if the required backend is not installed.
-# =============================================================================
-
-
-# =============================================================================
-# Multiplexer Environment Abstraction
-# =============================================================================
 
 
 class MuxEnvironment(ABC):
@@ -164,17 +135,12 @@ class MuxEnvironment(ABC):
 
     def __init__(self, tmp_path: Path):
         self.tmp_path = tmp_path
-        self._scripts_dir: Optional[Path] = None  # Lazily created by get_scripts_dir()
+        self._scripts_dir: Optional[Path] = None
 
-        # Create isolated home directory
         self.home_path = self.tmp_path / "test_home"
         self.home_path.mkdir()
 
-        # Create a shared fake-bin directory for test agent scripts.
-        # Write base RC files for every supported shell that prepend this
         # directory to PATH.  This survives macOS path_helper reordering
-        # in login shells, which would otherwise push the fake dir to the
-        # end of PATH and let a real installed agent win.
         self.fake_bin_dir = self.tmp_path / "fake-bin"
         self.fake_bin_dir.mkdir()
         for shell_name in SHELL_NAMES:
@@ -183,17 +149,13 @@ class MuxEnvironment(ABC):
             rc_path.parent.mkdir(parents=True, exist_ok=True)
             rc_path.write_text(sc.prepend_path(str(self.fake_bin_dir)) + "\n")
 
-        # Base environment setup
         self.env = os.environ.copy()
         self.env["PATH"] = f"{self.fake_bin_dir}:{self.env.get('PATH', '')}"
         self.env["TMPDIR"] = str(self.tmp_path)
         self.env["HOME"] = str(self.home_path)
-        # Explicitly set XDG_STATE_HOME to ensure state files are isolated
-        # (config uses $HOME/.config/ directly, so HOME isolation handles that)
         self.env["XDG_STATE_HOME"] = str(self.home_path / ".local" / "state")
         self.env["XDG_CONFIG_HOME"] = str(self.home_path / ".config")
 
-        # Create fake git editor
         fake_editor_script = self.home_path / "fake_git_editor.sh"
         fake_editor_script.write_text(
             "#!/bin/sh\n"
@@ -327,9 +289,6 @@ class MuxEnvironment(ABC):
         """
         pass
 
-    # Whether switching to a new session fails in the test environment. tmux
-    # has no attached client to switch, so `open` exits non-zero after the
-    # session is created. Rex treats the switch as best effort.
     session_switch_fails = True
 
     def list_sessions(self) -> list[str]:
@@ -363,7 +322,6 @@ class TmuxEnvironment(MuxEnvironment):
     def __init__(self, tmp_path: Path):
         super().__init__(tmp_path)
 
-        # Use short socket path to avoid macOS length limits
         tmp_file = tempfile.NamedTemporaryFile(
             prefix="tmux_", suffix=".sock", delete=False
         )
@@ -371,7 +329,6 @@ class TmuxEnvironment(MuxEnvironment):
         tmp_file.close()
         self.socket_path.unlink()
 
-        # Ensure we don't accidentally target user's tmux or WezTerm
         self.env.pop("TMUX", None)
         self.env.pop("TMUX_PANE", None)
         self.env.pop("WEZTERM_PANE", None)
@@ -401,7 +358,6 @@ class TmuxEnvironment(MuxEnvironment):
         base_cmd = ["tmux", "-S", str(self.socket_path)]
         return self.run_command(base_cmd + args, check=check)
 
-    # Alias for backward compatibility with existing tests
     def tmux(self, args: list[str], check: bool = True):
         """Alias for mux_command (backward compatibility)."""
         return self.mux_command(args, check=check)
@@ -525,7 +481,6 @@ class WezTermEnvironment(MuxEnvironment):
         self.workspace_name = f"workmux_test_{uuid.uuid4().hex[:8]}"
         self._created_pane_ids: list[str] = []
 
-        # Remove TMUX env var to ensure we use WezTerm
         self.env.pop("TMUX", None)
 
     @property
@@ -550,7 +505,6 @@ class WezTermEnvironment(MuxEnvironment):
         pane_id = result.stdout.strip()
         self._created_pane_ids.append(pane_id)
 
-        # Set tab title to "test" for consistency with tmux
         self.run_command(
             ["wezterm", "cli", "set-tab-title", "--pane-id", pane_id, "test"]
         )
@@ -561,7 +515,6 @@ class WezTermEnvironment(MuxEnvironment):
         Workmux commands spawn additional tabs/panes that aren't tracked
         in _created_pane_ids, so we clean up everything in our workspace.
         """
-        # Get all panes in our workspace (includes those created by workmux)
         for pane in self._list_panes():
             pane_id = str(pane["pane_id"])
             self.run_command(
@@ -655,7 +608,6 @@ class WezTermEnvironment(MuxEnvironment):
         if not matching_panes:
             raise RuntimeError(f"Window '{window_name}' not found in workspace")
 
-        # Kill all panes in reverse order (last pane first, like Rust code)
         for pane in reversed(matching_panes):
             self.mux_command(["kill-pane", "--pane-id", str(pane["pane_id"])])
 
@@ -665,7 +617,6 @@ class WezTermEnvironment(MuxEnvironment):
         Uses wezterm cli list-clients to find the focused pane, then maps
         it to a tab title if it belongs to our test workspace.
         """
-        # Get the globally focused pane ID
         result = self.run_command(
             ["wezterm", "cli", "list-clients", "--format", "json"], check=False
         )
@@ -680,12 +631,10 @@ class WezTermEnvironment(MuxEnvironment):
         if focused_pane_id is None:
             return None
 
-        # Check if focused pane is in our workspace and get its tab title
         for pane in self._list_panes():
             if pane.get("pane_id") == focused_pane_id:
                 return pane.get("tab_title")
 
-        # Focused pane is not in our workspace
         return None
 
     def select_window(self, window_name: str) -> None:
@@ -698,7 +647,6 @@ class WezTermEnvironment(MuxEnvironment):
 
     def new_window(self, name: Optional[str] = None, detached: bool = False) -> None:
         """Create a new WezTerm tab in the test workspace."""
-        # Find window_id from existing pane in our workspace
         panes = self._list_panes()
         if not panes:
             raise RuntimeError("No existing panes in test workspace to add tab to")
@@ -745,14 +693,12 @@ class RexEnvironment(MuxEnvironment):
     def __init__(self, tmp_path: Path):
         super().__init__(tmp_path)
 
-        # Short socket path, to stay under the macOS limit for Unix sockets
         self.server_dir = Path(tempfile.mkdtemp(prefix="rex_"))
         self.server_endpoint = f"unix://{self.server_dir / 's.sock'}"
         self.server_process: Optional[subprocess.Popen] = None
         self.session_id: Optional[str] = None
         self.runner_block_id: Optional[str] = None
 
-        # Keep the tests off any multiplexer the test run itself is inside
         for key in ("TMUX", "TMUX_PANE", "WEZTERM_PANE", "REX_SESSION", "REX_BLOCK"):
             self.env.pop(key, None)
         self.env["REX_SERVER"] = self.server_endpoint
@@ -769,7 +715,6 @@ class RexEnvironment(MuxEnvironment):
 
     def start_server(self) -> None:
         """Start a private Rex server and a 'test' session with one window."""
-        # The server keeps its own copy of the log file's descriptor
         with open(self.server_dir / "server.log", "w") as log:
             self.server_process = subprocess.Popen(
                 [
@@ -920,7 +865,6 @@ class RexEnvironment(MuxEnvironment):
 
     def _send(self, block_id: str, text: str, enter: bool) -> None:
         # `--` so text starting with "-" isn't read as a flag. Rex rejects
-        # empty text, and there is nothing to send anyway.
         if text:
             self.mux_command(["send", *self._block_args(block_id), "--", text])
         if enter:
@@ -1055,23 +999,15 @@ def skip_if_backend_unavailable(backend: str):
             pytest.skip("rex not installed")
 
 
-# Type alias for tests that accept any backend
 MuxEnv = Union[TmuxEnvironment, WezTermEnvironment, RexEnvironment]
 
-# Test environment class for each --backend value
 MUX_ENVIRONMENTS: dict[str, type[MuxEnvironment]] = {
     "tmux": TmuxEnvironment,
     "wezterm": WezTermEnvironment,
     "rex": RexEnvironment,
 }
 
-# Default window prefix - must match src/config.rs window_prefix() default
 DEFAULT_WINDOW_PREFIX = "wm-"
-
-
-# =============================================================================
-# Shared Assertion Helpers
-# =============================================================================
 
 
 def assert_window_exists(env: MuxEnvironment, window_name: str) -> None:
@@ -1126,11 +1062,6 @@ def assert_symlink_to(worktree_path: Path, relative_path: str) -> Path:
     assert symlink_path.exists(), f"Expected symlink {relative_path} to exist"
     assert symlink_path.is_symlink(), f"Expected {relative_path} to be a symlink"
     return symlink_path
-
-
-# =============================================================================
-# Polling & Wait Helpers
-# =============================================================================
 
 
 def wait_for_window_ready(
@@ -1226,11 +1157,6 @@ def wait_for_file(
     )
 
 
-# =============================================================================
-# Path & Naming Helpers
-# =============================================================================
-
-
 def prompt_file_for_branch(worktree_path: Path, branch_name: str) -> Path:
     """Return the path to the prompt file for the given branch.
 
@@ -1270,11 +1196,6 @@ def configure_default_shell(shell: str | None = None) -> list[list[str]]:
     """Return tmux commands that configure the default shell for panes."""
     shell_path = shell or os.environ.get("SHELL", "/bin/zsh")
     return [["set-option", "-g", "default-shell", shell_path]]
-
-
-# =============================================================================
-# RepoBuilder - Declarative Git Repository Setup
-# =============================================================================
 
 
 @dataclass
@@ -1339,11 +1260,6 @@ def repo_builder(mux_server: MuxEnvironment, repo_path: Path) -> RepoBuilder:
     return RepoBuilder(env=mux_server, path=repo_path)
 
 
-# =============================================================================
-# Fake Agent Installation
-# =============================================================================
-
-
 @dataclass
 class FakeAgentInstaller:
     """Factory for installing fake agent commands in tests.
@@ -1384,17 +1300,13 @@ def slugify(text: str) -> str:
     - Removes leading/trailing dashes
     - Collapses multiple dashes to single dash
     """
-    # Normalize unicode characters (e.g., é -> e)
     text = unicodedata.normalize("NFKD", text)
     text = text.encode("ascii", "ignore").decode("ascii")
 
-    # Convert to lowercase
     text = text.lower()
 
-    # Replace non-alphanumeric characters with dashes
     text = re.sub(r"[^a-z0-9]+", "-", text)
 
-    # Remove leading/trailing dashes and collapse multiple dashes
     text = re.sub(r"-+", "-", text)
     text = text.strip("-")
 
@@ -1427,8 +1339,8 @@ def pytest_xdist_auto_num_workers(config) -> int | None:
     """
     backends = get_test_backends(config)
     if "wezterm" in backends:
-        return 8  # Single worker to avoid WezTerm crashes
-    return None  # Let xdist use its default (usually CPU count)
+        return 8
+    return None
 
 
 def get_test_backends(config) -> list[str]:
@@ -1440,17 +1352,14 @@ def get_test_backends(config) -> list[str]:
     2. WORKMUX_TEST_BACKEND environment variable
     3. Default to tmux
     """
-    # Check command line option
     backend_opt = config.getoption("--backend") if config else None
     if backend_opt:
         return [b.strip() for b in backend_opt.split(",")]
 
-    # Check environment variable
     env_backend = os.environ.get("WORKMUX_TEST_BACKEND")
     if env_backend:
         return [b.strip() for b in env_backend.split(",")]
 
-    # Default to tmux
     return ["tmux"]
 
 
@@ -1460,10 +1369,8 @@ def pytest_generate_tests(metafunc):
     Tests marked with @pytest.mark.tmux_only will only run with tmux backend.
     """
     if "mux_server" in metafunc.fixturenames:
-        # Check if test is marked tmux_only
         tmux_only = metafunc.definition.get_closest_marker("tmux_only")
         if tmux_only:
-            # Force tmux-only for this test
             backends = ["tmux"]
         else:
             backends = get_test_backends(metafunc.config)
@@ -1490,7 +1397,6 @@ def mux_server(request, tmp_path: Path) -> Generator[MuxEnvironment, None, None]
     test_env.start_server()
     yield test_env
     test_env.stop_server()
-    # Clean up scripts directory if it was created
     if test_env._scripts_dir is not None and test_env._scripts_dir.exists():
         shutil.rmtree(test_env._scripts_dir, ignore_errors=True)
 
@@ -1520,7 +1426,6 @@ def setup_git_repo(path: Path, env_vars: Optional[dict] = None):
         capture_output=True,
         env=env_vars,
     )
-    # Configure git user for commits
     subprocess.run(
         ["git", "config", "user.name", "Test User"],
         cwd=path,
@@ -1535,11 +1440,8 @@ def setup_git_repo(path: Path, env_vars: Optional[dict] = None):
         capture_output=True,
         env=env_vars,
     )
-    # Ignore test_home directory and test output files to prevent uncommitted changes
     gitignore_path = path / ".gitignore"
-    gitignore_path.write_text(
-        "test_home/\nworkmux_*.txt\n"  # Test helper output files
-    )
+    gitignore_path.write_text("test_home/\nworkmux_*.txt\n")
     subprocess.run(
         ["git", "add", ".gitignore"],
         cwd=path,
@@ -1585,7 +1487,6 @@ def repo_path(mux_server: MuxEnvironment, _template_git_repo: Path) -> Path:
     return path
 
 
-# Backward compatibility alias - tests using mux_repo_path will continue to work
 @pytest.fixture
 def mux_repo_path(repo_path: Path) -> Path:
     """Alias for repo_path - for backward compatibility."""
@@ -1609,7 +1510,6 @@ def remote_repo_path(mux_server: MuxEnvironment) -> Path:
     return remote_path
 
 
-# Backward compatibility alias
 @pytest.fixture
 def mux_remote_repo_path(remote_repo_path: Path) -> Path:
     """Alias for remote_repo_path - for backward compatibility."""
@@ -1719,8 +1619,6 @@ def write_workmux_config(
     status_icons: Optional[Dict[str, str]] = None,
 ):
     """Creates a .workmux.yaml file from structured data and optionally commits it."""
-    # Disable nerdfonts by default to ensure consistent "wm-" prefix in tests,
-    # regardless of user's global config
     config: Dict[str, Any] = {"nerdfont": False}
     if panes is not None:
         config["panes"] = panes
@@ -1764,7 +1662,6 @@ def write_workmux_config(
         config["status_icons"] = status_icons
     (repo_path / ".workmux.yaml").write_text(yaml.dump(config))
 
-    # If env is provided, commit the config file to avoid uncommitted changes in merge tests
     if env:
         subprocess.run(
             ["git", "add", ".workmux.yaml"], cwd=repo_path, check=True, env=env.env
@@ -1837,7 +1734,6 @@ def get_window_name(branch_name: str) -> str:
     return f"{DEFAULT_WINDOW_PREFIX}{handle}"
 
 
-# Global counter to generate unique script names
 _script_counter = 0
 
 
@@ -1852,9 +1748,7 @@ def get_scripts_dir(env: MuxEnvironment) -> Path:
     across multiple calls within the same test. Uses tempfile.mkdtemp for
     guaranteed uniqueness in parallel test runs.
     """
-    # Cache the scripts dir on the env object for consistent paths
     if env._scripts_dir is None:
-        # Use mkdtemp for guaranteed uniqueness (avoids hash collisions)
         env._scripts_dir = Path(tempfile.mkdtemp(prefix="workmux_scripts_"))
     return env._scripts_dir
 
@@ -1883,7 +1777,6 @@ def make_env_script(env: MuxEnvironment, command: str, env_vars: dict[str, str])
 """
     script_file.write_text(script_content)
     # Invoke the interpreter directly: cold shebang execution on macOS can
-    # stall before the script body starts, consuming the command's wait budget.
     return f"/bin/sh {shlex.quote(str(script_file))}"
 
 
@@ -1942,12 +1835,10 @@ def run_workmux_command(
 
     workdir = working_dir if working_dir is not None else repo_path
 
-    # Handle stdin piping via printf
     pipe_cmd = ""
     if stdin_input is not None:
         pipe_cmd = f"printf %s {shlex.quote(stdin_input)} | "
 
-    # Build extra env exports
     extra_env_lines = ""
     if pre_run_env:
         extra_env_lines = (
@@ -1956,7 +1847,6 @@ def run_workmux_command(
         )
 
     # Write the command to a script file to avoid tmux send-keys line length limits.
-    # The PATH can be very long in test environments, causing command truncation.
     exit_trap = f"echo $? > {shlex.quote(str(exit_code_file))}"
     script_content = f"""#!/bin/sh
 trap {shlex.quote(exit_trap)} EXIT
@@ -1971,11 +1861,9 @@ export WORKMUX_TEST=1
     script_file.write_text(script_content)
 
     # Read the script through its interpreter, avoiding cold shebang startup
-    # delays before the command can execute (as in make_env_script).
     env.send_keys("test:", f"/bin/sh {shlex.quote(str(script_file))}", enter=True)
 
     if not poll_until_file_has_content(exit_code_file, timeout=timeout):
-        # Capture pane content for debugging
         pane_content = env.capture_pane("test") or "(empty)"
         raise AssertionError(
             f"workmux command did not complete in time\nPane content:\n{pane_content}"
@@ -2170,7 +2058,6 @@ def run_workmux_remove(
     stderr_file = scripts_dir / "workmux_remove_stderr.txt"
     exit_code_file = scripts_dir / "workmux_remove_exit_code.txt"
 
-    # Clean up any previous files
     for f in [stdout_file, stderr_file, exit_code_file]:
         if f.exists():
             f.unlink()
@@ -2236,7 +2123,6 @@ def run_workmux_remove(
                 ), "workmux remove did not delete the branch"
             return
 
-    # Wait for command to complete (longer timeout for --gone which runs git fetch)
     assert poll_until_file_has_content(exit_code_file, timeout=15.0), (
         "workmux remove did not complete in time"
     )
@@ -2338,7 +2224,6 @@ def run_workmux_merge(
     else:
         workdir = repo_path
 
-    # Create a simple editor script for non-interactive git commits
     editor_script = scripts_dir / "git_editor.sh"
     editor_script.write_text('#!/bin/sh\necho "Auto commit from test" > "$1"\n')
     editor_command = f"/bin/sh {shlex.quote(str(editor_script))}"
@@ -2402,17 +2287,13 @@ def install_fake_gh_cli(
     """
     import json
 
-    # Create a bin directory in the test home
     bin_dir = env.home_path / "bin"
     bin_dir.mkdir(exist_ok=True)
 
-    # Create the fake gh script
     gh_script = bin_dir / "gh"
 
-    # Build the script content
     json_output = json.dumps(json_response) if json_response else ""
 
-    # Escape single quotes in JSON for shell script
     json_output_escaped = json_output.replace("'", "'\\''")
 
     script_content = f"""#!/bin/sh
@@ -2436,10 +2317,8 @@ exit 1
 
     env.install_script(gh_script, script_content)
 
-    # Add the bin directory to PATH
     new_path = f"{bin_dir}:{env.env.get('PATH', '')}"
     env.env["PATH"] = new_path
-    # Set PATH in the multiplexer session so workmux can find the fake gh
     env.set_session_env("PATH", new_path)
 
 

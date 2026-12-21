@@ -34,7 +34,6 @@ def test_project_transfer_survives_remove_and_gc(
     (repo / "payload").write_bytes(os.urandom(2 * 1024 * 1024))
     git(repo, "add", "payload")
     git(repo, "commit", "-m", "large base")
-    # More than receive.unpackLimit objects ensures the first push stays packed.
     for i in range(40):
         (repo / "small").write_text(f"revision {i}\n")
         git(repo, "add", "small")
@@ -45,7 +44,6 @@ def test_project_transfer_survives_remove_and_gc(
         started = time.monotonic()
         result = wm(mux_server, workmux_exe_path, repo, "add transfer --remote lo")
         assert "Successfully created remote workspace" in result.stdout, result.stderr
-        # The runner redirects stderr: no progress chatter in noninteractive use.
         assert "Writing objects:" not in result.stderr
         [workspace] = node.workspaces()
         assert git(Path(workspace["worktree_path"]), "rev-parse", "HEAD") == git(
@@ -75,7 +73,6 @@ def test_project_transfer_survives_remove_and_gc(
     assert git(remote, "rev-parse", TRANSFER_REF) == first_head
     wm(mux_server, workmux_exe_path, repo, "remote gc lo --force")
     assert git(remote, "rev-parse", TRANSFER_REF) == first_head
-    # Ordinary git maintenance must also keep the advertised history reachable.
     git(remote, "gc", "--prune=now")
     before_warm = packs(remote)
     warm_seconds = add()
@@ -95,7 +92,6 @@ def test_project_transfer_survives_remove_and_gc(
     remove()
     assert git(remote, "for-each-ref", "refs/heads/") == ""
 
-    # A retained newer tip must not change an explicitly selected older base.
     source_branch = git(repo, "branch", "--show-current")
     git(repo, "checkout", "-b", "older-base", first_head)
     add()
@@ -103,7 +99,6 @@ def test_project_transfer_survives_remove_and_gc(
     remove()
     git(repo, "checkout", source_branch)
 
-    # A fixture-only control models the absence of the project transfer ref.
     git(remote, "update-ref", "-d", TRANSFER_REF)
     git(repo, "commit", "--allow-empty", "-m", "cold control")
     control_seconds = add()
@@ -177,7 +172,6 @@ def test_terminal_progress_and_push_failure(
     retained = git(remote, "rev-parse", TRANSFER_REF)
     wm(mux_server, workmux_exe_path, repo, "remove --force progress")
 
-    # A rejected transfer ref must surface Git's error and stop provisioning.
     git(remote, "config", "receive.hideRefs", TRANSFER_REF)
     git(repo, "commit", "--allow-empty", "-m", "rejected base")
     failed = wm(

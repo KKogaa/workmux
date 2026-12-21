@@ -72,7 +72,6 @@ def test_seed_transfer(
             "remote_files": {"symlink": ["cache"], "copy": ["copy.txt", "tree"]},
         },
     )
-    # Local-only ignore rules must also apply when the seed is a cache hit.
     with (repo / ".git/info/exclude").open("a") as exclude:
         exclude.write("\ncache\ncopy.txt\ntree\nhook-ran\n")
     (repo / "cache").mkdir()
@@ -127,7 +126,6 @@ def test_seed_transfer(
         assert len(payloads) == 3
         assert payloads[2]["seeds"] == 2
 
-    # Eviction before preparation is an ordinary miss, not a failed add.
     shutil.rmtree(seed)
     wm(mux_server, workmux_exe_path, repo, "add evicted --remote lo")
     assert (seed / "data").read_text() == "second"

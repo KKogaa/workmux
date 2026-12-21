@@ -15,7 +15,6 @@ pub fn lookup_account<'a>(config: &'a Config, owner: &str) -> Option<&'a str> {
         .filter(|login| !login.trim().is_empty())
 }
 
-/// Runs `gh` directly instead of `Cmd` so the token is never logged.
 pub fn resolve_gh_token(config: &Config, workdir: &Path) -> Option<String> {
     if config.github_accounts.is_empty() {
         return None;

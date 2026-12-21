@@ -1,7 +1,3 @@
-//! Lima VM backend for sandbox.
-//!
-//! Provides VM-based sandboxing using Lima (Linux Machines) with configurable isolation levels.
-
 mod config;
 mod instance;
 pub(crate) mod log_format;
@@ -13,7 +9,6 @@ pub use instance::{LimaInstance, LimaInstanceInfo, ensure_vm_running, parse_lima
 pub use mounts::{determine_project_root, generate_mounts};
 pub use wrap::wrap_for_lima;
 
-/// Prefix for all workmux-managed Lima VM names.
 pub const VM_PREFIX: &str = "wm-";
 
 use crate::config::{Config, IsolationLevel};
@@ -21,10 +16,6 @@ use anyhow::Result;
 use std::path::Path;
 use tracing::debug;
 
-/// Sanitize a project name for use in a Lima VM instance name.
-///
-/// Lowercases, replaces non-alphanumeric characters with hyphens,
-/// collapses consecutive hyphens, and strips leading/trailing hyphens.
 fn sanitize_name(name: &str, max_len: usize) -> String {
     let mut result = String::with_capacity(name.len());
     let mut prev_hyphen = false;
@@ -47,7 +38,6 @@ fn sanitize_name(name: &str, max_len: usize) -> String {
     }
 }
 
-/// Hash a key and return the first `len` hex characters (zero-padded).
 fn hash_key(key: &str, len: usize) -> String {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -59,11 +49,6 @@ fn hash_key(key: &str, len: usize) -> String {
     hex[..len].to_string()
 }
 
-/// Generate a unique instance name for a worktree based on isolation level.
-///
-/// For project isolation, the name includes the project directory name for
-/// human readability: `wm-<project>-<hash8>`.
-/// For shared isolation, the name is a hash of "global": `wm-<hash8>`.
 pub fn instance_name(
     worktree: &Path,
     isolation: IsolationLevel,
@@ -71,7 +56,6 @@ pub fn instance_name(
 ) -> Result<String> {
     let name = match isolation {
         IsolationLevel::Shared => {
-            // Single global VM -- same format as legacy for compatibility
             let hash = hash_key("global", 8);
             format!("{}{}", VM_PREFIX, hash)
         }
@@ -84,8 +68,6 @@ pub fn instance_name(
 
             let hash = hash_key(&key, 8);
 
-            // Extract project directory name for human-readable prefix
-            // Budget: "wm-" (3) + project (up to 18) + "-" (1) + hash (8) = 30 max
             let project_dir_name = canonical
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
@@ -143,7 +125,6 @@ mod tests {
 
     #[test]
     fn test_sanitize_name_truncation_strips_trailing_hyphen() {
-        // "abcdefghij-rest" sanitizes to "abcdefghij-rest", truncated at 10 = "abcdefghij"
         assert_eq!(sanitize_name("abcdefghij-rest", 10), "abcdefghij");
     }
 

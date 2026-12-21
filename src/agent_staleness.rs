@@ -1,8 +1,5 @@
-//! Shared stale-agent classification used by dashboard and sidebar.
-
 use crate::multiplexer::AgentStatus;
 
-/// Whether an agent is stale under the shared timeout and activity rules.
 pub(crate) fn is_stale(
     activity_ts: Option<u64>,
     status: Option<AgentStatus>,
@@ -15,7 +12,6 @@ pub(crate) fn is_stale(
         return true;
     }
 
-    // Done remains actionable until focus acknowledges and clears the status.
     if !is_interrupted
         && matches!(
             status,

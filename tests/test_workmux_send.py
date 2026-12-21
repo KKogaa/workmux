@@ -68,7 +68,6 @@ def run_fake_agent(
         make_env_script(env, command, {"XDG_STATE_HOME": env.env["XDG_STATE_HOME"]}),
     )
     assert poll_until(ready.exists, timeout=10), "fake agent did not start"
-    # A done state from this second would hold the send back to the next.
     time.sleep(1)
     return agent
 

@@ -145,7 +145,6 @@ def test_timeout_withdraws(
     wait_message(node, ex_id, "request withdrawn")
     assert not node.workspaces()[0].get("operation")
     wm(mux_server, workmux_exe_path, mux_repo_path, "open feat")
-    # A fresh observer sees no request and leaves the workspace alone.
     wm(mux_server, workmux_exe_path, mux_repo_path, "list")
     assert local_records(mux_server) and node.workspaces()
 

@@ -6,17 +6,10 @@ use tracing::debug;
 use crate::multiplexer::{AgentStatus, create_backend, detect_backend};
 use crate::state::{AgentState, LastDoneCycleState, PaneKey, StateStore};
 
-/// Switch to the agent that most recently completed or is waiting for input.
-///
-/// Finds all agents with "done" or "waiting" status from the StateStore and
-/// switches to the one with the most recent timestamp. Cycles through matching
-/// agents on repeated invocations using persisted cycle state.
 pub fn run() -> Result<()> {
     let mux = create_backend(detect_backend());
     let store = StateStore::new()?;
 
-    // Read agent state directly from disk without validating against tmux.
-    // This avoids O(n) tmux queries. Dead panes are handled during switch.
     let agents = store.list_all_agents()?;
 
     let backend_name = mux.name();
@@ -39,8 +32,6 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
 
-    // Sort by status_ts descending (most recent first), with updated_ts as
-    // tiebreaker for agents that changed status in the same second.
     sort_by_recency(&mut done_agents);
 
     let head_ts = done_agents[0].status_ts;
@@ -48,14 +39,12 @@ pub fn run() -> Result<()> {
     let current_pane = mux.active_pane_id();
     debug!(current_pane = ?current_pane, "active pane");
 
-    // Build PaneKey for current pane (for cycle state comparison)
     let current_key = current_pane.map(|id| PaneKey {
         backend: backend_name.to_string(),
         instance: instance_id.clone(),
         pane_id: id,
     });
 
-    // Load saved cycle state and determine if we're continuing a cycle
     let saved_cycle = store.load_settings().ok().and_then(|s| s.last_done_cycle);
     let is_cycling = is_cycle_active(current_key.as_ref(), saved_cycle.as_ref(), head_ts);
     debug!(is_cycling, saved_target = ?saved_cycle.as_ref().map(|s| &s.target.pane_id), "cycle state");
@@ -67,7 +56,6 @@ pub fn run() -> Result<()> {
     let target_idx = pick_target(current_idx, done_agents.len(), is_cycling);
     debug!(current_idx = ?current_idx, target_idx, "target selection");
 
-    // Try to switch, skipping dead panes
     for i in 0..done_agents.len() {
         let idx = (target_idx + i) % done_agents.len();
         let agent = &done_agents[idx];
@@ -84,7 +72,6 @@ pub fn run() -> Result<()> {
         if let Err(e) = mux.switch_to_pane(pane_id, window_hint) {
             debug!(pane_id, error = %e, "pane dead, trying next");
         } else {
-            // Persist cycle state so next invocation can continue the cycle
             save_cycle_state(&store, &agent.pane_key, head_ts);
             return Ok(());
         }
@@ -94,12 +81,6 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-/// Check if the user is in an active last-done cycle.
-///
-/// A cycle is active when:
-/// 1. We have saved cycle state
-/// 2. The current pane matches the target we last navigated to
-/// 3. The head of the sorted list hasn't changed (no new completions)
 fn is_cycle_active(
     current_key: Option<&PaneKey>,
     saved: Option<&LastDoneCycleState>,
@@ -111,9 +92,6 @@ fn is_cycle_active(
     }
 }
 
-/// Pick the target index in the sorted list.
-/// - If cycling (last-done brought us here): advance to next
-/// - Otherwise (fresh invocation): go to most recent (index 0)
 fn pick_target(current_idx: Option<usize>, len: usize, is_cycling: bool) -> usize {
     if is_cycling && let Some(idx) = current_idx {
         return (idx + 1) % len;
@@ -121,8 +99,6 @@ fn pick_target(current_idx: Option<usize>, len: usize, is_cycling: bool) -> usiz
     0
 }
 
-/// Sort agents by recency: most recent status change first, with updated_ts
-/// as tiebreaker for deterministic ordering.
 fn sort_by_recency(agents: &mut [AgentState]) {
     agents.sort_by_key(|a| {
         (
@@ -133,7 +109,6 @@ fn sort_by_recency(agents: &mut [AgentState]) {
     });
 }
 
-/// Save cycle state after a successful switch.
 fn save_cycle_state(store: &StateStore, target: &PaneKey, head_ts: Option<u64>) {
     if let Ok(mut settings) = store.load_settings() {
         settings.last_done_cycle = Some(LastDoneCycleState {
@@ -200,8 +175,6 @@ mod tests {
         }
     }
 
-    // -- sort tests --
-
     #[test]
     fn test_sort_by_recency_orders_most_recent_first() {
         let mut agents = vec![
@@ -253,8 +226,6 @@ mod tests {
         assert_eq!(agents[2].pane_key.pane_id, "%1");
     }
 
-    // -- cycle detection tests --
-
     #[test]
     fn test_not_cycling_without_saved_state() {
         let key = make_key("%1");
@@ -277,7 +248,6 @@ mod tests {
 
     #[test]
     fn test_not_cycling_when_head_changed() {
-        // A new agent finished (head_ts changed from 300 to 400)
         let current = make_key("%1");
         let saved = make_cycle_state("%1", 300);
         assert!(!is_cycle_active(Some(&current), Some(&saved), Some(400)));
@@ -289,8 +259,6 @@ mod tests {
         assert!(!is_cycle_active(None, Some(&saved), Some(300)));
     }
 
-    // -- target selection tests --
-
     #[test]
     fn test_fresh_invocation_goes_to_most_recent() {
         assert_eq!(pick_target(None, 3, false), 0);
@@ -300,7 +268,6 @@ mod tests {
 
     #[test]
     fn test_fresh_on_most_recent_still_goes_to_most_recent() {
-        // Already on idx 0 but not cycling - go to idx 0 (switch to it / no-op)
         assert_eq!(pick_target(Some(0), 3, false), 0);
     }
 
@@ -322,7 +289,6 @@ mod tests {
 
     #[test]
     fn test_cycling_without_current_idx_resets() {
-        // Cycling flag set but pane no longer in list (agent status changed)
         assert_eq!(pick_target(None, 3, true), 0);
     }
 }

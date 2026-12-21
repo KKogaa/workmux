@@ -1,6 +1,3 @@
-//! Agents left behind by an earlier multiplexer server, listed below the live
-//! ones and restored on request.
-
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -14,7 +11,6 @@ use super::App;
 use super::types::{AppEvent, ResurrectProgress};
 
 impl App {
-    /// Rebuild the recoverable list off the UI thread once it is stale.
     pub(super) fn spawn_resurrect_fetch(&mut self, force: bool) {
         if !force
             && self.last_resurrect_fetch.is_some_and(|at| {
@@ -49,7 +45,6 @@ impl App {
         generation: u64,
         candidates: Vec<ResurrectCandidate>,
     ) {
-        // A plan taken before or during a restore may still list what it restores.
         if generation != self.resurrect_generation || self.resurrect_progress.is_some() {
             return;
         }
@@ -81,7 +76,6 @@ impl App {
             .collect();
     }
 
-    /// Rows of the agents table: live agents, then recoverable ones.
     pub fn total_agent_rows(&self) -> usize {
         self.agents.len() + self.recoverable.len()
     }
@@ -184,13 +178,11 @@ impl App {
             ),
         };
         self.status_message = Some((message, Instant::now()));
-        // A plan still in flight predates the restore.
         self.resurrect_generation += 1;
         self.last_resurrect_fetch = None;
         self.refresh();
     }
 
-    /// Say why a pane action does nothing on a row that is not running.
     pub(crate) fn report_not_running(&mut self) {
         self.status_message = Some((
             "Recoverable item is not running; press u to resurrect".to_string(),
@@ -267,7 +259,6 @@ mod tests {
         }
     }
 
-    /// One live agent followed by two recoverable workers.
     fn app_with_recoverable(missing: &Path) -> (App, Receiver<AppEvent>) {
         let (tx, rx) = mpsc::channel();
         let mut app = App::new(Arc::new(TestMux::default()), false, tx).unwrap();

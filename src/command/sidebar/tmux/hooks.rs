@@ -1,5 +1,3 @@
-//! Tmux hook installation and removal for sidebar lifecycle events.
-
 use std::path::Path;
 
 use anyhow::{Result, anyhow};
@@ -9,7 +7,6 @@ use crate::shell::shell_quote;
 
 use super::super::host::TmuxHost;
 
-/// All hook names installed by the sidebar.
 const HOOK_NAMES: &[&str] = &[
     "after-new-window[99]",
     "after-new-session[99]",
@@ -27,8 +24,6 @@ const HOOK_NAMES: &[&str] = &[
 const DIRTY_CMD_BODY: &str =
     "kill -USR1 $(tmux show-option -gqv @workmux_sidebar_daemon_pid) 2>/dev/null || true";
 
-/// Fields accepted by the hidden `_emit-event` subcommand.
-/// Numeric fields stay as strings so empty tmux format expansions never trigger a CLI parse error.
 #[derive(Debug, Default, Clone)]
 pub struct EmitEventArgs {
     pub kind: String,
@@ -83,7 +78,6 @@ pub(crate) fn emit_event_to_store(instance_id: &str, state_base: &Path, args: Em
     }
 }
 
-/// Install tmux hooks so new windows automatically get a sidebar.
 pub(crate) fn install_hooks(tmux: &TmuxHost) -> Result<()> {
     let exe = std::env::current_exe()?;
     let exe_str = exe.to_str().ok_or_else(|| anyhow!("exe path not UTF-8"))?;
@@ -91,9 +85,6 @@ pub(crate) fn install_hooks(tmux: &TmuxHost) -> Result<()> {
 
     let sync_cmd = run_shell_hook(&format!("{exe_arg} _sidebar-sync --window #{{window_id}}"));
 
-    // Reflow only the window named by the hook. A terminal resize emits one
-    // window-resized event per affected window, so reflowing every window for
-    // every event multiplies the work quadratically.
     let reflow_cmd = run_shell_hook(&format!(
         "{exe_arg} _sidebar-reflow --window #{{window_id}}"
     ));
@@ -238,7 +229,6 @@ fn tmux_double_quote(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Remove tmux hooks.
 pub(crate) fn remove_hooks(tmux: &TmuxHost) {
     for hook in HOOK_NAMES {
         let _ = tmux.cmd().args(&["set-hook", "-gu", hook]).run();

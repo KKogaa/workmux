@@ -1,5 +1,3 @@
-//! Requests from a workspace for laptop-owned lifecycle operations.
-
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
@@ -35,11 +33,8 @@ pub struct Request {
     pub operation: Operation,
     pub requested_at: u64,
     pub claimed: bool,
-    /// Made by a sandboxed agent through its supervisor. The container
-    /// cannot write the node store, so it cannot clear this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandboxed: bool,
-    /// The laptop's stages so far, shown while the requester waits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub progress: Vec<String>,
     pub outcome: Option<Outcome>,
@@ -51,7 +46,6 @@ pub struct Outcome {
     pub message: String,
 }
 
-/// What a laptop worker learns when it claims a request.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Claim {
     pub operation: Operation,
@@ -65,7 +59,6 @@ impl Request {
     }
 }
 
-/// Either marker means this command must not operate on local worktrees.
 pub fn in_session() -> bool {
     std::env::var_os(super::spawn::SESSION_ROOT_ENV).is_some()
         || std::env::var_os(super::spawn::SESSION_WORKSPACE_ENV).is_some()
@@ -82,8 +75,6 @@ pub fn validate_names(names: &[String], handle: &str) -> Result<()> {
     Ok(())
 }
 
-/// Request `operation` from a workspace pane and wait for the laptop,
-/// showing its progress.
 pub fn submit(names: &[String], operation: Operation) -> Result<()> {
     let (path, ws_id) = super::spawn::session_parent().ok_or_else(|| {
         anyhow::anyhow!("incomplete remote workspace session; run this on the local machine")
@@ -100,10 +91,6 @@ pub fn submit(names: &[String], operation: Operation) -> Result<()> {
     Ok(())
 }
 
-/// Ask the laptop to perform `operation` on workspace `ws_id`, and wait for
-/// its outcome. `show` gets every line so far: the request, then the
-/// laptop's stages. Returns the success message, or None when the
-/// workspace went away with the operation.
 pub fn request(
     root: &NodeRoot,
     ws_id: &str,
@@ -163,31 +150,28 @@ pub fn request(
             }
             bail!("{}", outcome.message);
         }
-        if !request.claimed && !request.pending(cache::now()) {
-            // Claim and withdrawal serialize on the same lock and node clock.
-            if let Ok(_lock) = root.lock_workspace(ws_id) {
-                let Some(mut ws) = root.load(ws_id)? else {
-                    return Ok(None);
-                };
-                if ws
-                    .operation
-                    .as_ref()
-                    .is_some_and(|r| r.id == id && !r.claimed)
-                {
-                    ws.operation = None;
-                    root.save(&ws)?;
-                    bail!(
-                        "the local machine isn't connected or runs an older workmux; request withdrawn"
-                    );
-                }
+        if !request.claimed
+            && !request.pending(cache::now())
+            && let Ok(_lock) = root.lock_workspace(ws_id)
+        {
+            let Some(mut ws) = root.load(ws_id)? else {
+                return Ok(None);
+            };
+            if ws
+                .operation
+                .as_ref()
+                .is_some_and(|r| r.id == id && !r.claimed)
+            {
+                ws.operation = None;
+                root.save(&ws)?;
+                bail!(
+                    "the local machine isn't connected or runs an older workmux; request withdrawn"
+                );
             }
         }
     }
 }
 
-/// The waiting requester's view of the laptop's progress. A terminal gets one
-/// line per stage with a live elapsed time on the latest; other output gets
-/// plain lines.
 struct Status {
     seen: usize,
     current: Option<String>,
@@ -212,7 +196,6 @@ impl Status {
         use std::io::Write;
         for stage in stages.iter().skip(self.seen) {
             self.finish();
-            // The laptop is trusted, but a terminal must not interpret its text.
             let stage: String = stage.chars().filter(|c| !c.is_control()).collect();
             if self.live {
                 print!("{stage}");
@@ -245,17 +228,14 @@ impl Status {
 pub struct Update {
     pub ws_id: String,
     pub id: String,
-    /// Reports a stage of a claimed request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<String>,
-    /// Neither field claims the request; Some reports its outcome.
     pub outcome: Option<Outcome>,
 }
 
 pub fn update(root: &NodeRoot, update: Update) -> Result<Claim> {
     validate_id(&update.ws_id, 'w', "workspace id")?;
     validate_id(&update.id, 'r', "request id")?;
-    // Claims and replies must survive brief contention with workspace verbs.
     let deadline = Instant::now() + Duration::from_secs(5);
     let _lock = loop {
         match root.lock_workspace(&update.ws_id) {
@@ -282,7 +262,6 @@ pub fn update(root: &NodeRoot, update: Update) -> Result<Claim> {
         if !request.claimed || request.outcome.is_some() {
             bail!("request is not running")
         }
-        // A few stages per operation; the bound keeps the record small.
         if let Some(progress) = update.progress
             && request.progress.len() < 32
         {

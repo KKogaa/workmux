@@ -22,12 +22,8 @@ class TestMaxConcurrent:
         """Verifies --max-concurrent limits parallel worktrees and processes queue."""
         env = mux_server
 
-        # Configure pane to auto-close after a short delay (simulates agent completing)
-        # Use 'exit' to close the pane/window in a backend-agnostic way
         write_workmux_config(mux_repo_path, panes=[{"command": "sleep 1 && exit"}])
 
-        # 2 items with max-concurrent 1 = sequential processing
-        # If worker pool works, this completes; if broken, it hangs forever
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -36,7 +32,6 @@ class TestMaxConcurrent:
             stdin_input="first\nsecond",
         )
 
-        # Verify both worktrees were created (branches exist)
         for idx in [1, 2]:
             worktree_path = (
                 mux_repo_path.parent

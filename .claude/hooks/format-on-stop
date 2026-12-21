@@ -10,11 +10,9 @@ session_id=$(jq -r '.session_id // empty' <<<"$input")
 tracking_file=".claude/temp/changed-files-${session_id}.txt"
 work_file="${tracking_file}.work"
 
-# Atomically claim the tracking file
 mv "$tracking_file" "$work_file" 2>/dev/null || exit 0
 trap 'rm -f "$work_file"' EXIT
 
-# Deduplicate and filter to files that still exist
 rust=() py=()
 while IFS= read -r f; do
     [ -n "$f" ] && [ -f "$f" ] || continue

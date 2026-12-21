@@ -33,7 +33,6 @@ class TestPostCreateHooks:
             env, workmux_exe_path, mux_repo_path, branch_name
         )
 
-        # Verify hook file was created in the worktree directory
         assert (worktree_path / hook_file).exists()
 
     def test_add_can_skip_post_create_hooks(
@@ -123,10 +122,8 @@ class TestShellRcFiles:
         window_name = get_window_name(branch_name)
         alias_output = "custom_alias_worked_correctly"
 
-        # Configure the default shell
         env.configure_default_shell(shell_cmd.path)
 
-        # Append alias to RC file (base PATH already set by MuxEnvironment)
         rc_path = env.home_path / shell_cmd.rc_filename
         with rc_path.open("a") as f:
             f.write(shell_cmd.alias("testcmd", f'echo "{alias_output}"') + "\n")
@@ -139,5 +136,5 @@ class TestShellRcFiles:
             env,
             window_name,
             alias_output,
-            timeout=5.0,  # Increased for slower shells like nushell
+            timeout=5.0,
         )

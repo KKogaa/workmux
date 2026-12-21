@@ -1,10 +1,3 @@
-//! Quota of a foreman's harnesses for the web panel, read from `policy_state.quota`.
-//!
-//! The policy stores one object per harness or pool, each holding one object per window
-//! (`5h`, `weekly`) with `used_pct`, `resets_at` and, when it reports them, `ceiling_pct`
-//! (the foreman's cap) and `fetched_at` (when the quota was read). A harness stored as
-//! `null` or without windows has no reading.
-
 use serde::Serialize;
 use serde_json::{Map, Value};
 use time::format_description::well_known::Rfc3339;

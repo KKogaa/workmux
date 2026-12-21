@@ -15,8 +15,6 @@ const CONFIG_OVERRIDES: &[(&str, &str)] = &[
     ("tag.gpgSign", "false"),
     ("gpg.program", "false"),
     ("diff.external", ""),
-    // An empty value is not "no filter": with colored output (a terminal), `add -p` and
-    // `stash -p` try to run it and fail. `cat` replaces any configured filter with a no-op.
     ("interactive.diffFilter", "cat"),
     ("status.showUntrackedFiles", "all"),
     ("protocol.allow", "never"),
@@ -66,7 +64,6 @@ const GIT_ENVIRONMENT: &[&str] = &[
     "GIT_WORK_TREE",
 ];
 
-/// Paths that identify one repository without consulting repository configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepositoryIdentity {
     pub worktree: PathBuf,
@@ -141,7 +138,6 @@ impl RepositoryIdentity {
         })
     }
 
-    /// Resolve and cross-check the worktree, linked-worktree admin directory, and common directory.
     pub fn discover(path: &Path) -> Result<Self> {
         let start = path
             .canonicalize()
@@ -184,8 +180,6 @@ impl RepositoryIdentity {
                 admin_dir.display()
             );
         }
-        // `gitdir: ./.bare` from the project root of a bare-repo layout: the pointer names the
-        // bare repository itself, not a linked-worktree admin dir, so there is no commondir.
         if is_bare_repository_dir(&admin_dir) {
             return Self::bare(admin_dir, dot_git);
         }
@@ -261,17 +255,14 @@ fn protected_git(workdir: Option<&Path>, interactive: bool) -> Result<Command> {
     Ok(command)
 }
 
-/// Construct a non-interactive Git process with hooks, prompts, and ambient overrides disabled.
 pub fn unattended_git(workdir: Option<&Path>) -> Result<Command> {
     protected_git(workdir, false)
 }
 
-/// Construct an interactive Git process with hooks and ambient overrides disabled.
 pub fn interactive_git(workdir: &Path) -> Result<Command> {
     protected_git(Some(workdir), true)
 }
 
-/// Construct a non-interactive Git process with a validated and pinned repository identity.
 pub fn pinned_git(workdir: &Path) -> Result<Command> {
     RepositoryIdentity::discover(workdir)?;
     protected_git(Some(workdir), false)
@@ -290,7 +281,6 @@ pub fn clear_ambient_git_env(command: &mut Command) {
     }
 }
 
-/// Copy repository-local configuration without following include directives.
 pub fn snapshot_local_config(source: &Path, destination: &Path) -> Result<()> {
     let parent = destination.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
@@ -351,8 +341,6 @@ pub fn snapshot_local_config(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Render `git config --list` entries back into config file syntax, quoting every value so that
-/// whitespace, comment characters, quotes, backslashes, newlines, and tabs survive a round trip.
 fn serialize_config(entries: &[(String, Option<String>)]) -> String {
     let mut rendered = String::new();
     let mut current: Option<(String, Option<String>)> = None;
@@ -582,7 +570,6 @@ mod tests {
 
     #[test]
     fn identity_accepts_bare_root_with_gitdir_file() {
-        // <project>/.git = "gitdir: ./.bare", worktrees live beside it (<project>/main, ...).
         let (temp, _worktree) = linked_repo();
         let root = temp.path().join("project");
         std::fs::create_dir(&root).unwrap();

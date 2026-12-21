@@ -1,5 +1,3 @@
-//! TUI event loop for the sidebar client.
-
 use anyhow::Result;
 use crossterm::{
     event::{
@@ -23,7 +21,6 @@ use super::daemon_ctrl::ensure_daemon_running;
 use super::host::SidebarHost;
 use super::ui::render_sidebar;
 
-/// Drop guard that restores terminal state on panic or early return.
 struct TerminalGuard;
 
 impl Drop for TerminalGuard {
@@ -34,17 +31,12 @@ impl Drop for TerminalGuard {
 }
 
 enum AppEvent {
-    /// A new snapshot is available in the SnapshotHandle.
     SnapshotReady,
-    /// A terminal input event (key press, resize, etc.).
     Input(Event),
 }
 
-/// Spawn a thread that reads terminal events and forwards them.
-/// Must be called AFTER terminal raw mode is enabled.
 fn spawn_input_thread(tx: mpsc::Sender<AppEvent>) {
     thread::spawn(move || {
-        // event::read() blocks until input is available - zero CPU
         while let Ok(ev) = event::read() {
             if tx.send(AppEvent::Input(ev)).is_err() {
                 break;
@@ -53,7 +45,6 @@ fn spawn_input_thread(tx: mpsc::Sender<AppEvent>) {
     });
 }
 
-/// Run the sidebar TUI (called by the hidden `_sidebar-run` command).
 pub fn run_sidebar() -> Result<()> {
     let mux = create_backend(detect_backend());
 
@@ -66,18 +57,14 @@ pub fn run_sidebar() -> Result<()> {
         drop(super::session_state::lock_layout(instance_id)?);
     }
 
-    // Create app BEFORE entering raw mode: terminal_light::luma() queries
-    // the terminal via stdin, which would race with the input reader thread.
     let mut app = SidebarApp::new_client(mux, host)?;
     let Some(host_identity) = app.host_identity().cloned() else {
         tracing::error!("sidebar-run exiting: host pane identity unavailable");
         return Ok(());
     };
 
-    // Ensure daemon is running (may have auto-exited or crashed)
     let sock_path = ensure_daemon_running(app.host())?;
 
-    // Setup terminal (raw mode required before spawning input thread)
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
@@ -85,11 +72,8 @@ pub fn run_sidebar() -> Result<()> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = ratatui::Terminal::new(backend)?;
 
-    // Channel for all events
     let (tx, rx) = mpsc::channel();
 
-    // Snapshot receiver: overwrites latest, sends SnapshotReady wake via
-    // a thin forwarding thread that converts () -> AppEvent::SnapshotReady
     let snapshot_handle = {
         let (wake_tx, wake_rx) = mpsc::sync_channel::<()>(1);
         let event_tx = tx.clone();
@@ -103,7 +87,6 @@ pub fn run_sidebar() -> Result<()> {
         client::connect(&sock_path, wake_tx)
     };
 
-    // Input reader thread (terminal is already in raw mode)
     spawn_input_thread(tx);
 
     let mut needs_render = true;
@@ -114,7 +97,6 @@ pub fn run_sidebar() -> Result<()> {
     let mut last_refresh = std::time::Instant::now();
 
     loop {
-        // Render before blocking (redraws only when state changed)
         if needs_render {
             if needs_clear {
                 terminal.clear()?;
@@ -124,8 +106,6 @@ pub fn run_sidebar() -> Result<()> {
             needs_render = false;
         }
 
-        // Time-dependent content supplies its own refresh interval. Static or
-        // hidden sidebars block until a snapshot or input wakes them.
         let refresh_interval = app
             .host_window_active()
             .then(|| app.refresh_interval())
@@ -142,7 +122,6 @@ pub fn run_sidebar() -> Result<()> {
             (None, None) => Duration::from_secs(3600),
         };
 
-        // The startup recheck has one deadline, even if snapshots are deduplicated.
         let timeout = last_pane_check
             .timeout(Instant::now())
             .map_or(timeout, |grace| timeout.min(grace));
@@ -156,7 +135,6 @@ pub fn run_sidebar() -> Result<()> {
             }
         };
 
-        // Process first event
         if let Some(ev) = first_event {
             process_event(
                 ev,
@@ -168,7 +146,6 @@ pub fn run_sidebar() -> Result<()> {
             );
         }
 
-        // Drain all pending events to coalesce (avoids multiple redraws)
         while let Ok(ev) = rx.try_recv() {
             process_event(
                 ev,
@@ -188,7 +165,6 @@ pub fn run_sidebar() -> Result<()> {
             quit_for_last_pane(&mut app);
         }
 
-        // Process any pending resize whose debounce has elapsed
         app.process_pending_resize(&startup, startup_grace);
         advance_refresh_if_due(
             &mut app,
@@ -209,7 +185,6 @@ pub fn run_sidebar() -> Result<()> {
         }
     }
 
-    // _guard handles cleanup on drop (including the normal exit path)
     Ok(())
 }
 
@@ -260,7 +235,6 @@ impl LastPaneCheck {
             .map(|deadline| deadline.saturating_duration_since(now))
     }
 
-    /// Consume the startup deadline once, including when input wakes the loop.
     fn grace_expired(&mut self, now: Instant) -> bool {
         if self.grace_deadline.is_some_and(|deadline| now >= deadline) {
             self.grace_deadline = None;
@@ -366,8 +340,6 @@ fn handle_key_press(
         return;
     }
 
-    // The overlay covers the list, so the next key dismisses it rather than
-    // acting on rows the user cannot see.
     if app.show_help {
         app.show_help = false;
         return;
@@ -490,7 +462,6 @@ mod tests {
         }));
         assert_eq!(check.timeout(deadline), None);
 
-        // Snapshot-driven checks remain available after the one-shot deadline.
         check.pane_count = Some(1);
         assert!(check.should_exit(Some(&identity), |_, _| true));
     }
@@ -550,7 +521,6 @@ mod tests {
         handle_key_press(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
         assert!(app.show_help);
 
-        // 'q' would normally ask to quit, but it is spent closing the overlay.
         handle_key_press(&mut app, KeyCode::Char('q'), KeyModifiers::NONE);
         assert!(!app.show_help);
         assert!(!app.pending_exit);

@@ -39,7 +39,6 @@ class TestInlinePrompts:
         output_filename = "claude_prompt.txt"
         window_name = get_window_name(branch_name)
 
-        # Configure the shell
         env.configure_default_shell(shell_cmd.path)
 
         fake_agent_installer.install(
@@ -57,7 +56,6 @@ printf '%s' "$2" > "{output_filename}"
 """,
         )
 
-        # Use agent name - shell will find it via PATH from RC file
         write_workmux_config(
             mux_repo_path, agent="claude", panes=[{"command": "<agent>"}]
         )
@@ -70,7 +68,6 @@ printf '%s' "$2" > "{output_filename}"
             extra_args=f"--prompt {shlex.quote(prompt_text)}",
         )
 
-        # Prompt file is now written to <worktree>/.workmux/
         assert_prompt_file_contents(env, branch_name, prompt_text, worktree_path)
 
         agent_output = worktree_path / output_filename
@@ -79,7 +76,7 @@ printf '%s' "$2" > "{output_filename}"
         wait_for_file(
             env,
             agent_output,
-            timeout=5.0,  # Increased for slower shells
+            timeout=5.0,
             window_name=window_name,
             worktree_path=worktree_path,
             debug_log_path=debug_output,
@@ -107,7 +104,6 @@ class TestPromptFile:
         prompt_source.write_text("File-based instructions")
         output_filename = "gemini_prompt.txt"
 
-        # Configure the shell
         env.configure_default_shell(shell_cmd.path)
 
         fake_agent_installer.install(
@@ -124,7 +120,6 @@ printf '%s' "$2" > "{output_filename}"
 """,
         )
 
-        # Use agent name - shell will find it via PATH from RC file
         write_workmux_config(
             mux_repo_path, agent="gemini", panes=[{"command": "<agent>"}]
         )
@@ -137,7 +132,6 @@ printf '%s' "$2" > "{output_filename}"
             extra_args=f"--prompt-file {shlex.quote(str(prompt_source))}",
         )
 
-        # Prompt file is now written to <worktree>/.workmux/
         assert_prompt_file_contents(
             env, branch_name, prompt_source.read_text(), worktree_path
         )
@@ -147,7 +141,7 @@ printf '%s' "$2" > "{output_filename}"
         wait_for_file(
             env,
             agent_output,
-            timeout=5.0,  # Increased for slower shells
+            timeout=5.0,
             window_name=window_name,
             worktree_path=worktree_path,
         )
@@ -172,10 +166,8 @@ class TestAgentConfig:
         prompt_text = "Using configured agent"
         output_filename = "agent_output.txt"
 
-        # Configure the shell
         env.configure_default_shell(shell_cmd.path)
 
-        # Install fake gemini agent
         fake_agent_installer.install(
             "gemini",
             f"""#!/bin/sh
@@ -185,12 +177,10 @@ printf '%s' "$2" > "{output_filename}"
 """,
         )
 
-        # Configure .workmux.yaml to use the agent name (found via PATH)
         write_workmux_config(
             mux_repo_path, agent="gemini", panes=[{"command": "<agent>"}]
         )
 
-        # Run 'add' WITHOUT --agent flag, should use gemini from config
         worktree_path = add_branch_and_get_worktree(
             env,
             workmux_exe_path,
@@ -204,7 +194,7 @@ printf '%s' "$2" > "{output_filename}"
         wait_for_file(
             env,
             agent_output,
-            timeout=5.0,  # Increased for slower shells
+            timeout=5.0,
             window_name=window_name,
             worktree_path=worktree_path,
         )
@@ -329,18 +319,14 @@ printf '%s' "${{2#--interactive=}}" > "{output_filename}"
         window_name = get_window_name(branch_name)
         prompt_text = "This is for the override agent"
 
-        # Use absolute paths for output files to avoid cwd/shell-init races
         agent_output = env.tmp_path / "agent_output.txt"
         default_agent_output = env.tmp_path / "default_agent.txt"
 
-        # Create two fake agents: a default one and the one we'll specify via the flag.
-        # Default agent (claude)
         fake_agent_installer.install(
             "claude",
             f"#!/bin/sh\necho 'default agent ran' > {default_agent_output}",
         )
 
-        # Override agent (gemini)
         fake_gemini_path = fake_agent_installer.install(
             "gemini",
             f"""#!/bin/sh
@@ -349,10 +335,8 @@ printf '%s' "$2" > "{agent_output}"
 """,
         )
 
-        # Configure workmux to use <agent> placeholder. The default should be 'claude'.
         write_workmux_config(mux_repo_path, panes=[{"command": "<agent>"}])
 
-        # Run 'add' with the --agent flag to override the default, using absolute path
         worktree_path = add_branch_and_get_worktree(
             env,
             workmux_exe_path,
@@ -461,7 +445,6 @@ class TestAgentWithArguments:
         output_filename = "agent_output.txt"
         flag_marker = "flag_found.txt"
 
-        # Fake claude that verifies both the flag and prompt are received
         fake_claude_path = fake_agent_installer.install(
             "claude",
             f"""#!/bin/sh
@@ -502,7 +485,6 @@ printf '%s' "$prompt" > "{output_filename}"
 """,
         )
 
-        # Configure agent with the flag included
         write_workmux_config(
             mux_repo_path,
             agent=f"{fake_claude_path} --dangerously-skip-permissions",
@@ -529,13 +511,11 @@ printf '%s' "$prompt" > "{output_filename}"
             debug_log_path=debug_file,
         )
 
-        # Verify the flag was received
         assert flag_file.exists(), "Flag marker file not created"
         assert flag_file.read_text().strip() == "yes", (
             f"--dangerously-skip-permissions flag not found. Debug: {debug_file.read_text() if debug_file.exists() else 'no debug'}"
         )
 
-        # Verify the prompt was received
         assert agent_output.read_text() == prompt_text
 
     def test_agent_with_multiple_arguments(
@@ -552,7 +532,6 @@ printf '%s' "$prompt" > "{output_filename}"
         prompt_text = "Multi-arg task"
         output_filename = "agent_output.txt"
 
-        # Fake claude that captures all args before --
         fake_claude_path = fake_agent_installer.install(
             "claude",
             f"""#!/bin/sh
@@ -584,7 +563,6 @@ printf '%s' "$prompt" > "{output_filename}"
 """,
         )
 
-        # Configure agent with multiple flags
         write_workmux_config(
             mux_repo_path,
             agent=f"{fake_claude_path} --verbose --model opus",
@@ -609,13 +587,11 @@ printf '%s' "$prompt" > "{output_filename}"
             worktree_path=worktree_path,
         )
 
-        # Verify all args were received
         args_received = args_file.read_text().strip()
         assert "--verbose" in args_received, f"--verbose not found in: {args_received}"
         assert "--model" in args_received, f"--model not found in: {args_received}"
         assert "opus" in args_received, f"opus not found in: {args_received}"
 
-        # Verify the prompt was received
         assert agent_output.read_text() == prompt_text
 
 
@@ -829,9 +805,7 @@ class TestNoPrompt:
         worktree_path = add_branch_and_get_worktree(
             env, workmux_exe_path, mux_repo_path, branch_name
         )
-        # Verify no PROMPT.md in worktree
         assert not (worktree_path / "PROMPT.md").exists()
-        # Verify no prompt file in temp dir either
         assert not prompt_file_for_branch(env.tmp_path, branch_name).exists()
 
 
@@ -852,10 +826,8 @@ class TestShellAliases:
         window_name = get_window_name(branch_name)
         marker_content = "alias_was_expanded"
 
-        # Configure the default shell
         env.configure_default_shell(shell_cmd.path)
 
-        # Append alias definition to RC file (PATH is already set by MuxEnvironment)
         rc_path = env.home_path / shell_cmd.rc_filename
         with rc_path.open("a") as f:
             f.write(shell_cmd.alias("claude", "claude --aliased") + "\n")
@@ -887,7 +859,7 @@ exit 1
         wait_for_file(
             env,
             marker_file,
-            timeout=5.0,  # Increased for slower shells like nushell
+            timeout=5.0,
             window_name=window_name,
             worktree_path=worktree_path,
         )
@@ -964,7 +936,6 @@ class TestAgentErrors:
     ):
         """Verifies -p fails when panes don't include <agent> placeholder and don't run the default agent."""
         env = mux_server
-        # Config with no <agent> placeholder - agent defaults to "claude" but no pane runs it
         write_workmux_config(mux_repo_path, panes=[{"command": "clear"}])
         result = run_workmux_command(
             env,
@@ -973,7 +944,6 @@ class TestAgentErrors:
             "add my-feature --prompt 'do something'",
             expect_fail=True,
         )
-        # Agent defaults to "claude", so error says no pane runs claude
         assert "no pane is configured to run the agent" in result.stderr
         assert "claude" in result.stderr
 
@@ -985,7 +955,6 @@ class TestAgentErrors:
     ):
         """Verifies -p fails when panes don't run the configured agent."""
         env = mux_server
-        # Config with agent but panes don't use it
         write_workmux_config(
             mux_repo_path,
             agent="claude",
@@ -1097,7 +1066,6 @@ class TestTemplateVariableValidation:
             mux_repo_path, agent=str(claude_path), panes=[{"command": "<agent>"}]
         )
 
-        # This should succeed because platform and lang are defined by foreach
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -1109,7 +1077,6 @@ class TestTemplateVariableValidation:
             ),
         )
 
-        # Verify worktree was created
         worktree = get_worktree_path(mux_repo_path, f"{base_name}-swift-ios")
         assert worktree.is_dir()
 
@@ -1129,13 +1096,12 @@ class TestTemplateVariableValidation:
             (
                 "add my-feature --foreach "
                 "'platform:ios,android' "
-                "--prompt 'Build {{ plattform }}'"  # typo: plattform instead of platform
+                "--prompt 'Build {{ plattform }}'"
             ),
             expect_fail=True,
         )
         assert "undefined variables" in result.stderr
         assert "plattform" in result.stderr
-        # Should suggest the correct variable
         assert "platform" in result.stderr
 
 
@@ -1153,7 +1119,6 @@ class TestPromptFileOnly:
         branch_name = "feature-file-only"
         prompt_text = "Task for embedded agent"
 
-        # Config with only vim - no agent pane at all
         write_workmux_config(mux_repo_path, panes=[{"command": "vim"}])
 
         worktree_path = add_branch_and_get_worktree(
@@ -1164,7 +1129,6 @@ class TestPromptFileOnly:
             extra_args=f"--prompt {shlex.quote(prompt_text)} --prompt-file-only",
         )
 
-        # Prompt file should be written to the worktree
         assert_prompt_file_contents(env, branch_name, prompt_text, worktree_path)
 
     def test_add_prompt_file_only_does_not_inject_into_agent(
@@ -1184,7 +1148,6 @@ class TestPromptFileOnly:
 
         env.configure_default_shell(shell_cmd.path)
 
-        # Install a fake claude that writes its arguments
         fake_agent_installer.install(
             "claude",
             f"""#!/bin/sh
@@ -1206,10 +1169,8 @@ echo "ARGS:$@" > "{output_filename}"
             extra_args=f"--prompt {shlex.quote(prompt_text)} --prompt-file-only",
         )
 
-        # Prompt file should still be written
         assert_prompt_file_contents(env, branch_name, prompt_text, worktree_path)
 
-        # Agent should have been launched without prompt injection
         agent_output = worktree_path / output_filename
         wait_for_file(
             env,
@@ -1218,7 +1179,6 @@ echo "ARGS:$@" > "{output_filename}"
             window_name=window_name,
             worktree_path=worktree_path,
         )
-        # In file-only mode, claude gets no arguments (no "-- <prompt>")
         assert agent_output.read_text().strip() == "ARGS:"
 
     def test_add_prompt_file_only_with_config_option(
@@ -1232,7 +1192,6 @@ echo "ARGS:$@" > "{output_filename}"
         branch_name = "feature-file-only-config"
         prompt_text = "Config-driven file-only"
 
-        # Config with prompt_file_only and no agent
         write_workmux_config(
             mux_repo_path,
             panes=[{"command": "vim"}],

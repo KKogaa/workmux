@@ -128,7 +128,6 @@ fn toggle(listen: Listen, config: &Config) -> Result<()> {
         Some(_) => stop(config),
         None => web::start(listen, config).and_then(announce),
     });
-    // `display-popup -E` closes with the command, so an error is shown first.
     if let Err(error) = &outcome {
         eprintln!("{error:#}");
     }

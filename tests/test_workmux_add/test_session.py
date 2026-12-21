@@ -62,11 +62,9 @@ class TestSessionCreation:
             extra_args="--session --background",
         )
 
-        # Verify worktree in git's state
         worktree_list_result = env.run_command(["git", "worktree", "list"])
         assert branch_name in worktree_list_result.stdout
 
-        # Verify worktree directory exists
         assert worktree_path.is_dir()
 
     def test_add_session_does_not_create_window(
@@ -87,7 +85,6 @@ class TestSessionCreation:
             extra_args="--session --background",
         )
 
-        # The session should exist, but no window with that name in the original session
         assert_window_not_exists(env, window_name)
 
     def test_add_session_naming_follows_prefix(
@@ -108,7 +105,6 @@ class TestSessionCreation:
             extra_args="--session --background",
         )
 
-        # Session should use custom prefix
         expected_session = f"{custom_prefix}feature-prefix-test"
         assert_session_exists(env, expected_session)
 
@@ -133,7 +129,6 @@ class TestSessionCreation:
 
         assert_session_exists(env, expected_session)
 
-        # Commands run from inside a worktree must resolve the same prefix
         run_workmux_command(env, workmux_exe_path, worktree_path, "close")
 
         assert_session_not_exists(env, expected_session)
@@ -233,13 +228,10 @@ class TestSessionBackground:
             extra_args="--session --background",
         )
 
-        # Verify the new session exists
         assert_session_exists(env, session_name)
 
-        # Verify the worktree was created
         assert worktree_path.is_dir()
 
-        # Verify the session's pane is in the worktree directory
         pane_path = env.session_pane_path(session_name)
         assert Path(pane_path).resolve() == Path(worktree_path).resolve()
 
@@ -255,7 +247,6 @@ class TestSessionRemove:
 
         write_workmux_config(repo_path)
 
-        # Create session-mode worktree
         worktree_path = add_branch_and_get_worktree(
             env,
             workmux_exe_path,
@@ -264,19 +255,15 @@ class TestSessionRemove:
             extra_args="--session --background",
         )
 
-        # Verify session exists
         assert_session_exists(env, session_name)
         assert worktree_path.is_dir()
 
-        # Remove the worktree
         run_workmux_command(
             env, workmux_exe_path, repo_path, f"remove -f {branch_name}"
         )
 
-        # Verify session is gone
         assert_session_not_exists(env, session_name)
 
-        # Verify worktree directory is gone
         assert not worktree_path.exists()
 
     def test_remove_from_inside_session(self, mux_server, workmux_exe_path, repo_path):
@@ -335,7 +322,6 @@ class TestSessionClose:
 
         write_workmux_config(repo_path)
 
-        # Create session-mode worktree in background
         worktree_path = add_branch_and_get_worktree(
             env,
             workmux_exe_path,
@@ -344,16 +330,12 @@ class TestSessionClose:
             extra_args="--session --background",
         )
 
-        # Verify session exists
         assert_session_exists(env, session_name)
 
-        # Close the worktree (from the main repo, not from inside the session)
         run_workmux_command(env, workmux_exe_path, repo_path, f"close {branch_name}")
 
-        # Verify session is gone
         assert_session_not_exists(env, session_name)
 
-        # Verify worktree still exists (close only kills tmux, not the worktree)
         assert worktree_path.is_dir()
 
 
@@ -374,7 +356,6 @@ class TestSessionOpen:
 
         write_workmux_config(repo_path)
 
-        # Create session-mode worktree in background
         add_branch_and_get_worktree(
             env,
             workmux_exe_path,
@@ -383,27 +364,20 @@ class TestSessionOpen:
             extra_args="--session --background",
         )
 
-        # Close the session
         run_workmux_command(env, workmux_exe_path, repo_path, f"close {branch_name}")
 
-        # Verify session is gone
         assert_session_not_exists(env, session_name)
 
-        # Re-open the worktree (will try to switch but fail silently in test env)
-        # The session should still be created
         result = run_workmux_command(
             env,
             workmux_exe_path,
             repo_path,
             f"open {branch_name}",
-            expect_fail=env.session_switch_fails,  # session should exist either way
+            expect_fail=env.session_switch_fails,
         )
 
-        # Even if switch-client fails, the session should be recreated
-        # Check if session exists OR if it was a switch-client error
         existing_sessions = env.list_sessions()
 
-        # The session should exist (even if switching to it failed)
         assert session_name in existing_sessions, (
             f"Session {session_name!r} should exist after open. "
             f"Existing sessions: {existing_sessions!r}. "
@@ -424,15 +398,12 @@ class TestOpenSessionFlag:
 
         write_workmux_config(repo_path)
 
-        # Create as window-mode worktree
         add_branch_and_get_worktree(
             env, workmux_exe_path, repo_path, branch_name, extra_args="--background"
         )
 
-        # Close the window
         run_workmux_command(env, workmux_exe_path, repo_path, f"close {branch_name}")
 
-        # Re-open with --session flag
         result = run_workmux_command(
             env,
             workmux_exe_path,
@@ -441,7 +412,6 @@ class TestOpenSessionFlag:
             expect_fail=env.session_switch_fails,
         )
 
-        # The session should be created
         existing_sessions = env.list_sessions()
 
         assert session_name in existing_sessions, (
@@ -460,15 +430,12 @@ class TestOpenSessionFlag:
 
         write_workmux_config(repo_path)
 
-        # Create as window-mode worktree
         add_branch_and_get_worktree(
             env, workmux_exe_path, repo_path, branch_name, extra_args="--background"
         )
 
-        # Close the window
         run_workmux_command(env, workmux_exe_path, repo_path, f"close {branch_name}")
 
-        # Open with --session to convert
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -477,7 +444,6 @@ class TestOpenSessionFlag:
             expect_fail=env.session_switch_fails,
         )
 
-        # Close again
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -486,7 +452,6 @@ class TestOpenSessionFlag:
         )
         assert_session_not_exists(env, session_name)
 
-        # Open again WITHOUT --session; should still use session mode (persisted)
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -513,16 +478,13 @@ class TestOpenSessionFlag:
 
         write_workmux_config(repo_path)
 
-        # Create as window-mode worktree
         add_branch_and_get_worktree(
             env, workmux_exe_path, repo_path, branch_name, extra_args="--background"
         )
 
-        # Verify window exists
         existing_windows = env.list_windows_in_session("test")
         assert window_name in existing_windows
 
-        # Open with --session (should close old window and create session)
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -531,13 +493,11 @@ class TestOpenSessionFlag:
             expect_fail=env.session_switch_fails,
         )
 
-        # Old window should be gone
         existing_windows = env.list_windows_in_session("test")
         assert window_name not in existing_windows, (
             f"Window {window_name!r} should have been closed during mode conversion"
         )
 
-        # New session should exist
         existing_sessions = env.list_sessions()
         assert session_name in existing_sessions, (
             f"Session {session_name!r} should exist after conversion. "
@@ -558,12 +518,10 @@ class TestMixedMode:
 
         write_workmux_config(repo_path)
 
-        # Create window-mode worktree (use --background to stay in test session)
         add_branch_and_get_worktree(
             env, workmux_exe_path, repo_path, window_branch, extra_args="--background"
         )
 
-        # Create session-mode worktree
         add_branch_and_get_worktree(
             env,
             workmux_exe_path,
@@ -572,14 +530,12 @@ class TestMixedMode:
             extra_args="--session --background",
         )
 
-        # Verify window exists for window-mode (specify test session explicitly)
         existing_windows = env.list_windows_in_session("test")
         window_name = get_window_name(window_branch)
         assert window_name in existing_windows, (
             f"Window {window_name!r} not found in test session. Existing: {existing_windows!r}"
         )
 
-        # Verify session exists for session-mode
         assert_session_exists(env, get_session_name(session_branch))
 
     def test_mixed_mode_remove_cleans_up_correctly(
@@ -592,7 +548,6 @@ class TestMixedMode:
 
         write_workmux_config(repo_path)
 
-        # Create both types in background
         add_branch_and_get_worktree(
             env, workmux_exe_path, repo_path, window_branch, extra_args="--background"
         )
@@ -604,7 +559,6 @@ class TestMixedMode:
             extra_args="--session --background",
         )
 
-        # Verify both exist (specify test session for window check)
         existing_windows = env.list_windows_in_session("test")
         window_name = get_window_name(window_branch)
         assert window_name in existing_windows, (
@@ -612,24 +566,20 @@ class TestMixedMode:
         )
         assert_session_exists(env, get_session_name(session_branch))
 
-        # Remove session-mode worktree
         run_workmux_command(
             env, workmux_exe_path, repo_path, f"remove -f {session_branch}"
         )
 
-        # Verify session is gone but window still exists
         assert_session_not_exists(env, get_session_name(session_branch))
         existing_windows = env.list_windows_in_session("test")
         assert window_name in existing_windows, (
             f"Window {window_name!r} should still exist after session removal"
         )
 
-        # Remove window-mode worktree
         run_workmux_command(
             env, workmux_exe_path, repo_path, f"remove -f {window_branch}"
         )
 
-        # Verify window is gone
         existing_windows = env.list_windows_in_session("test")
         assert window_name not in existing_windows, (
             f"Window {window_name!r} should be removed"

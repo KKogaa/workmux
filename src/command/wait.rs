@@ -170,16 +170,10 @@ fn evaluate_local_outcome(
     }
 }
 
-/// Resolve a worktree name to its path, trying local git first then global agents.
-///
-/// Local resolution is preferred because it works even before an agent starts
-/// (the worktree directory exists from `workmux add`). Global resolution requires
-/// a running agent.
 fn resolve_worktree_path(
     name: &str,
     mux: &dyn crate::multiplexer::Multiplexer,
 ) -> Result<std::path::PathBuf> {
-    // Try local git resolution first (supports waiting for unstarted agents)
     if git::is_git_repo().unwrap_or(false) {
         match git::find_worktree(name) {
             Ok((path, _branch)) => return Ok(path),
@@ -188,7 +182,6 @@ fn resolve_worktree_path(
         }
     }
 
-    // Fall back to global agent resolution
     let (path, _agents) = workflow::resolve_worktree_agents(name, mux)?;
     Ok(path)
 }
@@ -216,8 +209,6 @@ pub fn run(
     let mux = create_backend(detect_backend());
     let start = Instant::now();
 
-    // Remote workspaces are watched through their node; the rest resolve
-    // to paths upfront (local git first, then global agents).
     let mut remote_targets: Vec<(String, WorkspaceRecord)> = Vec::new();
     let mut worktree_paths = Vec::new();
     for name in worktree_names {
@@ -267,7 +258,6 @@ pub fn run(
     let mut watched_panes: HashSet<String> = HashSet::new();
 
     loop {
-        // Check timeout
         if let Some(timeout) = timeout_secs
             && start.elapsed() > Duration::from_secs(timeout)
         {
@@ -400,8 +390,6 @@ pub fn run(
     }
 }
 
-/// The question that keeps an agent from reaching `done` until someone
-/// answers it.
 fn blocking_question(
     target: AgentStatus,
     status: Option<AgentStatus>,
@@ -415,17 +403,12 @@ fn exit_on_question(name: &str, question: &str) -> ! {
     std::process::exit(EXIT_ASKED);
 }
 
-/// Where a remote workspace's agents stand, from the latest observation.
 enum RemoteProgress {
-    /// The remote is not observed right now; keep waiting.
     Unknown,
     Running,
     Reached,
-    /// An agent's turn ended on this question.
     Asked(String),
-    /// No agent runs in the workspace.
     Gone,
-    /// The workspace was removed.
     Removed,
 }
 
@@ -445,8 +428,6 @@ fn remote_progress(record: &WorkspaceRecord, target: AgentStatus) -> RemoteProgr
     let Some(workspace) = observation.execution(&current.ws_id, &execution.ex_id) else {
         return RemoteProgress::Unknown;
     };
-    // After a send, only the agent sent to counts, and until the fence
-    // lapses only the turn the send started.
     let sent = remote::cache::sent_turn(&current.remote, &current.ws_id)
         .filter(|turn| turn.ex_id == execution.ex_id);
     let fence = sent

@@ -1,5 +1,3 @@
-//! Theme palette for UI colors, shared by dashboard and sidebar.
-
 use ratatui::style::Color;
 
 use crate::config::{CustomThemeColors, ThemeConfig, ThemeMode, ThemeScheme};
@@ -34,40 +32,22 @@ const LIGHT_DIFF_TINTS: [Color; 4] = [
 
 const LIGHT_TEXT_LUMINANCE: u32 = 128;
 
-/// All customizable colors used in the UI.
 pub struct ThemePalette {
-    // --- Base UI elements ---
-    /// Background for the current worktree row
     pub current_row_bg: Color,
-    /// Background for the selected/highlighted row
     pub highlight_row_bg: Color,
-    /// Text color for the current worktree name
     pub current_worktree_fg: Color,
-    /// Dimmed/secondary text (borders, stale agents, spinners, inactive items)
     pub dimmed: Color,
-    /// Primary text color (worktree names, descriptions, help text)
     pub text: Color,
-    /// Standard border color
     pub border: Color,
-    /// Help overlay border color
     pub help_border: Color,
-    /// Help overlay separator/bottom text color
     pub help_muted: Color,
 
-    // --- Semantic colors ---
-    /// Table headers, block titles, overlay titles
     pub header: Color,
-    /// Jump keys, footer shortcuts, filter prompt
     pub keycap: Color,
-    /// Working/live/interactive state, ahead counts
     pub info: Color,
-    /// Additions, open PRs, done status, success checks
     pub success: Color,
-    /// Modified files, pending checks, behind counts
     pub warning: Color,
-    /// Removals, conflicts, closed PRs, destructive actions
     pub danger: Color,
-    /// Patch mode, merged PRs, waiting status, diff icons
     pub accent: Color,
 }
 
@@ -102,7 +82,6 @@ impl ThemePalette {
         }
     }
 
-    /// Build a palette from a full theme config, applying custom overrides if present.
     pub fn from_config(config: &ThemeConfig, mode: ThemeMode) -> Self {
         let mut palette = Self::for_scheme(config.scheme, mode);
         if let Some(ref custom) = config.custom {
@@ -111,8 +90,6 @@ impl ThemePalette {
         palette
     }
 
-    /// Apply custom color overrides to this palette.
-    /// Accepts any color format supported by ratatui: hex ("#51afef"), named ("red"), or indexed ("42").
     pub fn apply_custom(&mut self, custom: &CustomThemeColors) {
         macro_rules! apply_color {
             ($field:ident) => {
@@ -140,7 +117,6 @@ impl ThemePalette {
         apply_color!(accent);
     }
 
-    /// Build a palette for the given scheme and mode.
     pub fn for_scheme(scheme: ThemeScheme, mode: ThemeMode) -> Self {
         match (scheme, mode) {
             (ThemeScheme::Default, ThemeMode::Dark) => Self::default_dark(),
@@ -169,8 +145,6 @@ impl ThemePalette {
             (ThemeScheme::TealDrift, ThemeMode::Light) => Self::teal_drift_light(),
         }
     }
-
-    // ── Default ─────────────────────────────────────────────────
 
     fn default_dark() -> Self {
         Self {
@@ -212,8 +186,6 @@ impl ThemePalette {
         }
     }
 
-    // ── Emberforge ──────────────────────────────────────────────
-
     fn emberforge_dark() -> Self {
         Self {
             current_row_bg: Color::Rgb(32, 22, 18),
@@ -253,8 +225,6 @@ impl ThemePalette {
             accent: Color::Rgb(175, 85, 55),
         }
     }
-
-    // ── Glacier Signal ──────────────────────────────────────────
 
     fn glacier_signal_dark() -> Self {
         Self {
@@ -296,8 +266,6 @@ impl ThemePalette {
         }
     }
 
-    // ── Obsidian Pop ────────────────────────────────────────────
-
     fn obsidian_pop_dark() -> Self {
         Self {
             current_row_bg: Color::Rgb(10, 10, 14),
@@ -337,8 +305,6 @@ impl ThemePalette {
             accent: Color::Rgb(110, 50, 210),
         }
     }
-
-    // ── Slate Garden ────────────────────────────────────────────
 
     fn slate_garden_dark() -> Self {
         Self {
@@ -380,8 +346,6 @@ impl ThemePalette {
         }
     }
 
-    // ── Phosphor Arcade ─────────────────────────────────────────
-
     fn phosphor_arcade_dark() -> Self {
         Self {
             current_row_bg: Color::Rgb(12, 23, 18),
@@ -421,8 +385,6 @@ impl ThemePalette {
             accent: Color::Rgb(45, 130, 195),
         }
     }
-
-    // ── Lasergrid ───────────────────────────────────────────────
 
     fn lasergrid_dark() -> Self {
         Self {
@@ -464,8 +426,6 @@ impl ThemePalette {
         }
     }
 
-    // ── Mossfire ────────────────────────────────────────────────
-
     fn mossfire_dark() -> Self {
         Self {
             current_row_bg: Color::Rgb(22, 24, 18),
@@ -505,8 +465,6 @@ impl ThemePalette {
             accent: Color::Rgb(115, 75, 125),
         }
     }
-
-    // ── Night Sorbet ────────────────────────────────────────────
 
     fn night_sorbet_dark() -> Self {
         Self {
@@ -548,8 +506,6 @@ impl ThemePalette {
         }
     }
 
-    // ── Graphite Code ───────────────────────────────────────────
-
     fn graphite_code_dark() -> Self {
         Self {
             current_row_bg: Color::Rgb(19, 22, 26),
@@ -589,8 +545,6 @@ impl ThemePalette {
             accent: Color::Rgb(60, 66, 76),
         }
     }
-
-    // ── Festival Circuit ────────────────────────────────────────
 
     fn festival_circuit_dark() -> Self {
         Self {
@@ -632,9 +586,6 @@ impl ThemePalette {
         }
     }
 
-    // ── Teal Drift ──────────────────────────────────────────────
-
-    /// Neutral grays with teal accents and warm gold highlights.
     fn teal_drift_dark() -> Self {
         Self {
             current_row_bg: Color::Rgb(25, 25, 30),
@@ -692,7 +643,6 @@ mod tests {
         palette.apply_custom(&custom);
         assert_eq!(palette.accent, Color::Rgb(81, 175, 239));
         assert_eq!(palette.danger, Color::Rgb(255, 108, 107));
-        // Unset fields remain from base scheme
         assert_eq!(palette.success, Color::Rgb(166, 218, 149));
     }
 
@@ -731,7 +681,6 @@ mod tests {
         };
         let palette = ThemePalette::from_config(&config, ThemeMode::Dark);
         assert_eq!(palette.success, Color::Rgb(0, 255, 0));
-        // Other fields come from Emberforge dark
         assert_eq!(palette.current_row_bg, Color::Rgb(32, 22, 18));
     }
 

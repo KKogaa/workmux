@@ -33,8 +33,6 @@ pub fn decide_turn_end(
     }
 }
 
-/// The line of `message` that asks the human something: the last line when it
-/// ends in a question, else a recent sentence asking for permission.
 pub fn asks_human(message: &str, config: &TurnEndConfig) -> Option<String> {
     let lines = prose_lines(message);
     let closing = lines.last().filter(|line| ends_in_question(&line.prose));
@@ -49,10 +47,8 @@ pub fn asks_human(message: &str, config: &TurnEndConfig) -> Option<String> {
         .map(|line| truncate(&line.text, config.max_reason_chars()))
 }
 
-/// A message line outside fenced code.
 struct ProseLine {
     text: String,
-    /// `text` with inline code blanked, so it cannot look like a question.
     prose: String,
 }
 
@@ -83,7 +79,6 @@ fn ends_in_question(line: &str) -> bool {
         .ends_with('?')
 }
 
-/// A sentence that opens by asking the human for a decision.
 fn permission_question() -> &'static Regex {
     static PERMISSION: OnceLock<Regex> = OnceLock::new();
     PERMISSION.get_or_init(|| {
@@ -144,7 +139,6 @@ fn truncate(line: &str, max_chars: usize) -> String {
     cut
 }
 
-/// What a rule-framed input box holds, without its prompt marker.
 pub fn input_box(capture: &str) -> Option<String> {
     let capture = strip_ansi(capture);
     let lines: Vec<&str> = capture.lines().collect();

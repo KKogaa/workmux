@@ -38,25 +38,21 @@ class TestNameFlag:
             f"add {branch_name} --name {custom_name}",
         )
 
-        # Worktree should use the custom name (slugified)
         expected_handle = slugify(custom_name)
         worktree_path = (
             mux_repo_path.parent / f"{mux_repo_path.name}__worktrees" / expected_handle
         )
         assert worktree_path.is_dir(), f"Expected worktree at {worktree_path}"
 
-        # Worktree should NOT exist at the default (branch-derived) path
         default_handle = slugify(branch_name)
         default_path = (
             mux_repo_path.parent / f"{mux_repo_path.name}__worktrees" / default_handle
         )
         assert not default_path.exists()
 
-        # Tmux window should use the custom name
         expected_window = f"{DEFAULT_WINDOW_PREFIX}{expected_handle}"
         assert_window_exists(env, expected_window)
 
-        # Git branch should use the original name, not the handle
         result = env.run_command(
             ["git", "-C", str(worktree_path), "rev-parse", "--abbrev-ref", "HEAD"]
         )
@@ -71,7 +67,6 @@ class TestNameFlag:
         """Verifies --name cannot be combined with multi-worktree generation flags."""
         env = mux_server
 
-        # Test with --count > 1
         result = run_workmux_command(
             env,
             workmux_exe_path,
@@ -81,7 +76,6 @@ class TestNameFlag:
         )
         assert "--name cannot be used with multi-worktree generation" in result.stderr
 
-        # Test with --foreach
         result = run_workmux_command(
             env,
             workmux_exe_path,
@@ -91,7 +85,6 @@ class TestNameFlag:
         )
         assert "--name cannot be used with multi-worktree generation" in result.stderr
 
-        # Test with multiple --agent flags
         result = run_workmux_command(
             env,
             workmux_exe_path,
@@ -112,7 +105,6 @@ class TestNameFlag:
         branch_name = "rescue-feature"
         custom_name = "rescued"
 
-        # Create uncommitted changes in the main repo
         test_file = mux_repo_path / "uncommitted.txt"
         test_file.write_text("uncommitted content")
 
@@ -123,17 +115,14 @@ class TestNameFlag:
             f"add --with-changes {branch_name} --name {custom_name} -u",
         )
 
-        # Verify worktree uses custom name
         expected_handle = slugify(custom_name)
         worktree_path = (
             mux_repo_path.parent / f"{mux_repo_path.name}__worktrees" / expected_handle
         )
         assert worktree_path.is_dir()
 
-        # Verify the changes were moved
         assert (worktree_path / "uncommitted.txt").exists()
 
-        # Verify original worktree is clean
         assert not (mux_repo_path / "uncommitted.txt").exists()
 
 
@@ -467,11 +456,9 @@ class TestWorktreeNaming:
 
         run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
 
-        # Verify worktree directory uses basename
         worktrees_dir = mux_repo_path.parent / f"{mux_repo_path.name}__worktrees"
         assert (worktrees_dir / expected_handle).is_dir()
 
-        # Verify tmux window uses basename
         assert_window_exists(env, f"{DEFAULT_WINDOW_PREFIX}{expected_handle}")
 
 
@@ -536,7 +523,6 @@ class TestCombinedNamingOptions:
         branch_name = "feature/complex-stuff"
         explicit_name = "simple-name"
 
-        # Configure options that should be ignored when --name is used
         write_workmux_config(
             mux_repo_path,
             worktree_naming="basename",
@@ -552,11 +538,9 @@ class TestCombinedNamingOptions:
 
         worktrees_dir = mux_repo_path.parent / f"{mux_repo_path.name}__worktrees"
 
-        # Should be exactly what was passed in --name, ignoring prefix
         assert (worktrees_dir / explicit_name).is_dir()
         assert_window_exists(env, f"{DEFAULT_WINDOW_PREFIX}{explicit_name}")
 
-        # Verify the config was ignored
         assert not (worktrees_dir / "complex-stuff").exists()
         assert not (worktrees_dir / "ignored-simple-name").exists()
 
@@ -576,24 +560,19 @@ class TestHandleEnvVar:
         """
         env = mux_server
 
-        # Branch with prefix that will be stripped by basename
         branch_name = "feature/my-feature"
-        expected_handle = "my-feature"  # basename of branch, slugified
+        expected_handle = "my-feature"
 
-        # Output file where the hook will write the env var
         handle_output_file = mux_repo_path / "handle_from_hook.txt"
 
-        # Configure basename naming and a hook that writes WORKMUX_HANDLE to a file
         write_workmux_config(
             mux_repo_path,
             worktree_naming="basename",
             post_create=[f"echo $WORKMUX_HANDLE > {handle_output_file}"],
         )
 
-        # Create the worktree
         run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
 
-        # Verify the hook was run and received the correct handle
         assert handle_output_file.exists(), "Hook should have created the output file"
         actual_handle = handle_output_file.read_text().strip()
         assert actual_handle == expected_handle, (

@@ -1,7 +1,3 @@
-//! The agents' workmux status hooks on a node, without which remote agents
-//! report no status: installed by `workmux remote setup`, reported by
-//! `workmux remote doctor`.
-
 use anyhow::{Result, bail};
 
 use super::RemoteSpec;
@@ -22,7 +18,6 @@ fn query(spec: &RemoteSpec, config: &Config, install: bool) -> Result<Vec<AgentH
     Ok(response.agents)
 }
 
-/// Install missing and outdated hooks on the node and print the outcome.
 pub fn setup(spec: &RemoteSpec, config: &Config) -> Result<()> {
     let agents = query(spec, config, true)?;
     let name = &spec.name;
@@ -66,7 +61,6 @@ pub fn setup(spec: &RemoteSpec, config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// `remote doctor` rows; `ready` is whether the pinned node binary answers.
 pub fn doctor_rows(spec: &RemoteSpec, config: &Config, ready: bool) -> Vec<Row> {
     if !ready {
         return vec![Row::new(

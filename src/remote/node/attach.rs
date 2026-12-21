@@ -1,9 +1,3 @@
-//! `node attach <ex-id> <slot>`: attach the calling terminal to a session,
-//! a pane of the execution or one of its shells.
-//!
-//! The exit status tells the laptop's relay what happened, since tmux exits
-//! 0 both when detached and when the session ends.
-
 use std::path::Path;
 use std::process::Command;
 
@@ -13,12 +7,9 @@ use super::execution::{session_alive, tmux_socket};
 use super::{NodeRoot, refuse, validate_id};
 use crate::remote::protocol::code;
 
-/// The session does not exist (the pane's program ended).
 pub const SESSION_GONE: i32 = 103;
-/// The client was detached; the session is still running.
 pub const DETACHED: i32 = 104;
 
-/// Terminal type used when the laptop's is unknown to the node.
 const FALLBACK_TERM: &str = "xterm-256color";
 
 pub fn attach(root: &NodeRoot, ex_id: &str, slot: &str) -> Result<i32> {
@@ -35,9 +26,6 @@ pub fn attach(root: &NodeRoot, ex_id: &str, slot: &str) -> Result<i32> {
         return Ok(SESSION_GONE);
     }
     let mut cmd = Command::new("tmux");
-    // `-u`: the relay always carries UTF-8, whatever locale ssh passed on.
-    // `-d`: a pane has one viewer, so other clients are leftovers of lost
-    // connections, which sshd may not notice for hours.
     cmd.arg("-u")
         .arg("-S")
         .arg(&socket)

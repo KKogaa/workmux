@@ -58,13 +58,11 @@ def test_agents_of_two_repos_share_a_node(
     executions = [r["execution"]["ex_id"] for r in local_records(mux_server)]
     assert node.sessions() == sorted(f"{ex}-0" for ex in executions)
 
-    # Each repository lists its own; --all lists every one.
     rows = json.loads(wm(mux_server, workmux_exe_path, first, "list --json").stdout)
     assert sorted(r["branch"] for r in rows if r.get("remote")) == ["alpha", "beta"]
     rows = json.loads(wm(mux_server, workmux_exe_path, second, "list --json").stdout)
     assert [r["branch"] for r in rows if r.get("remote")] == ["gamma"]
 
-    # Removing one leaves the others running.
     wm(mux_server, workmux_exe_path, first, "remove --force beta")
     assert sorted(ws["branch"] for ws in node.workspaces()) == ["alpha", "gamma"]
     assert len(node.sessions()) == 2
@@ -87,8 +85,6 @@ def test_bare_close_of_a_local_window_named_like_a_remote_one(
     added = wm(mux_server, workmux_exe_path, first, "add feat --remote lo")
     assert "Successfully created remote workspace" in added.stdout, added.stderr
     wm(mux_server, workmux_exe_path, first, "close feat")
-    # With the remote window closed, a local worktree of another project
-    # takes the same window name.
     wm(mux_server, workmux_exe_path, second, "add feat")
     wait_for_pane_output(mux_server, window, "LOCAL-PANE", timeout=20)
 
@@ -101,12 +97,10 @@ def test_bare_close_of_a_local_window_named_like_a_remote_one(
         extra_env={"TMUX_PANE": pane.stdout.split()[0]},
     )
     assert "keeps running" not in closed.stdout, closed.stdout
-    # Closing the current window is scheduled.
     assert poll_until(lambda: window not in mux_server.list_windows(), timeout=5)
     [record] = local_records(mux_server)
     assert record["handle"] == "feat"
 
-    # The remote window itself still closes with a bare close.
     wm(mux_server, workmux_exe_path, first, "open feat")
     wait_for_pane_output(mux_server, window, "REMOTE-PANE", timeout=20)
     pane = mux_server.tmux(["list-panes", "-t", window, "-F", "#{pane_id}"])

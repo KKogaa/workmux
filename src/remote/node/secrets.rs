@@ -1,15 +1,3 @@
-//! Secret environment values on the node, kept out of records, argv and
-//! logs. Every file lives under `secrets/` (0700) and is 0600:
-//!
-//! ```text
-//! secrets/node.json      node-wide values `workmux remote login` manages
-//! secrets/<ws-id>.json   a workspace's environment, read on the laptop when
-//!                        the workspace was created
-//! secrets/<name>.env     named pipe docker reads a container's env from,
-//!                        removed once read
-//! secrets/<name>.tmux    tmux commands, removed once sourced
-//! ```
-
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -21,8 +9,6 @@ use tempfile::TempPath;
 use super::NodeRoot;
 use crate::remote::protocol::Secrets;
 
-/// The long-lived token `claude setup-token` prints; Claude Code reads it
-/// from the environment.
 pub const CLAUDE_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
 impl NodeRoot {
@@ -30,7 +16,6 @@ impl NodeRoot {
         self.path.join("secrets")
     }
 
-    /// `secrets/`, created private to the node user.
     fn private_secrets_dir(&self) -> Result<PathBuf> {
         let dir = self.secrets_dir();
         crate::remote::transport::ensure_private_dir(&dir, unsafe { libc::getuid() })?;
@@ -46,7 +31,6 @@ impl NodeRoot {
     }
 }
 
-/// Whether docker's `--env-file` and tmux can carry `value` unchanged.
 pub fn representable(value: &str) -> bool {
     !value.contains(['\n', '\r', '\0'])
 }
@@ -87,14 +71,10 @@ pub fn save_workspace(root: &NodeRoot, ws_id: &str, secrets: &Secrets) -> Result
     save(root, &root.workspace_secrets_path(ws_id), secrets)
 }
 
-/// The workspace's snapshot alone.
 pub fn workspace(root: &NodeRoot, ws_id: &str) -> Result<Secrets> {
     load(&root.workspace_secrets_path(ws_id))
 }
 
-/// What an execution of the workspace gets: its snapshot, with the
-/// node-wide token on top for Claude. The token wins because it is the
-/// value `remote login` manages.
 pub fn for_execution(root: &NodeRoot, ws_id: &str, agent: Option<&str>) -> Result<Secrets> {
     let mut secrets = workspace(root, ws_id)?;
     if agent == Some("claude")
@@ -117,10 +97,6 @@ fn checked(secrets: &Secrets) -> Result<impl Iterator<Item = (&String, &String)>
     Ok(secrets.0.iter())
 }
 
-/// A docker `--env-file` holding `secrets`, `NAME=VALUE` per line. It is a
-/// named pipe, so the values never rest on disk: the first reader gets them
-/// and the pipe is removed, and a pipe nobody read goes when the guard drops.
-/// A supervisor killed by a signal therefore leaves no values behind.
 pub fn env_file(root: &NodeRoot, name: &str, secrets: &Secrets) -> Result<TempPath> {
     let contents: String = checked(secrets)?
         .map(|(name, value)| format!("{name}={value}\n"))
@@ -139,8 +115,6 @@ pub fn env_file(root: &NodeRoot, name: &str, secrets: &Secrets) -> Result<TempPa
     Ok(TempPath::try_from_path(path)?)
 }
 
-/// Write tmux commands that set `secrets` in `session`'s environment; the
-/// file is removed when dropped.
 pub fn tmux_file(root: &NodeRoot, session: &str, secrets: &Secrets) -> Result<TempPath> {
     let contents: String = checked(secrets)?
         .map(|(name, value)| {
@@ -156,8 +130,6 @@ pub fn tmux_file(root: &NodeRoot, session: &str, secrets: &Secrets) -> Result<Te
     Ok(TempPath::try_from_path(path)?)
 }
 
-/// `value` as a tmux double-quoted string body: `\`, `"`, `$` and `~` are
-/// the characters tmux would interpret there.
 fn tmux_escape(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for c in value.chars() {
@@ -298,8 +270,6 @@ mod tests {
         assert_eq!(mode(&file), 0o600);
         let sourced = tmux(&["source-file", &file.to_string_lossy()]);
 
-        // Read inherited bytes, not show-environment's display-escaped output.
-        // A pane signals completion after writing, so no polling is needed.
         let output = dir.path().join("environment");
         let variables = values
             .iter()

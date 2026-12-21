@@ -8,7 +8,6 @@ use crate::command::foreman_store::{Record, State, Store};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ForemanRow {
     Unreadable,
-    /// No record, yet an orchestrator or worker is live in the repo.
     Unmanaged,
     Status(ForemanStatus),
 }
@@ -29,12 +28,9 @@ pub enum ForemanState {
     Running,
     Paused,
     OutsideWindow,
-    PausedByPolicy {
-        until: String,
-    },
+    PausedByPolicy { until: String },
     Stopping,
     Stopped,
-    /// The record says the loop runs, but no process holds it.
     Dead,
 }
 
@@ -62,7 +58,6 @@ struct CapConfig {
     max_orchestrators: Option<u32>,
 }
 
-/// A running orchestrator window.
 pub struct RunningWindow<'a> {
     pub name: &'a str,
     pub pane_id: &'a str,

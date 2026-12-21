@@ -10,9 +10,6 @@ use crate::{config, git, github, spinner};
 
 use super::types::{AgentStatusSummary, WorktreeInfo};
 
-/// Filter worktrees by handle (directory name) or branch name.
-/// Uses handle-first precedence: if a filter token matches a handle, that takes
-/// priority over branch name matches.
 fn filter_worktrees(
     worktrees: Vec<(PathBuf, String)>,
     filter: &[String],
@@ -24,7 +21,6 @@ fn filter_worktrees(
     let mut matched_paths = HashSet::new();
 
     for token in filter {
-        // First: try to match by handle (directory name)
         let handle_match = worktrees.iter().find(|(path, _)| {
             path.file_name()
                 .and_then(|s| s.to_str())
@@ -36,7 +32,6 @@ fn filter_worktrees(
             continue;
         }
 
-        // Fallback: try to match by branch name
         for (path, branch) in &worktrees {
             if branch == token {
                 matched_paths.insert(path.clone());
@@ -50,7 +45,6 @@ fn filter_worktrees(
         .collect()
 }
 
-/// List all worktrees with their status
 pub fn list(
     config: &config::Config,
     mux: &dyn Multiplexer,
@@ -60,7 +54,6 @@ pub fn list(
     list_in(config, mux, fetch_pr_status, filter, None)
 }
 
-/// List all worktrees with their status, optionally for a specific repo path
 pub fn list_in(
     config: &config::Config,
     mux: &dyn Multiplexer,
@@ -83,14 +76,12 @@ pub fn list_in(
 
     let repo_key = git::get_repository_key_in(repo)?;
 
-    // Apply filter early before expensive operations
     let worktrees_data = filter_worktrees(worktrees_data, filter);
 
     if worktrees_data.is_empty() {
         return Ok(Vec::new());
     }
 
-    // Check mux status and get all windows/sessions once to avoid repeated process calls
     let mux_running = mux.is_running().unwrap_or(false);
     let mux_windows: HashSet<String> = if mux_running {
         mux.get_all_window_names().unwrap_or_default()
@@ -103,20 +94,16 @@ pub fn list_in(
         HashSet::new()
     };
 
-    // Get the main branch for unmerged checks
     let main_branch = git::get_default_branch_in(repo).ok();
 
-    // Get all unmerged branches in one go for efficiency
-    // Prefer checking against remote tracking branch for more accurate results
     let merge_base = main_branch
         .as_deref()
         .and_then(|main| git::get_merge_base_in(repo, main).ok());
     let unmerged_branches = merge_base
         .as_deref()
         .and_then(|base| git::get_unmerged_branches_in(repo, base).ok())
-        .unwrap_or_default(); // Use an empty set on failure
+        .unwrap_or_default();
 
-    // Batch fetch all PRs if requested (single API call)
     let pr_map = if fetch_pr_status {
         spinner::with_spinner("Fetching PR status", || {
             Ok(github::list_prs_in(repo).unwrap_or_default())
@@ -125,7 +112,6 @@ pub fn list_in(
         std::collections::HashMap::new()
     };
 
-    // Load reconciled agent states (only if multiplexer is running)
     let agent_panes = if mux_running {
         StateStore::new()
             .ok()
@@ -135,7 +121,6 @@ pub fn list_in(
         Vec::new()
     };
 
-    // Pre-calculate canonical paths for agents to avoid repeated syscalls
     let agent_panes_canon: Vec<_> = agent_panes
         .iter()
         .map(|a| {
@@ -148,7 +133,6 @@ pub fn list_in(
         })
         .collect();
 
-    // Batch-load all worktree modes in a single git config call
     let worktree_modes = git::get_all_worktree_modes_in(repo);
     let target_windows = git::get_all_worktree_meta_key_in(repo, "target-window");
     let target_sessions = git::get_all_worktree_meta_key_in(repo, "target-session");
@@ -171,14 +155,12 @@ pub fn list_in(
     let worktrees: Vec<WorktreeInfo> = worktrees_data
         .into_iter()
         .map(|(path, branch)| {
-            // Extract handle from worktree path basename (the source of truth)
             let handle = path
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or(&branch)
                 .to_string();
 
-            // Check if mux target exists (window or session based on stored mode)
             let mode = worktree_modes
                 .get(&handle)
                 .copied()
@@ -214,13 +196,10 @@ pub fn list_in(
                 mux_windows.contains(&prefixed_name)
             };
 
-            // Check for unmerged commits, but only if this isn't the main branch
             let has_unmerged = if let Some(ref main) = main_branch {
                 if branch == *main || branch == "(detached)" {
                     false
                 } else if jj_bookmarks.contains_key(&handle) {
-                    // A jj workspace's bookmark trails its work until merged,
-                    // so judge the work by the worktree's HEAD.
                     merge_base
                         .as_deref()
                         .is_some_and(|base| !git::is_ancestor_in(&path, "HEAD", base))
@@ -231,11 +210,8 @@ pub fn list_in(
                 false
             };
 
-            // Lookup PR info from batch fetch
             let pr_info = pr_map.get(&branch).cloned();
 
-            // Match agents to this worktree by comparing canonicalized paths.
-            // An agent's workdir should be within the worktree directory.
             let canon_wt_path = canon_or_self(&path);
             let matching_agents: Vec<_> = agent_panes_canon
                 .iter()

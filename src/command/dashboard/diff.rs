@@ -1,56 +1,38 @@
-//! Diff domain types and helper functions.
-
 use std::path::{Path, PathBuf};
 
 use super::ansi::strip_ansi_escapes;
 use super::diff_render::DiffCanvas;
 
-/// A file entry in the diff, used for the sidebar file list
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileEntry {
-    /// The filename (relative path)
     pub filename: String,
-    /// Lines added in this file
     pub lines_added: usize,
-    /// Lines removed in this file
     pub lines_removed: usize,
     pub start_line: usize,
-    /// Whether this is an untracked (new) file
     pub is_new: bool,
 }
 
-/// A single hunk from a diff, suitable for staging with git apply
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiffHunk {
-    /// The file header (diff --git... up to but not including @@)
     pub file_header: String,
-    /// The hunk content (starting from @@)
     pub hunk_body: String,
-    /// The filename being modified
     pub filename: String,
-    /// Lines added in this hunk
     pub lines_added: usize,
-    /// Lines removed in this hunk
     pub lines_removed: usize,
 }
 
 impl DiffHunk {
-    /// Attempt to split this hunk into smaller hunks if there are context lines between changes.
-    /// Returns None if the hunk cannot be split.
     pub fn split(&self) -> Option<Vec<DiffHunk>> {
         let lines: Vec<&str> = self.hunk_body.lines().collect();
         if lines.is_empty() {
             return None;
         }
 
-        // First line should be the @@ header
         let header_line = lines.first()?;
         let (old_start, new_start) = parse_hunk_header(header_line)?;
 
-        // Content lines (skip the @@ header)
         let content_lines = &lines[1..];
 
-        // Find indices of change lines (+ or -)
         let change_indices: Vec<usize> = content_lines
             .iter()
             .enumerate()
@@ -67,12 +49,10 @@ impl DiffHunk {
             return None;
         }
 
-        // Find split points: gaps where context lines separate change groups
         let mut split_ranges = Vec::new();
         for window in change_indices.windows(2) {
             let prev_change = window[0];
             let next_change = window[1];
-            // Need at least one context line between changes to split
             if next_change > prev_change + 1 {
                 split_ranges.push((next_change, prev_change + 1));
             }
@@ -82,7 +62,6 @@ impl DiffHunk {
             return None;
         }
 
-        // Create sub-hunks with overlapping context
         let mut hunks = Vec::new();
         let mut start_idx = 0;
 
@@ -96,7 +75,6 @@ impl DiffHunk {
             start_idx = *next_start;
         }
 
-        // Final hunk: from last start to end
         let sub_lines = &content_lines[start_idx..];
         if let Some(h) =
             self.create_sub_hunk(sub_lines, old_start, new_start, start_idx, content_lines)
@@ -107,7 +85,6 @@ impl DiffHunk {
         if hunks.len() > 1 { Some(hunks) } else { None }
     }
 
-    /// Create a sub-hunk from a slice of content lines
     fn create_sub_hunk(
         &self,
         lines: &[&str],
@@ -120,7 +97,6 @@ impl DiffHunk {
             return None;
         }
 
-        // Calculate starting line numbers by simulating progression from base
         let mut current_old = base_old_start;
         let mut current_new = base_new_start;
 
@@ -133,14 +109,12 @@ impl DiffHunk {
                     current_new += 1;
                 }
                 DiffLineClass::Context => {
-                    // Context line
                     current_old += 1;
                     current_new += 1;
                 }
             }
         }
 
-        // Count lines in this sub-hunk
         let mut count_old = 0;
         let mut count_new = 0;
         let mut added = 0;
@@ -163,7 +137,6 @@ impl DiffHunk {
             }
         }
 
-        // Build new @@ header
         let new_header = format!(
             "@@ -{},{} +{},{} @@",
             current_old, count_old, current_new, count_new
@@ -184,54 +157,33 @@ impl DiffHunk {
     }
 }
 
-/// State for the diff view
 #[derive(Debug, PartialEq)]
 pub struct DiffView {
     pub content: String,
     pub canvas: DiffCanvas,
-    /// Current scroll offset (use usize to handle large diffs)
     pub scroll: usize,
-    /// Total line count for scroll bounds
     pub line_count: usize,
-    /// Viewport height (updated by UI during render for page scroll)
     pub viewport_height: u16,
-    /// Title for the view (e.g., "WIP: fix-bug")
     pub title: String,
-    /// Path to the worktree (for commit/merge actions)
     pub worktree_path: PathBuf,
-    /// Pane ID for sending commands to agent
     pub pane_id: String,
-    /// Whether this is a branch diff (true) or uncommitted diff (false)
     pub is_branch_diff: bool,
-    /// Number of lines added in the diff
     pub lines_added: usize,
-    /// Number of lines removed in the diff
     pub lines_removed: usize,
-    /// Whether patch mode is active (hunk-by-hunk staging)
     pub patch_mode: bool,
-    /// Parsed hunks for patch mode
     pub hunks: Vec<DiffHunk>,
-    /// Current hunk index in patch mode
     pub current_hunk: usize,
-    /// Original total hunk count when patch mode started (for progress display)
     pub hunks_total: usize,
-    /// Number of hunks processed (staged/skipped) for progress display
     pub hunks_processed: usize,
-    /// Stack of staged hunks for undo functionality
     pub staged_hunks: Vec<DiffHunk>,
-    /// Comment input buffer (Some = comment mode active)
     pub comment_input: Option<String>,
-    /// List of files in the diff for the sidebar
     pub file_list: Vec<FileEntry>,
-    /// The remote workspace whose node produced the diff, which nothing
-    /// local can stage.
     pub remote: Option<RemoteDiff>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemoteDiff {
     pub at: crate::multiplexer::RemoteRef,
-    /// The title without a note on the diff's age.
     pub title: String,
 }
 
@@ -281,17 +233,13 @@ fn classify_diff_line(line: &str) -> DiffLineClass {
     }
 }
 
-/// Parse "@@ -10,5 +12,7 @@" -> Some((10, 12))
 pub fn parse_hunk_header(header: &str) -> Option<(usize, usize)> {
     let stripped = strip_ansi_escapes(header);
 
-    // Find content between @@ markers using split
-    // Format: "@@ -old,count +new,count @@" or "@@ -old,count +new,count @@ context"
     let mut parts = stripped.split("@@");
-    parts.next()?; // Skip before first @@
-    let meta = parts.next()?; // Content between @@ markers
+    parts.next()?;
+    let meta = parts.next()?;
 
-    // Parse -old,count and +new,count
     let mut old_start = None;
     let mut new_start = None;
 
@@ -306,7 +254,6 @@ pub fn parse_hunk_header(header: &str) -> Option<(usize, usize)> {
     Some((old_start?, new_start?))
 }
 
-/// Count added/removed lines in a single hunk
 pub fn count_hunk_stats(hunk_body: &str) -> (usize, usize) {
     let mut added = 0;
     let mut removed = 0;
@@ -320,7 +267,6 @@ pub fn count_hunk_stats(hunk_body: &str) -> (usize, usize) {
     (added, removed)
 }
 
-/// Count added and removed lines from raw diff content
 pub fn count_diff_stats(content: &[u8]) -> (usize, usize) {
     let text = String::from_utf8_lossy(content);
     let mut added = 0;
@@ -335,7 +281,6 @@ pub fn count_diff_stats(content: &[u8]) -> (usize, usize) {
     (added, removed)
 }
 
-/// Parse raw diff output into individual hunks for patch mode
 pub fn parse_diff_into_hunks(raw_diff: &str) -> Vec<DiffHunk> {
     let mut hunks = Vec::new();
     let mut current_file_header = String::new();
@@ -362,7 +307,6 @@ pub fn parse_diff_into_hunks(raw_diff: &str) -> Vec<DiffHunk> {
         let stripped = strip_ansi_escapes(line);
 
         if stripped.starts_with("diff --git") {
-            // Save previous hunk if any
             if in_hunk && !current_hunk_lines.is_empty() {
                 finalize_hunk(
                     &mut hunks,
@@ -372,11 +316,9 @@ pub fn parse_diff_into_hunks(raw_diff: &str) -> Vec<DiffHunk> {
                 );
             }
 
-            // Start new file
             current_file_header = line.to_string();
             in_hunk = false;
 
-            // Extract filename from "diff --git <prefix>/path <prefix>/path"
             if let Some(last_part) = stripped.split_whitespace().last()
                 && let Some((prefix, path)) = last_part.split_once('/')
                 && prefix.len() == 1
@@ -384,7 +326,6 @@ pub fn parse_diff_into_hunks(raw_diff: &str) -> Vec<DiffHunk> {
                 current_filename = path.to_string();
             }
         } else if stripped.starts_with("@@") {
-            // Save previous hunk if any
             if in_hunk && !current_hunk_lines.is_empty() {
                 finalize_hunk(
                     &mut hunks,
@@ -394,20 +335,16 @@ pub fn parse_diff_into_hunks(raw_diff: &str) -> Vec<DiffHunk> {
                 );
             }
 
-            // Start new hunk
             in_hunk = true;
             current_hunk_lines.push(line);
         } else if in_hunk {
-            // Continue current hunk
             current_hunk_lines.push(line);
         } else {
-            // Part of file header (---, +++, index, etc.)
             current_file_header.push('\n');
             current_file_header.push_str(line);
         }
     }
 
-    // Don't forget the last hunk
     if in_hunk && !current_hunk_lines.is_empty() {
         finalize_hunk(
             &mut hunks,
@@ -420,7 +357,6 @@ pub fn parse_diff_into_hunks(raw_diff: &str) -> Vec<DiffHunk> {
     hunks
 }
 
-/// Extract file entries from hunks, aggregating stats per file
 pub fn extract_file_list(hunks: &[DiffHunk]) -> Vec<FileEntry> {
     let mut files: Vec<FileEntry> = Vec::new();
     for hunk in hunks {
@@ -441,7 +377,6 @@ pub fn extract_file_list(hunks: &[DiffHunk]) -> Vec<FileEntry> {
     files
 }
 
-/// Get file list using git diff --numstat --summary (single command for stats and status)
 pub fn get_file_list_numstat(
     path: &Path,
     diff_arg: &str,
@@ -474,8 +409,6 @@ pub fn get_file_list_numstat(
             }
 
             if let Some(rest) = trimmed.strip_prefix("create mode ") {
-                // Summary line: "create mode 100644 filename"
-                // Skip the mode (e.g., "100644") to get the filename
                 if let Some(filename) = rest.split_once(' ').map(|(_, f)| f) {
                     file_map
                         .entry(filename.to_string())
@@ -493,7 +426,6 @@ pub fn get_file_list_numstat(
                 && !trimmed.starts_with("copy")
                 && !trimmed.starts_with("mode change")
             {
-                // Numstat line: "added\tremoved\tfilename"
                 let parts: Vec<&str> = line.split('\t').collect();
                 if parts.len() >= 3 {
                     let added = parts[0].parse().unwrap_or(0);
@@ -516,7 +448,6 @@ pub fn get_file_list_numstat(
 
     let mut entries: Vec<FileEntry> = file_map.into_values().collect();
 
-    // Include untracked files if requested (separate command required)
     if include_untracked
         && let Ok(mut command) = crate::git::unattended_git(Some(path))
         && let Ok(out) = command
@@ -553,7 +484,6 @@ pub fn get_diff_content(
     Ok(summarize_diff(&diff_content, parse_hunks))
 }
 
-/// Flags that keep git's output parseable whatever the user's color and prefix settings are.
 const PARSEABLE_DIFF_ARGS: [&str; 5] = [
     "--no-ext-diff",
     "--no-textconv",
@@ -562,14 +492,11 @@ const PARSEABLE_DIFF_ARGS: [&str; 5] = [
     "--dst-prefix=b/",
 ];
 
-/// Uncolored `git diff <diff_arg>` of `path`, with untracked files as new
-/// files when `include_untracked`.
 pub fn raw_diff(path: &Path, diff_arg: &str, include_untracked: bool) -> Result<Vec<u8>, String> {
     let mut cmd =
         crate::git::pinned_git(path).map_err(|e| format!("Cannot validate Git metadata: {e}"))?;
     cmd.arg("diff").args(PARSEABLE_DIFF_ARGS);
 
-    // Only add diff_arg if non-empty (empty = unstaged changes only)
     if !diff_arg.is_empty() {
         cmd.arg(diff_arg);
     }
@@ -580,7 +507,6 @@ pub fn raw_diff(path: &Path, diff_arg: &str, include_untracked: bool) -> Result<
 
     let mut diff_content = git_output.stdout;
 
-    // For uncommitted changes, also include untracked files
     if include_untracked {
         let untracked_diff = get_untracked_files_diff(path)?;
         if !untracked_diff.is_empty() {
@@ -604,9 +530,7 @@ pub fn summarize_diff(
     (raw_diff, lines_added, lines_removed, hunks)
 }
 
-/// Generate diff output for untracked files (new files not yet staged)
 pub fn get_untracked_files_diff(path: &Path) -> Result<String, String> {
-    // Get list of untracked files
     let output = crate::git::pinned_git(path)
         .map_err(|e| format!("Cannot validate Git metadata: {e}"))?
         .arg("ls-files")
@@ -622,7 +546,6 @@ pub fn get_untracked_files_diff(path: &Path) -> Result<String, String> {
         return Ok(String::new());
     }
 
-    // Generate diff for each untracked file using git diff --no-index
     let mut result = String::new();
     for file in untracked_files {
         let file_path = path.join(file);
@@ -630,7 +553,6 @@ pub fn get_untracked_files_diff(path: &Path) -> Result<String, String> {
             continue;
         }
 
-        // Use git diff --no-index to generate proper diff format for new files
         let diff_output = crate::git::pinned_git(path).and_then(|mut command| {
             command
                 .arg("diff")
@@ -641,7 +563,6 @@ pub fn get_untracked_files_diff(path: &Path) -> Result<String, String> {
         });
 
         if let Ok(output) = diff_output {
-            // git diff --no-index returns exit code 1 when files differ, which is expected
             let diff_text = String::from_utf8_lossy(&output.stdout);
             if !diff_text.is_empty() {
                 result.push_str(&diff_text);
@@ -738,15 +659,14 @@ mod tests {
         let files = extract_file_list(&hunks);
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].filename, "file1.rs");
-        assert_eq!(files[0].lines_added, 8); // 5 + 3
-        assert_eq!(files[0].lines_removed, 3); // 2 + 1
+        assert_eq!(files[0].lines_added, 8);
+        assert_eq!(files[0].lines_removed, 3);
         assert_eq!(files[1].filename, "earlier.rs");
         assert_eq!(files[1].lines_added, 10);
     }
 
     #[test]
     fn test_diff_hunk_split_no_context_gap() {
-        // Hunk with continuous changes - cannot split
         let hunk = DiffHunk {
             file_header: "diff --git a/test.rs b/test.rs".to_string(),
             hunk_body: "@@ -1,3 +1,4 @@\n+line1\n+line2\n+line3".to_string(),
@@ -759,7 +679,6 @@ mod tests {
 
     #[test]
     fn test_diff_hunk_split_with_context_gap() {
-        // Hunk with context line between changes - can split
         let hunk = DiffHunk {
             file_header: "diff --git a/test.rs b/test.rs".to_string(),
             hunk_body: "@@ -1,5 +1,6 @@\n+added1\n context\n+added2".to_string(),

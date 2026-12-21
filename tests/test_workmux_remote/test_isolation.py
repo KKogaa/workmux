@@ -166,7 +166,6 @@ def test_doctor_resolves_effective_project_and_global_config(
         (loopback_cli.cwd / ".workmux.yaml").write_text(
             yaml.dump({"sandbox": {"enabled": project_on}})
         )
-    # Keep this config test from pulling images; runtime probes still execute.
     fake_bin = loopback_cli.home / "fake-bin"
     fake_bin.mkdir()
     write_script(fake_bin / "docker", "exit 1\n")

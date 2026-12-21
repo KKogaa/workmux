@@ -1,6 +1,3 @@
-//! Background workers that keep git, GitHub and project config state fresh
-//! between observations.
-
 #[cfg(target_os = "macos")]
 use super::super::fsevent::FsEventWatcher as SidebarWatcher;
 use anyhow::Result;
@@ -22,7 +19,6 @@ use crate::github::{CheckSummary, PrSummary};
 
 use super::super::snapshot::{CheckPathEntry, PrPathEntry};
 
-/// Shared git status cache, updated by a background worker thread.
 type GitCache = Arc<Mutex<HashMap<PathBuf, GitStatus>>>;
 
 pub(super) fn snapshot_status_cache<T: Clone>(
@@ -39,30 +35,24 @@ pub(super) fn snapshot_status_cache<T: Clone>(
         .unwrap_or_default()
 }
 
-/// Resolve the .git directory for a worktree path.
-/// For linked worktrees, .git is a file containing "gitdir: /path/to/real/gitdir".
 fn resolve_git_dir(worktree_path: &Path) -> Option<PathBuf> {
     let dot_git = worktree_path.join(".git");
     if dot_git.is_dir() {
         return Some(dot_git);
     }
     if dot_git.is_file() {
-        // Linked worktree: read the gitdir pointer
         let content = std::fs::read_to_string(&dot_git).ok()?;
         let gitdir = content.strip_prefix("gitdir: ")?.trim();
         let path = PathBuf::from(gitdir);
         if path.is_absolute() {
             return Some(path);
         }
-        // Relative path: resolve relative to worktree
         Some(worktree_path.join(path))
     } else {
         None
     }
 }
 
-/// Resolve the common git directory for linked worktrees.
-/// Returns None for normal (non-linked) worktrees.
 fn resolve_common_git_dir(gitdir: &Path) -> Option<PathBuf> {
     let content = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
     let rel = content.trim();
@@ -74,10 +64,6 @@ fn resolve_common_git_dir(gitdir: &Path) -> Option<PathBuf> {
     path.canonicalize().ok().or(Some(path))
 }
 
-/// Build a gitignore matcher for a worktree root.
-/// Loads the root .gitignore (covers the vast majority of ignored paths like
-/// target/, node_modules/, .venv/, build/, etc.) without needing to walk
-/// nested .gitignore files.
 fn build_gitignore(worktree: &Path) -> Gitignore {
     let mut builder = ignore::gitignore::GitignoreBuilder::new(worktree);
     if let Some(err) = builder.add(worktree.join(".gitignore")) {
@@ -90,7 +76,6 @@ fn build_gitignore(worktree: &Path) -> Gitignore {
     builder.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
-/// Find tracked files that match ignore rules so their mutation events remain visible.
 fn load_ignored_tracked_paths(worktree: &Path) -> HashSet<PathBuf> {
     let Ok(mut command) = crate::git::unattended_git(Some(worktree)) else {
         return HashSet::new();
@@ -112,27 +97,18 @@ fn load_ignored_tracked_paths(worktree: &Path) -> HashSet<PathBuf> {
         .collect()
 }
 
-/// Check if a filesystem event path should be skipped based on gitignore rules.
-/// Returns true if the path is inside a .git directory (non-working-tree change)
-/// or matches the worktree's .gitignore patterns.
 fn is_event_ignored(
     event_path: &Path,
     worktree: &Path,
     gitignores: &HashMap<PathBuf, Gitignore>,
     ignored_tracked_paths: &HashMap<PathBuf, HashSet<PathBuf>>,
 ) -> bool {
-    // Linked-worktree git metadata events (e.g. shared gitdir, common refs)
-    // live outside the worktree root. They are git events, not working-tree
-    // files, so they should never be ignored.
     let Ok(rel) = event_path.strip_prefix(worktree) else {
         return false;
     };
 
     let rel_str = rel.to_string_lossy();
-    // Always process .git metadata changes (HEAD, index, refs) - they affect git status
     if rel_str.starts_with(".git/") || rel_str == ".git" {
-        // Skip .git/objects and .git/logs (high volume, don't affect status)
-        // but allow .git/index, .git/HEAD, .git/refs, etc.
         return rel_str.starts_with(".git/objects/") || rel_str.starts_with(".git/logs/");
     }
 
@@ -144,9 +120,6 @@ fn is_event_ignored(
     }
 
     if let Some(gi) = gitignores.get(worktree) {
-        // Pass false for is_dir to avoid a synchronous stat syscall per event.
-        // Directory-level ignore rules (e.g. "target/") still match because
-        // matched_path_or_any_parents checks ancestor components.
         gi.matched_path_or_any_parents(event_path, false)
             .is_ignore()
     } else {
@@ -154,7 +127,6 @@ fn is_event_ignored(
     }
 }
 
-/// Compare sidebar-visible Git state while ignoring cache freshness.
 pub(super) fn git_status_semantically_equal(a: &GitStatus, b: &GitStatus) -> bool {
     let GitStatus {
         ahead: _,
@@ -186,7 +158,6 @@ pub(super) fn git_status_semantically_equal(a: &GitStatus, b: &GitStatus) -> boo
         && a.is_rebasing == b.is_rebasing
 }
 
-/// Find which worktrees are affected by a filesystem event at the given path.
 fn find_worktrees_for_path(
     event_path: &Path,
     watch_to_worktrees: &HashMap<PathBuf, HashSet<PathBuf>>,
@@ -200,9 +171,6 @@ fn find_worktrees_for_path(
     result
 }
 
-/// Register a watch path and associate it with a worktree.
-/// If the path is already watched by another worktree, just adds the mapping.
-/// Only records the mapping after the OS watch succeeds (or was already active).
 fn add_watch(
     watcher: &mut SidebarWatcher,
     path: &Path,
@@ -224,7 +192,6 @@ fn add_watch(
     true
 }
 
-/// Remove watch association for a worktree. Unwatches the path if no other worktree needs it.
 fn remove_worktree_watch(
     watcher: &mut SidebarWatcher,
     watch_path: &Path,
@@ -240,11 +207,8 @@ fn remove_worktree_watch(
     }
 }
 
-/// Whether the platform can handle recursive worktree watches efficiently.
 /// macOS FSEvents aggregates events at the directory level in the kernel and
 /// handles heavy I/O well. Linux inotify sets a watch per directory and
-/// generates an event per file operation, which overwhelms the system under
-/// heavy AI/MCP file activity.
 fn platform_supports_worktree_watches() -> bool {
     cfg!(target_os = "macos")
 }
@@ -255,7 +219,6 @@ struct WorktreeWatchSpec {
     mode: RecursiveMode,
 }
 
-/// Describe the filesystem watches needed for a verified worktree root.
 fn worktree_watch_specs(worktree: &Path, watch_worktree_files: bool) -> Vec<WorktreeWatchSpec> {
     let mut specs = Vec::new();
     let dot_git = worktree.join(".git");
@@ -305,10 +268,6 @@ fn worktree_watch_specs(worktree: &Path, watch_worktree_files: bool) -> Vec<Work
     specs
 }
 
-/// Set up filesystem watches for a verified worktree root.
-///
-/// Git metadata watches detect commits, staging, and branch changes. macOS also
-/// watches worktree files recursively, while Linux detects them through polling.
 fn setup_worktree_watches(
     watcher: &mut SidebarWatcher,
     worktree: &Path,
@@ -353,8 +312,6 @@ fn replace_worktree_watches(
     watch_complete.insert(worktree.to_path_buf(), complete);
 }
 
-/// Reconcile root watches, preserving watches for repositories that remain active.
-/// Returns the roots whose watches were added.
 fn reconcile_worktree_watches(
     watcher: &mut SidebarWatcher,
     active_roots: &[PathBuf],
@@ -388,8 +345,6 @@ fn reconcile_worktree_watches(
     added
 }
 
-/// Calculate the next timeout for debounced work, capped at one second so
-/// termination and maintenance remain responsive.
 fn next_worker_timeout(pending: &HashMap<PathBuf, Instant>, debounce: Duration) -> Duration {
     let now = Instant::now();
     let mut min_wait = Duration::from_secs(1);
@@ -405,12 +360,9 @@ fn next_worker_timeout(pending: &HashMap<PathBuf, Instant>, debounce: Duration) 
         }
     }
 
-    // Cap at 1s to check term flag periodically
     min_wait.min(Duration::from_secs(1))
 }
 
-/// Refresh git status once for a worktree and publish it for every agent path.
-/// Returns true if any published status changed, ignoring cached_at.
 fn refresh_git_status(
     worktree: &Path,
     agent_paths: &[PathBuf],
@@ -459,7 +411,6 @@ fn reconcile_git_cache(
         .collect();
 
     let before = cache.len();
-    // A status belongs to a repository root, even when its agent path is unchanged.
     cache.retain(|path, _| {
         current_roots.contains_key(path) && previous_roots.get(path) == current_roots.get(path)
     });
@@ -480,7 +431,6 @@ fn reconcile_git_cache(
     (changed, missing)
 }
 
-/// Info about an active agent path sent to the git worker.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) struct GitWorkerPath {
     pub(super) path: PathBuf,
@@ -497,7 +447,6 @@ struct ResolvedGitWorktree {
 
 const GIT_ROOT_REVALIDATION_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Expire both positive and negative discoveries independently of agent updates.
 fn expire_git_roots(
     roots_by_agent: &mut HashMap<PathBuf, Option<PathBuf>>,
     last_revalidation: &mut Instant,
@@ -512,8 +461,6 @@ fn expire_git_roots(
     expired
 }
 
-/// Resolve agent directories to verified worktree roots and group shared roots.
-/// Paths outside a non-bare Git worktree are absent from the result.
 fn resolve_git_worktrees_cached(
     entries: &[GitWorkerPath],
     roots_by_agent: &mut HashMap<PathBuf, Option<PathBuf>>,
@@ -550,7 +497,6 @@ fn resolve_git_worktrees_cached(
     worktrees
 }
 
-/// Info about an active agent path sent to the GitHub worker.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) struct GithubWorkerPath {
     pub(super) path: PathBuf,
@@ -967,7 +913,6 @@ pub(super) fn spawn_github_worker(
     (path_cache, check_path_cache, tx)
 }
 
-/// Configure filesystem watchers for mutation events without read noise.
 fn mutation_watcher_config() -> notify::Config {
     notify::Config::default().with_event_kinds(EventKindMask::CORE)
 }
@@ -996,12 +941,7 @@ fn next_audit_path(
     None
 }
 
-/// Spawn a background thread that watches for git changes and updates the cache.
-///
 /// Uses the `notify` crate for OS-level filesystem event detection (FSEvents on macOS).
-/// Watches Git metadata and, where efficient, worktree roots. Events are debounced
-/// per worktree before status refresh. Polling covers platforms or roots without
-/// complete worktree watches, and a rolling audit detects silent event loss.
 pub(super) fn spawn_git_worker(
     term: Arc<AtomicBool>,
     dirty_flag: Arc<AtomicBool>,
@@ -1013,18 +953,12 @@ pub(super) fn spawn_git_worker(
     let (tx, rx) = std::sync::mpsc::channel::<Vec<GitWorkerPath>>();
 
     thread::spawn(move || {
-        // Bounded filesystem event channel to prevent unbounded memory growth
-        // under heavy file I/O (e.g. MCP servers, Claude sessions).
-        // On overflow, all worktrees are marked pending for an early refresh.
         let (fs_tx, fs_rx) = std::sync::mpsc::sync_channel(256);
         let fs_overflow = Arc::new(AtomicBool::new(false));
         let fs_overflow_clone = fs_overflow.clone();
         let mut watcher: Option<SidebarWatcher> = match SidebarWatcher::new(
             move |event: notify::Result<notify::Event>| {
                 if let Ok(ref e) = event {
-                    // Filter out .git internal traffic that doesn't affect status.
-                    // Gitignore-based filtering (node_modules, target, etc.) happens
-                    // in the worker thread where matchers are available.
                     let dominated_by_noise = e.paths.iter().all(|p| {
                         let s = p.to_string_lossy();
                         s.contains("/.git/objects/") || s.contains("/.git/logs/")
@@ -1392,7 +1326,6 @@ impl ProjectConfigCache {
                         .map(|location| location.config_dir.clone())
                 })
                 .collect(),
-            // Watcher invalidation already requests a client reload.
             changed: changed && !invalidated,
             reconciled: sweep || invalidated,
         }
@@ -1401,12 +1334,6 @@ impl ProjectConfigCache {
 
 const CONFIG_BASENAMES: [&str; 4] = ["config.yaml", "config.yml", ".workmux.yaml", ".workmux.yml"];
 
-/// Whether a filesystem event on a watched config dir should schedule a
-/// config reload.
-///
-/// Access events must be ignored because reading a config file produces them
-/// on Linux. Reacting to those reads makes each reload schedule another one.
-/// Rescan events reload defensively because their paths may be incomplete.
 fn config_event_triggers_reload(event: &notify::Event) -> bool {
     if event.need_rescan() {
         return true;
@@ -1450,11 +1377,6 @@ impl From<HashSet<PathBuf>> for ConfigWatchPaths {
     }
 }
 
-/// Spawn a thread that watches the global config file and per-project
-/// `.workmux.yaml` files and bumps `config_version` whenever a reload succeeds.
-///
-/// Returns a channel for the daemon main loop to send the current set of
-/// project config directories (parents of `.workmux.yaml`) to watch.
 pub(super) fn spawn_config_watcher(
     term: Arc<AtomicBool>,
     config: Arc<Mutex<Config>>,
@@ -1464,7 +1386,6 @@ pub(super) fn spawn_config_watcher(
 ) -> mpsc::Sender<ConfigWatchPaths> {
     let (paths_tx, paths_rx) = mpsc::channel::<ConfigWatchPaths>();
     thread::spawn(move || {
-        // Bounded fs event channel; on overflow force a reload.
         let (fs_tx, fs_rx) = mpsc::sync_channel::<notify::Result<notify::Event>>(64);
         let overflow = Arc::new(AtomicBool::new(false));
         let overflow_clone = overflow.clone();
@@ -1489,19 +1410,11 @@ pub(super) fn spawn_config_watcher(
             }
         };
 
-        // Track watched directories so we can reconcile add/remove and avoid
-        // re-watching the same path twice.
         let mut watched_global: Option<PathBuf> = None;
         let mut watched_project_dirs: HashMap<PathBuf, Option<(u64, u64)>> = HashMap::new();
         let mut pending_reload_at: Option<Instant> = None;
         let debounce = Duration::from_millis(200);
 
-        // Watch the global config dir non-recursively. Watching the parent dir
-        // (rather than the file) catches atomic-rename saves: write to a
-        // sibling temp file, then rename(temp, target). This is what vim,
-        // claude-code's Edit/Write tools, and most editors do. A direct file
-        // watch would lose the inode on rename and miss subsequent edits. It
-        // also fires on first-time creation when no config exists yet.
         if let Some(p) = crate::config::global_config_path()
             && let Some(dir) = p.parent()
         {
@@ -1522,10 +1435,8 @@ pub(super) fn spawn_config_watcher(
         }
 
         while !term.load(Ordering::Relaxed) {
-            // 1. Reconcile per-project watches from incoming path sets.
             while let Ok(request) = paths_rx.try_recv() {
                 let new_dirs = request.directories;
-                // A watch belongs to a directory inode, not merely its pathname.
                 use std::os::unix::fs::MetadataExt;
                 let identities: HashMap<_, _> = new_dirs
                     .iter()
@@ -1542,10 +1453,6 @@ pub(super) fn spawn_config_watcher(
                     .map(|(dir, _)| dir.clone())
                     .collect();
                 for dir in &to_remove {
-                    // Never unwatch the global config dir, even if it was
-                    // tracked under watched_project_dirs (we never issued an
-                    // OS-level watch for it from the project path; it's still
-                    // watched as the global watch).
                     if Some(dir) == watched_global.as_ref() {
                         watched_project_dirs.remove(dir);
                         continue;
@@ -1568,8 +1475,6 @@ pub(super) fn spawn_config_watcher(
                     .cloned()
                     .collect();
                 for dir in to_add {
-                    // Skip if it's the same as the global watched dir to avoid
-                    // double-watching the same path.
                     if Some(&dir) == watched_global.as_ref() {
                         watched_project_dirs.insert(dir.clone(), identities.get(&dir).copied());
                         continue;
@@ -1600,7 +1505,6 @@ pub(super) fn spawn_config_watcher(
                 }
             }
 
-            // 2. Wait for the next event, capped by the pending debounce deadline.
             let timeout = pending_reload_at
                 .map(|t| t.saturating_duration_since(Instant::now()))
                 .unwrap_or_else(|| Duration::from_millis(500));
@@ -1608,8 +1512,6 @@ pub(super) fn spawn_config_watcher(
             match fs_rx.recv_timeout(timeout) {
                 Ok(Ok(event)) => {
                     if config_event_triggers_reload(&event) {
-                        // Lock the deadline on the FIRST event in a burst; do
-                        // not slide it forward on every subsequent event.
                         pending_reload_at.get_or_insert(Instant::now() + debounce);
                     }
                 }
@@ -1622,15 +1524,10 @@ pub(super) fn spawn_config_watcher(
                 pending_reload_at.get_or_insert(Instant::now() + debounce);
             }
 
-            // 3. Reload if the debounce deadline has passed.
             if let Some(t) = pending_reload_at
                 && Instant::now() >= t
             {
                 pending_reload_at = None;
-                // Always bump the version so clients try their own per-project
-                // load (their anchor path may differ from the daemon CWD; a
-                // failure here doesn't necessarily mean clients will fail).
-                // Only update the daemon-side cached Config on success.
                 reload_daemon_config(&config);
                 let v = config_version.fetch_add(1, Ordering::Relaxed) + 1;
                 tracing::info!(version = v, "sidebar config_version bumped");
@@ -1714,8 +1611,6 @@ mod tests {
             &a,
             &mut reverse
         ));
-        // Sibling roots require stream restarts even on backends that coalesce
-        // nested watches. Each registration immediately follows a fresh start.
         let churn_started = Instant::now();
         for iteration in 0..iterations {
             if iteration % 100 == 0 {
@@ -1746,7 +1641,6 @@ mod tests {
                 break;
             }
         }
-        // Destruction must finish before the child can report success.
         drop(watcher);
         println!("{}", crate::test_support::ISOLATED_TEST_CANARY);
     }
@@ -1790,7 +1684,6 @@ mod tests {
                 .expect("config watch reconciliation did not finish");
         };
         let desired = HashSet::from([dir.clone(), global_dir]);
-        // Complete the missing-directory registration attempt before creating it.
         reconcile(desired.clone());
         std::fs::create_dir(&dir).unwrap();
         reconcile(desired.clone());
@@ -1811,7 +1704,6 @@ mod tests {
         std::fs::write(&config_path, "agent: after-directory-replacement").unwrap();
         wake_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(version.load(Ordering::Relaxed) > before);
-        // Removing project membership must not remove the shared global watch.
         reconcile(HashSet::from([dir]));
         while wake_rx.try_recv().is_ok() {}
         let before = version.load(Ordering::Relaxed);
@@ -1887,7 +1779,6 @@ mod tests {
                 .resolve(&paths, now, false, crate::config::discover_project_config)
                 .changed
         );
-        // An external watcher reload already accounts for a deletion/move.
         std::fs::remove_file(nested.join(".workmux.yaml")).unwrap();
         let moved = cache.resolve(&paths, now, true, crate::config::discover_project_config);
         assert!(!moved.changed);
@@ -1897,7 +1788,6 @@ mod tests {
         let deleted = cache.resolve(&paths, now, false, crate::config::discover_project_config);
         assert!(deleted.changed);
         assert!(deleted.directories.is_empty());
-        // Replace a repository at identical paths with no config on either side.
         std::fs::rename(root.join(".git"), root.join("old-git")).unwrap();
         crate::test_support::init_repo(&root);
         now += PROJECT_CONFIG_REVALIDATE;
@@ -1906,7 +1796,6 @@ mod tests {
                 .resolve(&paths, now, false, crate::config::discover_project_config)
                 .changed
         );
-        // A nested repository takes ownership of an unchanged agent path.
         crate::test_support::init_repo(&nested);
         now += PROJECT_CONFIG_REVALIDATE;
         assert!(
@@ -2505,7 +2394,6 @@ mod tests {
         while wake_rx.try_recv().is_ok() {}
         init_repo(&child);
         run_git(&child, &["symbolic-ref", "HEAD", "refs/heads/child"]);
-        // The worker must rediscover this root without another path-channel message.
         wait_for_branch(
             "child",
             GIT_ROOT_REVALIDATION_INTERVAL + Duration::from_secs(5),

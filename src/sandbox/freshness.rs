@@ -1,9 +1,3 @@
-//! Background image freshness check system.
-//!
-//! Checks if a newer sandbox image is available by comparing local vs remote digests.
-//! Only triggers for official ghcr.io/raine/workmux-sandbox images.
-//! Runs in background thread and never blocks startup.
-
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -14,34 +8,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::config::SandboxRuntime;
 use crate::sandbox::DEFAULT_IMAGE_REGISTRY;
 
-/// How long to cache freshness check results (24 hours in seconds).
 const CACHE_TTL_SECONDS: u64 = 24 * 60 * 60;
 
-/// Cached freshness check result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct FreshnessCache {
-    /// Image name that was checked.
     image: String,
-    /// Unix timestamp when check was performed.
     checked_at: u64,
-    /// Whether the image is fresh (local matches remote).
     is_fresh: bool,
-    /// Local image ID when the check was performed.
-    /// Used to invalidate stale cache when the local image changes (e.g. via `docker pull`).
     #[serde(default)]
     local_image_id: Option<String>,
 }
 
-/// Turn an image reference into a safe filename component.
-///
-/// Replaces `/` and `:` with `-`, e.g.
-/// `ghcr.io/raine/workmux-sandbox:claude` becomes
-/// `ghcr.io-raine-workmux-sandbox-claude`.
 fn image_to_filename(image: &str) -> String {
     image.replace(['/', ':'], "-")
 }
 
-/// Get the state directory, optionally rooted at `base` (for testing).
 fn state_dir_in(base: Option<&std::path::Path>) -> Result<PathBuf> {
     let state_dir = if let Some(base) = base {
         base.join("workmux")
@@ -55,18 +36,15 @@ fn state_dir_in(base: Option<&std::path::Path>) -> Result<PathBuf> {
     Ok(state_dir)
 }
 
-/// Get the per-image cache file path, optionally rooted at `base` (for testing).
 fn cache_file_path_in(base: Option<&std::path::Path>, image: &str) -> Result<PathBuf> {
     let dir = state_dir_in(base)?;
     Ok(dir.join(format!("image-freshness-{}.json", image_to_filename(image))))
 }
 
-/// Get the per-image cache file path.
 fn cache_file_path(image: &str) -> Result<PathBuf> {
     cache_file_path_in(None, image)
 }
 
-/// Load cached freshness check result.
 fn load_cache(image: &str) -> Option<FreshnessCache> {
     let cache_path = cache_file_path(image).ok()?;
     if !cache_path.exists() {
@@ -76,7 +54,6 @@ fn load_cache(image: &str) -> Option<FreshnessCache> {
     let contents = fs::read_to_string(&cache_path).ok()?;
     let cache: FreshnessCache = serde_json::from_str(&contents).ok()?;
 
-    // Check if cache is still valid (within TTL)
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
     if now.saturating_sub(cache.checked_at) > CACHE_TTL_SECONDS {
         return None;
@@ -85,7 +62,6 @@ fn load_cache(image: &str) -> Option<FreshnessCache> {
     Some(cache)
 }
 
-/// Save freshness check result to cache.
 fn save_cache(image: &str, is_fresh: bool, local_image_id: Option<String>) -> Result<()> {
     let cache_path = cache_file_path(image)?;
     let now = SystemTime::now()
@@ -108,14 +84,6 @@ fn save_cache(image: &str, is_fresh: bool, local_image_id: Option<String>) -> Re
     Ok(())
 }
 
-/// Get the local image ID (e.g. `sha256:...`).
-///
-/// This is a cheap local-only operation used to detect when the local image
-/// has changed since the last freshness check.
-///
-/// For Docker/Podman, uses `--format "{{.Id}}"`.
-/// For Apple Container (which doesn't support `--format`), extracts
-/// `index.digest` from the JSON output.
 fn get_local_image_id(runtime: SandboxRuntime, image: &str) -> Result<String> {
     if matches!(runtime, SandboxRuntime::AppleContainer) {
         return get_apple_index_digest(image);
@@ -135,10 +103,6 @@ fn get_local_image_id(runtime: SandboxRuntime, image: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Extract `index.digest` from `container image inspect` JSON output.
-///
-/// Apple Container returns a JSON array where each element has an `index`
-/// object containing a `digest` field (the OCI image index digest).
 fn get_apple_index_digest(image: &str) -> Result<String> {
     let output = Command::new("container")
         .args(["image", "inspect", image])
@@ -162,10 +126,6 @@ fn get_apple_index_digest(image: &str) -> Result<String> {
         .context("No index.digest in container inspect output")
 }
 
-/// Get the repo digests for a local image.
-///
-/// Returns digests like `["ghcr.io/raine/workmux-sandbox:claude@sha256:abc..."]`.
-/// These record the manifest digest the image was originally pulled with.
 fn get_local_repo_digests(runtime: &str, image: &str) -> Result<Vec<String>> {
     let output = Command::new(runtime)
         .args([
@@ -194,12 +154,6 @@ fn get_local_repo_digests(runtime: &str, image: &str) -> Result<Vec<String>> {
     Ok(digests)
 }
 
-/// Get the current remote manifest digest.
-///
-/// Uses runtime-appropriate tooling:
-/// - Docker: `docker buildx imagetools inspect` (parses `Digest:` line)
-/// - Podman: `podman manifest inspect` (parses JSON `digest` field from first manifest)
-/// - Apple Container: OCI registry HTTP API via `curl` (ghcr.io token + HEAD request)
 fn get_remote_digest(image: &str, runtime: SandboxRuntime) -> Result<String> {
     match runtime {
         SandboxRuntime::Podman => get_remote_digest_podman(image),
@@ -248,7 +202,6 @@ fn get_remote_digest_podman(image: &str) -> Result<String> {
     let json: serde_json::Value =
         serde_json::from_str(stdout.trim()).context("Failed to parse manifest JSON")?;
 
-    // OCI image index: look for digest in manifests array
     if let Some(manifests) = json.get("manifests").and_then(|m| m.as_array()) {
         for manifest in manifests {
             if let Some(digest) = manifest.get("digest").and_then(|d| d.as_str())
@@ -262,7 +215,6 @@ fn get_remote_digest_podman(image: &str) -> Result<String> {
     anyhow::bail!("Could not find digest in podman manifest output");
 }
 
-/// Parse a `sha256:` digest from HTTP response headers.
 fn parse_docker_content_digest_header(headers: &str) -> Option<String> {
     headers.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
@@ -276,12 +228,6 @@ fn parse_docker_content_digest_header(headers: &str) -> Option<String> {
     })
 }
 
-/// Get remote digest for Apple Container via OCI registry HTTP API.
-///
-/// Apple Container has no remote inspect command, so we query ghcr.io directly
-/// using `curl`:
-/// 1. Get an anonymous bearer token from `ghcr.io/token`
-/// 2. HEAD the manifest endpoint to read `Docker-Content-Digest` header
 fn get_remote_digest_apple(image: &str) -> Result<String> {
     let without_registry = image
         .strip_prefix("ghcr.io/")
@@ -290,7 +236,6 @@ fn get_remote_digest_apple(image: &str) -> Result<String> {
         .rsplit_once(':')
         .unwrap_or((without_registry, "latest"));
 
-    // Get anonymous bearer token
     let token_url = format!("https://ghcr.io/token?scope=repository:{}:pull", repo);
     let token_output = Command::new("curl")
         .args(["-sf", &token_url])
@@ -308,7 +253,6 @@ fn get_remote_digest_apple(image: &str) -> Result<String> {
         .and_then(|t| t.as_str())
         .context("No token in ghcr.io response")?;
 
-    // HEAD request for manifest digest
     let manifest_url = format!("https://ghcr.io/v2/{}/manifests/{}", repo, tag);
     let head_output = Command::new("curl")
         .args([
@@ -336,16 +280,11 @@ fn get_remote_digest_apple(image: &str) -> Result<String> {
     anyhow::bail!("No Docker-Content-Digest header in ghcr.io response");
 }
 
-/// Perform the freshness check. Returns true if local image matches remote.
-///
-/// Does NOT print any hints; callers decide how to react.
 pub fn check_freshness(image: &str, runtime: SandboxRuntime) -> Result<bool> {
-    // Get the current remote manifest digest (e.g. "sha256:abc...")
     let remote_digest =
         get_remote_digest(image, runtime).context("Failed to get remote image digest")?;
 
     if matches!(runtime, SandboxRuntime::AppleContainer) {
-        // Apple Container: compare index.digest directly against remote
         let local_digest =
             get_apple_index_digest(image).context("Failed to get local Apple Container digest")?;
         return Ok(local_digest == remote_digest);
@@ -353,7 +292,6 @@ pub fn check_freshness(image: &str, runtime: SandboxRuntime) -> Result<bool> {
 
     let runtime_bin = runtime.binary_name();
 
-    // Docker/Podman: compare RepoDigests against remote
     let local_digests =
         get_local_repo_digests(runtime_bin, image).context("Failed to get local image digests")?;
 
@@ -362,94 +300,56 @@ pub fn check_freshness(image: &str, runtime: SandboxRuntime) -> Result<bool> {
     Ok(is_fresh)
 }
 
-/// Check if an image is from the official workmux registry.
-///
-/// Matches `ghcr.io/raine/workmux-sandbox:tag` but not
-/// `ghcr.io/raine/workmux-sandbox-dev:tag`.
 pub fn is_official_image(image: &str) -> bool {
     image
         .strip_prefix(DEFAULT_IMAGE_REGISTRY)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(':') || rest.starts_with('@'))
 }
 
-/// Check if the cached freshness status says the image is stale.
-///
-/// Returns `Some(true)` if cached as stale (and local image hasn't changed),
-/// `Some(false)` if cached as fresh, `None` if no valid cache entry.
 pub fn cached_is_stale(image: &str, runtime: SandboxRuntime) -> Option<bool> {
     let cache = load_cache(image)?;
     if cache.is_fresh {
         return Some(false);
     }
 
-    // Cached as stale: verify local image hasn't changed since
     if let Ok(current_id) = get_local_image_id(runtime, image)
         && cache.local_image_id.as_deref() == Some(&current_id)
     {
         Some(true)
     } else {
-        // Local image changed or couldn't be checked, cache is inconclusive
         None
     }
 }
 
-/// Mark an image as fresh in the cache.
-///
-/// Call this after a successful `sandbox pull` so the staleness hint
-/// is not shown until the next TTL window.
 pub fn mark_fresh(image: &str, runtime: SandboxRuntime) {
     let local_id = get_local_image_id(runtime, image).ok();
     let _ = save_cache(image, true, local_id);
 }
 
-/// Update the freshness cache in background (non-blocking).
-///
-/// Spawns a detached thread that:
-/// 1. Checks if image is from official registry (returns early if not)
-/// 2. Checks cache (returns early if recently checked and fresh)
-/// 3. Compares local vs remote digests
-/// 4. Updates cache with result
-///
-/// Does not print hints or trigger pulls. The synchronous preflight
-/// in `ensure_image_ready` handles those actions using the cached state.
-///
-/// Silent on any failure (network issues, missing commands, etc.)
 pub fn check_in_background(image: String, runtime: SandboxRuntime) {
     std::thread::spawn(move || {
-        // Only check official images from our registry
         if !is_official_image(&image) {
             return;
         }
 
-        // Check cache first - if fresh, nothing to do
         if let Some(cache) = load_cache(&image) {
             if cache.is_fresh {
                 return;
             }
 
-            // Cached as stale: check if the local image has changed since then
-            // (e.g. user ran `docker pull` or auto-pull updated it).
             if let Ok(current_id) = get_local_image_id(runtime, &image)
                 && cache.local_image_id.as_deref() == Some(&current_id)
             {
-                // Same local image, still stale - no need to re-check
                 return;
             }
-            // Local image changed or couldn't be checked - fall through to re-check
         }
 
-        // Perform freshness check
         let local_id = get_local_image_id(runtime, &image).ok();
         match check_freshness(&image, runtime) {
             Ok(is_fresh) => {
-                // Save result to cache (ignore errors)
                 let _ = save_cache(&image, is_fresh, local_id);
             }
-            Err(_e) => {
-                // Silent on failure - don't bother users with network/command issues
-                // Uncomment for debugging:
-                // eprintln!("debug: freshness check failed: {}", _e);
-            }
+            Err(_e) => {}
         }
     });
 }
@@ -468,7 +368,6 @@ mod tests {
             path.to_string_lossy()
                 .ends_with("image-freshness-ghcr.io-raine-workmux-sandbox-claude.json")
         );
-        // Verify the directory was actually created
         assert!(path.parent().unwrap().is_dir());
     }
 
@@ -508,7 +407,6 @@ mod tests {
 
     #[test]
     fn test_freshness_cache_without_local_image_id() {
-        // Old cache format without local_image_id should deserialize with None
         let json = r#"{"image":"ghcr.io/raine/workmux-sandbox:claude","checked_at":1707350400,"is_fresh":false}"#;
         let parsed: FreshnessCache = serde_json::from_str(json).unwrap();
         assert!(!parsed.is_fresh);
@@ -546,8 +444,6 @@ mod tests {
         );
     }
 
-    /// Integration tests that require Apple Container and network access.
-    /// Run with: cargo test apple_container -- --ignored
     #[test]
     #[ignore]
     fn test_apple_container_local_digest() {
@@ -573,7 +469,6 @@ mod tests {
     #[test]
     #[ignore]
     fn test_apple_container_freshness_check() {
-        // A just-pulled image should be fresh
         let is_fresh = check_freshness(
             "ghcr.io/raine/workmux-sandbox:claude",
             SandboxRuntime::AppleContainer,
@@ -585,8 +480,6 @@ mod tests {
     #[test]
     #[ignore]
     fn test_apple_container_digests_match() {
-        // Local index.digest and remote Docker-Content-Digest should be identical
-        // for a freshly pulled image
         let local = get_apple_index_digest("ghcr.io/raine/workmux-sandbox:claude").unwrap();
         let remote = get_remote_digest_apple("ghcr.io/raine/workmux-sandbox:claude").unwrap();
         assert_eq!(local, remote, "local and remote digests should match");

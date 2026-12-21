@@ -1,47 +1,30 @@
-//! Agent-specific conversation forking for resuming sessions across worktrees.
-
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// Information about a conversation session
 #[derive(Debug, Clone)]
 pub struct SessionInfo {
-    /// Session UUID
     pub id: String,
-    /// Full path to the session transcript
     pub path: PathBuf,
-    /// Last modification time
     pub timestamp: SystemTime,
 }
 
-/// Trait for agent-specific conversation forking
 pub trait ConversationForker: Send + Sync {
-    /// Find the most recent conversation for a worktree path
     fn find_latest_conversation(&self, worktree_path: &Path) -> Result<Option<SessionInfo>>;
 
-    /// Find a specific conversation by session ID (or prefix)
     fn find_conversation(
         &self,
         worktree_path: &Path,
         session_id: &str,
     ) -> Result<Option<SessionInfo>>;
 
-    /// Make the session resumable from the target worktree.
-    ///
-    /// Agents that scope conversations by project directory copy the session
-    /// there; agents that fork natively leave the stored session alone.
-    /// Returns the session ID or path for resume args.
     fn prepare_fork(&self, session: &SessionInfo, target_worktree: &Path) -> Result<String>;
 
-    /// CLI args that resume a specific session in `worktree_path`
-    /// (e.g., ["--resume", uuid])
     fn resume_args(&self, session_id: &str, worktree_path: &Path) -> Vec<String>;
 }
 
-/// Claude Code conversation forker
 pub struct ClaudeForker {
     config_dir: PathBuf,
 }
@@ -58,8 +41,6 @@ impl ClaudeForker {
         Self { config_dir }
     }
 
-    /// Encode a path the same way Claude Code does for project directories.
-    /// Non-alphanumeric characters (except `-`) become `-`.
     fn encode_path(path: &Path) -> String {
         path.to_string_lossy()
             .chars()
@@ -86,7 +67,6 @@ impl ClaudeForker {
         self.projects_dir().join(Self::encode_path(worktree_path))
     }
 
-    /// List all .jsonl sessions in a project dir, sorted by mtime descending
     fn list_sessions(&self, project_dir: &Path) -> Result<Vec<SessionInfo>> {
         if !project_dir.exists() {
             return Ok(Vec::new());
@@ -127,7 +107,6 @@ impl ConversationForker for ClaudeForker {
     ) -> Result<Option<SessionInfo>> {
         let project_dir = self.project_dir_for(worktree_path);
         let sessions = self.list_sessions(&project_dir)?;
-        // Match by exact ID or prefix
         Ok(sessions
             .into_iter()
             .find(|s| s.id == session_id || s.id.starts_with(session_id)))
@@ -137,11 +116,9 @@ impl ConversationForker for ClaudeForker {
         let target_dir = self.project_dir_for(target_worktree);
         fs::create_dir_all(&target_dir).context("Failed to create target project directory")?;
 
-        // Copy the .jsonl file
         let target_jsonl = target_dir.join(format!("{}.jsonl", session.id));
         fs::copy(&session.path, &target_jsonl).context("Failed to copy conversation file")?;
 
-        // Copy the session subdirectory if it exists (tool results, subagent data)
         let source_dir = session.path.parent().unwrap();
         let session_subdir = source_dir.join(&session.id);
         if session_subdir.is_dir() {
@@ -154,13 +131,10 @@ impl ConversationForker for ClaudeForker {
     }
 
     fn resume_args(&self, session_id: &str, _worktree_path: &Path) -> Vec<String> {
-        // The conversation was copied into the target worktree's project
-        // directory, so Claude resumes it wherever it is launched.
         vec!["--resume".to_string(), session_id.to_string()]
     }
 }
 
-/// Pi forks natively from a transcript path into the launch directory.
 pub struct PiForker {
     agent_dir: PathBuf,
     session_dir: Option<PathBuf>,
@@ -192,8 +166,6 @@ impl PiForker {
             if !root.is_dir() {
                 return Ok(Vec::new());
             }
-            // Read session headers rather than reproducing Pi's path encoding.
-            // This also handles sessions created through a symlink to the project.
             fs::read_dir(root)?
                 .map(|entry| entry.map(|entry| entry.path()))
                 .collect::<std::io::Result<Vec<_>>>()?
@@ -283,24 +255,15 @@ impl ConversationForker for PiForker {
     }
 }
 
-/// Length of the session UUID that terminates a Codex rollout filename.
 const UUID_LEN: usize = 36;
 
-/// Session sources that `codex fork` can resume. Other sources (`exec`, `mcp`,
-/// subagents) are recorded but not offered as fork targets.
 const CODEX_INTERACTIVE_SOURCES: &[&str] = &["cli", "vscode"];
 
-/// Codex conversation forker.
-///
-/// Codex forks natively via `codex fork <session-id>` and keeps rollouts in its
-/// own store, so workmux only resolves which session to fork.
 pub struct CodexForker {
     codex_home: PathBuf,
-    /// Session the current process was launched from, if any.
     thread_id: Option<String>,
 }
 
-/// Fields workmux reads from the `session_meta` line of a Codex rollout.
 struct CodexSessionMeta {
     id: String,
     cwd: Option<PathBuf>,
@@ -329,7 +292,6 @@ impl CodexForker {
         self.codex_home.join("sessions")
     }
 
-    /// Extract the session UUID from `rollout-<timestamp>-<uuid>.jsonl`.
     fn session_id_from_filename(path: &Path) -> Option<String> {
         let stem = path.file_stem().and_then(|s| s.to_str())?;
         let rest = stem.strip_prefix("rollout-")?;
@@ -337,7 +299,6 @@ impl CodexForker {
             .map(|id| id.to_string())
     }
 
-    /// Read the `session_meta` line at the head of a rollout file.
     fn read_session_meta(path: &Path) -> Option<CodexSessionMeta> {
         let file = fs::File::open(path).ok()?;
         let mut head = String::new();
@@ -357,8 +318,6 @@ impl CodexForker {
             .get("cwd")
             .and_then(|cwd| cwd.as_str())
             .map(PathBuf::from);
-        // Sources recorded as objects describe subagent and internal threads.
-        // Rollouts predating the field are interactive CLI sessions.
         let interactive = match payload.get("source") {
             None => true,
             Some(source) => source
@@ -373,7 +332,6 @@ impl CodexForker {
         })
     }
 
-    /// List every rollout file under `sessions/`, most recently modified first.
     fn list_sessions(&self) -> Result<Vec<SessionInfo>> {
         let mut sessions = Vec::new();
         collect_rollouts(&self.sessions_dir(), &mut sessions)?;
@@ -381,8 +339,6 @@ impl CodexForker {
         Ok(sessions)
     }
 
-    /// Return the session as a fork candidate when the rollout is interactive
-    /// and was recorded in `worktree_path`, carrying the recorded session ID.
     fn fork_candidate(session: &SessionInfo, worktree_path: &Path) -> Option<SessionInfo> {
         let meta = Self::read_session_meta(&session.path)?;
         if !meta.interactive {
@@ -406,8 +362,6 @@ impl ConversationForker for CodexForker {
     fn find_latest_conversation(&self, worktree_path: &Path) -> Result<Option<SessionInfo>> {
         let sessions = self.list_sessions()?;
 
-        // Codex exports the session it launched a command from, which is a more
-        // precise answer than the newest rollout recorded for this directory.
         if let Some(thread_id) = &self.thread_id
             && let Some(session) = sessions.iter().find(|session| &session.id == thread_id)
         {
@@ -447,8 +401,6 @@ impl ConversationForker for CodexForker {
     }
 
     fn prepare_fork(&self, session: &SessionInfo, _target_worktree: &Path) -> Result<String> {
-        // `codex fork` reads the session from Codex's own store and writes a new
-        // rollout, so the parent conversation stays untouched.
         if !session.path.exists() {
             bail!(
                 "Codex conversation file no longer exists: {}",
@@ -459,9 +411,6 @@ impl ConversationForker for CodexForker {
     }
 
     fn resume_args(&self, session_id: &str, worktree_path: &Path) -> Vec<String> {
-        // Without `-C`, Codex asks whether to run the fork in the directory the
-        // parent session recorded or the current one, defaulting to the parent.
-        // Passing the worktree pins the fork to it and skips the prompt.
         vec![
             "fork".to_string(),
             "-C".to_string(),
@@ -471,7 +420,6 @@ impl ConversationForker for CodexForker {
     }
 }
 
-/// Recursively collect `rollout-*.jsonl` files under `dir`.
 fn collect_rollouts(dir: &Path, sessions: &mut Vec<SessionInfo>) -> Result<()> {
     if !dir.is_dir() {
         return Ok(());
@@ -499,7 +447,6 @@ fn collect_rollouts(dir: &Path, sessions: &mut Vec<SessionInfo>) -> Result<()> {
     Ok(())
 }
 
-/// Compare paths, resolving symlinks so `/tmp` and `/private/tmp` agree.
 fn paths_match(left: &Path, right: &Path) -> bool {
     if left == right {
         return true;
@@ -510,10 +457,7 @@ fn paths_match(left: &Path, right: &Path) -> bool {
     }
 }
 
-/// Resolve a conversation forker for the given agent name.
-/// Returns None if the agent doesn't support conversation forking.
 pub fn resolve_forker(agent_name: &str) -> Option<Box<dyn ConversationForker>> {
-    // Normalize: strip path, take basename
     let basename = agent_name.rsplit('/').next().unwrap_or(agent_name);
     let name = basename
         .split_whitespace()
@@ -585,11 +529,9 @@ mod tests {
         let project_dir = forker.project_dir_for(Path::new("/test/project"));
         fs::create_dir_all(&project_dir).unwrap();
 
-        // Create two session files with a small delay to ensure different mtimes
         let old_file = project_dir.join("old-session.jsonl");
         fs::write(&old_file, "{}").unwrap();
 
-        // Set the old file's mtime to the past
         let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
         filetime::set_file_mtime(&old_file, filetime::FileTime::from_system_time(old_time))
             .unwrap();
@@ -614,8 +556,6 @@ mod tests {
             .unwrap();
         assert!(sessions.is_empty());
     }
-
-    // === Pi ===
 
     fn write_pi_session(dir: &Path, id: &str, cwd: &Path) -> PathBuf {
         fs::create_dir_all(dir).unwrap();
@@ -757,9 +697,6 @@ mod tests {
         assert!(forker.find_latest_conversation(&cwd).unwrap().is_some());
     }
 
-    // === Codex ===
-
-    /// Write a rollout file mirroring Codex's `sessions/YYYY/MM/DD` layout.
     fn write_codex_rollout(
         codex_home: &Path,
         day: &str,
@@ -836,7 +773,6 @@ mod tests {
             serde_json::json!("cli"),
             60,
         );
-        // Newer, but recorded for a different working directory.
         write_codex_rollout(
             &codex_home,
             "2026-08-12",
@@ -1004,8 +940,6 @@ mod tests {
         let worktree = tmp.path().join("project");
         fs::create_dir_all(&worktree).unwrap();
 
-        // One session id is a prefix of the other only in the leading segment,
-        // so an exact request must not be reported as ambiguous.
         write_codex_rollout(
             &codex_home,
             "2026-08-11",
@@ -1082,13 +1016,11 @@ mod tests {
             config_dir: tmp.path().to_path_buf(),
         };
 
-        // Create source project dir with a session
         let source_dir = forker.project_dir_for(Path::new("/source/project"));
         fs::create_dir_all(&source_dir).unwrap();
         let session_file = source_dir.join("abc123.jsonl");
         fs::write(&session_file, "{\"test\": true}").unwrap();
 
-        // Create session subdirectory with data
         let session_subdir = source_dir.join("abc123");
         fs::create_dir_all(&session_subdir).unwrap();
         fs::write(session_subdir.join("data.json"), "{}").unwrap();
@@ -1104,7 +1036,6 @@ mod tests {
             .unwrap();
         assert_eq!(result, "abc123");
 
-        // Verify files were copied
         let target_dir = forker.project_dir_for(Path::new("/target/project"));
         assert!(target_dir.join("abc123.jsonl").exists());
         assert!(target_dir.join("abc123").join("data.json").exists());

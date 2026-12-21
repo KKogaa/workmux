@@ -5,12 +5,6 @@ use crate::agent_setup::{self, Agent};
 use crate::skills;
 use crate::xdg;
 
-/// Run the uninstall process.
-///
-/// Removes status tracking hooks, skills, and XDG cache/state dirs for
-/// all known agents, regardless of detection. This is a hidden
-/// implementation detail for the uninstall shell script -- not meant for
-/// end users directly.
 pub fn run(dry_run: bool) -> Result<()> {
     if dry_run {
         println!("  {} Dry run mode", style("●").dim());
@@ -19,7 +13,6 @@ pub fn run(dry_run: bool) -> Result<()> {
 
     let mut errors: Vec<String> = Vec::new();
 
-    // Phase 1: Status tracking hooks (try ALL agents, not just detected ones)
     println!("  {} Status tracking hooks", style("●").dim());
     for agent in Agent::all() {
         if dry_run {
@@ -42,7 +35,6 @@ pub fn run(dry_run: bool) -> Result<()> {
     }
     println!();
 
-    // Phase 2: Skills
     println!("  {} Skills", style("●").dim());
     for agent in Agent::all() {
         if skills::skills_dir(agent).is_some() {
@@ -67,7 +59,6 @@ pub fn run(dry_run: bool) -> Result<()> {
     }
     println!();
 
-    // Phase 3: XDG dirs (only cache + state, NOT config)
     println!("  {} Data directories", style("●").dim());
     let dirs = [("Cache", xdg::cache_dir()), ("State", xdg::state_dir())];
 

@@ -1,10 +1,7 @@
-//! Toolchain detection and command wrapping for Nix/Devbox environments.
-
 use std::path::Path;
 
 use crate::config::ToolchainMode;
 
-/// Detected toolchain type in a project directory.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DetectedToolchain {
     Devbox,
@@ -12,8 +9,6 @@ pub enum DetectedToolchain {
     None,
 }
 
-/// Detect which toolchain config file exists in the given directory.
-/// devbox.json takes priority over flake.nix if both exist.
 pub fn detect_toolchain(dir: &Path) -> DetectedToolchain {
     if dir.join("devbox.json").exists() {
         DetectedToolchain::Devbox
@@ -24,7 +19,6 @@ pub fn detect_toolchain(dir: &Path) -> DetectedToolchain {
     }
 }
 
-/// Resolve the effective toolchain based on config mode and detection.
 pub fn resolve_toolchain(mode: &ToolchainMode, dir: &Path) -> DetectedToolchain {
     match mode {
         ToolchainMode::Off => DetectedToolchain::None,
@@ -36,17 +30,6 @@ pub fn resolve_toolchain(mode: &ToolchainMode, dir: &Path) -> DetectedToolchain 
 
 use crate::shell::shell_escape;
 
-/// Return a shell script that sets up the toolchain environment and executes
-/// arguments passed to it via positional parameters (`"$@"`).
-///
-/// Unlike `wrap_command`, this does NOT embed the user command in the script
-/// string. Instead, the command and arguments are passed as argv to bash,
-/// which forwards them via `exec "$@"`. This eliminates shell injection risk
-/// from command arguments.
-///
-/// Returns `None` if no toolchain wrapping is needed.
-///
-/// Usage: `Command::new("bash").args(["-c", &script, "--", command]).args(args)`
 pub fn toolchain_wrapper_script(toolchain: &DetectedToolchain) -> Option<String> {
     match toolchain {
         DetectedToolchain::Devbox => Some(
@@ -71,33 +54,10 @@ pub fn toolchain_wrapper_script(toolchain: &DetectedToolchain) -> Option<String>
     }
 }
 
-/// Wrap a command string to run inside the appropriate toolchain environment.
-/// Returns the original command unchanged if no toolchain is active.
-///
-/// NOTE: This function is used for the agent startup command (sandbox_run.rs),
-/// NOT for host-exec. Host-exec uses `toolchain_wrapper_script` which avoids
-/// shell string construction for security.
-///
-/// For Devbox, generates a shell wrapper that:
-/// 1. Hashes devbox.json + devbox.lock to compute a content-addressable cache key
-/// 2. Creates a shared cache directory inside the VM (~/.cache/workmux/devbox/<hash>/)
-/// 3. Copies config files there if not already present
-/// 4. Runs `devbox run -c <cache-dir>` so all worktrees with the same config share
-///    one .devbox/ environment, avoiding expensive re-initialization per worktree
 pub fn wrap_command(command: &str, toolchain: &DetectedToolchain) -> String {
     match toolchain {
         DetectedToolchain::Devbox => {
             let escaped = shell_escape(command);
-            // Shell wrapper that bootstraps a content-addressable devbox cache.
-            // The hash is computed at runtime inside the VM from the mounted
-            // devbox.json + devbox.lock, so config changes automatically create
-            // a new cache entry.
-            //
-            // The command is passed as a single string (not via bash -c) because
-            // devbox internally joins all args with spaces before passing to
-            // `sh -c`, which breaks multi-word bash -c arguments. Passing a
-            // single string preserves the quoting and ensures cd runs before
-            // any command substitutions like $(cat ...).
             format!(
                 concat!(
                     "_WM_CWD=\"$PWD\"; ",
@@ -196,22 +156,16 @@ mod tests {
     #[test]
     fn test_wrap_devbox_uses_cache() {
         let wrapped = wrap_command("claude --help", &DetectedToolchain::Devbox);
-        // Should save working directory and restore it inside devbox
         assert!(wrapped.contains("_WM_CWD=\"$PWD\""));
         assert!(wrapped.contains("export _WM_CWD"));
         assert!(wrapped.contains("cd \"$_WM_CWD\""));
-        // Should hash config files for cache key (portable: md5sum || md5)
         assert!(wrapped.contains("md5sum"));
         assert!(wrapped.contains("md5 -q"));
         assert!(wrapped.contains("devbox.json"));
         assert!(wrapped.contains("devbox.lock"));
-        // Should use shared cache dir with XDG support
         assert!(wrapped.contains("XDG_CACHE_HOME:-$HOME/.cache}"));
-        // Should copy config to cache
         assert!(wrapped.contains("cp devbox.json"));
-        // Should use -c flag pointing to cache
         assert!(wrapped.contains("devbox run -c"));
-        // Should contain the escaped command
         assert!(wrapped.contains("claude --help"));
     }
 
@@ -247,8 +201,6 @@ mod tests {
         );
     }
 
-    // ── toolchain_wrapper_script tests ──────────────────────────────────
-
     #[test]
     fn test_wrapper_script_none_returns_none() {
         assert!(toolchain_wrapper_script(&DetectedToolchain::None).is_none());
@@ -257,7 +209,6 @@ mod tests {
     #[test]
     fn test_wrapper_script_flake_uses_exec_at() {
         let script = toolchain_wrapper_script(&DetectedToolchain::Flake).unwrap();
-        // Must use exec "$@" pattern, not embed any user command
         assert!(script.contains(r#"exec "$@"'"#));
         assert!(script.starts_with("nix develop --command bash -c"));
     }
@@ -265,18 +216,14 @@ mod tests {
     #[test]
     fn test_wrapper_script_devbox_uses_exec_at() {
         let script = toolchain_wrapper_script(&DetectedToolchain::Devbox).unwrap();
-        // Must use exec "$@" pattern
         assert!(script.contains(r#"exec "$@"'"#));
-        // Must have the devbox cache logic
         assert!(script.contains("devbox run -c"));
         assert!(script.contains("_WM_CACHE"));
     }
 
     #[test]
     fn test_wrapper_script_does_not_contain_user_input() {
-        // The wrapper script must be a static template with no user data embedded
         let script = toolchain_wrapper_script(&DetectedToolchain::Devbox).unwrap();
-        // Should not contain any command-specific content
         assert!(!script.contains("cargo"));
         assert!(!script.contains("just"));
     }

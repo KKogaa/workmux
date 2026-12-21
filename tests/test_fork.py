@@ -28,7 +28,6 @@ def create_fake_claude_session(
 
     Returns the path to the created .jsonl file.
     """
-    # Encode path the same way Claude does: non-alphanumeric (except -) become -
     encoded = "".join(c if c.isalnum() or c == "-" else "-" for c in str(worktree_path))
     project_dir = claude_config_dir / "projects" / encoded
     project_dir.mkdir(parents=True, exist_ok=True)
@@ -108,11 +107,9 @@ class TestForkBasic:
             claude_dir,
         )
 
-        # Verify worktree was created
         worktree_path = get_worktree_path(mux_repo_path, "fork-branch")
         assert worktree_path.is_dir()
 
-        # Verify conversation was copied to the new worktree's project dir
         encoded_target = "".join(
             c if c.isalnum() or c == "-" else "-" for c in str(worktree_path)
         )
@@ -129,7 +126,6 @@ class TestForkBasic:
 
         claude_dir = tmp_path / "claude"
 
-        # Create two sessions with different mtimes
         create_fake_claude_session(claude_dir, mux_repo_path, session_id="old-session")
         time.sleep(0.1)
         create_fake_claude_session(
@@ -150,7 +146,6 @@ class TestForkBasic:
         )
         target_project_dir = claude_dir / "projects" / encoded_target
 
-        # Only the specific session should be copied
         assert (target_project_dir / "specific-session.jsonl").exists()
         assert not (target_project_dir / "old-session.jsonl").exists()
 
@@ -285,8 +280,6 @@ class TestForkCodex:
 
         worktree_path = get_worktree_path(mux_repo_path, "codex-fork-branch")
         assert worktree_path.is_dir()
-        # `-C` keeps the fork in the new worktree. Without it Codex asks which
-        # directory to use and defaults to the one the parent session recorded.
         assert read_codex_argv(argv_file) == [
             "--no-daemon",
             "fork",
@@ -294,7 +287,6 @@ class TestForkCodex:
             str(worktree_path),
             session_id,
         ]
-        # Codex writes the forked conversation itself, so the parent is untouched.
         assert rollout.read_text() == original
 
     def test_fork_specific_session(
@@ -469,7 +461,6 @@ class TestForkPi:
         older = create_fake_pi_session(session_dir, mux_repo_path, "older-session")
         time.sleep(0.1)
         latest = create_fake_pi_session(session_dir, mux_repo_path, "latest-session")
-        # Shared stores must not select a newer conversation from another project.
         create_fake_pi_session(session_dir, tmp_path / "other", "other-session")
         selected = older if "=" in fork_flag else latest
         original = selected.read_bytes()

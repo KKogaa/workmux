@@ -9,13 +9,10 @@ const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 const NOTIFY_COOLDOWN_SECS: u64 = 7 * 24 * 60 * 60;
 const NOTIFY_BURST_COUNT: u64 = 3;
 
-/// Release artifact suffix of the running binary's platform.
 fn platform_suffix() -> Result<&'static str> {
     release_platform(std::env::consts::OS, std::env::consts::ARCH)
 }
 
-/// Map an OS/arch pair, spelled like `std::env::consts`, to the release
-/// artifact suffix used in GitHub releases.
 pub(crate) fn release_platform(os: &str, arch: &str) -> Result<&'static str> {
     match (os, arch) {
         ("macos", "aarch64") => Ok("darwin-arm64"),
@@ -26,18 +23,15 @@ pub(crate) fn release_platform(os: &str, arch: &str) -> Result<&'static str> {
     }
 }
 
-/// Check if the binary is managed by Homebrew.
 fn is_homebrew_install(exe_path: &std::path::Path) -> bool {
     let path_str = exe_path.to_string_lossy();
     path_str.contains("/Cellar/") || path_str.contains("/homebrew/")
 }
 
-/// Fetch the latest release tag from GitHub API using curl.
 fn fetch_latest_version() -> Result<String> {
     fetch_latest_version_with_options(None, "Failed to run curl. Is curl installed?")
 }
 
-/// Fetch latest release tag from GitHub API using curl with optional timeouts.
 fn fetch_latest_version_with_timeout() -> Result<String> {
     fetch_latest_version_with_options(Some((5, 10)), "Failed to run curl")
 }
@@ -81,7 +75,6 @@ fn parse_latest_release_tag(payload: &[u8]) -> Result<String> {
     Ok(tag.strip_prefix('v').unwrap_or(tag).to_string())
 }
 
-/// Download a URL to a file path using curl.
 fn download(url: &str, dest: &std::path::Path) -> Result<()> {
     let status = Command::new("curl")
         .args(["-sSLf", "-o"])
@@ -96,7 +89,6 @@ fn download(url: &str, dest: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// Extract a tar.gz archive into a directory.
 fn extract_tar(archive: &std::path::Path, dest: &std::path::Path) -> Result<()> {
     let status = Command::new("tar")
         .arg("-xzf")
@@ -112,7 +104,6 @@ fn extract_tar(archive: &std::path::Path, dest: &std::path::Path) -> Result<()> 
     Ok(())
 }
 
-/// Lowercase hex SHA-256 of a file's contents.
 pub(crate) fn sha256_of(path: &std::path::Path) -> Result<String> {
     use sha2::Digest;
 
@@ -122,9 +113,7 @@ pub(crate) fn sha256_of(path: &std::path::Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Verify SHA-256 checksum of a file against the expected checksum line.
 fn verify_checksum(file: &std::path::Path, expected_line: &str) -> Result<()> {
-    // The .sha256 file format is: "<hash>  <filename>"
     let expected_hash = expected_line
         .split_whitespace()
         .next()
@@ -137,8 +126,6 @@ fn verify_checksum(file: &std::path::Path, expected_line: &str) -> Result<()> {
     Ok(())
 }
 
-/// Download release `version` of `artifact_name` (e.g. `workmux-linux-arm64`)
-/// into `dir`, verify its published sha256, and return the extracted binary.
 pub(crate) fn fetch_release_binary(
     version: &str,
     artifact_name: &str,
@@ -168,7 +155,6 @@ pub(crate) fn fetch_release_binary(
     Ok(binary)
 }
 
-/// Replace the current binary with the new one, with rollback on failure.
 fn replace_binary(new_binary: &std::path::Path, current_exe: &std::path::Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
@@ -176,22 +162,18 @@ fn replace_binary(new_binary: &std::path::Path, current_exe: &std::path::Path) -
         .parent()
         .context("Could not determine binary directory")?;
 
-    // Copy to destination directory to avoid EXDEV (cross-device rename)
     let staged = exe_dir.join(".workmux.new");
     std::fs::copy(new_binary, &staged).context("Failed to copy new binary to install directory")?;
     std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
 
-    // Rename current -> .old, then staged -> current
     let backup = exe_dir.join(".workmux.old");
     std::fs::rename(current_exe, &backup).context("Failed to move current binary aside")?;
 
     if let Err(e) = std::fs::rename(&staged, current_exe) {
-        // Rollback: restore the original
         let _ = std::fs::rename(&backup, current_exe);
         return Err(e).context("Failed to install new binary (rolled back)");
     }
 
-    // Cleanup
     let _ = std::fs::remove_file(&backup);
     Ok(())
 }
@@ -226,7 +208,6 @@ pub fn run() -> Result<()> {
     let current_exe =
         std::env::current_exe().context("Could not determine current executable path")?;
 
-    // Guard: Homebrew-managed installs (canonicalize to resolve symlinks)
     let canonical_exe = std::fs::canonicalize(&current_exe).unwrap_or(current_exe.clone());
     if is_homebrew_install(&canonical_exe) {
         bail!("workmux is managed by Homebrew. Run `brew upgrade workmux` instead.");
@@ -256,8 +237,6 @@ pub fn run() -> Result<()> {
         }
     }
 }
-
-// --- Auto-update check ---
 
 #[derive(Debug, Serialize, Deserialize, Default)]
 struct UpdateCache {
@@ -293,7 +272,6 @@ fn save_cache(path: &std::path::Path, cache: &UpdateCache) {
     }
 }
 
-/// Compare two version strings as numeric tuples (e.g. "0.1.10" > "0.1.9").
 fn is_newer_version(latest: &str, current: &str) -> bool {
     let parse = |v: &str| -> Vec<u64> { v.split('.').filter_map(|s| s.parse().ok()).collect() };
     let l = parse(latest);
@@ -301,21 +279,15 @@ fn is_newer_version(latest: &str, current: &str) -> bool {
     l > c
 }
 
-/// Called on CLI startup to show an update notice if one is cached.
-/// Also spawns a background check if the cache is stale.
-/// Designed to be completely non-blocking and fail-silent.
 pub fn check_and_notify(config: &crate::config::Config) {
-    // Opt-out via config
     if config.auto_update_check == Some(false) {
         return;
     }
 
-    // Opt-out via environment variable
     if std::env::var("WORKMUX_NO_UPDATE_CHECK").is_ok() {
         return;
     }
 
-    // Don't print notices in non-interactive contexts
     use std::io::IsTerminal;
     if !std::io::stdout().is_terminal() || !std::io::stderr().is_terminal() {
         return;
@@ -329,7 +301,6 @@ pub fn check_and_notify(config: &crate::config::Config) {
     let mut cache = load_cache(&cache_path);
     let now = now_secs();
 
-    // Spawn background check if cache is stale
     if now.saturating_sub(cache.last_checked.unwrap_or(0)) > CHECK_INTERVAL_SECS {
         let spawned = std::env::current_exe().ok().and_then(|exe| {
             Command::new(exe)
@@ -341,15 +312,12 @@ pub fn check_and_notify(config: &crate::config::Config) {
                 .ok()
         });
 
-        // Only mark as checked if spawn succeeded to avoid silent blackout
         if spawned.is_some() {
             cache.last_checked = Some(now);
             save_cache(&cache_path, &cache);
         }
     }
 
-    // Show notice if a newer version is available.
-    // Pattern: burst of 3 consecutive notifications, then 7-day cooldown, repeat.
     if let Some(ref latest) = cache.latest_version
         && is_newer_version(latest, CURRENT_VERSION)
     {
@@ -358,7 +326,6 @@ pub fn check_and_notify(config: &crate::config::Config) {
             && now.saturating_sub(cache.last_notified.unwrap_or(0)) <= NOTIFY_COOLDOWN_SECS;
 
         if !in_cooldown {
-            // Reset burst counter after cooldown expires
             let count = if count >= NOTIFY_BURST_COUNT {
                 0
             } else {
@@ -387,7 +354,6 @@ pub fn check_and_notify(config: &crate::config::Config) {
     }
 }
 
-/// Hidden subcommand handler: fetch the latest version and update the cache.
 pub fn run_background_check() -> Result<()> {
     let latest = fetch_latest_version_with_timeout()?;
     let now = now_secs();
@@ -395,7 +361,6 @@ pub fn run_background_check() -> Result<()> {
     let cache_path = update_cache_path().context("Could not determine cache path")?;
     let mut cache = load_cache(&cache_path);
 
-    // Reset notification counter when a new version is discovered
     if cache.latest_version.as_deref() != Some(&latest) {
         cache.notify_count = Some(0);
     }
@@ -413,7 +378,6 @@ mod tests {
 
     #[test]
     fn test_platform_suffix_current() {
-        // Should succeed on any supported CI/dev platform
         let suffix = platform_suffix().unwrap();
         assert!(["darwin-arm64", "darwin-amd64", "linux-amd64", "linux-arm64"].contains(&suffix));
     }

@@ -1,24 +1,17 @@
-//! Mount path resolution for Lima backend.
-
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::config::{Config, IsolationLevel};
 
-/// A mount point configuration for Lima.
 #[derive(Debug, Clone)]
 pub struct Mount {
-    /// Path on the host
     pub host_path: PathBuf,
-    /// Path inside the VM (if different from host_path)
     pub guest_path: PathBuf,
-    /// Whether the mount is read-only
     pub read_only: bool,
 }
 
 impl Mount {
-    /// Create a read-write mount
     pub fn rw(path: PathBuf) -> Self {
         Self {
             guest_path: path.clone(),
@@ -27,7 +20,6 @@ impl Mount {
         }
     }
 
-    /// Create a read-only mount
     #[allow(dead_code)]
     pub fn ro(path: PathBuf) -> Self {
         Self {
@@ -37,7 +29,6 @@ impl Mount {
         }
     }
 
-    /// Create a mount with different host and guest paths
     #[allow(dead_code)]
     pub fn with_guest_path(mut self, guest_path: PathBuf) -> Self {
         self.guest_path = guest_path;
@@ -45,23 +36,9 @@ impl Mount {
     }
 }
 
-/// Determine the project root using git.
-///
-/// Uses the git common directory's parent to find the main repository root.
-/// This is stable across worktrees: `--show-toplevel` returns each worktree's
-/// own path, but `--git-common-dir` always points to the shared `.git` directory
-/// in the main repo, so its parent is the true project root.
-///
-/// This matters for both VM naming (project-level isolation hashes this path)
-/// and mount generation (must mount the real project root, not a worktree).
-/// Using `--show-toplevel` would produce per-worktree paths like
-/// `/code/project__worktrees/feature-a`, causing each worktree to get its own
-/// VM and a nonsensical worktrees_dir mount like `feature-a__worktrees`.
 pub fn determine_project_root(worktree: &Path) -> Result<PathBuf> {
     let git_common_dir = determine_git_common_dir(worktree)?;
 
-    // The git common dir is typically `/path/to/project/.git`.
-    // Its parent is the project root.
     let project_root = git_common_dir.parent().ok_or_else(|| {
         anyhow::anyhow!("Git common dir has no parent: {}", git_common_dir.display())
     })?;
@@ -69,8 +46,6 @@ pub fn determine_project_root(worktree: &Path) -> Result<PathBuf> {
     Ok(project_root.to_path_buf())
 }
 
-/// Determine the git common directory using git.
-/// Uses `git rev-parse --git-common-dir` to handle `git clone --separate-git-dir` correctly.
 pub fn determine_git_common_dir(worktree: &Path) -> Result<PathBuf> {
     let output = crate::git::pinned_git(worktree)?
         .arg("rev-parse")
@@ -87,19 +62,12 @@ pub fn determine_git_common_dir(worktree: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(path))
 }
 
-/// Get the Lima guest home directory.
-///
-/// Lima <2.1.0 creates a user with home at `/home/<user>.linux/`.
-/// Lima >=2.1.0 changed this to `/home/<user>.guest/`.
 fn lima_guest_home() -> Option<PathBuf> {
     let username = std::env::var("USER").ok()?;
     let suffix = lima_guest_home_suffix();
     Some(PathBuf::from(format!("/home/{}.{}", username, suffix)))
 }
 
-/// Determine the guest home directory suffix based on Lima version.
-///
-/// Returns "guest" for Lima >=2.1.0, "linux" for older versions.
 fn lima_guest_home_suffix() -> &'static str {
     let version = Command::new("limactl")
         .arg("--version")
@@ -115,7 +83,6 @@ fn lima_guest_home_suffix() -> &'static str {
 
     match version {
         Some(v) => {
-            // Output format: "limactl version 2.1.0"
             if let Some(ver_str) = v.trim().rsplit(' ').next()
                 && lima_version_gte(ver_str, "2.1.0")
             {
@@ -127,7 +94,6 @@ fn lima_guest_home_suffix() -> &'static str {
     }
 }
 
-/// Check if version `a` is >= version `b` using simple numeric comparison.
 fn lima_version_gte(a: &str, b: &str) -> bool {
     let parse = |v: &str| -> Vec<u32> {
         v.split('.')
@@ -145,10 +111,9 @@ fn lima_version_gte(a: &str, b: &str) -> bool {
             std::cmp::Ordering::Equal => continue,
         }
     }
-    true // equal
+    true
 }
 
-/// Calculate the standard worktrees directory for a project.
 fn calc_worktrees_dir(project_root: &Path) -> Result<PathBuf> {
     let project_name = project_root
         .file_name()
@@ -163,8 +128,6 @@ fn calc_worktrees_dir(project_root: &Path) -> Result<PathBuf> {
     Ok(worktrees_dir)
 }
 
-/// Get the host-side state directory for a Lima VM.
-/// Uses XDG state dir: $XDG_STATE_HOME/workmux/lima/<vm_name>/
 fn lima_state_dir(vm_name: &str) -> Result<PathBuf> {
     lima_state_dir_with_root(vm_name, None)
 }
@@ -178,15 +141,10 @@ fn lima_state_dir_with_root(vm_name: &str, state_root: Option<&Path>) -> Result<
     Ok(state_dir)
 }
 
-/// Get the state directory path for a VM without creating it.
 pub(crate) fn lima_state_dir_path(vm_name: &str) -> Result<PathBuf> {
     Ok(crate::xdg::state_dir()?.join("lima").join(vm_name))
 }
 
-/// Seed ~/.claude.json into the VM's state directory.
-/// Writes a minimal config with hasCompletedOnboarding so Claude Code
-/// skips the onboarding flow. Only writes when the destination doesn't
-/// exist (if_missing policy). Each VM evolves its own copy independently.
 pub(crate) fn seed_claude_json(vm_name: &str) -> Result<()> {
     let state_dir = lima_state_dir(vm_name)?;
     let dest = state_dir.join(".claude.json");
@@ -199,8 +157,6 @@ pub(crate) fn seed_claude_json(vm_name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Where an agent's config directory is mounted under the guest home, or
-/// `None` for agents whose config directory workmux doesn't mount.
 fn agent_config_guest_subpath(agent: &str) -> Option<&'static str> {
     match agent {
         "claude" => Some(".claude"),
@@ -215,10 +171,6 @@ fn agent_config_guest_subpath(agent: &str) -> Option<&'static str> {
     }
 }
 
-/// Generate mount points for Lima VM based on isolation level and config.
-///
-/// The `agent` parameter controls agent-specific mounts (e.g. `~/.claude`
-/// is only mounted when the active agent is "claude").
 pub fn generate_mounts(
     worktree: &Path,
     isolation: IsolationLevel,
@@ -258,24 +210,19 @@ fn generate_mounts_with_state_root(
         }
 
         IsolationLevel::Project => {
-            // 1. Mount project root
             let project_root = determine_project_root(worktree)?;
             mounts.push(Mount::rw(project_root.clone()));
 
-            // 2. Mount git common dir if separate
             let git_common_dir = determine_git_common_dir(worktree)?;
             if !git_common_dir.starts_with(&project_root) {
                 mounts.push(Mount::rw(git_common_dir));
             }
 
-            // 3. Mount standard worktrees directory
             let worktrees_dir = calc_worktrees_dir(&project_root)?;
 
-            // CRITICAL: Always create and mount (even if doesn't exist yet)
             std::fs::create_dir_all(&worktrees_dir)?;
             mounts.push(Mount::rw(worktrees_dir.clone()));
 
-            // 4. Mount custom worktree directory if configured
             if let Some(custom_template) = config.worktree_dir.as_ref() {
                 let base = crate::git::get_main_worktree_root_in(Some(worktree))?;
                 let project_name = if custom_template.contains(crate::util::PROJECT_PLACEHOLDER) {
@@ -294,7 +241,6 @@ fn generate_mounts_with_state_root(
         }
     }
 
-    // Mount agent config directory
     if let Some(auth_dir) = config.sandbox.resolved_agent_config_dir(agent)
         && let Some(guest_subpath) = agent_config_guest_subpath(agent)
     {
@@ -307,9 +253,6 @@ fn generate_mounts_with_state_root(
             read_only: false,
         });
 
-        // Pi stores managed fd/rg binaries under bin/. Overlay a per-VM,
-        // arch-keyed directory there so the guest's Linux downloads never
-        // clobber the host's Mach-O binaries via the parent bind mount.
         if agent == "pi" {
             let state_dir = lima_state_dir_with_root(vm_name, state_root)?;
             let overlay = crate::sandbox::pi::pi_bin_overlay_dir(&state_dir)?;
@@ -321,9 +264,6 @@ fn generate_mounts_with_state_root(
         }
     }
 
-    // Mount opencode global config directory (~/.config/opencode/) read-only.
-    // This is separate from the data directory (~/.local/share/opencode/) and
-    // contains opencode.json, plugins, and global MCP definitions.
     if agent == "opencode"
         && let Some(cfg_dir) = crate::agent_setup::opencode::opencode_config_dir()
         && cfg_dir.is_dir()
@@ -338,7 +278,6 @@ fn generate_mounts_with_state_root(
         });
     }
 
-    // Mount per-VM state directory for workmux state
     if let Ok(state_dir) = lima_state_dir(vm_name) {
         let guest_path = lima_guest_home()
             .map(|h| h.join(".workmux-state"))
@@ -350,7 +289,6 @@ fn generate_mounts_with_state_root(
         });
     }
 
-    // Extra mounts from config
     for extra in config.sandbox.extra_mounts() {
         let (host_path, guest_path, read_only) = extra.resolve()?;
         mounts.push(Mount {
@@ -450,7 +388,6 @@ mod tests {
         let dest = state_dir.join(".claude.json");
         std::fs::write(&dest, r#"{"hasCompletedOnboarding":true,"tips_shown":10}"#).unwrap();
 
-        // if_missing policy: don't overwrite
         if !dest.exists() {
             std::fs::write(
                 &dest,
@@ -467,19 +404,15 @@ mod tests {
     #[test]
     fn test_lima_state_dir_path_format() {
         let path = lima_state_dir_path("wm-myproject-abc12345").unwrap();
-        // Should end with the expected suffix regardless of XDG_STATE_HOME
         assert!(path.ends_with("workmux/lima/wm-myproject-abc12345"));
     }
 
     #[test]
     fn test_lima_version_gte() {
-        // Equal
         assert!(lima_version_gte("2.1.0", "2.1.0"));
-        // Greater
         assert!(lima_version_gte("2.1.1", "2.1.0"));
         assert!(lima_version_gte("2.2.0", "2.1.0"));
         assert!(lima_version_gte("3.0.0", "2.1.0"));
-        // Less
         assert!(!lima_version_gte("2.0.3", "2.1.0"));
         assert!(!lima_version_gte("1.9.9", "2.1.0"));
         assert!(!lima_version_gte("2.0.99", "2.1.0"));
@@ -604,8 +537,6 @@ mod tests {
                 .iter()
                 .find(|m| m.host_path == host_path)
                 .unwrap_or_else(|| panic!("{agent} config mount missing"));
-            // Without $USER (e.g. the Nix build sandbox) the guest path falls
-            // back to the host path.
             let expected = lima_guest_home()
                 .map(|h| h.join(subpath))
                 .unwrap_or(host_path);

@@ -33,7 +33,6 @@ jobs:
             echo "ref=${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_OUTPUT"
           fi
 
-  # Stage 1: Build base image for both architectures
   base:
     needs: setup
     runs-on: ${{ matrix.platform == 'linux/amd64' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
@@ -95,7 +94,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Stage 2: Merge base image into multi-arch manifest
   base-manifest:
     runs-on: ubuntu-latest
     needs: [setup, base]
@@ -134,7 +132,6 @@ jobs:
           docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
 
-  # Stage 3: Build agent images for both architectures
   agents:
     runs-on: ${{ matrix.platform == 'linux/amd64' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
     needs: [setup, base-manifest]
@@ -204,7 +201,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Stage 4: Merge agent images into multi-arch manifests
   agent-manifests:
     runs-on: ubuntu-latest
     needs: [setup, agents]

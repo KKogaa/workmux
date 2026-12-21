@@ -1,7 +1,3 @@
-//! Per-pane guards that keep codemaxxed panes of every harness away from work
-//! cloud tools and the second gh account. They live in the pane's own
-//! environment and PATH, so no harness hook is involved.
-
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -16,11 +12,9 @@ pub const CLOUD_GUARD: &str = "work-cloud-cli";
 pub const GH_GUARD: &str = "work-gh-account";
 const GH_HOST: &str = "github.com";
 
-/// Variables the guards own. A harness that sets one of them defeats the guard.
 const CLOUD_VARS: &[&str] = &["KUBECONFIG", "DOCKER_CONFIG", "AZURE_CONFIG_DIR", "PATH"];
 const GH_VARS: &[&str] = &["GH_CONFIG_DIR", "PATH", "GH_TOKEN", "GITHUB_TOKEN"];
 
-/// Where the guards keep what they generate for panes.
 pub struct Paths {
     pub root: PathBuf,
 }
@@ -60,8 +54,6 @@ fn gh_account(config: &Config) -> Option<&str> {
         .filter(|a| !a.is_empty())
 }
 
-/// Shell statement that sets the configured guards, or None when none is on.
-/// Errors name the guard that could not be set up.
 pub fn prelude(config: &Config) -> Result<Option<String>> {
     if !cloud_enabled(config) && gh_account(config).is_none() {
         return Ok(None);
@@ -106,7 +98,6 @@ fn private_dir(path: &Path, mode: u32) -> Result<()> {
 fn setup_cloud(paths: &Paths) -> Result<PathBuf> {
     let empty = paths.empty_dir();
     private_dir(&paths.root, 0o700)?;
-    // Read-only, so no tool can sign in to it.
     private_dir(&empty, 0o555)?;
     let leftovers = fs::read_dir(&empty)
         .with_context(|| format!("cannot read {}", empty.display()))?
@@ -163,7 +154,6 @@ fn fetch_token(login: &str) -> Result<String, String> {
     crate::github_identity::fetch_token_from_gh(login)
 }
 
-/// What the audit found when it ran each guard inside a launch.
 #[derive(Debug, Default, Clone)]
 pub struct Probe {
     pub cloud: Option<Result<(), String>>,
@@ -182,7 +172,6 @@ impl Probe {
     }
 }
 
-/// Environment each orchestrator harness launches with, as (name, assignments).
 fn harness_envs(config: &Config) -> Vec<(String, Vec<(String, String)>)> {
     config
         .orchestrator
@@ -192,7 +181,6 @@ fn harness_envs(config: &Config) -> Vec<(String, Vec<(String, String)>)> {
         .collect()
 }
 
-/// Harness-configured variables that would override a guard's.
 fn overriding(config: &Config, vars: &[&str]) -> Vec<String> {
     let from_harnesses = harness_envs(config).into_iter().flat_map(|(name, env)| {
         env.into_iter()
@@ -213,10 +201,7 @@ fn overriding(config: &Config, vars: &[&str]) -> Vec<String> {
 
 const PROBE: &str = "printf 'KUBECONFIG=%s\\nDOCKER_CONFIG=%s\\nAZURE_CONFIG_DIR=%s\\nGH_CONFIG_DIR=%s\\n' \"${KUBECONFIG-}\" \"${DOCKER_CONFIG-}\" \"${AZURE_CONFIG_DIR-}\" \"${GH_CONFIG_DIR-}\"; vercel audit-probe 2>&1; printf 'VERCEL_EXIT=%s\\n' \"$?\"";
 
-/// Run the real launch prelude plus each harness's own environment around a
-/// probe, and report which guards hold. Nothing is assumed.
 pub fn probe(config: &Config) -> Probe {
-    // The pane's own launch path: env scrub, guard prelude, then the command.
     let launch = |command: &str| {
         crate::codemaxxing_env::wrap_command_keeping(command, config, "/bin/sh", &[])
     };

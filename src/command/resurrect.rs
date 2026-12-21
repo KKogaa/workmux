@@ -165,7 +165,6 @@ fn print_plan(plan: &ResurrectPlan, all: bool) {
     }
 }
 
-/// Forget remote workspaces that were removed or whose agents stopped.
 fn consume_ended(store: &StateStore, plan: &ResurrectPlan) {
     let ended = plan
         .candidates

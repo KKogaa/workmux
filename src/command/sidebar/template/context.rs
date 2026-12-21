@@ -1,5 +1,3 @@
-//! Per-row context: pre-computed token values for a single agent row.
-
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::agent_display::{
@@ -16,16 +14,12 @@ use super::super::app::{ResolvedAgentIcons, SidebarApp};
 use super::TokenId;
 use crate::util::display_width;
 
-/// Widest the `{label}` token renders, so a long label cannot starve the
-/// worktree name on its row.
 const MAX_SIDEBAR_LABEL_WIDTH: usize = 28;
 
-/// Activity presentation without changing the agent's reported status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SidebarStatus {
     Reported(Option<AgentStatus>),
     Quiet,
-    /// An orchestrator whose turn ended.
     Idle,
 }
 
@@ -58,52 +52,29 @@ impl SidebarStatus {
     }
 }
 
-/// Pre-computed values for every piece of row metadata.
 pub struct RowContext<'a> {
     pub agent: &'a AgentPane,
     pub(crate) sidebar_status: SidebarStatus,
-    /// Resolved primary label.
     pub primary: String,
-    /// Resolved secondary label.
     pub secondary: String,
-    /// Raw window-derived value preserved for the `{worktree}` token.
     pub(crate) template_worktree: String,
-    /// Project name shared by label, title, and token rendering.
     pub(crate) project: String,
-    /// Pane suffix like " (1)" when multiple agents share a window.
     pub pane_suffix: String,
-    /// Compact elapsed string (e.g. "5:23", "2h", "1d").
     pub elapsed: String,
-    /// Status icon parsed into styled spans.
     pub status_icon_spans: Vec<(String, Style)>,
-    /// Foreground color extracted from status icon style.
     pub status_color: Color,
-    /// Sanitized pane title, filtered against primary/secondary duplicates.
     pub pane_title: Option<String>,
-    /// Git status for this agent's path.
     pub git_status: Option<&'a GitStatus>,
-    /// PR summary for this agent's path.
     pub pr_summary: Option<&'a PrSummary>,
-    /// GitHub check summary for this agent's path.
     pub check_summary: Option<&'a CheckSummary>,
-    /// Row flags.
     pub is_stale: bool,
     pub is_active: bool,
     pub is_selected: bool,
-    /// Theme palette for style resolution.
     pub palette: &'a ThemePalette,
-    /// Pre-resolved agent icon string (empty when no profile matches).
     pub agent_icon: String,
-    /// Pre-resolved foreground color for `{agent_icon}`. `None` means fall
-    /// through to `palette.text`.
     pub agent_icon_color: Option<Color>,
-    /// Pre-resolved agent label string (empty when no profile matches).
     pub agent_label: String,
-    /// 0-based sidebar row index. Rendered as 1-based via the `idx` and
-    /// `jump_key` tokens. `None` for an agent the published pane list leaves
-    /// out, which no number can reach.
     pub idx: Option<usize>,
-    /// Current spinner frame for animated PR checks.
     pub spinner_frame: u8,
 }
 
@@ -157,7 +128,6 @@ impl<'a> RowContext<'a> {
         let connectivity = agent.remote.as_ref().and_then(|remote| {
             crate::remote::agents::row_title(remote, now_secs, title.as_deref())
         });
-        // A remote that does not answer shows its last status dimmed.
         let is_stale = connectivity.is_some()
             || should_dim_agent(
                 app.dim_stale,
@@ -174,7 +144,6 @@ impl<'a> RowContext<'a> {
         let is_selected = selected_idx == Some(idx);
 
         let sidebar_status = app.sidebar_status(agent);
-        // A remote's last status stays recognizable, only dimmed.
         let (mut status_icon_spans, mut status_icon_style) =
             super::super::ui::status_icon_and_style(
                 app,
@@ -251,7 +220,6 @@ impl<'a> RowContext<'a> {
         }
     }
 
-    /// Resolve a token to its display string.
     pub fn resolve(&self, token: TokenId) -> String {
         match token {
             TokenId::Primary => self.primary.clone(),
@@ -286,11 +254,7 @@ impl<'a> RowContext<'a> {
             | TokenId::GitCommitted
             | TokenId::GitUncommitted
             | TokenId::GitRebase
-            | TokenId::PrChecks => {
-                // Span-rendered tokens: empty string at resolution time;
-                // layout engine calls segment span helpers for rendering.
-                String::new()
-            }
+            | TokenId::PrChecks => String::new(),
             TokenId::GitAhead => self
                 .git_status
                 .filter(|s| s.has_upstream && s.ahead > 0)
@@ -318,7 +282,6 @@ impl<'a> RowContext<'a> {
                 .map(|pr| format!("#{}", pr.number))
                 .unwrap_or_default(),
             TokenId::StatusLabel => self.sidebar_status.label().to_string(),
-            // A header owns these; an agent row has no group of its own.
             TokenId::Group | TokenId::GroupCount | TokenId::GroupStatus => String::new(),
             TokenId::Idx => self
                 .idx
@@ -331,7 +294,6 @@ impl<'a> RowContext<'a> {
         }
     }
 
-    /// Natural display width of a token's resolved text.
     pub fn natural_width(&self, token: TokenId) -> usize {
         match token {
             TokenId::StatusIcon => self
@@ -356,7 +318,6 @@ impl<'a> RowContext<'a> {
         }
     }
 
-    /// Render git stats with a given allocated width, returning styled spans and actual width.
     pub fn git_stats_spans(&self, allocated_width: usize) -> (Vec<(String, Style)>, usize) {
         match self.git_status {
             Some(status) => super::super::ui::format_sidebar_git_stats(
@@ -369,7 +330,6 @@ impl<'a> RowContext<'a> {
         }
     }
 
-    /// Render one git segment token (composite or split) with self-fitting.
     pub fn git_segment_spans(
         &self,
         token: TokenId,
@@ -399,7 +359,6 @@ impl<'a> RowContext<'a> {
         }
     }
 
-    /// Render PR checks with a given allocated width, returning styled spans and actual width.
     pub fn pr_check_spans(&self, allocated_width: usize) -> (Vec<(String, Style)>, usize) {
         let branch = self.git_status.and_then(|status| status.branch.as_deref());
         let check_summary = self.check_summary.filter(|summary| {
@@ -414,7 +373,6 @@ impl<'a> RowContext<'a> {
         )
     }
 
-    /// Intrinsic style for a token (before state/selection post-pass).
     pub fn intrinsic_style(&self, token: TokenId) -> Style {
         if self.is_stale {
             return Style::default()
@@ -481,16 +439,11 @@ fn resolve_agent_icon_color(kind: Option<AgentKind>, icons: &ResolvedAgentIcons)
     let kind = kind?;
     match icons.colors.get(kind.as_str()) {
         Some(Some(c)) => Some(*c),
-        Some(None) => None, // explicit opt-out via `color: ''`
+        Some(None) => None,
         None => kind.default_color(),
     }
 }
 
-/// Prefer the cached classification; fall back to today's stem-based resolver.
-///
-/// A malformed, hand-edited, or future-version state file with an unknown
-/// `agent_kind` falls through to the command-based resolver instead of
-/// shadowing a perfectly good `agent_command` with a meaningless icon/label.
 fn effective_agent_kind(
     agent_kind: Option<&str>,
     agent_command: Option<&str>,
@@ -525,9 +478,6 @@ fn is_hostname_title_with(title: &str, hostname: Option<&str>) -> bool {
     hostname.is_some_and(|hostname| !hostname.is_empty() && title == hostname)
 }
 
-/// Whether an agent counts as stale: asleep, or not visibly progressing for
-/// longer than the threshold. Independent of `dim_stale`, which only decides
-/// whether staleness is also dimmed.
 pub(crate) fn agent_is_stale(
     agent: &AgentPane,
     now_secs: u64,
@@ -662,8 +612,6 @@ mod tests {
 
     #[test]
     fn cached_kind_resolves_label_without_command() {
-        // Command is a version string the stem-based resolver can't classify;
-        // the cached kind must drive label/icon.
         assert_eq!(
             resolve_agent_label(kind(Some("claude"), Some("2.1.118"))),
             "Claude"
@@ -685,7 +633,6 @@ mod tests {
 
     #[test]
     fn unknown_cached_kind_falls_back_to_command() {
-        // Defensive: malformed cache must not shadow a valid agent_command.
         let icons = ResolvedAgentIcons::default();
         assert_eq!(
             resolve_agent_label(kind(Some("not-a-profile"), Some("claude"))),
@@ -1115,7 +1062,6 @@ mod tests {
     #[test]
     fn resolve_git_ahead_behind() {
         let agent = test_agent();
-        // No git status -> empty.
         assert_eq!(make_context(&agent, None, 0).resolve(TokenId::GitAhead), "");
         assert_eq!(
             make_context(&agent, None, 0).resolve(TokenId::GitBehind),
@@ -1142,7 +1088,6 @@ mod tests {
         assert_eq!(ctx.resolve(TokenId::GitAhead), "");
         assert_eq!(ctx.resolve(TokenId::GitBehind), "\u{2193}5");
 
-        // No upstream: even nonzero counts collapse to empty.
         let status = GitStatus {
             has_upstream: false,
             ahead: 3,
@@ -1185,13 +1130,11 @@ mod tests {
             make_context(&agent, Some(&status), 0).resolve(TokenId::GitBranch),
             "feature/x"
         );
-        // Detached HEAD -> empty.
         let detached = GitStatus::default();
         assert_eq!(
             make_context(&agent, Some(&detached), 0).resolve(TokenId::GitBranch),
             ""
         );
-        // No git status -> empty.
         assert_eq!(
             make_context(&agent, None, 0).resolve(TokenId::GitBranch),
             ""

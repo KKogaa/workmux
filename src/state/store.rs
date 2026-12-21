@@ -1,5 +1,3 @@
-//! Filesystem-based state persistence for agent state.
-
 use anyhow::{Context, Result, anyhow};
 use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
@@ -18,18 +16,6 @@ use crate::command::orchestrator::{ORCHESTRATOR_LABEL, is_orchestrator_window, i
 use crate::config::SandboxRuntime;
 use crate::util::{write_atomic, write_atomic_durable};
 
-/// Manages filesystem-based state persistence for workmux agents.
-///
-/// Directory structure:
-/// ```text
-/// $XDG_STATE_HOME/workmux/           # ~/.local/state/workmux/
-/// ├── settings.json                   # Global dashboard settings
-/// ├── agents/
-/// │   ├── tmux__default__%1.json     # {backend}__{instance}__{pane_id}.json
-/// │   └── wezterm__main__3.json
-/// └── sent/
-///     └── tmux__default__%1.json     # The last turn `send` started there
-/// ```
 pub struct StateStore {
     base_path: PathBuf,
 }
@@ -55,7 +41,6 @@ struct CachedAgentFile {
     state: Option<AgentState>,
 }
 
-/// Persistent cache used by the sidebar's repeated context reads.
 #[derive(Default)]
 pub(crate) struct AgentStateCache {
     files: HashMap<PathBuf, CachedAgentFile>,
@@ -158,7 +143,6 @@ pub(crate) struct CompactionStats {
     pub recovery_entries: usize,
 }
 
-/// Agent observation and the state inventory used to produce it.
 #[derive(Default)]
 pub struct ReconciledAgentReport {
     pub backend: String,
@@ -169,7 +153,6 @@ pub struct ReconciledAgentReport {
     pub state_files_invalid_matching_context: usize,
     pub state_files_matching_context: usize,
     pub agents: Vec<crate::multiplexer::AgentPane>,
-    /// Local panes relaying remote agents, kept apart from `agents`.
     pub remote_agents: Vec<crate::multiplexer::AgentPane>,
 }
 
@@ -377,16 +360,12 @@ impl AgentStateCache {
 }
 
 impl StateStore {
-    /// Open a StateStore without creating state directories.
     pub fn open_read_only() -> Result<Self> {
         Ok(Self {
             base_path: get_state_dir()?,
         })
     }
 
-    /// Create a new StateStore using XDG_STATE_HOME.
-    ///
-    /// Creates the base directory and agents subdirectory if they don't exist.
     pub fn new() -> Result<Self> {
         let base = get_state_dir()?;
         fs::create_dir_all(&base).context("Failed to create state directory")?;
@@ -394,7 +373,6 @@ impl StateStore {
         Ok(Self { base_path: base })
     }
 
-    /// Create a StateStore with a custom base path (for testing).
     #[cfg(test)]
     pub fn with_path(base_path: PathBuf) -> Result<Self> {
         fs::create_dir_all(&base_path)?;
@@ -406,22 +384,18 @@ impl StateStore {
         &self.base_path
     }
 
-    /// Path to agents directory.
     fn agents_dir(&self) -> PathBuf {
         self.base_path.join("agents")
     }
 
-    /// Path to containers directory.
     fn containers_dir(&self) -> PathBuf {
         self.base_path.join("containers")
     }
 
-    /// Path to runtime directory (for daemon-produced ephemeral state).
     fn runtime_dir(&self) -> PathBuf {
         self.base_path.join("runtime")
     }
 
-    /// Path to settings file.
     fn settings_path(&self) -> PathBuf {
         self.base_path.join("settings.json")
     }
@@ -497,8 +471,6 @@ impl StateStore {
             .last_compacted_boot)
     }
 
-    /// Reject stale observations for one pane or compacted server boot before
-    /// mutation, while still advancing the global revision for global readers.
     pub(crate) fn with_pane_revision<T>(
         &self,
         key: &PaneKey,
@@ -520,7 +492,6 @@ impl StateStore {
         })
     }
 
-    /// Invalidate observations before any mutation, including partially failed writes.
     pub(crate) fn with_agent_lock<T>(
         &self,
         operation: impl FnOnce(&Self) -> Result<T>,
@@ -531,7 +502,6 @@ impl StateStore {
         })
     }
 
-    /// Reject stale backend observations before compaction or any other mutation.
     #[cfg(test)]
     pub(crate) fn with_agent_generation<T>(
         &self,
@@ -547,23 +517,19 @@ impl StateStore {
         })
     }
 
-    /// Path to a specific agent's state file.
     fn agent_path(&self, key: &PaneKey) -> PathBuf {
         self.agents_dir().join(key.to_filename())
     }
 
-    /// Path to the file of the last turn `send` started in a pane.
     fn sent_path(&self, key: &PaneKey) -> PathBuf {
         self.base_path.join("sent").join(key.to_filename())
     }
 
-    /// The last turn `send` started in the pane of `key`.
     pub fn sent_turn(&self, key: &PaneKey) -> Option<TurnFence> {
         let bytes = fs::read(self.sent_path(key)).ok()?;
         serde_json::from_slice(&bytes).ok()
     }
 
-    /// Record `fence` as the last turn `send` started in the pane of `key`.
     pub fn set_sent_turn(&self, key: &PaneKey, fence: &TurnFence) -> Result<()> {
         let path = self.sent_path(key);
         let dir = path.parent().expect("sent path has a parent");
@@ -571,9 +537,6 @@ impl StateStore {
         write_atomic(&path, &serde_json::to_vec(fence)?)
     }
 
-    /// Create or update agent state.
-    ///
-    /// Uses atomic write (temp file + rename) for crash safety.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn upsert_agent(&self, state: &AgentState) -> Result<()> {
         self.with_agent_lock(|store| store.upsert_agent_locked(state))
@@ -607,10 +570,7 @@ impl StateStore {
         Ok(())
     }
 
-    /// Read agent state by pane key.
-    ///
-    /// Returns None if the agent doesn't exist or the file is corrupted.
-    #[allow(dead_code)] // Used in tests, may be used in future features
+    #[allow(dead_code)]
     pub fn get_agent(&self, key: &PaneKey) -> Result<Option<AgentState>> {
         read_agent_file(&self.agent_path(key))
     }
@@ -643,10 +603,6 @@ impl StateStore {
         })
     }
 
-    /// List all agent states.
-    ///
-    /// Used for reconciliation and dashboard display.
-    /// Skips invalid files and preserves them for diagnosis.
     pub fn list_all_agents(&self) -> Result<Vec<AgentState>> {
         let agents_dir = self.agents_dir();
         if !agents_dir.exists() {
@@ -723,10 +679,6 @@ impl StateStore {
         })
     }
 
-    /// Clear the stored activity status of one agent without deleting it.
-    ///
-    /// Resets only the status fields so the pane identity and metadata survive
-    /// an explicit clear. Returns whether a record existed for the key.
     pub fn clear_agent_status(&self, key: &PaneKey, clear_prompt: bool) -> Result<bool> {
         self.with_agent_lock(|store| store.clear_agent_status_locked(key, clear_prompt))
     }
@@ -750,9 +702,6 @@ impl StateStore {
         Ok(true)
     }
 
-    /// Delete the state of every pane relaying workspace `ws_id` of
-    /// `remote`, on any server, including what earlier servers left for
-    /// resurrection.
     pub fn delete_remote_attachments(&self, remote: &str, ws_id: &str) -> Result<()> {
         let relays = |state: &AgentState| {
             state
@@ -784,7 +733,6 @@ impl StateStore {
         })
     }
 
-    /// Every recovery manifest file, of any backend and instance.
     fn recovery_manifest_paths(&self) -> Result<Vec<PathBuf>> {
         let recovery_dir = self.recovery_dir();
         let mut paths = Vec::new();
@@ -809,9 +757,6 @@ impl StateStore {
         Ok(paths)
     }
 
-    /// Delete agent state.
-    ///
-    /// No-op if the file doesn't exist.
     pub fn delete_agent(&self, key: &PaneKey) -> Result<()> {
         self.with_agent_lock(|store| store.delete_agent_locked(key))
     }
@@ -891,7 +836,6 @@ impl StateStore {
         let mut manifest = self.load_recovery_manifest_locked(backend, instance)?;
         for state in states {
             let source = RecoverySourceId::from(state);
-            // Resurrection does not use the prompt, so it is not archived.
             let state = &AgentState {
                 prompt: None,
                 ..state.clone()
@@ -944,7 +888,6 @@ impl StateStore {
         Ok(entries)
     }
 
-    /// Compact known historical generations for one authoritatively observed context.
     pub(crate) fn compact_context(
         &self,
         backend: &str,
@@ -1110,8 +1053,6 @@ impl StateStore {
                                 );
                             }
                             manifests.get_mut(&key).unwrap().entries.retain(|entry| {
-                                // A workdir entry can include history outside this plan.
-                                // Recent source membership alone does not authorize deletion.
                                 let fully_planned = entry.pending_sources.is_empty()
                                     && entry.source_count == entry.recent_sources.len()
                                     && entry.recent_sources.iter().all(|recent| {
@@ -1169,9 +1110,6 @@ impl StateStore {
         })
     }
 
-    /// Load global settings.
-    ///
-    /// Returns defaults if the file is missing or corrupted.
     pub fn load_settings(&self) -> Result<GlobalSettings> {
         let path = self.settings_path();
         match fs::read_to_string(&path) {
@@ -1187,9 +1125,6 @@ impl StateStore {
         }
     }
 
-    /// Save global settings.
-    ///
-    /// Uses atomic write for crash safety.
     pub fn save_settings(&self, settings: &GlobalSettings) -> Result<()> {
         let path = self.settings_path();
         let content = serde_json::to_string_pretty(settings)?;
@@ -1218,12 +1153,6 @@ impl StateStore {
         write_atomic(&self.codemaxxing_path(), content.as_bytes())
     }
 
-    // ── Container state management ──────────────────────────────────────────
-
-    /// Register a running container for a worktree handle.
-    ///
-    /// Creates a marker file at `containers/<handle>/<container_name>` with the
-    /// runtime's serde name as content for cleanup correctness.
     pub fn register_container(
         &self,
         handle: &str,
@@ -1237,9 +1166,6 @@ impl StateStore {
         Ok(())
     }
 
-    /// Unregister a container.
-    ///
-    /// Removes the marker file and cleans up the directory if empty.
     pub fn unregister_container(&self, handle: &str, container_name: &str) {
         let dir = self.containers_dir().join(handle);
         let path = dir.join(container_name);
@@ -1248,14 +1174,9 @@ impl StateStore {
             let _ = fs::remove_file(&path);
         }
 
-        // Try to remove the handle directory if empty (ignore errors)
         let _ = fs::remove_dir(&dir);
     }
 
-    /// List registered containers for a worktree handle.
-    ///
-    /// Returns container names paired with their stored runtime. For backwards
-    /// compatibility with empty marker files (pre-runtime-storage), defaults to Docker.
     pub fn list_containers(&self, handle: &str) -> Vec<(String, SandboxRuntime)> {
         let dir = self.containers_dir().join(handle);
         if !dir.exists() {
@@ -1280,10 +1201,6 @@ impl StateStore {
             .collect()
     }
 
-    /// Rename the container markers directory from `<old_handle>` to `<new_handle>`.
-    ///
-    /// No-op if the old directory doesn't exist. Returns an error if the
-    /// destination directory already exists (would clobber state).
     pub fn migrate_container_handle(&self, old_handle: &str, new_handle: &str) -> Result<()> {
         if old_handle == new_handle {
             return Ok(());
@@ -1307,19 +1224,6 @@ impl StateStore {
         Ok(())
     }
 
-    /// Migrate all agent state files whose `workdir` is `old_root` or a
-    /// descendant of it, rewriting the path to the corresponding location
-    /// under `new_root`. Also rewrites `window_name` / `session_name` that
-    /// start with `old_full_base` to use `new_full_base`.
-    ///
-    /// `old_root_canonical` should be the pre-move canonical path (captured
-    /// before `git worktree move` renders the old path non-existent).
-    ///
-    /// `old_full_base` / `new_full_base` are the prefixed window/session
-    /// base names (e.g. "wm-old-handle" / "wm-new-handle"). `-N` duplicate
-    /// suffixes on window names are preserved.
-    ///
-    /// Returns the number of agent state files updated.
     pub fn migrate_worktree_paths(
         &self,
         old_root_canonical: &Path,
@@ -1411,11 +1315,6 @@ impl StateStore {
         Ok(migrated)
     }
 
-    // ── Runtime state management ────────────────────────────────────────────
-
-    /// Write runtime state for a multiplexer instance.
-    ///
-    /// File path: `runtime/<backend>__<instance>.json`
     pub fn write_runtime(
         &self,
         backend: &str,
@@ -1432,9 +1331,6 @@ impl StateStore {
         write_atomic(&path, content.as_bytes())
     }
 
-    /// Read runtime state for a multiplexer instance.
-    ///
-    /// Returns default if missing or corrupted.
     pub fn read_runtime(&self, backend: &str, instance: &str) -> super::types::RuntimeState {
         let safe_instance =
             percent_encoding::utf8_percent_encode(instance, super::types::FILENAME_ENCODE_SET)
@@ -1448,7 +1344,6 @@ impl StateStore {
         }
     }
 
-    /// Delete runtime state for a multiplexer instance.
     pub fn delete_runtime(&self, backend: &str, instance: &str) {
         let safe_instance =
             percent_encoding::utf8_percent_encode(instance, super::types::FILENAME_ENCODE_SET)
@@ -1459,13 +1354,6 @@ impl StateStore {
         let _ = fs::remove_file(path);
     }
 
-    /// Load agents with reconciliation against live multiplexer state.
-    ///
-    /// Uses batched pane queries for performance, with backend-specific fallback validation.
-    ///
-    /// Returns only valid local agents; removes stale state files. Panes
-    /// relaying remote agents are reconciled the same way but left out,
-    /// because their workdir is not a local worktree.
     pub fn load_reconciled_agents(
         &self,
         mux: &dyn crate::multiplexer::Multiplexer,
@@ -1473,8 +1361,6 @@ impl StateStore {
         Ok(split_remote(self.load_all_reconciled_agents(mux)?).0)
     }
 
-    /// Like [`StateStore::load_reconciled_agents`], including panes that
-    /// relay remote agents.
     pub fn load_all_reconciled_agents(
         &self,
         mux: &dyn crate::multiplexer::Multiplexer,
@@ -1484,8 +1370,6 @@ impl StateStore {
         self.reconcile_agents_for_context(all_agents, mux, &instance, false, true)
     }
 
-    /// Like [`StateStore::load_all_reconciled_agents`], reconciling against a
-    /// live pane snapshot the caller already fetched.
     pub(crate) fn load_all_reconciled_agents_from_snapshot(
         &self,
         mux: &dyn crate::multiplexer::Multiplexer,
@@ -1504,7 +1388,6 @@ impl StateStore {
         )
     }
 
-    /// Observe reconciled agents together with the complete state-file census.
     pub fn load_reconciled_agent_report(
         &self,
         mux: &dyn crate::multiplexer::Multiplexer,
@@ -1569,7 +1452,6 @@ impl StateStore {
         )
     }
 
-    /// Includes panes that relay remote agents.
     pub(crate) fn load_reconciled_agents_from_snapshot_cached(
         &self,
         cache: &mut AgentStateCache,
@@ -1609,12 +1491,10 @@ impl StateStore {
         let mut valid_agents = Vec::new();
 
         for state in all_agents {
-            // Skip agents from other backends/instances
             if state.pane_key.backend != backend || state.pane_key.instance != instance {
                 continue;
             }
 
-            // Look up pane in the batched result
             let live_pane = live_panes.get(&state.pane_key.pane_id);
 
             let pane_id = &state.pane_key.pane_id;
@@ -1634,7 +1514,6 @@ impl StateStore {
                     );
                 }
                 None => {
-                    // Pane not in batched result - use backend-specific validation
                     if mux.validate_agent_alive(&state)? {
                         let agent_pane = state.to_agent_pane(
                             state.session_name.clone().unwrap_or_default(),
@@ -1659,13 +1538,11 @@ impl StateStore {
                 }
                 Some(live) if live.pid.is_some_and(|pid| pid != state.pane_pid) => {
                     if previous_server {
-                        // Pane ID recycled after server restart - preserve for resurrect
                         trace!(
                             pane_id,
                             "reconcile: preserving agent from previous server lifecycle for resurrect"
                         );
                     } else {
-                        // PID mismatch - pane ID was recycled by a new process
                         info!(
                             pane_id,
                             stored_pid = state.pane_pid,
@@ -1694,13 +1571,11 @@ impl StateStore {
                         && !awaits_launch(&state) =>
                 {
                     if previous_server {
-                        // Command changed after server restart - preserve for resurrect
                         trace!(
                             pane_id,
                             "reconcile: preserving agent from previous server lifecycle for resurrect"
                         );
                     } else {
-                        // Command changed - agent exited (e.g., "node" -> "zsh")
                         info!(
                             pane_id,
                             stored_command = state.command,
@@ -1731,7 +1606,6 @@ impl StateStore {
                             ..state.clone()
                         })?;
                     }
-                    // Valid - include in dashboard
                     let mut agent_pane = state.to_agent_pane(
                         live.session
                             .clone()
@@ -1740,18 +1614,13 @@ impl StateStore {
                             .clone()
                             .unwrap_or_else(|| state.window_name.clone().unwrap_or_default()),
                     );
-                    // Prefer live pane title over stored (Claude Code updates title dynamically)
                     if live.title.is_some() {
                         agent_pane.pane_title = live.title.clone();
                     }
-                    // Window index is a live property: a stored one goes stale as
-                    // soon as windows are moved or renumbered
                     agent_pane.window_index = live.window_index;
                     if let Some(window_id) = live.window_id.clone() {
                         agent_pane.window_id = window_id;
                     }
-                    // Only the tmux backend can reliably distinguish auto-renamed
-                    // window names from sticky user-set ones via pane_current_command.
                     if backend == "tmux" {
                         if live
                             .window
@@ -1772,7 +1641,6 @@ impl StateStore {
     }
 }
 
-/// Split reconciled agents into local agents and panes relaying remote ones.
 pub(crate) fn split_remote(
     agents: Vec<crate::multiplexer::AgentPane>,
 ) -> (
@@ -1782,8 +1650,6 @@ pub(crate) fn split_remote(
     agents.into_iter().partition(|agent| agent.remote.is_none())
 }
 
-/// Distinguishes orchestrators sharing a directory; workers and plain agents
-/// share the directory's single entry.
 fn recovery_slot(state: &AgentState) -> Option<String> {
     let window = match &state.orchestrator {
         Some(meta) => &meta.window_name,
@@ -1792,29 +1658,22 @@ fn recovery_slot(state: &AgentState) -> Option<String> {
             .as_ref()
             .filter(|window| is_orchestrator_window(window, ORCHESTRATOR_LABEL))?,
     };
-    // Window names are only unique within a session.
     let session = state.session_name.as_deref().unwrap_or_default();
     Some(format!("{session}:{window}"))
 }
 
-/// Whether `stored` names an earlier server than `current`.
 pub(crate) fn is_previous_server_boot(backend: &str, stored: &str, current: &str) -> bool {
     !same_server_boot(backend, stored, current)
 }
 
-/// An orchestrator never seen running: still on the launching shell and no
-/// hook has reported, so the harness may never have started.
 pub(crate) fn launch_unconfirmed(state: &AgentState) -> bool {
     awaits_launch(state) && state.status.is_none() && state.agent_session_id.is_none()
 }
 
-/// An orchestrator registered while its pane still ran the launching shell.
 fn awaits_launch(state: &AgentState) -> bool {
     state.orchestrator.is_some() && is_shell_command(Some(&state.command))
 }
 
-/// Legacy tmux IDs identify a possible matching server by start time alone.
-/// Callers merging pane state must also verify the pane PID.
 pub(super) fn same_server_boot(backend: &str, stored: &str, current: &str) -> bool {
     stored == current
         || (backend == "tmux"
@@ -1843,18 +1702,10 @@ fn tmux_auto_renamed_windows(
         .collect()
 }
 
-/// Get the workmux state directory (`$XDG_STATE_HOME/workmux`).
-///
-/// Delegates to `crate::xdg::state_dir()`.
 pub fn get_state_dir() -> Result<PathBuf> {
     crate::xdg::state_dir()
 }
 
-/// Rewrite a full window/session name when the handle portion has changed.
-///
-/// - Exact match of `old_base` -> `new_base`.
-/// - `<old_base>-N` (numeric duplicate suffix) -> `<new_base>-N`.
-/// - Anything else is returned unchanged.
 fn remap_agent_state(
     state: &mut AgentState,
     workdir: PathBuf,
@@ -1886,9 +1737,6 @@ fn remap_full_name(name: &str, old_base: &str, new_base: &str) -> String {
     name.to_string()
 }
 
-/// Read and parse an agent state file.
-///
-/// Returns None if the file doesn't exist or cannot be decoded.
 fn read_agent_file(path: &Path) -> Result<Option<AgentState>> {
     match fs::read_to_string(path) {
         Ok(content) => match serde_json::from_str(&content) {
@@ -2010,7 +1858,6 @@ mod tests {
         check(&mut generation);
         store.delete_agent(&another.pane_key).unwrap();
         check(&mut generation);
-        // With no historical flat files this still publishes recovery metadata.
         store
             .compact_context("tmux", "default", Some("current"))
             .unwrap();
@@ -2029,7 +1876,6 @@ mod tests {
             .into_iter()
             .map(|record| record.source)
             .collect();
-        // Reading recovery must not invalidate an observation.
         assert_eq!(other.agent_generation().unwrap(), generation);
         store.consume_agent_sources(&sources).unwrap();
         check(&mut generation);
@@ -2122,7 +1968,6 @@ mod tests {
         assert!(boot_none.is_none());
         let gen_before = store.agent_generation().unwrap();
 
-        // Unrelated pane write advances global generation without invalidating pane_a.
         store.upsert_agent(&state_b).unwrap();
         assert_eq!(store.agent_generation().unwrap(), gen_before + 1);
         assert_eq!(
@@ -2151,7 +1996,6 @@ mod tests {
         );
         assert_eq!(store.agent_generation().unwrap(), gen_after_b + 1);
 
-        // Stale None and stale Some revisions on the same pane are rejected without mutation.
         let gen_before_stale = store.agent_generation().unwrap();
         assert!(
             store
@@ -2171,7 +2015,6 @@ mod tests {
         );
         assert_eq!(store.agent_generation().unwrap(), gen_before_stale);
 
-        // Compaction deletes old-boot pane_a and advances last_compacted_boot.
         let (current_rev_a, current_boot_a) = store.pane_revision(&pane_a).unwrap();
         let current_rev_a = current_rev_a.expect("current pane_a revision");
         let pane_c = tmux_pane_key("%3");
@@ -2281,7 +2124,6 @@ mod tests {
         let (store, _dir) = test_store();
         let key = test_pane_key();
 
-        // Should not error
         store.delete_agent(&key).unwrap();
     }
 
@@ -2361,7 +2203,6 @@ mod tests {
 
         store.upsert_agent(&state).unwrap();
 
-        // Check no .tmp files remain
         let agents_dir = dir.path().join("agents");
         for entry in fs::read_dir(&agents_dir).unwrap() {
             let entry = entry.unwrap();
@@ -2474,7 +2315,6 @@ mod tests {
 
         store.upsert_agent(&state).unwrap();
 
-        // Create a stray tmp file
         let tmp_path = dir.path().join("agents").join("some_file.json.tmp");
         fs::write(&tmp_path, "{}").unwrap();
 
@@ -2568,7 +2408,6 @@ mod tests {
     fn test_migrate_worktree_paths_rewrites_root_and_subdirs() {
         let (store, _dir) = test_store();
 
-        // Agent at the worktree root
         let root_key = PaneKey {
             backend: "tmux".to_string(),
             instance: "default".to_string(),
@@ -2580,7 +2419,6 @@ mod tests {
         root_state.session_name = Some("wm-old".to_string());
         store.upsert_agent(&root_state).unwrap();
 
-        // Agent in a subdirectory of the worktree
         let sub_key = PaneKey {
             backend: "tmux".to_string(),
             instance: "default".to_string(),
@@ -2588,11 +2426,10 @@ mod tests {
         };
         let mut sub_state = test_agent_state(sub_key.clone());
         sub_state.workdir = PathBuf::from("/repo/wt/old/src/nested");
-        sub_state.window_name = Some("wm-old-2".to_string()); // duplicate suffix
+        sub_state.window_name = Some("wm-old-2".to_string());
         sub_state.session_name = Some("wm-old".to_string());
         store.upsert_agent(&sub_state).unwrap();
 
-        // Unrelated agent in a different worktree
         let other_key = PaneKey {
             backend: "tmux".to_string(),
             instance: "default".to_string(),
@@ -2699,7 +2536,6 @@ mod tests {
     #[test]
     fn test_migrate_container_handle_noop_when_missing() {
         let (store, _dir) = test_store();
-        // Should not error out when the old handle has no containers dir
         store
             .migrate_container_handle("nonexistent", "anything")
             .unwrap();
@@ -2709,7 +2545,6 @@ mod tests {
     fn test_list_containers_empty_marker_defaults_to_docker() {
         let (store, dir) = test_store();
 
-        // Simulate old marker file with empty content
         let container_dir = dir.path().join("containers").join("handle");
         fs::create_dir_all(&container_dir).unwrap();
         fs::write(container_dir.join("old-container"), "").unwrap();

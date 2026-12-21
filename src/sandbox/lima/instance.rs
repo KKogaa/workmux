@@ -1,5 +1,3 @@
-//! Lima VM instance management.
-
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -8,7 +6,6 @@ use tracing::{debug, info};
 
 use crate::config::Config;
 
-/// Lima instance information from `limactl list --json`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LimaInstanceInfo {
     pub name: String,
@@ -18,13 +15,11 @@ pub struct LimaInstanceInfo {
 }
 
 impl LimaInstanceInfo {
-    /// Check if the instance is running.
     pub fn is_running(&self) -> bool {
         self.status == "Running"
     }
 }
 
-/// Parse NDJSON output from `limactl list --json` (one JSON object per line).
 pub fn parse_lima_instances(stdout: &[u8]) -> Result<Vec<LimaInstanceInfo>> {
     std::str::from_utf8(stdout)?
         .lines()
@@ -36,17 +31,12 @@ pub fn parse_lima_instances(stdout: &[u8]) -> Result<Vec<LimaInstanceInfo>> {
         .collect()
 }
 
-/// VM state detected from `limactl list`.
 pub(crate) enum VmState {
-    /// VM is already running, no boot needed
     Running,
-    /// VM exists but is stopped, needs `limactl start <name>`
     Stopped,
-    /// VM doesn't exist, needs `limactl start --name <name> <config>`
     NotFound,
 }
 
-/// Check the current state of a Lima VM by name.
 pub(crate) fn check_vm_state(vm_name: &str) -> Result<VmState> {
     let instances = LimaInstance::list()?;
 
@@ -57,11 +47,9 @@ pub(crate) fn check_vm_state(vm_name: &str) -> Result<VmState> {
     }
 }
 
-/// Lima VM operations.
 pub struct LimaInstance;
 
 impl LimaInstance {
-    /// Check if limactl is available on the system.
     pub fn is_lima_available() -> bool {
         Command::new("limactl")
             .arg("--version")
@@ -70,7 +58,6 @@ impl LimaInstance {
             .unwrap_or(false)
     }
 
-    /// List all Lima instances.
     pub fn list() -> Result<Vec<LimaInstanceInfo>> {
         let output = Command::new("limactl")
             .arg("list")
@@ -85,7 +72,6 @@ impl LimaInstance {
         parse_lima_instances(&output.stdout)
     }
 
-    /// Stop a Lima VM by name. This is idempotent -- succeeds if the VM is already stopped.
     pub fn stop_by_name(name: &str) -> Result<()> {
         let output = Command::new("limactl")
             .arg("stop")
@@ -95,7 +81,6 @@ impl LimaInstance {
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            // Treat "not running" as success for idempotency
             if stderr.contains("not running") {
                 return Ok(());
             }
@@ -106,13 +91,6 @@ impl LimaInstance {
     }
 }
 
-/// Ensure a Lima VM is running for the given worktree.
-///
-/// Checks the VM state and boots it if necessary, showing a spinner with
-/// streaming limactl output in the user's terminal. Should be called from
-/// the main process BEFORE creating tmux panes.
-///
-/// Returns the VM name for use by `wrap_for_lima()`.
 fn acknowledge_reduced_git_isolation(config: &Config, vm_name: &str) -> Result<()> {
     use std::io::{IsTerminal, Write};
 
@@ -217,8 +195,6 @@ pub fn ensure_vm_running(config: &Config, worktree_path: &Path) -> Result<String
             }) {
                 Ok(()) => {}
                 Err(_) => {
-                    // Race condition: another process may have started the VM.
-                    // Re-check state before failing.
                     if matches!(check_vm_state(&vm_name)?, VmState::Running) {
                         return Ok(vm_name);
                     }
@@ -235,7 +211,6 @@ pub fn ensure_vm_running(config: &Config, worktree_path: &Path) -> Result<String
             )
             .name();
 
-            // Only generate config and mounts when we need to create a new VM
             let mounts = super::generate_mounts(worktree_path, isolation, config, &vm_name, agent)?;
 
             eprintln!("  Mounts:");
@@ -252,8 +227,6 @@ pub fn ensure_vm_running(config: &Config, worktree_path: &Path) -> Result<String
                 }
             }
 
-            // Resolve toolchain: only install Nix/Devbox if the project has
-            // devbox.json or flake.nix (or the user explicitly set devbox/flake)
             let needs_nix = {
                 use crate::sandbox::toolchain::{DetectedToolchain, resolve_toolchain};
                 resolve_toolchain(&config.sandbox.toolchain(), worktree_path)
@@ -285,8 +258,6 @@ pub fn ensure_vm_running(config: &Config, worktree_path: &Path) -> Result<String
             }) {
                 Ok(()) => {}
                 Err(_) => {
-                    // Race condition: another process may have created the VM.
-                    // Re-check state before failing.
                     if matches!(check_vm_state(&vm_name)?, VmState::Running) {
                         return Ok(vm_name);
                     }

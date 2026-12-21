@@ -60,7 +60,6 @@ def test_quiet_sidebar_hides_working_timer(
             )
             assert quiet_row == "○ Quiet timer="
 
-            # Quiet is presentation only, not successful completion or status clearing.
             state = cli("status", "--json").stdout
             assert '"status": "working"' in state
             cli("set-window-status", "working")

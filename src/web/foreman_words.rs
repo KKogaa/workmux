@@ -1,11 +1,7 @@
-//! Plain-words translation of the foreman's decisions for the web panel.
-
 use serde::Serialize;
 
 use crate::command::foreman_store::{Action, Decision, PolicyPause, State};
 
-/// A decision (or the foreman's waiting state) in words an owner can read.
-/// `{time}` in `text` stands for `until`, which the browser shows in its own zone.
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Words {
     pub label: &'static str,
@@ -141,7 +137,6 @@ fn pause_target(reason: &str) -> Option<(&str, &str)> {
     reason.strip_prefix("until ")?.split_once(": ")
 }
 
-/// The one place an action and its raw reason become words.
 pub fn translate(decision: &Decision) -> Words {
     let reason = decision.reason.as_str();
     let item = decision.item.as_deref();
@@ -204,8 +199,6 @@ fn paused_why(reason: &str) -> String {
     }
 }
 
-/// What the foreman is waiting on, from its record: the pause, the run
-/// window, the slot cap or simply the running work.
 pub fn summarize(
     state: State,
     pause: Option<&PolicyPause>,

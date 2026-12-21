@@ -19,7 +19,6 @@ pub fn fallback_worktree_path(handle: &str, context: &WorkflowContext) -> Result
     Ok((!admin_dir.is_dir() && admin_dir.starts_with(expected_parent)).then_some(path))
 }
 
-/// Remove a worktree without merging
 pub fn remove(
     handle: &str,
     force: bool,
@@ -29,7 +28,6 @@ pub fn remove(
     remove_with_hook_output(handle, force, keep_branch, context, true)
 }
 
-/// Remove a worktree while keeping hook output away from the terminal.
 pub fn remove_quiet(
     handle: &str,
     force: bool,
@@ -48,8 +46,6 @@ fn remove_with_hook_output(
 ) -> Result<RemoveResult> {
     info!(handle = handle, force, keep_branch, "remove:start");
 
-    // Get worktree path and branch - this also validates that the worktree exists
-    // Smart resolution: try handle first, then branch name
     let workdir = Some(context.execution_dir.as_path());
     let (worktree_path, branch_name) = match git::find_worktree_in(handle, workdir) {
         Ok(worktree) => worktree,
@@ -66,8 +62,6 @@ fn remove_with_hook_output(
         }
     };
 
-    // Extract actual handle from worktree path (directory name)
-    // User may have provided branch name (with slashes) but window names use handle (with dashes)
     let actual_handle = worktree_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -80,12 +74,10 @@ fn remove_with_hook_output(
 
     debug!(handle = actual_handle, branch = branch_name, path = %worktree_path.display(), "remove:worktree resolved");
 
-    // Capture metadata before cleanup removes it.
     let mode = git::get_worktree_mode_opt_in(actual_handle, workdir)
         .unwrap_or(crate::config::MuxMode::Window);
     let attachment = git::get_worktree_attachment_in(actual_handle, workdir);
 
-    // Safety Check: Prevent deleting the main worktree itself, regardless of branch.
     if context.is_main_worktree(&worktree_path) {
         return Err(anyhow!(
             "Cannot remove branch '{}' because it is checked out in the main worktree at '{}'. \
@@ -115,11 +107,8 @@ fn remove_with_hook_output(
     } else {
         git::worktree_branch_in(&worktree_path, &context.execution_dir)?
     };
-    // Detached HEAD has no branch to delete, including when a branch named
-    // "(detached)" exists elsewhere in the repository.
     let keep_branch = keep_branch || checked_out_branch.is_none();
 
-    // Safety Check: Prevent deleting the main branch by name (secondary check)
     if checked_out_branch.as_deref() == Some(context.main_branch.as_str()) {
         return Err(anyhow!(
             "Cannot delete the main branch ('{}')",
@@ -141,13 +130,7 @@ fn remove_with_hook_output(
         ));
     }
 
-    // Note: Unmerged branch check removed - git branch -d/D handles this natively
-    // The CLI provides a user-friendly confirmation prompt before calling this function
-
-    // Stop any running containers for this worktree before killing the window.
     // This is necessary because tmux kill-window sends SIGHUP which doesn't allow
-    // the supervisor's Drop handler to run. We try unconditionally since sandbox
-    // may have been enabled via --sandbox flag even if disabled in config.
     sandbox::stop_containers_for_handle(actual_handle);
 
     info!(branch = %branch_name, keep_branch, "remove:cleanup start");

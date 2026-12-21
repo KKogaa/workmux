@@ -168,11 +168,9 @@ def test_no_previous_session(
 ):
     env = mux_server
     worktree, source = setup_target(env, workmux_exe_path, repo_path)
-    # The fixture client attaches directly to its session named test.
     env.tmux(["rename-session", "-t", "test", "available"])
     env.tmux(["rename-session", "-t", source, "test"])
     with attached_client(env) as (master, client):
-        # Restore the managed name without giving the client previous-session history.
         env.tmux(["rename-session", "-t", "test", source])
         command = shlex.join([str(workmux_exe_path), operation, "adversarial"]) + (
             " -f" if operation == "remove" else ""
@@ -279,8 +277,6 @@ def test_previous_session_beats_unrelated_idle_session(
     env.tmux(["new-session", "-d", "-s", "idle"])
     with attached_client(env) as (master, client):
         env.tmux(["switch-client", "-c", client, "-t", source])
-        # Both older and newer unrelated sessions exist. Neither should win
-        # over this client's own previous session.
         env.tmux(["new-session", "-d", "-s", "newer-agent"])
         command = shlex.join([str(workmux_exe_path), operation, "adversarial"]) + (
             " -f" if operation == "remove" else ""
@@ -313,7 +309,6 @@ def test_merge_returns_to_parent_session(
     env.run_command(["git", "commit", "-m", "add child result"], cwd=child)
     source = get_session_name("child")
     with attached_client(env) as (master, client):
-        # The previous session is test, not the merge destination.
         env.tmux(["switch-client", "-c", client, "-t", source])
         env.tmux(["new-session", "-d", "-s", "unrelated-agent"])
         command = shlex.join([str(workmux_exe_path), "merge", "child"]) + (

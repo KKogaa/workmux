@@ -19,7 +19,6 @@ pub const DEFAULT_DENY_PATTERNS: &[&str] = &[
     "CARGO_REGISTRY_TOKEN",
 ];
 
-/// Resolved deny and allow glob patterns for scrubbing codemaxxed pane environments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvScrubPolicy {
     pub deny: Vec<String>,
@@ -27,7 +26,6 @@ pub struct EnvScrubPolicy {
 }
 
 impl EnvScrubPolicy {
-    /// Whether `var_name` would be unset by this policy.
     pub fn should_scrub(&self, var_name: &str) -> bool {
         let denied = self
             .deny
@@ -45,7 +43,6 @@ impl EnvScrubPolicy {
     }
 }
 
-/// Resolve the effective environment scrub policy from `config`.
 pub fn resolve_policy(config: &Config) -> EnvScrubPolicy {
     let env_cfg = config.codemaxxing.as_ref().map(|c| &c.env);
     let deny = env_cfg.and_then(|e| e.deny.clone()).unwrap_or_else(|| {
@@ -60,13 +57,10 @@ pub fn resolve_policy(config: &Config) -> EnvScrubPolicy {
     EnvScrubPolicy { deny, allow }
 }
 
-/// Whether `var_name` would be scrubbed when launching a codemaxxed pane under `config`.
 pub fn would_scrub(var_name: &str, config: &Config) -> bool {
     resolve_policy(config).should_scrub(var_name)
 }
 
-/// Default allowed environment variables derived from the configured harnesses' auth vars
-/// and explicit env overrides.
 fn default_allow_vars(config: &Config) -> Vec<String> {
     let mut allowed = BTreeSet::new();
 
@@ -108,7 +102,6 @@ fn default_allow_vars(config: &Config) -> Vec<String> {
 }
 
 /// Build a POSIX shell snippet that unsets every environment variable matching `policy.deny`
-/// unless matched by `policy.allow`. Returns `None` when no non-empty deny patterns exist.
 fn scrub_shell_snippet(policy: &EnvScrubPolicy) -> Option<String> {
     let deny_expr: String = policy
         .deny
@@ -140,13 +133,10 @@ fn scrub_shell_snippet(policy: &EnvScrubPolicy) -> Option<String> {
     ))
 }
 
-/// Wrap `command` so denied environment variables are unset in the pane launch command.
 pub fn wrap_command(command: &str, config: &Config, shell: &str) -> Result<String> {
     wrap_command_keeping(command, config, shell, &[])
 }
 
-/// Scrub snippet plus the pane guards, joined as one shell prelude. Fails
-/// with the guard's name when a guard can't be set up.
 fn launch_prelude(config: &Config, extra_allow: &[&str]) -> Result<Option<String>> {
     let mut policy = resolve_policy(config);
     policy

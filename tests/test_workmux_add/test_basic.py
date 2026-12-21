@@ -161,11 +161,9 @@ class TestWorktreeCreation:
             env, workmux_exe_path, mux_repo_path, branch_name
         )
 
-        # Verify worktree in git's state
         worktree_list_result = env.run_command(["git", "worktree", "list"])
         assert branch_name in worktree_list_result.stdout
 
-        # Verify worktree directory exists
         assert worktree_path.is_dir()
 
     def test_add_creates_mux_window(
@@ -355,16 +353,13 @@ class TestWorktreeCreation:
 
         write_workmux_config(mux_repo_path)
 
-        # 1. Create the first worktree normally
         first_worktree = add_branch_and_get_worktree(
             env, workmux_exe_path, mux_repo_path, first_branch
         )
 
-        # Create a unique commit in the first worktree to verify ancestry
         commit_msg = "Commit in first worktree"
         create_commit(env, first_worktree, commit_msg)
 
-        # 2. Run `workmux add` for the second branch FROM INSIDE the first worktree
         add_branch_and_get_worktree(
             env,
             workmux_exe_path,
@@ -373,12 +368,10 @@ class TestWorktreeCreation:
             working_dir=first_worktree,
         )
 
-        # 3. Verify the second worktree exists at the correct sibling location
         expected_path = get_worktree_path(mux_repo_path, second_branch)
         assert expected_path.exists(), f"Worktree should be created at {expected_path}"
         assert expected_path.is_dir()
 
-        # 4. Verify it is NOT nested inside the first worktree
         nested_path = (
             first_worktree.parent / f"{first_worktree.name}__worktrees" / second_branch
         )
@@ -386,13 +379,11 @@ class TestWorktreeCreation:
             f"Worktree should not be nested at {nested_path}"
         )
 
-        # 5. Verify ancestry: The second branch should be based on the first branch
         expected_file = file_for_commit(expected_path, commit_msg)
         assert expected_file.exists(), (
             "New branch should inherit commit from the current worktree context"
         )
 
-        # 6. Verify git internal state is correct
         worktree_list = env.run_command(
             ["git", "worktree", "list"], cwd=mux_repo_path
         ).stdout
@@ -436,14 +427,11 @@ class TestBaseFlag:
 
         write_workmux_config(mux_repo_path)
 
-        # Create a commit on the current branch
         create_commit(env, mux_repo_path, "Add base file")
 
-        # Get current branch name
         result = env.run_command(["git", "branch", "--show-current"], cwd=mux_repo_path)
         base_branch = result.stdout.strip()
 
-        # Run workmux add with --base flag
         worktree_path = add_branch_and_get_worktree(
             env,
             workmux_exe_path,
@@ -452,11 +440,9 @@ class TestBaseFlag:
             extra_args=f"--base {base_branch}",
         )
 
-        # Verify the new branch contains the file from base branch
         expected_file = file_for_commit(worktree_path, "Add base file")
         assert expected_file.exists()
 
-        # Verify multiplexer window was created
         window_name = get_window_name(new_branch)
         assert_window_exists(env, window_name)
 
@@ -496,14 +482,12 @@ class TestBaseFlag:
 
         write_workmux_config(mux_repo_path)
 
-        # Set up remote and push main
         env.run_command(
             ["git", "remote", "add", "origin", str(mux_remote_repo_path)],
             cwd=mux_repo_path,
         )
         env.run_command(["git", "push", "-u", "origin", "main"], cwd=mux_repo_path)
 
-        # Create a new branch based on origin/main
         add_branch_and_get_worktree(
             env,
             workmux_exe_path,
@@ -512,7 +496,6 @@ class TestBaseFlag:
             extra_args="--base origin/main",
         )
 
-        # Verify NO upstream config remains (neither merge nor remote)
         for key in ["merge", "remote"]:
             result = env.run_command(
                 ["git", "config", "--get", f"branch.{new_branch}.{key}"],
@@ -589,20 +572,17 @@ class TestExistingBranch:
 
         write_workmux_config(mux_repo_path)
 
-        # Remember the default branch so we can switch back after preparing the feature branch
         current_branch_result = env.run_command(
             ["git", "branch", "--show-current"], cwd=mux_repo_path
         )
         default_branch = current_branch_result.stdout.strip()
 
-        # Create and populate an existing branch
         env.run_command(["git", "checkout", "-b", branch_name], cwd=mux_repo_path)
         create_commit(env, mux_repo_path, commit_message)
         branch_head = env.run_command(
             ["git", "rev-parse", "HEAD"], cwd=mux_repo_path
         ).stdout.strip()
 
-        # Switch back to the default branch so workmux add runs from a typical state
         env.run_command(["git", "checkout", default_branch], cwd=mux_repo_path)
 
         worktree_path = add_branch_and_get_worktree(
@@ -612,7 +592,6 @@ class TestExistingBranch:
         assert expected_file.exists()
         assert expected_file.read_text() == f"content for {commit_message}"
 
-        # The branch should still point to the commit we created earlier
         branch_tip = env.run_command(
             ["git", "rev-parse", branch_name], cwd=mux_repo_path
         ).stdout.strip()
@@ -628,11 +607,9 @@ class TestExistingBranch:
 
         write_workmux_config(mux_repo_path)
 
-        # Create the branch and then return to the default branch
         env.run_command(["git", "checkout", "-b", branch_name], cwd=mux_repo_path)
         env.run_command(["git", "checkout", "main"], cwd=mux_repo_path)
 
-        # Manually create a git worktree for the branch to simulate the pre-existing state
         env.run_command(
             ["git", "worktree", "add", str(existing_worktree_path), branch_name],
             cwd=mux_repo_path,
@@ -654,21 +631,17 @@ class TestExistingBranch:
 
         write_workmux_config(mux_repo_path)
 
-        # Create the branch and worktree first
         worktree_path = add_branch_and_get_worktree(
             env, workmux_exe_path, mux_repo_path, branch_name
         )
         assert worktree_path.is_dir()
 
-        # Close the window but keep the worktree
         window_name = get_window_name(branch_name)
         env.kill_window(window_name)
 
-        # Verify window is gone
         windows = env.list_windows()
         assert window_name not in windows
 
-        # Run workmux add again with -o flag - should succeed and open the worktree
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -676,7 +649,6 @@ class TestExistingBranch:
             f"add {branch_name} -o",
         )
 
-        # Verify window was recreated
         assert_window_exists(env, window_name)
 
     def test_add_with_open_if_exists_creates_when_not_exists(
@@ -688,7 +660,6 @@ class TestExistingBranch:
 
         write_workmux_config(mux_repo_path)
 
-        # Run workmux add with -o flag on a non-existent branch
         worktree_path = add_branch_and_get_worktree(
             env,
             workmux_exe_path,
@@ -697,7 +668,6 @@ class TestExistingBranch:
             extra_args="-o",
         )
 
-        # Verify worktree was created
         assert worktree_path.is_dir()
         assert_window_exists(env, get_window_name(branch_name))
 
@@ -832,14 +802,12 @@ class TestRemoteBranch:
 
         write_workmux_config(mux_repo_path)
 
-        # Wire up the repo to a bare remote and push the default branch.
         env.run_command(
             ["git", "remote", "add", "origin", str(mux_remote_repo_path)],
             cwd=mux_repo_path,
         )
         env.run_command(["git", "push", "-u", "origin", "main"], cwd=mux_repo_path)
 
-        # Create a branch with commits and push it to the remote.
         env.run_command(
             ["git", "checkout", "-b", remote_branch_path], cwd=mux_repo_path
         )
@@ -851,7 +819,6 @@ class TestRemoteBranch:
             ["git", "push", "-u", "origin", remote_branch_path], cwd=mux_repo_path
         )
 
-        # Remove the local branch and remote-tracking ref so the branch only exists on the remote.
         env.run_command(["git", "checkout", "main"], cwd=mux_repo_path)
         env.run_command(["git", "branch", "-D", remote_branch_path], cwd=mux_repo_path)
         env.run_command(
@@ -870,7 +837,6 @@ class TestRemoteBranch:
         assert expected_file.exists()
         assert expected_file.read_text() == f"content for {commit_message}"
 
-        # Local branch should point to the remote commit and track origin/<branch_name>.
         branch_tip = env.run_command(
             ["git", "rev-parse", remote_branch_path], cwd=mux_repo_path
         ).stdout.strip()
@@ -889,7 +855,6 @@ class TestRemoteBranch:
 
 
 # WezTerm: get_current_window() returns None because WezTerm doesn't expose
-# session-level window focus via CLI - GUI focus is controlled by window manager.
 @pytest.mark.tmux_only
 class TestBackgroundFlag:
     """Tests for the --background flag."""
@@ -904,15 +869,12 @@ class TestBackgroundFlag:
 
         write_workmux_config(repo_path)
 
-        # Create an initial window and remember it
         env.new_window(initial_window)
         env.select_window(initial_window)
 
-        # Get current window before running add
         current_before = env.get_current_window()
         assert current_before == initial_window
 
-        # Run workmux add with --background flag
         worktree_path = add_branch_and_get_worktree(
             env,
             workmux_exe_path,
@@ -921,13 +883,10 @@ class TestBackgroundFlag:
             extra_args="--background",
         )
 
-        # Verify worktree was created
         assert worktree_path.is_dir()
 
-        # Verify the new window exists
         window_name = get_window_name(branch_name)
         assert_window_exists(env, window_name)
 
-        # Verify we're still on the initial window (didn't switch)
         current_after = env.get_current_window()
         assert current_after == initial_window

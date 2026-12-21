@@ -96,7 +96,6 @@ def test_current_session_navigation(
     current: bool,
 ):
     env = mux_server
-    # Popup jobs inherit the server environment, unlike spawned panes.
     env.tmux(["set-environment", "-gu", "TMUX_PANE"])
     write_workmux_config(repo_path, panes=[{"command": "/bin/sh"}])
     branch = "popup-navigation"

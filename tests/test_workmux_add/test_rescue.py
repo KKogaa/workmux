@@ -47,11 +47,9 @@ class TestRescueBasic:
 
         write_workmux_config(mux_repo_path)
 
-        # Create uncommitted changes in the main worktree
         test_file.write_text("uncommitted content")
         env.run_command(["git", "add", "uncommitted.txt"], cwd=mux_repo_path)
 
-        # Run add --with-changes command
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -59,16 +57,13 @@ class TestRescueBasic:
             f"add --with-changes {branch_name}",
         )
 
-        # Verify new worktree was created
         worktree_path = get_worktree_path(mux_repo_path, branch_name)
         assert worktree_path.is_dir()
 
-        # Verify changes are in the new worktree
         rescued_file = worktree_path / "uncommitted.txt"
         assert rescued_file.exists()
         assert rescued_file.read_text() == "uncommitted content"
 
-        # Verify original worktree is clean (ignoring .workmux.yaml which is untracked)
         status_result = env.run_command(
             ["git", "status", "--porcelain"], cwd=mux_repo_path
         )
@@ -94,12 +89,10 @@ class TestRescueBasic:
 
         write_workmux_config(mux_repo_path)
 
-        # Create uncommitted changes
         test_file = mux_repo_path / "test.txt"
         test_file.write_text("test")
         env.run_command(["git", "add", "test.txt"], cwd=mux_repo_path)
 
-        # Run rescue
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -107,7 +100,6 @@ class TestRescueBasic:
             f"add --with-changes {branch_name}",
         )
 
-        # Verify multiplexer window exists
         existing_windows = env.list_windows()
         assert window_name in existing_windows
 
@@ -128,10 +120,8 @@ class TestRescueUntrackedFiles:
 
         write_workmux_config(mux_repo_path)
 
-        # Create an untracked file
         untracked_file.write_text("new content")
 
-        # Run add --with-changes command with --include-untracked
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -139,16 +129,13 @@ class TestRescueUntrackedFiles:
             f"add --with-changes {branch_name} -u",
         )
 
-        # Verify new worktree was created
         worktree_path = get_worktree_path(mux_repo_path, branch_name)
         assert worktree_path.is_dir()
 
-        # Verify untracked file is in the new worktree
         rescued_file = worktree_path / "new_file.txt"
         assert rescued_file.exists()
         assert rescued_file.read_text() == "new content"
 
-        # Verify original worktree doesn't have the file
         assert not (mux_repo_path / "new_file.txt").exists()
 
     def test_rescue_without_untracked_flag_leaves_untracked_files(
@@ -165,12 +152,10 @@ class TestRescueUntrackedFiles:
 
         write_workmux_config(mux_repo_path)
 
-        # Create both tracked and untracked changes
         tracked_file.write_text("tracked content")
         env.run_command(["git", "add", "tracked.txt"], cwd=mux_repo_path)
         untracked_file.write_text("untracked content")
 
-        # Run add --with-changes WITHOUT --include-untracked
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -180,13 +165,10 @@ class TestRescueUntrackedFiles:
 
         worktree_path = get_worktree_path(mux_repo_path, branch_name)
 
-        # Verify tracked file was moved
         assert (worktree_path / "tracked.txt").exists()
 
-        # Verify untracked file was NOT moved
         assert not (worktree_path / "untracked.txt").exists()
 
-        # Verify original still has untracked file
         assert (mux_repo_path / "untracked.txt").exists()
 
     def test_rescue_with_only_untracked_files(
@@ -202,17 +184,14 @@ class TestRescueUntrackedFiles:
 
         write_workmux_config(mux_repo_path)
 
-        # Commit the config to make sure there are no tracked changes
         env.run_command(["git", "add", ".workmux.yaml"], cwd=mux_repo_path)
         env.run_command(["git", "commit", "-m", "Add config"], cwd=mux_repo_path)
 
-        # Create ONLY untracked files (no staged or modified files)
         untracked1 = mux_repo_path / "new1.txt"
         untracked2 = mux_repo_path / "new2.txt"
         untracked1.write_text("untracked content 1")
         untracked2.write_text("untracked content 2")
 
-        # Verify we have only untracked files
         status_result = env.run_command(
             ["git", "status", "--porcelain"], cwd=mux_repo_path
         )
@@ -220,7 +199,6 @@ class TestRescueUntrackedFiles:
         for line in status_lines:
             assert line.startswith("??"), f"Expected only untracked files, got: {line}"
 
-        # Run add --with-changes with -u flag (should succeed)
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -230,16 +208,13 @@ class TestRescueUntrackedFiles:
 
         worktree_path = get_worktree_path(mux_repo_path, branch_name)
 
-        # Verify worktree was created
         assert worktree_path.is_dir()
 
-        # Verify untracked files are in the new worktree
         assert (worktree_path / "new1.txt").exists()
         assert (worktree_path / "new2.txt").exists()
         assert (worktree_path / "new1.txt").read_text() == "untracked content 1"
         assert (worktree_path / "new2.txt").read_text() == "untracked content 2"
 
-        # Verify original worktree doesn't have the files
         assert not (mux_repo_path / "new1.txt").exists()
         assert not (mux_repo_path / "new2.txt").exists()
 
@@ -259,16 +234,13 @@ class TestRescueMixedChanges:
 
         write_workmux_config(mux_repo_path)
 
-        # Create staged changes
         staged_file = mux_repo_path / "staged.txt"
         staged_file.write_text("staged content")
         env.run_command(["git", "add", "staged.txt"], cwd=mux_repo_path)
 
-        # Create unstaged changes
         unstaged_file = mux_repo_path / "unstaged.txt"
         unstaged_file.write_text("unstaged content")
 
-        # Run add --with-changes with -u to include untracked files
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -278,11 +250,9 @@ class TestRescueMixedChanges:
 
         worktree_path = get_worktree_path(mux_repo_path, branch_name)
 
-        # Verify both files are in the new worktree
         assert (worktree_path / "staged.txt").exists()
         assert (worktree_path / "unstaged.txt").exists()
 
-        # Verify original worktree is clean (ignoring .workmux.yaml)
         status_result = env.run_command(
             ["git", "status", "--porcelain"], cwd=mux_repo_path
         )
@@ -308,15 +278,12 @@ class TestRescueMixedChanges:
 
         write_workmux_config(mux_repo_path)
 
-        # Create and commit a file
         repo_builder.with_file("tracked.txt", "original content").commit(
             "Add tracked file"
         )
 
-        # Modify the file
         (mux_repo_path / "tracked.txt").write_text("modified content")
 
-        # Run rescue
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -327,10 +294,8 @@ class TestRescueMixedChanges:
         worktree_path = get_worktree_path(mux_repo_path, branch_name)
         rescued_file = worktree_path / "tracked.txt"
 
-        # Verify modification is in the new worktree
         assert rescued_file.read_text() == "modified content"
 
-        # Verify original file is reset to committed version
         assert (mux_repo_path / "tracked.txt").read_text() == "original content"
 
 
@@ -350,12 +315,10 @@ class TestRescueFlags:
 
         write_workmux_config(mux_repo_path, post_create=[f"touch {hook_file}"])
 
-        # Create uncommitted changes
         test_file = mux_repo_path / "test.txt"
         test_file.write_text("test")
         env.run_command(["git", "add", "test.txt"], cwd=mux_repo_path)
 
-        # Run add --with-changes with --no-hooks
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -365,7 +328,6 @@ class TestRescueFlags:
 
         worktree_path = get_worktree_path(mux_repo_path, branch_name)
 
-        # Verify hook was NOT executed
         assert not (worktree_path / hook_file).exists()
 
     def test_rescue_respects_no_file_ops_flag(
@@ -378,19 +340,16 @@ class TestRescueFlags:
         env = mux_server
         branch_name = "feature-rescue-no-file-ops"
 
-        # Create a directory to copy (not in git)
         shared_dir = mux_repo_path / "shared-data"
         shared_dir.mkdir()
         (shared_dir / "file.txt").write_text("shared content")
 
         write_workmux_config(mux_repo_path, files={"copy": ["shared-data"]})
 
-        # Create uncommitted changes
         test_file = mux_repo_path / "test.txt"
         test_file.write_text("test")
         env.run_command(["git", "add", "test.txt"], cwd=mux_repo_path)
 
-        # Run add --with-changes with --no-file-ops
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -400,14 +359,11 @@ class TestRescueFlags:
 
         worktree_path = get_worktree_path(mux_repo_path, branch_name)
 
-        # Verify worktree was created successfully
         assert worktree_path.is_dir()
 
-        # Verify file operations were skipped - the directory should NOT have been copied
         assert not (worktree_path / "shared-data").exists()
 
     # WezTerm: get_current_window() returns None because WezTerm doesn't expose
-    # session-level window focus via CLI - GUI focus is controlled by window manager.
     @pytest.mark.tmux_only
     def test_rescue_with_background_flag(
         self,
@@ -422,20 +378,16 @@ class TestRescueFlags:
 
         write_workmux_config(repo_path)
 
-        # Create an initial window and remember it
         env.new_window(initial_window)
         env.select_window(initial_window)
 
-        # Get current window before running rescue
         current_before = env.get_current_window()
         assert current_before == initial_window
 
-        # Create uncommitted changes
         test_file = repo_path / "test.txt"
         test_file.write_text("test")
         env.run_command(["git", "add", "test.txt"], cwd=repo_path)
 
-        # Run add --with-changes with --background
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -443,16 +395,13 @@ class TestRescueFlags:
             f"add --with-changes {branch_name} --background",
         )
 
-        # Verify worktree was created
         worktree_path = get_worktree_path(repo_path, branch_name)
         assert worktree_path.is_dir()
 
-        # Verify the new window exists
         window_name = get_window_name(branch_name)
         existing_windows = env.list_windows()
         assert window_name in existing_windows
 
-        # Verify we're still on the initial window (didn't switch)
         current_after = env.get_current_window()
         assert current_after == initial_window
 
@@ -473,12 +422,10 @@ class TestRescueHooks:
 
         write_workmux_config(mux_repo_path, post_create=[f"touch {hook_file}"])
 
-        # Create uncommitted changes
         test_file = mux_repo_path / "test.txt"
         test_file.write_text("test")
         env.run_command(["git", "add", "test.txt"], cwd=mux_repo_path)
 
-        # Run rescue
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -488,7 +435,6 @@ class TestRescueHooks:
 
         worktree_path = get_worktree_path(mux_repo_path, branch_name)
 
-        # Verify hook was executed
         assert (worktree_path / hook_file).exists()
 
 
@@ -507,13 +453,11 @@ class TestRescueFileModes:
 
         write_workmux_config(mux_repo_path)
 
-        # Create an executable file
         script_file = mux_repo_path / "script.sh"
         script_file.write_text("#!/bin/bash\necho 'hello'")
         script_file.chmod(0o755)
         env.run_command(["git", "add", "script.sh"], cwd=mux_repo_path)
 
-        # Run rescue
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -524,7 +468,6 @@ class TestRescueFileModes:
         worktree_path = get_worktree_path(mux_repo_path, branch_name)
         rescued_script = worktree_path / "script.sh"
 
-        # Verify file exists and is executable
         assert rescued_script.exists()
         assert rescued_script.stat().st_mode & stat.S_IXUSR
 
@@ -545,17 +488,14 @@ class TestRescueGitignore:
 
         write_workmux_config(mux_repo_path)
 
-        # Create .gitignore
         repo_builder.with_file(".gitignore", "*.log\nignored_dir/\n").commit(
             "Add gitignore"
         )
 
-        # Create some tracked changes
         tracked_file = mux_repo_path / "tracked.txt"
         tracked_file.write_text("tracked content")
         env.run_command(["git", "add", "tracked.txt"], cwd=mux_repo_path)
 
-        # Create gitignored files
         log_file = mux_repo_path / "test.log"
         log_file.write_text("log content")
 
@@ -563,11 +503,9 @@ class TestRescueGitignore:
         ignored_dir.mkdir()
         (ignored_dir / "file.txt").write_text("ignored content")
 
-        # Create a regular untracked file (not ignored)
         untracked_file = mux_repo_path / "untracked.txt"
         untracked_file.write_text("untracked content")
 
-        # Run add --with-changes with -u
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -577,17 +515,13 @@ class TestRescueGitignore:
 
         worktree_path = get_worktree_path(mux_repo_path, branch_name)
 
-        # Verify tracked file was moved
         assert (worktree_path / "tracked.txt").exists()
 
-        # Verify untracked file was moved
         assert (worktree_path / "untracked.txt").exists()
 
-        # Verify gitignored files were NOT moved (git stash -u doesn't include ignored files)
         assert not (worktree_path / "test.log").exists()
         assert not (worktree_path / "ignored_dir").exists()
 
-        # Verify gitignored files still exist in original worktree
         assert (mux_repo_path / "test.log").exists()
         assert (mux_repo_path / "ignored_dir" / "file.txt").exists()
 
@@ -608,17 +542,14 @@ class TestRescueErrors:
 
         write_workmux_config(mux_repo_path)
 
-        # Commit the config file so working directory is truly clean
         env.run_command(["git", "add", ".workmux.yaml"], cwd=mux_repo_path)
         env.run_command(["git", "commit", "-m", "Add config"], cwd=mux_repo_path)
 
-        # Ensure working directory is clean
         status_result = env.run_command(
             ["git", "status", "--porcelain"], cwd=mux_repo_path
         )
         assert status_result.stdout.strip() == ""
 
-        # Run add --with-changes command - should fail
         result = run_workmux_command(
             env,
             workmux_exe_path,
@@ -641,16 +572,13 @@ class TestRescueErrors:
 
         write_workmux_config(mux_repo_path)
 
-        # Create the branch
         env.run_command(["git", "checkout", "-b", branch_name], cwd=mux_repo_path)
         env.run_command(["git", "checkout", "main"], cwd=mux_repo_path)
 
-        # Create uncommitted changes
         test_file = mux_repo_path / "test.txt"
         test_file.write_text("test")
         env.run_command(["git", "add", "test.txt"], cwd=mux_repo_path)
 
-        # Run add --with-changes command - should fail
         result = run_workmux_command(
             env,
             workmux_exe_path,
@@ -674,15 +602,12 @@ class TestRescueErrors:
 
         write_workmux_config(mux_repo_path)
 
-        # Commit the config to make sure there are no tracked changes
         env.run_command(["git", "add", ".workmux.yaml"], cwd=mux_repo_path)
         env.run_command(["git", "commit", "-m", "Add config"], cwd=mux_repo_path)
 
-        # Create ONLY untracked files
         untracked_file = mux_repo_path / "new.txt"
         untracked_file.write_text("untracked content")
 
-        # Run add --with-changes WITHOUT -u flag (should fail)
         result = run_workmux_command(
             env,
             workmux_exe_path,
@@ -733,7 +658,6 @@ class TestRescuePatch:
         )
         os.close(slave)
 
-        # git asks once per file, in path order: skip a.txt, take b.txt.
         answers = [b"n\n", b"y\n"]
         output = b""
         deadline = time.monotonic() + 30
@@ -805,7 +729,6 @@ def _make_changes(repo: Path) -> None:
 
 
 def _prepare_repo(env: MuxEnvironment, repo: Path, **config) -> None:
-    # The fake agents live in the repository directory; -u must not move them away.
     with (repo / ".git" / "info" / "exclude").open("a") as exclude:
         exclude.write("fake-bin/\n")
     (repo / "tracked.txt").write_text("original\n")
@@ -844,7 +767,6 @@ class TestRescueRejectedCombinations:
 
         assert message in result.stderr
         assert "relative to the current HEAD" in result.stderr
-        # No fetch ran for --pr either: the remote refs are unchanged.
         assert _repo_state(env, mux_repo_path) == before
 
     def test_patch_with_untracked_is_rejected(

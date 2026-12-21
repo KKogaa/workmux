@@ -1,7 +1,3 @@
-//! `node remove-workspace`: stop a workspace and delete everything the node
-//! holds for it. Removing an unknown workspace succeeds, so the laptop can
-//! retry until it sees an acknowledgement.
-
 use anyhow::{Context, Result};
 
 use super::git::{matches, quiesce, workspace_refs};
@@ -20,8 +16,6 @@ pub fn remove(root: &NodeRoot, request: RemoveRequest) -> Result<RemoveResponse>
     let worktree = &workspace.worktree_path.clone();
     let has_worktree = worktree.join(".git").exists();
 
-    // An expected snapshot is checked again once the agent has stopped, so
-    // nothing it wrote in between is deleted; hooks run only after that.
     if let Some(expect) = &request.expect
         && has_worktree
     {

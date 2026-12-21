@@ -32,7 +32,6 @@ pub use state::WebServerState;
 use tailscale::SystemTailscale;
 
 impl Listen {
-    /// The ports asked for, falling back to the `web:` config section.
     pub fn resolve(
         config: &WebConfig,
         port: Option<u16>,
@@ -47,7 +46,6 @@ impl Listen {
     }
 }
 
-/// A listening server and what is needed to pair with it.
 struct Panel {
     app: Arc<server::App>,
     port: u16,
@@ -85,7 +83,6 @@ fn signals() -> Result<Signals> {
     Signals::new([SIGINT, SIGTERM, SIGHUP]).context("Failed to install signal handlers")
 }
 
-/// Serve in the foreground until Ctrl-C.
 pub fn run(config: Config, listen: Listen) -> Result<()> {
     let mut signals = signals()?;
     let tailscale = SystemTailscale {
@@ -109,7 +106,6 @@ pub fn run(config: Config, listen: Listen) -> Result<()> {
     Ok(())
 }
 
-/// Print the QR code and links that pair a phone.
 pub fn announce(url: &str, local_url: &str, token: &str) -> Result<()> {
     let pairing_url = format!("{url}/auth?token={token}");
     println!("{}", qr::render(&pairing_url)?);

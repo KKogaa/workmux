@@ -221,7 +221,6 @@ fn run_start_with_mux(
         bail!("No {} server running.", mux.name());
     }
     let exe = std::env::current_exe().context("Failed to locate the workmux binary")?;
-    // `exec` so that the window closes when the loop ends.
     let command = format!(
         "exec {} foreman run {}",
         shell::shell_quote(&exe.to_string_lossy()),
@@ -442,7 +441,6 @@ fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
             State::Paused => return Ok(Boundary::Waiting),
             State::Running => {}
         }
-        // A policy pause that ran out makes the cycle due at once.
         let due = match &record.paused_until {
             Some(pause) => !foreman_policy::sleeping(pause),
             None => due,

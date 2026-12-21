@@ -1,5 +1,3 @@
-//! Pure state machine for the dashboard's orchestrator picker modal.
-
 use crate::command::orchestrator::{OrchestratorSelection, is_command_on_path};
 use crate::config::OrchestratorConfig;
 
@@ -318,7 +316,6 @@ mod tests {
         let cfg = OrchestratorConfig::default();
         let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, |_| true);
 
-        // Builtin order: claude(0), agy(1), copilot(2), opencode(3)
         picker.move_up();
         assert_eq!(picker.selected_harness().unwrap().name, "opencode");
 
@@ -391,7 +388,6 @@ mod tests {
         assert_eq!(picker.step, PickerStep::Harness);
         assert!(picker.error.as_deref().unwrap().contains("claude"));
 
-        // Moving to an installed harness allows confirming
         picker.move_down();
         assert_eq!(picker.selected_harness().unwrap().name, "agy");
         assert!(picker.selected_harness().unwrap().installed);

@@ -1,10 +1,3 @@
-//! Sidebar preferences shared by every sidebar on a server.
-//!
-//! tmux keeps them in global options, Zellij and Rex in the state file. Each
-//! host decodes them into `Preferences` once, and every reader resolves them
-//! the same way: the shared value, else what settings.json persisted, else
-//! the config.
-
 use std::collections::HashSet;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -14,19 +7,15 @@ use crate::state::GlobalSettings;
 
 use super::app::{SidebarFilterMode, SidebarLayoutMode};
 
-/// Grouping the user chose at runtime, which overrides the config's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum GroupingOverride {
-    /// No runtime choice: settings.json or the config decides.
     #[default]
     Unset,
-    /// One ungrouped list.
     Flat,
     By(SidebarGroupBy),
 }
 
 impl GroupingOverride {
-    /// Decode a stored value. An unknown value is no choice.
     pub(super) fn parse(raw: &str) -> Self {
         match super::parse_sidebar_group_by(raw) {
             Ok(None | Some(SidebarGroupBy::None)) => Self::Flat,
@@ -42,7 +31,6 @@ impl GroupingOverride {
         }
     }
 
-    /// The stored form, or `None` for no choice.
     pub(super) fn value(self) -> Option<&'static str> {
         match self {
             Self::Unset => None,
@@ -51,7 +39,6 @@ impl GroupingOverride {
         }
     }
 
-    /// The grouping in effect.
     pub(super) fn resolve(self, configured: Option<SidebarGroupBy>) -> Option<SidebarGroupBy> {
         match self {
             Self::Flat => None,
@@ -77,8 +64,6 @@ impl<'de> Deserialize<'de> for GroupingOverride {
     }
 }
 
-/// Preferences every sidebar on a server shares. A field that is unset
-/// falls back to settings.json or the config.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
@@ -88,20 +73,16 @@ pub(super) struct Preferences {
     pub layout: Option<SidebarLayoutMode>,
     #[serde(deserialize_with = "lenient")]
     pub filter: Option<SidebarFilterMode>,
-    /// Whether configured views apply. Unset means they do.
     #[serde(deserialize_with = "lenient")]
     pub views_enabled: Option<bool>,
     #[serde(deserialize_with = "lenient")]
     pub sleeping_panes: HashSet<String>,
     #[serde(rename = "group_by", deserialize_with = "lenient")]
     pub grouping: GroupingOverride,
-    /// Group labels the user expanded.
     #[serde(deserialize_with = "lenient")]
     pub expanded_groups: Vec<String>,
 }
 
-/// Deserialize a field, reading a value of the wrong shape as its default,
-/// so one bad field does not discard the others.
 fn lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -131,7 +112,6 @@ impl Preferences {
     }
 }
 
-/// The filter in effect, given the shared value.
 pub(super) fn filter_mode(shared: Option<SidebarFilterMode>) -> SidebarFilterMode {
     shared
         .or_else(|| {
@@ -157,7 +137,6 @@ pub(super) fn parse_layout(raw: &str) -> Option<SidebarLayoutMode> {
     }
 }
 
-/// A sidebar preference settings.json persisted.
 fn saved_setting(field: impl FnOnce(GlobalSettings) -> Option<String>) -> Option<String> {
     field(crate::state::StateStore::new().ok()?.load_settings().ok()?)
 }

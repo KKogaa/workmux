@@ -1,5 +1,3 @@
-//! Shared dashboard geometry for rendering and mouse hit-testing.
-
 use ratatui::layout::{Constraint, Layout, Rect};
 
 use super::actions::Action;
@@ -17,7 +15,6 @@ pub(super) fn dashboard_outer_areas(area: Rect) -> std::rc::Rc<[Rect]> {
     .split(area)
 }
 
-/// Return the table and optional preview rectangles, independent of tab.
 pub(super) fn dashboard_content_areas(
     content: Rect,
     supports_preview: bool,
@@ -56,29 +53,18 @@ pub(super) fn split_foreman_row(content: Rect, lines: u16) -> (Rect, Rect) {
     (row, rest)
 }
 
-/// Width of the right-pinned `? Help` hint in the footer.
 pub(super) const FOOTER_HELP_WIDTH: u16 = 7;
 
-/// Width of the remote servers footer tip: `New: remote servers  g Guide  x Hide │ `.
 pub(super) const REMOTE_TIP_WIDTH: u16 = 39;
-/// Tip columns that open the guide: the feature name and `g Guide`.
 pub(super) const REMOTE_TIP_GUIDE_COLUMNS: std::ops::Range<u16> = 5..28;
-/// Tip columns that hide the tip: `x Hide`.
 pub(super) const REMOTE_TIP_HIDE_COLUMNS: std::ops::Range<u16> = 30..36;
 
-/// Agents footer layout while the remote servers tip is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RemoteTipFooter {
-    /// Which key hints stay, by index into the agents footer.
     pub keep: Vec<bool>,
-    /// The tip, just left of `? Help`.
     pub tip: Rect,
 }
 
-/// Fit the remote servers tip into the agents footer, whose key hints are
-/// `hint_widths` columns wide. Lower-priority hints give way until the rest
-/// fit before the tip; `None` when the footer is too narrow even with only
-/// `q Quit` left.
 pub(super) fn remote_tip_footer(
     footer: Rect,
     hint_widths: &[u16],
@@ -101,16 +87,12 @@ pub(super) fn remote_tip_footer(
     Some(RemoteTipFooter { keep, tip })
 }
 
-/// Agents footer hints the tip may displace, lowest priority first: the
-/// `commands` leading hints from last to first, then the active filter and
-/// Worktrees. `q Quit`, the last hint, always stays.
 fn agent_hint_drop_order(hint_count: usize, commands: usize) -> Vec<usize> {
     let mut order: Vec<usize> = (0..commands.min(hint_count)).rev().collect();
     order.extend(commands..hint_count.saturating_sub(1));
     order
 }
 
-/// How many leading footer hints are commands rather than filter, tab or quit.
 pub(super) fn agent_footer_command_count(hints: &[AgentFooterHint]) -> usize {
     hints
         .iter()
@@ -123,8 +105,6 @@ pub(super) fn agent_footer_command_count(hints: &[AgentFooterHint]) -> usize {
         .count()
 }
 
-/// Width of the rendered key hints: two leading spaces, then the kept hints
-/// separated by ` │ `.
 pub(super) fn footer_hints_width(widths: &[u16], keep: &[bool]) -> u16 {
     let kept: Vec<u16> = widths
         .iter()
@@ -300,7 +280,6 @@ fn live_footer_commands(
 mod tests {
     use super::*;
 
-    /// Widths of the agents footer hints, in footer order.
     const AGENT_HINTS: [(&str, u16); 9] = [
         ("i Input", 7),
         ("d Diff", 6),
@@ -430,7 +409,6 @@ mod tests {
 
     #[test]
     fn very_narrow_footers_omit_the_tip() {
-        // `q Quit` alone takes 8 columns, then a space, the tip and help.
         let smallest = 8 + 1 + REMOTE_TIP_WIDTH + FOOTER_HELP_WIDTH;
         assert_eq!(kept(&fit(smallest).unwrap()), ["q Quit"]);
         assert_eq!(fit(smallest - 1), None);

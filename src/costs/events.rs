@@ -87,7 +87,6 @@ fn open_run_id(state_base: &Path, workdir: &Path) -> Result<Option<String>> {
         .map(|run| run.id))
 }
 
-/// One `write` on an append-mode file keeps concurrent rows from interleaving.
 fn append_row(path: &Path, line: &[u8]) -> Result<()> {
     ensure!(
         line.len() <= MAX_ROW_BYTES,

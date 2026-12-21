@@ -12,7 +12,6 @@ from .conftest import (
     run_workmux_open,
 )
 
-# These tests use tmux-specific features (get pane cwd, kill-window)
 pytestmark = pytest.mark.tmux_only
 
 
@@ -61,7 +60,6 @@ class TestNestedConfigDiscovery:
         backend.mkdir()
         (backend / ".workmux.yaml").write_text("agent: claude\n")
 
-        # Commit the new files
         run_cmd(["git", "add", "."], cwd=repo_path, env=env)
         run_cmd(["git", "commit", "-m", "add backend config"], cwd=repo_path, env=env)
 
@@ -86,7 +84,6 @@ class TestNestedConfigDiscovery:
         run_cmd(["git", "add", "."], cwd=repo_path, env=env)
         run_cmd(["git", "commit", "-m", "add backend config"], cwd=repo_path, env=env)
 
-        # Run from src/, should find backend/.workmux.yaml
         result = run_workmux_command(
             env, workmux_exe_path, repo_path, "add test-branch", working_dir=src
         )
@@ -103,12 +100,10 @@ class TestNestedConfigDiscovery:
         env = mux_server
         output_file = tmp_path / "which_config.txt"
 
-        # Create root config that writes "root" to file
         (repo_path / ".workmux.yaml").write_text(
             f"agent: claude\npost_create:\n  - 'echo root > {output_file}'\n"
         )
 
-        # Create nested config that writes "nested" to file
         backend = repo_path / "backend"
         backend.mkdir()
         (backend / ".workmux.yaml").write_text(
@@ -118,7 +113,6 @@ class TestNestedConfigDiscovery:
         run_cmd(["git", "add", "."], cwd=repo_path, env=env)
         run_cmd(["git", "commit", "-m", "add configs"], cwd=repo_path, env=env)
 
-        # Run from backend/ - should use nested config
         run_workmux_command(
             env, workmux_exe_path, repo_path, "add test-branch", working_dir=backend
         )
@@ -150,7 +144,6 @@ class TestWorkingDirectory:
         )
         assert result.exit_code == 0
 
-        # Verify tmux pane is in the nested directory
         pane_cwd = get_pane_cwd(env, "wm-feature-nested")
         worktrees_dir = repo_path.parent / f"{repo_path.name}__worktrees"
         expected = worktrees_dir / "feature-nested" / "backend"
@@ -171,22 +164,18 @@ class TestWorkingDirectory:
         run_cmd(["git", "add", "."], cwd=repo_path, env=env)
         run_cmd(["git", "commit", "-m", "add backend"], cwd=repo_path, env=env)
 
-        # Create worktree
         run_workmux_command(
             env, workmux_exe_path, repo_path, "add test-branch", working_dir=backend
         )
 
-        # Close the tmux window (but keep worktree on disk)
         assert isinstance(env, TmuxEnvironment)
         env.tmux(["kill-window", "-t", "wm-test-branch"])
 
-        # Reopen from backend/
         result = run_workmux_open(
             env, workmux_exe_path, repo_path, "test-branch", working_dir=backend
         )
         assert result.exit_code == 0
 
-        # Verify opened in nested directory
         pane_cwd = get_pane_cwd(env, "wm-test-branch")
         worktrees_dir = repo_path.parent / f"{repo_path.name}__worktrees"
         expected = worktrees_dir / "test-branch" / "backend"
@@ -211,19 +200,16 @@ class TestFileOperations:
         )
         (backend / ".env").write_text("SOURCE=backend")
 
-        # Also create a root .env to verify we don't copy from there
         (repo_path / ".env").write_text("SOURCE=root")
 
         run_cmd(["git", "add", "."], cwd=repo_path, env=env)
         run_cmd(["git", "commit", "-m", "add backend with env"], cwd=repo_path, env=env)
 
-        # Create worktree from backend
         result = run_workmux_command(
             env, workmux_exe_path, repo_path, "add test-branch", working_dir=backend
         )
         assert result.exit_code == 0
 
-        # The .env in the worktree's backend/ should come from backend/.env
         worktrees_dir = repo_path.parent / f"{repo_path.name}__worktrees"
         worktree = worktrees_dir / "test-branch"
         env_content = (worktree / "backend" / ".env").read_text()
@@ -259,7 +245,6 @@ class TestHooksEnvironment:
             env, workmux_exe_path, repo_path, "add test-branch", working_dir=backend
         )
 
-        # Wait for hook to complete and verify
         wait_for_file_with_content(output_file)
         config_dir = Path(output_file.read_text().strip())
         worktrees_dir = repo_path.parent / f"{repo_path.name}__worktrees"
@@ -341,25 +326,20 @@ class TestEdgeCases:
         """Falls back to worktree root if subdirectory doesn't exist in target branch."""
         env = mux_server
 
-        # Create backend config on main
         backend = repo_path / "backend"
         backend.mkdir()
         (backend / ".workmux.yaml").write_text("agent: claude\n")
         run_cmd(["git", "add", "."], cwd=repo_path, env=env)
         run_cmd(["git", "commit", "-m", "add backend"], cwd=repo_path, env=env)
 
-        # Create an old branch without backend/
         run_cmd(["git", "checkout", "--orphan", "old-base"], cwd=repo_path, env=env)
         run_cmd(["git", "rm", "-rf", "."], cwd=repo_path, env=env)
         (repo_path / "readme.md").write_text("old structure")
         run_cmd(["git", "add", "."], cwd=repo_path, env=env)
         run_cmd(["git", "commit", "-m", "old base"], cwd=repo_path, env=env)
 
-        # Switch back to main
         run_cmd(["git", "checkout", "main"], cwd=repo_path, env=env)
 
-        # Run add for branch based on old-base (which lacks backend/)
-        # Run FROM backend/ to trigger nested config discovery
         result = run_workmux_command(
             env,
             workmux_exe_path,
@@ -369,7 +349,6 @@ class TestEdgeCases:
         )
         assert result.exit_code == 0
 
-        # Working dir should fall back to worktree root since backend/ doesn't exist
         pane_cwd = get_pane_cwd(env, "wm-feature-old")
         worktrees_dir = repo_path.parent / f"{repo_path.name}__worktrees"
         expected_root = worktrees_dir / "feature-old"

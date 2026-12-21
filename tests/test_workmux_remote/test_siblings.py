@@ -116,9 +116,7 @@ def test_agent_spawns_sibling(
         mux_server, get_window_name("feat"), "FAKE-AGENT-READY", timeout=20
     )
 
-    # The parent commits; its sibling starts from that commit.
     worktree = Path(parent["worktree_path"])
-    # Siblings replay the saved recipe, not either mutable source tree.
     (repo / "copied-binary").unlink()
     (worktree / "copied-binary").write_text("changed by parent")
     (worktree / "parent.txt").write_text("from the parent\n")
@@ -126,11 +124,8 @@ def test_agent_spawns_sibling(
     git(worktree, "commit", "-m", "parent work")
     tip = git(worktree, "rev-parse", "HEAD")
 
-    # While the parent's window relays it, the relay's observer adopts the
-    # sibling and opens its window without focus.
     focused = active_window(mux_server)
     tell(worktree, "spawn sib -b -p sibling-task")
-    # The node records the sibling as running before `workmux add` returns.
     assert poll_until(lambda: "spawn-exit-0" in node_pane(node, ex_id), timeout=20), (
         node_pane(node, ex_id)
     )
@@ -164,7 +159,6 @@ def test_agent_spawns_sibling(
     assert adopted["base_label"] == "feat"
     assert not adopted.get("window_pending")
 
-    # A branch that exists is refused, and so is a spawn without a name.
     tell(worktree, "spawn sib -b -p again")
     assert poll_until(
         lambda: "already exists on the node" in node_pane(node, ex_id), timeout=20
@@ -176,8 +170,6 @@ def test_agent_spawns_sibling(
     ), node_pane(node, ex_id)
     assert len(node.workspaces()) == 2
 
-    # The sibling shows in `list` and `status`, and closes, opens and goes
-    # like any remote workspace.
     tell(sib_tree, "working")
     assert poll_until(
         lambda: "applied-working"
@@ -207,8 +199,6 @@ def test_agent_spawns_sibling(
     observed = observation_path(mux_server)
     before = json.loads(observed.read_text())
     assert any(ws.get("sibling") for ws in before["workspaces"])
-    # No relay may publish while the test supplies observations. Holding the
-    # observer lock also makes commands read the supplied file, not the node.
     wm(mux_server, workmux_exe_path, repo, "close sib")
     wm(mux_server, workmux_exe_path, repo, "close feat")
     with (observed.parent / "observer.v4.lock").open("a") as lock:
@@ -219,8 +209,6 @@ def test_agent_spawns_sibling(
         forgotten = observed.parent / "forgotten" / sibling["ws_id"]
         removed_at = int(forgotten.read_text())
 
-        # An observation from before removal does not bring it back, even
-        # when another command has already processed a newer observation.
         after = {
             **before,
             "last_seen": removed_at + 1,
@@ -248,7 +236,6 @@ def test_sibling_spawned_while_nobody_watches(
     [record] = local_records(mux_server)
     ex_id = record["execution"]["ex_id"]
     wait_for_pane_output(mux_server, get_window_name("feat"), "AGENT-READY", timeout=20)
-    # Without a window nothing on the laptop observes the node.
     wm(mux_server, workmux_exe_path, repo, "close feat")
 
     spawn(node, ex_id, "later -p 'while away'")
@@ -257,8 +244,6 @@ def test_sibling_spawned_while_nobody_watches(
     )
     assert not any(r["branch"] == "later" for r in local_records(mux_server))
 
-    # The next command that looks at the node adopts it; spawned moments
-    # ago without -b, its window takes focus.
     listing = wm(mux_server, workmux_exe_path, repo, "list")
     assert "later" in listing.stdout, listing.stderr
     window = get_window_name("later")
@@ -285,8 +270,6 @@ def test_forced_remove_of_a_sibling_stays_forgotten(
     wm(mux_server, workmux_exe_path, repo, "list")
     assert any(r["branch"] == "gone" for r in local_records(mux_server))
 
-    # Without the remote's config the node cannot be reached, and --force
-    # forgets the workspace on the laptop only.
     config = mux_server.home_path / ".config" / "workmux" / "config.yaml"
     saved = config.read_text()
     config.write_text("nerdfont: false\n")
@@ -294,7 +277,6 @@ def test_forced_remove_of_a_sibling_stays_forgotten(
     assert "forgot remote workspace 'gone'" in removed.stderr, removed.stderr
     config.write_text(saved)
 
-    # Later looks at the node, which still runs it, leave it for gc.
     time.sleep(2)
     for _ in range(2):
         listing = wm(mux_server, workmux_exe_path, repo, "list")
@@ -320,7 +302,6 @@ def test_sibling_refuses_symlinks_from_the_parent(
     ex_id = record["execution"]["ex_id"]
     wait_for_pane_output(mux_server, get_window_name("feat"), "AGENT-READY", timeout=20)
 
-    # The agent commits a symlink where the node writes the prompt file.
     outside = tmp_path / "outside"
     outside.mkdir()
     worktree = Path(parent["worktree_path"])
@@ -358,7 +339,6 @@ def test_sibling_opens_next_to_its_parent_in_another_session(
 ):
     repo = mux_repo_path
     setup_agent_project(repo, tmp_path / "fake-agent")
-    # The first relay observes the node for every window.
     wm(mux_server, workmux_exe_path, repo, "add obs --remote lo")
     wait_for_pane_output(
         mux_server, get_window_name("obs"), "FAKE-AGENT-READY", timeout=20
@@ -394,7 +374,6 @@ def test_sibling_opens_next_to_its_parent_in_another_session(
         )
     else:
         mux_server.tmux(["move-window", "-s", feat_id, "-t", "other:"])
-    # Ids, not names: tmux renames the runner window after its command.
     before = session_windows(mux_server, "test", "window_id")
 
     tell(Path(parent["worktree_path"]), "spawn sib -p elsewhere")
@@ -405,7 +384,6 @@ def test_sibling_opens_next_to_its_parent_in_another_session(
     ), session_windows(mux_server, "other")
     names = [name for name, _ in session_windows(mux_server, "other")]
     assert names.index(window) == names.index(get_window_name("feat")) + 1
-    # Opened where its parent is, without taking focus from another session.
     assert session_windows(mux_server, "test", "window_id") == before
     assert (window, False) in session_windows(mux_server, "other")
     assert window not in [name for name, _ in session_windows(mux_server, "test")]

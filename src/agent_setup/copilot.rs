@@ -1,8 +1,3 @@
-//! Copilot CLI status tracking setup.
-//!
-//! Detects Copilot CLI through its configuration directory and installs a
-//! personal hook under `~/.copilot/hooks/`.
-
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::ffi::OsString;
@@ -11,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use super::{StatusCheck, UpdatePreview};
 
-/// Hooks configuration embedded at compile time.
 const HOOKS_JSON: &str = include_str!("../../resources/copilot/hooks/workmux-status/hooks.json");
 const HOOKS_FILE_NAME: &str = "workmux-status.json";
 
@@ -43,7 +37,6 @@ fn hooks_file_at(root: &Path) -> PathBuf {
     root.join("hooks").join(HOOKS_FILE_NAME)
 }
 
-/// Detect Copilot CLI through its configuration directory.
 pub fn detect() -> Option<&'static str> {
     if copilot_dir().is_some_and(|d| d.is_dir()) {
         return Some("found Copilot config directory");
@@ -51,7 +44,6 @@ pub fn detect() -> Option<&'static str> {
     None
 }
 
-/// Check whether the workmux personal hook is installed for Copilot CLI.
 pub fn check() -> Result<StatusCheck> {
     let Some(path) = hooks_file() else {
         return Ok(StatusCheck::NotInstalled);
@@ -139,7 +131,6 @@ pub(crate) fn update_preview() -> Result<Option<UpdatePreview>> {
     }))
 }
 
-/// Install the workmux personal hook for Copilot CLI.
 pub fn install() -> Result<String> {
     let path = hooks_file().context("Could not determine home directory")?;
     install_at(&path)
@@ -157,7 +148,6 @@ fn install_at(path: &Path) -> Result<String> {
     Ok(format!("Installed hooks to {}", path.display()))
 }
 
-/// Remove the workmux personal hook for Copilot CLI.
 pub fn uninstall() -> Result<String> {
     let Some(path) = hooks_file() else {
         return Ok("Home directory not found, no Copilot hooks removed".to_string());

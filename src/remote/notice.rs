@@ -1,5 +1,3 @@
-//! One-time notice that introduces remote servers to CLI users.
-
 use std::io::{self, IsTerminal, Write};
 
 use console::style;
@@ -7,9 +5,6 @@ use console::style;
 use crate::multiplexer::BackendType;
 use crate::tips::REMOTE_GUIDE_URL;
 
-/// Print the remote servers notice to stderr once, after an interactive
-/// command on the local machine. Output that a script or agent reads never
-/// carries it.
 pub fn show_once(remotes_configured: bool) {
     let interactive = io::stdout().is_terminal() && io::stderr().is_terminal();
     let eligible = eligible(
@@ -23,8 +18,6 @@ pub fn show_once(remotes_configured: bool) {
     }
 }
 
-/// Remote agents run in tmux windows on the local machine, so the notice
-/// only makes sense in an interactive local tmux setup.
 fn eligible(
     interactive: bool,
     remote_session: bool,

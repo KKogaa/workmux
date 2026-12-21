@@ -8,7 +8,6 @@ use tempfile::NamedTempFile;
 
 use crate::config::{Config, ConfigLocation};
 
-/// Private config transport set only on host Workmux child commands created by RPC.
 pub const FROZEN_CONFIG_ENV: &str = "WORKMUX_FROZEN_CONFIG";
 const SNAPSHOT_VERSION: u32 = 1;
 
@@ -33,7 +32,6 @@ impl FrozenConfigFile {
     }
 }
 
-/// Owns a secrets-bearing snapshot in the host's temporary directory.
 pub struct FrozenConfigGuard {
     file: NamedTempFile,
 }
@@ -99,7 +97,6 @@ fn ensure_outside_worktree(directory: &Path, worktree: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Snapshot document for `config`, in the format [`load`] reads.
 pub fn snapshot_document(
     config: &Config,
     location: Option<&ConfigLocation>,
@@ -108,8 +105,6 @@ pub fn snapshot_document(
         .context("Failed to serialize frozen configuration snapshot")
 }
 
-/// Validate a snapshot document and store it at `path`, readable only by
-/// the user.
 pub fn write_document(path: &Path, document: &serde_json::Value) -> Result<()> {
     let snapshot: FrozenConfigFile = serde_json::from_value(document.clone())
         .context("Invalid frozen configuration snapshot")?;

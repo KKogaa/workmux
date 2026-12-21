@@ -1,8 +1,3 @@
-//! Push notifications through an ntfy topic.
-//!
-//! The topic URL and the bearer token are secrets: they reach `curl` on its
-//! standard input, so neither shows in the process list, and neither is logged.
-
 use std::fmt;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -40,24 +35,19 @@ impl From<DesktopEvent> for NtfyEvent {
     }
 }
 
-/// The `notifications.ntfy` config section.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NtfyConfig {
-    /// Topic URL, such as `https://ntfy.sh/my-topic`.
     pub url: String,
 
     #[serde(default = "default_events")]
     pub events: Vec<NtfyEvent>,
 
-    /// Name of the environment variable holding the access token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_env: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<NtfyPriority>,
 
-    /// Open the web panel when the push is tapped, if it has a public URL.
-    /// Default: true.
     #[serde(default = "default_click_web_url")]
     pub click_web_url: bool,
 }
@@ -118,7 +108,6 @@ fn click_url(config: &NtfyConfig, panel: impl FnOnce() -> Option<String>) -> Opt
     config.click_web_url.then(panel).flatten()
 }
 
-/// The public address of the running web panel, which carries no token.
 fn web_panel_url() -> Option<String> {
     match crate::web::running() {
         Ok(server) => server.and_then(|server| server.public_url),
@@ -170,7 +159,6 @@ fn curl_config(
     Ok(lines.join("\n"))
 }
 
-/// A double-quoted `curl` config value, which cannot end its own line.
 fn quoted(value: &str) -> String {
     let escaped = value
         .replace('\\', "\\\\")
@@ -181,8 +169,6 @@ fn quoted(value: &str) -> String {
 }
 
 fn post(request: &str) -> Result<()> {
-    // `-q` must come first: it keeps a user's curlrc, which may trace
-    // headers, out of the request.
     let mut child = Command::new("curl")
         .args([
             "-q",
@@ -209,7 +195,6 @@ fn post(request: &str) -> Result<()> {
         .wait_with_output()
         .context("failed to wait for curl")?;
     let code = String::from_utf8_lossy(&output.stdout);
-    // A redirect is not followed, so only 2xx means the push was accepted.
     if !output.status.success() || !code.starts_with('2') {
         bail!("curl failed ({}, HTTP {code})", output.status);
     }
@@ -276,7 +261,6 @@ mod tests {
         assert_eq!(click_url(&off, panel), None);
     }
 
-    /// Post to a one-shot server on loopback that answers with `status`.
     fn post_to_fake(status: &'static str) -> (Result<()>, String) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/t", listener.local_addr().unwrap());

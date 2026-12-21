@@ -129,8 +129,6 @@ impl Tabled for GroupTableRow {
     }
 }
 
-/// The loop `--foreman` asks for: the given id, else the one in this repository's
-/// foreman record.
 fn loop_id(requested: Option<String>, store: impl FnOnce() -> Result<Store>) -> Result<String> {
     if let Some(id) = requested {
         return Ok(id);

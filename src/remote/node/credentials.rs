@@ -1,6 +1,3 @@
-//! `node login`, `node put-credentials` and `node credentials`: agent logins
-//! in the node user's agent directories, the ones remote executions mount.
-
 use std::fs;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -21,29 +18,20 @@ use crate::remote::protocol::{
     PutCredentialsResponse, code,
 };
 
-/// Gemini's `security.auth.selectedType` for a Google login.
 const GEMINI_GOOGLE_AUTH: &str = "oauth-personal";
 
-/// Set for every login: the user finishes it in the laptop's browser, and
-/// gemini would otherwise open one on a node that has a display.
 const NO_BROWSER: &str = "NO_BROWSER";
 
 fn known(agent: &str) -> Result<&'static AgentAuth> {
     agent_auth(agent).map_err(|err| refuse(code::BAD_REQUEST, err.to_string()))
 }
 
-/// The agent's directory for the node user: where remote executions mount
-/// it from.
 fn agent_dir(agent: &str) -> Result<PathBuf> {
     SandboxConfig::default()
         .resolved_agent_config_dir(agent)
         .ok_or_else(|| anyhow!("cannot locate the {agent} directory on the node"))
 }
 
-/// Run `command` (the agent's login) on this terminal, in the agent's
-/// container image when `image` is set, else on the host. With
-/// `setup_token`, then read the token it printed and keep it node-wide.
-/// Returns the login's exit status.
 pub fn login(
     root: &NodeRoot,
     agent: &str,
@@ -55,8 +43,6 @@ pub fn login(
     let (program, args) = command
         .split_first()
         .ok_or_else(|| refuse(code::BAD_REQUEST, "missing login command"))?;
-    // This process outlives the login to clean up after it: an interrupt is
-    // the login's to handle, and a hangup or termination stops the login.
     let hangup = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(libc::SIGINT, Arc::new(AtomicBool::new(false)))
         .context("Failed to install a signal handler")?;
@@ -74,7 +60,6 @@ pub fn login(
     Ok(status)
 }
 
-/// Wait for `child`, calling `stop` once if `hangup` is raised meanwhile.
 fn wait_or_stop(child: &mut Child, hangup: &AtomicBool, stop: impl Fn(&Child)) -> Result<i32> {
     let mut stopped = false;
     loop {
@@ -120,14 +105,10 @@ fn login_in_container(
     let name = format!("workmux-login-{}", crate::remote::cache::new_id('l'));
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
-    // `--init` keeps the login off PID 1, which ignores the Ctrl-C of a
-    // program that installs no handler for it.
     let mut args: Vec<String> = ["run", "--rm", "-it", "--init", "--name", &name]
         .into_iter()
         .map(str::to_string)
         .collect();
-    // Host networking puts the agent's callback server on the loopback the
-    // laptop's ssh forwards reach.
     args.extend(["--network".into(), "host".into()]);
     args.extend(["--user".into(), format!("{uid}:{gid}")]);
     for var in ["TERM", "COLORTERM"] {
@@ -150,8 +131,6 @@ fn login_in_container(
         .args(&args)
         .spawn()
         .context("Failed to run docker")?;
-    // A docker client whose terminal is gone keeps waiting for the
-    // container, and a container outlives a client that died.
     let status = wait_or_stop(&mut child, hangup, |_| remove_container(&name));
     remove_container(&name);
     status
@@ -180,7 +159,6 @@ fn login_on_host(agent: &str, program: &str, args: &[String], hangup: &AtomicBoo
     })
 }
 
-/// Ask for the token `claude setup-token` printed and keep it node-wide.
 fn save_setup_token(root: &NodeRoot) -> Result<()> {
     let mut stderr = std::io::stderr();
     let _ = write!(
@@ -211,8 +189,6 @@ fn save_setup_token(root: &NodeRoot) -> Result<()> {
     Ok(())
 }
 
-/// The token in a pasted line, without bracketed-paste markers; `None`
-/// when the line is empty.
 fn clean_token(line: &str) -> std::result::Result<Option<String>, &'static str> {
     let token = line.replace("\x1b[200~", "").replace("\x1b[201~", "");
     let token = token.trim();
@@ -264,10 +240,6 @@ fn create_private_dir(dir: &Path) -> Result<()> {
         .with_context(|| format!("Failed to create {}", dir.display()))
 }
 
-/// Make gemini use the imported Google login: without a selected auth type
-/// it opens its auth dialog, and choosing Google there deletes the cached
-/// credentials. Settings that select something else, or that are not plain
-/// JSON, are left alone with a note.
 fn select_gemini_google_auth(dir: &Path) -> Result<Option<String>> {
     let path = dir.join("settings.json");
     let mut settings = match fs::read_to_string(&path) {
@@ -347,8 +319,6 @@ pub fn check(root: &NodeRoot, request: CredentialsRequest) -> Result<Credentials
     Ok(CredentialsResponse { agents })
 }
 
-/// A credential file holds a login when it is a JSON object with at least
-/// one entry; agents create empty ones (`{}`) before any login.
 fn holds_login(path: &Path) -> bool {
     fs::read(path)
         .ok()

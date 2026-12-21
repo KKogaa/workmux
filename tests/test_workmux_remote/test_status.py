@@ -132,12 +132,10 @@ def test_remote_status_reaches_the_attach_pane(
     wait_for_pane_output(mux_server, window, "FAKE-AGENT-READY", timeout=20)
     [record] = local_records(mux_server)
 
-    # The node's command line was cleared before the agent started.
     screen = mux_server.tmux(["capture-pane", "-p", "-S", "-", "-t", window]).stdout
     assert "PATH=" not in screen, screen
     assert screen.lstrip().startswith("FAKE-AGENT-READY"), screen
 
-    # The relay registers its pane before any status arrives.
     assert poll_until(lambda: remote_state(mux_server) is not None, timeout=10)
     state = remote_state(mux_server)
     assert state is not None
@@ -177,7 +175,6 @@ def test_commands_reach_remote_agents_with_or_without_a_window(
     agent.do("working")
     wait_for_pane_output(mux_server, window, "applied-working", timeout=10)
 
-    # Attached: the row is the local attach pane.
     assert poll_until(
         lambda: [r["status"] for r in status_rows(mux_server, exe, repo)]
         == ["working"],
@@ -192,7 +189,6 @@ def test_commands_reach_remote_agents_with_or_without_a_window(
     table = wm(mux_server, exe, repo, "status")
     assert "cmd@lo" in table.stdout
 
-    # Closing the window keeps the agent listed, now through the node.
     wm(mux_server, exe, repo, "close cmd")
     assert remote_state(mux_server) is None
     [row] = status_rows(mux_server, exe, repo)
@@ -200,7 +196,6 @@ def test_commands_reach_remote_agents_with_or_without_a_window(
     assert row["remote"]["attached"] is False
     assert row["pane_id"].startswith("%remote-")
 
-    # list reports the agent and the node's git state from the observation.
     [workspace] = node.workspaces()
     worktree = Path(workspace["worktree_path"])
     (worktree / "node.txt").write_text("node\n")
@@ -222,15 +217,12 @@ def test_commands_reach_remote_agents_with_or_without_a_window(
     ]
     assert "working" in line and "●" in line, line
 
-    # send and capture go through the node.
     wm(mux_server, exe, repo, "send cmd remote-hello-42")
     assert poll_until(
         lambda: "remote-hello-42" in wm(mux_server, exe, repo, "capture cmd").stdout,
         timeout=10,
     )
 
-    # Pane commands need live agent state, not Git status. A node-local Git
-    # probe must stay untouched by send/capture, but be used by watch.
     bindir = tmp_path / "probe-bin"
     bindir.mkdir()
     git_calls = tmp_path / "git-calls"
@@ -272,14 +264,12 @@ def test_commands_reach_remote_agents_with_or_without_a_window(
     node_call("watch", {})
     assert git_calls.exists(), "Git probe was not used by the node"
 
-    # wait sees transitions on the node.
     waiting = start_workmux(mux_server, exe, repo, "wait", "cmd", "--timeout", "30")
     agent.do("done")
     _, stderr = waiting.communicate(timeout=40)
     assert waiting.returncode == 0, stderr
     assert "cmd: done" in stderr
 
-    # An agent that exits while waited on is reported.
     agent.do("working")
     assert poll_until(
         lambda: [r["status"] for r in status_rows(mux_server, exe, repo)]
@@ -289,7 +279,6 @@ def test_commands_reach_remote_agents_with_or_without_a_window(
     started = time.time()
     waiting = start_workmux(mux_server, exe, repo, "wait", "cmd", "--timeout", "30")
     assert poll_until(lambda: observed_since(mux_server, started), timeout=15)
-    # Let one poll see the agent running.
     time.sleep(3)
     agent.do("exit")
     _, stderr = waiting.communicate(timeout=40)
@@ -319,7 +308,6 @@ def test_send_reaches_a_remote_agent_the_config_picks(
     ready = tmp_path / "codex-ready"
     submitted = tmp_path / "codex-submitted"
     received = tmp_path / "codex-input"
-    # Under an interpreter, the pane does not look like Codex.
     mux_server.install_script(
         mux_server.fake_bin_dir / "codex",
         f"#!/bin/sh\nexec python3 {simulator} workmux {ready} {submitted} {received}\n",
@@ -371,7 +359,6 @@ def test_views_list_remote_agents_beside_local_ones(
     agent.do("working")
     wait_for_pane_output(env, window, "applied-working", timeout=10)
 
-    # A local agent beside it, in the runner pane.
     runner_pane = env.runner_pane_id
     assert runner_pane is not None
     env.env["TMUX"] = f"{env.socket_path},0,0"
@@ -391,32 +378,25 @@ def test_views_list_remote_agents_beside_local_ones(
         lambda: "vw@lo" in dashboard() and "main" in dashboard(), timeout=20
     ), dashboard()
 
-    # Without a window, the dashboard keeps the row through its own observer
-    # and previews the agent from the node.
     wm(env, exe, repo, "close vw")
     assert poll_until(lambda: "vw@lo" in dashboard(), timeout=10), dashboard()
     env.tmux(["send-keys", "-t", "dash", "/", "vw@lo", "Enter"])
     assert poll_until(lambda: "applied-working" in dashboard(), timeout=20), dashboard()
 
-    # Preview capture is independent of observation. Wait for the detached
-    # row's metadata before disconnecting the node whose snapshot retains it.
     assert poll_until(
         lambda: "fake-title-42" in row(dashboard(), "vw@lo")
         and "disconnected" not in row(dashboard(), "vw@lo"),
         timeout=20,
     ), dashboard()
 
-    # The node stops answering: the row stays, disconnected, then recovers.
     bin_dir = node.root / "bin"
     hidden = node.root / "bin-hidden"
     bin_dir.rename(hidden)
-    # The running stream keeps the path it was started with.
     subprocess.run(["pkill", "-f", f"{bin_dir}/.* node watch"], check=False)
     try:
         assert poll_until(
             lambda: "disconnected" in row(dashboard(), "vw@lo"), timeout=30
         ), dashboard()
-        # The row keeps the agent's title beside the connectivity.
         assert "fake-title-42" in row(dashboard(), "vw@lo"), dashboard()
     finally:
         hidden.rename(bin_dir)
@@ -426,7 +406,6 @@ def test_views_list_remote_agents_beside_local_ones(
         timeout=40,
     ), dashboard()
 
-    # The sidebar lists both.
     with attached_client(env):
         result = env.run_command(
             [str(exe), "sidebar", "on", "--width", "40"], cwd=repo, check=False
@@ -442,7 +421,6 @@ def test_views_list_remote_agents_beside_local_ones(
 
         assert poll_until(lambda: "vw@lo" in screen(), timeout=20), screen()
 
-    # Enter on the detached row opens a window relaying the running agent.
     env.tmux(["send-keys", "-t", "dash", "Enter"])
     assert poll_until(lambda: window in env.list_windows(), timeout=20)
     wait_for_pane_output(env, window, "applied-working", timeout=20)
@@ -465,7 +443,6 @@ def test_dashboard_machine_column_follows_remote_agents(
     agent = FakeAgent(tmp_path)
     setup_agent_project(repo, agent)
 
-    # A local agent in the runner pane.
     runner_pane = env.runner_pane_id
     assert runner_pane is not None
     env.env["TMUX"] = f"{env.socket_path},0,0"
@@ -499,7 +476,6 @@ def test_dashboard_machine_column_follows_remote_agents(
         cell = row[start:].split()
         return cell[0] if cell else None
 
-    # Only local agents: the table has no Machine column.
     assert poll_until(lambda: "main" in dashboard(), timeout=20), dashboard()
     assert "Machine" not in header(dashboard()), dashboard()
 
@@ -510,14 +486,12 @@ def test_dashboard_machine_column_follows_remote_agents(
     wait_for_pane_output(env, window, "applied-working", timeout=10)
     report_local()
 
-    # A remote agent appears: the column names its remote, and local agents.
     assert poll_until(
         lambda: machine(dashboard(), "mc@lo") == "lo"
         and machine(dashboard(), "main") == "local",
         timeout=20,
     ), dashboard()
 
-    # The remote agent goes away, and the column with it.
     wm(env, exe, repo, "remove --force mc")
     assert poll_until(
         lambda: "mc@lo" not in dashboard()
@@ -565,7 +539,6 @@ def test_resurrect_reattaches_without_restarting_the_agent(
 
     pid = agent_pid()
 
-    # The local tmux server goes away; the remote agent keeps running.
     env.stop_server()
     no_tmux = tmp_path / "no-tmux"
     no_tmux.mkdir()
@@ -597,7 +570,6 @@ def test_resurrect_reattaches_without_restarting_the_agent(
     again = wm(env, exe, repo, "resurrect")
     assert "restoring" not in again.stdout, again.stdout
 
-    # A closed window stays closed across a restart.
     wm(env, exe, repo, "close rs")
     env.stop_server()
     env.start_server()
@@ -606,8 +578,6 @@ def test_resurrect_reattaches_without_restarting_the_agent(
     assert not is_open()
     assert agent_pid() == pid
 
-    # Also when it was reopened by hand after a restart, which files the
-    # earlier server's pane state away for resurrection.
     wm(env, exe, repo, "open rs")
     assert poll_until(lambda: remote_state(env) is not None, timeout=10)
     env.stop_server()
@@ -638,8 +608,6 @@ def test_an_older_observer_does_not_hide_the_node(
     wait_for_pane_output(mux_server, window, "FAKE-AGENT-READY", timeout=20)
     wm(mux_server, exe, repo, "close mix")
 
-    # An older build observes the remote: it holds its lock and keeps writing
-    # a connected observation in its own format that lists no agents.
     directory = observation_path(mux_server).parent
     legacy = directory / "observed.json"
     holder = subprocess.Popen(

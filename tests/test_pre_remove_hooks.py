@@ -152,7 +152,6 @@ class TestPreRemoveHooksRemove:
         branch_name = "feature-copy-test"
         artifacts_dir = "artifacts"
 
-        # Hook creates artifacts dir and copies a file there
         write_workmux_config(
             repo_path,
             post_create=["echo 'test content' > artifact.txt"],
@@ -165,7 +164,6 @@ class TestPreRemoveHooksRemove:
         run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
         run_workmux_remove(env, workmux_exe_path, repo_path, branch_name, force=True)
 
-        # Verify the artifact was copied to the main project
         copied_file = repo_path / artifacts_dir / branch_name / "artifact.txt"
         assert copied_file.exists(), f"Artifact should be copied to {copied_file}"
         assert "test content" in copied_file.read_text()
@@ -188,7 +186,7 @@ class TestPreRemoveHooksMerge:
         write_workmux_config(
             repo_path,
             pre_remove=[f"touch {marker_file}"],
-            env=env,  # Commit config to avoid uncommitted changes error
+            env=env,
         )
 
         run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
@@ -277,7 +275,7 @@ class TestPreRemoveHookFailure:
 
         write_workmux_config(
             repo_path,
-            pre_remove=["exit 1"],  # Hook that fails
+            pre_remove=["exit 1"],
         )
 
         run_workmux_add(env, workmux_exe_path, repo_path, branch_name)

@@ -4,15 +4,11 @@ use std::fs::{File, OpenOptions};
 use std::path::Path;
 use tracing::debug;
 
-/// RAII guard that holds an exclusive advisory lock on a `.workmux.lock` file
-/// in the git common directory. Serializes concurrent workmux processes that
-/// write to `.git/config`.
 pub struct GitConfigLock {
     _lock: Flock<File>,
 }
 
 impl GitConfigLock {
-    /// Acquire an exclusive lock, blocking until available.
     pub fn acquire(git_common_dir: &Path) -> Result<Self> {
         let lock_path = git_common_dir.join(".workmux.lock");
         debug!(path = %lock_path.display(), "config_lock:acquiring");

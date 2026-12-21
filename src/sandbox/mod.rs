@@ -1,5 +1,3 @@
-//! Sandbox backends for running agents in isolated environments.
-
 mod accept;
 pub(crate) mod clipboard;
 mod constant_time;
@@ -47,8 +45,6 @@ pub(crate) fn proxy_env_vars(
         ("http_proxy".into(), proxy_url),
         ("NO_PROXY".into(), no_proxy.clone()),
         ("no_proxy".into(), no_proxy),
-        // Pass hostname (not IP literal) so the init script can resolve ALL
-        // IPs and whitelist them all in iptables.
         ("WM_PROXY_HOST".into(), rpc_host.to_string()),
         ("WM_PROXY_PORT".into(), proxy_port.to_string()),
     ]

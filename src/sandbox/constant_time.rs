@@ -1,4 +1,3 @@
-/// Constant-time byte comparison for authentication secrets.
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;

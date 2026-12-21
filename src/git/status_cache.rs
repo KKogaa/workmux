@@ -1,10 +1,3 @@
-//! In-memory comparison reuse for background Git collection.
-//!
-//! Dependencies are observed at lookup, not atomically. The non-sliding maximum
-//! age bounds reuse for ignored attributes, installation-specific system attributes,
-//! Git upgrades, and concurrent mutations not captured by those observations.
-//! Expiry does not schedule refreshes or bound the age of a published display.
-
 use anyhow::{Result, bail};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -84,8 +77,6 @@ impl Dependencies {
     ) -> Result<Self> {
         let path = &identity.worktree;
         let config = capture(path, &["config", "--null", "--list", "--includes"])?;
-        // Only attribute entries, not index stat data: ordinary index refreshes
-        // must not invalidate committed comparisons.
         let attribute_index = capture(
             path,
             &[
@@ -109,8 +100,6 @@ impl Dependencies {
             read_file(&path.join(attribute), &mut files)?;
         }
         read_file(&identity.common_dir.join("info/attributes"), &mut files)?;
-        // Path expansion is configuration-dependent; reuse it while the effective
-        // configuration and worktree are unchanged, but always reread the file.
         let global_attribute = if let Some(previous) =
             previous.filter(|old| old.config == config && old.identity == identity)
         {
@@ -135,8 +124,6 @@ impl Dependencies {
         for name in ["packed-refs", "shallow", "info/grafts"] {
             read_file(&identity.common_dir.join(name), &mut files)?;
         }
-        // Includes replacement refs and default-branch discovery inputs. Reftable
-        // repositories store the same dependencies outside loose/packed refs.
         read_directory(&identity.common_dir.join("refs"), &mut files)?;
         read_directory(&identity.common_dir.join("reftable"), &mut files)?;
         if identity.admin_dir != identity.common_dir {
@@ -168,8 +155,6 @@ impl Dependencies {
     }
 
     pub(super) fn merge_cache_eligible(&self, head: &str, base: &str) -> Result<bool> {
-        // External drivers and renormalization filters can depend on outside inputs and
-        // on branch labels. Keep their original arguments and execution frequency.
         for entry in self.config.split(|b| *b == 0) {
             let key = entry.split(|b| *b == b'\n').next().unwrap_or_default();
             if (key.starts_with(b"merge.") && key.ends_with(b".driver"))
@@ -178,7 +163,6 @@ impl Dependencies {
                 return Ok(false);
             }
         }
-        // Submodule mergeability depends on subordinate repositories and history.
         for oid in [head, base] {
             let tree = capture(&self.identity.worktree, &["ls-tree", "-r", "-z", oid])?;
             if tree
@@ -203,7 +187,6 @@ pub(super) struct Entry {
     pub merge_eligible: bool,
 }
 
-/// Ephemeral successful Git computations, scoped to active worktrees.
 #[derive(Default)]
 pub struct GitStatusCache {
     pub(super) entries: HashMap<PathBuf, Entry>,

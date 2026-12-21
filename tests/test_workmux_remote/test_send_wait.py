@@ -69,25 +69,18 @@ def test_wait_after_send_waits_for_the_turn_it_started(
     )
     assert poll_until(lambda: statuses(mux_server, exe, repo) == ["done"], timeout=15)
 
-    # Nobody sent: an agent that is done is done.
     started = time.time()
     wm(mux_server, exe, repo, "wait sw --timeout 20")
     assert time.time() - started < 4
 
-    # The turn reports `working` 4 s after the prompt, long after `send`
-    # returned and the observation still shows the previous `done`.
     wm(mux_server, exe, repo, "send sw slow-1")
     wm(mux_server, exe, repo, "wait sw --timeout 30")
     assert (tmp_path / "turn-1").exists(), "wait returned the previous turn's done"
 
-    # A turn right after a `done` reports in a later second than it, so it
-    # is told apart and the wait still ends.
     wm(mux_server, exe, repo, "send sw fast-2")
     wm(mux_server, exe, repo, "wait sw --timeout 30")
     assert (tmp_path / "turn-2").exists()
 
-    # Sent to a working agent, `wait` ends with the turn already running,
-    # not with the `done` before it.
     wm(mux_server, exe, repo, "send sw slow-3")
     assert poll_until(
         lambda: statuses(mux_server, exe, repo) == ["working"], timeout=15
@@ -99,7 +92,6 @@ def test_wait_after_send_waits_for_the_turn_it_started(
     assert (tmp_path / "turn-3").exists()
     assert poll_until((tmp_path / "turn-4").exists, timeout=10)
 
-    # `--status working` after a send is the turn's working state.
     wm(mux_server, exe, repo, "send sw slow-5")
     wm(mux_server, exe, repo, "wait sw --status working --timeout 30")
     assert not (tmp_path / "turn-5").exists()
@@ -169,7 +161,6 @@ def test_send_wait_follows_a_remote_turn(
     assert "sw: working" in result.stderr
     assert not (tmp_path / "turn-2").exists()
 
-    # A working agent's turn needs no new activity, so the timeout decides.
     result = wm(
         mux_server,
         exe,
@@ -236,7 +227,6 @@ def test_send_to_one_of_several_remote_agents_takes_its_pane_id(
         assert pane_id in result.stderr
     assert not (tmp_path / "turn-1").exists()
 
-    # The second agent's relay pane takes the prompt to that agent.
     rows = status_rows(mux_server, exe, repo)
     second = next(row for row in rows if row["remote"]["pane"] == 1)
     result = wm(mux_server, exe, repo, f"send --wait {second['pane_id']} fast-1")

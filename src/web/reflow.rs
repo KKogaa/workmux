@@ -1,6 +1,3 @@
-//! Joins the lines an agent's harness wrapped itself at the desktop width, so a
-//! phone re-wraps the paragraph at its own width instead of showing ragged lines.
-
 use unicode_width::UnicodeWidthStr;
 
 const MARKERS: [&str; 11] = [
@@ -8,7 +5,6 @@ const MARKERS: [&str; 11] = [
 ];
 const PROMPTS: [&str; 6] = ["> ", "$ ", "% ", ">>> ", "❯", "›"];
 const DIFF_STARTS: [&str; 4] = ["@@", "diff ", "+++", "---"];
-/// A wrapped line is at least this share (in fifths) of the widest line.
 const FULL_FIFTHS: usize = 4;
 const MIN_WRAPPED_WIDTH: usize = 30;
 

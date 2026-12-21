@@ -37,7 +37,6 @@ def configure(cli: RemoteCli, binary: Path, **extra) -> Path:
         fake_bin / "codex",
         'echo "codex-ran $* NO_BROWSER=$NO_BROWSER" >> "$HOME/agent-calls"\n',
     )
-    # The node reads the login environment from `$SHELL -l`.
     shell = write_script(
         cli.home / "login-shell",
         f'PATH={fake_bin}:/usr/bin:/bin\nexport PATH\nshift\nexec /bin/sh "$@"\n',
@@ -96,7 +95,6 @@ def test_setup_token_is_kept_private_and_never_printed(
     stored = json.loads((secrets / "node.json").read_text())
     assert stored == {"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}
 
-    # An empty answer keeps the token.
     result = loopback_cli.run(
         "remote", "login", "lo", "claude", "--setup-token", input="\n"
     )

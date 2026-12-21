@@ -1,5 +1,3 @@
-//! Detached laptop workers for requests made in node panes.
-
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
@@ -61,13 +59,11 @@ fn spawn(record: &WorkspaceRecord, id: &str, sandboxed: bool) -> Result<()> {
         .stdout(output.try_clone()?)
         .stderr(output);
     if sandboxed {
-        // Git hooks in the workspace's repository come from the agent.
         crate::sandbox::rpc::disable_git_hooks(&mut command);
     }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // Closing the relay must not terminate its lifecycle worker.
         unsafe {
             command.pre_exec(|| {
                 if libc::setsid() == -1 {
@@ -94,8 +90,6 @@ fn log_path(remote: &str, id: &str) -> Result<std::path::PathBuf> {
 
 fn open_log(path: &std::path::Path) -> Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
-    // Observers may dispatch the same request more than once. Never truncate
-    // the output of the worker that holds its receipt.
     options.create(true).append(true);
     #[cfg(unix)]
     {
@@ -107,7 +101,6 @@ fn open_log(path: &std::path::Path) -> Result<std::fs::File> {
         .context("Failed to open remote operation log")
 }
 
-/// Read retained output without contacting the node or requiring a workspace.
 pub fn logs(remote: &str, id: Option<&str>) -> Result<()> {
     super::validate_name(remote)?;
     if let Some(id) = id {
@@ -144,8 +137,6 @@ pub fn run(remote: &str, ws_id: &str, id: &str) -> Result<()> {
     std::env::set_current_dir(&record.project_root)?;
     let config = Config::load(None)?;
     let node = Node::connect(&RemoteSpec::resolve(&config, remote)?)?;
-    // The node serializes claims with expiry and withdrawal. A stale snapshot,
-    // observer restart or duplicate worker cannot run an operation twice.
     let claim: Claim = node.call(
         "operation",
         &Update {
@@ -156,7 +147,6 @@ pub fn run(remote: &str, ws_id: &str, id: &str) -> Result<()> {
         },
         false,
     )?;
-    // Stages are best effort: the operation must not depend on the requester.
     let progress = |stage: &str| {
         let _ = node.call::<_, Claim>(
             "operation",
@@ -206,7 +196,6 @@ pub fn run(remote: &str, ws_id: &str, id: &str) -> Result<()> {
             }
         }
     };
-    // Successful cleanup removes the record, so there is nobody left to notify.
     let _ = node.call::<_, Claim>(
         "operation",
         &Update {
@@ -220,7 +209,6 @@ pub fn run(remote: &str, ws_id: &str, id: &str) -> Result<()> {
     result
 }
 
-/// Whether this worker was started with `disable_git_hooks`.
 fn git_hooks_disabled() -> bool {
     std::env::var_os("GIT_CONFIG_PARAMETERS").is_none()
         && std::env::var("GIT_CONFIG_COUNT").as_deref() == Ok("1")
@@ -228,8 +216,6 @@ fn git_hooks_disabled() -> bool {
         && std::env::var("GIT_CONFIG_VALUE_0").as_deref() == Ok("/dev/null")
 }
 
-/// Hooks run outside any sandbox, so a sandboxed agent's request runs
-/// none, as the laptop's own supervisor does for its merges.
 fn execute(
     record: WorkspaceRecord,
     config: Config,
@@ -285,8 +271,6 @@ fn execute(
             if squash {
                 bail!("squash needs an interactive commit message; run merge on the local machine");
             }
-            // Resolve against laptop-owned branches before passing a target to
-            // merge or hooks. Revision expressions and options are not branches.
             let into = into.map(|name| resolve_into(&record, &name)).transpose()?;
             let keep = !cleanup && (keep || config.merge_keep.unwrap_or(false));
             let context = WorkflowContext::new(config, mux, None)?;
@@ -322,7 +306,6 @@ fn resolve_into(record: &WorkspaceRecord, name: &str) -> Result<String> {
         .ok_or_else(|| anyhow::anyhow!("merge target must be an existing local branch"))
 }
 
-/// Never send arbitrary git output, hook output or laptop paths to the node.
 fn refusal(err: &anyhow::Error, is_merge: bool, remote: &str, id: &str) -> String {
     let text = format!("{err:#}").to_lowercase();
     let logs = || format!("on the local machine, run `workmux remote logs {remote} {id}`");

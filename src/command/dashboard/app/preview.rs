@@ -1,5 +1,3 @@
-//! Preview pane management for the dashboard.
-
 use std::time::Duration;
 
 use super::super::ansi::strip_ansi_escapes;
@@ -7,18 +5,12 @@ use super::super::settings::save_preview_size;
 use super::App;
 use super::types::AppEvent;
 
-/// Number of lines to capture from the agent's terminal for preview (scrollable history)
 pub const PREVIEW_LINES: u16 = 200;
 
-/// Remote previews are fetched at most this often.
 const REMOTE_PREVIEW_INTERVAL: Duration = Duration::from_secs(1);
-/// A remote preview fetch that has not answered by then no longer holds
-/// back the next one.
 const REMOTE_PREVIEW_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl App {
-    /// Update the preview for the currently selected agent.
-    /// Only fetches if the selection has changed or preview is stale.
     pub fn update_preview(&mut self) {
         if !self.mux.supports_preview() {
             return;
@@ -29,18 +21,15 @@ impl App {
             .and_then(|idx| self.agents.get(idx))
             .map(|agent| agent.pane_id.clone());
 
-        // Only fetch if selection changed
         if current_pane_id != self.preview_pane_id {
             self.preview_pane_id = current_pane_id.clone();
             self.preview = current_pane_id
                 .as_ref()
                 .and_then(|pane_id| self.capture_preview(pane_id));
-            // Reset scroll position when selection changes
             self.preview_scroll = None;
         }
     }
 
-    /// Force refresh the preview (used on periodic refresh)
     pub fn refresh_preview(&mut self) {
         if !self.mux.supports_preview() {
             return;
@@ -51,9 +40,6 @@ impl App {
             .and_then(|pane_id| self.capture_preview(&pane_id));
     }
 
-    /// The pane's output: captured locally, or for a remote agent no local
-    /// pane relays, the last capture its node returned while a new one is
-    /// fetched.
     fn capture_preview(&mut self, pane_id: &str) -> Option<String> {
         let detached = self
             .agents
@@ -112,7 +98,6 @@ impl App {
         self.preview_scroll = (next < max_scroll).then_some(next);
     }
 
-    /// Scroll preview up (toward older content). Returns the amount to scroll by.
     pub fn scroll_preview_up(&mut self, visible_height: u16, total_lines: u16) {
         let max_scroll = total_lines.saturating_sub(visible_height);
         let current = self.preview_scroll.unwrap_or(max_scroll);
@@ -120,13 +105,11 @@ impl App {
         self.preview_scroll = Some(current.saturating_sub(half_page));
     }
 
-    /// Scroll preview down (toward newer content).
     pub fn scroll_preview_down(&mut self, visible_height: u16, total_lines: u16) {
         let max_scroll = total_lines.saturating_sub(visible_height);
         let current = self.preview_scroll.unwrap_or(max_scroll);
         let half_page = visible_height / 2;
         let new_scroll = (current + half_page).min(max_scroll);
-        // If at or past max, return to auto-scroll mode
         if new_scroll >= max_scroll {
             self.preview_scroll = None;
         } else {
@@ -134,21 +117,17 @@ impl App {
         }
     }
 
-    /// Increase preview size by 10% (max 90%)
     pub fn increase_preview_size(&mut self) {
         self.preview_size = (self.preview_size + 10).min(90);
         save_preview_size(self.preview_size);
     }
 
-    /// Decrease preview size by 10% (min 10%)
     pub fn decrease_preview_size(&mut self) {
         self.preview_size = self.preview_size.saturating_sub(10).max(10);
         save_preview_size(self.preview_size);
     }
 }
 
-/// Full-screen agents' blank gap above the input box would hide the transcript in
-/// a bottom-following preview; escapes are kept because ANSI styles carry over.
 pub(super) fn collapse_blank_runs(capture: &str) -> String {
     let lines: Vec<&str> = capture.split_inclusive('\n').collect();
     lines

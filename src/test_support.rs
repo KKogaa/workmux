@@ -1,5 +1,3 @@
-//! Test-only helpers shared across modules.
-
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -34,7 +32,6 @@ pub(crate) fn set_soft_open_file_limit(soft: libc::rlim_t) {
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
 }
 
-/// Exercise a listener while the isolated test process has no free descriptors.
 pub(crate) fn exercise_accept_at_fd_limit(port: u16) {
     let mut files = Vec::new();
     loop {
@@ -72,7 +69,6 @@ fn run_isolated_test_inner(
     command
         .arg(test_name)
         .arg("--exact")
-        // The parent may be an explicitly selected ignored stress test.
         .arg("--include-ignored")
         .arg("--nocapture")
         .current_dir(cwd)
@@ -83,7 +79,6 @@ fn run_isolated_test_inner(
         command.env(key, value);
     }
 
-    // File-backed output cannot fill a pipe while the parent waits for exit.
     let mut stdout = tempfile::tempfile().unwrap();
     let mut stderr = tempfile::tempfile().unwrap();
     let mut child = command
@@ -138,7 +133,6 @@ pub fn run_git(repo: &Path, args: &[&str]) {
     );
 }
 
-/// Run a git command and return its trimmed stdout.
 pub fn run_git_output(repo: &Path, args: &[&str]) -> String {
     let mut command = Command::new("git");
     clear_local_git_env(&mut command);

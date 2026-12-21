@@ -20,8 +20,6 @@ pub struct SystemTailscale {
 }
 
 impl TailscaleRunner for SystemTailscale {
-    /// Output goes to files and the wait is bounded: `serve` can block on an
-    /// interactive enablement prompt.
     fn run(&self, args: &[&str]) -> io::Result<CommandOutput> {
         let mut stdout = tempfile::tempfile()?;
         let mut stderr = tempfile::tempfile()?;
@@ -62,7 +60,6 @@ pub struct Exposure<'a> {
 }
 
 impl Exposure<'_> {
-    /// Remove the route, telling the caller when that fails.
     pub fn release(mut self) -> Result<(), String> {
         self.released = true;
         serve_off(self.runner, self.port)
@@ -115,8 +112,6 @@ pub fn expose<'a>(
     })
 }
 
-/// Remove the route a dead server left, unless the port now serves something
-/// else.
 pub fn remove_route(
     runner: &dyn TailscaleRunner,
     ts_port: u16,

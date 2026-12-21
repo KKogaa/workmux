@@ -68,7 +68,6 @@ def test_shell_opens_in_the_workspace_and_leaves_the_agent_running(
     window = get_window_name("feat")
     assert node.sessions() == [f"{ex_id}-0"]
 
-    # Without a name, a fresh split names the workspace by its window.
     pane = split_running_shell(mux_server, workmux_exe_path, window, "")
     assert poll_until(lambda: len(node.sessions()) == 2, timeout=20), pane_text(
         mux_server, pane
@@ -92,7 +91,6 @@ def test_shell_opens_in_the_workspace_and_leaves_the_agent_running(
         pane_text(mux_server, pane)
     )
 
-    # Exiting the shell returns to the local pane; the agent keeps running.
     mux_server.tmux(["send-keys", "-t", pane, "exit", "Enter"])
     assert poll_until(
         lambda: "LOCAL-BACK-0" in pane_text(mux_server, pane), timeout=20
@@ -100,13 +98,11 @@ def test_shell_opens_in_the_workspace_and_leaves_the_agent_running(
     assert node.sessions() == [f"{ex_id}-0"]
     mux_server.tmux(["kill-pane", "-t", pane])
 
-    # A shell whose terminal goes away is closed on the node.
     pane = split_running_shell(mux_server, workmux_exe_path, window, "feat")
     assert poll_until(lambda: len(node.sessions()) == 2, timeout=20)
     mux_server.tmux(["kill-pane", "-t", pane])
     assert poll_until(lambda: node.sessions() == [f"{ex_id}-0"], timeout=20)
 
-    # Removing the workspace ends its shells with its panes.
     pane = split_running_shell(mux_server, workmux_exe_path, window, "feat")
     assert poll_until(lambda: len(node.sessions()) == 2, timeout=20)
     wm(mux_server, workmux_exe_path, mux_repo_path, "remove --force feat")

@@ -102,7 +102,6 @@ impl From<Dialog> for DialogInfo {
     }
 }
 
-/// The keys the panel may press.
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum WebKey {
@@ -137,7 +136,6 @@ pub enum WebKey {
     D9,
 }
 
-/// The dialog the caller was looking at when they answered it.
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SeenDialog {
     pub question: String,
@@ -145,10 +143,8 @@ pub struct SeenDialog {
 }
 
 pub enum KeyOutcome {
-    /// The tmux names of the keys pressed.
     Sent(Vec<String>),
     NoAgent,
-    /// A remote agent with no local pane to press keys in.
     Detached,
 }
 
@@ -166,10 +162,8 @@ pub trait AgentSource: Send + Sync {
 
     fn output(&self, pane_id: &str, lines: u16) -> Result<Option<AgentOutputResponse>>;
 
-    /// `false` if no listed agent runs in `pane_id`.
     fn send_prompt(&self, pane_id: &str, text: &str) -> Result<bool>;
 
-    /// `Yes` and `No` are refused unless `seen` matches the open dialog.
     fn send_key(&self, pane_id: &str, key: WebKey, seen: Option<&SeenDialog>)
     -> Result<KeyOutcome>;
 
@@ -291,8 +285,6 @@ impl AgentSource for LiveAgents {
         let Some(agent) = listed(&agents, pane_id) else {
             return Ok(false);
         };
-        // agy reports a dialog as a waiting reason, which the send would take
-        // for a question that typed input answers.
         if dialog::read(mux.as_ref(), agent).is_some() {
             return Err(AgentError::error(
                 AgentErrorKind::Waiting,
@@ -352,7 +344,6 @@ impl AgentSource for LiveAgents {
     }
 }
 
-/// `waiting` without a reason means a dialog is open.
 fn is_blocked(agent: &AgentPane) -> bool {
     agent.status == Some(AgentStatus::Waiting) && agent.waiting_reason.is_none()
 }
@@ -368,8 +359,6 @@ fn key_sequence(key: WebKey, dialog: Option<&Dialog>, blocked: bool) -> Vec<Stri
     }
     let names: &[&str] = match key {
         WebKey::Yes => &["y", "Enter"],
-        // Enter would accept a dialog's highlighted option, so never press it
-        // to say no to one that could not be read.
         WebKey::No if dialog.is_some() || blocked => &["Escape"],
         WebKey::No => &["n", "Enter"],
         WebKey::CtrlC => return vec![modified_char('c', KeyModifiers::CONTROL)],

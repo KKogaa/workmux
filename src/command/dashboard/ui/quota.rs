@@ -1,5 +1,3 @@
-//! Native quota gauges for the Usage tab.
-
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
@@ -8,14 +6,11 @@ use super::super::app::quota::{PoolStatus, QuotaGauge, QuotaPool, QuotaSummary, 
 use super::super::app::usage::{format_elapsed_since, local_time};
 use super::theme::ThemePalette;
 
-/// Narrower panels drop the outlook column and the reset time.
 const WIDE_WIDTH: usize = 94;
 const LABEL_WIDTH: usize = 8;
 const PERCENT_WIDTH: usize = 4;
 const OUTLOOK_WIDTH: usize = 19;
-/// Columns a wide gauge row needs besides its bar.
 const WIDE_ROW_REST: usize = 78;
-/// Columns a narrow gauge row needs besides its bar.
 const NARROW_ROW_REST: usize = 29;
 const WIDE_BAR: (usize, usize) = (16, 30);
 const NARROW_BAR: (usize, usize) = (4, 16);
@@ -32,8 +27,6 @@ struct View<'a> {
     palette: &'a ThemePalette,
 }
 
-/// A summary and one block per pool, fitted to `width` columns. `now` is in Unix epoch
-/// seconds and `block_at` is the used percentage at which a pool counts as blocked.
 pub fn quota_lines(
     pools: &[QuotaPool],
     now: i64,
@@ -144,7 +137,6 @@ impl View<'_> {
         lines
     }
 
-    /// Name and plan on the left; windows without a gauge and the status on the right.
     fn title_lines(&self, pool: &QuotaPool) -> Vec<Line<'static>> {
         let dimmed = Style::default().fg(self.palette.dimmed);
         let bold = Style::default()
@@ -192,7 +184,6 @@ impl View<'_> {
 
         let mut spans = vec![harness];
         spans.extend(names.into_iter().enumerate().flat_map(|(index, name)| {
-            // The plan is set apart by spacing, the pool by a separator.
             let gap = match (index, pool.group_label()) {
                 (0, Some(_)) => SEPARATOR,
                 _ => "  ",
@@ -208,7 +199,6 @@ impl View<'_> {
         vec![Line::from(spans)]
     }
 
-    /// Flow `segments` after `head`, continuing on indented lines when they do not fit.
     fn wrap(&self, head: Span<'static>, segments: Vec<Span<'static>>) -> Vec<Line<'static>> {
         const INDENT: &str = "   ";
         let mut used = head.content.width();
@@ -264,7 +254,6 @@ impl View<'_> {
         }
     }
 
-    /// One row per window, plus a second one in narrow panels when it will run out.
     fn gauge_lines(&self, pool: &QuotaPool, gauge: &QuotaGauge, used: f64) -> Vec<Line<'static>> {
         let dimmed = Style::default().fg(self.palette.dimmed);
         let color = self.gauge_color(pool, gauge);
@@ -290,7 +279,6 @@ impl View<'_> {
             Style::default().fg(color),
         ));
 
-        // A stale reading says nothing about the current rate.
         let runs_out = gauge.runs_out_at(pool.fetched_at).filter(|_| !pool.stale);
         let runs_out = runs_out.map(|at| format!("runs out ~{}", self.run_out_clock(at)));
         let reset = gauge.resets_at.filter(|at| *at > self.now);
@@ -333,7 +321,6 @@ impl View<'_> {
         vec![Line::from(spans)]
     }
 
-    /// A gauge with a marker at the block threshold.
     fn bar(&self, used: f64, width: usize, color: Color) -> Vec<Span<'static>> {
         let cells = |share: f64| (share.clamp(0.0, 100.0) / 100.0 * width as f64).round() as usize;
         let filled = cells(used);
@@ -357,7 +344,6 @@ impl View<'_> {
         spans
     }
 
-    /// Like [`format_clock`], shortened to the weekday for the coming week.
     fn run_out_clock(&self, at: i64) -> String {
         let clock = format_clock(at, self.now);
         let parts: Vec<&str> = clock.split(' ').collect();
@@ -400,7 +386,6 @@ mod tests {
     use super::*;
     use crate::config::{ThemeConfig, ThemeMode};
 
-    // 2026-12-13T18:01:00Z, nine minutes before the fixture's 5h reset.
     const NOW: i64 = 1_797_184_860;
 
     fn render_pools(pools: &[QuotaPool], width: u16) -> Vec<String> {
@@ -483,7 +468,6 @@ mod tests {
         }
     }
 
-    /// One window, read at `NOW`.
     fn single(used_pct: f64, window_seconds: i64, resets_in: i64) -> [QuotaPool; 1] {
         [QuotaPool {
             harness: "p".to_string(),
@@ -504,7 +488,6 @@ mod tests {
 
     #[test]
     fn longest_rows_fit_every_width() {
-        // A dated reset clock with a seven character countdown, running out and not.
         for used in [10.0, 99.0] {
             let pools = single(used, 30 * 86_400, 86_000);
             for width in 34..=140 {
@@ -520,7 +503,6 @@ mod tests {
             line_with(&lines, "60%").to_string()
         };
         assert!(row(600).contains("on track"));
-        // 3% of the window gone.
         assert!(!row(17_460).contains("on track"));
     }
 

@@ -12,8 +12,6 @@ from ..conftest import (
 from .conftest import add_branch_and_get_worktree
 
 
-# WezTerm: CLI spawn doesn't support passing environment variables to spawned
-# panes, so we can't set a test HOME to verify RC files are sourced.
 @pytest.mark.tmux_only
 class TestLoginShell:
     """Tests that workmux starts shells as login shells."""
@@ -33,24 +31,16 @@ class TestLoginShell:
         branch_name = "feature-login-shell"
         marker_file = env.home_path / "profile_loaded"
 
-        # 1. Configure the shell
         env.configure_default_shell(shell_cmd.path)
 
-        # 2. Append marker creation to RC file
-        # This is only executed if the shell starts properly
         rc_path = env.home_path / shell_cmd.rc_filename
         with rc_path.open("a") as f:
             f.write(f"touch {marker_file}\n")
 
-        # 3. Create workmux config with a command
-        # A command is required to trigger the wrapper logic in setup_panes
         write_workmux_config(repo_path, panes=[{"command": "echo 'starting pane'"}])
 
-        # 4. Run workmux add
         add_branch_and_get_worktree(env, workmux_exe_path, repo_path, branch_name)
 
-        # 5. Wait for marker file
-        # This confirms that the shell executed the RC file
         wait_for_file(env, marker_file, timeout=5.0)
 
     def test_split_panes_start_as_login_shells(
@@ -67,15 +57,12 @@ class TestLoginShell:
         branch_name = "feature-split-login"
         log_file = env.home_path / "profile_log"
 
-        # 1. Configure the shell
         env.configure_default_shell(shell_cmd.path)
 
-        # 2. Append log-writing to RC file
         rc_path = env.home_path / shell_cmd.rc_filename
         with rc_path.open("a") as f:
             f.write(shell_cmd.append_to_file("loaded", str(log_file)) + "\n")
 
-        # 3. Create workmux config with two panes (one initial, one split)
         write_workmux_config(
             repo_path,
             panes=[
@@ -84,10 +71,8 @@ class TestLoginShell:
             ],
         )
 
-        # 4. Run workmux add
         add_branch_and_get_worktree(env, workmux_exe_path, repo_path, branch_name)
 
-        # 5. Wait for log file to have 2 lines (one for each pane)
         def check_log_lines():
             if not log_file.exists():
                 return False

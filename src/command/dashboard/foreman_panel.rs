@@ -1,5 +1,3 @@
-//! The foreman popup: start, pause, resume, stop and unpark from the dashboard.
-
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -336,7 +334,6 @@ impl App {
         self.run_foreman_job(ForemanJob::Unpark(item.clone()))
     }
 
-    /// The first start has no recorded objective to reuse, so it asks for one.
     fn start_key(&mut self) -> Option<ForemanPanel> {
         match self.active_foreman_row() {
             None => Some(ForemanPanel::Objective(String::new())),
@@ -363,7 +360,6 @@ impl App {
         }
     }
 
-    /// Run on a thread: a start waits for the loop to take over.
     fn run_foreman_job(&mut self, job: ForemanJob) -> Option<ForemanPanel> {
         let target = self.active_foreman_target()?;
         let repo = target.repo.clone();

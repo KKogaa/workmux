@@ -9,17 +9,13 @@ use crate::remote::cache::WorkspaceRecord;
 use crate::state::StateStore;
 use crate::util::{canon_or_self, owning_worktree};
 
-/// Parsed agent target selector.
 enum AgentSelector {
-    /// Plain name, resolved locally first then globally.
     Local(String),
-    /// Qualified `project:handle` for cross-project targeting.
     Qualified { project: String, handle: String },
 }
 
 impl AgentSelector {
     fn parse(s: &str) -> Self {
-        // Colon is invalid in git branch/ref names, so no collision with branch names
         if let Some((project, handle)) = s.split_once(':')
             && !project.is_empty()
             && !handle.is_empty()
@@ -33,10 +29,6 @@ impl AgentSelector {
     }
 }
 
-/// Walk up from `path` to find the containing worktree/repo root.
-///
-/// Git worktrees have a `.git` file; regular repos have a `.git` directory.
-/// Returns `None` if no `.git` is found (e.g. path is outside any repo).
 pub fn find_worktree_root(path: &Path) -> Option<PathBuf> {
     let mut current = path;
     loop {
@@ -47,17 +39,6 @@ pub fn find_worktree_root(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Resolve a worktree name to its agent panes.
-///
-/// Resolution strategy:
-/// 1. Parse the selector (`project:handle` or plain name)
-/// 2. For plain names: try local git worktree first, fall back to global on
-///    `WorktreeNotFound` or when not in a git repo
-/// 3. For qualified names: go straight to global resolution
-/// 4. Global resolution matches by worktree root directory name, with
-///    disambiguation on ambiguity
-///
-/// Returns the worktree path and matching agent panes (may be empty if no agent is running).
 pub fn resolve_worktree_agents(
     name: &str,
     mux: &dyn Multiplexer,
@@ -66,7 +47,6 @@ pub fn resolve_worktree_agents(
     resolve_worktree_agents_from_snapshot(name, &agent_panes)
 }
 
-/// Resolve a worktree name against one reconciled agent snapshot.
 pub fn resolve_worktree_agents_from_snapshot(
     name: &str,
     agent_panes: &[AgentPane],
@@ -76,7 +56,6 @@ pub fn resolve_worktree_agents_from_snapshot(
             resolve_global_agents(agent_panes, &handle, Some(&project))
         }
         AgentSelector::Local(local_name) => {
-            // Try local git resolution first
             let in_git_repo = git::get_repo_root_if_present()?.is_some();
             let local_result = if in_git_repo {
                 match git::find_worktree(&local_name) {
@@ -104,7 +83,6 @@ pub fn resolve_worktree_agents_from_snapshot(
     }
 }
 
-/// Match agents against a known local worktree path.
 fn resolve_local_agents(
     agent_panes: &[AgentPane],
     worktree_path: &Path,
@@ -117,7 +95,6 @@ fn resolve_local_agents(
     (worktree_path.to_path_buf(), matching)
 }
 
-/// Project qualifiers for an agent worktree.
 pub struct AgentProject {
     name: Option<String>,
     parent_name: Option<String>,
@@ -135,12 +112,9 @@ impl AgentProject {
     }
 
     fn matches(&self, qualifier: &str) -> bool {
-        // Parent-directory aliases participate equally so collisions cannot
-        // silently redirect a command to a different agent.
         self.name.as_deref() == Some(qualifier) || self.parent_name.as_deref() == Some(qualifier)
     }
 
-    /// Prefer the repository name; retain parent names when Git is unavailable.
     pub fn selector(&self, handle: &str) -> Option<String> {
         self.name
             .as_ref()
@@ -149,16 +123,11 @@ impl AgentProject {
     }
 }
 
-/// Search all reconciled agents globally by worktree directory name.
-///
-/// Groups agents by their worktree root. If `project` is provided, also filters
-/// by the repository name or parent-directory alias. Returns an error on ambiguity.
 fn resolve_global_agents(
     agent_panes: &[AgentPane],
     handle: &str,
     project: Option<&str>,
 ) -> Result<(PathBuf, Vec<AgentPane>)> {
-    // Group agents by their worktree root
     let mut by_root: HashMap<PathBuf, Vec<&AgentPane>> = HashMap::new();
 
     for agent in agent_panes {
@@ -179,8 +148,6 @@ fn resolve_global_agents(
         by_root.entry(wt_root).or_default().push(agent);
     }
 
-    // Resolve identity once per matching worktree, regardless of pane count.
-    // A unique unqualified handle needs no project lookup.
     let projects: HashMap<PathBuf, AgentProject> = if project.is_some() || by_root.len() > 1 {
         by_root
             .keys()
@@ -235,18 +202,11 @@ fn format_selector(handle: &str, project: Option<&str>) -> String {
     }
 }
 
-/// Resolve a target to exactly one local agent pane: the agent in pane
-/// `name`, else the only agent of worktree `name`. Fails with
-/// `agent_not_found` or, when the worktree has several agents,
-/// `ambiguous_target`.
-///
-/// Returns the agent's worktree root and the agent.
 pub fn resolve_worktree_agent(name: &str, mux: &dyn Multiplexer) -> Result<(PathBuf, AgentPane)> {
     let agent_panes = StateStore::new().and_then(|store| store.load_reconciled_agents(mux))?;
     resolve_agent_from_snapshot(name, &agent_panes)
 }
 
-/// [`resolve_worktree_agent`] against one reconciled agent snapshot.
 pub fn resolve_agent_from_snapshot(
     name: &str,
     agent_panes: &[AgentPane],
@@ -260,7 +220,6 @@ pub fn resolve_agent_from_snapshot(
     Ok((path, agent))
 }
 
-/// The one agent of `agents`, which target `name` matched.
 pub fn only_agent(name: &str, agents: Vec<AgentPane>) -> Result<AgentPane> {
     match <[AgentPane; 1]>::try_from(agents) {
         Ok([agent]) => Ok(agent),
@@ -275,7 +234,6 @@ pub fn only_agent(name: &str, agents: Vec<AgentPane>) -> Result<AgentPane> {
     }
 }
 
-/// `ambiguous_target` for a target that matched the agents of `pane_ids`.
 pub fn ambiguous<'a>(name: &str, pane_ids: impl IntoIterator<Item = &'a str>) -> anyhow::Error {
     let pane_ids: Vec<&str> = pane_ids.into_iter().collect();
     AgentError::error(
@@ -288,21 +246,14 @@ pub fn ambiguous<'a>(name: &str, pane_ids: impl IntoIterator<Item = &'a str>) ->
     )
 }
 
-/// An agent that `send` and `capture` drive.
 pub enum AgentTarget {
     Local(AgentPane),
-    /// An agent of a remote workspace: in configured pane `pane`, else the
-    /// only one the node finds.
     Remote {
         record: WorkspaceRecord,
         pane: Option<usize>,
     },
 }
 
-/// Resolve `name` to the agent `send` and `capture` drive: a remote
-/// workspace's handle, a pane ID (including panes that relay remote agents
-/// and the IDs views give remote agents no pane relays), or a local
-/// worktree with one agent.
 pub fn resolve_agent_target(name: &str, mux: &dyn Multiplexer) -> Result<AgentTarget> {
     if let Some(record) = crate::remote::agents::find_target(name) {
         return Ok(AgentTarget::Remote { record, pane: None });
@@ -319,12 +270,6 @@ pub fn resolve_agent_target(name: &str, mux: &dyn Multiplexer) -> Result<AgentTa
     Ok(AgentTarget::Local(agent))
 }
 
-/// Match agents to a worktree path from a pre-loaded agent list.
-///
-/// Used by `status` and `wait` commands that load agents once and match
-/// multiple worktrees, avoiding repeated calls to `load_reconciled_agents`.
-/// `worktree_paths` must contain all canonical roots in the target repository,
-/// including worktrees not selected by the command.
 pub fn match_agents_to_worktree<'a>(
     agents: &'a [AgentPane],
     worktree_path: &Path,

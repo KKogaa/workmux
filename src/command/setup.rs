@@ -11,7 +11,6 @@ pub fn run(hooks_only: bool, skills_only: bool) -> Result<()> {
         anyhow::bail!("workmux setup requires an interactive terminal");
     }
 
-    // If neither flag is set, do both
     let do_hooks = !skills_only || hooks_only;
     let do_skills = !hooks_only || skills_only;
 

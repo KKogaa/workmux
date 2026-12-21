@@ -1,12 +1,3 @@
-//! `workmux shell`: an interactive shell in a remote workspace, relayed into
-//! the calling terminal.
-//!
-//! The node starts the shell as a session of its own (see
-//! `remote::node::shell`) and the relay that carries agent panes carries it,
-//! reconnecting the same way. Exiting the shell ends the session. Leaving
-//! the relay any other way (its close key, or the terminal going away) ends
-//! the session too, since nothing else can return to it.
-
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -85,8 +76,6 @@ pub fn run(config: &Config, record: &WorkspaceRecord, host: bool) -> Result<()> 
     left.map(|_| ())
 }
 
-/// Capture termination before the open RPC can create a session. The relay
-/// installs its own handlers before checking this flag, so the handoff has no gap.
 struct ShellSignals {
     canceled: Arc<AtomicBool>,
     handlers: Vec<signal_hook::SigId>,
@@ -115,7 +104,6 @@ impl Drop for ShellSignals {
     }
 }
 
-/// Own the shell before its open RPC, including an error or a lost response.
 struct ShellCleanup {
     spec: RemoteSpec,
     pin: String,
@@ -139,10 +127,7 @@ impl Drop for ShellCleanup {
     }
 }
 
-/// End a shell its relay left, best effort: a server that cannot be reached
-/// ends it with the execution.
 fn close(spec: &RemoteSpec, pin: String, ws_id: String, ex_id: String, slot: String) {
-    // A terminal that went away hangs up its foreground process group, ssh
     // included; ssh keeps an inherited ignored SIGHUP.
     // SAFETY: plain signal(2); the relay no longer watches SIGHUP.
     unsafe {
@@ -165,7 +150,6 @@ fn close(spec: &RemoteSpec, pin: String, ws_id: String, ex_id: String, slot: Str
     }
 }
 
-/// An open request's error, with the command that fixes a refusal.
 fn refusal(err: anyhow::Error, record: &WorkspaceRecord) -> anyhow::Error {
     match error_code(&err) {
         Some(code::NOT_FOUND) | Some(code::NO_WORKTREE) => {
