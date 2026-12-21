@@ -30,6 +30,11 @@ mod app;
 mod client;
 mod daemon;
 mod daemon_ctrl;
+
+#[cfg(test)]
+pub(crate) fn daemon_socket_path(instance_id: &str) -> std::path::PathBuf {
+    daemon::socket_path(instance_id)
+}
 #[cfg(target_os = "macos")]
 mod fsevent;
 mod host;

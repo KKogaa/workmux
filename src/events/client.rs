@@ -1,0 +1,81 @@
+#[cfg(test)]
+use std::collections::HashMap;
+use std::io;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+use super::log::append_unsequenced_best_effort;
+use super::types::{ClientMsg, EventEnvelope, socket_path, write_frame};
+#[cfg(test)]
+use super::types::{ServerMsg, SubscriptionItem, Topic, read_frame};
+
+const PUBLISH_TIMEOUT: Duration = Duration::from_millis(50);
+
+#[cfg(test)]
+pub struct Subscription {
+    stream: UnixStream,
+}
+
+#[cfg(test)]
+impl Subscription {
+    pub fn recv_timeout(&mut self, timeout: Duration) -> SubscriptionItem {
+        let _ = self.stream.set_read_timeout(Some(timeout));
+        match read_frame::<_, ServerMsg>(&mut self.stream) {
+            Ok(ServerMsg::Event { event }) => SubscriptionItem::Event(event),
+            Ok(ServerMsg::ResyncRequired {
+                topic,
+                earliest_seq,
+            }) => SubscriptionItem::ResyncRequired {
+                topic,
+                earliest_seq,
+            },
+            Ok(ServerMsg::Pong) => SubscriptionItem::Timeout,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                SubscriptionItem::Timeout
+            }
+            Err(_) => SubscriptionItem::Disconnected,
+        }
+    }
+}
+
+pub fn publish_best_effort(instance_id: &str, state_base: &Path, event: EventEnvelope) {
+    if try_publish_socket(instance_id, &event).is_err() {
+        append_unsequenced_best_effort(state_base, &event);
+    }
+}
+
+fn try_publish_socket(instance_id: &str, event: &EventEnvelope) -> io::Result<()> {
+    let mut stream = UnixStream::connect(socket_path(instance_id))?;
+    let _ = stream.set_write_timeout(Some(PUBLISH_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(PUBLISH_TIMEOUT));
+    write_frame(
+        &mut stream,
+        &ClientMsg::Publish {
+            event: event.clone(),
+        },
+    )
+}
+
+#[cfg(test)]
+pub fn subscribe(
+    instance_id: &str,
+    topics: &[Topic],
+    since: &HashMap<Topic, u64>,
+) -> io::Result<Subscription> {
+    let mut stream = UnixStream::connect(socket_path(instance_id))?;
+    let _ = stream.set_write_timeout(Some(PUBLISH_TIMEOUT));
+    write_frame(
+        &mut stream,
+        &ClientMsg::Subscribe {
+            topics: topics.to_vec(),
+            since: since.clone(),
+        },
+    )?;
+    Ok(Subscription { stream })
+}

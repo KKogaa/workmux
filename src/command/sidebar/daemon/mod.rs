@@ -78,6 +78,46 @@ fn wait_for_daemon_lock(instance_id: &str, timeout: Duration) -> Result<Option<s
     }
 }
 
+fn last_recorded_boot_id(state_base: &std::path::Path, max_log_bytes: u64) -> Option<String> {
+    let log = crate::events::EventLog::new(state_base, max_log_bytes);
+    let (events, _) = log.replay(crate::events::Topic::PaneLifecycle, 0, 1024);
+    events
+        .into_iter()
+        .rev()
+        .find(|event| event.kind == "server-started")
+        .and_then(|event| event.boot_id)
+}
+
+fn emit_lifecycle_event(
+    broker: Option<&crate::events::EventBroker>,
+    kind: &str,
+    boot_id: Option<String>,
+    reason: Option<String>,
+) {
+    let Some(broker) = broker else {
+        return;
+    };
+    let payload = crate::events::PaneLifecyclePayload {
+        pane_id: None,
+        pane_pid: None,
+        window_id: None,
+        session: None,
+        command: None,
+        exit_status: None,
+        signal: None,
+        reason,
+    };
+    let Ok(payload) = serde_json::to_value(payload) else {
+        return;
+    };
+    broker.publish(crate::events::EventEnvelope::new(
+        crate::events::Topic::PaneLifecycle,
+        kind,
+        boot_id,
+        payload,
+    ));
+}
+
 /// Run the sidebar daemon (headless, no TUI).
 pub fn run() -> Result<()> {
     let mux = create_backend(detect_backend());
@@ -91,7 +131,9 @@ pub fn run() -> Result<()> {
     // compares pane statuses to these exact strings to suppress stale
     // done/waiting markers, so swapping the icons mid-run would mis-suppress.
     let status_icons = config.lock().unwrap().status_icons.clone();
+    let events_cfg = config.lock().unwrap().events.clone();
     let config_version = Arc::new(AtomicU64::new(0));
+    let store = StateStore::new()?;
 
     // A daemon that is still shutting down holds the lock briefly
     let Some(_daemon_lock) = wait_for_daemon_lock(&instance_id, Duration::from_secs(2))? else {
@@ -120,6 +162,51 @@ pub fn run() -> Result<()> {
         }
     })?;
 
+    let event_broker = if events_cfg.broker {
+        let events_sock_path = crate::events::socket_path(&instance_id);
+        match crate::events::EventBroker::bind(
+            &events_sock_path,
+            store.base_path(),
+            events_cfg.max_log_bytes,
+        ) {
+            Ok(broker) => {
+                tracing::info!(path = %events_sock_path.display(), "event broker started");
+                Some(Arc::new(broker))
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    path = %events_sock_path.display(),
+                    "failed to bind event broker socket"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let previous_boot_id = event_broker
+        .as_ref()
+        .and_then(|_| last_recorded_boot_id(store.base_path(), events_cfg.max_log_bytes));
+    let initial_boot_id = mux.server_boot_id().ok().flatten();
+    if let (Some(old), Some(new)) = (&previous_boot_id, &initial_boot_id)
+        && old != new
+    {
+        emit_lifecycle_event(
+            event_broker.as_deref(),
+            "boot-changed",
+            Some(new.clone()),
+            Some(format!("{old} -> {new}")),
+        );
+    }
+    emit_lifecycle_event(
+        event_broker.as_deref(),
+        "server-started",
+        initial_boot_id.clone(),
+        Some("daemon-started".to_string()),
+    );
+
     // The daemon exits once its server is gone, so it must not start one
     if matches!(host, SidebarHost::Rex(_)) {
         crate::multiplexer::rex::disable_autostart();
@@ -142,10 +229,18 @@ pub fn run() -> Result<()> {
         publication_dirty.clone(),
         wake_tx.clone(),
     );
-    let (git_cache, git_path_tx) =
-        spawn_git_worker(term.clone(), publication_dirty.clone(), wake_tx.clone());
-    let (pr_cache, check_cache, github_path_tx) =
-        spawn_github_worker(term.clone(), publication_dirty.clone(), wake_tx);
+    let (git_cache, git_path_tx) = spawn_git_worker(
+        term.clone(),
+        publication_dirty.clone(),
+        wake_tx.clone(),
+        event_broker.clone(),
+    );
+    let (pr_cache, check_cache, github_path_tx) = spawn_github_worker(
+        term.clone(),
+        publication_dirty.clone(),
+        wake_tx,
+        event_broker.clone(),
+    );
 
     sidebar_store.record_daemon_pid()?;
 
@@ -153,9 +248,8 @@ pub fn run() -> Result<()> {
     let mut inactivity_tracker = InactivityTracker::new(Duration::from_secs(10));
     let mut last_interrupted: HashSet<String> = HashSet::new();
     let backend_name = mux.name().to_string();
-    let store = StateStore::new()?;
     let mut agent_state_cache = crate::state::AgentStateCache::default();
-    let mut compacted_boot_id: Option<String> = None;
+    let mut compacted_boot_id: Option<String> = initial_boot_id;
     let mut cached_inputs: Option<(Vec<crate::multiplexer::AgentPane>, MuxState)> = None;
     let mut pending_captures: Option<HashMap<String, String>> = None;
     let mut publish_pending = false;
@@ -225,6 +319,17 @@ pub fn run() -> Result<()> {
                                     recovery_entries = stats.recovery_entries,
                                     "agent state compaction complete"
                                 );
+                                if let (Some(old), Some(new)) =
+                                    (&compacted_boot_id, &tmux_state.server_boot_id)
+                                    && old != new
+                                {
+                                    emit_lifecycle_event(
+                                        event_broker.as_deref(),
+                                        "boot-changed",
+                                        Some(new.clone()),
+                                        Some(format!("{old} -> {new}")),
+                                    );
+                                }
                                 compacted_boot_id = tmux_state.server_boot_id.clone();
                             }
                             Err(error) => {
@@ -504,6 +609,14 @@ pub fn run() -> Result<()> {
                     tracing::info!("sidebar daemon exiting: Rex server unreachable");
                     break;
                 }
+            } else if let Some(broker) = &event_broker {
+                if client_count > 0 || broker.subscriber_count() > 0 {
+                    last_client_seen = now;
+                }
+                if !mux.is_running().unwrap_or(false) {
+                    tracing::info!("sidebar daemon exiting: mux server exited");
+                    break;
+                }
             } else if client_count > 0 {
                 last_client_seen = now;
             } else if now.duration_since(last_client_seen) > Duration::from_secs(10) {
@@ -511,7 +624,14 @@ pub fn run() -> Result<()> {
                 break;
             }
             if now.duration_since(last_health_log) >= Duration::from_secs(60) {
-                tracing::info!(clients = client_count, "sidebar daemon alive");
+                let event_subscribers = event_broker
+                    .as_ref()
+                    .map_or(0, |broker| broker.subscriber_count());
+                tracing::info!(
+                    clients = client_count,
+                    event_subscribers,
+                    "sidebar daemon alive"
+                );
                 last_health_log = now;
             }
         }

@@ -1883,10 +1883,29 @@ pub struct Config {
     #[serde(default)]
     pub failover: FailoverConfig,
 
+    #[serde(default)]
+    pub events: EventsConfig,
+
     /// Maps GitHub repository owners (case-insensitive match against `origin`)
     /// to `gh` CLI account logins. Global-only.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub github_accounts: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EventsConfig {
+    pub broker: bool,
+    pub max_log_bytes: u64,
+}
+
+impl Default for EventsConfig {
+    fn default() -> Self {
+        Self {
+            broker: true,
+            max_log_bytes: crate::events::DEFAULT_MAX_LOG_BYTES,
+        }
+    }
 }
 
 pub const DEFAULT_REPOS_MAX_DEPTH: usize = 3;
