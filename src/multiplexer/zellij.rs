@@ -945,6 +945,7 @@ impl Multiplexer for ZellijBackend {
     }
 
     fn kill_window(&self, full_name: &str) -> Result<()> {
+        // Try to find the tab by name and close it by ID (zellij PR #4695)
         let tabs = self.list_tabs()?;
         if let Some(tab) = tabs.iter().find(|t| t.name == full_name) {
             let tab_id = tab.tab_id().to_string();
@@ -968,6 +969,7 @@ impl Multiplexer for ZellijBackend {
     }
 
     fn schedule_window_close(&self, full_name: &str, delay: Duration) -> Result<()> {
+        // Try to find the tab ID for more reliable closing (zellij PR #4695)
         let tabs = self.list_tabs()?;
         let tab_id = tabs
             .iter()
@@ -1003,6 +1005,7 @@ impl Multiplexer for ZellijBackend {
     fn select_window(&self, prefix: &str, name: &str) -> Result<()> {
         let full_name = format!("{}{}", prefix, name);
 
+        // Try to find the tab by name and switch by ID (zellij PR #4695)
         let tabs = self.list_tabs()?;
         if let Some(tab) = tabs.iter().find(|t| t.name == full_name) {
             let tab_id = tab.tab_id().to_string();
@@ -1297,6 +1300,7 @@ impl Multiplexer for ZellijBackend {
     }
 
     // Use default implementation from trait - no need for Zellij-specific workarounds
+    // now that pane targeting is reliable with --pane-id (zellij PR #4691)
 
     fn split_pane(
         &self,

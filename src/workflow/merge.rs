@@ -180,6 +180,7 @@ pub fn merge(
         );
     }
 
+    // Prioritize an existing worktree for the target branch when 'main' is checked out in a linked worktree (issue #29).
     let (target_worktree_path, target_window_name) = match git::get_worktree_path(target_branch) {
         Ok(path) => {
             if path == context.main_worktree_root {

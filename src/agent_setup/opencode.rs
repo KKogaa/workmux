@@ -15,12 +15,12 @@ const PLUGIN_SOURCE: &str = include_str!("../../resources/opencode/plugins/workm
 const PACKAGE_JSON: &str = include_str!("../../resources/opencode/package.json");
 const MANIFEST_FILE: &str = ".workmux-status.json";
 const V1_FINGERPRINTS: &[&str] = &[
-    "7bf6a3de74f324c33e8879d0a083420d9b691ae0a6be18cbdb1f9cdb63dd65ca",
-    "2575dad519ce2aa0d0271380afeae9f967ba6b1432bc4afdaf30e1f6f457064d",
-    "2be9fadfb44207ddd1750f6858bcbb858ba3ac40b948599b5ad162b41bf9cc1d",
-    "6085de8df9ae56ffc8be36bf255f3f164b23f52b6ed68c8ffc011826e0232bff",
-    "2ae703841563b7c2c3e90c17bee122c232c63bd55e4f355a79e93f8382964f37",
-    "26c18a9f20deb3b8f1216ec6e57c62a24ed870c2afd2dc594504f951df55194c",
+    "7bf6a3de74f324c33e8879d0a083420d9b691ae0a6be18cbdb1f9cdb63dd65ca", // 0b0c3875
+    "2575dad519ce2aa0d0271380afeae9f967ba6b1432bc4afdaf30e1f6f457064d", // d0cd0326
+    "2be9fadfb44207ddd1750f6858bcbb858ba3ac40b948599b5ad162b41bf9cc1d", // 6bc94476
+    "6085de8df9ae56ffc8be36bf255f3f164b23f52b6ed68c8ffc011826e0232bff", // aa499538
+    "2ae703841563b7c2c3e90c17bee122c232c63bd55e4f355a79e93f8382964f37", // 6ed495cf
+    "26c18a9f20deb3b8f1216ec6e57c62a24ed870c2afd2dc594504f951df55194c", // 3aa7705e
 ];
 const V2_FILES: &[(&str, &str)] = &[
     (
