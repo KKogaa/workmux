@@ -3,7 +3,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
@@ -11,7 +10,7 @@ use clap::{Args, Subcommand};
 use crate::command::foreman_policy::{self, Host, Launched, MuxHost, OrchestratorSpec, Policy};
 use crate::command::foreman_store::{Action, PolicyPause, Record, Store};
 use crate::command::orchestrator;
-use crate::config::Config;
+use crate::config::{Config, FAILOVER_REASON_CHARS, FAILOVER_ROUTE_POLL};
 use crate::failover::{
     self, Env, Handoff, HandoffContext, LedgerStore, Outcome, RouteAnswer, RouteRequest, Started,
     Subject,
@@ -19,10 +18,6 @@ use crate::failover::{
 use crate::multiplexer::{AgentStatus, Multiplexer, create_backend, detect_backend};
 use crate::state::{AgentState, StateStore};
 use crate::web::conversation;
-
-const LIMIT_REASON_CHARS: usize = 500;
-const PANE_TAIL_LINES: u16 = 40;
-const POLL: Duration = Duration::from_millis(200);
 
 #[derive(Args, Debug)]
 pub struct FailoverArgs {
@@ -60,7 +55,11 @@ pub fn run(args: FailoverArgs) -> Result<()> {
                 &pane,
                 &reason,
             )?;
-            println!("{}", failover::describe(&outcome));
+            println!(
+                "{} {pane}: {}",
+                failover::now().unwrap_or_default(),
+                failover::describe(&outcome)
+            );
             if let Outcome::Failed(why) = outcome {
                 bail!(why);
             }
@@ -70,7 +69,7 @@ pub fn run(args: FailoverArgs) -> Result<()> {
 }
 
 pub fn spawn(pane_id: &str, reason: &str) {
-    let reason: String = reason.chars().take(LIMIT_REASON_CHARS).collect();
+    let reason: String = reason.chars().take(FAILOVER_REASON_CHARS).collect();
     #[cfg(test)]
     {
         SPAWNED.with(|spawned| spawned.borrow_mut().push((pane_id.to_string(), reason)));
@@ -80,16 +79,57 @@ pub fn spawn(pane_id: &str, reason: &str) {
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
+        let log = crate::xdg::state_dir().and_then(|dir| open_log(&dir));
+        let (stdout, stderr) = match log.and_then(|file| Ok((file.try_clone()?, file))) {
+            Ok((out, err)) => (Stdio::from(out), Stdio::from(err)),
+            Err(_) => (Stdio::null(), Stdio::null()),
+        };
         let spawned = Command::new(exe)
             .args(["failover", "run", "--pane", pane_id, "--reason", &reason])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
             .spawn();
         if let Err(error) = spawned {
             tracing::warn!(pane_id, %error, "failed to start the failover");
         }
     }
+}
+
+fn free_branch(repo: &Path, proposed: &str) -> Result<String> {
+    for n in 1..100 {
+        let name = if n == 1 {
+            proposed.to_string()
+        } else {
+            format!("{proposed}-{n}")
+        };
+        if !branch_exists(repo, &name)? {
+            return Ok(name);
+        }
+    }
+    bail!("no free branch name for {proposed}")
+}
+
+fn branch_exists(repo: &Path, name: &str) -> Result<bool> {
+    let status = crate::git::unattended_git(Some(repo))?
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("refs/heads/{name}"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .context("Failed to run git rev-parse")?;
+    Ok(status.success())
+}
+
+pub fn open_log(state_dir: &Path) -> Result<fs::File> {
+    let dir = state_dir.join("failover");
+    fs::create_dir_all(&dir).with_context(|| format!("Failed to create {}", dir.display()))?;
+    let path = dir.join("failover.log");
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("Failed to open {}", path.display()))
 }
 
 #[cfg(test)]
@@ -136,7 +176,7 @@ impl RealEnv {
 
     fn pane_tail(&self, pane_id: &str) -> Option<String> {
         self.mux
-            .capture_pane(pane_id, PANE_TAIL_LINES)
+            .capture_pane(pane_id, self.config.failover.pane_tail_lines())
             .map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty())
     }
@@ -147,10 +187,11 @@ impl RealEnv {
             .branch
             .as_deref()
             .context("the old worker has no branch")?;
-        let branch = handoff
+        let proposed = handoff
             .branch
             .as_deref()
             .context("no branch for the new worker")?;
+        let branch = &free_branch(&subject.path, proposed)?;
         let exe = std::env::current_exe().context("Failed to locate the workmux binary")?;
         let added = Command::new(exe)
             .args([
@@ -296,6 +337,9 @@ fn move_in_flight(
     flight.model = launched.model.clone();
     flight.effort = launched.effort.clone();
     flight.death_counted = false;
+    flight.started_at = crate::command::foreman_store::now()?;
+    flight.restored_at = None;
+    flight.launched_cycle = record.cycle;
     foreman_policy::log(store, record, Action::Failover, Some(item), &reason)
 }
 
@@ -423,6 +467,7 @@ impl Env for RealEnv {
             codemaxxing: agent.codemaxxing || self.mux.pane_codemaxxing(pane_id),
             orchestrator: orchestrator.is_some(),
             item,
+            boot: self.mux.server_boot_id().ok().flatten(),
         }))
     }
 
@@ -433,7 +478,7 @@ impl Env for RealEnv {
         let cwd = std::env::current_dir().unwrap_or_else(|_| self.state_dir.clone());
         let input = serde_json::to_vec(request)?;
         let (stdout, mut stderr) = policy
-            .run(&cwd, &input, POLL, || false)?
+            .run(&cwd, &input, FAILOVER_ROUTE_POLL, || false)?
             .context("the route command was cancelled")?;
         failover::parse_route_answer(&stdout).map_err(|error| {
             anyhow!(

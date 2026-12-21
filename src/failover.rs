@@ -93,6 +93,10 @@ impl RouteAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     pub item: String,
+    pub chain: String,
+    pub hop: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
     pub from_pane: String,
     pub from_handle: String,
     pub from_path: PathBuf,
@@ -108,8 +112,26 @@ pub struct Link {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Escalation {
     pub pane: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
+    pub path: PathBuf,
     pub item: String,
+    pub chain: String,
     pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Claim {
+    pub pane: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Position {
+    pub chain: String,
+    pub item: String,
+    pub hops: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,42 +141,72 @@ pub struct Ledger {
     #[serde(default)]
     pub escalated: Vec<Escalation>,
     #[serde(default)]
-    pub claimed: Vec<String>,
+    pub claimed: Vec<Claim>,
 }
 
 impl Ledger {
-    pub fn handed_off_pane(&self, pane: &str) -> Option<&Link> {
-        self.links.iter().find(|link| link.from_pane == pane)
-    }
-
-    pub fn handed_off_path(&self, path: &Path) -> Option<&Link> {
-        self.links.iter().find(|link| link.from_path == path)
-    }
-
-    pub fn needs_human(&self, pane: &str) -> bool {
-        self.escalated.iter().any(|e| e.pane == pane)
-    }
-
-    pub fn item_of(&self, pane: &str, default: &str) -> String {
+    pub fn handed_off_pane(&self, pane: &str, boot: Option<&str>) -> Option<&Link> {
         self.links
             .iter()
-            .find(|link| link.to_pane == pane)
-            .map_or_else(|| default.to_string(), |link| link.item.clone())
+            .find(|link| link.from_pane == pane && link.boot.as_deref() == boot)
     }
 
-    pub fn failovers(&self, item: &str) -> u32 {
-        let hops = self.links.iter().filter(|link| link.item == item).count();
-        u32::try_from(hops).unwrap_or(u32::MAX)
+    pub fn handed_off_path(&self, path: &Path, boot: Option<&str>) -> Option<&Link> {
+        self.links
+            .iter()
+            .find(|link| link.from_path == path && link.boot.as_deref() == boot)
     }
 
-    pub fn exhausted_harnesses(&self, item: &str) -> Vec<String> {
-        let mut harnesses: Vec<String> = self
+    pub fn needs_human(&self, pane: &str, boot: Option<&str>) -> bool {
+        self.escalated
+            .iter()
+            .any(|e| e.pane == pane && e.boot.as_deref() == boot)
+    }
+
+    pub fn needs_human_at(&self, path: &Path, boot: Option<&str>) -> bool {
+        self.escalated
+            .iter()
+            .any(|e| e.path == path && e.boot.as_deref() == boot)
+    }
+
+    fn claimed(&self, pane: &str, boot: Option<&str>) -> bool {
+        self.claimed
+            .iter()
+            .any(|c| c.pane == pane && c.boot.as_deref() == boot)
+    }
+
+    pub fn position(&self, subject: &Subject, item: &str, at: &str) -> Position {
+        let boot = subject.boot.as_deref();
+        match self
             .links
             .iter()
-            .filter(|link| link.item == item)
+            .find(|link| link.to_pane == subject.pane_id && link.boot.as_deref() == boot)
+        {
+            Some(link) => Position {
+                chain: link.chain.clone(),
+                item: link.item.clone(),
+                hops: link.hop,
+            },
+            None => Position {
+                chain: format!("{item}@{}/{}@{at}", boot.unwrap_or("-"), subject.pane_id),
+                item: item.to_string(),
+                hops: 0,
+            },
+        }
+    }
+
+    pub fn exhausted_harnesses(&self, chain: &str) -> Vec<String> {
+        let mut harnesses: Vec<String> = Vec::new();
+        for harness in self
+            .links
+            .iter()
+            .filter(|link| link.chain == chain)
             .filter_map(|link| link.from_harness.clone())
-            .collect();
-        harnesses.dedup();
+        {
+            if !harnesses.contains(&harness) {
+                harnesses.push(harness);
+            }
+        }
         harnesses
     }
 }
@@ -205,6 +257,20 @@ impl LedgerStore {
     }
 }
 
+pub fn ledger_for_display(mux: &dyn crate::multiplexer::Multiplexer) -> (Ledger, Option<String>) {
+    let boot = mux.server_boot_id().ok().flatten();
+    let ledger = crate::xdg::state_dir().and_then(|dir| LedgerStore::at(&dir).read());
+    match ledger {
+        Ok(ledger) => (ledger, boot),
+        Err(error) => {
+            eprintln!(
+                "warning: failover state unreadable, handed-off workers are not shown: {error:#}"
+            );
+            (Ledger::default(), boot)
+        }
+    }
+}
+
 pub fn now() -> Result<String> {
     OffsetDateTime::now_utc()
         .replace_nanosecond(0)?
@@ -223,6 +289,7 @@ pub struct Subject {
     pub codemaxxing: bool,
     pub orchestrator: bool,
     pub item: Option<String>,
+    pub boot: Option<String>,
 }
 
 impl Subject {
@@ -299,12 +366,16 @@ pub fn run(
     let Some(default_item) = subject.default_item() else {
         return Ok(Outcome::Skipped("no item to carry over".to_string()));
     };
+    let boot = subject.boot.clone();
     let claimed = ledger.update(|l| {
-        let taken = l.handed_off_pane(pane_id).is_some()
-            || l.needs_human(pane_id)
-            || l.claimed.iter().any(|p| p == pane_id);
+        let taken = l.handed_off_pane(pane_id, boot.as_deref()).is_some()
+            || l.needs_human(pane_id, boot.as_deref())
+            || l.claimed(pane_id, boot.as_deref());
         if !taken {
-            l.claimed.push(pane_id.to_string());
+            l.claimed.push(Claim {
+                pane: pane_id.to_string(),
+                boot: boot.clone(),
+            });
         }
         !taken
     })?;
@@ -312,7 +383,10 @@ pub fn run(
         return Ok(Outcome::Skipped("already handled".to_string()));
     }
     let outcome = attempt(env, ledger, config, &subject, limit, &default_item);
-    ledger.update(|l| l.claimed.retain(|p| p != pane_id))?;
+    ledger.update(|l| {
+        l.claimed
+            .retain(|c| !(c.pane == pane_id && c.boot.as_deref() == boot.as_deref()));
+    })?;
     outcome
 }
 
@@ -325,14 +399,20 @@ fn attempt(
     default_item: &str,
 ) -> Result<Outcome> {
     let before = ledger.read()?;
-    let item = before.item_of(&subject.pane_id, default_item);
-    let done = before.failovers(&item);
+    let Position {
+        chain,
+        item,
+        hops: done,
+    } = before.position(subject, default_item, &now()?);
     if done >= config.max_failovers() {
-        return escalate(env, ledger, subject, &item, done);
+        return escalate(env, ledger, subject, &item, &chain, done);
     }
-    let mut skip = before.exhausted_harnesses(&item);
-    skip.extend(subject.harness.clone());
-    skip.dedup();
+    let mut skip = before.exhausted_harnesses(&chain);
+    if let Some(harness) = &subject.harness
+        && !skip.contains(harness)
+    {
+        skip.push(harness.clone());
+    }
     let request = RouteRequest {
         v: ROUTE_CONTRACT_VERSION,
         event: "failover",
@@ -371,6 +451,9 @@ fn attempt(
     };
     let link = Link {
         item,
+        chain,
+        hop: done + 1,
+        boot: subject.boot.clone(),
         from_pane: subject.pane_id.clone(),
         from_handle: subject.handle.clone(),
         from_path: subject.path.clone(),
@@ -399,11 +482,15 @@ fn escalate(
     ledger: &LedgerStore,
     subject: &Subject,
     item: &str,
+    chain: &str,
     failovers: u32,
 ) -> Result<Outcome> {
     let escalation = Escalation {
         pane: subject.pane_id.clone(),
+        boot: subject.boot.clone(),
+        path: subject.path.clone(),
         item: item.to_string(),
+        chain: chain.to_string(),
         at: now()?,
     };
     ledger.update(|l| l.escalated.push(escalation))?;

@@ -75,6 +75,7 @@ fn worker(pane: &str, harness: &str) -> Subject {
         codemaxxing: true,
         orchestrator: false,
         item: None,
+        boot: Some("boot-1".to_string()),
     }
 }
 
@@ -140,11 +141,11 @@ fn a_candidate_takes_over_and_both_are_linked() {
     assert!(prompt.contains("feat-x"));
     assert!(prompt.contains("/t/session.jsonl"));
     let ledger = ledger.read().unwrap();
-    let link = ledger.handed_off_pane("%1").unwrap();
+    let link = ledger.handed_off_pane("%1", Some("boot-1")).unwrap();
     assert_eq!(link.to_handle, "new-0");
     assert_eq!(
         ledger
-            .handed_off_path(&PathBuf::from("/w/feat-x"))
+            .handed_off_path(&PathBuf::from("/w/feat-x"), Some("boot-1"))
             .unwrap()
             .to_pane,
         "%new0"
@@ -222,7 +223,7 @@ fn after_the_maximum_failovers_a_human_is_pushed_once() {
     let again = run(&second, &ledger, &config, "%new0", "limit").unwrap();
     assert!(matches!(again, Outcome::Skipped(_)));
     assert_eq!(second.pushes.borrow().len(), 1);
-    assert!(ledger.read().unwrap().needs_human("%new0"));
+    assert!(ledger.read().unwrap().needs_human("%new0", Some("boot-1")));
 }
 
 #[test]
@@ -340,4 +341,86 @@ fn the_transcript_summary_is_bounded() {
     assert!(tail.len() <= 3);
     assert!(tail.iter().map(|line| line.chars().count()).sum::<usize>() <= 120);
     assert!(tail.last().unwrap().contains("message 19"));
+}
+
+#[test]
+fn a_pane_id_reused_after_a_server_restart_is_a_new_pane() {
+    let (_dir, ledger) = ledger();
+    let first = Fake::new(worker("%1", "claude"), candidate("codex"));
+    run(&first, &ledger, &on(), "%1", "limit").unwrap();
+
+    let mut reused = worker("%1", "claude");
+    reused.boot = Some("boot-2".to_string());
+    let env = Fake::new(reused, candidate("codex"));
+    let outcome = run(&env, &ledger, &on(), "%1", "limit").unwrap();
+
+    assert!(matches!(outcome, Outcome::FailedOver(_)));
+    assert_eq!(env.requests.borrow()[0].attempt, 1);
+    let read = ledger.read().unwrap();
+    assert!(read.handed_off_pane("%1", Some("boot-3")).is_none());
+    assert!(
+        read.handed_off_path(&PathBuf::from("/w/feat-x"), Some("boot-3"))
+            .is_none()
+    );
+}
+
+#[test]
+fn a_new_worker_on_a_reused_branch_starts_its_own_count() {
+    let (_dir, ledger) = ledger();
+    let config = FailoverConfig {
+        max_failovers: Some(1),
+        ..FailoverConfig::default()
+    };
+    let first = Fake::new(worker("%1", "claude"), candidate("codex"));
+    run(&first, &ledger, &config, "%1", "limit").unwrap();
+    let fresh = Fake::new(worker("%7", "claude"), candidate("codex"));
+    let outcome = run(&fresh, &ledger, &config, "%7", "limit").unwrap();
+    assert!(matches!(outcome, Outcome::FailedOver(_)));
+    assert!(fresh.pushes.borrow().is_empty());
+}
+
+#[test]
+fn an_escalated_worker_is_marked_at_its_path() {
+    let (_dir, ledger) = ledger();
+    let config = FailoverConfig {
+        max_failovers: Some(0),
+        ..FailoverConfig::default()
+    };
+    let env = Fake::new(worker("%1", "claude"), candidate("codex"));
+    run(&env, &ledger, &config, "%1", "limit").unwrap();
+    let read = ledger.read().unwrap();
+    assert!(read.needs_human_at(&PathBuf::from("/w/feat-x"), Some("boot-1")));
+    assert!(!read.needs_human_at(&PathBuf::from("/w/feat-x"), Some("boot-2")));
+}
+
+#[test]
+fn the_skip_list_names_each_harness_once() {
+    let (_dir, ledger) = ledger();
+    run(
+        &Fake::new(worker("%1", "claude"), candidate("codex")),
+        &ledger,
+        &on(),
+        "%1",
+        "limit",
+    )
+    .unwrap();
+    let back = Fake::new(worker("%new0", "codex"), candidate("claude"));
+    run(
+        &back,
+        &ledger,
+        &FailoverConfig {
+            max_failovers: Some(5),
+            ..FailoverConfig::default()
+        },
+        "%new0",
+        "limit",
+    )
+    .unwrap();
+    let third = Fake::new(worker("%new0", "claude"), candidate("gemini"));
+    let mut subject = third.subject.clone().unwrap();
+    subject.pane_id = "%new0".to_string();
+    let read = ledger.read().unwrap();
+    let position = read.position(&subject, "feat-x", "t");
+    let skip = read.exhausted_harnesses(&position.chain);
+    assert_eq!(skip, vec!["claude".to_string(), "codex".to_string()]);
 }

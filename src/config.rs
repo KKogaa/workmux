@@ -71,6 +71,9 @@ pub const DEFAULT_FAILOVER_ROUTE_TIMEOUT_SECS: u64 = 60;
 pub const DEFAULT_FAILOVER_MAX_FAILOVERS: u32 = 2;
 pub const DEFAULT_FAILOVER_TRANSCRIPT_MESSAGES: usize = 12;
 pub const DEFAULT_FAILOVER_TRANSCRIPT_CHARS: usize = 4000;
+pub const DEFAULT_FAILOVER_PANE_TAIL_LINES: u16 = 40;
+pub const FAILOVER_REASON_CHARS: usize = 500;
+pub const FAILOVER_ROUTE_POLL: std::time::Duration = std::time::Duration::from_millis(200);
 
 #[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
 pub struct FailoverConfig {
@@ -95,6 +98,9 @@ pub struct FailoverConfig {
 
     #[serde(default)]
     pub transcript_chars: Option<usize>,
+
+    #[serde(default)]
+    pub pane_tail_lines: Option<u16>,
 }
 
 impl FailoverConfig {
@@ -127,6 +133,11 @@ impl FailoverConfig {
     pub fn transcript_chars(&self) -> usize {
         self.transcript_chars
             .unwrap_or(DEFAULT_FAILOVER_TRANSCRIPT_CHARS)
+    }
+
+    pub fn pane_tail_lines(&self) -> u16 {
+        self.pane_tail_lines
+            .unwrap_or(DEFAULT_FAILOVER_PANE_TAIL_LINES)
     }
 }
 
@@ -5436,6 +5447,7 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   max_failovers: 2         # per item; then one ntfy push and a human takes over
 #   transcript_messages: 12  # bounded transcript summary in the handoff prompt
 #   transcript_chars: 4000
+#   pane_tail_lines: 40      # last report from the pane when there is no transcript
 
 # Shared settings for approval and usage-limit message matching.
 # turn_end:

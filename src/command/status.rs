@@ -249,23 +249,21 @@ fn status_entry(
     }
 }
 
-fn mark_failovers(entries: &mut [StatusEntry]) {
-    let Ok(state_dir) = crate::xdg::state_dir() else {
+fn mark_failovers(entries: &mut [StatusEntry], mux: &dyn crate::multiplexer::Multiplexer) {
+    if entries.is_empty() {
         return;
-    };
-    let Ok(ledger) = crate::failover::LedgerStore::at(&state_dir).read() else {
-        return;
-    };
-    apply_ledger(entries, &ledger);
+    }
+    let (ledger, boot) = crate::failover::ledger_for_display(mux);
+    apply_ledger(entries, &ledger, boot.as_deref());
 }
 
-fn apply_ledger(entries: &mut [StatusEntry], ledger: &crate::failover::Ledger) {
+fn apply_ledger(entries: &mut [StatusEntry], ledger: &crate::failover::Ledger, boot: Option<&str>) {
     for entry in entries {
-        if let Some(link) = ledger.handed_off_pane(&entry.pane_id) {
+        if let Some(link) = ledger.handed_off_pane(&entry.pane_id, boot) {
             entry.status = crate::failover::HANDED_OFF.to_string();
             entry.handed_off_to = Some(link.to_handle.clone());
             entry.detail = None;
-        } else if ledger.needs_human(&entry.pane_id) {
+        } else if ledger.needs_human(&entry.pane_id, boot) {
             entry.needs_human = true;
         }
     }
@@ -548,7 +546,7 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
         }
     }
 
-    mark_failovers(&mut entries);
+    mark_failovers(&mut entries, mux.as_ref());
     entries.extend(remote_entries(
         &config,
         &remote_records,
@@ -794,6 +792,9 @@ mod tests {
         let ledger = crate::failover::Ledger {
             links: vec![crate::failover::Link {
                 item: "feat-x".to_string(),
+                chain: "c".to_string(),
+                hop: 1,
+                boot: Some("b".to_string()),
                 from_pane: "%1".to_string(),
                 from_handle: "feat-x".to_string(),
                 from_path: PathBuf::from("/w/feat-x"),
@@ -812,7 +813,12 @@ mod tests {
         let mut other = entry("/p");
         other.pane_id = "%9".to_string();
         let mut entries = [handed, other];
-        apply_ledger(&mut entries, &ledger);
+        apply_ledger(&mut entries, &ledger, Some("b"));
+        assert_eq!(entries[0].status, "handed-off");
+        let mut after_restart = [entry("/p")];
+        after_restart[0].pane_id = "%1".to_string();
+        apply_ledger(&mut after_restart, &ledger, Some("other"));
+        assert_ne!(after_restart[0].status, "handed-off");
         let json = serde_json::to_value(&entries[0]).unwrap();
         assert_eq!(json["status"], "handed-off");
         assert_eq!(json["handed_off_to"], "feat-x-2");

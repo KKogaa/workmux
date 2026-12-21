@@ -13,6 +13,7 @@ failover:
   max_failovers: 2         # per item; then one ntfy push and a human takes over
   transcript_messages: 12  # last messages of the old session put in the handoff prompt
   transcript_chars: 4000
+  pane_tail_lines: 40      # last report taken from the pane when there is no transcript
 ```
 
 The status hook starts `workmux failover run --pane <id> --reason <text>` in the background. Nothing polls.
@@ -61,4 +62,6 @@ The old pane shows as `handed-off` in `workmux status` and `workmux list --json`
 
 ## State
 
-`<state dir>/failover/ledger.json` links each old pane to the one that replaced it, and records the escalations.
+`<state dir>/failover/ledger.json` links each old pane to the one that replaced it, and records the escalations. Entries are keyed by the multiplexer server's start id, so a pane id or worktree path reused after a server restart is not mistaken for a handed-off one, and a new worker on a reused branch starts its own count. If the ledger cannot be read, `status` and `list` print a warning.
+
+The background run appends what it did, or why it failed, to `<state dir>/failover/failover.log`. If an attempt fails after it created the new branch, the next attempt picks `<branch>-2`, `-3` and so on.

@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use tempfile::TempDir;
 
@@ -158,6 +159,8 @@ fn the_in_flight_entry_moves_to_the_new_orchestrator_and_the_log_says_failover()
     assert_eq!(flight.model.as_deref(), Some("gpt"));
     assert_eq!(flight.effort.as_deref(), Some("high"));
     assert_eq!(flight.orchestrator_id.as_deref(), Some("orch-id"));
+    assert_eq!(flight.launched_cycle, record.cycle);
+    assert!(flight.restored_at.is_none());
     assert!(!flight.death_counted);
     let last = record.last_decision.unwrap();
     assert_eq!(last.action, Action::Failover);
@@ -189,7 +192,7 @@ fn a_route_answer_without_a_candidate_is_not_an_error_for_the_route_command_runn
     );
     let dir = tempfile::tempdir().unwrap();
     let (stdout, _) = policy
-        .run(dir.path(), b"{}", POLL, || false)
+        .run(dir.path(), b"{}", FAILOVER_ROUTE_POLL, || false)
         .unwrap()
         .unwrap();
     assert!(
@@ -198,4 +201,20 @@ fn a_route_answer_without_a_candidate_is_not_an_error_for_the_route_command_runn
             .candidate
             .is_none()
     );
+}
+
+#[test]
+fn a_branch_left_by_a_failed_attempt_is_not_reused() {
+    let (_dir, old, _new) = repo_with_two_trees();
+    assert_eq!(free_branch(&old, "fresh").unwrap(), "fresh");
+    assert_eq!(free_branch(&old, "next").unwrap(), "next-2");
+    git(&old, &["branch", "next-2"]);
+    assert_eq!(free_branch(&old, "next").unwrap(), "next-3");
+}
+
+#[test]
+fn the_failover_log_is_appended_under_the_state_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    open_log(dir.path()).unwrap();
+    assert!(dir.path().join("failover/failover.log").exists());
 }

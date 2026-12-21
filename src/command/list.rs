@@ -357,17 +357,14 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
     }
 
     if json {
-        let ledger = crate::xdg::state_dir()
-            .ok()
-            .and_then(|dir| crate::failover::LedgerStore::at(&dir).read().ok())
-            .unwrap_or_default();
+        let (ledger, boot) = crate::failover::ledger_for_display(mux.as_ref());
         let entries: Vec<JsonWorktree> = worktrees
             .into_iter()
             .map(|entry| {
                 let wt = entry.worktree;
-                let link = ledger.handed_off_path(&wt.path);
+                let link = ledger.handed_off_path(&wt.path, boot.as_deref());
                 let needs_human =
-                    link.is_none() && ledger.escalated.iter().any(|e| e.item == wt.branch);
+                    link.is_none() && ledger.needs_human_at(&wt.path, boot.as_deref());
                 JsonWorktree {
                     project: entry.project,
                     project_path: entry.project_path.to_string_lossy().into_owned(),
