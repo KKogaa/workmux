@@ -746,6 +746,7 @@ const scheduleEventReconnect = () => {
 async function flushEventTopics() {
   state.sseFlushTimer = 0;
   if (!state.paired) return;
+  const generation = state.generation;
   const topics = new Set(state.sseTopics);
   state.sseTopics.clear();
   if (topics.has("resync")) return poll();
@@ -754,6 +755,7 @@ async function flushEventTopics() {
     if (pane) {
       if (topics.has("agent-status") || topics.has("pane-lifecycle") || topics.has("git-pr")) {
         await refreshDetail(pane);
+        if (generation !== state.generation || !state.paired) return;
         show("detail");
         setOffline("");
         setPill("live", "live");
@@ -769,10 +771,12 @@ async function flushEventTopics() {
     }
     if (tasks.length) {
       await Promise.all(tasks);
+      if (generation !== state.generation || !state.paired) return;
       show("list");
       setPill("live", "live");
     }
   } catch (error) {
+    if (generation !== state.generation || !state.paired) return;
     if (error instanceof Unpaired) return unpair();
     const link = error instanceof Gone ? "live" : "offline";
     setPill(link, link);
@@ -796,7 +800,7 @@ const connectEvents = () => {
   source.onopen = () => {
     state.sseConnected = true;
     state.sseRetryMs = SSE_RETRY_MIN_MS;
-    schedulePoll();
+    poll();
   };
   for (const topic of ["agent-status", "pane-lifecycle", "foreman", "git-pr", "resync"]) {
     source.addEventListener(topic, () => onBusEvent(topic));

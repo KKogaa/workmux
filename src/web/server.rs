@@ -1497,7 +1497,10 @@ mod tests {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 1024];
         let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
+        for _ in 0..64 {
+            if Instant::now() >= deadline {
+                break;
+            }
             match stream.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -1636,16 +1639,18 @@ mod tests {
 
         drop(first);
         let deadline = Instant::now() + Duration::from_secs(5);
-        let mut reopened = None;
-        while Instant::now() < deadline {
+        let reopened = (0..64).find_map(|_| {
+            if Instant::now() >= deadline {
+                return None;
+            }
             let mut candidate = open_sse(&server);
             let head = read_until_contains(&mut candidate, "\r\n\r\n");
             if status(&head) == "200" {
-                reopened = Some(candidate);
-                break;
+                return Some(candidate);
             }
             std::thread::sleep(Duration::from_millis(100));
-        }
+            None
+        });
         assert!(reopened.is_some(), "slot was not released after disconnect");
 
         drop(reopened);
