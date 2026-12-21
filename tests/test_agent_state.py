@@ -886,6 +886,124 @@ def test_persistence_combines_tmux_pane_and_boot_queries(
 
 
 @pytest.mark.tmux_only
+@pytest.mark.parametrize("command", ["register-agent", "set-window-status done"])
+def test_persistence_does_not_retry_on_unrelated_pane_write(
+    mux_server: TmuxEnvironment,
+    workmux_exe_path: Path,
+    mux_repo_path: Path,
+    command: str,
+):
+    """An unrelated pane advancing global revision must not trigger a retry."""
+    env = mux_server
+    agent = start_active_agent(
+        env,
+        workmux_exe_path,
+        mux_repo_path,
+        "feature-unrelated-pane-write",
+        status="working",
+    )
+    state_file = list_agent_state_files(env)[0]
+    initial = read_agent_state(state_file)
+    pane_id = initial["pane_key"]["pane_id"]
+    other_pane = env.tmux(
+        ["new-session", "-d", "-s", "unrelated-writer", "-P", "-F", "#{pane_id}"]
+    ).stdout.strip()
+    real_tmux = shutil.which("tmux", path=os.environ.get("PATH", ""))
+    assert real_tmux is not None
+    wrapper_dir = env.tmp_path / "unrelated-pane-bin"
+    wrapper_dir.mkdir()
+    captured = env.tmp_path / "unrelated-captured"
+    release = env.tmp_path / "unrelated-release"
+    calls = env.tmp_path / "unrelated-calls"
+    env.install_script(
+        wrapper_dir / "tmux",
+        f"#!{sys.executable}\n"
+        "import os, subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "if any('#{start_time}:#{pid}' in arg and '#{pane_pid}' in arg for arg in args):\n"
+        f"    captured, release = Path({str(captured)!r}), Path({str(release)!r})\n"
+        "    first = os.environ.get('HOLD_SNAPSHOT') == '1' and not captured.exists()\n"
+        f"    result = subprocess.run([{real_tmux!r}, *args], capture_output=True)\n"
+        f"    with open({str(calls)!r}, 'a') as log:\n"
+        "        log.write(('held' if first else 'fresh') + '\\n')\n"
+        "    if first:\n"
+        "        captured.touch()\n"
+        "        deadline = time.monotonic() + 20\n"
+        "        while not release.exists():\n"
+        "            if time.monotonic() > deadline: sys.exit(2)\n"
+        "            time.sleep(0.01)\n"
+        "    sys.stdout.buffer.write(result.stdout)\n"
+        "    sys.exit(result.returncode)\n"
+        f"os.execv({real_tmux!r}, [{real_tmux!r}, *args])\n",
+    )
+    target_env = {
+        **env.env,
+        "WORKMUX_STATUS_BACKEND": "tmux",
+        "WORKMUX_STATUS_INSTANCE": str(env.socket_path),
+        "WORKMUX_STATUS_PANE_ID": pane_id,
+        "PATH": f"{wrapper_dir}:{env.env['PATH']}",
+        "HOLD_SNAPSHOT": "1",
+    }
+    child = subprocess.Popen(
+        [str(workmux_exe_path), *command.split()],
+        cwd=agent.worktree,
+        env=target_env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert child.stdin is not None
+    child.stdin.write("{}")
+    child.stdin.close()
+    child.stdin = None
+    try:
+        assert poll_until(captured.exists, timeout=5), child.poll()
+        revision_path = (
+            Path(env.env["XDG_STATE_HOME"]) / "workmux" / "agent-state.revision"
+        )
+        revision_before = int(revision_path.read_text())
+        other = subprocess.run(
+            [str(workmux_exe_path), "set-window-status", "working"],
+            cwd=agent.worktree,
+            env={
+                **target_env,
+                "HOLD_SNAPSHOT": "0",
+                "WORKMUX_STATUS_PANE_ID": other_pane,
+            },
+            input="{}",
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        assert other.returncode == 0, other.stderr
+        assert int(revision_path.read_text()) > revision_before
+        release.touch()
+        stdout, stderr = child.communicate(timeout=10)
+        assert child.returncode == 0, (stdout, stderr)
+        # Only the held write on pane_id and the single unrelated write run.
+        assert calls.read_text().splitlines() == ["held", "fresh"]
+        states = {
+            state["pane_key"]["pane_id"]: state
+            for state in (
+                read_agent_state(path) for path in list_agent_state_files(env)
+            )
+        }
+        assert set(states) == {pane_id, other_pane}
+        assert states[other_pane]["status"] == "working"
+        expected_status = None if command == "register-agent" else "done"
+        assert states[pane_id]["status"] == expected_status
+    finally:
+        release.touch()
+        try:
+            child.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate(timeout=5)
+
+
+@pytest.mark.tmux_only
 @pytest.mark.parametrize("command", ["register-agent", "set-window-status working"])
 def test_persistence_stops_after_repeated_snapshot_conflicts(
     mux_server: TmuxEnvironment,
