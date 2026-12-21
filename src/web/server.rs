@@ -1,6 +1,9 @@
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::collections::HashMap;
+use std::io::Write;
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use percent_encoding::percent_decode_str;
@@ -17,6 +20,14 @@ use super::pr::PrSource;
 use super::settings::WebConfig;
 use super::start::{StartError, StartRequest};
 use crate::agent_error::{self, AgentErrorKind};
+use crate::events::{EventEnvelope, SubscriptionItem, Topic, subscribe};
+
+const SSE_TOPICS: &[Topic] = &[
+    Topic::AgentStatus,
+    Topic::PaneLifecycle,
+    Topic::Foreman,
+    Topic::GitPr,
+];
 
 pub struct App {
     pub token: SessionToken,
@@ -25,6 +36,7 @@ pub struct App {
     pub state_dir: PathBuf,
     pub titles: Box<dyn TitleSource>,
     pub prs: Box<dyn PrSource>,
+    pub event_instance: Option<String>,
 }
 
 pub fn bind(port: u16) -> Result<TcpListener> {
@@ -39,8 +51,9 @@ pub fn local_port(listener: &TcpListener) -> Result<u16> {
 pub fn spawn(listener: TcpListener, app: Arc<App>) {
     std::thread::spawn(move || {
         let open = Arc::new(());
+        let sse_open = Arc::new(AtomicUsize::new(0));
         listener.incoming().for_each(|accepted| match accepted {
-            Ok(stream) => dispatch(stream, &app, &open),
+            Ok(stream) => dispatch(stream, &app, &open, &sse_open),
             Err(error) => {
                 tracing::warn!(%error, "web: failed to accept a connection");
                 std::thread::sleep(app.settings.request_timeout());
@@ -49,33 +62,155 @@ pub fn spawn(listener: TcpListener, app: Arc<App>) {
     });
 }
 
-fn dispatch(stream: TcpStream, app: &Arc<App>, open: &Arc<()>) {
+fn dispatch(stream: TcpStream, app: &Arc<App>, open: &Arc<()>, sse_open: &Arc<AtomicUsize>) {
     if Arc::strong_count(open) > app.settings.max_connections() {
         return;
     }
-    let (app, slot) = (app.clone(), open.clone());
+    let (app, slot, sse_open) = (app.clone(), open.clone(), sse_open.clone());
     std::thread::spawn(move || {
-        handle(&app, &stream);
+        handle(&app, &stream, &sse_open);
         drop(slot);
     });
 }
 
-fn handle(app: &App, stream: &TcpStream) {
-    let reply = match http::read_request(stream, &app.settings) {
-        Ok(request) => route(app, &request),
-        Err(Rejected::Malformed) => failure(400, "malformed request"),
-        Err(Rejected::TooLarge) => failure(413, "request too large"),
+fn handle(app: &App, stream: &TcpStream, sse_open: &Arc<AtomicUsize>) {
+    let request = match http::read_request(stream, &app.settings) {
+        Ok(request) => request,
+        Err(Rejected::Malformed) => {
+            send_reply(stream, failure(400, "malformed request"), &app.settings);
+            return;
+        }
+        Err(Rejected::TooLarge) => {
+            send_reply(stream, failure(413, "request too large"), &app.settings);
+            return;
+        }
         Err(Rejected::Gone(error)) => {
             tracing::debug!(%error, "web: no request");
             return;
         }
     };
+    let (path, _) = request.url.split_once('?').unwrap_or((&request.url, ""));
+    if request.method == "GET" && path == "/api/events" {
+        if !is_authorized(app, &request) {
+            send_reply(
+                stream,
+                failure(401, "missing or invalid token"),
+                &app.settings,
+            );
+        } else {
+            stream_events(app, stream, sse_open);
+        }
+        return;
+    }
+    let reply = route(app, &request);
+    send_reply(stream, reply, &app.settings);
+}
+
+fn send_reply(stream: &TcpStream, reply: Reply, settings: &WebConfig) {
     let reply = reply
         .with_header("X-Content-Type-Options", "nosniff")
         .with_header("Referrer-Policy", "no-referrer");
-    if let Err(error) = http::respond(stream, reply, &app.settings) {
+    if let Err(error) = http::respond(stream, reply, settings) {
         tracing::debug!(%error, "web: client went away");
     }
+}
+
+struct SseSlot<'a> {
+    counter: &'a AtomicUsize,
+}
+
+impl<'a> SseSlot<'a> {
+    fn try_acquire(counter: &'a AtomicUsize, limit: usize) -> Option<Self> {
+        counter
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |current| {
+                (current < limit).then_some(current + 1)
+            })
+            .ok()
+            .map(|_| Self { counter })
+    }
+}
+
+impl Drop for SseSlot<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn format_sse_event(event: &EventEnvelope) -> Option<String> {
+    let data = serde_json::to_string(event).ok()?;
+    Some(format!(
+        "id: {}\nevent: {}\ndata: {data}\n\n",
+        event.seq,
+        event.topic.as_str()
+    ))
+}
+
+fn format_sse_resync(topic: Topic, earliest_seq: u64) -> String {
+    format!(
+        "event: resync\ndata: {{\"topic\":\"{}\",\"earliest_seq\":{earliest_seq}}}\n\n",
+        topic.as_str()
+    )
+}
+
+fn stream_events(app: &App, mut stream: &TcpStream, sse_open: &AtomicUsize) {
+    let Some(_slot) = SseSlot::try_acquire(sse_open, app.settings.sse_max_clients()) else {
+        send_reply(
+            stream,
+            failure(503, "too many event stream clients"),
+            &app.settings,
+        );
+        return;
+    };
+    let Some(instance_id) = app.event_instance.as_deref() else {
+        send_reply(
+            stream,
+            failure(503, "event broker unavailable"),
+            &app.settings,
+        );
+        return;
+    };
+    let Ok(mut sub) = subscribe(instance_id, SSE_TOPICS, &HashMap::new()) else {
+        send_reply(
+            stream,
+            failure(503, "event broker unavailable"),
+            &app.settings,
+        );
+        return;
+    };
+    let _ = stream.set_write_timeout(Some(app.settings.request_timeout()));
+    let head = concat!(
+        "HTTP/1.1 200 OK\r\n",
+        "Content-Type: text/event-stream\r\n",
+        "Cache-Control: no-cache\r\n",
+        "Connection: close\r\n",
+        "X-Accel-Buffering: no\r\n",
+        "X-Content-Type-Options: nosniff\r\n",
+        "Referrer-Policy: no-referrer\r\n",
+        "\r\n",
+        ": connected\n\n"
+    );
+    if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
+        return;
+    }
+    let heartbeat = app.settings.sse_heartbeat();
+    loop {
+        let frame = match sub.recv_timeout(heartbeat) {
+            SubscriptionItem::Event(event) => match format_sse_event(&event) {
+                Some(frame) => frame,
+                None => continue,
+            },
+            SubscriptionItem::ResyncRequired {
+                topic,
+                earliest_seq,
+            } => format_sse_resync(topic, earliest_seq),
+            SubscriptionItem::Timeout => ": keepalive\n\n".to_string(),
+            SubscriptionItem::Disconnected => break,
+        };
+        if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
+            break;
+        }
+    }
+    let _ = stream.shutdown(Shutdown::Write);
 }
 
 fn route(app: &App, request: &Request) -> Reply {
@@ -590,6 +725,18 @@ mod tests {
         }
 
         fn build(settings: WebConfig, rows: Vec<crate::command::foreman_overview::Row>) -> Self {
+            Self::build_with_events(settings, rows, None)
+        }
+
+        fn with_events(settings: WebConfig, event_instance: Option<String>) -> Self {
+            Self::build_with_events(settings, Vec::new(), event_instance)
+        }
+
+        fn build_with_events(
+            settings: WebConfig,
+            rows: Vec<crate::command::foreman_overview::Row>,
+            event_instance: Option<String>,
+        ) -> Self {
             let listener = bind(0).unwrap();
             let token = SessionToken::generate().unwrap();
             let agents = FakeAgents {
@@ -611,6 +758,7 @@ mod tests {
                 state_dir: state_path,
                 titles: Box::new(NoTitles),
                 prs: Box::new(NoPrs),
+                event_instance,
             };
             spawn(listener, Arc::new(app));
             running
@@ -743,7 +891,12 @@ mod tests {
     #[test]
     fn every_api_route_requires_the_token() {
         let server = Running::start();
-        for path in ["/api/agents", "/api/agents/%2542/output", "/api/other"] {
+        for path in [
+            "/api/agents",
+            "/api/agents/%2542/output",
+            "/api/events",
+            "/api/other",
+        ] {
             let reply = server.send("GET", path, "Authorization: Bearer wrong\r\n", "");
 
             assert_eq!(status(&reply), "401", "{path}");
@@ -1324,5 +1477,178 @@ mod tests {
             assert_eq!(status(&reply), "403", "{foreign}");
         }
         assert!(inputs.lock().unwrap().is_empty());
+    }
+
+    fn open_sse(server: &Running) -> TcpStream {
+        let mut stream = server.connect();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        write!(
+            stream,
+            "GET /api/events HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\n\r\n",
+            server.token
+        )
+        .unwrap();
+        stream
+    }
+
+    fn read_until_contains(stream: &mut TcpStream, needle: &str) -> String {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf);
+                    if text.contains(needle) {
+                        return text.into_owned();
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break;
+                }
+                Err(error) => panic!("unexpected read error: {error}"),
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    #[test]
+    fn events_returns_503_when_no_broker_is_available() {
+        let server = Running::with_events(WebConfig::default(), None);
+        assert_eq!(status(&server.get("/api/events")), "503");
+
+        let missing = Running::with_events(
+            WebConfig::default(),
+            Some("workmux-sse-missing-broker-test".to_string()),
+        );
+        assert_eq!(status(&missing.get("/api/events")), "503");
+    }
+
+    #[test]
+    fn events_streams_subscribed_topics_and_heartbeats() {
+        let log_dir = TempDir::new().unwrap();
+        let instance_id = format!(
+            "workmux-sse-stream-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        );
+        let sock_path = crate::events::socket_path(&instance_id);
+        let _ = std::fs::remove_file(&sock_path);
+        let broker = crate::events::EventBroker::bind(
+            &sock_path,
+            log_dir.path(),
+            crate::events::DEFAULT_MAX_LOG_BYTES,
+        )
+        .unwrap();
+        let server = Running::with_events(
+            WebConfig {
+                sse_heartbeat_secs: Some(1),
+                ..WebConfig::default()
+            },
+            Some(instance_id),
+        );
+
+        let mut stream = open_sse(&server);
+        let head = read_until_contains(&mut stream, ": connected\n\n");
+        assert_eq!(status(&head), "200", "{head}");
+        assert!(
+            header_value(&head, "Content-Type").starts_with("text/event-stream"),
+            "{head}"
+        );
+
+        broker.publish(crate::events::EventEnvelope::new(
+            crate::events::Topic::CostsRuns,
+            "run",
+            None,
+            serde_json::json!({"ignored": true}),
+        ));
+        broker.publish(crate::events::EventEnvelope::new(
+            crate::events::Topic::Foreman,
+            "decision",
+            None,
+            serde_json::json!({"state": "running"}),
+        ));
+        broker.publish(crate::events::EventEnvelope::new(
+            crate::events::Topic::AgentStatus,
+            "status-changed",
+            None,
+            serde_json::json!({"status": "working"}),
+        ));
+
+        let received = read_until_contains(&mut stream, "event: agent-status\n");
+        assert!(received.contains("event: foreman\n"), "{received}");
+        assert!(received.contains("event: agent-status\n"), "{received}");
+        assert!(received.contains("data: {"), "{received}");
+        assert!(!received.contains("event: costs-runs\n"), "{received}");
+
+        let heartbeat = read_until_contains(&mut stream, ": keepalive\n\n");
+        assert!(heartbeat.contains(": keepalive\n\n"), "{heartbeat}");
+
+        drop(stream);
+        drop(broker);
+    }
+
+    #[test]
+    fn events_enforces_bounded_concurrent_client_limit() {
+        let log_dir = TempDir::new().unwrap();
+        let instance_id = format!(
+            "workmux-sse-limit-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        );
+        let sock_path = crate::events::socket_path(&instance_id);
+        let _ = std::fs::remove_file(&sock_path);
+        let _broker = crate::events::EventBroker::bind(
+            &sock_path,
+            log_dir.path(),
+            crate::events::DEFAULT_MAX_LOG_BYTES,
+        )
+        .unwrap();
+        let server = Running::with_events(
+            WebConfig {
+                sse_max_clients: Some(2),
+                sse_heartbeat_secs: Some(1),
+                ..WebConfig::default()
+            },
+            Some(instance_id),
+        );
+
+        let mut first = open_sse(&server);
+        assert_eq!(
+            status(&read_until_contains(&mut first, ": connected\n\n")),
+            "200"
+        );
+        let mut second = open_sse(&server);
+        assert_eq!(
+            status(&read_until_contains(&mut second, ": connected\n\n")),
+            "200"
+        );
+        assert_eq!(status(&server.get("/api/events")), "503");
+
+        drop(first);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut reopened = None;
+        while Instant::now() < deadline {
+            let mut candidate = open_sse(&server);
+            let head = read_until_contains(&mut candidate, "\r\n\r\n");
+            if status(&head) == "200" {
+                reopened = Some(candidate);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(reopened.is_some(), "slot was not released after disconnect");
+
+        drop(reopened);
+        drop(second);
     }
 }

@@ -3,6 +3,10 @@ import { renderMarkdown } from "/markdown.js";
 const LIST_MS = 2000;
 const DETAIL_MS = 1500;
 const HIDDEN_MS = 10000;
+const RECONCILE_MS = 30000;
+const SSE_RETRY_MIN_MS = 1000;
+const SSE_RETRY_MAX_MS = 30000;
+const SSE_COALESCE_MS = 50;
 
 const NEAR_BOTTOM_PX = 24;
 const KEYBOARD_PX = 120;
@@ -22,6 +26,12 @@ const state = {
   paired: true,
   timer: 0,
   generation: 0,
+  sse: null,
+  sseConnected: false,
+  sseRetryMs: SSE_RETRY_MIN_MS,
+  sseRetryTimer: 0,
+  sseFlushTimer: 0,
+  sseTopics: new Set(),
   list: null,
   listAt: 0,
   etags: new Map(),
@@ -690,8 +700,120 @@ const fitViewport = () => {
   stream.keepBottom();
 };
 
+const pollInterval = (pane) => {
+  if (document.hidden) return state.sseConnected ? RECONCILE_MS : HIDDEN_MS;
+  if (pane) return DETAIL_MS;
+  return state.sseConnected ? RECONCILE_MS : LIST_MS;
+};
+
+const schedulePoll = () => {
+  clearTimeout(state.timer);
+  if (!state.paired) return;
+  state.timer = setTimeout(poll, pollInterval(paneFromHash()));
+};
+
+const clearEventTimers = () => {
+  clearTimeout(state.sseRetryTimer);
+  state.sseRetryTimer = 0;
+  clearTimeout(state.sseFlushTimer);
+  state.sseFlushTimer = 0;
+  state.sseTopics.clear();
+};
+
+const disconnectEvents = () => {
+  if (state.sse) {
+    state.sse.onopen = null;
+    state.sse.onerror = null;
+    state.sse.close();
+    state.sse = null;
+  }
+  state.sseConnected = false;
+  clearTimeout(state.sseFlushTimer);
+  state.sseFlushTimer = 0;
+  state.sseTopics.clear();
+};
+
+const scheduleEventReconnect = () => {
+  if (!state.paired || state.sseRetryTimer) return;
+  const delay = state.sseRetryMs;
+  state.sseRetryMs = Math.min(state.sseRetryMs * 2, SSE_RETRY_MAX_MS);
+  state.sseRetryTimer = setTimeout(() => {
+    state.sseRetryTimer = 0;
+    connectEvents();
+  }, delay);
+};
+
+async function flushEventTopics() {
+  state.sseFlushTimer = 0;
+  if (!state.paired) return;
+  const topics = new Set(state.sseTopics);
+  state.sseTopics.clear();
+  if (topics.has("resync")) return poll();
+  const pane = paneFromHash();
+  try {
+    if (pane) {
+      if (topics.has("agent-status") || topics.has("pane-lifecycle") || topics.has("git-pr")) {
+        await refreshDetail(pane);
+        show("detail");
+        setOffline("");
+        setPill("live", "live");
+      }
+      return;
+    }
+    const tasks = [];
+    if (topics.has("agent-status") || topics.has("pane-lifecycle") || topics.has("git-pr")) {
+      tasks.push(refreshList());
+    }
+    if (topics.has("foreman") || topics.has("git-pr")) {
+      tasks.push(refreshForeman());
+    }
+    if (tasks.length) {
+      await Promise.all(tasks);
+      show("list");
+      setPill("live", "live");
+    }
+  } catch (error) {
+    if (error instanceof Unpaired) return unpair();
+    const link = error instanceof Gone ? "live" : "offline";
+    setPill(link, link);
+    if (pane) setOffline(error instanceof Gone ? error.message : `Server unreachable: ${error.message}`);
+  }
+}
+
+const onBusEvent = (topic) => {
+  state.sseTopics.add(topic);
+  if (!state.sseFlushTimer) {
+    state.sseFlushTimer = setTimeout(flushEventTopics, SSE_COALESCE_MS);
+  }
+};
+
+const connectEvents = () => {
+  if (!state.paired || state.sse || typeof EventSource === "undefined") return;
+  clearTimeout(state.sseRetryTimer);
+  state.sseRetryTimer = 0;
+  const source = new EventSource("/api/events");
+  state.sse = source;
+  source.onopen = () => {
+    state.sseConnected = true;
+    state.sseRetryMs = SSE_RETRY_MIN_MS;
+    schedulePoll();
+  };
+  for (const topic of ["agent-status", "pane-lifecycle", "foreman", "git-pr", "resync"]) {
+    source.addEventListener(topic, () => onBusEvent(topic));
+  }
+  source.onerror = () => {
+    disconnectEvents();
+    schedulePoll();
+    scheduleEventReconnect();
+  };
+};
+
 const unpair = () => {
   state.paired = false;
+  clearTimeout(state.timer);
+  disconnectEvents();
+  clearEventTimers();
+  state.sseRetryMs = SSE_RETRY_MIN_MS;
   state.etags.clear();
   show("pair");
   setPill("unpaired", "offline");
@@ -716,8 +838,7 @@ async function poll() {
     show(pane ? "detail" : "list");
     if (pane) setOffline(error instanceof Gone ? error.message : `Server unreachable: ${error.message}`);
   }
-  const interval = document.hidden ? HIDDEN_MS : pane ? DETAIL_MS : LIST_MS;
-  state.timer = setTimeout(poll, interval);
+  state.timer = setTimeout(poll, pollInterval(pane));
 }
 
 const openViewFresh = () => {
@@ -738,6 +859,7 @@ const openViewFresh = () => {
     state.draftPane = pane;
   }
   enableActions();
+  connectEvents();
   poll();
 };
 
