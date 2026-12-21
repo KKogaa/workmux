@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
 
 use anyhow::Context as _;
 
@@ -227,7 +226,8 @@ fn spawn_add_worktree_job(
 impl App {
     /// Reset the worktree fetch timer to trigger an immediate refetch
     pub fn trigger_worktree_refetch(&mut self) {
-        self.last_worktree_fetch = std::time::Instant::now() - Duration::from_secs(60);
+        self.last_worktree_fetch = std::time::Instant::now();
+        self.spawn_worktree_fetch();
     }
 
     pub fn has_worktrees_tab(&self) -> bool {

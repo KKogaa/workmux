@@ -546,6 +546,9 @@ impl App {
             self.refresh_costs_live_statuses();
             self.maybe_spawn_costs_fetch();
         }
+        if self.last_pr_fetch.elapsed() >= PR_FETCH_INTERVAL && self.spawn_pr_status_fetch() {
+            self.last_pr_fetch = std::time::Instant::now();
+        }
         self.spawn_resurrect_fetch(false);
     }
 

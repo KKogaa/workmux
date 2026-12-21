@@ -181,9 +181,9 @@ fn run_subscriber(instance_id: String, event_tx: mpsc::Sender<AppEvent>, stop: A
                 let (sleep_for, should_log) = state.on_disconnect();
                 if should_log {
                     warn!(%error, "event broker unreachable; falling back to polling");
-                }
-                if event_tx.send(AppEvent::BrokerDisconnected).is_err() {
-                    return;
+                    if event_tx.send(AppEvent::BrokerDisconnected).is_err() {
+                        return;
+                    }
                 }
                 if !sleep_interruptibly(sleep_for, &stop) {
                     return;
