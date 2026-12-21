@@ -33,7 +33,6 @@ def test_terminal_echo_is_enabled_after_handshake(
     # Force bash - zsh auto-fixes terminal state via ZLE, masking the bug
     env.configure_default_shell("/bin/bash")
 
-    # Pane with a command triggers PaneHandshake code path
     write_workmux_config(
         repo_path,
         panes=[{"command": "echo 'Ready'", "focus": True}],
@@ -41,13 +40,9 @@ def test_terminal_echo_is_enabled_after_handshake(
 
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Wait for the command to complete - shell is now interactive
     wait_for_pane_output(env, window_name, "Ready")
 
-    # Send text WITHOUT pressing Enter
-    # If echo is disabled, this text will NOT appear in the pane capture
     marker = "__echo_check_abc123__"
     env.send_keys(window_name, marker, enter=False)
 
-    # Verify the typed text is visible (echo is enabled)
     wait_for_pane_output(env, window_name, marker, timeout=2.0)

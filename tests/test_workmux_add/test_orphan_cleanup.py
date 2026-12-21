@@ -24,27 +24,21 @@ class TestOrphanDirectoryCleanup:
 
         write_workmux_config(repo_path)
 
-        # Create the orphan directory structure (simulating what a background
-        # process might create after cleanup renames the worktree)
         worktree_path = get_worktree_path(repo_path, branch_name)
         worktree_path.mkdir(parents=True)
 
-        # Verify it's not registered with git
         result = env.run_command(
             ["git", "worktree", "list", "--porcelain"], cwd=repo_path
         )
         assert str(worktree_path) not in result.stdout
 
-        # workmux add should succeed by removing the orphan directory
         actual_path = add_branch_and_get_worktree(
             env, workmux_exe_path, repo_path, branch_name
         )
 
-        # Verify worktree was created successfully
         assert actual_path.is_dir()
         assert (actual_path / ".git").exists()
 
-        # Verify it's now registered with git
         result = env.run_command(["git", "worktree", "list"], cwd=repo_path)
         assert branch_name in result.stdout
 
@@ -60,12 +54,9 @@ class TestOrphanDirectoryCleanup:
 
         write_workmux_config(repo_path)
 
-        # Create orphan directory with nested empty structure
-        # (simulating mkdir -p from a build tool with stale $PWD)
         worktree_path = get_worktree_path(repo_path, branch_name)
         (worktree_path / "workspaces" / "web" / ".next" / "types").mkdir(parents=True)
 
-        # workmux add should succeed
         actual_path = add_branch_and_get_worktree(
             env, workmux_exe_path, repo_path, branch_name
         )
@@ -85,16 +76,13 @@ class TestOrphanDirectoryCleanup:
 
         write_workmux_config(repo_path)
 
-        # Create orphan directory with build artifacts
         worktree_path = get_worktree_path(repo_path, branch_name)
         next_types_dir = worktree_path / "workspaces" / "web" / ".next" / "types"
         next_types_dir.mkdir(parents=True)
 
-        # Create some build artifact files
         (next_types_dir / "routes.d.ts").write_text("// generated routes")
         (next_types_dir / "validator.ts").write_text("// generated validator")
 
-        # workmux add should succeed by removing the orphan directory
         actual_path = add_branch_and_get_worktree(
             env, workmux_exe_path, repo_path, branch_name
         )
@@ -114,12 +102,10 @@ class TestOrphanDirectoryCleanup:
 
         write_workmux_config(repo_path)
 
-        # Create orphan directory with a .git file (simulating corrupted worktree)
         worktree_path = get_worktree_path(repo_path, branch_name)
         worktree_path.mkdir(parents=True)
         (worktree_path / ".git").write_text("gitdir: /some/path/.git/worktrees/foo")
 
-        # workmux add should fail with a clear error
         result = run_workmux_command(
             env,
             workmux_exe_path,
@@ -143,10 +129,8 @@ class TestOrphanDirectoryCleanup:
 
         write_workmux_config(repo_path)
 
-        # Create worktree the normal way first
         add_branch_and_get_worktree(env, workmux_exe_path, repo_path, branch_name)
 
-        # Try to create another worktree with the same branch
         result = run_workmux_command(
             env,
             workmux_exe_path,
@@ -169,29 +153,23 @@ class TestOrphanDirectoryCleanup:
 
         write_workmux_config(repo_path)
 
-        # 1. Create worktree
         worktree_path = add_branch_and_get_worktree(
             env, workmux_exe_path, repo_path, branch_name
         )
         assert worktree_path.is_dir()
 
-        # 2. Remove the worktree
         run_workmux_remove(env, workmux_exe_path, repo_path, branch_name, force=True)
 
-        # Verify it's gone
         assert not worktree_path.exists()
 
-        # 3. Simulate orphan recreation (background process recreates directory)
         orphan_dir = worktree_path / "node_modules" / ".cache"
         orphan_dir.mkdir(parents=True)
         (orphan_dir / "cache.json").write_text("{}")
 
-        # Verify orphan exists but is not registered
         assert worktree_path.exists()
         result = env.run_command(["git", "worktree", "list"], cwd=repo_path)
         assert str(worktree_path) not in result.stdout
 
-        # 4. workmux add should succeed by cleaning up the orphan
         new_worktree_path = add_branch_and_get_worktree(
             env, workmux_exe_path, repo_path, branch_name
         )
@@ -199,5 +177,4 @@ class TestOrphanDirectoryCleanup:
         assert new_worktree_path.is_dir()
         assert (new_worktree_path / ".git").exists()
 
-        # Verify the orphan artifacts are gone
         assert not (new_worktree_path / "node_modules").exists()

@@ -41,26 +41,22 @@ def parse_list_output(output: str) -> List[Dict[str, str]]:
     This parser is robust to variable column widths.
     """
     lines = [line.rstrip() for line in output.strip().split("\n")]
-    if len(lines) < 1:  # Header at minimum
+    if len(lines) < 1:
         return []
 
     header = lines[0]
-    # Use regex to find column headers, robust against extra spaces
     columns = re.split(r"\s{2,}", header.strip())
     columns = [c.strip() for c in columns if c.strip()]
 
-    # Find the start index of each column in the header string
     indices = [header.find(col) for col in columns]
 
     results = []
-    # Data rows start after the header (no separator line in blank style)
     for row_str in lines[1:]:
-        if not row_str.strip():  # Skip empty lines
+        if not row_str.strip():
             continue
         row_data = {}
         for i, col_name in enumerate(columns):
             start = indices[i]
-            # The last column goes to the end of the line
             end = indices[i + 1] if i + 1 < len(indices) else len(row_str)
             value = row_str[start:end].strip()
             row_data[col_name] = value
@@ -111,7 +107,6 @@ def write_agent_state_file(env: MuxEnvironment, worktree_path: Path, status: str
     state_dir = Path(env.env["XDG_STATE_HOME"]) / "workmux" / "agents"
     state_dir.mkdir(parents=True, exist_ok=True)
 
-    # Use a unique pane key based on the worktree path to avoid collisions
     pane_id = f"%{abs(hash(str(worktree_path))) % 1000}"
     state = {
         "pane_key": {
@@ -128,7 +123,6 @@ def write_agent_state_file(env: MuxEnvironment, worktree_path: Path, status: str
         "updated_ts": 1234567890,
     }
 
-    # Percent-encode % in pane_id for filename safety
     safe_pane_id = pane_id.replace("%", "%25")
     filename = f"tmux__test__{safe_pane_id}.json"
     state_file = state_dir / filename
@@ -194,11 +188,9 @@ def test_list_output_format(
     output = run_workmux_list(env, workmux_exe_path, mux_repo_path)
     worktree_path = get_worktree_path(mux_repo_path, branch_name)
 
-    # Parse and verify the output contains the expected data
     parsed_output = parse_list_output(output)
     assert len(parsed_output) == 2
 
-    # Verify header is present
     assert "BRANCH" in output
     assert "AGE" in output
     assert "AGENT" in output
@@ -206,7 +198,6 @@ def test_list_output_format(
     assert "UNMERGED" in output
     assert "PATH" in output
 
-    # Verify main branch entry - should show "(here)" when run from mux_repo_path
     main_entry = next((r for r in parsed_output if r["BRANCH"] == "main"), None)
     assert main_entry is not None
     assert main_entry["AGE"] == "-"
@@ -215,14 +206,12 @@ def test_list_output_format(
     assert main_entry["UNMERGED"] == "-"
     assert main_entry["PATH"] == "(here)"
 
-    # Verify feature branch entry - shows as relative path
     feature_entry = next((r for r in parsed_output if r["BRANCH"] == branch_name), None)
     assert feature_entry is not None
     assert feature_entry["AGE"] != "-"
     assert feature_entry["AGENT"] == "-"
     assert feature_entry["MUX"] == "✓"
     assert feature_entry["UNMERGED"] == "-"
-    # Convert relative path to absolute and compare
     expected_relative = os.path.relpath(worktree_path, mux_repo_path)
     assert feature_entry["PATH"] == expected_relative
 
@@ -243,7 +232,6 @@ def test_list_initial_state(
     assert main_entry["AGENT"] == "-"
     assert main_entry["MUX"] == "-"
     assert main_entry["UNMERGED"] == "-"
-    # When run from mux_repo_path, main branch shows as "(here)"
     assert main_entry["PATH"] == "(here)"
 
 
@@ -255,7 +243,6 @@ def test_list_with_active_worktree(
     branch_name = "feature-active"
     write_workmux_config(mux_repo_path)
 
-    # Create the worktree and window
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
 
     output = run_workmux_list(env, workmux_exe_path, mux_repo_path)
@@ -269,7 +256,6 @@ def test_list_with_active_worktree(
     assert worktree_entry["AGENT"] == "-"
     assert worktree_entry["MUX"] == "✓"
     assert worktree_entry["UNMERGED"] == "-"
-    # Path shows as relative when run from mux_repo_path
     expected_path = get_worktree_path(mux_repo_path, branch_name)
     expected_relative = os.path.relpath(expected_path, mux_repo_path)
     assert worktree_entry["PATH"] == expected_relative
@@ -305,7 +291,6 @@ def test_list_with_unmerged_commits(
     write_workmux_config(mux_repo_path)
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
 
-    # Create a commit only on the feature branch
     create_commit(env, worktree_path, "This commit is unmerged")
 
     output = run_workmux_list(env, workmux_exe_path, mux_repo_path)
@@ -328,7 +313,6 @@ def test_list_with_detached_window(
     write_workmux_config(mux_repo_path)
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
 
-    # Kill the window manually
     env.kill_window(window_name)
 
     output = run_workmux_list(env, workmux_exe_path, mux_repo_path)
@@ -347,14 +331,12 @@ def test_list_alias_ls_works(
     """Verifies that the `ls` alias for `list` works correctly."""
     env = mux_server
 
-    # Run `ls` and verify it produces expected output
     result = run_workmux_command(env, workmux_exe_path, mux_repo_path, "ls")
     ls_output = result.stdout
 
     parsed_output = parse_list_output(ls_output)
     assert len(parsed_output) == 1
     assert parsed_output[0]["BRANCH"] == "main"
-    # When run from mux_repo_path, main branch shows as "(here)"
     assert parsed_output[0]["PATH"] == "(here)"
 
 
@@ -394,8 +376,6 @@ def test_list_agent_status_with_state_file(
     parsed_output = parse_list_output(output)
     assert "AGENT" in output
 
-    # Agent state file has a different backend/instance than the test environment,
-    # so load_reconciled_agents won't match it. This verifies graceful fallback.
     feature_entry = next((r for r in parsed_output if r["BRANCH"] == branch_name), None)
     assert feature_entry is not None
     assert feature_entry["AGENT"] == "-"
@@ -410,7 +390,6 @@ def test_list_filter_by_branch(
     run_workmux_add(env, workmux_exe_path, mux_repo_path, "feature-alpha")
     run_workmux_add(env, workmux_exe_path, mux_repo_path, "feature-beta")
 
-    # Filter to only show feature-alpha
     output = run_workmux_list(env, workmux_exe_path, mux_repo_path, "feature-alpha")
     parsed_output = parse_list_output(output)
 
@@ -427,7 +406,6 @@ def test_list_filter_by_handle(
     run_workmux_add(env, workmux_exe_path, mux_repo_path, "feature-gamma")
     run_workmux_add(env, workmux_exe_path, mux_repo_path, "feature-delta")
 
-    # Filter by handle (slugified branch name)
     output = run_workmux_list(env, workmux_exe_path, mux_repo_path, "feature-gamma")
     parsed_output = parse_list_output(output)
 
@@ -445,7 +423,6 @@ def test_list_filter_multiple(
     run_workmux_add(env, workmux_exe_path, mux_repo_path, "feature-two")
     run_workmux_add(env, workmux_exe_path, mux_repo_path, "feature-three")
 
-    # Filter to show two specific branches
     output = run_workmux_list(
         env, workmux_exe_path, mux_repo_path, "feature-one feature-three"
     )
@@ -488,7 +465,6 @@ def test_list_json_output(
     assert isinstance(data, list)
     assert len(data) == 2
 
-    # Verify all expected fields exist on each entry
     expected_fields = {
         "project",
         "project_path",
@@ -505,18 +481,15 @@ def test_list_json_output(
     for entry in data:
         assert set(entry.keys()) == expected_fields
 
-    # Verify main worktree entry
     main_entry = next(e for e in data if e["branch"] == "main")
     assert main_entry["project"] == mux_repo_path.name
     assert main_entry["project_path"] == str(mux_repo_path)
     assert main_entry["is_main"] is True
     assert main_entry["mode"] == "window"
     assert main_entry["agent_statuses"] == []
-    # has_uncommitted_changes may be True due to config file written by write_workmux_config
     assert isinstance(main_entry["has_uncommitted_changes"], bool)
     assert main_entry["is_open"] is False
 
-    # Verify feature worktree entry
     feature_entry = next(e for e in data if e["branch"] == branch_name)
     assert feature_entry["is_main"] is False
     assert feature_entry["mode"] == "window"
@@ -554,7 +527,6 @@ def test_list_json_with_uncommitted_changes(
     write_workmux_config(mux_repo_path)
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
 
-    # Create an uncommitted file in the worktree
     (worktree_path / "dirty-file.txt").write_text("uncommitted change")
 
     output = run_workmux_list(
@@ -665,7 +637,6 @@ def test_list_json_bare_repository_has_no_main_checkout(
         rows = json.loads(output)
         assert {row["branch"] for row in rows} == expected_branches
         assert all(row["is_main"] is False for row in rows)
-        # Git treats a bare .git directory as the parent project's anchor.
         anchor = project if git_dir == ".git" else bare
         assert all(
             Path(row["project_path"]).resolve() == anchor.resolve() for row in rows

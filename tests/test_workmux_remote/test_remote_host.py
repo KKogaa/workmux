@@ -165,7 +165,6 @@ def test_interrupted_setup_recovers(node: Node):
         stdin=subprocess.DEVNULL,
         start_new_session=True,
     )
-    # Interrupt like Ctrl-C (the whole process group) once the upload started.
     deadline = time.time() + 60
     while time.time() < deadline and proc.poll() is None:
         if any(name.startswith(".workmux.") for name in node.ls_bin()):

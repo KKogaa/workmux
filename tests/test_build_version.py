@@ -43,14 +43,14 @@ def test_build_version(tmp_path):
     main.write_text('fn main() { println!("{}", env!("WORKMUX_BUILD_VERSION")); }\n')
     (tmp_path / ".gitignore").write_text("target/\nCargo.lock\n")
 
-    assert built_version(tmp_path) == "1.2.3"  # no git
+    assert built_version(tmp_path) == "1.2.3"
 
     git(tmp_path, "init", "-q")
     git(tmp_path, "add", "-A")
     git(tmp_path, "commit", "-qm", "init")
     git(tmp_path, "tag", "v1.2.3")
     shutil.rmtree(tmp_path / "target")
-    assert built_version(tmp_path) == "1.2.3"  # exact tag
+    assert built_version(tmp_path) == "1.2.3"
 
     git(tmp_path, "commit", "-qm", "next", "--allow-empty")
     head = git(tmp_path, "rev-parse", "--short", "HEAD")

@@ -84,7 +84,6 @@ def test_remote_transfer_benchmark(
         "sys.exit(code)\n"
     )
     receiver.chmod(0o755)
-    # Git prepends its exec-path to PATH before invoking GIT_SSH_COMMAND.
     git_shim = bindir / "git"
     git_shim.write_text(
         f"#!{sys.executable}\n"
@@ -111,8 +110,6 @@ def test_remote_transfer_benchmark(
         path = repo / name
         path.mkdir(parents=True)
         for i in range(count):
-            # Text-heavy history and Python packages, plus incompressible
-            # native/package data: 35 MiB total, 7.5 MiB of it random.
             if name == "tests/venv" and i % 4 == 0:
                 data = rng.randbytes(65536)
             else:

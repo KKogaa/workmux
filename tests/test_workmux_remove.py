@@ -51,7 +51,6 @@ def test_remove_detached_worktree(
         cwd=mux_repo_path,
     )
     if collision:
-        # An unmerged branch with the display label must neither prompt nor be deleted.
         commit = env.run_command(
             ["git", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "unmerged"],
             cwd=mux_repo_path,
@@ -159,7 +158,6 @@ def test_remove_clean_branch_succeeds_without_prompt(
         cwd=mux_repo_path,
     )
 
-    # This should succeed without any user input because the branch has no new commits
     run_workmux_remove(env, workmux_exe_path, mux_repo_path, branch_name, force=False)
 
     assert not worktree_path.exists()
@@ -244,11 +242,9 @@ def test_remove_unmerged_branch_with_confirmation(
     write_workmux_config(mux_repo_path)
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
 
-    # Create a new commit to make the branch "unmerged"
     worktree_path = get_worktree_path(mux_repo_path, branch_name)
     create_commit(env, worktree_path, "feat: new feature")
 
-    # Run remove, piping 'y' to the confirmation prompt
     run_workmux_remove(
         env, workmux_exe_path, mux_repo_path, branch_name, force=False, user_input="y"
     )
@@ -290,7 +286,6 @@ def test_remove_unmerged_branch_aborted(
     worktree_path = get_worktree_path(mux_repo_path, branch_name)
     create_commit(env, worktree_path, "feat: another feature")
 
-    # Run remove, piping 'n' to abort
     run_workmux_remove(
         env, workmux_exe_path, mux_repo_path, branch_name, force=False, user_input="n"
     )
@@ -313,7 +308,6 @@ def test_remove_fails_on_uncommitted_changes(
     worktree_path = get_worktree_path(mux_repo_path, branch_name)
     create_dirty_file(worktree_path)
 
-    # This should fail because of uncommitted changes
     run_workmux_remove(
         env,
         workmux_exe_path,
@@ -361,7 +355,6 @@ def test_remove_with_force_on_unmerged_branch(
     worktree_path = get_worktree_path(mux_repo_path, branch_name)
     create_commit(env, worktree_path, "feat: something unmerged")
 
-    # Force remove should succeed without interaction
     run_workmux_remove(env, workmux_exe_path, mux_repo_path, branch_name, force=True)
 
     assert not worktree_path.exists(), "Worktree should be removed"
@@ -379,7 +372,6 @@ def test_remove_with_force_on_uncommitted_changes(
     worktree_path = get_worktree_path(mux_repo_path, branch_name)
     create_dirty_file(worktree_path)
 
-    # Force remove should succeed despite uncommitted changes
     run_workmux_remove(env, workmux_exe_path, mux_repo_path, branch_name, force=True)
 
     assert not worktree_path.exists(), "Worktree should be removed"
@@ -517,13 +509,11 @@ def test_remove_from_within_worktree_window_without_branch_arg(
     worktree_path = get_worktree_path(mux_repo_path, branch_name)
     create_commit(env, worktree_path, "feat: work to remove")
 
-    # Run remove from within the worktree window without specifying branch name
-    # Should auto-detect the current branch and remove it after confirmation
     run_workmux_remove(
         env,
         workmux_exe_path,
         mux_repo_path,
-        branch_name=None,  # Don't specify branch - should auto-detect
+        branch_name=None,
         force=False,
         user_input="y",
         from_window=window_name,
@@ -548,13 +538,11 @@ def test_remove_force_from_within_worktree_window_without_branch_arg(
     worktree_path = get_worktree_path(mux_repo_path, branch_name)
     create_commit(env, worktree_path, "feat: unmerged work")
 
-    # Run remove -f from within the worktree window without specifying branch name
-    # Should auto-detect the current branch and remove it without confirmation
     run_workmux_remove(
         env,
         workmux_exe_path,
         mux_repo_path,
-        branch_name=None,  # Don't specify branch - should auto-detect
+        branch_name=None,
         force=True,
         from_window=window_name,
     )
@@ -578,7 +566,6 @@ def test_remove_with_keep_branch_flag(
     worktree_path = get_worktree_path(mux_repo_path, branch_name)
     create_commit(env, worktree_path, "feat: work to keep")
 
-    # Run remove with --keep-branch flag
     run_workmux_remove(
         env,
         workmux_exe_path,
@@ -588,13 +575,10 @@ def test_remove_with_keep_branch_flag(
         from_window=window_name,
     )
 
-    # Verify worktree is removed
     assert not worktree_path.exists(), "Worktree should be removed"
 
-    # Verify multiplexer window is removed
     assert window_name not in env.list_windows(), "Window should be closed"
 
-    # Verify branch still exists
     branch_list_result = env.run_command(["git", "branch", "--list", branch_name])
     assert branch_name in branch_list_result.stdout, "Branch should still exist"
 
@@ -604,18 +588,15 @@ def test_remove_checks_against_stored_base_branch(
 ):
     """Verifies that remove checks for unmerged changes against the stored base branch, not main."""
     env = mux_server
-    # Use unique branch names to avoid collisions in parallel test execution
     unique_id = uuid.uuid4().hex[:8]
     parent_branch = f"stored-base-parent-{unique_id}"
     child_branch = f"stored-base-child-{unique_id}"
     write_workmux_config(mux_repo_path)
 
-    # Create parent branch from main
     run_workmux_add(env, workmux_exe_path, mux_repo_path, parent_branch)
     parent_worktree = get_worktree_path(mux_repo_path, parent_branch)
     create_commit(env, parent_worktree, "feat: parent work")
 
-    # Create child branch from parent using --base
     run_workmux_add(
         env,
         workmux_exe_path,
@@ -628,7 +609,6 @@ def test_remove_checks_against_stored_base_branch(
     child_worktree = get_worktree_path(mux_repo_path, child_branch)
     create_commit(env, child_worktree, "feat: child work")
 
-    # Verify the base branch was stored in git config
     config_result = env.run_command(
         ["git", "config", "--local", f"branch.{child_branch}.workmux-base"],
         cwd=mux_repo_path,
@@ -638,38 +618,32 @@ def test_remove_checks_against_stored_base_branch(
         f"Stored base should be '{parent_branch}', got: {config_result.stdout}"
     )
 
-    # Try to remove child branch - should prompt because it has commits not merged into parent
-    # (even though parent itself might not be merged into main)
     run_workmux_remove(
         env,
         workmux_exe_path,
         mux_repo_path,
         child_branch,
         force=False,
-        user_input="n",  # Abort to verify the prompt appears
+        user_input="n",
     )
 
-    # Verify worktree still exists (removal was aborted)
     assert child_worktree.exists(), "Worktree should still exist after aborting"
 
-    # Now confirm the removal
     run_workmux_remove(
         env,
         workmux_exe_path,
         mux_repo_path,
         child_branch,
         force=False,
-        user_input="y",  # Confirm removal
+        user_input="y",
     )
 
-    # Verify child branch was removed
     assert not child_worktree.exists(), "Child worktree should be removed"
     branch_list_result = env.run_command(["git", "branch", "--list", child_branch])
     assert child_branch not in branch_list_result.stdout, (
         "Child branch should be deleted"
     )
 
-    # Parent should still exist
     assert parent_worktree.exists(), "Parent worktree should still exist"
 
 
@@ -686,19 +660,14 @@ def test_remove_closes_window_with_basename_naming_config(
     """
     env = mux_server
 
-    # Branch name with a prefix that will be stripped by basename strategy
     branch_name = "feature/TICKET-123-fix-bug"
-    # With basename, only "TICKET-123-fix-bug" is used, then slugified
     expected_handle = "ticket-123-fix-bug"
     expected_window = f"{DEFAULT_WINDOW_PREFIX}{expected_handle}"
 
-    # Configure basename naming strategy
     write_workmux_config(mux_repo_path, worktree_naming="basename")
 
-    # Create the worktree
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
 
-    # Verify worktree exists with the derived handle (not the full branch name)
     worktree_parent = mux_repo_path.parent / f"{mux_repo_path.name}__worktrees"
     worktree_path = worktree_parent / expected_handle
     assert worktree_path.is_dir(), (
@@ -706,20 +675,16 @@ def test_remove_closes_window_with_basename_naming_config(
         f"found: {list(worktree_parent.iterdir()) if worktree_parent.exists() else 'parent not found'}"
     )
 
-    # Verify window exists with the derived name
     assert expected_window in env.list_windows(), (
         f"Window {expected_window!r} should exist. Found: {env.list_windows()}"
     )
 
-    # Remove the worktree using the handle (worktree directory name)
     run_workmux_remove(
         env, workmux_exe_path, mux_repo_path, expected_handle, force=True
     )
 
-    # Verify worktree is gone
     assert not worktree_path.exists(), "Worktree should be removed"
 
-    # Verify window is closed - this is the key assertion that catches the bug
     assert expected_window not in env.list_windows(), (
         f"Window {expected_window!r} should be closed after rm. "
         f"Still found: {env.list_windows()}"
@@ -736,47 +701,37 @@ def test_remove_gone_flag(
     env = mux_server
     write_workmux_config(mux_repo_path)
 
-    # Add remote to the repo
     env.run_command(
         ["git", "remote", "add", "origin", str(mux_remote_repo_path)], cwd=mux_repo_path
     )
 
-    # 1. Setup a branch with upstream that will be deleted (simulating merged PR)
     gone_branch = "gone-branch"
     window_gone = get_window_name(gone_branch)
     run_workmux_add(env, workmux_exe_path, mux_repo_path, gone_branch)
     gone_worktree = get_worktree_path(mux_repo_path, gone_branch)
     create_commit(env, gone_worktree, "feat: gone work")
 
-    # Push to remote and set upstream
     env.run_command(["git", "push", "-u", "origin", gone_branch], cwd=gone_worktree)
 
-    # Delete the remote branch (simulating what happens after PR merge on GitHub)
     env.run_command(["git", "branch", "-D", gone_branch], cwd=mux_remote_repo_path)
 
-    # 2. Setup a branch with upstream that still exists
     active_branch = "active-branch"
     window_active = get_window_name(active_branch)
     run_workmux_add(env, workmux_exe_path, mux_repo_path, active_branch)
     active_worktree = get_worktree_path(mux_repo_path, active_branch)
     create_commit(env, active_worktree, "feat: active work")
 
-    # Push to remote and set upstream (but don't delete it)
     env.run_command(["git", "push", "-u", "origin", active_branch], cwd=active_worktree)
 
-    # 3. Setup a branch without upstream (local only)
     local_branch = "local-branch"
     window_local = get_window_name(local_branch)
     run_workmux_add(env, workmux_exe_path, mux_repo_path, local_branch)
     local_worktree = get_worktree_path(mux_repo_path, local_branch)
 
-    # Verify all worktrees exist before removal
     assert gone_worktree.exists(), "Gone worktree should exist"
     assert active_worktree.exists(), "Active worktree should exist"
     assert local_worktree.exists(), "Local worktree should exist"
 
-    # 4. Run remove --gone with 'y' confirmation
-    # (--gone runs git fetch --prune internally)
     run_workmux_remove(
         env,
         workmux_exe_path,
@@ -786,18 +741,15 @@ def test_remove_gone_flag(
         user_input="y",
     )
 
-    # 5. Verify only the "gone" worktree was removed
     assert not gone_worktree.exists(), "Gone branch worktree should be removed"
     assert active_worktree.exists(), "Active branch worktree should remain"
     assert local_worktree.exists(), "Local branch worktree should remain"
 
-    # Verify windows
     windows = env.list_windows()
     assert window_gone not in windows, "Gone window should be closed"
     assert window_active in windows, "Active window should remain"
     assert window_local in windows, "Local window should remain"
 
-    # Verify branches
     gone_result = env.run_command(
         ["git", "branch", "--list", gone_branch], cwd=mux_repo_path
     )
@@ -858,13 +810,10 @@ def test_remove_all_with_force(
     worktree1 = get_worktree_path(mux_repo_path, branch1)
     worktree2 = get_worktree_path(mux_repo_path, branch2)
 
-    # Create uncommitted changes in one worktree
     create_dirty_file(worktree1)
 
-    # Create unmerged commits in another worktree
     create_commit(env, worktree2, "feat: unmerged work")
 
-    # Run remove --all --force (should succeed without prompts)
     run_workmux_remove(
         env,
         workmux_exe_path,
@@ -873,7 +822,6 @@ def test_remove_all_with_force(
         force=True,
     )
 
-    # Verify all worktrees were removed
     assert not worktree1.exists(), "Worktree with uncommitted changes should be removed"
     assert not worktree2.exists(), "Worktree with unmerged commits should be removed"
 
@@ -885,18 +833,15 @@ def test_remove_all_skips_unmerged_without_force(
     env = mux_server
     write_workmux_config(mux_repo_path)
 
-    # Create a clean branch (no unmerged commits)
     clean_branch = "all-clean-branch"
     run_workmux_add(env, workmux_exe_path, mux_repo_path, clean_branch)
     clean_worktree = get_worktree_path(mux_repo_path, clean_branch)
 
-    # Create a branch with unmerged commits
     unmerged_branch = "all-unmerged-branch"
     run_workmux_add(env, workmux_exe_path, mux_repo_path, unmerged_branch)
     unmerged_worktree = get_worktree_path(mux_repo_path, unmerged_branch)
     create_commit(env, unmerged_worktree, "feat: unmerged work")
 
-    # Run remove --all with confirmation
     run_workmux_remove(
         env,
         workmux_exe_path,
@@ -905,13 +850,10 @@ def test_remove_all_skips_unmerged_without_force(
         user_input="y",
     )
 
-    # Clean branch should be removed
     assert not clean_worktree.exists(), "Clean worktree should be removed"
 
-    # Unmerged branch should be skipped (still exists)
     assert unmerged_worktree.exists(), "Unmerged worktree should be skipped"
 
-    # Verify the unmerged branch still exists
     result = env.run_command(
         ["git", "branch", "--list", unmerged_branch], cwd=mux_repo_path
     )
@@ -1031,11 +973,9 @@ def test_remove_multiple_with_unmerged_prompts_once(
     worktree1 = get_worktree_path(mux_repo_path, branch1)
     worktree2 = get_worktree_path(mux_repo_path, branch2)
 
-    # Add unmerged commits to both worktrees
     create_commit(env, worktree1, "feat: unmerged work one")
     create_commit(env, worktree2, "feat: unmerged work two")
 
-    # Remove both - should prompt once and remove both after confirmation
     run_workmux_remove(
         env,
         workmux_exe_path,
@@ -1044,7 +984,6 @@ def test_remove_multiple_with_unmerged_prompts_once(
         user_input="y",
     )
 
-    # Verify both worktrees were removed
     assert not worktree1.exists(), "Worktree 1 should be removed"
     assert not worktree2.exists(), "Worktree 2 should be removed"
 
@@ -1065,11 +1004,9 @@ def test_remove_multiple_aborted_keeps_all(
     worktree1 = get_worktree_path(mux_repo_path, branch1)
     worktree2 = get_worktree_path(mux_repo_path, branch2)
 
-    # Add unmerged commits
     create_commit(env, worktree1, "feat: unmerged work one")
     create_commit(env, worktree2, "feat: unmerged work two")
 
-    # Abort the removal
     run_workmux_remove(
         env,
         workmux_exe_path,
@@ -1078,7 +1015,6 @@ def test_remove_multiple_aborted_keeps_all(
         user_input="n",
     )
 
-    # Verify both worktrees still exist
     assert worktree1.exists(), "Worktree 1 should still exist"
     assert worktree2.exists(), "Worktree 2 should still exist"
 
@@ -1099,10 +1035,8 @@ def test_remove_multiple_with_uncommitted_fails(
     worktree1 = get_worktree_path(mux_repo_path, branch1)
     worktree2 = get_worktree_path(mux_repo_path, branch2)
 
-    # Add uncommitted changes to one worktree
     create_dirty_file(worktree1)
 
-    # Should fail because of uncommitted changes
     run_workmux_remove(
         env,
         workmux_exe_path,
@@ -1111,7 +1045,6 @@ def test_remove_multiple_with_uncommitted_fails(
         expect_fail=True,
     )
 
-    # Verify both worktrees still exist (none removed due to atomic behavior)
     assert worktree1.exists(), "Worktree 1 should still exist"
     assert worktree2.exists(), "Worktree 2 should still exist"
 
@@ -1162,44 +1095,34 @@ def test_remove_branch_merged_into_local_main_not_remote(
     env = mux_server
     write_workmux_config(mux_repo_path)
 
-    # Setup remote and push main to it
     env.run_command(
         ["git", "remote", "add", "origin", str(mux_remote_repo_path)], cwd=mux_repo_path
     )
     env.run_command(["git", "push", "-u", "origin", "main"], cwd=mux_repo_path)
 
-    # Create feature branch and commit
     branch_name = "feature-local-merge"
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
     worktree_path = get_worktree_path(mux_repo_path, branch_name)
     create_commit(env, worktree_path, "feat: my feature")
 
-    # Merge feature into local main (but don't push to remote)
     env.run_command(["git", "merge", branch_name], cwd=mux_repo_path)
 
-    # Verify local main is ahead of origin/main
     status_result = env.run_command(["git", "status"], cwd=mux_repo_path)
     assert "ahead" in status_result.stdout, "Local main should be ahead of origin/main"
 
-    # Remove the feature worktree - should succeed WITHOUT prompting
-    # because the branch IS merged into local main.
-    # If the bug exists, this would require user_input="y" to confirm.
     run_workmux_remove(
         env,
         workmux_exe_path,
         mux_repo_path,
         branch_name,
         force=False,
-        # No user_input - if the fix works, no prompt should appear
     )
 
-    # Verify the worktree was removed
     assert not worktree_path.exists(), (
         "Worktree should be removed without prompting because "
         "the branch is merged into local main"
     )
 
-    # Verify the branch was deleted
     branch_list_result = env.run_command(
         ["git", "branch", "--list", branch_name], cwd=mux_repo_path
     )
@@ -1853,7 +1776,6 @@ def test_deferred_cleanup_retains_record_when_quarantine_deletion_fails(
         )
         assert (trash / "target/debug/build/protected/artifact").is_file()
     finally:
-        # The worker may have renamed the tree even if an assertion failed.
         candidates = [tree, *tree.parent.glob(f".workmux_trash_{branch}_*")]
         for candidate in candidates:
             directory = candidate / "target/debug/build/protected"

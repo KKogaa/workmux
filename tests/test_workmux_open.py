@@ -48,7 +48,6 @@ def test_open_recreates_tmux_window_for_existing_worktree(
     write_workmux_config(repo_path)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Close the original window to simulate a detached worktree
     env.kill_window(window_name)
 
     run_workmux_open(env, workmux_exe_path, repo_path, branch_name)
@@ -96,7 +95,6 @@ def test_open_adopts_window_recreated_by_tmux_restore(
 
 
 # WezTerm: get_current_window() returns None because WezTerm doesn't expose
-# session-level window focus via CLI - GUI focus is controlled by window manager.
 @pytest.mark.tmux_only
 def test_open_switches_to_existing_window_by_default(
     mux_server: MuxEnvironment, workmux_exe_path: Path, repo_path: Path
@@ -109,19 +107,16 @@ def test_open_switches_to_existing_window_by_default(
     write_workmux_config(repo_path)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Open again - should switch, not error
     result = run_workmux_open(env, workmux_exe_path, repo_path, branch_name)
 
     assert "Switched to existing" in result.stdout
 
-    # Should still only have one window for this worktree
     list_windows = _get_all_windows(env)
     matching = [
         w for w in list_windows if w.startswith(f"{DEFAULT_WINDOW_PREFIX}{branch_name}")
     ]
     assert len(matching) == 1
 
-    # Verify focus actually switched to the target window
     active_window = env.get_current_window()
     assert active_window == target_window, (
         f"Expected active window to be '{target_window}', got '{active_window}'"
@@ -181,14 +176,12 @@ def test_open_with_new_flag_creates_duplicate_window(
     write_workmux_config(repo_path)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Open with --new flag
     result = run_workmux_open(
         env, workmux_exe_path, repo_path, branch_name, new_window=True
     )
 
     assert "Opened" in result.stdout
 
-    # Should now have two windows: base and -2
     list_windows = _get_all_windows(env)
     assert base_window in list_windows
     assert f"{base_window}-2" in list_windows
@@ -205,10 +198,8 @@ def test_open_new_without_name_uses_current_worktree(
     write_workmux_config(repo_path)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Get the worktree path to run the command from
     worktree_path = get_worktree_path(repo_path, branch_name)
 
-    # Open with --new flag but no name, from inside the worktree directory
     result = run_workmux_open(
         env,
         workmux_exe_path,
@@ -220,7 +211,6 @@ def test_open_new_without_name_uses_current_worktree(
 
     assert "Opened" in result.stdout
 
-    # Should now have two windows: base and -2
     list_windows = _get_all_windows(env)
     assert base_window in list_windows
     assert f"{base_window}-2" in list_windows
@@ -237,7 +227,6 @@ def test_open_with_new_flag_creates_incrementing_suffixes(
     write_workmux_config(repo_path)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Open three more duplicates
     run_workmux_open(env, workmux_exe_path, repo_path, branch_name, new_window=True)
     run_workmux_open(env, workmux_exe_path, repo_path, branch_name, new_window=True)
     run_workmux_open(env, workmux_exe_path, repo_path, branch_name, new_window=True)
@@ -250,7 +239,6 @@ def test_open_with_new_flag_creates_incrementing_suffixes(
 
 
 # WezTerm: CLI doesn't support inserting tabs at specific positions like tmux's
-# -a flag. New tabs always append at the end.
 @pytest.mark.tmux_only
 def test_open_new_inserts_right_of_current_window(
     mux_server: MuxEnvironment, workmux_exe_path: Path, repo_path: Path
@@ -260,22 +248,18 @@ def test_open_new_inserts_right_of_current_window(
 
     write_workmux_config(repo_path)
 
-    # Create three worktrees in order: feature-a, my-feature, feature-b
     run_workmux_add(env, workmux_exe_path, repo_path, "feature-a")
     run_workmux_add(env, workmux_exe_path, repo_path, "my-feature")
     run_workmux_add(env, workmux_exe_path, repo_path, "feature-b")
 
-    # Run the duplicate open from feature-a, not from the base window.
     feature_a = get_window_name("feature-a")
     env.select_window(feature_a)
     run_workmux_open(env, workmux_exe_path, repo_path, "my-feature", new_window=True)
 
-    # Get window list (tmux list-windows outputs in index order)
     windows = _get_all_windows(env)
     base = get_window_name("my-feature")
     dup = f"{base}-2"
 
-    # Duplicate should be immediately after the current window where the command ran.
     assert dup in windows, f"Expected {dup} in {windows}"
     assert windows.index(dup) == windows.index(feature_a) + 1, (
         f"Duplicate {dup} should be immediately after {feature_a}. Windows: {windows}"
@@ -296,15 +280,12 @@ def test_open_new_flag_when_no_window_exists_uses_base_name(
     write_workmux_config(repo_path)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Kill the original window
     env.kill_window(window_name)
 
-    # Open with --new flag - should use base name since none exists
     run_workmux_open(env, workmux_exe_path, repo_path, branch_name, new_window=True)
 
     list_windows = _get_all_windows(env)
     assert window_name in list_windows
-    # Should NOT have -2 suffix since there was no existing window
     assert f"{window_name}-2" not in list_windows
 
 
@@ -319,32 +300,26 @@ def test_open_new_flag_with_gap_appends_after_highest(
     write_workmux_config(repo_path)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Create -2 and -3 windows
     run_workmux_open(env, workmux_exe_path, repo_path, branch_name, new_window=True)
     run_workmux_open(env, workmux_exe_path, repo_path, branch_name, new_window=True)
 
-    # Verify we have base, -2, and -3
     list_windows = _get_all_windows(env)
     assert base_window in list_windows
     assert f"{base_window}-2" in list_windows
     assert f"{base_window}-3" in list_windows
 
-    # Kill -2 to create a gap
     env.kill_window(f"{base_window}-2")
 
-    # Verify gap exists
     list_windows = _get_all_windows(env)
     assert f"{base_window}-2" not in list_windows
     assert f"{base_window}-3" in list_windows
 
-    # Open with --new again - should create -4, not fill the -2 gap
     run_workmux_open(env, workmux_exe_path, repo_path, branch_name, new_window=True)
 
     list_windows = _get_all_windows(env)
     assert f"{base_window}-4" in list_windows, (
         "Should append after highest suffix (-3), creating -4"
     )
-    # Gap should still exist (we don't fill gaps)
     assert f"{base_window}-2" not in list_windows, "Gap at -2 should not be filled"
 
 
@@ -483,11 +458,6 @@ def test_open_with_force_files_reapplies_file_operations(
     assert worktree_file.read_text() == "KEY=value"
 
 
-# =============================================================================
-# Close command tests with duplicate windows
-# =============================================================================
-
-
 def test_close_in_duplicate_window_closes_correct_window(
     mux_server: MuxEnvironment, workmux_exe_path: Path, repo_path: Path
 ):
@@ -500,15 +470,12 @@ def test_close_in_duplicate_window_closes_correct_window(
     write_workmux_config(repo_path)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Create a duplicate window
     run_workmux_open(env, workmux_exe_path, repo_path, branch_name, new_window=True)
 
-    # Verify both windows exist
     list_windows = _get_all_windows(env)
     assert base_window in list_windows
     assert dup_window in list_windows
 
-    # Send close command directly to the duplicate window's pane using send-keys
     # This properly sets TMUX_PANE environment variable unlike run-shell
     worktree_path = get_worktree_path(repo_path, branch_name)
     env.send_keys(
@@ -517,13 +484,11 @@ def test_close_in_duplicate_window_closes_correct_window(
         enter=True,
     )
 
-    # Wait for the duplicate window to disappear
     def window_gone():
         return dup_window not in _get_all_windows(env)
 
     assert poll_until(window_gone, timeout=5.0), "Duplicate window should be closed"
 
-    # Verify original window still exists
     list_windows = _get_all_windows(env)
     assert base_window in list_windows, "Original window should still exist"
 
@@ -539,20 +504,16 @@ def test_remove_closes_all_duplicate_windows(
     write_workmux_config(repo_path)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Create multiple duplicate windows
     run_workmux_open(env, workmux_exe_path, repo_path, branch_name, new_window=True)
     run_workmux_open(env, workmux_exe_path, repo_path, branch_name, new_window=True)
 
-    # Verify all windows exist
     list_windows = _get_all_windows(env)
     assert base_window in list_windows
     assert f"{base_window}-2" in list_windows
     assert f"{base_window}-3" in list_windows
 
-    # Remove the worktree
     run_workmux_remove(env, workmux_exe_path, repo_path, branch_name, force=True)
 
-    # Verify all windows are closed
     list_windows = _get_all_windows(env)
     matching = [w for w in list_windows if w.startswith(base_window)]
     assert len(matching) == 0, f"All windows should be closed, but found: {matching}"
@@ -610,9 +571,6 @@ def test_remove_closes_renamed_duplicates_without_killing_reused_name(
     assert f"{replacement_id}\t{base_window}" in windows
 
 
-# =============================================================================
-
-
 def test_open_with_inline_prompt(
     mux_server: MuxEnvironment, workmux_exe_path: Path, repo_path: Path
 ):
@@ -621,25 +579,20 @@ def test_open_with_inline_prompt(
     branch_name = "feature-open-prompt"
     prompt_text = "Fix the login bug"
 
-    # Configure with an agent placeholder that will receive the prompt
     write_workmux_config(repo_path, panes=[{"command": "<agent>"}], agent="claude")
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Kill the window
     _kill_window(env, branch_name)
 
-    # Open with a prompt
     result = run_workmux_open(
         env, workmux_exe_path, repo_path, branch_name, prompt=prompt_text
     )
 
     assert result.exit_code == 0
 
-    # Check that a prompt file was created in the temp directory
     prompt_files = list(env.tmp_path.glob("workmux-prompt-*.md"))
     assert len(prompt_files) >= 1, "Prompt file should have been created"
 
-    # Verify at least one prompt file contains our text
     found_prompt = False
     for pf in prompt_files:
         if prompt_text in pf.read_text():
@@ -654,7 +607,6 @@ def test_open_with_special_characters_in_prompt(
     """Verifies prompt handling with special characters (quotes, $VAR, backticks)."""
     env = mux_server
     branch_name = "feature-special-prompt"
-    # Prompt with quotes, dollar signs, and backticks
     # Note: newlines can't be tested via -p due to tmux send-keys limitations
     prompt_text = "Refactor: 'Module' needs $FIX. Verify `code` behavior."
 
@@ -669,7 +621,6 @@ def test_open_with_special_characters_in_prompt(
 
     assert result.exit_code == 0
 
-    # Verify the exact prompt text was preserved in the file
     prompt_files = list(env.tmp_path.glob("workmux-prompt-*.md"))
     assert len(prompt_files) >= 1, "Prompt file should have been created"
 
@@ -697,10 +648,8 @@ def test_open_from_inside_worktree_switches_to_other(
     run_workmux_add(env, workmux_exe_path, repo_path, branch_a)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_b)
 
-    # Kill window B to simulate a detached worktree
     env.kill_window(window_b)
 
-    # Run open from inside window A to open window B
     worktree_a_path = get_worktree_path(repo_path, branch_a)
     env.send_keys(
         window_a,
@@ -708,13 +657,11 @@ def test_open_from_inside_worktree_switches_to_other(
         enter=True,
     )
 
-    # Wait for window B to appear
     def window_b_exists():
         return window_b in _get_all_windows(env)
 
     assert poll_until(window_b_exists, timeout=5.0), "Window B should be opened"
 
-    # Both windows should exist
     list_windows = _get_all_windows(env)
     assert window_a in list_windows, "Window A should still exist"
     assert window_b in list_windows, "Window B should be opened"
@@ -728,29 +675,23 @@ def test_open_with_prompt_file(
     branch_name = "feature-open-prompt-file"
     prompt_text = "Implement the new feature\n\nDetails here."
 
-    # Create a prompt file
     prompt_file = repo_path / "my-prompt.md"
     prompt_file.write_text(prompt_text)
 
-    # Configure with an agent placeholder that will receive the prompt
     write_workmux_config(repo_path, panes=[{"command": "<agent>"}], agent="claude")
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Kill the window
     _kill_window(env, branch_name)
 
-    # Open with prompt file
     result = run_workmux_open(
         env, workmux_exe_path, repo_path, branch_name, prompt_file=prompt_file
     )
 
     assert result.exit_code == 0
 
-    # Verify the prompt content was processed into a temp prompt file
     temp_prompt_files = list(env.tmp_path.glob("workmux-prompt-*.md"))
     assert len(temp_prompt_files) >= 1, "Prompt file should have been created"
 
-    # Verify at least one temp file contains our prompt content
     found_content = False
     for pf in temp_prompt_files:
         if "Implement the new feature" in pf.read_text():
@@ -759,11 +700,6 @@ def test_open_with_prompt_file(
     assert found_content, (
         "Prompt file content was not processed into a temp prompt file"
     )
-
-
-# =============================================================================
-# Session flag tests (open --session)
-# =============================================================================
 
 
 @pytest.mark.tmux_only
@@ -779,10 +715,8 @@ def test_open_session_flag_creates_session_for_window_mode_worktree(
     write_workmux_config(repo_path)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Kill the window created by add (window mode default)
     env.kill_window(window_name)
 
-    # Open with --session flag (switch-client may fail in test env)
     run_workmux_open(
         env,
         workmux_exe_path,
@@ -792,9 +726,7 @@ def test_open_session_flag_creates_session_for_window_mode_worktree(
         expect_fail=True,
     )
 
-    # Session should exist
     assert_session_exists(env, session_name)
-    # No new window should have been created in the test session
     assert_window_not_exists(env, window_name)
 
 
@@ -811,10 +743,8 @@ def test_open_session_flag_switches_to_existing_session(
     write_workmux_config(repo_path)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Kill the window created by add
     env.kill_window(window_name)
 
-    # First open --session: creates the session
     run_workmux_open(
         env,
         workmux_exe_path,
@@ -825,7 +755,6 @@ def test_open_session_flag_switches_to_existing_session(
     )
     assert_session_exists(env, session_name)
 
-    # Second open --session: should switch to existing session (may fail due to no client)
     run_workmux_open(
         env,
         workmux_exe_path,
@@ -835,7 +764,6 @@ def test_open_session_flag_switches_to_existing_session(
         expect_fail=True,
     )
 
-    # Verify only ONE session with that name exists (no -2 suffix created)
     sessions_result = env.tmux(["list-sessions", "-F", "#{session_name}"], check=False)
     matching = [
         s for s in sessions_result.stdout.strip().split("\n") if s == session_name
@@ -859,15 +787,11 @@ def test_open_without_session_flag_uses_stored_window_mode(
     write_workmux_config(repo_path)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Kill the window created by add
     env.kill_window(window_name)
 
-    # Open without --session flag: should recreate as window
     run_workmux_open(env, workmux_exe_path, repo_path, branch_name)
 
-    # Window should exist
     assert window_name in _get_all_windows(env)
-    # No session should have been created
     assert_session_not_exists(env, session_name)
 
 
@@ -884,10 +808,8 @@ def test_open_session_flag_with_new_flag_fails(
     write_workmux_config(repo_path)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Kill the window created by add
     env.kill_window(window_name)
 
-    # First, create the session so we can test --new rejection
     run_workmux_open(
         env,
         workmux_exe_path,
@@ -898,7 +820,6 @@ def test_open_session_flag_with_new_flag_fails(
     )
     assert_session_exists(env, session_name)
 
-    # Now try --session --new, which should fail
     result = run_workmux_open(
         env,
         workmux_exe_path,
@@ -909,7 +830,6 @@ def test_open_session_flag_with_new_flag_fails(
         expect_fail=True,
     )
 
-    # Command should have exited non-zero (expect_fail=True already asserts this)
     assert result.exit_code != 0
 
 
@@ -929,14 +849,11 @@ def test_open_legacy_worktree_falls_back_to_config_mode(
     session_name = get_session_name(branch_name)
     window_name = get_window_name(branch_name)
 
-    # Create worktree in default window mode
     write_workmux_config(repo_path)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Kill the window created by add
     env.kill_window(window_name)
 
-    # Remove mode metadata to simulate a legacy worktree (created before metadata persistence)
     subprocess.run(
         [
             "git",
@@ -950,15 +867,12 @@ def test_open_legacy_worktree_falls_back_to_config_mode(
         env=env.env,
     )
 
-    # Rewrite config with mode: session (simulating user adding session mode to config)
     config: dict = {
         "nerdfont": False,
         "mode": "session",
     }
     (repo_path / ".workmux.yaml").write_text(yaml.dump(config))
 
-    # Open without --session flag: should fall back to config mode (session)
-    # switch-client may fail in test env, so expect_fail=True
     run_workmux_open(
         env,
         workmux_exe_path,
@@ -967,10 +881,8 @@ def test_open_legacy_worktree_falls_back_to_config_mode(
         expect_fail=True,
     )
 
-    # Session should have been created (config fallback to session mode)
     assert_session_exists(env, session_name)
 
-    # Verify metadata was backfilled
     result = subprocess.run(
         [
             "git",
@@ -1001,7 +913,6 @@ def test_open_multiple_worktrees_at_once(
         run_workmux_add(env, workmux_exe_path, repo_path, branch)
         env.kill_window(get_window_name(branch))
 
-    # Open all three at once
     result = run_workmux_open(env, workmux_exe_path, repo_path, branches)
 
     windows = _get_all_windows(env)
@@ -1011,7 +922,6 @@ def test_open_multiple_worktrees_at_once(
             f"Expected window '{window_name}' to exist after multi-open"
         )
 
-    # Verify output mentions all worktrees
     for branch in branches:
         assert branch in result.stdout
 
@@ -1028,7 +938,6 @@ def test_open_multiple_with_partial_failure(
     run_workmux_add(env, workmux_exe_path, repo_path, valid_branch)
     env.kill_window(get_window_name(valid_branch))
 
-    # One valid, one invalid: should open the valid one and report error for invalid
     result = run_workmux_open(
         env,
         workmux_exe_path,
@@ -1037,11 +946,9 @@ def test_open_multiple_with_partial_failure(
         expect_fail=True,
     )
 
-    # Valid worktree should still be opened
     windows = _get_all_windows(env)
     assert get_window_name(valid_branch) in windows
 
-    # Output should report the failure
     assert invalid_branch in result.stderr
 
 
@@ -1396,10 +1303,8 @@ def test_open_with_config_override(
     write_workmux_config(repo_path, window_prefix="default-")
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Kill the window so we can recreate it with open
     env.kill_window(f"default-{branch_name}")
 
-    # Write an alternate config
     alt_config = repo_path / ".workmux.open.yaml"
     alt_config.write_text(f"window_prefix: {override_prefix}\nnerdfont: false\n")
 

@@ -61,8 +61,6 @@ def wait_for_startup_and_relay(
 ) -> None:
     session = f"={ex_id}-0"
     target = f"{session}:"
-    # Attaching a narrower viewer can reflow startup output into node history.
-    # Check execution there, then check fresh output through the live relay.
     assert poll_until(
         lambda: "AGENT-READY"
         in node.tmux("capture-pane", "-p", "-S", "-", "-t", target).stdout,
@@ -95,7 +93,6 @@ def test_first_bash_pane_keeps_startup_output(
     mux_repo_path: Path,
     node: Node,
 ):
-    # A prompt wider than the viewer exercises reflow on the first attach.
     prompt = "node:" + "x" * 100 + "$ "
     commit_project(
         mux_repo_path,
@@ -163,7 +160,6 @@ def test_remote_lifecycle(
     assert "Successfully created remote workspace" in result.stdout, result.stderr
     assert "Pushing" in result.stdout
 
-    # The node has the worktree at the unpushed commit, with files and hooks.
     [workspace] = node.workspaces()
     worktree = Path(workspace["worktree_path"])
     assert worktree.is_relative_to(node.root)
@@ -173,7 +169,6 @@ def test_remote_lifecycle(
     assert (worktree / "hook-ran.txt").read_text().strip() == "hooked"
     assert not get_worktree_path(repo, "feat").exists()
 
-    # One session per pane, relayed into a local window with the same layout.
     [record] = local_records(mux_server)
     assert record["state"] == "ready"
     ex_id = record["execution"]["ex_id"]
@@ -184,7 +179,6 @@ def test_remote_lifecycle(
     assert all("remote attach" in command for command in commands)
     wait_for_startup_and_relay(mux_server, node, window, ex_id)
 
-    # Keystrokes reach the remote shell.
     mux_server.tmux(["send-keys", "-t", window, "echo typed-$((40+2))", "Enter"])
     wait_for_pane_output(mux_server, window, "typed-42", timeout=10)
 
@@ -195,12 +189,10 @@ def test_remote_lifecycle(
     assert remote_row["handle"] == "feat"
     assert remote_row["is_open"] is True
 
-    # Closing the window only detaches.
     wm(mux_server, workmux_exe_path, repo, "close feat")
     assert_window_not_exists(mux_server, window)
     assert node.sessions() == [f"{ex_id}-0", f"{ex_id}-1"]
 
-    # Open rejoins the running execution instead of starting another.
     opened = wm(mux_server, workmux_exe_path, repo, "open feat")
     assert "Attached to the running agent" in opened.stdout, opened.stderr
     assert node.sessions() == [f"{ex_id}-0", f"{ex_id}-1"]
@@ -210,7 +202,6 @@ def test_remote_lifecycle(
     assert "Switched to remote workspace" in second.stdout
     assert len(pane_commands(mux_server, window)) == 2
 
-    # A bare close inside the window closes it.
     pane = mux_server.tmux(["list-panes", "-t", window, "-F", "#{pane_id}"])
     current = {"TMUX_PANE": pane.stdout.split()[0]}
     closed = wm(mux_server, workmux_exe_path, repo, "close", extra_env=current)
@@ -218,7 +209,6 @@ def test_remote_lifecycle(
     assert_window_not_exists(mux_server, window)
     assert node.sessions() == [f"{ex_id}-0", f"{ex_id}-1"]
 
-    # Session mode is refused as add --remote refuses it.
     config = repo / ".workmux.yaml"
     window_mode = config.read_text()
     config.write_text(window_mode + "mode: session\n")
@@ -229,12 +219,10 @@ def test_remote_lifecycle(
     assert "Attached to the running agent" in opened.stdout, opened.stderr
     config.write_text(window_mode)
 
-    # Commands that cannot act on remote workspaces yet say so.
     for command in ["path feat"]:
         refused = wm(mux_server, workmux_exe_path, repo, command, expect_fail=True)
         assert "is a remote workspace on 'lo'" in refused.stderr, command
 
-    # The hook output is unsaved work: without a terminal, remove refuses.
     refused = wm(
         mux_server,
         workmux_exe_path,
@@ -280,8 +268,6 @@ def test_attach_relay_reconnects_and_closes_with_the_session(
         result = node.tmux("list-clients", "-t", f"={ex_id}-0", "-F", "#{client_pid}")
         return result.stdout.split()
 
-    # A lost connection shows a status line and comes back by itself. The
-    # reconnect replaces clients that lost connections leave on the node.
     [pid] = client_pids()
     socket = node.root / "run" / "tmux.sock"
     leftover_command = f"env -u TMUX tmux -S {socket} attach -t '={ex_id}-0'"
@@ -300,10 +286,7 @@ def test_attach_relay_reconnects_and_closes_with_the_session(
     mux_server.tmux(["send-keys", "-t", window, "echo back-$((1+1))", "Enter"])
     wait_for_pane_output(mux_server, window, "back-2", timeout=10)
 
-    # A detach waits for the user; keys other than r and q are dropped.
     node.tmux("detach-client", "-s", f"={ex_id}-0")
-    # tmux prints "detached" before the relay handles its exit and accepts
-    # reconnect keys. Wait for the relay's own prompt.
     wait_for_pane_output(mux_server, window, "r reconnect", timeout=10)
     mux_server.tmux(["send-keys", "-t", window, "-l", "echo skipped"])
     mux_server.tmux(["send-keys", "-t", window, "r"])
@@ -314,7 +297,6 @@ def test_attach_relay_reconnects_and_closes_with_the_session(
     content = mux_server.capture_pane(window) or ""
     assert "echo skippedecho" not in content
 
-    # Exit messages of earlier attaches don't pile up and scroll the screen.
     node.tmux("detach-client", "-s", f"={ex_id}-0")
     wait_for_pane_output(mux_server, window, "r reconnect", timeout=10)
     content = mux_server.capture_pane(window) or ""
@@ -322,7 +304,6 @@ def test_attach_relay_reconnects_and_closes_with_the_session(
     mux_server.tmux(["send-keys", "-t", window, "r"])
     assert poll_until(lambda: len(client_pids()) == 1, timeout=15)
 
-    # When the remote session ends, its local pane closes.
     def local_panes() -> int:
         result = mux_server.tmux(["list-panes", "-t", window], check=False)
         return len(result.stdout.splitlines()) if result.returncode == 0 else 0
@@ -361,7 +342,6 @@ def test_add_resumes_interrupted_provisioning(
     assert record["state"] == "provisioning"
     assert_window_not_exists(mux_server, get_window_name("feat"))
 
-    # The user fixes the hook and adds a pane before trying again.
     project["post_create"] = ["echo ran >> hooks.log", "true"]
     project["panes"].append({"command": "echo SECOND-PANE", "split": "horizontal"})
     (repo / ".workmux.yaml").write_text(yaml.dump(project))
@@ -474,7 +454,6 @@ def test_names_resolve_to_one_side(
         refused = wm(mux_server, workmux_exe_path, repo, command, expect_fail=True)
         assert "Branch 'x' belongs to remote workspace 'r1' on 'lo'" in refused.stderr
 
-    # A local worktree named `x` on another branch is reached by `x`.
     wm(mux_server, workmux_exe_path, repo, "add y --name x")
     local = get_worktree_path(repo, "x")
     path = wm(mux_server, workmux_exe_path, repo, "path x")
@@ -640,5 +619,4 @@ def test_remote_panes_advertise_truecolor(
                     "capture-pane", "-p", "-S", "-", "-t", f"{ex_id}-{index}:"
                 ).stdout
             )
-        # A stale server environment must not control newly created sessions.
         node.tmux("set-environment", "-g", "COLORTERM", "256color")

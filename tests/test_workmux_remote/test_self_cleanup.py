@@ -61,8 +61,6 @@ def test_cleanup_inside_own_window(
         wm(mux_server, workmux_exe_path, repo, "add local --background")
         command = "remove feat other local"
     elif operation == "offline":
-        # A relay that starts after the remote is unconfigured exits and
-        # closes the window; keep a local shell in it.
         mux_server.tmux(
             ["split-window", "-d", "-t", get_window_name("feat"), "/bin/sh"]
         )
@@ -174,7 +172,6 @@ def test_multi_remove_pending_merges_keeps_remote_target_identity(
     for handle in ("feat", "other"):
         wm(mux_server, workmux_exe_path, repo, f"add {handle} --remote lo")
         commit_on_node(node_worktree(node, handle), f"{handle}.txt", "merged\n")
-        # A failed merge stops the agent; keep a local shell in each window.
         mux_server.tmux(
             ["split-window", "-d", "-t", get_window_name(handle), "/bin/sh"]
         )

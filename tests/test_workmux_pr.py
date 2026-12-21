@@ -329,8 +329,6 @@ def test_add_pr_fork_with_main_branch(mux_server, workmux_exe_path, remote_repo_
     windows = env.list_windows()
     assert window_name in windows
 
-    # The fork head is checked out, but the review base is the target branch
-    # in the target repository, not the fork remote.
     assert (worktree_path / "fork-content.txt").read_text() == "Fork PR changes\n"
     assert (
         env.run_command(["git", "rev-parse", "HEAD"], cwd=worktree_path).stdout.strip()
@@ -442,8 +440,6 @@ def test_add_pr_records_non_default_target_base(
     diff = env.run_command(
         ["git", "diff", "--name-only", "origin/release...HEAD"], cwd=worktree_path
     ).stdout.strip()
-    # The change that landed on the release branch is part of the base, so only
-    # the PR change appears in the review diff.
     assert "pr-content.txt" in diff
     assert "base-content.txt" not in diff
 

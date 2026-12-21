@@ -27,7 +27,6 @@ class TestStdinInput:
     ):
         """Verifies that an open stdin pipe with no data is ignored."""
         env = mux_server
-        # Stdin handling does not depend on split-pane shell handshakes.
         write_workmux_config(mux_repo_path, panes=[{"focus": True}])
 
         scripts_dir = get_scripts_dir(env)
@@ -105,8 +104,6 @@ class TestStdinInput:
 
         write_workmux_config(mux_repo_path)
 
-        # Pipe input - the default branch template appends foreach_vars (input) to base_name
-        # So "topic" + "feature-a" -> "topic-feature-a"
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -115,7 +112,6 @@ class TestStdinInput:
             stdin_input=input_data,
         )
 
-        # Verify all expected worktrees and windows exist
         for item in ["feature-a", "feature-b"]:
             expected_handle = slugify(f"topic-{item}")
             worktree_path = (
@@ -139,7 +135,6 @@ class TestStdinInput:
 
         write_workmux_config(mux_repo_path)
 
-        # Use custom branch template that puts input first
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -148,7 +143,6 @@ class TestStdinInput:
             stdin_input="api\nauth",
         )
 
-        # Verify worktrees were created with custom template
         for item in ["api", "auth"]:
             expected_handle = slugify(f"{item}-feature")
             worktree_path = (
@@ -234,8 +228,6 @@ class TestStdinInput:
         """Verifies that stdin input takes precedence over 'foreach' defined in prompt frontmatter."""
         env = mux_server
 
-        # Create a prompt file with foreach in frontmatter
-        # Use -p for inline prompt (empty) so we don't trigger agent requirement
         prompt_file = mux_repo_path / "prompt_with_matrix.md"
         prompt_file.write_text("""---
 foreach:
@@ -244,10 +236,8 @@ foreach:
 Task for {{ input }}
 """)
 
-        # Configure with an agent pane to satisfy the prompt requirement
         write_workmux_config(mux_repo_path, panes=[{"command": "<agent>"}])
 
-        # Pipe 'api' via stdin. The prompt has 'foreach env', but stdin should override it
         result = run_workmux_command(
             env,
             workmux_exe_path,
@@ -256,13 +246,10 @@ Task for {{ input }}
             stdin_input="api",
         )
 
-        # Warning should be shown
         assert "stdin input overrides prompt frontmatter" in result.stderr
 
-        # Should create 'deploy-api' (base_name + input), ignoring the 'dev/prod' matrix from frontmatter
         assert_window_exists(env, f"{DEFAULT_WINDOW_PREFIX}deploy-api")
 
-        # Ensure the frontmatter expansion did NOT happen
         window_list = env.list_windows()
         assert "deploy-dev" not in window_list
         assert "deploy-prod" not in window_list
@@ -278,7 +265,6 @@ Task for {{ input }}
 
         write_workmux_config(mux_repo_path)
 
-        # Include empty lines and whitespace-only lines
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -287,13 +273,10 @@ Task for {{ input }}
             stdin_input="first\n\n  \nsecond\n",
         )
 
-        # Should only create two worktrees (empty lines filtered)
         assert_window_exists(env, f"{DEFAULT_WINDOW_PREFIX}task-first")
         assert_window_exists(env, f"{DEFAULT_WINDOW_PREFIX}task-second")
 
-        # Verify no window for empty input
         window_list = env.list_windows()
-        # Ensure we only have the expected windows plus the test session window
         window_names = [w for w in window_list if w.startswith(DEFAULT_WINDOW_PREFIX)]
         assert len(window_names) == 2
 
@@ -308,7 +291,6 @@ Task for {{ input }}
 
         write_workmux_config(mux_repo_path)
 
-        # Include lines with leading/trailing whitespace
         run_workmux_command(
             env,
             workmux_exe_path,
@@ -317,7 +299,6 @@ Task for {{ input }}
             stdin_input="  padded  \n",
         )
 
-        # Should create worktree with trimmed name: item-padded
         assert_window_exists(env, f"{DEFAULT_WINDOW_PREFIX}item-padded")
 
     def test_stdin_json_lines_expose_keys_as_variables(
@@ -331,7 +312,6 @@ Task for {{ input }}
 
         write_workmux_config(mux_repo_path)
 
-        # Pipe JSON lines - each key should become a template variable
         json_lines = '{"name":"workmux","id":"1"}\n{"name":"tmux-tools","id":"2"}'
 
         run_workmux_command(
@@ -342,7 +322,6 @@ Task for {{ input }}
             stdin_input=json_lines,
         )
 
-        # Verify worktrees created with names from JSON 'name' key
         for name in ["workmux", "tmux-tools"]:
             expected_handle = slugify(f"analyze-{name}")
             worktree_path = (
@@ -364,7 +343,6 @@ Task for {{ input }}
 
         write_workmux_config(mux_repo_path)
 
-        # Use {{ input }} in template - should get the raw JSON string (slugified)
         json_line = '{"name":"test"}'
 
         run_workmux_command(
@@ -375,5 +353,4 @@ Task for {{ input }}
             stdin_input=json_line,
         )
 
-        # {{ index }} should be 1 for single item
         assert_window_exists(env, f"{DEFAULT_WINDOW_PREFIX}task-1")

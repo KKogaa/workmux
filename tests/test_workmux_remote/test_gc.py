@@ -44,13 +44,11 @@ def test_gc_lists_and_removes_orphans(
     healthy = by_branch["healthy"]
     records_dir = mux_server.home_path / ".local/state/workmux/remote/lo/workspaces"
 
-    # Workspaces the laptop forgot, one of them with work only on the node.
     for branch in ["forgotten", "dirty"]:
         wm(mux_server, workmux_exe_path, repo, f"close {branch}")
         (records_dir / f"{records[branch]['ws_id']}.json").unlink()
     (Path(by_branch["dirty"]["worktree_path"]) / "notes.txt").write_text("unsaved\n")
 
-    # Leftovers of interrupted calls.
     node_repo = Path(healthy["repo_path"])
     git(node_repo, "update-ref", f"refs/workmux/base/{ORPHAN_WS}", healthy["base_sha"])
     node.tmux("new-session", "-d", "-s", "x0123456789ab-0")
@@ -65,7 +63,6 @@ def test_gc_lists_and_removes_orphans(
     ghost = node_repo.parent / "worktrees" / "ghost"
     ghost.mkdir()
     (ghost / "file").write_text("x")
-    # A clean checkout whose only commit is on its detached HEAD.
     detached = node_repo.parent / "worktrees" / "detached"
     git(node_repo, "worktree", "add", "--detach", str(detached), healthy["base_sha"])
     git(

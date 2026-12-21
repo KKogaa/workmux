@@ -144,7 +144,6 @@ def test_real_ssh_shell(ssh_workspace, container):
             timeout=30,
         )
     ws.env.tmux(["kill-pane", "-t", pane])
-    # Closing a fully attached shell must clean up its own session/container.
     pane, session = open_shell(
         ws, window, handle, "in a new container" if container else "on the host"
     )
@@ -160,7 +159,6 @@ def test_real_ssh_shell(ssh_workspace, container):
             == 1,
             timeout=30,
         )
-    # Removal ends a live shell, and its containers, along with the agent.
     pane, session = open_shell(
         ws, window, handle, "in a new container" if container else "on the host"
     )

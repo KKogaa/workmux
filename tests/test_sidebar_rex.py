@@ -226,12 +226,8 @@ def rex_sidebar(tmp_path: Path, workmux_exe_path: Path) -> Iterator[RexSidebar]:
 
     skip_if_backend_unavailable("rex")
     env = RexEnvironment(tmp_path)
-    # The daemon's socket lives in TMPDIR, which must stay under the macOS
-    # limit for Unix socket paths
     short_tmp = tempfile.mkdtemp(prefix="wmx_")
     env.env["TMPDIR"] = short_tmp
-    # Nothing a Rex sidebar does may call tmux. Sidebar processes inherit
-    # PATH from the server, so the tripwire goes in before it starts.
     tmux_calls = install_tmux_tripwire(env.env, tmp_path)
     env.start_server()
     harness = RexSidebar(env, workmux_exe_path)
@@ -402,7 +398,6 @@ def test_session_filter_jump_skips_agents_without_a_live_pane(
     blocks = {w["session_id"]: w["blocks"][0]["block_id"] for w in s.windows()}
 
     s.sidebar("filter", "session", session=main)
-    # No daemon runs, so the published agent order stays as written.
     state = s.state()
     state["ordered_agents"] = ["gone-block", blocks[other], blocks[main]]
     s.state_file().write_text(json.dumps(state))
@@ -499,7 +494,6 @@ def test_quitting_a_sidebar_turns_it_off(rex_sidebar: RexSidebar):
         message="sidebar TUI did not render",
     )
 
-    # Quitting asks for confirmation
     s.rex("send", "-s", window["session_id"], "-b", sidebar, "q")
     time.sleep(0.3)
     s.rex("send", "-s", window["session_id"], "-b", sidebar, "y")
@@ -530,7 +524,6 @@ def test_events_place_sidebars_before_the_next_poll(rex_sidebar: RexSidebar):
         )
         assert time.monotonic() - started < 1.5
 
-    # A dropped stream reconnects
     for pid in event_followers(s):
         os.kill(int(pid), signal.SIGKILL)
     s.wait_for(
@@ -582,7 +575,6 @@ def test_sidebar_never_calls_tmux(rex_sidebar: RexSidebar, tmp_path: Path):
     s = rex_sidebar
     session = s.session
     tmux_calls = tmp_path / "tmux-calls.log"
-    # The tripwire reaches processes the server starts.
     probe = s.new_window(session, "/bin/sh", "-c", "tmux probe")
     s.wait_for(tmux_calls.exists, message="tripwire not on the server's PATH")
     s.wait_for(lambda: s.window(probe) is None, message="probe window stayed")

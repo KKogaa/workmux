@@ -63,7 +63,6 @@ def test_reboot_resumes_and_claude_trusts_worktrees(
     wait_for_pane_output(mux_server, window, "FAKE-CLAUDE-READY", timeout=20)
     assert log.read_text().splitlines() == ["ARGS:"]
 
-    # The node marked its worktrees as trusted, in place, keeping the rest.
     config = json.loads(claude_json.read_text())
     assert (
         config["projects"][str(node.root / "projects")]["hasTrustDialogAccepted"]
@@ -73,7 +72,6 @@ def test_reboot_resumes_and_claude_trusts_worktrees(
     assert config["projects"]["/x"] == {"a": 1}
     assert claude_json.stat().st_ino == inode
 
-    # A reboot: the node's tmux server is gone and the kernel boot differs.
     [workspace] = node.workspaces()
     path = node.root / "state" / "workspaces" / f"{workspace['ws_id']}.json"
     data = json.loads(path.read_text())
@@ -95,7 +93,6 @@ def test_reboot_resumes_and_claude_trusts_worktrees(
     listing = wm(mux_server, workmux_exe_path, repo, "list").stdout
     assert "exited (host rebooted)" in listing, listing
 
-    # `open` replaces the stale window and resumes the conversation.
     [before] = local_records(mux_server)
     opened = wm(mux_server, workmux_exe_path, repo, "open feat")
     assert (
@@ -116,7 +113,6 @@ def test_reboot_resumes_and_claude_trusts_worktrees(
         timeout=30,
     )
 
-    # A resume interrupted before its agents started still continues.
     data = json.loads(path.read_text())
     assert data["execution"]["continues"] is True
     data["execution"]["state"] = "starting"
@@ -127,7 +123,6 @@ def test_reboot_resumes_and_claude_trusts_worktrees(
     assert log.read_text().splitlines()[2] == "ARGS:--continue"
     wait_for_pane_output(mux_server, window, "FAKE-CLAUDE-READY --continue", timeout=20)
 
-    # A session that dies without a reboot starts fresh.
     node.tmux("kill-server")
     opened = wm(mux_server, workmux_exe_path, repo, "open feat")
     assert "Started remote workspace 'feat' on 'lo'" in opened.stdout, opened.stderr

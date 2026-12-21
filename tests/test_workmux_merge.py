@@ -29,16 +29,13 @@ def test_merge_default_strategy_succeeds_and_cleans_up(
     window_name = get_window_name(branch_name)
     write_workmux_config(repo_path, env=env)
 
-    # Branch off first, then create commits on both branches to force a merge commit
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Create a commit on main after branching to create divergent history
     main_file = repo_path / "main_file.txt"
     main_file.write_text("content on main")
     env.run_command(["git", "add", "main_file.txt"], cwd=repo_path)
     env.run_command(["git", "commit", "-m", "commit on main"], cwd=repo_path)
 
-    # Create a commit on feature branch
     worktree_path = get_worktree_path(repo_path, branch_name)
     commit_msg = "feat: add new file"
     create_commit(env, worktree_path, commit_msg)
@@ -279,14 +276,12 @@ def test_merge_rebase_strategy_succeeds(
     write_workmux_config(repo_path, env=env)
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Create a commit on main after branching to create divergent history
     main_file = repo_path / "main_update.txt"
     main_file.write_text("update on main")
     env.run_command(["git", "add", "main_update.txt"], cwd=repo_path)
     main_commit_msg = "docs: update readme on main"
     env.run_command(["git", "commit", "-m", main_commit_msg], cwd=repo_path)
 
-    # Create a commit on the feature branch
     worktree_path = get_worktree_path(repo_path, branch_name)
     feature_commit_msg = "feat: rebased feature"
     create_commit(env, worktree_path, feature_commit_msg)
@@ -296,7 +291,6 @@ def test_merge_rebase_strategy_succeeds(
     assert not worktree_path.exists()
 
     log_result = env.run_command(["git", "log", "--oneline", "main"])
-    # Note: After rebase, the commit hash changes, so we check for the message
     assert feature_commit_msg in log_result.stdout, (
         "Feature commit should be in main history"
     )
@@ -304,7 +298,6 @@ def test_merge_rebase_strategy_succeeds(
         "No merge commit should exist for rebase"
     )
 
-    # Verify linear history: the feature commit should come after the main commit
     log_lines = log_result.stdout.strip().split("\n")
     feature_commit_index = next(
         i for i, line in enumerate(log_lines) if feature_commit_msg in line
@@ -326,19 +319,16 @@ def test_merge_strategy_config_rebase(
     write_workmux_config(repo_path, env=env, merge_strategy="rebase")
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
-    # Create a commit on main after branching to create divergent history
     main_file = repo_path / "main_config_update.txt"
     main_file.write_text("update on main")
     env.run_command(["git", "add", "main_config_update.txt"], cwd=repo_path)
     main_commit_msg = "docs: update on main for config test"
     env.run_command(["git", "commit", "-m", main_commit_msg], cwd=repo_path)
 
-    # Create a commit on the feature branch
     worktree_path = get_worktree_path(repo_path, branch_name)
     feature_commit_msg = "feat: feature via config rebase"
     create_commit(env, worktree_path, feature_commit_msg)
 
-    # Run merge WITHOUT --rebase flag - should use config
     run_workmux_merge(env, workmux_exe_path, repo_path, branch_name)
 
     assert not worktree_path.exists()
@@ -395,9 +385,7 @@ def test_merge_fails_on_unstaged_changes(
     run_workmux_add(env, workmux_exe_path, repo_path, branch_name)
 
     worktree_path = get_worktree_path(repo_path, branch_name)
-    # Create a commit first, then modify the file to create unstaged changes
     create_commit(env, worktree_path, "feat: initial work")
-    # Modify an existing tracked file to create unstaged changes
     (worktree_path / "file_for_feat_initial_work.txt").write_text("modified content")
 
     run_workmux_merge(env, workmux_exe_path, repo_path, branch_name, expect_fail=True)
@@ -458,8 +446,6 @@ def test_merge_fails_if_main_worktree_has_uncommitted_tracked_changes(
     worktree_path = get_worktree_path(repo_path, branch_name)
     create_commit(env, worktree_path, "feat: work done")
 
-    # Modify a tracked file to create uncommitted tracked changes
-    # The .workmux.yaml is committed by write_workmux_config
     workmux_config = repo_path / ".workmux.yaml"
     workmux_config.write_text(workmux_config.read_text() + "\n# dirty")
 
@@ -480,7 +466,6 @@ def test_merge_succeeds_with_untracked_files_in_main_worktree(
     worktree_path = get_worktree_path(repo_path, branch_name)
     create_commit(env, worktree_path, "feat: work done")
 
-    # Create an untracked file in the main worktree - this should NOT block merge
     untracked_file = repo_path / "untracked_in_main.txt"
     create_dirty_file(repo_path, "untracked_in_main.txt")
 
@@ -512,11 +497,9 @@ def test_merge_with_keep_flag_skips_cleanup(
 
     run_workmux_merge(env, workmux_exe_path, repo_path, branch_name, keep=True)
 
-    # Verify the merge happened
     log_result = env.run_command(["git", "log", "--oneline", "main"])
     assert commit_hash in log_result.stdout, "Feature commit should be on main branch"
 
-    # Verify cleanup did NOT happen
     assert worktree_path.exists(), "Worktree should still exist with --keep"
     windows = env.list_windows()
     assert window_name in windows, "Window should still exist"
@@ -633,28 +616,23 @@ def test_merge_into_different_branch(
     child_window_name = get_window_name(child_branch)
     write_workmux_config(repo_path, env=env)
 
-    # Create parent feature branch with a worktree
     run_workmux_add(env, workmux_exe_path, repo_path, parent_branch)
     parent_worktree_path = get_worktree_path(repo_path, parent_branch)
     create_commit(env, parent_worktree_path, "feat: parent feature base")
 
-    # Create child branch based on parent
     run_workmux_add(env, workmux_exe_path, repo_path, child_branch, base=parent_branch)
     child_worktree_path = get_worktree_path(repo_path, child_branch)
 
-    # Create a commit on the child branch
     child_commit_msg = "feat: child subtask work"
     create_commit(env, child_worktree_path, child_commit_msg)
     child_commit_hash = env.run_command(
         ["git", "rev-parse", "--short", "HEAD"], cwd=child_worktree_path
     ).stdout.strip()
 
-    # Merge child into parent (not main)
     run_workmux_merge(
         env, workmux_exe_path, repo_path, child_branch, into=parent_branch
     )
 
-    # Verify child worktree was cleaned up
     assert not child_worktree_path.exists(), "Child worktree should be removed"
     windows = env.list_windows()
     assert child_window_name not in windows, "Child window should be closed"
@@ -663,7 +641,6 @@ def test_merge_into_different_branch(
         "Child branch should be deleted"
     )
 
-    # Verify the commit is on parent branch, NOT on main
     parent_log_result = env.run_command(
         ["git", "log", "--oneline", parent_branch], cwd=repo_path
     )
@@ -678,7 +655,6 @@ def test_merge_into_different_branch(
         "Child commit should NOT be on main branch"
     )
 
-    # Verify parent worktree still exists
     assert parent_worktree_path.exists(), "Parent worktree should still exist"
 
 
@@ -697,26 +673,21 @@ def test_merge_auto_detects_base_branch(
     child_window_name = get_window_name(child_branch)
     write_workmux_config(repo_path, env=env)
 
-    # Create parent feature branch with a worktree
     run_workmux_add(env, workmux_exe_path, repo_path, parent_branch)
     parent_worktree_path = get_worktree_path(repo_path, parent_branch)
     create_commit(env, parent_worktree_path, "feat: parent feature base")
 
-    # Create child branch based on parent (this stores the base branch in git config)
     run_workmux_add(env, workmux_exe_path, repo_path, child_branch, base=parent_branch)
     child_worktree_path = get_worktree_path(repo_path, child_branch)
 
-    # Create a commit on the child branch
     child_commit_msg = "feat: child auto-merge work"
     create_commit(env, child_worktree_path, child_commit_msg)
     child_commit_hash = env.run_command(
         ["git", "rev-parse", "--short", "HEAD"], cwd=child_worktree_path
     ).stdout.strip()
 
-    # Merge child WITHOUT specifying --into - should auto-detect parent as target
     run_workmux_merge(env, workmux_exe_path, repo_path, child_branch)
 
-    # Verify child worktree was cleaned up
     assert not child_worktree_path.exists(), "Child worktree should be removed"
     windows = env.list_windows()
     assert child_window_name not in windows, "Child window should be closed"
@@ -725,7 +696,6 @@ def test_merge_auto_detects_base_branch(
         "Child branch should be deleted"
     )
 
-    # Verify the commit is on parent branch (auto-detected), NOT on main
     parent_log_result = env.run_command(
         ["git", "log", "--oneline", parent_branch], cwd=repo_path
     )
@@ -740,7 +710,6 @@ def test_merge_auto_detects_base_branch(
         "Child commit should NOT be on main branch"
     )
 
-    # Verify parent worktree still exists
     assert parent_worktree_path.exists(), "Parent worktree should still exist"
 
 
@@ -753,35 +722,27 @@ def test_merge_falls_back_to_main_when_base_branch_deleted(
     child_branch = "feature/orphan-child"
     write_workmux_config(repo_path, env=env)
 
-    # Create parent feature branch with a worktree
     run_workmux_add(env, workmux_exe_path, repo_path, parent_branch)
     parent_worktree_path = get_worktree_path(repo_path, parent_branch)
     create_commit(env, parent_worktree_path, "feat: temp parent base")
 
-    # Create child branch based on parent
     run_workmux_add(env, workmux_exe_path, repo_path, child_branch, base=parent_branch)
     child_worktree_path = get_worktree_path(repo_path, child_branch)
 
-    # Create a commit on the child branch
     child_commit_msg = "feat: orphan child work"
     create_commit(env, child_worktree_path, child_commit_msg)
     child_commit_hash = env.run_command(
         ["git", "rev-parse", "--short", "HEAD"], cwd=child_worktree_path
     ).stdout.strip()
 
-    # Delete the parent branch (simulating it was merged and deleted elsewhere)
-    # First remove the worktree, then delete the branch
     env.run_command(
         [str(workmux_exe_path), "remove", "--force", parent_branch], cwd=repo_path
     )
 
-    # Merge child WITHOUT specifying --into - should fall back to main since parent is gone
     run_workmux_merge(env, workmux_exe_path, repo_path, child_branch)
 
-    # Verify child worktree was cleaned up
     assert not child_worktree_path.exists(), "Child worktree should be removed"
 
-    # Verify the commit ended up on main (fallback behavior)
     main_log_result = env.run_command(
         ["git", "log", "--oneline", "main"], cwd=repo_path
     )
@@ -829,33 +790,26 @@ def test_merge_succeeds_when_target_branch_checked_out_in_another_worktree(
     feature_branch = "feature-issue-29"
     write_workmux_config(repo_path, env=env)
 
-    # Create and switch to develop branch in main worktree
     env.run_command(["git", "checkout", "-b", "develop"], cwd=repo_path)
 
-    # Create a separate worktree for main branch
     main_worktree_path = repo_path.parent / "main-worktree"
     env.run_command(
         ["git", "worktree", "add", str(main_worktree_path), "main"], cwd=repo_path
     )
 
-    # Create feature worktree using workmux, based on main
     run_workmux_add(env, workmux_exe_path, repo_path, feature_branch, base="main")
     feature_worktree_path = get_worktree_path(repo_path, feature_branch)
 
-    # Create a commit on the feature branch
     feature_commit_msg = "feat: issue 29 test commit"
     create_commit(env, feature_worktree_path, feature_commit_msg)
     commit_hash = env.run_command(
         ["git", "rev-parse", "--short", "HEAD"], cwd=feature_worktree_path
     ).stdout.strip()
 
-    # Merge into main - should succeed by using the main-worktree
     run_workmux_merge(env, workmux_exe_path, repo_path, feature_branch, into="main")
 
-    # Verify the feature worktree was cleaned up
     assert not feature_worktree_path.exists(), "Feature worktree should be removed"
 
-    # Verify the commit is on main branch
     main_log_result = env.run_command(
         ["git", "log", "--oneline", "main"], cwd=repo_path
     )
@@ -890,60 +844,43 @@ def test_merge_succeeds_with_bare_repo_and_linked_worktrees(
     base_dir = env.tmp_path / "bare-repo-test"
     base_dir.mkdir()
 
-    # Create a bare repository
     bare_repo = base_dir / ".bare"
     env.run_command(["git", "init", "--bare", str(bare_repo)])
 
-    # Configure git user in the bare repo
     env.run_command(["git", "config", "user.name", "Test User"], cwd=bare_repo)
     env.run_command(["git", "config", "user.email", "test@example.com"], cwd=bare_repo)
 
-    # Create the main worktree from bare repo
     main_worktree = base_dir / "main"
     env.run_command(
         ["git", "worktree", "add", str(main_worktree), "-b", "main"],
         cwd=bare_repo,
     )
 
-    # Create an initial commit in main
     initial_file = main_worktree / "README.md"
     initial_file.write_text("# Test Repo")
     env.run_command(["git", "add", "README.md"], cwd=main_worktree)
     env.run_command(["git", "commit", "-m", "Initial commit"], cwd=main_worktree)
 
-    # Create .workmux.yaml and commit it
     write_workmux_config(main_worktree, env=env)
 
-    # Create a feature branch worktree MANUALLY as a sibling of main.
-    # This is critical: the worktree must be at the same directory level as main
-    # so that it sorts alphabetically BEFORE main in git worktree list.
-    # Using workmux add would create it in a __worktrees subdirectory, which
-    # would sort AFTER main and not trigger the bug.
-    branch_name = "add-feature"  # 'add' < 'main' alphabetically
-    feature_worktree = base_dir / branch_name  # Sibling of main, not in __worktrees
+    branch_name = "add-feature"
+    feature_worktree = base_dir / branch_name
     env.run_command(
         ["git", "worktree", "add", str(feature_worktree), "-b", branch_name],
         cwd=main_worktree,
     )
 
-    # Verify the worktree order - add-feature should come before main
     worktree_list = env.run_command(
         ["git", "worktree", "list", "--porcelain"], cwd=main_worktree
     )
-    # The order should be: .bare, add-feature, main
     assert worktree_list.stdout.index("add-feature") < worktree_list.stdout.index(
         "/main\n"
     ), "add-feature worktree must be listed before main worktree to trigger the bug"
 
-    # Create a commit on the feature branch
     create_commit(env, feature_worktree, "feat: new feature")
 
-    # Merge the feature branch - this should succeed without errors
-    # Before the fix, this would fail with:
-    # "Failed to prune worktrees" / "No such file or directory"
     run_workmux_merge(env, workmux_exe_path, main_worktree, branch_name)
 
-    # Verify cleanup succeeded
     assert not feature_worktree.exists(), "Feature worktree should be removed"
 
     branch_list_result = env.run_command(

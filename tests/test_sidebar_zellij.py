@@ -73,7 +73,6 @@ def sidebar(tmp_path: Path, workmux_exe_path: Path) -> Iterator[SidebarHarness]:
         "SIDEBAR_TEST_ROOT": str(tmp_path),
     }
     subprocess.run(["git", "init", "-q", str(tmp_path)], env=env, check=True)
-    # Nothing a Zellij sidebar does may call tmux.
     install_script(
         bin_dir / "tmux",
         '#!/bin/sh\nprintf "%s\\n" "$*" >> "$SIDEBAR_TEST_ROOT/tmux-calls"\nexit 1\n',
@@ -186,7 +185,6 @@ path.write_text(json.dumps(model))
             "closed": [],
         }
     )
-    # Keep socket paths short on macOS and prevent a real daemon from starting.
     with (
         tempfile.TemporaryDirectory(prefix="wm-sidebar-", dir="/tmp") as runtime_dir,
         socket.socket(socket.AF_UNIX) as listener,

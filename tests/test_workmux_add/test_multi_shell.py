@@ -34,7 +34,6 @@ class TestShellCompatibility:
 
         env.configure_default_shell(shell_cmd.path)
 
-        # Use a command that works in all shells
         marker = f"shell_is_{shell_cmd.name}"
         write_workmux_config(
             mux_repo_path,
@@ -59,12 +58,10 @@ class TestShellCompatibility:
 
         env.configure_default_shell(shell_cmd.path)
 
-        # Append env var to RC file (base PATH already set by MuxEnvironment)
         rc_path = env.home_path / shell_cmd.rc_filename
         with rc_path.open("a") as f:
             f.write(shell_cmd.set_env("TEST_MARKER", "env_var_works") + "\n")
 
-        # Use shell-specific env var reference syntax
         write_workmux_config(
             mux_repo_path,
             panes=[{"command": f"echo {shell_cmd.env_ref('TEST_MARKER')}"}],

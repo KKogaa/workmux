@@ -139,7 +139,6 @@ def live_zellij(
         key = 0xCBF29CE484222325
         for byte in session.encode():
             key = ((key ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
-        # Keep the renderer connected without a daemon changing the layout during assertions.
         with socket.socket(socket.AF_UNIX) as listener:
             if not real_daemon:
                 listener.bind(str(root / f"workmux-sidebar-{key:016x}.sock"))
@@ -182,7 +181,6 @@ def live_zellij(
                     return result.returncode == 0 and bool(json.loads(result.stdout))
 
                 assert poll_until(ready, timeout=15), repr(output[-2000:])
-                # CLI actions use the last client to send a keystroke.
                 os.write(master, b"\r")
                 assert poll_until(
                     lambda: (
@@ -289,7 +287,6 @@ def test_sidebar_retains_nested_content(live_zellij: LiveZellij):
 def test_damaged_bars_can_be_reloaded_without_closing_panes(live_zellij: LiveZellij):
     top_prefix = live_zellij.screen.display[0][:20]
     bottom_prefix = live_zellij.screen.display[-1][:20]
-    # Replaying dump-layout expands plugin aliases, clipping the bars, without restarting user commands.
     layout = live_zellij.action("dump-layout").stdout
     live_zellij.action(
         "override-layout",

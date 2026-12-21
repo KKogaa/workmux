@@ -33,8 +33,6 @@ require_jj()
 
 @pytest.fixture
 def jj_repo(mux_server: MuxEnvironment):
-    # Pass these to commands in the runner pane too: changing the server's
-    # environment does not change an already-running shell's environment.
     mux_server.env.update(
         JJ_CONFIG="/dev/null",
         JJ_USER="Test User",
@@ -164,8 +162,6 @@ def test_merge(mux_server, jj_repo, wm, method, strategy):
     workspace = get_worktree_path(jj_repo, "feature")
     commit(mux_server, workspace, "feature-one", method)
     commit(mux_server, workspace, "feature-two", method)
-    # Diverge the target so default merge and rebase exercise real integration,
-    # not just the fast-forward shortcut.
     commit(mux_server, jj_repo, "target-only")
     jj(mux_server, jj_repo, "bookmark", "set", "main", "-r", "@-")
     old_target = revision(mux_server, jj_repo, "main")
@@ -474,7 +470,6 @@ def test_merge_into_workspace_bookmark(mux_server, jj_repo, wm):
     wm("add child --background --base parent")
     child = get_worktree_path(jj_repo, "child")
     commit(mux_server, child, "child-change")
-    # The parent bookmark lags behind work committed after the child started.
     commit(mux_server, parent, "parent-two")
     wm("merge child --into parent")
     for name in ("parent-one", "parent-two", "child-change"):
@@ -508,13 +503,11 @@ def test_merge_rejects_divergent_workspace(mux_server, jj_repo, wm):
     workspace = get_worktree_path(jj_repo, "feature")
     (workspace / "snapshotted").write_text("snapshotted\n")
     make_stale(mux_server, jj_repo, workspace)
-    # Edits made while stale make updating the working copy divergent.
     (workspace / "late").write_text("late\n")
     target = revision(mux_server, jj_repo, "main")
     result = wm("merge feature", expect_fail=True)
     assert "divergent" in result.stderr
     assert revision(mux_server, jj_repo, "main") == target
-    # Updating the stale working copy keeps those edits in a divergent commit.
     assert jj(
         mux_server, workspace, "log", "--no-graph", "-r", "divergent() & files(late)"
     )

@@ -26,11 +26,6 @@ from .conftest import (
 from .test_agent_state import build_status_cmd, list_agent_state_files
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
 def extract_artifacts_path(stderr: str) -> Path:
     """Parse the artifact directory path emitted by `workmux run` on stderr."""
     m = re.search(r"Artifacts(?:\s+kept\s+at)?:\s*(.+)", stderr)
@@ -56,10 +51,6 @@ def setup_worktree_with_agent(
         "Agent state file not created"
     )
 
-    # Ensure the shell has returned to its prompt before the next command.
-    # poll_until returns as soon as the state file exists, but the shell may
-    # still be finishing set-window-status output. Touch a marker file so we
-    # can poll for prompt readiness without a fixed sleep.
     marker = env.tmp_path / f"ready-{branch_name}"
     env.send_keys(window_name, f"touch {shlex.quote(str(marker))}")
     assert poll_until(lambda: marker.exists(), timeout=3.0), (
@@ -82,11 +73,6 @@ def run_workmux_run(
         expect_fail=expect_fail,
         timeout=10.0,
     )
-
-
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
 
 
 def test_run_streams_stdout_and_stderr(
@@ -142,16 +128,13 @@ def test_run_keep_preserves_artifacts(
     run_dir = extract_artifacts_path(result.stderr)
     assert run_dir.exists(), f"Run directory should be preserved: {run_dir}"
 
-    # Verify spec.json
     spec = json.loads((run_dir / "spec.json").read_text())
     assert "echo" in spec["command"]
     assert "worktree_path" in spec
 
-    # Verify result.json
     run_result = json.loads((run_dir / "result.json").read_text())
     assert run_result["exit_code"] == 0
 
-    # Verify stdout was captured to file
     stdout_content = (run_dir / "stdout").read_text()
     assert "KEPT_OUTPUT" in stdout_content
 

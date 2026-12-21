@@ -27,7 +27,6 @@ from .conftest import (
 )
 from .test_workmux_add.conftest import add_branch_and_get_worktree
 
-# Session navigation is tmux-specific (other backends don't support sessions)
 pytestmark = pytest.mark.tmux_only
 
 
@@ -71,7 +70,6 @@ def run_workmux_in_session(
         if f.exists():
             f.unlink()
 
-    # Clear any previous log file so we only see output from this run
     log_file = state_dir / "workmux" / "workmux.log"
     if log_file.exists():
         log_file.unlink()
@@ -97,13 +95,11 @@ exit "$status"
 """
     script_file.write_text(script_content)
 
-    # Ignore the pane hangup so deferred session removal cannot interrupt capture.
     env.send_keys(
         f"={session_name}:",
         f"nohup /bin/sh {shlex.quote(str(script_file))} >/dev/null 2>&1 &",
     )
 
-    # Wait for completion (longer timeout to account for deferred scripts)
     if not poll_until_file_has_content(exit_code_file, timeout=10.0):
         pane_content = (
             env.tmux(
@@ -118,9 +114,6 @@ exit "$status"
 
     stderr_content = stderr_file.read_text() if stderr_file.exists() else ""
 
-    # Append workmux log file content to stderr when RUST_LOG was set.
-    # workmux writes tracing output to $XDG_STATE_HOME/workmux/workmux.log
-    # (not stderr), so we read it back and include it in the result.
     if rust_log and log_file.exists():
         stderr_content += log_file.read_text()
 
@@ -153,8 +146,6 @@ class TestRemoveFromInsideSession:
         )
         assert_session_exists(env, session_name)
 
-        # Run remove from INSIDE the session with debug logging to capture
-        # the deferred script content
         result = run_workmux_in_session(
             env,
             workmux_exe_path,
@@ -172,7 +163,6 @@ class TestRemoveFromInsideSession:
         assert "switch-client -c" in result.stderr
         assert "switch-client -l" not in result.stderr
 
-        # Wait for deferred script to complete (session killed, worktree removed)
         assert poll_until(lambda: not worktree_path.exists(), timeout=5.0), (
             "Worktree should be removed by deferred cleanup"
         )
@@ -208,7 +198,6 @@ class TestCreateAndSwitch:
 
         write_workmux_config(repo_path)
 
-        # Run without --background; may fail due to switch-client
         result = run_workmux_command(
             env,
             workmux_exe_path,
@@ -217,7 +206,6 @@ class TestCreateAndSwitch:
             expect_fail=True,
         )
 
-        # The session should be created even if the switch failed
         sessions_result = env.tmux(
             ["list-sessions", "-F", "#{session_name}"], check=False
         )
@@ -230,7 +218,6 @@ class TestCreateAndSwitch:
             f"Command stderr: {result.stderr}"
         )
 
-        # Worktree should also be created
         assert worktree_path.is_dir(), (
             f"Worktree at {worktree_path} should exist after 'add --session'"
         )

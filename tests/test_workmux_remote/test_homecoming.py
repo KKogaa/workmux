@@ -69,8 +69,6 @@ def test_merge_brings_remote_work_home(
     (worktree / "scratch.txt").write_text("scratch\n")
     copy = get_worktree_path(repo, "feat")
 
-    # Untracked work on the node refuses the merge like a local worktree's,
-    # and leaves nothing behind.
     refused = wm(mux_server, workmux_exe_path, repo, "merge feat", expect_fail=True)
     assert "untracked files" in refused.stderr
     assert "workmux open feat" in refused.stderr
@@ -79,8 +77,6 @@ def test_merge_brings_remote_work_home(
     assert stage_of(mux_server, "feat") is None
     assert (worktree / "scratch.txt").exists()
 
-    # A repository inside the worktree cannot travel, so nothing proceeds,
-    # even with --ignore-uncommitted.
     (worktree / "scratch.txt").unlink()
     git(worktree, "init", "-q", "vendor/lib")
     nested = wm(
@@ -95,8 +91,6 @@ def test_merge_brings_remote_work_home(
     assert not copy.exists()
     assert (worktree / "vendor/lib/.git").exists()
 
-    # The staged change is committed with the laptop's editor, pre_merge
-    # runs on the copy, and the remote workspace goes.
     shutil.rmtree(worktree / "vendor")
     merged = wm(
         mux_server,
@@ -145,7 +139,6 @@ def test_rebase_conflict_is_resolved_on_the_laptop(
     assert (copy / "shared.txt").exists()
     assert len(node.workspaces()) == 1
 
-    # A retry before the rebase is finished says what is in the way.
     early = wm(
         mux_server, workmux_exe_path, repo, "merge --rebase feat", expect_fail=True
     )
@@ -172,7 +165,6 @@ def test_keep_then_cleanup_pending_never_merges_twice(
 ):
     repo = mux_repo_path
     block = node.root / "block-remove"
-    # Fails only on the node, and only while `block` exists.
     configure(
         repo,
         pre_remove=[f'case "$(pwd -P)" in {node.root}/*) test ! -e {block} ;; esac'],
@@ -183,8 +175,6 @@ def test_keep_then_cleanup_pending_never_merges_twice(
     (worktree / "staged.txt").write_text("staged\n")
     node_git(worktree, "add", "staged.txt")
 
-    # --keep merges and moves the remote branch to the commit the laptop
-    # made, so the workspace continues from the merged state.
     kept = wm(
         mux_server,
         workmux_exe_path,
@@ -199,8 +189,6 @@ def test_keep_then_cleanup_pending_never_merges_twice(
     assert stage_of(mux_server, "feat") is None
     assert_window_exists(mux_server, get_window_name("feat"))
 
-    # The node cannot remove the workspace: the merge stands and the cleanup
-    # waits.
     commit_on_node(worktree, "two.txt", "two\n")
     block.touch()
     pending = wm(mux_server, workmux_exe_path, repo, "merge feat", expect_fail=True)
@@ -222,13 +210,11 @@ def test_keep_then_cleanup_pending_never_merges_twice(
     assert "`workmux merge feat` finishes removing" in rebased.stderr, rebased.stderr
     assert git(repo, "rev-list", "--count", "main") == merges
 
-    # A retry only cleans up.
     again = wm(mux_server, workmux_exe_path, repo, "merge feat", expect_fail=True)
     assert "already merged" in again.stdout
     assert "remote cleanup pending" in again.stderr
     assert git(repo, "rev-list", "--count", "main") == merges
 
-    # Any command that reaches the node finishes it.
     block.unlink()
     added = wm(mux_server, workmux_exe_path, repo, "add other --remote lo")
     assert "Finished removing remote workspace 'feat'" in added.stdout, added.stderr
@@ -281,8 +267,6 @@ def test_remote_pull_brings_the_workspace_home(
     (worktree / "tracked.txt").write_text("edited\n")
     (worktree / "new.txt").write_text("new\n")
 
-    # The node cannot remove the workspace yet: the work is home and the
-    # cleanup waits for the next pull.
     block.touch()
     pulled = wm(
         mux_server, workmux_exe_path, repo, "remote pull feat", expect_fail=True
@@ -327,7 +311,6 @@ def test_remove_checks_like_a_local_worktree(
     wm(mux_server, workmux_exe_path, repo, "add feat --remote lo")
     worktree = node_worktree(node, "feat")
 
-    # Files the laptop ignores do not count as work, as locally.
     (worktree / "laptop-ignored.txt").write_text("x\n")
     commit_on_node(worktree, "work.txt", "work\n")
     (worktree / "edit.txt").write_text("edit\n")
@@ -337,7 +320,6 @@ def test_remove_checks_like_a_local_worktree(
     assert "laptop-ignored.txt" not in refused.stderr
     assert len(node.workspaces()) == 1
 
-    # A listing the node cut short may hide work the laptop does not ignore.
     (worktree / "edit.txt").unlink()
     ignored = worktree / "laptop-ignored"
     ignored.mkdir()
@@ -350,7 +332,6 @@ def test_remove_checks_like_a_local_worktree(
     shutil.rmtree(ignored)
     (worktree / "zz-work.txt").unlink()
 
-    # Unmerged commits ask; declining keeps everything.
     declined = wm(
         mux_server,
         workmux_exe_path,
@@ -362,14 +343,11 @@ def test_remove_checks_like_a_local_worktree(
     assert "Aborted." in declined.stdout
     assert len(node.workspaces()) == 1
 
-    # --keep-branch brings the branch home instead of asking.
     head = git(worktree, "rev-parse", "HEAD")
     kept = wm(mux_server, workmux_exe_path, repo, "remove --keep-branch feat")
     assert "Kept branch 'feat' locally" in kept.stdout, kept.stderr
     assert git(repo, "rev-parse", "feat") == head
     assert node.workspaces() == []
-    # The branch is home, so the node does not keep a copy that would block
-    # a later workspace on it.
     node_repo = next((node.root / "projects").glob("*/repo"))
     assert git(node_repo, "branch", "--list", "feat") == ""
     assert local_records(mux_server) == []
@@ -398,12 +376,10 @@ def test_rebase_runs_on_the_node(
     assert "Rebased 'feat' onto 'main'" in rebased.stdout, rebased.stderr
     assert (worktree / "main.txt").exists()
     assert git(worktree, "merge-base", "--is-ancestor", main, "HEAD") == ""
-    # Rebased as the laptop user, like a local rebase.
     assert git(worktree, "log", "-1", "--format=%ce") == "test@example.com"
     [record] = local_records(mux_server)
     assert record["base_sha"] == main
 
-    # A conflict stops the rebase on the node, where it is resolved.
     commit_on_node(worktree, "shared.txt", "remote\n")
     (repo / "shared.txt").write_text("local\n")
     git(repo, "commit", "-am", "local change")
@@ -442,7 +418,6 @@ def test_squash_and_configured_rebase_strategies(
     git(repo, "add", "main.txt")
     git(repo, "commit", "-m", "main moves")
 
-    # --squash overrides the configured strategy: one commit, laptop editor.
     before = int(git(repo, "rev-list", "--count", "main"))
     result = wm(
         mux_server,
@@ -456,7 +431,6 @@ def test_squash_and_configured_rebase_strategies(
     assert git(repo, "log", "-1", "--format=%s", "main") == "commit staged work"
     assert git(repo, "show", "main:b.txt") == "b"
 
-    # merge_strategy: rebase from config keeps the commits, linear.
     before = int(git(repo, "rev-list", "--count", "main"))
     result = wm(mux_server, workmux_exe_path, repo, "merge rebased")
     assert "Successfully merged 'rebased'" in result.stdout, result.stderr
@@ -488,7 +462,6 @@ def test_merge_provisions_headless_dependencies(
     )
     wm(mux_server, workmux_exe_path, repo, "add feat --remote lo")
     commit_on_node(node_worktree(node, "feat"), "work.txt", "work\n")
-    # Only the laptop's current config controls homecoming setup.
     configure(
         repo,
         files={"symlink": ["dependency"]},

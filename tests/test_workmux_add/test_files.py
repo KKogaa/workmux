@@ -210,7 +210,6 @@ class TestSymlinkOperations:
         )
         symlinked_file = assert_symlink_to(worktree_path, "test.txt")
 
-        # Verify the symlink points to the correct relative path
         source_file = mux_repo_path / "test.txt"
         expected_target = os.path.relpath(source_file, symlinked_file.parent)
         link_target = os.readlink(symlinked_file)
@@ -240,7 +239,6 @@ class TestSymlinkOperations:
         )
         symlinked_dir = assert_symlink_to(worktree_path, "lib/cache")
         assert (symlinked_dir / "data.db").read_text() == "database content"
-        # Verify parent directory exists and is NOT a symlink
         assert (worktree_path / "lib").is_dir()
         assert not (worktree_path / "lib").is_symlink()
 
@@ -268,13 +266,10 @@ class TestSymlinkOverwrite:
         )
         dest_file = worktree_path / "source.txt"
 
-        # Remove the existing symlink and create a regular file
         dest_file.unlink()
         dest_file.write_text("replaced content")
         assert not dest_file.is_symlink()
 
-        # Run workmux add again on a different branch to trigger symlink creation again
-        # This simulates the --force-files behavior
         branch_name_2 = "feature-symlink-replace-2"
         worktree_path_2 = add_branch_and_get_worktree(
             mux_server, workmux_exe_path, mux_repo_path, branch_name_2
@@ -294,12 +289,10 @@ class TestSymlinkOverwrite:
         env = mux_server
         branch_name = "feature-symlink-overwrite"
 
-        # In main repo root, create the directory to be symlinked
         repo_builder.with_file("node_modules/dep.js", "content").commit(
             "Add real node_modules"
         )
 
-        # On a different branch, create a conflicting FILE with the same name
         env.run_command(["git", "checkout", "-b", "conflict-branch"], cwd=mux_repo_path)
         env.run_command(["git", "rm", "-r", "node_modules"], cwd=mux_repo_path)
         (mux_repo_path / "node_modules").write_text("this is a placeholder file")
@@ -308,13 +301,11 @@ class TestSymlinkOverwrite:
             ["git", "commit", "-m", "Add conflicting file"], cwd=mux_repo_path
         )
 
-        # On main, configure workmux to symlink the directory
         env.run_command(["git", "checkout", "main"], cwd=mux_repo_path)
         write_workmux_config(
             mux_repo_path, files={"symlink": ["node_modules"]}, env=env
         )
 
-        # Create a worktree from the branch with the conflicting file
         worktree_path = add_branch_and_get_worktree(
             env,
             workmux_exe_path,
@@ -376,7 +367,6 @@ class TestEdgeCases:
 
         write_workmux_config(mux_repo_path, env=mux_server)
 
-        # Should succeed without errors
         add_branch_and_get_worktree(
             mux_server, workmux_exe_path, mux_repo_path, branch_name
         )
@@ -396,7 +386,6 @@ class TestEdgeCases:
             env=mux_server,
         )
 
-        # Should succeed without errors (no matches is not an error)
         add_branch_and_get_worktree(
             mux_server, workmux_exe_path, mux_repo_path, branch_name
         )
@@ -449,7 +438,6 @@ class TestPathTraversal:
         """Verifies that `workmux add` fails if a path attempts to traverse outside the repo."""
         branch_name = f"feature-{file_op_type}-traversal"
 
-        # Create a sensitive file/dir outside the repository
         target = mux_repo_path.parent / setup_name
         if "file" in setup_name:
             target.write_text("secret")
@@ -464,7 +452,6 @@ class TestPathTraversal:
         with pytest.raises(AssertionError) as excinfo:
             run_workmux_add(mux_server, workmux_exe_path, mux_repo_path, branch_name)
 
-        # The error should indicate path traversal or invalid path
         stderr = str(excinfo.value)
         assert (
             "Path traversal" in stderr
@@ -487,12 +474,10 @@ class TestPathTraversal:
         """Symlinks inside the repo that point to targets outside the repo should work."""
         branch_name = f"feature-{file_op_type}-external-symlink"
 
-        # Create a file outside the repository
         external_dir = mux_repo_path.parent / "external_content"
         external_dir.mkdir(exist_ok=True)
         (external_dir / "data.txt").write_text("external data")
 
-        # Create a symlink inside the repo that points outside
         link_path = mux_repo_path / "external_link"
         link_path.symlink_to(external_dir)
 
@@ -526,7 +511,6 @@ class TestPathTraversal:
         """
         branch_name = f"feature-{file_op_type}-symlink-escape"
 
-        # Create external directory with a sibling secret file
         external_dir = mux_repo_path.parent / "external_target"
         external_dir.mkdir(exist_ok=True)
         (external_dir / "legit.txt").write_text("legit")
@@ -534,11 +518,9 @@ class TestPathTraversal:
         secret_file = mux_repo_path.parent / "secret.txt"
         secret_file.write_text("secret data")
 
-        # Create a symlink inside the repo pointing to the external directory
         link_path = mux_repo_path / "ext_link"
         link_path.symlink_to(external_dir)
 
-        # Pattern uses the symlink + ".." to escape to the secret file
         write_workmux_config(
             mux_repo_path,
             files={file_op_type: ["ext_link/../secret.txt"]},

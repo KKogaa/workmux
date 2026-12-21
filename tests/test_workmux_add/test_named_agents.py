@@ -47,10 +47,8 @@ printf '%s' "$2" > claude_received.txt
 """,
         )
 
-        # Write RC file so new panes find the fake agent on PATH
         _write_rc_with_fake_path(env, fake_agent_installer.bin_dir)
 
-        # Use literal "claude" in panes -- no <agent:> placeholder, no global agent
         write_workmux_config(
             mux_repo_path,
             panes=[{"command": "claude"}],
@@ -133,7 +131,6 @@ printf '%s' "$1" > omp_received.txt
         window_name = get_window_name(branch_name)
         prompt_text = "implement the feature"
 
-        # Claude profile: receives -- "$prompt"
         fake_agent_installer.install(
             "claude",
             """#!/bin/sh
@@ -142,7 +139,6 @@ printf '%s' "$2" > claude_received.txt
 """,
         )
 
-        # Gemini profile: receives -i "$prompt"
         fake_agent_installer.install(
             "gemini",
             """#!/bin/sh
@@ -155,7 +151,6 @@ printf '%s' "$2" > gemini_received.txt
 """,
         )
 
-        # Write RC file so new panes find the fake agents on PATH
         _write_rc_with_fake_path(env, fake_agent_installer.bin_dir)
 
         write_workmux_config(

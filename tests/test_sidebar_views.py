@@ -101,7 +101,6 @@ def test_sidebar_view_toggle_and_config_reload(
             env.tmux(["send-keys", "-t", sidebar, "V"])
             assert poll_until(lambda: "[view: Named sessions]" in screen())
 
-            # Automatic selection follows renamed and removed rules on reload.
             config.write_text(
                 config.read_text().replace("name: Named sessions", "name: Renamed")
             )
@@ -218,7 +217,6 @@ def test_windows_choose_their_own_view(
                 and "[view: Work]" in screen(work_sidebar).splitlines()[-1]
             )
 
-            # Switching windows or focusing a sidebar must not change either view.
             for pane in [work_pane, personal_pane, work_sidebar, personal_sidebar]:
                 env.tmux(["switch-client", "-c", client, "-t", pane])
                 assert scope(personal_pane)["name"] == "Personal"
@@ -235,7 +233,6 @@ def test_windows_choose_their_own_view(
                 == work_pane
             )
 
-            # V toggles rules globally, not a shared named view.
             env.tmux(["select-pane", "-t", personal_sidebar])
             env.tmux(["send-keys", "-t", personal_sidebar, "V"])
             assert poll_until(
@@ -256,7 +253,6 @@ def test_windows_choose_their_own_view(
                 and scope(personal_pane).get("name") == "Personal"
             )
 
-            # Explicit CLI on/off controls the same global mode.
             command(work_pane, "sidebar", "view", "off")
             assert poll_until(
                 lambda: scope(work_pane).get("name") == "All"

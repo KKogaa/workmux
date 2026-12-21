@@ -45,7 +45,6 @@ class RemoteCli:
         self.env.update(
             {
                 "HOME": str(self.home),
-                # Agent discovery must not depend on executables on the host PATH.
                 "WORKMUX_TEST": "1",
                 "XDG_CONFIG_HOME": str(self.home / ".config"),
                 "XDG_STATE_HOME": str(self.home / ".local" / "state"),
@@ -53,8 +52,6 @@ class RemoteCli:
                 **agent_dirs_env(self.home),
             }
         )
-        # Containers mount pi's and omp's default directories, which
-        # PI_CODING_AGENT_DIR would make one.
         for name in ("PI_CODING_AGENT_DIR", "PI_CONFIG_DIR"):
             self.env.pop(name, None)
         self.env.pop("WORKMUX_TEST_AGY_DETECT", None)
@@ -141,7 +138,6 @@ class Node:
 
 @pytest.fixture
 def node(mux_server: TmuxEnvironment, workmux_exe_path: Path) -> Iterator[Node]:
-    # A short root keeps the node's tmux socket under the root.
     root = Path(tempfile.mkdtemp(prefix="wmn-", dir="/tmp")).resolve()
     config = {
         "nerdfont": False,

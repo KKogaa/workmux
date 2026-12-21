@@ -76,8 +76,6 @@ def test_explicit_parent_lifecycle(
     assert "Switched" in wm(env, exe, repo, "open feat").stdout
     assert windows(env, "Review")[name] == target
 
-    # Linked panes retain membership in the recorded parent, even when another
-    # session's listing reports the same pane IDs later.
     env.tmux(["link-window", "-s", target, "-t", "=Review-extra:"])
     rows = json.loads(wm(env, exe, repo, "list --json").stdout)
     assert next(row for row in rows if row.get("remote") == "lo")["is_open"]

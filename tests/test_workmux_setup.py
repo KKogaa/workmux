@@ -15,10 +15,6 @@ from .support.setup import (
     write_claude_manual_status_hook,
 )
 
-# ---------------------------------------------------------------------------
-# Non-interactive tests (no prompt expected)
-# ---------------------------------------------------------------------------
-
 
 class TestSetupNoPrompt:
     """Tests where setup exits without prompting for input."""
@@ -200,11 +196,6 @@ class TestSetupNoPrompt:
         assert "interactive terminal" in result.stderr
 
 
-# ---------------------------------------------------------------------------
-# Interactive tests (prompt for Y/n)
-# ---------------------------------------------------------------------------
-
-
 class TestSetupInstall:
     """Tests that exercise the interactive install prompt."""
 
@@ -288,8 +279,6 @@ class TestSetupInstall:
         ).read_text()
         (plugin_dir / "workmux-status.ts").write_text(historical_plugin)
 
-        # This historical version produces a long diff; its trailing added
-        # handler remains visible when the confirmation prompt is displayed.
         run_setup_with_answers(
             mux_server,
             workmux_exe_path,

@@ -88,17 +88,13 @@ def test_close_kills_window_keeps_worktree(
     write_workmux_config(mux_repo_path)
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
 
-    # Verify window exists before close
     windows = env.list_windows()
     assert window_name in windows
 
-    # Close the window
     run_workmux_close(env, workmux_exe_path, mux_repo_path, branch_name)
 
-    # Verify window is gone
     assert poll_until(lambda: window_name not in env.list_windows(), timeout=5.0)
 
-    # Verify worktree still exists
     worktree_path = get_worktree_path(mux_repo_path, branch_name)
     assert worktree_path.exists(), "Worktree should still exist after close"
 
@@ -194,7 +190,6 @@ def test_close_window_in_parent_session(
     window_name = get_window_name(branch_name)
 
     def windows_in_parent() -> list[str]:
-        # The parent session may be gone once its last window closes
         try:
             return env.list_windows_in_session(session_name)
         except Exception:
@@ -210,7 +205,6 @@ def test_close_window_in_parent_session(
 
     assert window_name in windows_in_parent()
 
-    # Runs from the test session, not the parent session
     run_workmux_close(env, workmux_exe_path, mux_repo_path, branch_name)
 
     assert poll_until(lambda: window_name not in windows_in_parent(), timeout=5.0)
@@ -331,10 +325,8 @@ def test_close_fails_when_no_window_exists(
     write_workmux_config(mux_repo_path)
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
 
-    # Kill the window manually
     env.kill_window(window_name)
 
-    # Now try to close - should fail because window doesn't exist
     result = run_workmux_close(
         env,
         workmux_exe_path,
@@ -377,16 +369,12 @@ def test_close_can_reopen_with_open(
     write_workmux_config(mux_repo_path)
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
 
-    # Close the window
     run_workmux_close(env, workmux_exe_path, mux_repo_path, branch_name)
 
-    # Verify window is gone
     assert poll_until(lambda: window_name not in env.list_windows(), timeout=5.0)
 
-    # Reopen with workmux open
     run_workmux_command(env, workmux_exe_path, mux_repo_path, f"open {branch_name}")
 
-    # Verify window is back
     windows = env.list_windows()
     assert window_name in windows
 
@@ -402,22 +390,17 @@ def test_close_from_inside_worktree_window(
     write_workmux_config(mux_repo_path)
     run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
 
-    # Verify window exists
     windows = env.list_windows()
     assert window_name in windows
 
-    # Send keystrokes directly to the worktree window to run close
-    # This tests the schedule_window_close path (self-closing)
     cmd = f"{workmux_exe_path} close"
     env.send_keys(window_name, cmd, enter=True)
 
-    # Poll until window is gone
     def window_is_gone():
         return window_name not in env.list_windows()
 
     assert poll_until(window_is_gone, timeout=5.0), "Window did not close itself"
 
-    # Verify worktree still exists
     worktree_path = get_worktree_path(mux_repo_path, branch_name)
     assert worktree_path.exists(), "Worktree should still exist after self-close"
 
@@ -439,12 +422,9 @@ def test_close_by_branch_name_when_handle_differs(
         f"add {branch_name} --name {handle}",
     )
 
-    # Verify window exists (named after handle, not branch)
     windows = env.list_windows()
     assert window_name in windows
 
-    # Close using the branch name -- this should resolve to the correct handle
     run_workmux_close(env, workmux_exe_path, mux_repo_path, branch_name)
 
-    # Verify window is gone
     assert poll_until(lambda: window_name not in env.list_windows(), timeout=5.0)
