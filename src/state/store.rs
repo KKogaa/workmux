@@ -464,8 +464,58 @@ impl StateStore {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn agent_generation(&self) -> Result<u64> {
         self.with_agent_read_lock(Self::agent_generation_locked)
+    }
+
+    fn pane_revision_locked(&self, key: &PaneKey) -> Result<Option<FileRevision>> {
+        let path = self.agent_path(key);
+        match fs::metadata(&path) {
+            Ok(metadata) => Ok(Some(file_revision(&metadata))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error)
+                .with_context(|| format!("Failed to stat agent state: {}", path.display())),
+        }
+    }
+
+    pub(crate) fn pane_revision(&self, key: &PaneKey) -> Result<Option<FileRevision>> {
+        self.with_agent_read_lock(|store| store.pane_revision_locked(key))
+    }
+
+    pub(crate) fn last_compacted_boot_locked(
+        &self,
+        backend: &str,
+        instance: &str,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .load_recovery_manifest_locked(backend, instance)?
+            .last_compacted_boot)
+    }
+
+    pub(crate) fn last_compacted_boot(
+        &self,
+        backend: &str,
+        instance: &str,
+    ) -> Result<Option<String>> {
+        self.with_agent_read_lock(|store| store.last_compacted_boot_locked(backend, instance))
+    }
+
+    /// Reject stale observations for one pane before compaction or mutation,
+    /// while still advancing the global revision for global readers.
+    pub(crate) fn with_pane_revision<T>(
+        &self,
+        key: &PaneKey,
+        expected: Option<&FileRevision>,
+        operation: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<Option<T>> {
+        self.with_agent_read_lock(|store| {
+            if store.pane_revision_locked(key)?.as_ref() != expected {
+                return Ok(None);
+            }
+            store.advance_agent_generation_locked(store.agent_generation_locked()?)?;
+            operation(store).map(Some)
+        })
     }
 
     /// Invalidate observations before any mutation, including partially failed writes.
@@ -480,6 +530,7 @@ impl StateStore {
     }
 
     /// Reject stale backend observations before compaction or any other mutation.
+    #[cfg(test)]
     pub(crate) fn with_agent_generation<T>(
         &self,
         expected: u64,
@@ -2049,6 +2100,90 @@ mod tests {
         assert!(
             store
                 .with_agent_generation::<()>(generation, |_| panic!("must not mutate"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn pane_revision_allows_unrelated_writes_and_rejects_stale_same_pane_writes() {
+        let (store, _dir) = test_store();
+        let pane_a = tmux_pane_key("%1");
+        let pane_b = tmux_pane_key("%2");
+        let mut state_a = test_agent_state(pane_a.clone());
+        state_a.boot_id = Some("old".into());
+        let mut state_b = test_agent_state(pane_b.clone());
+        state_b.boot_id = Some("old".into());
+
+        assert!(store.pane_revision(&pane_a).unwrap().is_none());
+        let gen_before = store.agent_generation().unwrap();
+
+        // Unrelated pane write advances global generation without invalidating pane_a.
+        store.upsert_agent(&state_b).unwrap();
+        assert_eq!(store.agent_generation().unwrap(), gen_before + 1);
+        assert_eq!(
+            store
+                .with_pane_revision(&pane_a, None, |store| {
+                    store.upsert_agent_locked(&state_a)?;
+                    Ok(1)
+                })
+                .unwrap(),
+            Some(1)
+        );
+        assert_eq!(store.agent_generation().unwrap(), gen_before + 2);
+
+        let rev_a = store
+            .pane_revision(&pane_a)
+            .unwrap()
+            .expect("pane_a revision");
+        store.upsert_agent(&state_b).unwrap();
+        let gen_after_b = store.agent_generation().unwrap();
+        assert_eq!(
+            store
+                .with_pane_revision(&pane_a, Some(&rev_a), |store| {
+                    store.upsert_agent_locked(&state_a)?;
+                    Ok(2)
+                })
+                .unwrap(),
+            Some(2)
+        );
+        assert_eq!(store.agent_generation().unwrap(), gen_after_b + 1);
+
+        // Stale None and stale Some revisions on the same pane are rejected without mutation.
+        let gen_before_stale = store.agent_generation().unwrap();
+        assert!(
+            store
+                .with_pane_revision::<()>(&pane_a, None, |_| panic!("must not mutate"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .with_pane_revision::<()>(&pane_a, Some(&rev_a), |_| panic!("must not mutate"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.agent_generation().unwrap(), gen_before_stale);
+
+        // Compaction deletes old-boot pane_a and advances last_compacted_boot.
+        let current_rev_a = store
+            .pane_revision(&pane_a)
+            .unwrap()
+            .expect("current pane_a revision");
+        let stats = store
+            .compact_context("tmux", "default", Some("new"))
+            .unwrap();
+        assert_eq!(stats.compacted, 2);
+        assert!(store.pane_revision(&pane_a).unwrap().is_none());
+        assert_eq!(
+            store.last_compacted_boot("tmux", "default").unwrap(),
+            Some("new".into())
+        );
+        assert!(
+            store
+                .with_pane_revision::<()>(&pane_a, Some(&current_rev_a), |_| {
+                    panic!("must not overwrite compacted state")
+                })
                 .unwrap()
                 .is_none()
         );

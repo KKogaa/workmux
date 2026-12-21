@@ -229,7 +229,8 @@ fn persist_agent_snapshot(
         // retrying forever, and rejected snapshots must never be applied.
         const MAX_SNAPSHOT_ATTEMPTS: usize = 3;
         for _ in 0..MAX_SNAPSHOT_ATTEMPTS {
-            let generation = store.agent_generation()?;
+            let expected_revision = store.pane_revision(&pane_key)?;
+            let expected_boot = store.last_compacted_boot(&pane_key.backend, &pane_key.instance)?;
             let snapshot = match mux.get_live_pane_snapshot(pane_id) {
                 Ok(Some(snapshot)) => snapshot,
                 Ok(None) => {
@@ -241,26 +242,33 @@ fn persist_agent_snapshot(
                     return Ok(None);
                 }
             };
-            // `None` from the store means another writer won the generation:
+            // `None` means the pane file revision or compacted server boot changed:
             // retry. `Some(None)` is a committed write without a transition.
-            if let Some(transition) = store.with_agent_generation(generation, |store| {
-                Ok(persist_agent_snapshot_locked(
-                    store,
-                    pane_key.clone(),
-                    snapshot,
-                    status,
-                    title_override.clone(),
-                    agent_session_id.clone(),
-                    prompt.clone(),
-                    preserve_existing,
-                    remote.clone(),
-                    mux.pane_label(pane_id),
-                    mux.pane_parent(pane_id),
-                    mux.pane_codemaxxing(pane_id),
-                    mux.pane_orchestrator_meta(pane_id),
-                    waiting_reason.clone(),
-                ))
-            })? {
+            if let Some(Some(transition)) =
+                store.with_pane_revision(&pane_key, expected_revision.as_ref(), |store| {
+                    if store.last_compacted_boot_locked(&pane_key.backend, &pane_key.instance)?
+                        != expected_boot
+                    {
+                        return Ok(None);
+                    }
+                    Ok(Some(persist_agent_snapshot_locked(
+                        store,
+                        pane_key.clone(),
+                        snapshot,
+                        status,
+                        title_override.clone(),
+                        agent_session_id.clone(),
+                        prompt.clone(),
+                        preserve_existing,
+                        remote.clone(),
+                        mux.pane_label(pane_id),
+                        mux.pane_parent(pane_id),
+                        mux.pane_codemaxxing(pane_id),
+                        mux.pane_orchestrator_meta(pane_id),
+                        waiting_reason.clone(),
+                    )))
+                })?
+            {
                 return Ok(transition);
             }
         }
