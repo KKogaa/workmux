@@ -66,6 +66,69 @@ pub const DEFAULT_FOREMAN_POLICY_COMMAND: &str = "fleet-route foreman-cycle";
 pub const DEFAULT_FOREMAN_POLICY_TIMEOUT_SECS: u64 = 5 * 60;
 pub const DEFAULT_FOREMAN_BREAKER_MAX_ATTEMPTS: u32 = 2;
 pub const DEFAULT_FOREMAN_BREAKER_LOOP_FAILURES: u32 = 3;
+pub const DEFAULT_FAILOVER_ROUTE_COMMAND: &str = "fleet-route failover";
+pub const DEFAULT_FAILOVER_ROUTE_TIMEOUT_SECS: u64 = 60;
+pub const DEFAULT_FAILOVER_MAX_FAILOVERS: u32 = 2;
+pub const DEFAULT_FAILOVER_TRANSCRIPT_MESSAGES: usize = 12;
+pub const DEFAULT_FAILOVER_TRANSCRIPT_CHARS: usize = 4000;
+
+#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
+pub struct FailoverConfig {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+
+    #[serde(default)]
+    pub route_command: Option<String>,
+
+    #[serde(
+        default,
+        rename = "route_timeout",
+        deserialize_with = "deserialize_foreman_duration"
+    )]
+    pub route_timeout_secs: Option<u64>,
+
+    #[serde(default)]
+    pub max_failovers: Option<u32>,
+
+    #[serde(default)]
+    pub transcript_messages: Option<usize>,
+
+    #[serde(default)]
+    pub transcript_chars: Option<usize>,
+}
+
+impl FailoverConfig {
+    pub fn applies_to(&self, codemaxxing: bool) -> bool {
+        self.enabled.unwrap_or(codemaxxing)
+    }
+
+    pub fn route_command(&self) -> &str {
+        self.route_command
+            .as_deref()
+            .unwrap_or(DEFAULT_FAILOVER_ROUTE_COMMAND)
+    }
+
+    pub fn route_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(
+            self.route_timeout_secs
+                .unwrap_or(DEFAULT_FAILOVER_ROUTE_TIMEOUT_SECS),
+        )
+    }
+
+    pub fn max_failovers(&self) -> u32 {
+        self.max_failovers.unwrap_or(DEFAULT_FAILOVER_MAX_FAILOVERS)
+    }
+
+    pub fn transcript_messages(&self) -> usize {
+        self.transcript_messages
+            .unwrap_or(DEFAULT_FAILOVER_TRANSCRIPT_MESSAGES)
+    }
+
+    pub fn transcript_chars(&self) -> usize {
+        self.transcript_chars
+            .unwrap_or(DEFAULT_FAILOVER_TRANSCRIPT_CHARS)
+    }
+}
 
 #[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
 pub struct BreakerConfig {
@@ -1787,6 +1850,9 @@ pub struct Config {
 
     #[serde(default)]
     pub foreman: ForemanConfig,
+
+    #[serde(default)]
+    pub failover: FailoverConfig,
 
     /// Maps GitHub repository owners (case-insensitive match against `origin`)
     /// to `gh` CLI account logins. Global-only.
@@ -4943,6 +5009,7 @@ impl Config {
             .policy_timeout_secs
             .or(self.foreman.policy_timeout_secs);
         merged.foreman.breaker = self.foreman.breaker.tightened_by(&project.foreman.breaker);
+        merged.failover = self.failover.clone();
 
         // Global codemaxxing ON wins; otherwise the project decides.
         merged.codemaxxing = merge_codemaxxing(self.codemaxxing, project.codemaxxing);
@@ -5353,6 +5420,22 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   patterns:
 #     - '(?i)usage limit reached for'
 #     - '(?i)rate limit reached for requests?'
+
+#-------------------------------------------------------------------------------
+# Failover on a usage limit
+#-------------------------------------------------------------------------------
+
+# A pane whose turn ends on a usage-limit match moves to another harness: workmux
+# asks route_command (JSON on stdin and stdout) for harness, model and effort,
+# starts the replacement from the old branch with its changes and a handoff prompt,
+# and leaves the old worker alone, marked handed-off. Global config only.
+# failover:
+#   enabled: true            # default: codemaxxing agents only
+#   route_command: fleet-route failover
+#   route_timeout: 60s
+#   max_failovers: 2         # per item; then one ntfy push and a human takes over
+#   transcript_messages: 12  # bounded transcript summary in the handoff prompt
+#   transcript_chars: 4000
 
 # Shared settings for approval and usage-limit message matching.
 # turn_end:
@@ -10132,6 +10215,33 @@ codemaxxing:
         assert_eq!(cap(three, five), 3);
         assert_eq!(cap(three, dry), 0);
         assert_eq!(cap(dry, three), 0);
+    }
+
+    #[test]
+    fn failover_is_on_only_for_codemaxxing_unless_configured() {
+        let parse = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
+        let default = Config::default().failover;
+        assert!(default.applies_to(true));
+        assert!(!default.applies_to(false));
+        assert_eq!(default.max_failovers(), 2);
+        assert_eq!(default.route_command(), "fleet-route failover");
+
+        let on =
+            parse("failover:\n  enabled: true\n  max_failovers: 5\n  route_timeout: 2m").failover;
+        assert!(on.applies_to(false));
+        assert_eq!(on.max_failovers(), 5);
+        assert_eq!(on.route_timeout().as_secs(), 120);
+        assert!(
+            !parse("failover:\n  enabled: false")
+                .failover
+                .applies_to(true)
+        );
+
+        let merged = parse("failover:\n  route_command: mine").merge(parse(
+            "failover:\n  route_command: theirs\n  enabled: false",
+        ));
+        assert_eq!(merged.failover.route_command(), "mine");
+        assert!(merged.failover.applies_to(true));
     }
 
     #[test]

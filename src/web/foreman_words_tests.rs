@@ -38,6 +38,7 @@ fn every_action_has_a_short_label_and_a_sentence() {
         (Action::Paused, "paused"),
         (Action::Stopped, "stopped"),
         (Action::Watchdog, "watchdog"),
+        (Action::Failover, "failed over"),
     ];
     for (action, label) in expected {
         let with_item = words(action, Some("o/r#7"), "why");

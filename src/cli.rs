@@ -928,6 +928,10 @@ enum Commands {
     /// Run a supervisor loop for this repository with a durable decision log
     Foreman(command::foreman::ForemanArgs),
 
+    /// Fail a pane over to another harness after its usage limit
+    #[command(hide = true)]
+    Failover(command::failover::FailoverArgs),
+
     /// Manage the repository registry and focus set
     Repos(command::repos::ReposArgs),
 
@@ -1650,6 +1654,7 @@ pub fn run() -> Result<()> {
         } => command::costs::run(by, window, json, foreman),
         Commands::Codemaxxing(args) => command::codemaxxing::run(args),
         Commands::Foreman(args) => command::foreman::run(args),
+        Commands::Failover(args) => command::failover::run(args),
         Commands::Repos(args) => command::repos::run(args),
         Commands::Config(args) => command::config::run(args),
         Commands::Claude { command } => match command {

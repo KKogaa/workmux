@@ -74,6 +74,8 @@ pub enum Action {
     Stopped,
     #[serde(rename = "watchdog")]
     Watchdog,
+    #[serde(rename = "failover")]
+    Failover,
 }
 
 impl std::fmt::Display for Action {
