@@ -144,6 +144,14 @@ pub struct InFlight {
     pub death_counted: bool,
     #[serde(default)]
     pub launched_cycle: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_output: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub same_output_count: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +166,10 @@ pub struct Breaker {
     pub failures: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub failure_streak: u32,
+    #[serde(default)]
+    pub cycles_without_merge: u32,
+    #[serde(default)]
+    pub dispatched_since_merge: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

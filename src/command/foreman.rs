@@ -101,6 +101,7 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         let cycle = Cycle {
             policy: Policy::new(&config.foreman),
             breaker: config.foreman.breaker.clone(),
+            thrash: config.foreman.thrash.clone(),
             host: &MuxHost {
                 repo: record.repo.clone(),
             },
@@ -535,6 +536,7 @@ pub(crate) fn resume(store: &Store) -> Result<String> {
         }
         if record.state == State::Paused {
             record.breaker.failure_streak = 0;
+            record.breaker.cycles_without_merge = 0;
         }
         record.state = State::Running;
         record.paused_at = None;

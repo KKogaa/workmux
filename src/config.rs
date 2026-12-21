@@ -66,6 +66,8 @@ pub const DEFAULT_FOREMAN_POLICY_COMMAND: &str = "fleet-route foreman-cycle";
 pub const DEFAULT_FOREMAN_POLICY_TIMEOUT_SECS: u64 = 5 * 60;
 pub const DEFAULT_FOREMAN_BREAKER_MAX_ATTEMPTS: u32 = 2;
 pub const DEFAULT_FOREMAN_BREAKER_LOOP_FAILURES: u32 = 3;
+pub const DEFAULT_FOREMAN_THRASH_SAME_OUTPUT: u32 = 3;
+pub const DEFAULT_FOREMAN_THRASH_CYCLES_WITHOUT_MERGE: u32 = 12;
 pub const DEFAULT_FAILOVER_ROUTE_COMMAND: &str = "fleet-route failover";
 pub const DEFAULT_FAILOVER_ROUTE_TIMEOUT_SECS: u64 = 60;
 pub const DEFAULT_FAILOVER_MAX_FAILOVERS: u32 = 2;
@@ -190,7 +192,59 @@ impl BreakerConfig {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq)]
+pub struct ThrashConfig {
+    #[serde(default)]
+    pub same_output: Option<NonZeroU32>,
+
+    #[serde(default)]
+    pub cycles_without_merge: Option<NonZeroU32>,
+
+    #[serde(default, deserialize_with = "deserialize_positive_f64")]
+    pub max_quota_per_merge: Option<f64>,
+}
+
+fn deserialize_positive_f64<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<f64>::deserialize(deserializer)?;
+    match value {
+        Some(n) if !n.is_finite() || n <= 0.0 => Err(serde::de::Error::custom(
+            "foreman.thrash.max_quota_per_merge must be a positive finite number",
+        )),
+        other => Ok(other),
+    }
+}
+
+impl ThrashConfig {
+    pub fn same_output(&self) -> u32 {
+        self.same_output
+            .map_or(DEFAULT_FOREMAN_THRASH_SAME_OUTPUT, NonZeroU32::get)
+    }
+
+    pub fn cycles_without_merge(&self) -> u32 {
+        self.cycles_without_merge
+            .map_or(DEFAULT_FOREMAN_THRASH_CYCLES_WITHOUT_MERGE, NonZeroU32::get)
+    }
+
+    fn tightened_by(&self, project: &Self) -> Self {
+        let lower = |global: u32, project: Option<NonZeroU32>| {
+            NonZeroU32::new(project.map_or(global, |value| value.get().min(global)))
+        };
+        let max_quota_per_merge = match (self.max_quota_per_merge, project.max_quota_per_merge) {
+            (Some(global), Some(proj)) => Some(global.min(proj)),
+            (global, proj) => global.or(proj),
+        };
+        Self {
+            same_output: lower(self.same_output(), project.same_output),
+            cycles_without_merge: lower(self.cycles_without_merge(), project.cycles_without_merge),
+            max_quota_per_merge,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq)]
 pub struct ForemanConfig {
     #[serde(
         default,
@@ -248,6 +302,9 @@ pub struct ForemanConfig {
 
     #[serde(default)]
     pub breaker: BreakerConfig,
+
+    #[serde(default)]
+    pub thrash: ThrashConfig,
 }
 
 fn deserialize_digest_at<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -5038,6 +5095,7 @@ impl Config {
             .policy_timeout_secs
             .or(self.foreman.policy_timeout_secs);
         merged.foreman.breaker = self.foreman.breaker.tightened_by(&project.foreman.breaker);
+        merged.foreman.thrash = self.foreman.thrash.tightened_by(&project.foreman.thrash);
         merged.failover = self.failover.clone();
 
         // Global codemaxxing ON wins; otherwise the project decides.
@@ -10359,6 +10417,40 @@ codemaxxing:
         assert_eq!(limits(loose, tight), (1, 2));
         let zero = "foreman:\n  breaker:\n    max_attempts: 0";
         assert!(serde_yaml::from_str::<Config>(zero).is_err());
+    }
+
+    #[test]
+    fn foreman_thrash_defaults_and_a_project_can_only_tighten_it() {
+        let parse = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
+        let limits = |global: &str, project: &str| {
+            let thrash = parse(global).merge(parse(project)).foreman.thrash;
+            (
+                thrash.same_output(),
+                thrash.cycles_without_merge(),
+                thrash.max_quota_per_merge,
+            )
+        };
+        let loose = "foreman:\n  thrash:\n    same_output: 5\n    cycles_without_merge: 20\n    max_quota_per_merge: 50.0";
+        let tight = "foreman:\n  thrash:\n    same_output: 2\n    cycles_without_merge: 6\n    max_quota_per_merge: 15.0";
+
+        assert_eq!(limits("{}", "{}"), (3, 12, None));
+        assert_eq!(limits(loose, "{}"), (5, 20, Some(50.0)));
+        assert_eq!(limits("{}", loose), (3, 12, Some(50.0)));
+        assert_eq!(limits(loose, tight), (2, 6, Some(15.0)));
+        assert_eq!(limits(tight, loose), (2, 6, Some(15.0)));
+        assert!(serde_yaml::from_str::<Config>("foreman:\n  thrash:\n    same_output: 0").is_err());
+        assert!(
+            serde_yaml::from_str::<Config>("foreman:\n  thrash:\n    cycles_without_merge: 0")
+                .is_err()
+        );
+        assert!(
+            serde_yaml::from_str::<Config>("foreman:\n  thrash:\n    max_quota_per_merge: 0")
+                .is_err()
+        );
+        assert!(
+            serde_yaml::from_str::<Config>("foreman:\n  thrash:\n    max_quota_per_merge: -1.5")
+                .is_err()
+        );
     }
 
     #[test]

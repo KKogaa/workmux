@@ -111,6 +111,7 @@ fn record_with_flight() -> Record {
             effort: None,
             death_counted: true,
             launched_cycle: 4,
+            ..InFlight::default()
         }],
         breaker: Default::default(),
         paused_until: None,

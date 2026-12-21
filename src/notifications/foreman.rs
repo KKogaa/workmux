@@ -137,7 +137,9 @@ impl ForemanNotifier {
         let window = self.window_start(parse_time(&decision.time)?).ok()?;
         let item = match &decision.item {
             Some(item) => item.clone(),
-            None if decision.reason == "breaker" => decision.reason.clone(),
+            None if decision.reason == "breaker" || decision.reason.starts_with("thrash:") => {
+                decision.reason.clone()
+            }
             None => String::new(),
         };
         let message = match &decision.item {

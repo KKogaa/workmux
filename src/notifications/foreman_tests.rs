@@ -166,6 +166,29 @@ fn only_the_configured_events_push() {
 }
 
 #[test]
+fn thrash_pause_pushes_separately_from_breaker_pause() {
+    let (_dir, store) = setup();
+    let mut notifier = notifier("[foreman-paused]");
+    let night = "2026-01-01T23:00:00Z";
+    log(&store, night, Action::Paused, None, "breaker");
+    log(
+        &store,
+        night,
+        Action::Paused,
+        None,
+        "thrash: no merge in 12 cycles",
+    );
+
+    assert_eq!(
+        pushes(&mut notifier, &store, night),
+        [
+            push("repo: foreman paused", "breaker"),
+            push("repo: foreman paused", "thrash: no merge in 12 cycles"),
+        ]
+    );
+}
+
+#[test]
 fn one_digest_is_sent_when_digest_at_passes() {
     let (_dir, store) = setup();
     let mut notifier = notifier("[foreman-digest]");

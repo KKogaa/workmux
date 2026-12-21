@@ -24,8 +24,8 @@ use crate::command::foreman_store::{
 };
 use crate::command::foreman_tend::Tend;
 use crate::command::foreman_window::RunWindow;
-use crate::command::{orchestrator, orchestrator_lifecycle};
-use crate::config::{BreakerConfig, Config, ForemanConfig};
+use crate::command::{capture, orchestrator, orchestrator_lifecycle};
+use crate::config::{BreakerConfig, Config, ForemanConfig, ThrashConfig};
 use crate::costs;
 use crate::multiplexer::{AgentStatus, Multiplexer, create_backend, detect_backend};
 use crate::state::StateStore;
@@ -33,6 +33,7 @@ use crate::state::StateStore;
 const STDERR_LINES: usize = 5;
 const STDERR_BYTES: u64 = 2000;
 const MAX_POLICY_ERRORS: u32 = 3;
+const THRASH_CAPTURE_LINES: u16 = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -97,6 +98,7 @@ pub trait Host {
     ) -> Result<Launched>;
     /// Close the loop's orchestrator of `orchestrator` if it still runs; its workers keep running.
     fn close(&self, orchestrator: &InFlight, loop_id: &str) -> Result<()>;
+    fn capture(&self, orchestrator: &InFlight) -> Result<Option<String>>;
 }
 
 pub struct MuxHost {
@@ -201,6 +203,11 @@ impl Host for MuxHost {
             orchestrator_lifecycle::kill(mux.as_ref(), &StateStore::new()?, pane_id)?;
         }
         Ok(())
+    }
+
+    fn capture(&self, orchestrator: &InFlight) -> Result<Option<String>> {
+        let mux = create_backend(detect_backend());
+        capture::capture_output(mux.as_ref(), &orchestrator.window, THRASH_CAPTURE_LINES).map(Some)
     }
 
     fn max_orchestrators(&self) -> Result<usize> {
@@ -586,6 +593,7 @@ pub(crate) fn tail(stderr: &mut File) -> Result<String> {
 pub struct Cycle<'a> {
     pub policy: Policy,
     pub breaker: BreakerConfig,
+    pub thrash: ThrashConfig,
     pub host: &'a dyn Host,
     pub poll: Duration,
     pub window: RunWindow,
@@ -598,8 +606,8 @@ impl Cycle<'_> {
     /// The record lock is not held while the policy runs.
     pub fn run(&self, store: &Store, record: &Record) -> Result<Duration> {
         let interval = Duration::from_secs(record.config.cycle_interval_secs);
-        let input = match self.input(record) {
-            Ok(input) => input,
+        let (input, captures) = match self.input(record) {
+            Ok(data) => data,
             Err(error) => {
                 let reason = format!("could not check the orchestrators: {error:#}");
                 return self
@@ -613,7 +621,7 @@ impl Cycle<'_> {
         match self.policy.ask(&record.repo, &input, self.poll, stopped) {
             Ok(None) => Ok(interval),
             Ok(Some(answer)) => self
-                .enforce(store, |record| self.apply(store, record, answer))
+                .enforce(store, |record| self.apply(store, record, answer, &captures))
                 .map(|_| interval),
             Err(error) => self
                 .enforce(store, |record| {
@@ -652,16 +660,35 @@ impl Cycle<'_> {
         change(&mut record).map(Some)
     }
 
-    fn input(&self, record: &Record) -> Result<Vec<u8>> {
+    fn input(&self, record: &Record) -> Result<(Vec<u8>, BTreeMap<String, String>)> {
+        let mut captures = BTreeMap::new();
         let mut orchestrators = record
             .in_flight
             .iter()
             .map(|flight| {
+                let state = self.host.state(flight)?;
+                if state == OrchestratorState::Running
+                    && !foreman_breaker::is_parked(record, &flight.item)
+                {
+                    match self.host.capture(flight) {
+                        Ok(Some(output)) => {
+                            captures.insert(flight.item.clone(), output);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                item = flight.item,
+                                %error,
+                                "failed to capture orchestrator output for thrash detection"
+                            );
+                        }
+                    }
+                }
                 Ok(LiveOrchestrator {
                     window: &flight.window,
                     item: &flight.item,
                     started_at: &flight.started_at,
-                    state: self.host.state(flight)?,
+                    state,
                     harness: flight.harness.as_deref(),
                     model: flight.model.as_deref(),
                 })
@@ -679,7 +706,7 @@ impl Cycle<'_> {
             harness: None,
             model: None,
         }));
-        Ok(serde_json::to_vec(&Input {
+        let bytes = serde_json::to_vec(&Input {
             v: SCHEMA_VERSION,
             loop_id: &record.loop_id,
             objective: &record.objective,
@@ -690,10 +717,17 @@ impl Cycle<'_> {
             parked: &record.parked,
             attempts: &record.attempts,
             policy_state: &record.policy_state,
-        })?)
+        })?;
+        Ok((bytes, captures))
     }
 
-    fn apply(&self, store: &Store, record: &mut Record, answer: Answer) -> Result<()> {
+    fn apply(
+        &self,
+        store: &Store,
+        record: &mut Record,
+        answer: Answer,
+        captures: &BTreeMap<String, String>,
+    ) -> Result<()> {
         record.policy_errors = 0;
         let spec = answer.orchestrator_spec();
         self.close_ended(store, record, &answer.outcomes)?;
@@ -703,6 +737,7 @@ impl Cycle<'_> {
             .iter()
             .filter_map(|outcome| Some((outcome, record_outcome(record, outcome)?)))
             .collect();
+        let merged_this_cycle = applied.iter().any(|(_, action)| *action == Action::Merged);
         self.park_gated(store, record, &answer.outcomes)?;
         for item in &answer.unpark {
             foreman_breaker::unpark_and_release(record, item);
@@ -711,10 +746,13 @@ impl Cycle<'_> {
             .iter()
             .filter(|flight| !record.in_flight.contains(flight))
             .for_each(|flight| self.host.release(flight));
-        foreman_breaker::trip(store, record, &self.breaker)?;
         if let Some(policy_state) = answer.policy_state {
             record.policy_state = policy_state;
         }
+        self.check_same_output(store, record, captures)?;
+        foreman_breaker::trip(store, record, &self.breaker)?;
+        foreman_breaker::check_stalled(store, record, &self.thrash, merged_this_cycle)?;
+        foreman_breaker::check_quota_per_merge(store, record, &self.thrash)?;
         let mut reason = answer.reason;
         let summary = log_outcomes(store, record, applied)?;
         if !summary.is_empty() {
@@ -738,6 +776,33 @@ impl Cycle<'_> {
                 self.dispatch_unless_refused(store, record, item, &prompt, &reason, &spec)
             }
         }
+    }
+
+    fn check_same_output(
+        &self,
+        store: &Store,
+        record: &mut Record,
+        captures: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        let threshold = self.thrash.same_output();
+        for flight in record.in_flight.clone() {
+            if foreman_breaker::is_parked(record, &flight.item) {
+                continue;
+            }
+            let Some(output) = captures.get(&flight.item) else {
+                continue;
+            };
+            if foreman_breaker::observe_output(record, &flight.item, output, threshold) {
+                log(
+                    store,
+                    record,
+                    Action::Failed,
+                    Some(flight.item),
+                    "same-output",
+                )?;
+            }
+        }
+        Ok(())
     }
 
     fn close_ended(&self, store: &Store, record: &mut Record, outcomes: &[Outcome]) -> Result<()> {
@@ -884,6 +949,7 @@ impl Cycle<'_> {
                     flight.effort = launched.effort;
                     flight.launched_cycle = record.cycle;
                 }
+                foreman_breaker::record_dispatch(record);
                 log(store, record, Action::Dispatch, Some(item), reason)
             }
             Err(error) => {
