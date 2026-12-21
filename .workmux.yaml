@@ -1,12 +1,11 @@
 panes:
-  - command: <agent> # Start the configured agent (e.g., claude)
+  - command: <agent>
     focus: true
 
-# Commands run after worktree creation (blocks window creation, keep fast)
 files:
   symlink:
     - CLAUDE.md
-    - tests/venv # Share Python venv for faster worktree creation
+    - tests/venv
     - .ignore
     - history
 
