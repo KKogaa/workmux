@@ -612,6 +612,43 @@ fn clear_check_path_cache(path_cache: &CheckPathCache) -> bool {
     }
 }
 
+fn publish_git_changed_events(
+    broker: Option<&crate::events::EventBroker>,
+    agent_paths: &[PathBuf],
+) {
+    for agent_path in agent_paths {
+        publish_git_pr_event(broker, agent_path, None, true, false, false);
+    }
+}
+
+fn publish_git_pr_event(
+    broker: Option<&crate::events::EventBroker>,
+    path: &Path,
+    branch: Option<&str>,
+    git_changed: bool,
+    pr_changed: bool,
+    checks_changed: bool,
+) {
+    let Some(broker) = broker else {
+        return;
+    };
+    let payload = crate::events::GitPrPayload {
+        path: path.to_string_lossy().into_owned(),
+        branch: branch.map(str::to_string),
+        git_changed,
+        pr_changed,
+        checks_changed,
+    };
+    if let Ok(payload) = serde_json::to_value(payload) {
+        broker.publish(crate::events::EventEnvelope::new(
+            crate::events::Topic::GitPr,
+            "git-updated",
+            None,
+            payload,
+        ));
+    }
+}
+
 fn publish_pr_path_cache(
     entries: &[GithubWorkerPath],
     repo_keys: &HashMap<PathBuf, PathBuf>,
@@ -619,6 +656,7 @@ fn publish_pr_path_cache(
     path_cache: &PrPathCache,
     dirty_flag: &Arc<AtomicBool>,
     wake_tx: &std::sync::mpsc::SyncSender<()>,
+    event_broker: Option<&crate::events::EventBroker>,
 ) {
     let mut next = HashMap::new();
     for entry in entries {
@@ -636,19 +674,31 @@ fn publish_pr_path_cache(
             );
         }
     }
-    let changed = if let Ok(mut cache) = path_cache.lock() {
-        if *cache == next {
-            false
-        } else {
-            *cache = next;
-            true
+    let changed_entries = if let Ok(mut cache) = path_cache.lock() {
+        let mut changed = Vec::new();
+        for (path, entry) in &next {
+            if cache.get(path) != Some(entry) {
+                changed.push((path.clone(), Some(entry.branch.clone())));
+            }
         }
+        for (path, old) in cache.iter() {
+            if !next.contains_key(path) {
+                changed.push((path.clone(), Some(old.branch.clone())));
+            }
+        }
+        if !changed.is_empty() {
+            *cache = next;
+        }
+        changed
     } else {
-        false
+        Vec::new()
     };
-    if changed {
+    if !changed_entries.is_empty() {
         dirty_flag.store(true, Ordering::Relaxed);
         let _ = wake_tx.try_send(());
+        for (path, branch) in changed_entries {
+            publish_git_pr_event(event_broker, &path, branch.as_deref(), false, true, false);
+        }
     }
 }
 
@@ -659,6 +709,7 @@ fn publish_check_path_cache(
     path_cache: &CheckPathCache,
     dirty_flag: &Arc<AtomicBool>,
     wake_tx: &std::sync::mpsc::SyncSender<()>,
+    event_broker: Option<&crate::events::EventBroker>,
 ) {
     let mut next = HashMap::new();
     for entry in entries {
@@ -676,19 +727,31 @@ fn publish_check_path_cache(
             );
         }
     }
-    let changed = if let Ok(mut cache) = path_cache.lock() {
-        if *cache == next {
-            false
-        } else {
-            *cache = next;
-            true
+    let changed_entries = if let Ok(mut cache) = path_cache.lock() {
+        let mut changed = Vec::new();
+        for (path, entry) in &next {
+            if cache.get(path) != Some(entry) {
+                changed.push((path.clone(), Some(entry.branch.clone())));
+            }
         }
+        for (path, old) in cache.iter() {
+            if !next.contains_key(path) {
+                changed.push((path.clone(), Some(old.branch.clone())));
+            }
+        }
+        if !changed.is_empty() {
+            *cache = next;
+        }
+        changed
     } else {
-        false
+        Vec::new()
     };
-    if changed {
+    if !changed_entries.is_empty() {
         dirty_flag.store(true, Ordering::Relaxed);
         let _ = wake_tx.try_send(());
+        for (path, branch) in changed_entries {
+            publish_git_pr_event(event_broker, &path, branch.as_deref(), false, false, true);
+        }
     }
 }
 
@@ -718,6 +781,7 @@ pub(super) fn spawn_github_worker(
     term: Arc<AtomicBool>,
     dirty_flag: Arc<AtomicBool>,
     wake_tx: std::sync::mpsc::SyncSender<()>,
+    event_broker: Option<Arc<crate::events::EventBroker>>,
 ) -> (
     PrPathCache,
     CheckPathCache,
@@ -793,6 +857,7 @@ pub(super) fn spawn_github_worker(
                     &path_cache_clone,
                     &dirty_flag,
                     &wake_tx,
+                    event_broker.as_deref(),
                 );
                 let check_snapshot = check_repo_cache
                     .lock()
@@ -806,6 +871,7 @@ pub(super) fn spawn_github_worker(
                     &check_path_cache_clone,
                     &dirty_flag,
                     &wake_tx,
+                    event_broker.as_deref(),
                 );
             }
 
@@ -869,6 +935,7 @@ pub(super) fn spawn_github_worker(
                     &path_cache_clone,
                     &dirty_flag,
                     &wake_tx,
+                    event_broker.as_deref(),
                 );
             }
             if !fetched_checks.is_empty()
@@ -889,6 +956,7 @@ pub(super) fn spawn_github_worker(
                     &check_path_cache_clone,
                     &dirty_flag,
                     &wake_tx,
+                    event_broker.as_deref(),
                 );
             }
             last_key = key;
@@ -938,6 +1006,7 @@ pub(super) fn spawn_git_worker(
     term: Arc<AtomicBool>,
     dirty_flag: Arc<AtomicBool>,
     wake_tx: std::sync::mpsc::SyncSender<()>,
+    event_broker: Option<Arc<crate::events::EventBroker>>,
 ) -> (GitCache, std::sync::mpsc::Sender<Vec<GitWorkerPath>>) {
     let cache: GitCache = Arc::new(Mutex::new(HashMap::new()));
     let cache_clone = cache.clone();
@@ -1228,6 +1297,7 @@ pub(super) fn spawn_git_worker(
                         &mut computations,
                     ) {
                         any_changed = true;
+                        publish_git_changed_events(event_broker.as_deref(), &worktree.agent_paths);
                     }
                     last_refreshed.insert(path, Instant::now());
                 }
@@ -2360,7 +2430,7 @@ mod tests {
         let _stop = StopWorker(term.clone());
         let dirty = Arc::new(AtomicBool::new(false));
         let (wake_tx, wake_rx) = mpsc::sync_channel(1);
-        let (cache, paths_tx) = spawn_git_worker(term, dirty, wake_tx);
+        let (cache, paths_tx) = spawn_git_worker(term, dirty, wake_tx, None);
         paths_tx
             .send(vec![GitWorkerPath {
                 path: repo.clone(),
@@ -2402,7 +2472,7 @@ mod tests {
         let _stop = StopWorker(term.clone());
         let dirty = Arc::new(AtomicBool::new(false));
         let (wake_tx, wake_rx) = mpsc::sync_channel(1);
-        let (cache, paths_tx) = spawn_git_worker(term, dirty.clone(), wake_tx);
+        let (cache, paths_tx) = spawn_git_worker(term, dirty.clone(), wake_tx, None);
         paths_tx
             .send(vec![GitWorkerPath {
                 path: child.clone(),
@@ -2758,6 +2828,7 @@ mod tests {
             &path_cache,
             &dirty_flag,
             &wake_tx,
+            None,
         );
 
         let cache = path_cache.lock().unwrap();

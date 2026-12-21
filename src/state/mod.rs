@@ -485,11 +485,33 @@ fn persist_agent_snapshot_locked(
         return None;
     }
     let committed = StatusTransition {
-        pane_key: state.pane_key,
+        pane_key: state.pane_key.clone(),
         previous: previous_status,
         status: transition?,
         token: state.status_token?,
     };
+    let instance_id = &state.pane_key.instance;
+    if let Ok(payload) = serde_json::to_value(crate::events::AgentStatusPayload {
+        pane_key: state.pane_key.clone(),
+        status: committed.status.name().to_string(),
+        previous: committed.previous.map(|s| s.name().to_string()),
+        token: committed.token.clone(),
+        workdir: state.workdir.to_string_lossy().into_owned(),
+        agent_kind: state.agent_kind.clone(),
+        label: state.label.clone(),
+        waiting_reason: state.waiting_reason.clone(),
+    }) {
+        crate::events::publish_best_effort(
+            instance_id,
+            store.base_path(),
+            crate::events::EventEnvelope::new(
+                crate::events::Topic::AgentStatus,
+                "status-changed",
+                state.boot_id.clone(),
+                payload,
+            ),
+        );
+    }
     if state.remote.is_none() {
         crate::costs::record_run_status_at_best_effort(
             store.base_path(),
@@ -498,12 +520,28 @@ fn persist_agent_snapshot_locked(
             state.agent_kind.as_deref().or(Some(&state.command)),
             state.label.as_deref(),
         );
-        crate::costs::record_status_event_at_best_effort(
+        if let Some(run_id) = crate::costs::record_status_event_at_best_effort(
             store.base_path(),
             &state.workdir,
             committed.previous,
             committed.status,
-        );
+        ) && let Ok(payload) = serde_json::to_value(crate::events::CostsRunsPayload {
+            run_id,
+            workdir: state.workdir.to_string_lossy().into_owned(),
+            from: committed.previous.map(|s| s.name().to_string()),
+            to: committed.status.name().to_string(),
+        }) {
+            crate::events::publish_best_effort(
+                instance_id,
+                store.base_path(),
+                crate::events::EventEnvelope::new(
+                    crate::events::Topic::CostsRuns,
+                    "status",
+                    state.boot_id.clone(),
+                    payload,
+                ),
+            );
+        }
     }
     Some(committed)
 }
