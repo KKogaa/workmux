@@ -1,7 +1,13 @@
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 
 use crate::command::foreman_store::{Action, Record, State, Store, now};
-use crate::config::BreakerConfig;
+use crate::config::{BreakerConfig, ThrashConfig};
+
+const SAME_OUTPUT_MAX_LINES: usize = 40;
+const SAME_OUTPUT_MAX_CHARS: usize = 4000;
+const SAME_OUTPUT_SIMILARITY: f64 = 0.9;
 
 /// GitHub slugs are case-insensitive.
 pub fn same_item(a: &str, b: &str) -> bool {
@@ -22,6 +28,167 @@ pub fn failed(record: &mut Record, item: &str, reason: &str) {
 pub fn merged(record: &mut Record, item: &str) {
     unpark_and_release(record, item);
     record.breaker.failure_streak = 0;
+    record.breaker.cycles_without_merge = 0;
+    record.breaker.dispatched_since_merge = !record.in_flight.is_empty();
+}
+
+pub fn record_dispatch(record: &mut Record) {
+    record.breaker.dispatched_since_merge = true;
+}
+
+pub fn observe_output(record: &mut Record, item: &str, output: &str, threshold: u32) -> bool {
+    if is_parked(record, item) {
+        return false;
+    }
+    let normalized = normalize_output(output);
+    if normalized.is_empty() {
+        return false;
+    }
+    let snapshot = normalized.join("\n");
+    let Some(flight) = record
+        .in_flight
+        .iter_mut()
+        .find(|f| same_item(&f.item, item))
+    else {
+        return false;
+    };
+    let similar = flight
+        .last_output
+        .as_deref()
+        .is_some_and(|prev| nearly_identical(prev, &normalized));
+    flight.last_output = Some(snapshot);
+    flight.same_output_count = if similar {
+        flight.same_output_count + 1
+    } else {
+        1
+    };
+    if flight.same_output_count < threshold {
+        return false;
+    }
+    flight.same_output_count = 0;
+    flight.last_output = None;
+    failed(record, item, "same-output");
+    true
+}
+
+pub fn check_stalled(
+    store: &Store,
+    record: &mut Record,
+    config: &ThrashConfig,
+    merged_this_cycle: bool,
+) -> Result<()> {
+    if record.state != State::Running || merged_this_cycle {
+        return Ok(());
+    }
+    if !record.breaker.dispatched_since_merge && record.in_flight.is_empty() {
+        return Ok(());
+    }
+    record.breaker.cycles_without_merge += 1;
+    let cycles = record.breaker.cycles_without_merge;
+    if cycles < config.cycles_without_merge() {
+        return Ok(());
+    }
+    pause(
+        store,
+        record,
+        &format!("thrash: no merge in {cycles} cycles"),
+    )
+}
+
+pub fn check_quota_per_merge(
+    store: &Store,
+    record: &mut Record,
+    config: &ThrashConfig,
+) -> Result<()> {
+    if record.state != State::Running {
+        return Ok(());
+    }
+    let Some(max) = config.max_quota_per_merge else {
+        return Ok(());
+    };
+    let Some(used) = record
+        .policy_state
+        .get("quota_per_merge")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|value| value.is_finite())
+    else {
+        return Ok(());
+    };
+    if used <= max {
+        return Ok(());
+    }
+    pause(
+        store,
+        record,
+        &format!("thrash: quota per merge {used} exceeds max {max}"),
+    )
+}
+
+fn pause(store: &Store, record: &mut Record, reason: &str) -> Result<()> {
+    record.state = State::Paused;
+    record.paused_at = Some(now()?);
+    store.record_decision(record, Action::Paused, reason)
+}
+
+fn normalize_output(output: &str) -> Vec<String> {
+    let lines: Vec<String> = output
+        .lines()
+        .map(normalize_line)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let start = lines.len().saturating_sub(SAME_OUTPUT_MAX_LINES);
+    let mut kept = Vec::new();
+    let mut chars = 0;
+    for line in &lines[start..] {
+        if chars + line.len() > SAME_OUTPUT_MAX_CHARS && !kept.is_empty() {
+            break;
+        }
+        chars += line.len();
+        kept.push(line.clone());
+    }
+    kept
+}
+
+fn normalize_line(line: &str) -> String {
+    line.split_whitespace()
+        .map(|token| {
+            token
+                .chars()
+                .filter(|c| !('\u{2800}'..='\u{28FF}').contains(c))
+                .collect::<String>()
+        })
+        .filter(|token| !token.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn nearly_identical(previous: &str, current: &[String]) -> bool {
+    let prev: Vec<&str> = previous.lines().collect();
+    if prev.is_empty() || current.is_empty() {
+        return false;
+    }
+    if prev.len() == current.len() && prev.iter().zip(current).all(|(a, b)| *a == b.as_str()) {
+        return true;
+    }
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for line in &prev {
+        *counts.entry(*line).or_default() += 1;
+    }
+    let overlap = current
+        .iter()
+        .filter(|line| {
+            let Some(count) = counts.get_mut(line.as_str()) else {
+                return false;
+            };
+            if *count == 0 {
+                return false;
+            }
+            *count -= 1;
+            true
+        })
+        .count();
+    let total = prev.len().max(current.len());
+    (overlap as f64) / (total as f64) >= SAME_OUTPUT_SIMILARITY
 }
 
 pub fn unpark_and_release(record: &mut Record, item: &str) -> bool {

@@ -38,6 +38,7 @@ struct FakeHost {
     linked: Mutex<Vec<Option<String>>>,
     relinked: Mutex<Vec<(String, String)>>,
     specs: Mutex<Vec<crate::command::foreman_policy::OrchestratorSpec>>,
+    captures: Mutex<Option<String>>,
 }
 
 impl Host for FakeHost {
@@ -152,6 +153,10 @@ impl Host for FakeHost {
             .retain(|live| live.window != orchestrator.window);
         Ok(())
     }
+
+    fn capture(&self, _: &InFlight) -> Result<Option<String>> {
+        Ok(self.captures.lock().unwrap().clone())
+    }
 }
 
 fn running(window: &str, loop_id: Option<&str>) -> Running {
@@ -198,6 +203,7 @@ fn night_boundary(store: &Store, at: PrimitiveDateTime, command: &str, host: &Fa
     let cycle = Cycle {
         policy: policy(command, 30),
         breaker: Default::default(),
+        thrash: Default::default(),
         host,
         poll: FAST,
         idle_after: IDLE_AFTER,
@@ -215,6 +221,7 @@ fn run_cycle(store: &Store, command: &str, host: &FakeHost) -> Duration {
     let cycle = Cycle {
         policy: policy(command, 30),
         breaker: Default::default(),
+        thrash: Default::default(),
         host,
         poll: FAST,
         idle_after: IDLE_AFTER,
@@ -301,6 +308,7 @@ fn start_loop(store: &Store) -> JoinHandle<Result<()>> {
                 let cycle = Cycle {
                     policy: policy(&answering(IDLE), 30),
                     breaker: Default::default(),
+                    thrash: Default::default(),
                     host: &FakeHost::default(),
                     poll: FAST,
                     idle_after: IDLE_AFTER,
@@ -851,6 +859,7 @@ fn an_elapsed_policy_pause_makes_the_cycle_due() {
     let cycle = Cycle {
         policy: policy(&answering(IDLE), 30),
         breaker: Default::default(),
+        thrash: Default::default(),
         host: &FakeHost::default(),
         poll: FAST,
         idle_after: IDLE_AFTER,
@@ -986,6 +995,7 @@ fn a_slow_policy_is_killed_and_logged() {
     let cycle = Cycle {
         policy: policy("sleep 30", 1),
         breaker: Default::default(),
+        thrash: Default::default(),
         host: &FakeHost::default(),
         poll: FAST,
         idle_after: IDLE_AFTER,
@@ -1258,6 +1268,7 @@ fn a_cycle_held_by_the_window_runs_when_it_opens() {
             let cycle = Cycle {
                 policy: policy(&answering(IDLE), 30),
                 breaker: Default::default(),
+                thrash: Default::default(),
                 host: &FakeHost::default(),
                 poll: FAST,
                 idle_after: IDLE_AFTER,
@@ -1790,6 +1801,7 @@ fn a_recovered_foreman_outside_the_window_sleeps_until_it_opens() {
     let cycle = Cycle {
         policy: policy(&command, 5),
         breaker: crate::config::BreakerConfig::default(),
+        thrash: Default::default(),
         host: &host,
         poll: Duration::from_millis(10),
         window: "23:00-07:00".parse().unwrap(),
@@ -1973,4 +1985,136 @@ fn restart_if_running_skips_when_alive_and_clears_window_opening_on_restart() {
     assert_eq!(restarted.objective, objective);
     assert_eq!(restarted.cycle, 4);
     assert_eq!(restarted.logged_window_opening, None);
+}
+
+fn run_cycle_with_thrash(
+    store: &Store,
+    command: &str,
+    host: &FakeHost,
+    thrash: crate::config::ThrashConfig,
+) {
+    let mut moved = record(store);
+    moved.repo = "/".into();
+    store.save(&moved).unwrap();
+    let cycle = Cycle {
+        policy: policy(command, 30),
+        breaker: Default::default(),
+        thrash,
+        host,
+        poll: FAST,
+        idle_after: IDLE_AFTER,
+        window: RunWindow::Always,
+        clock: &noon,
+    };
+    boundary(store, true, &cycle).unwrap();
+}
+
+#[test]
+fn same_output_counts_a_failed_attempt_after_default_threshold() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+
+    let frames = [
+        "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n⠋ status a\n",
+        "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n⠙ status b\n",
+        "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n⠹ status c\n",
+    ];
+    for (idx, frame) in frames.iter().enumerate() {
+        *host.captures.lock().unwrap() = Some((*frame).to_string());
+        run_cycle(&store, &answering(IDLE), &host);
+        if idx < 2 {
+            assert_eq!(record(&store).attempts.get("o/r#1").copied(), None);
+        }
+    }
+
+    let current = record(&store);
+    assert_eq!(current.attempts.get("o/r#1").copied(), Some(1));
+    assert_eq!(
+        current.breaker.failures.get("o/r#1").map(Vec::as_slice),
+        Some(["same-output".to_string()].as_slice())
+    );
+    assert_eq!(current.breaker.failure_streak, 1);
+    assert!(store.decisions().unwrap().iter().any(|d| {
+        d.action == Action::Failed
+            && d.item.as_deref() == Some("o/r#1")
+            && d.reason == "same-output"
+    }));
+}
+
+#[test]
+fn gated_orchestrator_repeating_output_does_not_count_as_thrash() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+    run_cycle(
+        &store,
+        &outcomes(&[("o/r#1", "gated", "asks a question")]),
+        &host,
+    );
+
+    *host.captures.lock().unwrap() = Some("waiting for approval\n".to_string());
+    for _ in 0..4 {
+        run_cycle(&store, &answering(IDLE), &host);
+    }
+
+    let current = record(&store);
+    assert_eq!(current.attempts.get("o/r#1").copied(), None);
+    assert!(!current.breaker.failures.contains_key("o/r#1"));
+    assert_eq!(current.breaker.failure_streak, 0);
+}
+
+#[test]
+fn cycles_without_merge_pauses_only_after_work_was_dispatched() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    for _ in 0..15 {
+        run_cycle(&store, &answering(IDLE), &host);
+    }
+    assert_eq!(record(&store).state, State::Running);
+    assert_eq!(record(&store).breaker.cycles_without_merge, 0);
+
+    run_cycle(&store, &dispatch("o/r#1"), &host);
+    for cycle in 1..12 {
+        run_cycle(&store, &answering(IDLE), &host);
+        assert_eq!(record(&store).state, State::Running, "cycle {cycle}");
+    }
+    run_cycle(&store, &answering(IDLE), &host);
+
+    assert_eq!(record(&store).state, State::Paused);
+    assert!(
+        store
+            .decisions()
+            .unwrap()
+            .iter()
+            .any(|d| { d.action == Action::Paused && d.reason == "thrash: no merge in 12 cycles" })
+    );
+
+    resume(&store).unwrap();
+    assert_eq!(record(&store).breaker.cycles_without_merge, 0);
+    run_cycle(&store, &outcomes(&[("o/r#1", "merged", "PR #1")]), &host);
+    assert_eq!(record(&store).state, State::Running);
+    assert_eq!(record(&store).breaker.cycles_without_merge, 0);
+}
+
+#[test]
+fn quota_per_merge_above_max_pauses_foreman() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    let thrash = crate::config::ThrashConfig {
+        max_quota_per_merge: Some(10.0),
+        ..Default::default()
+    };
+
+    let within = r#"{"v":1,"action":"idle","reason":"ok","policy_state":{"quota_per_merge":10.0}}"#;
+    run_cycle_with_thrash(&store, &answering(within), &host, thrash.clone());
+    assert_eq!(record(&store).state, State::Running);
+
+    let over = r#"{"v":1,"action":"idle","reason":"ok","policy_state":{"quota_per_merge":12.5}}"#;
+    run_cycle_with_thrash(&store, &answering(over), &host, thrash);
+
+    assert_eq!(record(&store).state, State::Paused);
+    assert!(store.decisions().unwrap().iter().any(|d| {
+        d.action == Action::Paused && d.reason == "thrash: quota per merge 12.5 exceeds max 10"
+    }));
 }
