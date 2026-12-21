@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,7 @@ use crate::command::foreman_watchdog;
 use crate::command::foreman_watchdog_timer;
 use crate::config::{Config, ForemanConfig};
 use crate::costs;
+use crate::events::{EventEnvelope, Subscription, SubscriptionItem, Topic, subscribe};
 use crate::multiplexer::{
     CreateWindowInSessionParams, CreateWindowParams, create_backend, detect_backend,
 };
@@ -27,6 +29,14 @@ use crate::{git, shell, xdg};
 pub(crate) const WINDOW_NAME: &str = "foreman";
 const HANDOVER_POLLS: u32 = 200;
 const STATUS_DECISIONS: usize = 5;
+const SUBSCRIBED_TOPICS: &[Topic] = &[
+    Topic::AgentStatus,
+    Topic::PaneLifecycle,
+    Topic::Foreman,
+    Topic::GitPr,
+];
+const INITIAL_RECONNECT_BACKOFF: Duration = Duration::from_millis(250);
+const MAX_RECONNECT_BACKOFF: Duration = Duration::from_secs(30);
 
 #[derive(Args, Debug)]
 pub struct ForemanArgs {
@@ -477,11 +487,112 @@ fn adopt(cycle: &Cycle<'_>, record: &mut Record) {
     }
 }
 
+struct EventWaiter {
+    instance_id: Option<String>,
+    sub: Option<Subscription>,
+    last_seq: HashMap<Topic, u64>,
+    backoff: Duration,
+    next_reconnect_at: Instant,
+    logged_disconnect: bool,
+}
+
+impl EventWaiter {
+    fn new(instance_id: Option<String>) -> Self {
+        Self {
+            instance_id,
+            sub: None,
+            last_seq: HashMap::new(),
+            backoff: INITIAL_RECONNECT_BACKOFF,
+            next_reconnect_at: Instant::now(),
+            logged_disconnect: false,
+        }
+    }
+
+    fn wait(&mut self, timeout: Duration, poll: Duration) {
+        if timeout.is_zero() {
+            return;
+        }
+        let fallback = poll.min(timeout);
+        let Some(instance_id) = self.instance_id.as_deref() else {
+            std::thread::sleep(fallback);
+            return;
+        };
+        if self.sub.is_none() {
+            if Instant::now() < self.next_reconnect_at {
+                std::thread::sleep(fallback);
+                return;
+            }
+            match subscribe(instance_id, SUBSCRIBED_TOPICS, &self.last_seq) {
+                Ok(sub) => {
+                    self.sub = Some(sub);
+                    self.backoff = INITIAL_RECONNECT_BACKOFF;
+                    self.logged_disconnect = false;
+                }
+                Err(error) => {
+                    self.on_disconnect(Some(&error));
+                    std::thread::sleep(fallback);
+                    return;
+                }
+            }
+        }
+        let Some(sub) = self.sub.as_mut() else {
+            std::thread::sleep(fallback);
+            return;
+        };
+        match sub.recv_timeout(timeout) {
+            SubscriptionItem::Event(event) => self.record_event(&event),
+            SubscriptionItem::ResyncRequired {
+                topic,
+                earliest_seq,
+            } => {
+                self.record_resync(topic, earliest_seq);
+                std::thread::sleep(fallback);
+            }
+            SubscriptionItem::Timeout => {}
+            SubscriptionItem::Disconnected => {
+                self.sub = None;
+                self.on_disconnect(None);
+                std::thread::sleep(fallback);
+            }
+        }
+    }
+
+    fn record_event(&mut self, event: &EventEnvelope) {
+        let entry = self.last_seq.entry(event.topic).or_insert(0);
+        if event.seq > *entry {
+            *entry = event.seq;
+        }
+    }
+
+    fn record_resync(&mut self, topic: Topic, earliest_seq: u64) {
+        let target = earliest_seq.saturating_sub(1);
+        let entry = self.last_seq.entry(topic).or_insert(0);
+        if target > *entry {
+            *entry = target;
+        }
+    }
+
+    fn on_disconnect(&mut self, error: Option<&std::io::Error>) {
+        if !self.logged_disconnect {
+            match error {
+                Some(err) => {
+                    tracing::warn!(%err, "event broker unreachable; falling back to polling")
+                }
+                None => tracing::warn!("event broker disconnected; falling back to polling"),
+            }
+            self.logged_disconnect = true;
+        }
+        self.next_reconnect_at = Instant::now() + self.backoff;
+        self.backoff = self.backoff.saturating_mul(2).min(MAX_RECONNECT_BACKOFF);
+    }
+}
+
 fn serve(store: &Store, cycle: &Cycle<'_>, mut notifier: Option<ForemanNotifier>) -> Result<()> {
     let _alive = store.lock_loop()?;
     notifier
         .iter()
         .for_each(|notifier| notifier.skip_history_on_first_use(store));
+    let mut waiter = EventWaiter::new(store.event_instance());
     let mut next_due = Instant::now();
     std::iter::repeat_with(|| -> Result<bool> {
         let reached = boundary(store, Instant::now() >= next_due, cycle)?;
@@ -495,7 +606,10 @@ fn serve(store: &Store, cycle: &Cycle<'_>, mut notifier: Option<ForemanNotifier>
             }
             Boundary::Waiting => {}
         }
-        std::thread::sleep(cycle.poll);
+        waiter.wait(
+            next_due.saturating_duration_since(Instant::now()),
+            cycle.poll,
+        );
         Ok(false)
     })
     .find(|stopped| !matches!(stopped, Ok(false)))
@@ -564,6 +678,12 @@ fn unpark(store: &Store, item: &str, release: impl Fn(&InFlight)) -> Result<Stri
             bail!("{item} is not parked");
         }
         store.save(record)?;
+        store.publish_state_event(
+            record,
+            "unpark",
+            Some(item.to_string()),
+            &format!("unparked {item}"),
+        );
         tracked
             .iter()
             .filter(|flight| !record.in_flight.contains(flight))

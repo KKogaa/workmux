@@ -2118,3 +2118,266 @@ fn quota_per_merge_above_max_pauses_foreman() {
         d.action == Action::Paused && d.reason == "thrash: quota per merge 12.5 exceeds max 10"
     }));
 }
+
+fn unique_event_instance(label: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!(
+        "workmux-foreman-test-{label}-{}-{nanos}",
+        std::process::id()
+    )
+}
+
+fn foreman_event_payload(event: &EventEnvelope) -> crate::events::ForemanPayload {
+    assert_eq!(event.topic, Topic::Foreman);
+    serde_json::from_value(event.payload.clone()).unwrap()
+}
+
+fn recv_foreman_event(sub: &mut Subscription) -> EventEnvelope {
+    match sub.recv_timeout(Duration::from_secs(2)) {
+        SubscriptionItem::Event(event) => event,
+        other => panic!("expected foreman Event, got {other:?}"),
+    }
+}
+
+#[test]
+fn foreman_events_published_on_decision_and_state_changes() {
+    let dir = TempDir::new().unwrap();
+    let instance_id = unique_event_instance("publish");
+    let sock = crate::events::socket_path(&instance_id);
+    let _broker =
+        crate::events::EventBroker::bind(&sock, dir.path(), crate::events::DEFAULT_MAX_LOG_BYTES)
+            .unwrap();
+    let mut sub = subscribe(&instance_id, &[Topic::Foreman], &HashMap::new()).unwrap();
+
+    let store =
+        Store::for_repo(dir.path(), Path::new("/repo")).with_event_instance(instance_id.clone());
+    let (_msg, _alive) = start_fake(&store, Some("ship it")).unwrap();
+    let start_event = recv_foreman_event(&mut sub);
+    assert_eq!(start_event.kind, "decision");
+    assert_eq!(
+        foreman_event_payload(&start_event).action.as_deref(),
+        Some("start")
+    );
+
+    pause(&store).unwrap();
+    let pause_event = recv_foreman_event(&mut sub);
+    let pause_payload = foreman_event_payload(&pause_event);
+    assert_eq!(pause_event.kind, "decision");
+    assert_eq!(pause_payload.state, "paused");
+    assert_eq!(pause_payload.action.as_deref(), Some("paused"));
+    assert_eq!(pause_payload.reason, "paused by user");
+
+    resume(&store).unwrap();
+    let resume_event = recv_foreman_event(&mut sub);
+    let resume_payload = foreman_event_payload(&resume_event);
+    assert_eq!(resume_event.kind, "decision");
+    assert_eq!(resume_payload.state, "running");
+    assert_eq!(resume_payload.action.as_deref(), Some("start"));
+    assert_eq!(resume_payload.reason, "resumed by user");
+
+    let mut rec = store.load().unwrap().unwrap();
+    rec.parked = vec!["o/r#42".to_string()];
+    store.save(&rec).unwrap();
+    unpark(&store, "o/r#42", |_| {}).unwrap();
+    let unpark_event = recv_foreman_event(&mut sub);
+    let unpark_payload = foreman_event_payload(&unpark_event);
+    assert_eq!(unpark_event.kind, "unpark");
+    assert_eq!(unpark_payload.state, "running");
+    assert_eq!(unpark_payload.action, None);
+    assert_eq!(unpark_payload.item.as_deref(), Some("o/r#42"));
+    assert_eq!(unpark_payload.reason, "unparked o/r#42");
+
+    request_stop(&store).unwrap();
+    let stop_event = recv_foreman_event(&mut sub);
+    let stop_payload = foreman_event_payload(&stop_event);
+    assert_eq!(stop_event.kind, "decision");
+    assert_eq!(stop_payload.state, "stopped");
+    assert_eq!(stop_payload.action.as_deref(), Some("stopped"));
+    assert_eq!(stop_payload.reason, "stopped by user");
+}
+
+#[test]
+fn foreman_event_offline_fallback_truncates_long_reason() {
+    let dir = TempDir::new().unwrap();
+    let instance_id = unique_event_instance("offline");
+    let store = Store::for_repo(dir.path(), Path::new("/repo")).with_event_instance(instance_id);
+    let (_msg, _alive) = start_fake(&store, Some("ship it")).unwrap();
+
+    let mut rec = store.load().unwrap().unwrap();
+    let long_reason = "é".repeat(5000);
+    store
+        .record_decision(&mut rec, Action::Idle, &long_reason)
+        .unwrap();
+
+    let log = crate::events::EventLog::new(dir.path(), crate::events::DEFAULT_MAX_LOG_BYTES);
+    let events = log.read_all(Topic::Foreman);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].seq, 0);
+    let payload = foreman_event_payload(&events[1]);
+    assert!(payload.reason.len() <= 512);
+    let row = serde_json::to_vec(&events[1]).unwrap();
+    assert!(row.len() < crate::events::MAX_ROW_BYTES);
+}
+
+#[test]
+fn serve_wakes_immediately_on_broker_events() {
+    let dir = TempDir::new().unwrap();
+    let instance_id = unique_event_instance("wake");
+    let sock = crate::events::socket_path(&instance_id);
+    let _broker =
+        crate::events::EventBroker::bind(&sock, dir.path(), crate::events::DEFAULT_MAX_LOG_BYTES)
+            .unwrap();
+
+    let store =
+        Store::for_repo(dir.path(), Path::new("/repo")).with_event_instance(instance_id.clone());
+    let long_poll = Duration::from_secs(5);
+    let (ran_tx, ran_rx) = mpsc::channel();
+    start(
+        &store,
+        StartRequest {
+            repo: Path::new("/repo"),
+            ..request(Some("ship it"))
+        },
+        || Ok(Vec::new()),
+        || {
+            let loop_store = store.clone();
+            let tx = ran_tx.clone();
+            thread::spawn(move || {
+                let cycle = Cycle {
+                    policy: policy(&answering(IDLE), 60),
+                    breaker: Default::default(),
+                    thrash: Default::default(),
+                    host: &FakeHost::default(),
+                    poll: long_poll,
+                    idle_after: IDLE_AFTER,
+                    window: RunWindow::Always,
+                    clock: &noon,
+                };
+                let result = serve(&loop_store, &cycle, None);
+                let _ = tx.send(result);
+            });
+            Ok(window())
+        },
+    )
+    .unwrap();
+
+    thread::sleep(Duration::from_millis(150));
+
+    for topic in [Topic::AgentStatus, Topic::PaneLifecycle, Topic::GitPr] {
+        crate::events::publish_best_effort(
+            &instance_id,
+            dir.path(),
+            EventEnvelope::new(topic, "synthetic", None, serde_json::json!({})),
+        );
+    }
+    thread::sleep(Duration::from_millis(50));
+    assert!(ran_rx.try_recv().is_err());
+
+    let stop_started = Instant::now();
+    request_stop(&store).unwrap();
+    let result = ran_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("serve() should wake immediately on foreman stop event");
+    result.unwrap();
+    assert!(
+        stop_started.elapsed() < Duration::from_secs(1),
+        "expected wake well under poll ({long_poll:?}), took {:?}",
+        stop_started.elapsed()
+    );
+}
+
+#[test]
+fn serve_falls_back_to_poll_when_broker_absent() {
+    let dir = TempDir::new().unwrap();
+    let instance_id = unique_event_instance("absent");
+    let store = Store::for_repo(dir.path(), Path::new("/repo")).with_event_instance(instance_id);
+    let (done_tx, done_rx) = mpsc::channel();
+    let poll = Duration::from_millis(80);
+    start(
+        &store,
+        StartRequest {
+            repo: Path::new("/repo"),
+            ..request(Some("ship it"))
+        },
+        || Ok(Vec::new()),
+        || {
+            let loop_store = store.clone();
+            let tx = done_tx.clone();
+            thread::spawn(move || {
+                let cycle = Cycle {
+                    policy: policy(&answering(IDLE), 60),
+                    breaker: Default::default(),
+                    thrash: Default::default(),
+                    host: &FakeHost::default(),
+                    poll,
+                    idle_after: IDLE_AFTER,
+                    window: RunWindow::Always,
+                    clock: &noon,
+                };
+                let _ = tx.send(serve(&loop_store, &cycle, None));
+            });
+            Ok(window())
+        },
+    )
+    .unwrap();
+
+    thread::sleep(Duration::from_millis(30));
+    let stop_started = Instant::now();
+    request_stop(&store).unwrap();
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("serve() should stop via poll fallback")
+        .unwrap();
+    assert!(stop_started.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn event_waiter_handles_resync_and_disconnect_without_tight_spin() {
+    let instance_id = unique_event_instance("resync-disconnect");
+    let sock = crate::events::socket_path(&instance_id);
+    let _ = fs::remove_file(&sock);
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _sub: crate::events::ClientMsg = crate::events::read_frame(&mut stream).unwrap();
+        crate::events::write_frame(
+            &mut stream,
+            &crate::events::ServerMsg::ResyncRequired {
+                topic: Topic::Foreman,
+                earliest_seq: 10,
+            },
+        )
+        .unwrap();
+        thread::sleep(Duration::from_millis(120));
+        drop(stream);
+    });
+
+    let poll = Duration::from_millis(60);
+    let mut waiter = EventWaiter::new(Some(instance_id));
+
+    let resync_start = Instant::now();
+    waiter.wait(Duration::from_secs(2), poll);
+    assert_eq!(waiter.last_seq.get(&Topic::Foreman).copied(), Some(9));
+    assert!(
+        resync_start.elapsed() >= Duration::from_millis(45),
+        "ResyncRequired should not tight-spin, took {:?}",
+        resync_start.elapsed()
+    );
+
+    let disconnect_start = Instant::now();
+    waiter.wait(Duration::from_secs(2), poll);
+    assert!(waiter.sub.is_none());
+    assert!(waiter.backoff > INITIAL_RECONNECT_BACKOFF);
+    assert!(
+        disconnect_start.elapsed() >= Duration::from_millis(45),
+        "Disconnected should not tight-spin, took {:?}",
+        disconnect_start.elapsed()
+    );
+
+    server.join().unwrap();
+    let _ = fs::remove_file(sock);
+}
