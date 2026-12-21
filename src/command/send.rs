@@ -1,11 +1,15 @@
+use std::collections::HashMap;
 use std::io::{IsTerminal, Read};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
+use time::OffsetDateTime;
 
 use crate::agent_error::{AgentError, AgentErrorKind};
 use crate::config;
+use crate::events::{
+    AgentStatusPayload, EventEnvelope, PaneLifecyclePayload, Subscription, Topic, subscribe,
+};
 use crate::multiplexer::agent::resolve_profile;
 use crate::multiplexer::{AgentPane, AgentStatus, Multiplexer, create_backend, detect_backend};
 use crate::remote::agents::SentAgent;
@@ -92,6 +96,9 @@ pub(crate) fn send_text_now(
 struct Sent<'a> {
     fence: TurnFence,
     observe: Box<dyn FnMut() -> Result<Seen> + 'a>,
+    events: Option<Subscription>,
+    pane_key: Option<(String, String)>,
+    min_ts: OffsetDateTime,
 }
 
 /// The agent a send went to, as last seen.
@@ -145,6 +152,13 @@ fn send_local<'a>(
         return Ok(None);
     }
     let observe_fence = fence.clone();
+    let events = subscribe(
+        &key.instance,
+        &[Topic::AgentStatus, Topic::PaneLifecycle],
+        &HashMap::new(),
+    )
+    .ok();
+    let min_ts = super::wait::subscription_cutoff();
     Ok(Some(Sent {
         fence,
         observe: Box::new(move || {
@@ -157,6 +171,9 @@ fn send_local<'a>(
                 ),
             })
         }),
+        events,
+        pane_key: Some((key.instance, key.pane_id)),
+        min_ts,
     }))
 }
 
@@ -277,7 +294,38 @@ fn send_remote(
                 }
             })
         }),
+        events: None,
+        pane_key: None,
+        min_ts: super::wait::subscription_cutoff(),
     }))
+}
+
+fn event_matches_pane(
+    event: &EventEnvelope,
+    instance: &str,
+    pane_id: &str,
+    min_ts: OffsetDateTime,
+) -> bool {
+    if !super::wait::is_fresh(event, min_ts) {
+        return false;
+    }
+    match event.topic {
+        Topic::AgentStatus => {
+            let Ok(payload) = serde_json::from_value::<AgentStatusPayload>(event.payload.clone())
+            else {
+                return true;
+            };
+            payload.pane_key.instance == instance && payload.pane_key.pane_id == pane_id
+        }
+        Topic::PaneLifecycle => {
+            let Ok(payload) = serde_json::from_value::<PaneLifecyclePayload>(event.payload.clone())
+            else {
+                return true;
+            };
+            payload.pane_id.as_deref().is_none_or(|id| id == pane_id)
+        }
+        _ => false,
+    }
 }
 
 /// Wait until the agent `sent` went to acts on the prompt, then until the
@@ -325,7 +373,19 @@ fn await_turn(
                 format!("timed out waiting for the agent of '{name}'"),
             ));
         }
-        thread::sleep(POLL_INTERVAL);
+        let wait_dur = deadline
+            .map(|dl| dl.saturating_duration_since(Instant::now()))
+            .map(|rem| rem.min(POLL_INTERVAL))
+            .unwrap_or(POLL_INTERVAL);
+        let min_ts = sent.min_ts;
+        let pane_key = sent
+            .pane_key
+            .as_ref()
+            .map(|(i, p)| (i.as_str(), p.as_str()));
+        super::wait::wait_for_wakeup(&mut sent.events, wait_dur, |event| match pane_key {
+            Some((instance, pane_id)) => event_matches_pane(event, instance, pane_id, min_ts),
+            None => false,
+        });
     }
 }
 
@@ -358,6 +418,7 @@ fn read_content(text: Option<&str>, file: Option<&str>) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::wait;
 
     fn sent(was: Option<AgentStatus>, seen: Vec<Seen>) -> Sent<'static> {
         let mut seen = seen.into_iter();
@@ -368,6 +429,9 @@ mod tests {
                 sent_at: 1,
             },
             observe: Box::new(move || Ok(seen.next().unwrap_or(Seen::Unobserved))),
+            events: None,
+            pane_key: None,
+            min_ts: wait::subscription_cutoff(),
         }
     }
 
@@ -458,5 +522,272 @@ mod tests {
             kind(await_turn("f", &mut turn, SETTLED, deadline)),
             AgentErrorKind::Timeout
         );
+    }
+
+    fn unique_instance_id(label: &str) -> String {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!("workmux-send-test-{label}-{}-{nanos}", std::process::id())
+    }
+
+    fn status_event(instance: &str, pane_id: &str, status: &str) -> EventEnvelope {
+        let payload = AgentStatusPayload {
+            pane_key: PaneKey {
+                backend: "tmux".into(),
+                instance: instance.into(),
+                pane_id: pane_id.into(),
+            },
+            status: status.into(),
+            previous: None,
+            token: "tok".into(),
+            workdir: "/repo/wt".into(),
+            agent_kind: Some("claude".into()),
+            label: None,
+            waiting_reason: None,
+        };
+        EventEnvelope::new(
+            Topic::AgentStatus,
+            "status-changed",
+            None,
+            serde_json::to_value(payload).unwrap(),
+        )
+    }
+
+    fn lifecycle_event(pane_id: &str) -> EventEnvelope {
+        let payload = PaneLifecyclePayload {
+            pane_id: Some(pane_id.into()),
+            pane_pid: None,
+            window_id: None,
+            session: None,
+            command: None,
+            exit_status: Some(0),
+            signal: None,
+            reason: Some("exited".into()),
+        };
+        EventEnvelope::new(
+            Topic::PaneLifecycle,
+            "pane-exited",
+            None,
+            serde_json::to_value(payload).unwrap(),
+        )
+    }
+
+    #[test]
+    fn await_turn_wakes_immediately_on_agent_status_event() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU8, Ordering};
+        use std::thread;
+
+        let dir = tempfile::tempdir().unwrap();
+        let instance = unique_instance_id("status");
+        let sock = crate::events::socket_path(&instance);
+        let broker = crate::events::EventBroker::bind(
+            &sock,
+            dir.path(),
+            crate::events::DEFAULT_MAX_LOG_BYTES,
+        )
+        .unwrap();
+        let mut since = HashMap::new();
+        since.insert(Topic::AgentStatus, 1);
+        let events = subscribe(
+            &instance,
+            &[Topic::AgentStatus, Topic::PaneLifecycle],
+            &since,
+        )
+        .ok();
+        let state = Arc::new(AtomicU8::new(0));
+        let observe_state = state.clone();
+        let mut turn = Sent {
+            fence: TurnFence {
+                status: Some(AgentStatus::Working),
+                status_ts: Some(1),
+                sent_at: 1,
+            },
+            observe: Box::new(move || {
+                Ok(if observe_state.load(Ordering::SeqCst) == 0 {
+                    Seen::Agent(Some(AgentStatus::Working))
+                } else {
+                    Seen::Agent(Some(AgentStatus::Done))
+                })
+            }),
+            events,
+            pane_key: Some((instance.clone(), "%7".into())),
+            min_ts: wait::subscription_cutoff(),
+        };
+
+        let event = status_event(&instance, "%7", "done");
+        let start = Instant::now();
+        let sender = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(25));
+            state.store(1, Ordering::SeqCst);
+            broker.publish(event);
+            broker
+        });
+
+        let result = await_turn(
+            "f",
+            &mut turn,
+            SETTLED,
+            Some(Instant::now() + Duration::from_secs(2)),
+        );
+        let elapsed = start.elapsed();
+        let _broker = sender.join().unwrap();
+
+        assert_eq!(result.unwrap(), AgentStatus::Done);
+        assert!(elapsed < Duration::from_millis(150), "took {elapsed:?}");
+    }
+
+    #[test]
+    fn await_turn_wakes_immediately_on_pane_lifecycle_exit_event() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::thread;
+
+        let dir = tempfile::tempdir().unwrap();
+        let instance = unique_instance_id("exit");
+        let sock = crate::events::socket_path(&instance);
+        let broker = crate::events::EventBroker::bind(
+            &sock,
+            dir.path(),
+            crate::events::DEFAULT_MAX_LOG_BYTES,
+        )
+        .unwrap();
+        let mut since = HashMap::new();
+        since.insert(Topic::AgentStatus, 1);
+        let events = subscribe(
+            &instance,
+            &[Topic::AgentStatus, Topic::PaneLifecycle],
+            &since,
+        )
+        .ok();
+        let gone = Arc::new(AtomicBool::new(false));
+        let observe_gone = gone.clone();
+        let mut turn = Sent {
+            fence: TurnFence {
+                status: Some(AgentStatus::Working),
+                status_ts: Some(1),
+                sent_at: 1,
+            },
+            observe: Box::new(move || {
+                Ok(if observe_gone.load(Ordering::SeqCst) {
+                    Seen::Gone
+                } else {
+                    Seen::Agent(Some(AgentStatus::Working))
+                })
+            }),
+            events,
+            pane_key: Some((instance.clone(), "%8".into())),
+            min_ts: wait::subscription_cutoff(),
+        };
+
+        let start = Instant::now();
+        let sender = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(25));
+            gone.store(true, Ordering::SeqCst);
+            broker.publish(lifecycle_event("%8"));
+            broker
+        });
+
+        let result = await_turn(
+            "f",
+            &mut turn,
+            SETTLED,
+            Some(Instant::now() + Duration::from_secs(2)),
+        );
+        let elapsed = start.elapsed();
+        let _broker = sender.join().unwrap();
+
+        assert_eq!(kind(result), AgentErrorKind::Gone);
+        assert!(elapsed < Duration::from_millis(150), "took {elapsed:?}");
+    }
+
+    #[test]
+    fn await_turn_rechecks_truth_so_stale_event_cannot_bypass_fence() {
+        let dir = tempfile::tempdir().unwrap();
+        let instance = unique_instance_id("fence");
+        let sock = crate::events::socket_path(&instance);
+        let broker = crate::events::EventBroker::bind(
+            &sock,
+            dir.path(),
+            crate::events::DEFAULT_MAX_LOG_BYTES,
+        )
+        .unwrap();
+        let mut since = HashMap::new();
+        since.insert(Topic::AgentStatus, 1);
+        let events = subscribe(
+            &instance,
+            &[Topic::AgentStatus, Topic::PaneLifecycle],
+            &since,
+        )
+        .ok();
+        let mut turn = Sent {
+            fence: TurnFence {
+                status: Some(AgentStatus::Working),
+                status_ts: Some(10),
+                sent_at: 10,
+            },
+            observe: Box::new(|| Ok(Seen::Agent(None))),
+            events,
+            pane_key: Some((instance.clone(), "%9".into())),
+            min_ts: wait::subscription_cutoff(),
+        };
+
+        broker.publish(status_event(&instance, "%9", "done"));
+        let result = await_turn(
+            "f",
+            &mut turn,
+            SETTLED,
+            Some(Instant::now() + Duration::from_millis(120)),
+        );
+        assert_eq!(kind(result), AgentErrorKind::Timeout);
+    }
+
+    #[test]
+    fn await_turn_falls_back_on_resync_required() {
+        let dir = tempfile::tempdir().unwrap();
+        let instance = unique_instance_id("resync");
+        let sock = crate::events::socket_path(&instance);
+        let broker = crate::events::EventBroker::bind(&sock, dir.path(), 350).unwrap();
+        for seq in 0..10 {
+            broker.publish(status_event(&instance, "%10", &format!("s{seq}")));
+        }
+        let mut since = HashMap::new();
+        since.insert(Topic::AgentStatus, 1);
+        let events = subscribe(
+            &instance,
+            &[Topic::AgentStatus, Topic::PaneLifecycle],
+            &since,
+        )
+        .ok();
+        let mut calls = 0;
+        let mut turn = Sent {
+            fence: TurnFence {
+                status: Some(AgentStatus::Working),
+                status_ts: Some(1),
+                sent_at: 1,
+            },
+            observe: Box::new(move || {
+                calls += 1;
+                if calls >= 2 {
+                    Ok(Seen::Agent(Some(AgentStatus::Done)))
+                } else {
+                    Ok(Seen::Agent(Some(AgentStatus::Working)))
+                }
+            }),
+            events,
+            pane_key: Some((instance.clone(), "%10".into())),
+            min_ts: wait::subscription_cutoff(),
+        };
+
+        let result = await_turn(
+            "f",
+            &mut turn,
+            SETTLED,
+            Some(Instant::now() + Duration::from_secs(2)),
+        );
+        assert_eq!(result.unwrap(), AgentStatus::Done);
+        assert!(turn.events.is_none());
     }
 }
