@@ -59,6 +59,10 @@ pub enum AppEvent {
         bool,
         Result<crate::remote::agents::CachedDiff, String>,
     ),
+    BrokerConnected,
+    BrokerDisconnected,
+    BrokerEvent(crate::events::EventEnvelope),
+    BrokerResyncRequired,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -263,3 +263,183 @@ fn legacy_sidebar_socket_path_and_framing_remain_separate() {
     let decoded: serde_json::Value = serde_json::from_slice(&buf[4..]).unwrap();
     assert_eq!(decoded, payload);
 }
+
+#[test]
+fn dashboard_subscriber_receives_subscribed_topics_and_coalesces_bursts() {
+    use crate::command::dashboard::{AppEvent, RefreshBatch, SUBSCRIBED_TOPICS, spawn_subscriber};
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance_id = unique_instance_id("dash-sub");
+    let sock_path = socket_path(&instance_id);
+    let broker = EventBroker::bind(&sock_path, dir.path(), DEFAULT_MAX_LOG_BYTES).unwrap();
+
+    assert_eq!(
+        SUBSCRIBED_TOPICS,
+        &[
+            Topic::AgentStatus,
+            Topic::PaneLifecycle,
+            Topic::GitPr,
+            Topic::Foreman,
+        ]
+    );
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = spawn_subscriber(instance_id, tx);
+
+    let connected = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(matches!(connected, AppEvent::BrokerConnected));
+
+    broker.publish(sample_event(Topic::CostsRuns, "ignored"));
+    broker.publish(sample_event(Topic::AgentStatus, "a1"));
+    broker.publish(sample_event(Topic::AgentStatus, "a2"));
+    broker.publish(sample_event(Topic::PaneLifecycle, "exit"));
+    broker.publish(sample_event(Topic::GitPr, "git"));
+    broker.publish(sample_event(Topic::Foreman, "done"));
+
+    let mut received_topics = Vec::new();
+    let mut batch = RefreshBatch::default();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while received_topics.len() < 5 && Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(AppEvent::BrokerEvent(event)) => {
+                received_topics.push(event.topic);
+                batch.record_event(event.topic);
+            }
+            Ok(other) => panic!(
+                "unexpected dashboard event: {}",
+                std::any::type_name_of_val(&other)
+            ),
+            Err(_) => {}
+        }
+    }
+    drop(handle);
+
+    assert_eq!(
+        received_topics,
+        vec![
+            Topic::AgentStatus,
+            Topic::AgentStatus,
+            Topic::PaneLifecycle,
+            Topic::GitPr,
+            Topic::Foreman,
+        ]
+    );
+    assert!(!batch.resync);
+    assert_eq!(batch.topics.len(), 4);
+    assert!(batch.needs_agents());
+    assert!(batch.needs_worktrees());
+    assert!(batch.needs_git_pr());
+    assert!(batch.needs_foreman());
+    assert!(batch.take().topics.len() == 4);
+    assert!(batch.is_empty());
+}
+
+#[test]
+fn dashboard_subscriber_backoff_logs_once_and_resync_advances_cursor() {
+    use crate::command::dashboard::{
+        INITIAL_RECONNECT_BACKOFF, MAX_RECONNECT_BACKOFF, RefreshBatch,
+        SAFETY_NET_REFRESH_INTERVAL, SubscriberState, next_backoff,
+    };
+
+    assert!(SAFETY_NET_REFRESH_INTERVAL >= Duration::from_secs(30));
+
+    let mut state = SubscriberState::default();
+    assert!(!state.is_connected());
+
+    let (d1, log1) = state.on_disconnect();
+    let (d2, log2) = state.on_disconnect();
+    assert_eq!(d1, INITIAL_RECONNECT_BACKOFF);
+    assert_eq!(d2, Duration::from_millis(500));
+    assert!(log1, "first disconnect logs once");
+    assert!(!log2, "subsequent retries stay silent");
+
+    let mut b = INITIAL_RECONNECT_BACKOFF;
+    for _ in 0..10 {
+        b = next_backoff(b);
+    }
+    assert_eq!(b, MAX_RECONNECT_BACKOFF);
+
+    state.on_connected();
+    assert!(state.is_connected());
+    let mut e1 = sample_event(Topic::AgentStatus, "a1");
+    e1.seq = 5;
+    state.on_event(&e1);
+    assert_eq!(state.since().get(&Topic::AgentStatus), Some(&5));
+
+    let (d_reset, log_after_reconnect) = state.on_disconnect();
+    assert_eq!(d_reset, INITIAL_RECONNECT_BACKOFF);
+    assert!(log_after_reconnect, "new disconnect cycle logs once");
+
+    state.on_resync_required(Topic::GitPr, 12);
+    assert_eq!(state.since().get(&Topic::GitPr), Some(&11));
+
+    let mut batch = RefreshBatch::default();
+    batch.record_resync();
+    assert!(batch.take().resync);
+    assert!(batch.is_empty());
+}
+
+#[test]
+fn dashboard_subscriber_resubscribes_with_since_after_broker_restart() {
+    use crate::command::dashboard::{AppEvent, spawn_subscriber};
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance_id = unique_instance_id("dash-restart");
+    let sock_path = socket_path(&instance_id);
+    let broker = EventBroker::bind(&sock_path, dir.path(), DEFAULT_MAX_LOG_BYTES).unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = spawn_subscriber(instance_id, tx);
+
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        AppEvent::BrokerConnected
+    ));
+
+    let seq1 = broker.publish(sample_event(Topic::AgentStatus, "before-drop"));
+    assert_eq!(seq1, 1);
+    match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+        AppEvent::BrokerEvent(ev) => assert_eq!(ev.seq, 1),
+        _ => panic!("expected BrokerEvent seq 1"),
+    }
+
+    drop(broker);
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        AppEvent::BrokerDisconnected
+    ));
+
+    let broker2 = EventBroker::bind(&sock_path, dir.path(), DEFAULT_MAX_LOG_BYTES).unwrap();
+    let seq2 = broker2.publish(sample_event(Topic::AgentStatus, "after-restart"));
+    assert_eq!(seq2, 2);
+
+    let mut reconnected = false;
+    let mut replayed_seq2 = false;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !(reconnected && replayed_seq2) && Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(AppEvent::BrokerConnected) => reconnected = true,
+            Ok(AppEvent::BrokerEvent(ev)) => {
+                assert_ne!(ev.seq, 1, "must not replay already-seen seq 1");
+                if ev.seq == 2 {
+                    replayed_seq2 = true;
+                }
+            }
+            Ok(AppEvent::BrokerDisconnected) | Err(_) => {}
+            Ok(AppEvent::BrokerResyncRequired) => {
+                panic!("unexpected resync on small log");
+            }
+            Ok(_) => {}
+        }
+    }
+    drop(handle);
+
+    assert!(
+        reconnected,
+        "subscriber should reconnect after broker restart"
+    );
+    assert!(
+        replayed_seq2,
+        "subscriber should receive seq 2 via since replay"
+    );
+}

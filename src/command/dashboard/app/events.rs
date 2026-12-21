@@ -136,6 +136,18 @@ impl App {
                 }
                 self.trigger_worktree_refetch();
             }
+            AppEvent::BrokerConnected => {
+                self.broker_connected = true;
+            }
+            AppEvent::BrokerDisconnected => {
+                self.broker_connected = false;
+            }
+            AppEvent::BrokerEvent(event) => {
+                self.pending_broker_refreshes.record_event(event.topic);
+            }
+            AppEvent::BrokerResyncRequired => {
+                self.pending_broker_refreshes.record_resync();
+            }
         }
     }
 }

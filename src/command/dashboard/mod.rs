@@ -30,6 +30,7 @@ mod app;
 pub(crate) mod diff;
 mod diff_ops;
 mod diff_render;
+mod events;
 mod foreman_panel;
 mod foreman_row;
 mod grouping;
@@ -43,6 +44,11 @@ mod sort;
 pub mod spinner;
 pub mod ui;
 mod web_panel;
+#[cfg(test)]
+pub(crate) use self::events::{
+    INITIAL_RECONNECT_BACKOFF, MAX_RECONNECT_BACKOFF, RefreshBatch, SAFETY_NET_REFRESH_INTERVAL,
+    SUBSCRIBED_TOPICS, SubscriberState, next_backoff, spawn_subscriber,
+};
 pub use app::DashboardTab;
 
 use anyhow::Result;
@@ -65,7 +71,8 @@ use crate::github;
 use crate::multiplexer::{create_backend, detect_backend};
 
 use self::actions::apply_action;
-use self::app::{App, AppEvent, ViewMode};
+pub(crate) use self::app::AppEvent;
+use self::app::{App, ViewMode};
 use self::diff_ops::DiffOps;
 use self::keymap::{Context, action_for_key};
 use self::mouse::handle_mouse_event;
@@ -130,6 +137,9 @@ impl Drop for TerminalSession {
         let _ = self.restore();
     }
 }
+
+const PREVIEW_REFRESH_INTERVAL_NORMAL: Duration = Duration::from_millis(500);
+const PREVIEW_REFRESH_INTERVAL_INPUT: Duration = Duration::from_millis(100);
 
 /// Time until the next enabled timer deadline.
 fn next_timeout(
@@ -199,6 +209,8 @@ pub fn run(
         }
     }
 
+    let _event_sub = events::spawn_subscriber(app.mux.instance_id(), event_tx.clone());
+
     // Dedicated input thread: reads crossterm events and forwards them.
     // Spawned after init + drain so stray keypresses can't trigger actions.
     let input_tx = event_tx;
@@ -215,10 +227,9 @@ pub fn run(
     let mut last_tick = std::time::Instant::now();
     let refresh_interval = Duration::from_secs(2);
     let mut last_refresh = std::time::Instant::now();
+    let mut last_safety_net_refresh = std::time::Instant::now();
     // Preview refreshes more frequently than the agent list
     // Use a faster refresh rate when in input mode for responsive typing feedback
-    let preview_refresh_interval_normal = Duration::from_millis(500);
-    let preview_refresh_interval_input = Duration::from_millis(100);
     let mut last_preview_refresh = std::time::Instant::now();
 
     loop {
@@ -226,9 +237,9 @@ pub fn run(
 
         // Calculate timeout: wake for the earliest timer deadline
         let current_preview_interval = app.mux.supports_preview().then_some(if app.input_mode {
-            preview_refresh_interval_input
+            PREVIEW_REFRESH_INTERVAL_INPUT
         } else {
-            preview_refresh_interval_normal
+            PREVIEW_REFRESH_INTERVAL_NORMAL
         });
         let timeout = next_timeout(
             tick_rate,
@@ -257,10 +268,17 @@ pub fn run(
             app.spinner_frame = (app.spinner_frame + 1) % SPINNER_FRAME_COUNT;
         }
 
-        // Auto-refresh agent list every 2 seconds
-        if last_refresh.elapsed() >= refresh_interval {
-            app.refresh();
-            last_refresh = std::time::Instant::now();
+        app.flush_broker_refreshes();
+        app.clear_expired_status_message();
+
+        if !app.broker_connected {
+            if last_refresh.elapsed() >= refresh_interval {
+                app.refresh();
+                last_refresh = std::time::Instant::now();
+            }
+        } else if last_safety_net_refresh.elapsed() >= events::SAFETY_NET_REFRESH_INTERVAL {
+            app.refresh_safety_net();
+            last_safety_net_refresh = std::time::Instant::now();
         }
 
         // Auto-refresh preview more frequently for live updates
@@ -752,6 +770,18 @@ mod tests {
                 Duration::ZERO,
             );
         }
+    }
+
+    #[test]
+    fn preview_refresh_timers_remain_500ms_and_100ms() {
+        assert_eq!(
+            super::PREVIEW_REFRESH_INTERVAL_NORMAL,
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            super::PREVIEW_REFRESH_INTERVAL_INPUT,
+            Duration::from_millis(100)
+        );
     }
 
     #[test]
