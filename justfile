@@ -80,10 +80,6 @@ ruff-check:
 pyright:
     checkle run pyright
 
-# Check docs pages through checkle
-docs-check:
-    checkle run docs-check
-
 # Run the application
 run *ARGS:
     cargo run -- "$@"
@@ -116,18 +112,6 @@ test *ARGS:
     else
         just itest "$@"
     fi
-
-# Run docs dev server
-docs:
-    cd docs && bun install && bun run dev -- --open
-
-# Build documentation
-docs-build:
-    cd docs && bun install --frozen-lockfile && bun run build
-
-# Format documentation files
-format-docs:
-    cd docs && bun run format
 
 # Release a new patch version
 release *ARGS:

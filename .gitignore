@@ -18,8 +18,6 @@ tests/venv
 
 # Documentation
 node_modules
-docs/.astro/
-docs/dist/
 
 # Nix
 result
