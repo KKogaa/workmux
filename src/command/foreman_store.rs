@@ -513,10 +513,10 @@ fn truncate_utf8(value: &str, max_bytes: usize) -> String {
     if value.len() <= max_bytes {
         return value.to_string();
     }
-    let mut end = max_bytes;
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = (0..=max_bytes)
+        .rev()
+        .find(|&idx| value.is_char_boundary(idx))
+        .unwrap_or(0);
     value[..end].to_string()
 }
 
