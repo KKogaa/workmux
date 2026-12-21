@@ -348,9 +348,7 @@ pub fn run(
             let seen_before = seen_agent.contains(name);
             if !matching.is_empty() {
                 seen_agent.insert(name.clone());
-                for agent in &matching {
-                    watched_panes.insert(agent.pane_id.clone());
-                }
+                watched_panes.extend(matching.iter().map(|agent| agent.pane_id.clone()));
             }
             let sent = matching
                 .iter()
