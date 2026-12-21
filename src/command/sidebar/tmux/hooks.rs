@@ -147,10 +147,10 @@ fn after_kill_pane_hook_command(exe_arg: &str) -> String {
             exe_arg,
             "pane-killed",
             &[
-                ("--pane-id", "#{hook_pane}"),
-                ("--window-id", "#{hook_window}"),
-                ("--session", "#{hook_session_name}"),
-                ("--boot-id", "#{start_time}:#{pid}"),
+                ("--pane-id", EmitField::TmuxVar("hook_pane")),
+                ("--window-id", EmitField::TmuxVar("hook_window")),
+                ("--session", EmitField::TmuxVar("hook_session_name")),
+                ("--boot-id", EmitField::Literal("#{start_time}:#{pid}")),
             ],
         )
     ))
@@ -163,9 +163,9 @@ fn pane_exited_hook_command(exe_arg: &str) -> String {
             exe_arg,
             "pane-exited",
             &[
-                ("--pane-id", "#{hook_pane}"),
-                ("--window-id", "#{hook_window}"),
-                ("--boot-id", "#{start_time}:#{pid}"),
+                ("--pane-id", EmitField::TmuxVar("hook_pane")),
+                ("--window-id", EmitField::TmuxVar("hook_window")),
+                ("--boot-id", EmitField::Literal("#{start_time}:#{pid}")),
             ],
         )
     ))
@@ -176,14 +176,14 @@ fn pane_died_hook_command(exe_arg: &str) -> String {
         exe_arg,
         "pane-died",
         &[
-            ("--pane-id", "#{pane_id}"),
-            ("--pane-pid", "#{pane_pid}"),
-            ("--window-id", "#{window_id}"),
-            ("--session", "#{session_name}"),
-            ("--command", "#{pane_current_command}"),
-            ("--exit-status", "#{pane_dead_status}"),
-            ("--signal", "#{pane_dead_signal}"),
-            ("--boot-id", "#{start_time}:#{pid}"),
+            ("--pane-id", EmitField::TmuxVar("pane_id")),
+            ("--pane-pid", EmitField::TmuxVar("pane_pid")),
+            ("--window-id", EmitField::TmuxVar("window_id")),
+            ("--session", EmitField::TmuxVar("session_name")),
+            ("--command", EmitField::TmuxVar("pane_current_command")),
+            ("--exit-status", EmitField::TmuxVar("pane_dead_status")),
+            ("--signal", EmitField::TmuxVar("pane_dead_signal")),
+            ("--boot-id", EmitField::Literal("#{start_time}:#{pid}")),
         ],
     ))
 }
@@ -193,9 +193,9 @@ fn window_unlinked_hook_command(exe_arg: &str) -> String {
         exe_arg,
         "window-unlinked",
         &[
-            ("--window-id", "#{hook_window}"),
-            ("--session", "#{hook_session_name}"),
-            ("--boot-id", "#{start_time}:#{pid}"),
+            ("--window-id", EmitField::TmuxVar("hook_window")),
+            ("--session", EmitField::TmuxVar("hook_session_name")),
+            ("--boot-id", EmitField::Literal("#{start_time}:#{pid}")),
         ],
     ))
 }
@@ -205,22 +205,30 @@ fn session_closed_hook_command(exe_arg: &str) -> String {
         exe_arg,
         "session-closed",
         &[
-            ("--session", "#{hook_session_name}"),
-            ("--boot-id", "#{start_time}:#{pid}"),
+            ("--session", EmitField::TmuxVar("hook_session_name")),
+            ("--boot-id", EmitField::Literal("#{start_time}:#{pid}")),
         ],
     ))
 }
 
-fn format_emit_cmd(exe_arg: &str, kind: &str, fields: &[(&str, &str)]) -> String {
+enum EmitField<'a> {
+    TmuxVar(&'a str),
+    Literal(&'a str),
+}
+
+fn format_emit_cmd(exe_arg: &str, kind: &str, fields: &[(&str, EmitField<'_>)]) -> String {
     let mut parts = vec![
         exe_arg.to_string(),
         "_emit-event".to_string(),
         "--kind".to_string(),
         kind.to_string(),
     ];
-    for (flag, value) in fields {
+    for (flag, field) in fields {
         parts.push((*flag).to_string());
-        parts.push(format!("'{value}'"));
+        match field {
+            EmitField::TmuxVar(var) => parts.push(format!("#{{?{var},#{{q:{var}}},''}}")),
+            EmitField::Literal(lit) => parts.push(format!("'{lit}'")),
+        }
     }
     parts.push("2>/dev/null || true".to_string());
     parts.join(" ")
@@ -272,6 +280,7 @@ mod tests {
         assert!(command.contains("kill -USR1"));
         assert!(!command.contains("_sidebar-reflow-all --exclude"));
         assert!(!command.contains("--pane-id '#{pane_id}'"));
+        assert!(!command.contains("--pane-id #{?pane_id,#{q:pane_id},''}"));
         assert!(!command.contains("--pane-pid"));
     }
 
@@ -280,8 +289,8 @@ mod tests {
         let command = pane_exited_hook_command("workmux");
 
         assert!(command.contains("_emit-event --kind pane-exited"));
-        assert!(command.contains("--pane-id '#{hook_pane}'"));
-        assert!(command.contains("--window-id '#{hook_window}'"));
+        assert!(command.contains("--pane-id #{?hook_pane,#{q:hook_pane},''}"));
+        assert!(command.contains("--window-id #{?hook_window,#{q:hook_window},''}"));
         assert!(command.contains("--boot-id '#{start_time}:#{pid}'"));
         assert!(command.contains("kill -USR1"));
     }
@@ -291,10 +300,13 @@ mod tests {
         let command = pane_died_hook_command("workmux");
 
         assert!(command.contains("_emit-event --kind pane-died"));
-        assert!(command.contains("--pane-id '#{pane_id}'"));
-        assert!(command.contains("--pane-pid '#{pane_pid}'"));
-        assert!(command.contains("--exit-status '#{pane_dead_status}'"));
-        assert!(command.contains("--signal '#{pane_dead_signal}'"));
+        assert!(command.contains("--pane-id #{?pane_id,#{q:pane_id},''}"));
+        assert!(command.contains("--pane-pid #{?pane_pid,#{q:pane_pid},''}"));
+        assert!(
+            command.contains("--command #{?pane_current_command,#{q:pane_current_command},''}")
+        );
+        assert!(command.contains("--exit-status #{?pane_dead_status,#{q:pane_dead_status},''}"));
+        assert!(command.contains("--signal #{?pane_dead_signal,#{q:pane_dead_signal},''}"));
         assert!(command.contains("--boot-id '#{start_time}:#{pid}'"));
     }
 

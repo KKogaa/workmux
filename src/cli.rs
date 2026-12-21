@@ -837,21 +837,21 @@ enum Commands {
     EmitEvent {
         #[arg(long)]
         kind: String,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         pane_id: Option<String>,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         pane_pid: Option<String>,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         window_id: Option<String>,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         session: Option<String>,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         command: Option<String>,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         exit_status: Option<String>,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         signal: Option<String>,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         boot_id: Option<String>,
     },
 

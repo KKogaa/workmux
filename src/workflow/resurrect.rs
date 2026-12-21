@@ -123,11 +123,17 @@ fn parse_boot_change_old_id(reason: &str) -> Option<&str> {
     (!old.is_empty()).then_some(old)
 }
 
+fn parse_event_unix_ts(ts: &str) -> Option<u64> {
+    let dt =
+        time::OffsetDateTime::parse(ts, &time::format_description::well_known::Rfc3339).ok()?;
+    u64::try_from(dt.unix_timestamp()).ok()
+}
+
 #[derive(Default)]
 struct LifecycleIndex {
     closed_panes_with_pid: HashSet<(String, String, u32)>,
     closed_panes_no_pid: HashSet<(String, String)>,
-    closed_sessions: HashSet<(String, String)>,
+    closed_sessions: HashMap<(String, String), u64>,
     boot_changed_old: HashSet<String>,
 }
 
@@ -160,20 +166,30 @@ impl LifecycleIndex {
             let (Some(boot_id), Some(payload)) = (&event.boot_id, payload) else {
                 continue;
             };
-            index.record_clean_close(&event.kind, boot_id, payload);
+            index.record_clean_close(&event.kind, boot_id, &event.ts, payload);
         }
         index
     }
 
-    fn record_clean_close(&mut self, kind: &str, boot_id: &str, payload: PaneLifecyclePayload) {
+    fn record_clean_close(
+        &mut self,
+        kind: &str,
+        boot_id: &str,
+        ts: &str,
+        payload: PaneLifecyclePayload,
+    ) {
         if let (Some(pane_id), Some(pane_pid)) = (payload.pane_id.clone(), payload.pane_pid) {
             self.closed_panes_with_pid
                 .insert((boot_id.to_string(), pane_id, pane_pid));
             return;
         }
         if kind == "session-closed" {
-            if let Some(session) = payload.session {
-                self.closed_sessions.insert((boot_id.to_string(), session));
+            if let (Some(session), Some(closed_ts)) = (payload.session, parse_event_unix_ts(ts)) {
+                let entry = self
+                    .closed_sessions
+                    .entry((boot_id.to_string(), session))
+                    .or_insert(closed_ts);
+                *entry = (*entry).max(closed_ts);
             }
             return;
         }
@@ -199,7 +215,8 @@ impl LifecycleIndex {
         }
         state.session_name.as_ref().is_some_and(|session| {
             self.closed_sessions
-                .contains(&(boot_id.to_string(), session.clone()))
+                .get(&(boot_id.to_string(), session.clone()))
+                .is_some_and(|closed_ts| state.updated_ts <= *closed_ts)
         })
     }
 
@@ -2068,5 +2085,40 @@ mod tests {
             &empty,
             &make_state("%1", 11, Some("200:2"), None)
         ));
+    }
+
+    #[test]
+    fn session_closed_does_not_mask_recreated_session_with_later_updated_ts() {
+        let live = LiveMux {
+            panes: HashMap::new(),
+            boot_id: Some("200:2".to_string()),
+            windows: HashSet::new(),
+            sessions: HashSet::new(),
+        };
+        let mut closed = make_lifecycle_event(
+            "session-closed",
+            Some("100:1"),
+            PaneLifecyclePayload {
+                pane_id: None,
+                pane_pid: None,
+                window_id: None,
+                session: Some("work".to_string()),
+                command: None,
+                exit_status: None,
+                signal: None,
+                reason: None,
+            },
+        );
+        closed.ts = "2026-01-01T00:01:40Z".to_string();
+        let closed_ts = parse_event_unix_ts(&closed.ts).unwrap();
+        let lifecycle = LifecycleIndex::from_events(&[closed]);
+
+        let mut old_agent = make_state("%1", 11, Some("100:1"), Some("work"));
+        old_agent.updated_ts = closed_ts - 5;
+        let mut new_agent = make_state("%2", 22, Some("100:1"), Some("work"));
+        new_agent.updated_ts = closed_ts + 5;
+
+        assert!(!live.is_state_crash_leftover("tmux", &lifecycle, &old_agent));
+        assert!(live.is_state_crash_leftover("tmux", &lifecycle, &new_agent));
     }
 }
