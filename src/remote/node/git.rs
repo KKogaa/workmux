@@ -1,6 +1,3 @@
-//! Node verbs that move work between the node and the laptop: `export`,
-//! `checkout`, `rebase` and `diff`.
-
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -14,23 +11,18 @@ use crate::remote::protocol::{
     ExportResponse, MAX_DIFF_BYTES, MAX_EXPORT_PATHS, RebaseRequest, RebaseResponse, code,
 };
 
-/// Ref `export` stores the commit of a snapshot tree under; `part` is
-/// `index` or `worktree`.
 pub fn export_ref(ws_id: &str, part: &str) -> String {
     format!("refs/workmux/export/{ws_id}/{part}")
 }
 
-/// Ref the laptop pushes the head of a `checkout` to.
 pub fn kept_ref(ws_id: &str) -> String {
     format!("refs/workmux/kept/{ws_id}")
 }
 
-/// Ref the laptop pushes the target of a `rebase` to.
 pub fn onto_ref(ws_id: &str) -> String {
     format!("refs/workmux/onto/{ws_id}")
 }
 
-/// Every ref the node keeps for workspace `ws_id`.
 pub fn workspace_refs(ws_id: &str) -> Vec<String> {
     vec![
         base_ref(ws_id),
@@ -41,7 +33,6 @@ pub fn workspace_refs(ws_id: &str) -> Vec<String> {
     ]
 }
 
-/// The workspace `ws_id` with a worktree, locked for the caller.
 fn open(root: &NodeRoot, ws_id: &str) -> Result<(std::fs::File, Workspace)> {
     validate_id(ws_id, 'w', "workspace id")?;
     let lock = root.lock_workspace(ws_id)?;
@@ -60,7 +51,6 @@ fn open(root: &NodeRoot, ws_id: &str) -> Result<(std::fs::File, Workspace)> {
     Ok((lock, workspace))
 }
 
-/// Stop the workspace's execution and containers and forget the execution.
 pub fn quiesce(root: &NodeRoot, workspace: &mut Workspace) -> Result<()> {
     if let Some(execution) = workspace.execution.take() {
         kill_execution(root, &tmux_socket(root)?, &execution.ex_id);
@@ -71,7 +61,6 @@ pub fn quiesce(root: &NodeRoot, workspace: &mut Workspace) -> Result<()> {
     root.save(workspace)
 }
 
-/// The workspace's snapshot, refusing states that cannot leave the node.
 fn take_snapshot(workspace: &Workspace) -> Result<Snapshot> {
     let worktree = &workspace.worktree_path;
     let handle = &workspace.identity.handle;
@@ -97,7 +86,6 @@ fn take_snapshot(workspace: &Workspace) -> Result<Snapshot> {
     git::snapshot(worktree)
 }
 
-/// Whether the workspace still has exactly the state `expect`.
 pub fn matches(workspace: &Workspace, expect: &Snapshot) -> Result<bool> {
     let worktree = &workspace.worktree_path;
     if git::unexportable(worktree, &workspace.identity.branch)?.is_some() {

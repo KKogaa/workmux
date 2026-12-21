@@ -1,10 +1,3 @@
-//! Remote workspaces from the laptop: creation, the local window that
-//! relays them, re-opening, closing and removal.
-//!
-//! The node owns a workspace and its running panes. The laptop keeps a
-//! record of it (see [`super::cache`]) and a window whose panes each run
-//! `workmux remote attach`; closing that window only detaches.
-
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -31,7 +24,6 @@ use crate::workflow::{SetupOptions, WorkflowContext};
 pub struct CreateRequest<'a> {
     pub branch: &'a str,
     pub handle: &'a str,
-    /// The handle came from `--name`, so it is never suffixed.
     pub explicit_name: bool,
     pub base: Option<&'a str>,
     pub prompt: Option<&'a Prompt>,
@@ -41,8 +33,6 @@ pub struct CreateRequest<'a> {
     pub prompt_file_only: bool,
 }
 
-/// Create a workspace on `spec` and open its window. A record left in
-/// `provisioning` by an interrupted call for the same handle is resumed.
 pub fn create(
     context: &WorkflowContext,
     spec: &RemoteSpec,
@@ -89,8 +79,6 @@ pub fn create(
             record.remote
         ),
         None => {
-            // Local add's rule for a window name another repository holds:
-            // an implicit name gets this project's suffix.
             if !request.explicit_name
                 && window_name_taken(
                     context.mux.as_ref(),
@@ -304,8 +292,6 @@ pub fn create(
         let result = node.provision(&provision_request, true);
         let provisioned = match result {
             Err(err) if error_code(&err) == Some(code::MISSING_SEED) => {
-                // The cache can be removed between prepare and provision. Retry
-                // once with full seeds; completed provisioning steps are idempotent.
                 let files =
                     collect_files(&context.config_source_dir, &plan, &spec.name, seed_dir, &[])?;
                 let payload = provision_request.payload.as_mut().unwrap();
@@ -351,10 +337,6 @@ pub fn create(
     Ok(record)
 }
 
-/// Why a new remote workspace cannot take `branch`, `handle` and
-/// `window_name` on this laptop: a local worktree uses them (checked with
-/// `worktrees`) or a window has the name. `hint` follows the messages about
-/// the handle.
 pub(super) fn local_conflict(
     context: &WorkflowContext,
     branch: &str,
@@ -383,7 +365,6 @@ pub(super) fn local_conflict(
     Ok(None)
 }
 
-/// Exact name matches in the destination scope, retaining linked session membership.
 fn matching_windows(
     mux: &dyn Multiplexer,
     name: &str,
@@ -402,8 +383,6 @@ fn matching_windows(
         .collect())
 }
 
-/// Whether the name is occupied in the destination or would make an existing
-/// implicit remote workspace's server-wide lookup ambiguous.
 fn window_name_taken(mux: &dyn Multiplexer, name: &str, session: Option<&str>) -> Result<bool> {
     let windows = matching_windows(mux, name, None)?;
     Ok(windows
@@ -415,8 +394,6 @@ fn window_name_taken(mux: &dyn Multiplexer, name: &str, session: Option<&str>) -
                 .any(|record| record.window_session.is_none() && record.window_name == name)))
 }
 
-/// Resolve an exact remote relay name to a live window ID. Never choose between
-/// different windows with the same name; linked windows count only once.
 pub(crate) fn window_target(
     mux: &dyn Multiplexer,
     record: &WorkspaceRecord,
@@ -442,8 +419,6 @@ pub(crate) fn window_target(
     Ok(target)
 }
 
-/// Start the workspace's execution, or rejoin the running one, and record
-/// it. Returns whether a running execution was rejoined.
 fn start_execution(
     node: &Node,
     record: &mut WorkspaceRecord,
@@ -472,8 +447,6 @@ fn start_execution(
     Ok(started)
 }
 
-/// The commit a new remote branch starts from and how it was named: the
-/// tip of an existing local branch, else `base`, else the current branch.
 fn resolve_base(
     context: &WorkflowContext,
     branch: &str,
@@ -517,7 +490,6 @@ fn git_config(dir: &Path, key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Add what the user can do about a node refusal.
 pub(super) fn explain(spec: &RemoteSpec, err: anyhow::Error) -> anyhow::Error {
     match error_code(&err) {
         Some(code::UNSUPPORTED_RUNTIME) => err.context(format!(
@@ -564,7 +536,6 @@ impl FilePlan {
     }
 }
 
-/// Resolve names without traversing or reading the source trees.
 fn plan_files(source: &Path, files_config: &crate::config::FileConfig) -> Result<FilePlan> {
     use crate::workflow::file_ops::resolve_file_operations;
     Ok(FilePlan {
@@ -576,7 +547,6 @@ fn plan_files(source: &Path, files_config: &crate::config::FileConfig) -> Result
     })
 }
 
-/// Collect only missing seeds, leaving the budget for bytes actually sent.
 fn collect_files(
     source: &Path,
     plan: &FilePlan,
@@ -652,8 +622,6 @@ fn tree_size(path: &Path, follow: bool) -> Result<u64> {
     }
 }
 
-/// Entries for `path`, following it but preserving symlinks below it the
-/// way local copies do; sockets and other special files are skipped.
 fn collect_tree(
     path: &Path,
     relative: &Path,
@@ -703,7 +671,6 @@ fn collect_tree(
     Ok(())
 }
 
-/// Command a window pane runs to relay pane `index` of `ex_id`.
 fn attach_command_line(remote: &str, ex_id: &str, index: usize) -> Result<String> {
     let exe = std::env::current_exe().context("Failed to locate the workmux binary")?;
     let loopback = if std::env::var_os(super::transport::LOOPBACK_ENV).is_some_and(|v| v == "1") {
@@ -718,8 +685,6 @@ fn attach_command_line(remote: &str, ex_id: &str, index: usize) -> Result<String
     ))
 }
 
-/// Create the window for `record`'s execution: one pane per remote session,
-/// split, sized, named and focused as configured.
 pub fn open_window(context: &WorkflowContext, record: &WorkspaceRecord, focus: bool) -> Result<()> {
     let placement = if record.window_session.is_some() {
         None
@@ -731,7 +696,6 @@ pub fn open_window(context: &WorkflowContext, record: &WorkspaceRecord, focus: b
     open_window_after(context, record, focus, placement.as_deref())
 }
 
-/// [`open_window`], placed after the tmux window `after`.
 pub(super) fn open_window_after(
     context: &WorkflowContext,
     record: &WorkspaceRecord,
@@ -801,9 +765,6 @@ pub(super) fn open_window_after(
         if let Some(name) = pane.name.as_deref() {
             let _ = mux.set_pane_name(&pane_id, name);
         }
-        // The relay registers the pane itself once it starts; registering
-        // here too means the window is known as the workspace's when this
-        // returns.
         super::attach::register(mux, &pane_id, record, &execution.ex_id, planned.index);
         if pane.focus || pane.zoom {
             focus_pane = Some(pane_id.clone());
@@ -826,11 +787,6 @@ pub(super) fn open_window_after(
     Ok(())
 }
 
-/// `workmux open` of a remote workspace: focus its window, or start (or
-/// rejoin) its execution and build the window again. A window whose
-/// execution may have ended (the remote said so, or is not seen) is checked
-/// with the node first, and replaced when the execution starts again. A
-/// merged workspace only has its removal finished.
 pub fn open(context: &WorkflowContext, mut record: WorkspaceRecord, focus: bool) -> Result<()> {
     if record.cleanup_pending() {
         let config = Config::load(None)?;
@@ -887,7 +843,6 @@ pub fn open(context: &WorkflowContext, mut record: WorkspaceRecord, focus: bool)
         }
     };
     super::homecoming::finish_pending(&node, &record.ws_id);
-    // Observing adopts siblings, which may open this window meanwhile.
     super::observe::current_on(&node);
     if !window && window_target(mux, &record)?.is_some() {
         return switch(&record);
@@ -937,8 +892,6 @@ pub fn open(context: &WorkflowContext, mut record: WorkspaceRecord, focus: bool)
     Ok(())
 }
 
-/// `workmux close` of a remote workspace: the window goes, the remote
-/// sessions keep running.
 pub fn close(mux: &dyn Multiplexer, record: &WorkspaceRecord) -> Result<()> {
     let Some(target) = window_target(mux, record)? else {
         bail!(
@@ -962,15 +915,10 @@ pub struct RemoveOptions {
     pub force: bool,
     pub keep_branch: bool,
     pub run_hooks: bool,
-    /// Ask before deleting commits the local base lacks.
     pub confirm_unmerged: bool,
-    /// Refuse rather than prompt when deleting commits the local base lacks.
     pub refuse_unmerged: bool,
 }
 
-/// Command-scoped connections and cleanup sweep. Failed connections are not
-/// cached, so a later target can retry after a transient failure. Explicit
-/// targets are excluded from the sweep to avoid duplicate hook attempts.
 pub struct RemovalBatch {
     nodes: std::collections::HashMap<String, Node>,
     targets: std::collections::HashSet<String>,
@@ -984,12 +932,6 @@ impl RemovalBatch {
         }
     }
 
-    /// `workmux remove` of a remote workspace, with the checks a local remove
-    /// makes: uncommitted work refuses and unmerged commits ask, unless
-    /// `--force`. `--keep-branch` brings the branch to the laptop. Local state
-    /// goes only after the node acknowledges, except that `--force` forgets a
-    /// workspace whose remote is unconfigured or unreachable. The caller closes
-    /// the relay after all removals and their output have finished.
     pub fn remove(&mut self, mut record: WorkspaceRecord, options: RemoveOptions) -> Result<()> {
         if record
             .homecoming
@@ -1067,8 +1009,6 @@ impl RemovalBatch {
         if options.force {
             expect = None;
         }
-        // Under `expect`, a kept branch is home exactly as the node has it, so
-        // the node's copy goes; otherwise the node keeps it.
         let keep_on_node = options.keep_branch && expect.is_none();
         let reply: Result<RemoveResponse> = node.call(
             protocol::REMOVE_WORKSPACE,
@@ -1109,10 +1049,6 @@ impl RemovalBatch {
     }
 }
 
-/// The checks before removing `record`: refuses uncommitted work, asks
-/// about commits its base lacks, and with `--keep-branch` brings the
-/// branch to the laptop. Returns the snapshot the removal must still match,
-/// or None when the node has no worktree left.
 fn check_removable(
     node: &Node,
     record: &mut WorkspaceRecord,
@@ -1131,7 +1067,6 @@ fn check_removable(
         Err(err) => return Err(err),
     };
     let dirty = locally_unignored(record, &export.changes);
-    // A cut-short listing may hide changes the laptop does not ignore.
     if !dirty.is_empty() || export.truncated {
         let mut listing: String = dirty.iter().map(|path| format!("\n  - {path}")).collect();
         if export.truncated {
@@ -1174,7 +1109,6 @@ fn check_removable(
     Ok(Some(export.snapshot))
 }
 
-/// The user declined to remove a workspace whose commits its base lacks.
 #[derive(Debug)]
 struct Declined;
 
@@ -1186,8 +1120,6 @@ impl std::fmt::Display for Declined {
 
 impl std::error::Error for Declined {}
 
-/// `changes` without the paths the laptop's ignore rules (global excludes
-/// included) leave out, as a local worktree's status would.
 fn locally_unignored(record: &WorkspaceRecord, changes: &super::git::Changes) -> Vec<String> {
     let ignored = if changes.untracked.is_empty() {
         Default::default()
@@ -1236,7 +1168,6 @@ fn locally_ignored(repo: &Path, paths: &[String]) -> Result<std::collections::Ha
         .collect())
 }
 
-/// Whether commit `commit` exists here and is reachable from `rev`.
 fn is_ancestor(repo: &Path, commit: &str, rev: &str) -> bool {
     crate::git::unattended_git(Some(repo))
         .and_then(|mut git| {
@@ -1248,8 +1179,6 @@ fn is_ancestor(repo: &Path, commit: &str, rev: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// Point local branch `record.branch` at `head`, fetched from the node:
-/// creates it, or fast-forwards it when no worktree has it checked out.
 fn keep_branch_locally(record: &WorkspaceRecord, head: &str) -> Result<()> {
     let repo = &record.project_root;
     let local_ref = format!("refs/heads/{}", record.branch);
@@ -1289,7 +1218,6 @@ pub(super) fn forget_locally(mux: &dyn Multiplexer, record: &WorkspaceRecord) ->
     Ok(())
 }
 
-/// Close the workspace's local window and forget its panes.
 pub(crate) fn close_relay(mux: &dyn Multiplexer, record: &WorkspaceRecord) {
     use std::io::Write;
 
@@ -1307,8 +1235,6 @@ pub(crate) fn close_relay(mux: &dyn Multiplexer, record: &WorkspaceRecord) {
     }
 }
 
-/// Drop the state of the closed window's panes now, so a later server
-/// restart cannot bring the window back through `resurrect`.
 fn forget_attachments(record: &WorkspaceRecord) {
     let result = crate::state::StateStore::new()
         .and_then(|store| store.delete_remote_attachments(&record.remote, &record.ws_id));
@@ -1346,7 +1272,6 @@ mod transfer_tests {
     fn cached_sources_are_not_read_and_copies_still_transfer() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("copy"), "new").unwrap();
-        // An absent local tree proves cache hits do not stat or walk it.
         let plan = FilePlan {
             sources: vec![
                 (dir.path().join("absent"), Symlink),
@@ -1360,7 +1285,6 @@ mod transfer_tests {
         assert!(files.seeds.is_empty());
         assert_eq!(files.cached_seeds, ["absent"]);
         assert_eq!(files.copies.len(), 1);
-        // A response from an old node, or another config directory, is not a hit.
         assert!(collect_files(dir.path(), &plan, "test", Path::new(""), &cached).is_err());
         assert!(collect_files(dir.path(), &plan, "test", Path::new("subdir"), &[]).is_err());
     }

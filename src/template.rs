@@ -4,7 +4,6 @@ use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-/// Reserved template variable names that cannot be used in foreach
 const RESERVED_TEMPLATE_KEYS: &[&str] = &["base_name", "agent", "num", "index", "foreach_vars"];
 
 #[derive(Debug, Clone)]
@@ -16,7 +15,6 @@ pub struct WorktreeSpec {
 
 pub type TemplateEnv = Environment<'static>;
 
-/// Create and configure the template environment with filters and escape settings.
 pub fn create_template_env() -> TemplateEnv {
     let mut env = Environment::new();
     env.set_auto_escape_callback(|_| AutoEscape::None);
@@ -25,14 +23,11 @@ pub fn create_template_env() -> TemplateEnv {
     env
 }
 
-/// Render a prompt body string with the given template context.
 pub fn render_prompt_body(body: &str, env: &TemplateEnv, context: &JsonValue) -> Result<String> {
     env.render_str(body, context)
         .context("Failed to render prompt template")
 }
 
-/// Validate that all variables used in the template exist in the provided context.
-/// Returns an error listing missing variables and available ones if validation fails.
 pub fn validate_template_variables(
     env: &TemplateEnv,
     template_str: &str,
@@ -88,9 +83,6 @@ pub fn generate_worktree_specs(
         let foreach_vars = BTreeMap::<String, String>::new();
         let context = build_template_context(base_name, &agent, &num, None, &foreach_vars);
 
-        // Intentional: in single-agent/instance mode the CLI keeps the provided
-        // branch name verbatim so users can opt into templating only when they
-        // request multiple worktrees.
         return Ok(vec![WorktreeSpec {
             branch_name: base_name.to_string(),
             agent,
@@ -103,7 +95,7 @@ pub fn generate_worktree_specs(
             .iter()
             .enumerate()
             .map(|(idx, vars)| {
-                let index = Some((idx + 1) as u32); // 1-indexed to match num
+                let index = Some((idx + 1) as u32);
                 build_spec(
                     env,
                     branch_template,
@@ -123,7 +115,7 @@ pub fn generate_worktree_specs(
         let mut specs = Vec::with_capacity(iterations);
         for idx in 0..iterations {
             let num = Some((idx + 1) as u32);
-            let index = num; // index equals num for --count
+            let index = num;
             specs.push(build_spec(
                 env,
                 branch_template,
@@ -174,12 +166,10 @@ fn build_spec(
     index: Option<u32>,
     foreach_vars: BTreeMap<String, String>,
 ) -> Result<WorktreeSpec> {
-    // Extract agent from foreach_vars if present (treat "agent" as a special reserved key)
     let effective_agent = agent.or_else(|| foreach_vars.get("agent").cloned());
 
     let context = build_template_context(base_name, &effective_agent, &num, index, &foreach_vars);
 
-    // Validate branch template before rendering
     validate_template_variables(env, branch_template, &context)
         .context("Invalid branch name template")?;
 
@@ -193,9 +183,6 @@ fn build_spec(
     })
 }
 
-/// Extract the display name from an agent path or name.
-/// For paths like "/usr/local/bin/claude", returns "claude".
-/// For simple names like "claude", returns as-is.
 fn agent_display_name(agent: &str) -> String {
     Path::new(agent)
         .file_stem()
@@ -217,8 +204,6 @@ fn build_template_context(
         JsonValue::String(base_name.to_string()),
     );
 
-    // Use just the filename (without path) for template context so branch names
-    // are clean (e.g., "feature-claude" not "feature-usr-local-bin-claude")
     let agent_value = agent
         .as_ref()
         .map(|value| JsonValue::String(agent_display_name(value)))
@@ -238,8 +223,6 @@ fn build_template_context(
 
     let mut foreach_json = JsonMap::new();
     for (key, value) in foreach_vars {
-        // Filter out ALL reserved keys to avoid collisions in templates
-        // Reserved keys: base_name, agent, num, foreach_vars
         if !RESERVED_TEMPLATE_KEYS.contains(&key.as_str()) {
             foreach_json.insert(key.clone(), JsonValue::String(value.clone()));
             context.insert(key.clone(), JsonValue::String(value.clone()));
@@ -460,7 +443,6 @@ mod tests {
         assert_eq!(specs[0].branch_name, "deploy-1-us");
         assert_eq!(specs[1].branch_name, "deploy-2-eu");
 
-        // Verify index is available in the template context for prompt rendering
         assert_eq!(specs[0].template_context["index"], 1);
         assert_eq!(specs[1].template_context["index"], 2);
     }
@@ -535,12 +517,9 @@ mod tests {
         foreach_vars.insert("lang".to_string(), "swift".to_string());
 
         let context = build_template_context("feature", &None, &None, None, &foreach_vars);
-        // MiniJinja doesn't support unpacking in for loops, so we iterate over keys
         let template = "{{ base_name }}{% for key in foreach_vars %}-{{ foreach_vars[key] | slugify }}{% endfor %}";
         let result = env.render_str(template, &context).expect("render");
 
-        // The foreach_vars iteration should include both platform and lang values
-        // BTreeMap is sorted, so lang comes before platform alphabetically
         assert_eq!(result, "feature-swift-ios");
     }
 
@@ -568,11 +547,9 @@ mod tests {
 
         assert_eq!(specs.len(), 2);
 
-        // First spec should have agent=claude and branch name should NOT include agent twice
         assert_eq!(specs[0].branch_name, "feature-claude");
         assert_eq!(specs[0].agent.as_deref(), Some("claude"));
 
-        // Second spec should have agent=gemini
         assert_eq!(specs[1].branch_name, "feature-gemini");
         assert_eq!(specs[1].agent.as_deref(), Some("gemini"));
     }
@@ -605,8 +582,6 @@ mod tests {
 
         assert_eq!(specs.len(), 2);
 
-        // Branch names should be: base-agent-platform (NOT base-agent-agent-platform or base-agent-platform-agent)
-        // BTreeMap is sorted, so "agent" comes before "platform" alphabetically, but agent is filtered from foreach_vars
         assert_eq!(specs[0].branch_name, "feature-claude-ios");
         assert_eq!(specs[0].agent.as_deref(), Some("claude"));
 
@@ -620,7 +595,6 @@ mod tests {
 
         let env = create_test_env();
         let mut map = BTreeMap::new();
-        // Try to use reserved keys in foreach
         map.insert(
             "base_name".to_string(),
             vec!["bad1".to_string(), "bad2".to_string()],
@@ -644,8 +618,6 @@ mod tests {
 
         let rows = foreach_from_frontmatter(&map).expect("conversion success");
 
-        // Verify that reserved keys are NOT in the rows at the top level (only in the BTreeMap for lookup)
-        // But the row itself should still contain them for extraction
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].get("platform").unwrap(), "ios");
         assert_eq!(rows[1].get("platform").unwrap(), "android");
@@ -660,16 +632,12 @@ mod tests {
         )
         .expect("specs");
 
-        // Branch name should only include platform, not the reserved keys
-        // Reserved keys should be filtered from foreach_vars iteration
         assert_eq!(specs[0].branch_name, "base-bad7-ios");
         assert_eq!(specs[1].branch_name, "base-bad8-android");
 
-        // base_name should be "base" (from function param), not "bad1" or "bad2"
         let context0 = &specs[0].template_context;
         assert_eq!(context0["base_name"].as_str().unwrap(), "base");
 
-        // agent should be from foreach (bad7/bad8), not overwritten by reserved key collision
         assert_eq!(context0["agent"].as_str().unwrap(), "bad7");
     }
 
@@ -705,7 +673,6 @@ mod tests {
         map.insert("text".to_string(), JsonValue::String("foo".to_string()));
         let context = JsonValue::Object(map);
 
-        // Filters like | slugify shouldn't trigger false positives
         let valid = validate_template_variables(&env, "{{ text | slugify }}", &context);
         assert!(valid.is_ok());
     }
@@ -721,7 +688,6 @@ mod tests {
         );
         let context = JsonValue::Object(map);
 
-        // Conditionals should validate variables inside them
         let valid = validate_template_variables(
             &env,
             "{{ base_name }}{% if agent %}-{{ agent }}{% endif %}",
@@ -729,7 +695,6 @@ mod tests {
         );
         assert!(valid.is_ok());
 
-        // Missing variable in conditional should error
         let invalid = validate_template_variables(
             &env,
             "{{ base_name }}{% if typo %}-{{ typo }}{% endif %}",
@@ -748,7 +713,6 @@ mod tests {
         map.insert("foreach_vars".to_string(), JsonValue::Object(foreach_vars));
         let context = JsonValue::Object(map);
 
-        // Loop variable access should work
         let valid = validate_template_variables(
             &env,
             "{% for key in foreach_vars %}-{{ foreach_vars[key] }}{% endfor %}",
@@ -760,7 +724,6 @@ mod tests {
     #[test]
     fn generate_specs_validates_branch_template() {
         let env = create_test_env();
-        // This should fail because {{ bad_var }} doesn't exist in the standard context
         let result = generate_worktree_specs(
             "base",
             &["claude".to_string(), "gemini".to_string()],
@@ -772,7 +735,6 @@ mod tests {
 
         assert!(result.is_err());
         let err = result.unwrap_err();
-        // Check the error chain with Debug format which shows the full chain
         let err_chain = format!("{:?}", err);
         assert!(
             err_chain.contains("Invalid branch name template"),
@@ -801,7 +763,6 @@ mod tests {
         assert!(err_msg.contains("missing2"));
     }
 
-    // Helper function for tests
     fn render_prompt_template(
         prompt: &Prompt,
         env: &TemplateEnv,

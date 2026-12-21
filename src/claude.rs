@@ -3,13 +3,10 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
-/// Get the path to the Claude Code configuration file
 fn get_config_path() -> Option<PathBuf> {
     home::home_dir().map(|h| h.join(".claude.json"))
 }
 
-/// Prunes entries from ~/.claude.json that point to non-existent directories.
-/// Returns the number of entries removed.
 pub fn prune_stale_entries() -> Result<usize> {
     let config_path = match get_config_path() {
         Some(path) if path.exists() => path,
@@ -46,8 +43,6 @@ pub fn prune_stale_entries() -> Result<usize> {
 
     for path_str in projects.keys() {
         let path = Path::new(path_str);
-        // Only consider absolute paths that don't exist
-        // We keep relative paths and existing paths
         if path.is_absolute() && !path.exists() {
             println!("  - Removing: {}", path.display());
             stale_paths.push(path_str.clone());
@@ -61,7 +56,6 @@ pub fn prune_stale_entries() -> Result<usize> {
     }
 
     if removed_count > 0 {
-        // Create a backup
         let backup_path = config_path.with_extension("json.bak");
         fs::copy(&config_path, &backup_path).with_context(|| {
             format!(
@@ -71,7 +65,6 @@ pub fn prune_stale_entries() -> Result<usize> {
         })?;
         println!("\n✓ Created backup at {}", backup_path.display());
 
-        // Write the new file
         let new_contents = serde_json::to_string_pretty(&config_value)?;
         fs::write(&config_path, new_contents).with_context(|| {
             format!("Failed to write updated Claude config to {:?}", config_path)

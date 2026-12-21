@@ -1,7 +1,3 @@
-//! The sidebar daemon: one background process per multiplexer server that
-//! observes it, keeps sidebars placed, and publishes snapshots to every
-//! sidebar.
-
 use anyhow::Result;
 use signal_hook::iterator::{Handle as SignalHandle, Signals};
 use std::collections::{HashMap, HashSet};
@@ -35,7 +31,6 @@ use workers::{
     snapshot_status_cache, spawn_config_watcher, spawn_git_worker, spawn_github_worker,
 };
 
-/// Compute the socket path for a multiplexer instance.
 pub fn socket_path(instance_id: &str) -> PathBuf {
     super::session_state::socket_path(instance_id)
 }
@@ -63,8 +58,6 @@ fn spawn_signal_listener(
     Ok((handle, thread))
 }
 
-/// Take the daemon lock, waiting up to `timeout` for a daemon that is
-/// shutting down to release it. `None` means another daemon holds it.
 fn wait_for_daemon_lock(instance_id: &str, timeout: Duration) -> Result<Option<std::fs::File>> {
     let start = Instant::now();
     loop {
@@ -118,7 +111,6 @@ fn emit_lifecycle_event(
     ));
 }
 
-/// Run the sidebar daemon (headless, no TUI).
 pub fn run() -> Result<()> {
     let mux = create_backend(detect_backend());
     let host = SidebarHost::resolve(mux.as_ref())?;
@@ -126,16 +118,11 @@ pub fn run() -> Result<()> {
     let sidebar_store = host.store();
     let config = Arc::new(Mutex::new(Config::load(None)?));
     let mut view_projects = super::view::ProjectCache::default();
-    // Captured at startup and intentionally not live-reloaded. tmux's
-    // @workmux_pane_status holds the icon string itself; build_snapshot
-    // compares pane statuses to these exact strings to suppress stale
-    // done/waiting markers, so swapping the icons mid-run would mis-suppress.
     let status_icons = config.lock().unwrap().status_icons.clone();
     let events_cfg = config.lock().unwrap().events.clone();
     let config_version = Arc::new(AtomicU64::new(0));
     let store = StateStore::new()?;
 
-    // A daemon that is still shutting down holds the lock briefly
     let Some(_daemon_lock) = wait_for_daemon_lock(&instance_id, Duration::from_secs(2))? else {
         tracing::info!(instance_id = %instance_id, "sidebar daemon already running");
         return Ok(());
@@ -152,7 +139,6 @@ pub fn run() -> Result<()> {
 
     let sock_path = socket_path(&instance_id);
     let _ = std::fs::remove_file(&sock_path);
-    // A restarted tmux server can reuse this socket but loses its PID option.
     let tmux_store = matches!(host, SidebarHost::Tmux(_)).then(|| host.store());
     let server = SocketServer::bind(&sock_path, move || {
         if let Some(store) = &tmux_store
@@ -207,12 +193,10 @@ pub fn run() -> Result<()> {
         Some("daemon-started".to_string()),
     );
 
-    // The daemon exits once its server is gone, so it must not start one
     if matches!(host, SidebarHost::Rex(_)) {
         crate::multiplexer::rex::disable_autostart();
     }
 
-    // Rex has no hooks: its event stream wakes observations early
     let rex_events = matches!(host, SidebarHost::Rex(_)).then(|| {
         let observation_dirty = observation_dirty.clone();
         let wake_tx = wake_tx.clone();
@@ -274,8 +258,6 @@ pub fn run() -> Result<()> {
 
         if scheduler.observation_due(now) {
             scheduler.finish_observation(now);
-            // Held through observe and reconcile, so a command placing
-            // sidebars never races this pass.
             let layout_lock = match host.observation_lock() {
                 Ok(Some(lock)) => lock,
                 Ok(None) => continue,
@@ -419,7 +401,6 @@ pub fn run() -> Result<()> {
             if resolution.changed {
                 reload_daemon_config(&config);
                 let previous = config_version.fetch_add(1, Ordering::Relaxed);
-                // Do not consume a concurrent watcher invalidation as our own bump.
                 if previous == seen_config_version {
                     seen_config_version = previous + 1;
                 }
@@ -448,8 +429,6 @@ pub fn run() -> Result<()> {
                     cfg.sidebar.git_status(),
                 )
             };
-            // Folding is part of the grouped presentation: a flat list shows
-            // every agent it carries.
             let collapse_stale = collapse_stale && group_by.is_some();
             let now = Instant::now();
             let now_ts = SystemTime::now()
@@ -554,8 +533,6 @@ pub fn run() -> Result<()> {
             };
             let _ = github_path_tx.send(github_entries);
 
-            // Navigation reaches live work: an agent nobody is waiting on is
-            // not worth a hotkey, folded away or not.
             let snapshot = &output.snapshot;
             let agent_list = snapshot
                 .agents
@@ -596,17 +573,10 @@ pub fn run() -> Result<()> {
             scheduler.finish_maintenance(now);
             let client_count = server.client_count();
             if matches!(host, SidebarHost::Rex(_)) {
-                // Rex sidebars are placed by this daemon, and Rex has no hooks
-                // to start a daemon when a window needs one. So unlike the
-                // tmux and Zellij daemons, which exit 10s after their last
-                // client leaves, it runs while the scope covers anything,
-                // sidebars or not.
                 if super::session_state::read(&instance_id).is_ok_and(|state| !state.is_active()) {
                     tracing::info!("sidebar daemon exiting: sidebar turned off");
                     break;
                 }
-                // A server restart keeps the scope, and sidebars Rex brings
-                // back start a new daemon.
                 if now.duration_since(last_observed) > REX_SERVER_GRACE {
                     tracing::info!("sidebar daemon exiting: Rex server unreachable");
                     break;

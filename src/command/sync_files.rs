@@ -7,15 +7,11 @@ pub fn run(all: bool) -> Result<()> {
     let repo_root =
         git::get_main_worktree_root().context("Could not find the main git worktree")?;
 
-    // Discover config nesting from CWD (e.g., "backend/" for monorepo configs).
-    // We only need the rel_dir, not the config content, since the worktree's
-    // checked-out branch may have an outdated .workmux.yaml.
     let cwd = std::env::current_dir().context("Failed to get current directory")?;
     let cwd_rel_dir = config::find_project_config(&cwd)?
         .map(|loc| loc.rel_dir)
         .unwrap_or_default();
 
-    // Load the actual config from the main worktree at the equivalent path.
     let main_config_start = if cwd_rel_dir.as_os_str().is_empty() {
         repo_root.clone()
     } else {
@@ -24,8 +20,6 @@ pub fn run(all: bool) -> Result<()> {
     let (config, config_location) =
         config::Config::load_with_location_from(&main_config_start, None)?;
 
-    // Source for file operations is always the main worktree.
-    // For monorepo configs, use the equivalent subdirectory within the main worktree.
     let rel_dir = config_location
         .as_ref()
         .map(|loc| loc.rel_dir.clone())
@@ -37,14 +31,12 @@ pub fn run(all: bool) -> Result<()> {
     };
 
     let targets = if all {
-        // Sync all worktrees (excluding main)
         let worktrees = git::list_worktrees().context("Failed to list worktrees")?;
         let mut paths = Vec::new();
         for (path, _branch) in worktrees {
             if path == repo_root {
                 continue;
             }
-            // For monorepo, target the equivalent subdirectory in each worktree
             let target = if rel_dir.as_os_str().is_empty() {
                 path
             } else {
@@ -57,7 +49,6 @@ pub fn run(all: bool) -> Result<()> {
         }
         paths
     } else {
-        // Resolve the worktree root (not CWD, which could be a subdirectory)
         let worktree_root =
             git::get_repo_root().context("Failed to determine current worktree root")?;
 
@@ -68,7 +59,6 @@ pub fn run(all: bool) -> Result<()> {
             );
         }
 
-        // For monorepo, target the equivalent subdirectory
         let target = if rel_dir.as_os_str().is_empty() {
             worktree_root
         } else {

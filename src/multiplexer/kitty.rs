@@ -1,13 +1,3 @@
-//! Kitty backend implementation for the Multiplexer trait.
-//!
-//! This module provides KittyBackend, which wraps all kitty-specific operations
-//! and exposes them through the Multiplexer trait interface.
-//!
-//! Note on terminology:
-//! - Kitty "window" = workmux "pane" (a terminal split)
-//! - Kitty "tab" = workmux "window" (a named tab)
-//! - Kitty "OS window" = the actual window on screen
-
 use crate::cmd::Cmd;
 use crate::config::SplitDirection;
 use anyhow::{Context, Result, anyhow};
@@ -20,14 +10,12 @@ use super::Multiplexer;
 use super::types::*;
 use super::util;
 
-/// Kitty process info from `foreground_processes` in ls output
 #[derive(Debug, Deserialize)]
 struct KittyProcess {
     pid: u32,
     cmdline: Option<Vec<String>>,
 }
 
-/// Kitty window (= workmux pane) from `kitten @ ls`
 #[derive(Debug, Deserialize)]
 struct KittyWindow {
     id: u64,
@@ -41,7 +29,6 @@ struct KittyWindow {
     foreground_processes: Vec<KittyProcess>,
 }
 
-/// Kitty tab (= workmux window) from `kitten @ ls`
 #[derive(Debug, Deserialize)]
 struct KittyTab {
     id: u64,
@@ -52,7 +39,6 @@ struct KittyTab {
     windows: Vec<KittyWindow>,
 }
 
-/// Kitty OS window from `kitten @ ls`
 #[derive(Debug, Deserialize)]
 struct KittyOsWindow {
     id: u64,
@@ -60,7 +46,6 @@ struct KittyOsWindow {
     tabs: Vec<KittyTab>,
 }
 
-/// Flattened pane info for internal use
 #[derive(Debug, Clone)]
 struct FlatPane {
     os_window_id: u64,
@@ -77,10 +62,6 @@ struct FlatPane {
     foreground_pid: Option<u32>,
 }
 
-/// Kitty backend implementation.
-///
-/// Relies on inherited KITTY_WINDOW_ID and KITTY_LISTEN_ON environment variables.
-/// Requires kitty configuration with `allow_remote_control yes` and `listen_on`.
 #[derive(Debug)]
 pub struct KittyBackend;
 
@@ -91,12 +72,10 @@ impl Default for KittyBackend {
 }
 
 impl KittyBackend {
-    /// Create a new KittyBackend instance.
     pub fn new() -> Self {
         Self
     }
 
-    /// Create a kitten @ command.
     fn kitten_cmd(&self) -> Cmd<'static> {
         Cmd::new("kitten").arg("@")
     }
@@ -111,7 +90,6 @@ impl KittyBackend {
         ]
     }
 
-    /// Query all windows/tabs/panes as flat list.
     fn list_panes(&self) -> Result<Vec<FlatPane>> {
         let output = self
             .kitten_cmd()
@@ -130,13 +108,6 @@ impl KittyBackend {
         for os_win in os_windows {
             for tab in os_win.tabs {
                 for win in tab.windows {
-                    // Get foreground process info. Use the process with the lowest
-                    // PID, which is the most stable (the original user command like
-                    // "claude"), not transient children (like "kitten" or "node").
-                    // This matters because set-window-status calls kitten @ ls to
-                    // capture foreground info, and without min_by we'd capture the
-                    // kitten subprocess itself, causing reconciliation to delete the
-                    // agent on the next check.
                     let fg = win.foreground_processes.iter().min_by_key(|p| p.pid);
                     let foreground_command = fg.and_then(|p| {
                         p.cmdline.as_ref()?.first().map(|c| {
@@ -168,12 +139,10 @@ impl KittyBackend {
         Ok(panes)
     }
 
-    /// Get current window ID from environment.
     fn current_window_id(&self) -> Option<u64> {
         std::env::var("KITTY_WINDOW_ID").ok()?.parse().ok()
     }
 
-    /// Get current OS window ID by looking up the current window.
     fn current_os_window_id(&self) -> Option<u64> {
         let window_id = self.current_window_id()?;
         let panes = self.list_panes().ok()?;
@@ -183,7 +152,6 @@ impl KittyBackend {
             .map(|p| p.os_window_id)
     }
 
-    /// Filter panes to current OS window scope.
     fn panes_in_current_scope<'a>(&self, panes: &'a [FlatPane]) -> Vec<&'a FlatPane> {
         let current_os = self.current_os_window_id();
         panes
@@ -192,10 +160,6 @@ impl KittyBackend {
             .collect()
     }
 
-    /// Collect window IDs for tabs matching `full_name`, deduplicated by `tab_id`.
-    ///
-    /// Uses `window_id` (not `tab_id`) because kitty's `--match id:N` resolves
-    /// window IDs, not tab IDs.
     fn scoped_tab_window_ids(&self, full_name: &str) -> Result<Vec<u64>> {
         let panes = self.list_panes()?;
         let scoped_panes = self.panes_in_current_scope(&panes);
@@ -208,7 +172,6 @@ impl KittyBackend {
             .collect())
     }
 
-    /// Return the first scoped tab's window ID for `full_name`.
     fn first_scoped_tab_window_id(&self, full_name: &str) -> Result<u64> {
         let panes = self.list_panes()?;
         let scoped_panes = self.panes_in_current_scope(&panes);
@@ -219,7 +182,6 @@ impl KittyBackend {
         Ok(target.window_id)
     }
 
-    /// Set the tab title for a window.
     #[allow(dead_code)]
     fn set_tab_title(&self, window_id: &str, title: &str) -> Result<()> {
         self.kitten_cmd()
@@ -241,9 +203,6 @@ impl KittyBackend {
         percentage: Option<u8>,
         command: Option<&str>,
     ) -> Result<Vec<String>> {
-        // kitty's naming refers to the split line orientation, opposite of tmux:
-        //   hsplit = horizontal divider = top/bottom panes
-        //   vsplit = vertical divider   = left/right panes
         let location_arg = match direction {
             SplitDirection::Horizontal => "vsplit",
             SplitDirection::Vertical => "hsplit",
@@ -272,7 +231,6 @@ impl KittyBackend {
             args.push(percentage.to_string());
         }
 
-        // Pass command as separate argv tokens for kitten @ launch
         if let Some(command) = command {
             args.extend(["sh".to_string(), "-c".to_string(), command.to_string()]);
         }
@@ -280,7 +238,6 @@ impl KittyBackend {
         Ok(args)
     }
 
-    /// Internal split pane implementation.
     fn split_pane_internal(
         &self,
         target_pane_id: &str,
@@ -299,7 +256,6 @@ impl KittyBackend {
             .run_and_capture_stdout()
             .context("Failed to split kitty pane")?;
 
-        // kitten @ launch returns the new window ID
         Ok(output.trim().to_string())
     }
 
@@ -320,8 +276,6 @@ impl Multiplexer for KittyBackend {
     fn name(&self) -> &'static str {
         "kitty"
     }
-
-    // === Server/Session ===
 
     fn is_running(&self) -> Result<bool> {
         self.kitten_cmd().arg("ls").run_as_check()
@@ -358,8 +312,6 @@ impl Multiplexer for KittyBackend {
         Ok(current.cwd.clone())
     }
 
-    // === Session Management (not supported in Kitty) ===
-
     fn create_session(&self, _params: CreateSessionParams) -> Result<String> {
         Err(anyhow!(
             "Session mode (--session) is not supported in Kitty.\n\
@@ -387,14 +339,10 @@ impl Multiplexer for KittyBackend {
         ))
     }
 
-    // === Window/Tab Management ===
-
     fn create_window(&self, params: CreateWindowParams) -> Result<String> {
         let full_name = util::prefixed(params.prefix, params.name);
         let cwd_str = params.cwd.to_string_lossy();
 
-        // Note: kitty doesn't support "insert after" - tabs appear at end
-        // params.after_window is ignored (same as WezTerm)
         let output = self
             .kitten_cmd()
             .args(&[
@@ -411,8 +359,6 @@ impl Multiplexer for KittyBackend {
 
         let window_id = output.trim().to_string();
 
-        // Persistently set the tab title. The --tab-title flag on launch gets
-        // overridden by kitty's dynamic title updates, but set-tab-title locks it.
         let _ = self
             .kitten_cmd()
             .args(&[
@@ -430,7 +376,7 @@ impl Multiplexer for KittyBackend {
         let window_ids = self.scoped_tab_window_ids(full_name)?;
 
         if window_ids.is_empty() {
-            return Ok(()); // Already gone
+            return Ok(());
         }
 
         for window_id in window_ids {
@@ -449,14 +395,12 @@ impl Multiplexer for KittyBackend {
             return Ok(());
         }
 
-        // Build close commands for all tabs
         let close_cmds: String = window_ids
             .iter()
             .map(|id| format!("kitten @ close-tab --match 'id:{}'", id))
             .collect::<Vec<_>>()
             .join("; ");
 
-        // Use nohup to run in background
         let script = format!(
             "nohup sh -c 'sleep {}; {}' >/dev/null 2>&1 &",
             delay.as_secs_f64(),
@@ -525,13 +469,10 @@ impl Multiplexer for KittyBackend {
         let panes = self.list_panes()?;
         let scoped_panes = self.panes_in_current_scope(&panes);
 
-        // Collect unique tab_titles (our window names)
         let names: HashSet<String> = scoped_panes.iter().map(|p| p.tab_title.clone()).collect();
 
         Ok(names)
     }
-
-    // === Pane Management ===
 
     fn select_pane(&self, pane_id: &str) -> Result<()> {
         self.kitten_cmd()
@@ -542,7 +483,6 @@ impl Multiplexer for KittyBackend {
     }
 
     fn switch_to_pane(&self, pane_id: &str, _window_hint: Option<&str>) -> Result<()> {
-        // In kitty, focusing a window also focuses its containing tab
         self.select_pane(pane_id)
     }
 
@@ -554,13 +494,9 @@ impl Multiplexer for KittyBackend {
     }
 
     fn respawn_pane(&self, pane_id: &str, cwd: &Path, cmd: Option<&str>) -> Result<String> {
-        // Unified approach: split the current pane, then close the original.
-        // This preserves tab position regardless of whether there were siblings.
-        // The new window will expand to fill the space of the closed one.
         let new_pane_id =
             self.split_pane_internal(pane_id, SplitDirection::Vertical, cwd, None, None, cmd)?;
 
-        // Close old window
         let _ = self.kill_pane(pane_id);
 
         Ok(new_pane_id)
@@ -575,8 +511,6 @@ impl Multiplexer for KittyBackend {
 
         Some(util::tail_lines(&output, lines))
     }
-
-    // === Text I/O ===
 
     fn send_text_fragment(&self, pane_id: &str, text: &str) -> Result<()> {
         self.kitten_cmd()
@@ -595,8 +529,6 @@ impl Multiplexer for KittyBackend {
     }
 
     fn send_key(&self, pane_id: &str, key: &str) -> Result<()> {
-        // Translate tmux key names to ANSI escape sequences for kitty.
-        // The dashboard sends tmux-style names like "BSpace", "Enter", etc.
         let translated = match key {
             "BSpace" => "\x7f",
             "Enter" => "\r",
@@ -621,7 +553,6 @@ impl Multiplexer for KittyBackend {
     }
 
     fn paste_text(&self, pane_id: &str, content: &str) -> Result<()> {
-        // Use bracketed paste mode
         let args = Self::paste_text_args(pane_id, content);
         self.kitten_cmd()
             .args(&args.iter().map(String::as_str).collect::<Vec<_>>())
@@ -631,11 +562,7 @@ impl Multiplexer for KittyBackend {
         Ok(())
     }
 
-    // === Status ===
-
     fn set_status(&self, pane_id: &str, icon: &str, auto_clear_on_focus: bool) -> Result<()> {
-        // Use kitty user variables for status
-        // This stores the status per-window, which can be read by custom tab bar scripts
         let match_arg = format!("id:{}", pane_id);
         let _ = self
             .kitten_cmd()
@@ -647,7 +574,6 @@ impl Multiplexer for KittyBackend {
             ])
             .run();
 
-        // Set auto-clear flag so the watcher can clear status on focus
         let auto_clear_val = if auto_clear_on_focus { "1" } else { "" };
         let _ = self
             .kitten_cmd()
@@ -663,7 +589,6 @@ impl Multiplexer for KittyBackend {
     }
 
     fn clear_status(&self, pane_id: &str) -> Result<()> {
-        // Clear by setting empty value
         let _ = self
             .kitten_cmd()
             .args(&[
@@ -677,31 +602,21 @@ impl Multiplexer for KittyBackend {
     }
 
     fn ensure_status_format(&self, _pane_id: &str) -> Result<()> {
-        // No-op for kitty - status is displayed via user variables
-        // Users need custom tab_bar.py to display status icons
         Ok(())
     }
 
-    // === Multi-Session/Workspace Support ===
-
     fn current_session(&self) -> Option<String> {
-        // Kitty doesn't have named sessions like tmux
-        // Use OS window ID as a pseudo-session identifier
         self.current_os_window_id()
             .map(|id| format!("os-window-{}", id))
     }
 
     fn get_all_window_names_all_sessions(&self) -> Result<HashSet<String>> {
-        // Return all tab titles across all OS windows
         let panes = self.list_panes()?;
         let names: HashSet<String> = panes.iter().map(|p| p.tab_title.clone()).collect();
         Ok(names)
     }
 
-    // === State Reconciliation ===
-
     fn instance_id(&self) -> String {
-        // Use KITTY_LISTEN_ON socket path as instance ID
         std::env::var("KITTY_LISTEN_ON").unwrap_or_else(|_| "default".to_string())
     }
 
@@ -713,7 +628,6 @@ impl Multiplexer for KittyBackend {
     }
 
     fn get_live_pane_info(&self, pane_id: &str) -> Result<Option<LivePaneInfo>> {
-        // Parse pane ID, returning None if it's not a valid number
         let pane_id_num: u64 = match pane_id.parse() {
             Ok(id) => id,
             Err(_) => return Ok(None),

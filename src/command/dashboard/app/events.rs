@@ -1,5 +1,3 @@
-//! Event dispatching for background events.
-
 use super::App;
 use super::preview::collapse_blank_runs;
 use super::types::{AppEvent, PrListState, SweepOutcome};
@@ -15,11 +13,9 @@ fn sweep_complete_message(outcome: SweepOutcome) -> String {
 }
 
 impl App {
-    /// Apply a background event to app state.
-    /// Called from the main loop when an AppEvent arrives on the unified channel.
     pub fn apply_event(&mut self, event: AppEvent) {
         match event {
-            AppEvent::Terminal(_) => {} // handled separately in main loop
+            AppEvent::Terminal(_) => {}
             AppEvent::UsageOutput(result) => self.usage.apply_result(result),
             AppEvent::WebPanel(result) => self.apply_web_panel_result(result),
             AppEvent::Foreman(repo, result) => self.apply_foreman_result(repo, result),
@@ -77,8 +73,6 @@ impl App {
                 self.refresh_codemaxxing_projects();
                 self.apply_worktree_filters();
 
-                // Force a PR re-fetch on initial load or after project switch
-                // (confirm_project_picker clears all_worktrees, so this fires)
                 if needs_pr_fetch {
                     if self.spawn_pr_status_fetch() {
                         self.last_pr_fetch = std::time::Instant::now();

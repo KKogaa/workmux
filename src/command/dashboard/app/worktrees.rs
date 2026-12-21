@@ -1,5 +1,3 @@
-//! Worktree tab: navigation, removal, sweep, project picker, and preview.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,12 +32,9 @@ fn merge_worktree_prs(
     }
 }
 
-/// Delete the last word from a string (Emacs Ctrl+w behavior).
 fn delete_word_backward(s: &mut String) {
-    // Trim trailing whitespace first
     let trimmed_len = s.trim_end().len();
     s.truncate(trimmed_len);
-    // Then delete back to the previous word boundary
     if let Some(pos) = s.rfind(|c: char| c == '/' || c == '-' || c.is_whitespace()) {
         s.truncate(pos);
     } else {
@@ -152,8 +147,6 @@ fn run_add_worktree_job(
                 pr_details.head_ref_name.clone()
             };
             let remote_branch = format!("{}/{}", remote_name, pr_details.head_ref_name);
-            // Compare the checkout against the PR target branch in the target
-            // repository (origin), not the head it was populated from.
             let base_branch = crate::workflow::pr::pr_base_branch(&pr_details.base_ref_name);
 
             let ctx = workflow::WorkflowContext::new_in(
@@ -224,7 +217,6 @@ fn spawn_add_worktree_job(
 }
 
 impl App {
-    /// Reset the worktree fetch timer to trigger an immediate refetch
     pub fn trigger_worktree_refetch(&mut self) {
         self.last_worktree_fetch = std::time::Instant::now();
         self.spawn_worktree_fetch();
@@ -234,7 +226,6 @@ impl App {
         self.config.dashboard.worktrees_tab()
     }
 
-    /// The tab after `tab`, skipping Worktrees when it is hidden.
     pub fn next_tab_from(&self, tab: DashboardTab) -> DashboardTab {
         tab.next_visible(
             self.has_worktrees_tab(),
@@ -271,7 +262,6 @@ impl App {
         self.select_tab(self.next_tab_from(self.active_tab));
     }
 
-    /// Spawn background thread to fetch worktree list
     pub(super) fn spawn_worktree_fetch(&self) {
         if self
             .is_worktree_fetching
@@ -299,8 +289,6 @@ impl App {
             }
             let _reset = ResetFlag(is_fetching);
 
-            // fetch_pr_status=false: the dashboard fetches PR status separately,
-            // and workflow::list's spinner would corrupt the TUI output
             if let Ok(worktrees) =
                 workflow::list_in(&config, mux.as_ref(), false, &[], repo_override.as_deref())
             {
@@ -309,17 +297,15 @@ impl App {
         });
     }
 
-    /// Cycle to the next worktree sort mode.
     pub fn cycle_worktree_sort_mode(&mut self) {
         self.worktree_sort_mode = self.worktree_sort_mode.next();
         self.worktree_sort_mode.save();
         self.apply_worktree_filters();
     }
 
-    /// Sort worktrees according to the current sort mode.
     fn sort_worktrees(&mut self) {
         match self.worktree_sort_mode {
-            WorktreeSortMode::Natural => {} // Keep original order from git
+            WorktreeSortMode::Natural => {}
             WorktreeSortMode::Age => {
                 self.worktrees
                     .sort_by_key(|worktree| std::cmp::Reverse(worktree.created_at));
@@ -327,16 +313,11 @@ impl App {
         }
     }
 
-    /// Apply filter text to worktree list and restore selection
     pub(super) fn apply_worktree_filters(&mut self) {
-        // Reset from baseline
         self.worktrees = self.all_worktrees.clone();
 
-        // Merge PR data from dashboard's own PR fetching into worktrees
-        // (workflow::list is called with fetch_pr_status=false to avoid spinner)
         merge_worktree_prs(&mut self.worktrees, &self.pr_statuses);
 
-        // Apply name filter
         if !self.worktree_filter_text.is_empty() {
             let filter = self.worktree_filter_text.to_lowercase();
             self.worktrees.retain(|w| {
@@ -345,11 +326,8 @@ impl App {
             });
         }
 
-        // Sort after filtering
         self.sort_worktrees();
 
-        // Restore selection by path. When the selected worktree is gone (e.g.
-        // removed), keep the cursor at the same row so it lands on a neighbor.
         if let Some(ref path) = self.selected_worktree_path {
             if let Some(idx) = self.worktrees.iter().position(|w| &w.path == path) {
                 self.worktree_table_state.select(Some(idx));
@@ -411,10 +389,6 @@ impl App {
         self.select_worktree(prev);
     }
 
-    /// Show the remove confirmation modal for the selected worktree.
-    /// Always shows the modal (even for clean worktrees). Skips main worktree.
-    /// Works from both the worktrees tab (uses selected worktree) and agents tab
-    /// (finds the worktree matching the selected agent's path).
     pub fn remove_selected_worktree(&mut self) {
         let worktree = match self.active_tab {
             DashboardTab::Worktrees => {
@@ -444,7 +418,6 @@ impl App {
             return;
         };
 
-        // Block removal of main worktree
         if worktree.is_main || self.removals.contains(&worktree.path) {
             return;
         }
@@ -461,14 +434,12 @@ impl App {
         });
     }
 
-    /// Toggle keep-branch in the pending remove plan.
     pub fn toggle_remove_keep_branch(&mut self) {
         if let Some(ref mut plan) = self.pending_remove {
             plan.keep_branch = !plan.keep_branch;
         }
     }
 
-    /// Arm force mode for dirty worktree removal.
     pub fn arm_remove_force(&mut self) {
         if let Some(ref mut plan) = self.pending_remove
             && plan.is_dirty
@@ -477,13 +448,11 @@ impl App {
         }
     }
 
-    /// Execute the pending remove confirmation.
     pub fn confirm_remove(&mut self) {
         let Some(plan) = self.pending_remove.take() else {
             return;
         };
 
-        // Dirty worktrees require force to be armed
         if plan.is_dirty && !plan.force_armed {
             self.pending_remove = Some(plan);
             return;
@@ -532,7 +501,6 @@ impl App {
         self.trigger_worktree_refetch();
     }
 
-    /// Close the mux window/session for the selected worktree without removing it.
     pub fn close_selected_worktree_window(&mut self) {
         let Some(selected) = self.worktree_table_state.selected() else {
             return;
@@ -593,11 +561,7 @@ impl App {
         self.trigger_worktree_refetch();
     }
 
-    /// Build the sweep candidate list and open the sweep modal.
-    /// If worktree data hasn't been loaded yet, triggers a background fetch
-    /// and opens an empty sweep modal (data will arrive on next refresh).
     pub fn start_sweep(&mut self) {
-        // Ensure worktree data is loaded (may not be if called from agents view)
         if self.worktrees.is_empty() {
             self.spawn_worktree_fetch();
         }
@@ -615,7 +579,6 @@ impl App {
             let is_dirty = status.is_some_and(|s| s.is_dirty);
             let has_upstream = status.is_some_and(|s| s.has_upstream);
 
-            // Determine reason: PR merged > PR closed > upstream gone > merged locally
             let reason = if let Some(ref pr) = wt.pr_info {
                 match pr.state.as_str() {
                     "MERGED" => Some(SweepReason::PrMerged),
@@ -643,7 +606,7 @@ impl App {
                 path: wt.path.clone(),
                 reason,
                 is_dirty,
-                selected: !is_dirty, // Pre-select non-dirty candidates
+                selected: !is_dirty,
             });
         }
 
@@ -653,7 +616,6 @@ impl App {
         });
     }
 
-    /// Toggle selection of the current sweep candidate.
     pub fn sweep_toggle(&mut self) {
         if let Some(ref mut sweep) = self.pending_sweep
             && let Some(candidate) = sweep.candidates.get_mut(sweep.cursor)
@@ -663,14 +625,12 @@ impl App {
         }
     }
 
-    /// Move cursor up in sweep modal.
     pub fn sweep_up(&mut self) {
         if let Some(ref mut sweep) = self.pending_sweep {
             sweep.cursor = sweep.cursor.saturating_sub(1);
         }
     }
 
-    /// Move cursor down in sweep modal.
     pub fn sweep_down(&mut self) {
         if let Some(ref mut sweep) = self.pending_sweep
             && sweep.cursor + 1 < sweep.candidates.len()
@@ -679,7 +639,6 @@ impl App {
         }
     }
 
-    /// Execute sweep: remove all selected candidates in a background thread.
     pub fn confirm_sweep(&mut self) {
         let Some(sweep) = self.pending_sweep.take() else {
             return;
@@ -733,11 +692,7 @@ impl App {
         });
     }
 
-    // ── Project picker methods ─────────────────────────────────────
-
-    /// Discover projects from cached repo roots and open the picker modal.
     pub fn show_project_picker(&mut self) {
-        // Deduplicate by project name, keeping one representative path per project
         let mut by_name: std::collections::BTreeMap<String, PathBuf> =
             std::collections::BTreeMap::new();
 
@@ -774,7 +729,6 @@ impl App {
         });
     }
 
-    /// Move cursor down in project picker.
     pub fn project_picker_down(&mut self) {
         if let Some(ref mut picker) = self.pending_project_picker {
             let filtered = picker.filtered();
@@ -784,14 +738,12 @@ impl App {
         }
     }
 
-    /// Move cursor up in project picker.
     pub fn project_picker_up(&mut self) {
         if let Some(ref mut picker) = self.pending_project_picker {
             picker.cursor = picker.cursor.saturating_sub(1);
         }
     }
 
-    /// Append a character to the project picker filter.
     pub fn project_picker_filter_append(&mut self, c: char) {
         if let Some(ref mut picker) = self.pending_project_picker {
             picker.filter.push(c);
@@ -799,7 +751,6 @@ impl App {
         }
     }
 
-    /// Delete the last character from the project picker filter.
     pub fn project_picker_filter_delete(&mut self) {
         if let Some(ref mut picker) = self.pending_project_picker {
             picker.filter.pop();
@@ -807,7 +758,6 @@ impl App {
         }
     }
 
-    /// Confirm project picker selection: set override and trigger refetch.
     pub fn confirm_project_picker(&mut self) {
         let Some(picker) = self.pending_project_picker.take() else {
             return;
@@ -824,17 +774,12 @@ impl App {
         self.last_worktree_fetch = std::time::Instant::now();
         self.spawn_worktree_fetch();
 
-        // Switch to worktrees tab to show the result
         if self.active_tab != DashboardTab::Worktrees {
             self.active_tab = DashboardTab::Worktrees;
         }
     }
 
-    // ── Base branch picker methods ──────────────────────────────────
-
-    /// Open the base branch picker for the selected worktree (works from both tabs).
     pub fn show_base_branch_picker(&mut self) {
-        // Resolve repo path, branch, and current base from whichever tab is active
         let (repo_path, worktree_branch, current_base) = match self.active_tab {
             DashboardTab::Worktrees => {
                 let Some(selected) = self.worktree_table_state.selected() else {
@@ -871,7 +816,6 @@ impl App {
             DashboardTab::Costs => return,
         };
 
-        // List local branches, excluding the worktree's own branch
         let Some(branches) = list_branches_for_status(self, &repo_path) else {
             return;
         };
@@ -880,7 +824,6 @@ impl App {
             .filter(|b| *b != worktree_branch)
             .collect();
 
-        // Pin current base to the top if it exists in the list
         if let Some(ref base) = current_base
             && let Some(pos) = branches.iter().position(|b| b == base)
         {
@@ -900,7 +843,6 @@ impl App {
         });
     }
 
-    /// Move cursor down in base branch picker.
     pub fn base_picker_down(&mut self) {
         if let Some(ref mut picker) = self.pending_base_picker {
             let filtered = picker.filtered();
@@ -910,14 +852,12 @@ impl App {
         }
     }
 
-    /// Move cursor up in base branch picker.
     pub fn base_picker_up(&mut self) {
         if let Some(ref mut picker) = self.pending_base_picker {
             picker.cursor = picker.cursor.saturating_sub(1);
         }
     }
 
-    /// Append a character to the base branch picker filter.
     pub fn base_picker_filter_append(&mut self, c: char) {
         if let Some(ref mut picker) = self.pending_base_picker {
             picker.filter.push(c);
@@ -925,7 +865,6 @@ impl App {
         }
     }
 
-    /// Delete the last character from the base branch picker filter.
     pub fn base_picker_filter_delete(&mut self) {
         if let Some(ref mut picker) = self.pending_base_picker {
             picker.filter.pop();
@@ -933,7 +872,6 @@ impl App {
         }
     }
 
-    /// Confirm base branch picker selection: set the base and trigger refetch.
     pub fn confirm_base_picker(&mut self) {
         let Some(picker) = self.pending_base_picker.take() else {
             return;
@@ -954,7 +892,6 @@ impl App {
             return;
         }
 
-        // Update in-memory state immediately so the UI reflects the change
         let new_base_owned = new_base.to_string();
         for wt in self
             .all_worktrees
@@ -965,7 +902,6 @@ impl App {
                 wt.base_branch = Some(new_base_owned.clone());
             }
         }
-        // Also update the cached GitStatus so the Git column and detail panel refresh
         if let Some(status) = self.git_statuses.get_mut(&picker.repo_path) {
             status.base_branch = new_base_owned.clone();
         }
@@ -981,9 +917,6 @@ impl App {
         self.trigger_worktree_refetch();
     }
 
-    // ── Add worktree methods ───────────────────────────────────────
-
-    /// Get the repo path for the current worktree view context.
     fn worktree_repo_path(&self) -> Option<PathBuf> {
         self.worktree_project_override
             .as_ref()
@@ -992,7 +925,6 @@ impl App {
             .or_else(|| self.worktrees.first().map(|w| w.path.clone()))
     }
 
-    /// Open the add-worktree modal with unified picker (branches pre-fetched).
     pub fn show_add_worktree(&mut self) {
         let Some(repo_path) = self.worktree_repo_path() else {
             self.status_message = Some((
@@ -1008,7 +940,6 @@ impl App {
 
         let default_branch = default_add_worktree_base(&repo_path);
 
-        // Collect branches that already have worktrees
         let occupied_branches: std::collections::HashSet<String> =
             self.worktrees.iter().map(|w| w.branch.clone()).collect();
 
@@ -1029,7 +960,6 @@ impl App {
         });
     }
 
-    /// Append a character to the add-worktree filter/name input.
     pub fn add_worktree_append(&mut self, c: char) {
         if let Some(ref mut state) = self.pending_add_worktree {
             state.filter.push(c);
@@ -1038,7 +968,6 @@ impl App {
         }
     }
 
-    /// Delete the last character from the add-worktree filter/name input.
     pub fn add_worktree_delete(&mut self) {
         if let Some(ref mut state) = self.pending_add_worktree {
             state.filter.pop();
@@ -1047,7 +976,6 @@ impl App {
         }
     }
 
-    /// Delete the last word from the add-worktree filter (Ctrl+w).
     pub fn add_worktree_delete_word(&mut self) {
         if let Some(ref mut state) = self.pending_add_worktree {
             delete_word_backward(&mut state.filter);
@@ -1056,7 +984,6 @@ impl App {
         }
     }
 
-    /// Clear the add-worktree filter (Ctrl+u).
     pub fn add_worktree_clear(&mut self) {
         if let Some(ref mut state) = self.pending_add_worktree {
             state.filter.clear();
@@ -1065,7 +992,6 @@ impl App {
         }
     }
 
-    /// Move cursor down in the add-worktree picker.
     pub fn add_worktree_down(&mut self) {
         if let Some(ref mut state) = self.pending_add_worktree {
             let max_idx = match state.mode {
@@ -1085,16 +1011,12 @@ impl App {
         }
     }
 
-    /// Move cursor up in the add-worktree picker.
     pub fn add_worktree_up(&mut self) {
         if let Some(ref mut state) = self.pending_add_worktree {
             state.cursor = state.cursor.saturating_sub(1);
         }
     }
 
-    /// Tab-complete: cycle through matching branch names.
-    /// First press saves the typed prefix and fills the first match.
-    /// Subsequent presses cycle to the next match, wrapping around.
     pub fn add_worktree_tab_complete(&mut self) {
         let Some(ref mut state) = self.pending_add_worktree else {
             return;
@@ -1116,7 +1038,6 @@ impl App {
         }
     }
 
-    /// Toggle between Branch and PR modes (Ctrl+p).
     pub fn add_worktree_toggle_pr_mode(&mut self) {
         let Some(ref mut state) = self.pending_add_worktree else {
             return;
@@ -1127,7 +1048,6 @@ impl App {
                 state.mode = AddWorktreeMode::Pr;
                 state.cursor = 0;
                 state.editing_base = false;
-                // Start async fetch if not already loaded
                 if state.pr_list.is_none() {
                     state.pr_request_counter += 1;
                     let request_id = state.pr_request_counter;
@@ -1157,15 +1077,12 @@ impl App {
         }
     }
 
-    /// Toggle base branch editing mode (Ctrl+b).
     pub fn add_worktree_toggle_base(&mut self) {
         if let Some(ref mut state) = self.pending_add_worktree {
-            // No base editing in PR mode
             if state.mode == AddWorktreeMode::Pr {
                 return;
             }
             if state.editing_base {
-                // Accept current base_filter as the base branch if non-empty
                 let text = state.base_filter.trim().to_string();
                 if !text.is_empty() {
                     state.base_branch = text;
@@ -1181,7 +1098,6 @@ impl App {
         }
     }
 
-    /// Tab-complete for the base branch field.
     pub fn add_worktree_base_tab_complete(&mut self) {
         let Some(ref mut state) = self.pending_add_worktree else {
             return;
@@ -1197,7 +1113,6 @@ impl App {
         }
     }
 
-    /// Append a character to the base branch filter.
     pub fn add_worktree_base_append(&mut self, c: char) {
         if let Some(ref mut state) = self.pending_add_worktree {
             state.base_filter.push(c);
@@ -1205,7 +1120,6 @@ impl App {
         }
     }
 
-    /// Delete last character from the base branch filter.
     pub fn add_worktree_base_delete(&mut self) {
         if let Some(ref mut state) = self.pending_add_worktree {
             state.base_filter.pop();
@@ -1213,7 +1127,6 @@ impl App {
         }
     }
 
-    /// Delete last word from the base branch filter (Ctrl+w).
     pub fn add_worktree_base_delete_word(&mut self) {
         if let Some(ref mut state) = self.pending_add_worktree {
             delete_word_backward(&mut state.base_filter);
@@ -1221,7 +1134,6 @@ impl App {
         }
     }
 
-    /// Clear the base branch filter (Ctrl+u).
     pub fn add_worktree_base_clear(&mut self) {
         if let Some(ref mut state) = self.pending_add_worktree {
             state.base_filter.clear();
@@ -1229,13 +1141,11 @@ impl App {
         }
     }
 
-    /// Handle Enter - create the worktree or checkout a PR.
     pub fn add_worktree_confirm_selection(&mut self) {
         let Some(ref mut state) = self.pending_add_worktree else {
             return;
         };
 
-        // If editing base, confirm the base field first
         if state.editing_base {
             self.add_worktree_toggle_base();
             return;
@@ -1244,7 +1154,6 @@ impl App {
         match state.mode {
             AddWorktreeMode::Branch => {
                 if state.cursor == 0 {
-                    // Check for PR number detection (e.g. "#123" or "123")
                     if let Some(pr_number) = state.detected_pr_number() {
                         let repo_path = state.repo_path.clone();
                         self.pending_add_worktree = None;
@@ -1252,7 +1161,6 @@ impl App {
                         return;
                     }
 
-                    // "Create new branch" selected
                     let name = state.filter.trim().to_string();
                     if name.is_empty() {
                         return;
@@ -1262,7 +1170,6 @@ impl App {
                     self.pending_add_worktree = None;
                     self.do_create_worktree(name, Some(base), repo_path);
                 } else {
-                    // Existing branch selected
                     let filtered = state.filtered();
                     let Some(&idx) = filtered.get(state.cursor - 1) else {
                         return;
@@ -1290,7 +1197,6 @@ impl App {
         }
     }
 
-    /// Checkout a PR in a background thread (quiet, no stdout/spinner).
     fn do_checkout_pr(&mut self, pr_number: u32, repo_path: PathBuf) {
         spawn_add_worktree_job(
             AddWorktreeJob::CheckoutPr { pr_number },
@@ -1305,7 +1211,6 @@ impl App {
         ));
     }
 
-    /// Execute worktree creation in a background thread.
     fn do_create_worktree(
         &mut self,
         name: String,
@@ -1326,7 +1231,6 @@ impl App {
         ));
     }
 
-    /// Handle the result of a background add-worktree operation.
     pub fn handle_add_worktree_result(&mut self, result: Result<String, String>) {
         match result {
             Ok(branch) => {
@@ -1345,7 +1249,6 @@ impl App {
         }
     }
 
-    /// Update the preview for the selected worktree (git log)
     fn update_worktree_preview(&mut self) {
         let current_path = self
             .worktree_table_state

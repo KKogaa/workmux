@@ -13,7 +13,6 @@ use crate::command::foreman_store::{Action, Decision, Record, State, Store};
 use crate::command::foreman_window::RunWindow;
 use crate::util::write_atomic_durable;
 
-/// ntfy turns longer messages into attachments.
 const MAX_MESSAGE_BYTES: usize = 3500;
 
 #[derive(Default, Serialize, Deserialize)]

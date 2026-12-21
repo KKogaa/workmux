@@ -1,5 +1,3 @@
-//! The web panel popup: starting, stopping and watching the detached server.
-
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -16,11 +14,9 @@ pub enum WebPanelModal {
     Error(String),
 }
 
-/// The server after a start or a stop: `None` once stopped.
 pub type WebPanelResult = Result<Option<Box<WebServerState>>, String>;
 
 impl App {
-    /// Show the popup, starting the server if it does not run.
     pub fn open_web_panel(&mut self) {
         self.web_panel = Some(WebPanelModal::Starting);
         let config = self.config.clone();
@@ -52,7 +48,6 @@ impl App {
         if let Ok(server) = &result {
             self.web_running = server.is_some();
         }
-        // The popup may have been closed while the server started.
         if self.web_panel.is_none() {
             if let Err(error) = result {
                 self.set_status(format!("Web panel: {error}"));
@@ -69,7 +64,6 @@ impl App {
         };
     }
 
-    /// Follow a server started or stopped elsewhere.
     pub fn refresh_web_state(&mut self) {
         let server = web::running().ok().flatten();
         self.web_running = server.is_some();
@@ -99,8 +93,6 @@ impl App {
     }
 }
 
-/// Inside tmux the buffer is loaded through tmux, which drops the OSC 52
-/// sequence of an application by default. Elsewhere the terminal gets it.
 fn copy_to_clipboard(text: &str) -> Result<()> {
     if std::env::var_os("TMUX").is_none() {
         let mut stdout = std::io::stdout();

@@ -37,7 +37,6 @@ pub fn run(
         bail!("--keep and --cleanup cannot be used together");
     }
 
-    // Inside a sandbox guest, route through RPC to the host supervisor
     if crate::sandbox::guest::is_sandbox_guest() {
         let name_to_merge = super::resolve_name(name)?;
         return run_via_rpc(
@@ -61,7 +60,6 @@ pub fn run(
         keep || config.merge_keep.unwrap_or(false)
     };
 
-    // Apply default strategy from config if no CLI flags are provided
     if !rebase
         && !squash
         && let Some(strategy) = config.merge_strategy
@@ -73,8 +71,6 @@ pub fn run(
         }
     }
 
-    // Resolve name from argument or current directory
-    // Note: Must be done BEFORE creating WorkflowContext (which may change CWD)
     let name_to_merge = super::resolve_name(name)?;
 
     let mux = create_backend(detect_backend());
@@ -82,18 +78,14 @@ pub fn run(
     let context = WorkflowContext::new(config, mux, None)?;
 
     let skip_hooks = no_verify || no_hooks;
-    // A merged remote workspace only has its remote cleanup left, which runs
-    // no local hooks.
     let merged = remote
         .as_ref()
         .is_some_and(|record| record.cleanup_pending());
 
-    // Announce pre-merge hooks if any (unless hooks are skipped)
     if !skip_hooks && !merged {
         super::announce_hooks(&context.config, None, super::HookPhase::PreMerge);
     }
 
-    // Only announce pre-remove hooks if we're actually going to run cleanup
     if !effective_keep && !no_hooks && !merged {
         super::announce_hooks(&context.config, None, super::HookPhase::PreRemove);
     }
@@ -164,7 +156,6 @@ pub fn run(
     Ok(())
 }
 
-/// Run merge via RPC when inside a sandbox guest.
 #[allow(clippy::too_many_arguments)]
 fn run_via_rpc(
     name: &str,
@@ -195,7 +186,6 @@ fn run_via_rpc(
         notification,
     })?;
 
-    // Read streaming responses until we get a terminal Ok or Error
     loop {
         let response = client.recv()?;
         match response {

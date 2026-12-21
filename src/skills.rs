@@ -1,8 +1,3 @@
-//! Bundled skill installation.
-//!
-//! Embeds all workmux SKILL.md files at compile time and writes them
-//! to the appropriate platform-specific skills directories.
-
 use anyhow::{Context, Result};
 use console::style;
 use similar::{ChangeTag, TextDiff};
@@ -45,11 +40,6 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
     },
 ];
 
-/// The instructions of bundled skill `name`, as an agent invoking it with
-/// `args` would read them: without frontmatter, `$ARGUMENTS` replaced.
-///
-/// A customized installed copy takes precedence over the bundled version:
-/// the first copy in an agent's skills directory whose content differs.
 pub fn instructions(name: &str, args: &str) -> Result<String> {
     let installed: Vec<PathBuf> = [
         Agent::Claude,
@@ -85,7 +75,6 @@ fn instructions_from(name: &str, args: &str, installed: &[PathBuf]) -> Result<St
     Ok(body.replace("$ARGUMENTS", args.trim()))
 }
 
-/// `content` after its leading YAML frontmatter block, if it has one.
 fn strip_frontmatter(content: &str) -> &str {
     let Some(rest) = content.strip_prefix("---\n") else {
         return content;
@@ -96,8 +85,6 @@ fn strip_frontmatter(content: &str) -> &str {
     }
 }
 
-/// Return the skills base directory for a given agent.
-/// Returns None if the agent doesn't support skills.
 pub fn skills_dir(agent: Agent) -> Option<PathBuf> {
     let home = home::home_dir()?;
     skills_dir_with_env(agent, &home, |key| std::env::var_os(key))
@@ -135,9 +122,6 @@ fn skills_dir_with_env(
     }
 }
 
-/// Return the directory where bundled skills are also installed as commands,
-/// for agents that invoke a command by name but have no prompt syntax for
-/// skills.
 pub fn commands_dir(agent: Agent) -> Option<PathBuf> {
     let home = home::home_dir()?;
     commands_dir_in(agent, &home)
@@ -150,12 +134,9 @@ fn commands_dir_in(agent: Agent, home: &Path) -> Option<PathBuf> {
     }
 }
 
-/// How a bundled skill is laid out in an install directory.
 #[derive(Clone, Copy)]
 enum Layout {
-    /// `<name>/SKILL.md`.
     SkillDir,
-    /// `<name>.md`: a command whose template is the skill.
     CommandFile,
 }
 
@@ -167,7 +148,6 @@ impl Layout {
         }
     }
 
-    /// The file of skill `name`, relative to the install directory.
     fn file(self, name: &str) -> PathBuf {
         match self {
             Layout::SkillDir => Path::new(name).join("SKILL.md"),
@@ -176,14 +156,12 @@ impl Layout {
     }
 }
 
-/// The directories the given agent's bundled skills install to.
 fn install_dirs(agent: Agent) -> Vec<(Layout, PathBuf)> {
     let skills = skills_dir(agent).map(|dir| (Layout::SkillDir, dir));
     let commands = commands_dir(agent).map(|dir| (Layout::CommandFile, dir));
     skills.into_iter().chain(commands).collect()
 }
 
-/// Check if any bundled skills are missing for the given agent.
 pub fn needs_install(agent: Agent) -> bool {
     install_dirs(agent).iter().any(|(layout, base_dir)| {
         BUNDLED_SKILLS
@@ -199,8 +177,6 @@ enum InstallOutcome {
     Skipped,
 }
 
-/// Install all bundled skills to the given agent's skills directory, and
-/// as commands to its [`commands_dir`].
 pub fn install_skills(agent: Agent) -> Result<String> {
     let dirs = install_dirs(agent);
     if dirs.is_empty() {
@@ -316,10 +292,6 @@ fn print_skill_diff(label: &str, old: &str, new: &str) {
     println!();
 }
 
-/// Remove bundled skills for the given agent.
-///
-/// Only removes skills whose contents match the bundled version exactly.
-/// Modified skills are left in place.
 pub fn remove_skills(agent: Agent) -> Result<String> {
     let dirs = install_dirs(agent);
     if dirs.is_empty() {
@@ -358,14 +330,12 @@ fn remove_at(layout: Layout, base_dir: PathBuf, agent_name: &str) -> Result<Stri
                 removed += 1;
             }
             Ok(_) => {
-                // User-modified skill, leave it
                 skipped += 1;
             }
             Err(_) => continue,
         }
     }
 
-    // Remove the base dir if empty
     if base_dir.read_dir().is_ok_and(|mut it| it.next().is_none()) {
         let _ = fs::remove_dir(&base_dir);
     }
@@ -439,10 +409,6 @@ mod tests {
 
     #[test]
     fn test_skills_dir_claude() {
-        // Without CLAUDE_CONFIG_DIR, this resolves to $HOME/.claude/skills.
-        // With it set, the env var should win. We can't safely mutate process
-        // env in parallel tests, so just exercise the unset-or-set branch
-        // generically and assert the trailing component.
         let dir = skills_dir(Agent::Claude);
         assert!(dir.is_some());
         let path = dir.unwrap();
@@ -548,7 +514,6 @@ mod tests {
         let skills_base = tmp.path().join("skills");
         std::fs::create_dir_all(&skills_base).unwrap();
 
-        // Write one bundled skill with exact content
         let skill = &BUNDLED_SKILLS[0];
         let skill_dir = skills_base.join(skill.name);
         std::fs::create_dir_all(&skill_dir).unwrap();
@@ -565,7 +530,6 @@ mod tests {
         let skills_base = tmp.path().join("skills");
         std::fs::create_dir_all(&skills_base).unwrap();
 
-        // Write a modified version of a bundled skill
         let skill = &BUNDLED_SKILLS[0];
         let skill_dir = skills_base.join(skill.name);
         std::fs::create_dir_all(&skill_dir).unwrap();
@@ -582,13 +546,11 @@ mod tests {
         let skills_base = tmp.path().join("skills");
         std::fs::create_dir_all(&skills_base).unwrap();
 
-        // Write first bundled skill exactly (will be removed)
         let s1 = &BUNDLED_SKILLS[0];
         let d1 = skills_base.join(s1.name);
         std::fs::create_dir_all(&d1).unwrap();
         std::fs::write(d1.join("SKILL.md"), s1.content).unwrap();
 
-        // Write second bundled skill modified (will be skipped)
         let s2 = &BUNDLED_SKILLS[1];
         let d2 = skills_base.join(s2.name);
         std::fs::create_dir_all(&d2).unwrap();
@@ -605,7 +567,6 @@ mod tests {
     fn test_remove_skills_idempotent() {
         let tmp = tempfile::tempdir().unwrap();
         let skills_base = tmp.path().join("skills");
-        // Dir doesn't exist -- both calls return "No skills directory found"
         let result1 = remove_at(Layout::SkillDir, skills_base.clone(), "Claude Code").unwrap();
         assert!(
             result1.contains("No skills directory found"),
@@ -701,7 +662,6 @@ mod tests {
         assert!(err.contains("merge, rebase"), "{err}");
     }
 
-    /// OpenCode runs `` !`cmd` `` in a command template as a shell command.
     #[test]
     fn test_bundled_skills_have_no_command_shell_interpolation() {
         for skill in BUNDLED_SKILLS {

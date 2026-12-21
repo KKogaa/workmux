@@ -1,5 +1,3 @@
-//! `workmux remote doctor <name>`: check that a remote can run agents.
-
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -16,9 +14,6 @@ use crate::config::{Config, RemoteIsolation};
 const MIN_TMUX: (u32, u32) = (3, 3);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Prints one `key=value` line per fact; values are first lines only.
-// Each fact keeps the first non-blank line: docker 29 starts its
-// permission error with an empty line.
 const FACTS_SCRIPT: &str = r#"fact() { printf '%s=%s\n' "$1" "$(printf '%s\n' "$2" | grep -m 1 '[^[:space:]]')"; }
 fact os "$(uname -s)"
 fact arch "$(uname -m)"
@@ -91,18 +86,14 @@ fn fact<'a>(facts: &'a Facts, key: &str) -> &'a str {
     facts.get(key).map(String::as_str).unwrap_or("")
 }
 
-/// Inputs to [`evaluate`] that come from outside the facts probe.
 pub struct Context<'a> {
     pub spec: &'a RemoteSpec,
     pub node: &'a NodeStatus,
     pub node_path: &'a str,
     pub mismatch_hint: &'a str,
-    /// Command that drops the shared ssh connection, when there is one.
     pub disconnect_hint: Option<&'a str>,
 }
 
-/// Turn probe facts into check rows. Also returns the container runtime
-/// binary the remote can use without sudo, if any.
 pub fn evaluate(facts: &Facts, cx: &Context) -> (Vec<Row>, Option<&'static str>) {
     let name = &cx.spec.name;
     let user = fact(facts, "user");
@@ -202,7 +193,6 @@ pub fn evaluate(facts: &Facts, cx: &Context) -> (Vec<Row>, Option<&'static str>)
     (rows, runtime)
 }
 
-/// Remote agents run in docker; podman is reported but not used.
 fn runtime_row(facts: &Facts, cx: &Context) -> (Row, Option<&'static str>) {
     if fact(facts, "docker_status") == "0" {
         let version = fact(facts, "docker_out");
@@ -259,7 +249,6 @@ fn tmux_row(version: &str) -> Row {
     }
 }
 
-/// Parse `tmux -V` output such as `tmux 3.4`, `tmux 3.3a` or `tmux next-3.5`.
 fn parse_tmux_version(output: &str) -> Option<(u32, u32)> {
     let version = output.trim().strip_prefix("tmux ")?;
     let version = version.strip_prefix("next-").unwrap_or(version);
@@ -268,7 +257,6 @@ fn parse_tmux_version(output: &str) -> Option<(u32, u32)> {
     Some((major.parse().ok()?, minor.parse().ok()?))
 }
 
-/// Image the remote would run for the configured agent.
 fn agent_image(config: &Config) -> (String, &'static str) {
     let agent = crate::multiplexer::agent::resolve_profile_with_type(
         config.agent.as_deref(),
@@ -286,7 +274,6 @@ fn agent_image(config: &Config) -> (String, &'static str) {
 fn image_row(transport: &Transport, runtime: &str, image: &str, source: &str) -> Row {
     let quoted = crate::shell::shell_quote(image);
     let script = format!("{runtime} pull -q -- {quoted} </dev/null\n");
-    // An image built on the remote is in no registry.
     let present = || {
         let script = format!("{runtime} image inspect -- {quoted} >/dev/null 2>&1 </dev/null\n");
         transport
@@ -327,7 +314,6 @@ fn print_row(row: &Row) {
     }
 }
 
-/// Run every check, print the report, and return whether all checks passed.
 pub fn run(spec: &RemoteSpec, config: &Config) -> Result<bool> {
     println!("Remote {} ({})", spec.name, spec.host);
     let transport = Transport::open(spec)?;
@@ -410,7 +396,6 @@ pub fn run(spec: &RemoteSpec, config: &Config) -> Result<bool> {
     Ok(rows.iter().all(|row| row.level != Level::Fail))
 }
 
-/// The default agent is required; additional configured agents are optional.
 fn host_agent_rows(spec: &RemoteSpec, config: &Config, transport: &Transport) -> Result<Vec<Row>> {
     let default = crate::multiplexer::agent::resolve_selected_agent(config, None);
     let mut programs = Vec::new();
@@ -470,8 +455,6 @@ fn host_agent_rows(spec: &RemoteSpec, config: &Config, transport: &Transport) ->
     Ok(rows)
 }
 
-/// Agents the config can start: the default agent and the kinds of the
-/// `agents:` entries, those remote logins know.
 fn configured_agents(config: &Config) -> Vec<&'static str> {
     let default = crate::multiplexer::agent::resolve_selected_agent(config, None);
     let entries = config
@@ -488,8 +471,6 @@ fn configured_agents(config: &Config) -> Vec<&'static str> {
     agents
 }
 
-/// A row per configured agent, and an OK row per other agent whose login
-/// the node has, so a one-off `add -a <agent>` can be checked too.
 fn credential_rows(
     remote: &str,
     response: &protocol::CredentialsResponse,

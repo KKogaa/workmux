@@ -1,5 +1,3 @@
-//! One row per repository: what the foreman there is doing, or that none was ever started.
-
 use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -21,9 +19,7 @@ pub enum RowState {
     Running,
     Paused,
     Stopped,
-    /// The record says the loop is running, but no process holds it.
     Dead,
-    /// No record, yet a live orchestrator or worker works in the repo.
     NeverStarted,
 }
 
@@ -98,7 +94,6 @@ pub fn report(rows: &[Row], json: bool) -> Result<String> {
     Ok(rows.iter().map(Row::line).collect::<Vec<_>>().join("\n"))
 }
 
-/// Repos where an agent is live, as the main worktree root.
 pub fn agent_repos(
     mux: &dyn Multiplexer,
     roots: &mut HashMap<PathBuf, PathBuf>,
@@ -140,7 +135,6 @@ fn row_of(
     })
 }
 
-/// Every repo with a foreman record, plus every repo in `agent_repos` that has none.
 pub fn rows(
     state_dir: &Path,
     agent_repos: &BTreeSet<PathBuf>,

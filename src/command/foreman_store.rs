@@ -123,7 +123,6 @@ impl std::fmt::Display for Window {
     }
 }
 
-/// An item with an orchestrator working on it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InFlight {
     pub item: String,
@@ -202,7 +201,6 @@ pub struct Record {
     pub paused_until: Option<PolicyPause>,
     #[serde(default)]
     pub logged_window_opening: Option<String>,
-    /// Policy errors in a row.
     #[serde(default)]
     pub policy_errors: u32,
 }

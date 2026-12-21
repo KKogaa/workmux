@@ -6,8 +6,6 @@ use std::time::{Duration, SystemTime};
 
 const STALE_ATOMIC_TEMP_AGE: Duration = Duration::from_secs(60);
 
-/// Find the deepest worktree containing a path. Both the path and all worktree
-/// roots must be canonicalized, and roots must include unselected worktrees.
 pub fn owning_worktree<'a>(
     path: &Path,
     worktrees: impl IntoIterator<Item = &'a PathBuf>,
@@ -18,12 +16,10 @@ pub fn owning_worktree<'a>(
         .max_by_key(|root| root.components().count())
 }
 
-/// Write content through a same-directory temporary file and atomically replace the target.
 pub fn write_atomic(path: &Path, content: &[u8]) -> Result<()> {
     write_atomic_with_durability(path, content, false)
 }
 
-/// Atomically replace a target and make the replacement durable before returning.
 pub(crate) fn write_atomic_durable(path: &Path, content: &[u8]) -> Result<()> {
     write_atomic_with_durability(path, content, true)
 }
@@ -104,14 +100,10 @@ fn atomic_temp_prefix(path: &Path) -> String {
     format!(".{file_name}.tmp.")
 }
 
-/// Canonicalize a path, falling back to the original if canonicalization fails.
 pub fn canon_or_self(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// Lexically normalize a path by resolving `.` and `..` components without
-/// touching the filesystem.  Unlike `canonicalize()` this works even when the
-/// target path does not exist yet.
 pub fn normalize_path(path: &Path) -> PathBuf {
     let mut components: Vec<Component> = Vec::new();
     for component in path.components() {
@@ -124,7 +116,6 @@ pub fn normalize_path(path: &Path) -> PathBuf {
                     components.last(),
                     Some(Component::RootDir) | Some(Component::Prefix(_))
                 ) {
-                    // Already at root, ignore the ".."
                 } else {
                     components.push(component);
                 }
@@ -135,7 +126,6 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     components.iter().collect()
 }
 
-/// Expand `~` or `~/...` to the user's home directory.
 pub fn expand_tilde(path: &str) -> PathBuf {
     expand_tilde_with_home(path, home::home_dir().as_deref())
 }
@@ -153,24 +143,12 @@ fn expand_tilde_with_home(path: &str, home: Option<&Path>) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Placeholder replaced with the project directory name in config templates.
 pub const PROJECT_PLACEHOLDER: &str = "{project}";
 
-/// Replace `{project}` with the resolved configuration project name.
 pub fn expand_project_placeholder(template: &str, project_name: &str) -> String {
     template.replace(PROJECT_PLACEHOLDER, project_name)
 }
 
-/// Expand a `worktree_dir` template against a project root.
-///
-/// Supported syntax:
-/// - Leading `~` or `~/...` expands to the user's home directory.
-/// - `{project}` is replaced with the independently resolved project name.
-///
-/// Any other `{...}` token is rejected as an unknown placeholder.
-/// Relative results are joined to `project_root` and lexically normalized.
-/// Absolute results are returned verbatim (no normalization), matching
-/// the prior behavior of `workmux add` for absolute `worktree_dir` values.
 pub fn expand_worktree_dir(
     template: &str,
     project_root: &Path,
@@ -219,15 +197,12 @@ pub(crate) fn expand_worktree_dir_with_home(
     }
 }
 
-/// Terminal cell width of a string.
 pub(crate) fn display_width(s: &str) -> usize {
     s.chars()
         .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(1))
         .sum()
 }
 
-/// Shorten a string to at most `max_width` terminal cells, ending in `…` when
-/// anything was cut.
 pub(crate) fn truncate_with_ellipsis(s: &str, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
@@ -255,7 +230,6 @@ pub(crate) fn truncate_with_ellipsis(s: &str, max_width: usize) -> String {
     result
 }
 
-/// Format an age in seconds as a compact relative string (e.g., "2h", "3d", "1w", "2mo").
 pub fn format_compact_age(secs: u64) -> String {
     let mins = secs / 60;
     let hours = secs / 3600;
@@ -281,8 +255,6 @@ pub fn format_compact_age(secs: u64) -> String {
     }
 }
 
-/// Format a duration as a human-readable elapsed time string.
-/// Used by `status` and `wait` commands.
 pub fn format_elapsed_secs(secs: u64) -> String {
     if secs < 60 {
         format!("{}s", secs)
@@ -299,8 +271,6 @@ pub fn format_elapsed_secs(secs: u64) -> String {
     }
 }
 
-/// Format a Duration as a human-readable elapsed time string (with seconds).
-/// Used by `wait` command for more precise timing.
 pub fn format_elapsed_duration(d: Duration) -> String {
     let secs = d.as_secs();
     if secs < 60 {
@@ -461,8 +431,6 @@ mod tests {
 
     #[test]
     fn expand_worktree_dir_absolute_with_dotdot_preserved() {
-        // Absolute templates must be returned verbatim, matching prior
-        // create.rs behavior. No lexical normalization.
         let project = PathBuf::from("/x/y/foo");
         let expanded =
             expand_worktree_dir_with_home("/tmp/foo/../bar", &project, "foo", None).unwrap();
@@ -496,8 +464,6 @@ mod tests {
 
     #[test]
     fn expand_worktree_dir_validates_raw_template_only() {
-        // Project name containing `{` must not trigger unknown-placeholder
-        // detection because validation runs on the raw template.
         let project = PathBuf::from("/x/y/repo-{core}");
         let expanded =
             expand_worktree_dir_with_home("/tmp/{project}", &project, "repo-{core}", None).unwrap();

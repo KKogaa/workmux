@@ -1,5 +1,3 @@
-//! Dashboard view rendering (table, preview, footer).
-
 use crate::workflow::resurrect::{ResurrectCandidate, ResurrectTarget};
 use ansi_to_tui::IntoText;
 use ratatui::{
@@ -275,11 +273,9 @@ fn render_usage_view(
     }
 }
 
-/// Render the dashboard view (table + preview + footer).
 pub fn render_dashboard(f: &mut Frame, app: &mut App) {
     let area = f.area();
 
-    // Check if backend supports preview
     let supports_preview = app.mux.supports_preview();
 
     let outer = dashboard_outer_areas(area);
@@ -301,7 +297,6 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
         app.config.dashboard.layout.unwrap_or_default(),
     );
 
-    // Tab header
     render_tab_header(f, app, tab_area);
 
     match app.active_tab {
@@ -326,7 +321,6 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
         }
     }
 
-    // Footer - show status message if active, otherwise mode-specific help
     let mut remote_tip_drawn = false;
     if let Some((msg, _)) = &app.status_message {
         let p = &app.palette;
@@ -364,8 +358,6 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
     }
 }
 
-/// Per-agent cell content, assembled before the configured column order is
-/// applied so every column reads from the same row.
 struct AgentRowData {
     jump_key: String,
     project: String,
@@ -387,7 +379,6 @@ struct AgentRowData {
     prompt: String,
 }
 
-/// Auto-sized widths of the agents table columns that size to their content.
 struct AgentColumnWidths {
     project: u16,
     worktree: u16,
@@ -402,11 +393,6 @@ struct AgentColumnWidths {
     status: u16,
 }
 
-/// Columns to render, given the configured order. The PR column carries content
-/// only once an agent has GitHub status, the Machine column only while an
-/// agent is remote, and the Label column only while an agent has a label, so
-/// each drops out until then, unless dropping them would
-/// blank the table.
 fn visible_columns(
     configured: &[AgentColumn],
     show_pr_column: bool,
@@ -431,7 +417,6 @@ fn visible_columns(
     }
 }
 
-/// Build the cell of one configured column for one agent row.
 fn agent_cell(column: AgentColumn, row: &AgentRowData, palette: &ThemePalette) -> Cell<'static> {
     match column {
         AgentColumn::Number => {
@@ -440,7 +425,6 @@ fn agent_cell(column: AgentColumn, row: &AgentRowData, palette: &ThemePalette) -
         AgentColumn::Project => Cell::from(row.project.clone()),
         AgentColumn::Worktree => {
             let worktree_style = format::make_row_style(row.is_current, row.is_main, palette);
-            // Worktree name with dimmed pane suffix
             let worktree_line = if row.worktree_suffix.is_empty() {
                 Line::from(Span::styled(row.worktree_base.clone(), worktree_style))
             } else {
@@ -481,18 +465,13 @@ fn title_or_detail(title: String, agent: &AgentPane) -> String {
     }
 }
 
-/// Status column width: icons for live agents, a word for recoverable ones.
 const STATUS_WIDTH: u16 = 8;
 const RECOVERABLE_STATUS_WIDTH: u16 = 9;
 
-/// Longest label the agents table shows before cutting it with an ellipsis.
 const MAX_LABEL_WIDTH: usize = 32;
 
-/// Width of the highlight symbol the agents table reserves before its columns.
 const HIGHLIGHT_SYMBOL_WIDTH: u16 = 2;
 
-/// Cut prompts to the width their column receives. Prompts are long, and the
-/// table clips cell text without marking the cut.
 fn truncate_prompts(
     row_data: &mut [AgentRowData],
     columns: &[AgentColumn],
@@ -502,8 +481,6 @@ fn truncate_prompts(
     let Some(index) = columns.iter().position(|c| *c == AgentColumn::Prompt) else {
         return;
     };
-    // Mirror the table's own column layout: a selection gutter, then the
-    // constraints laid out from the start with one cell of spacing.
     let column_area = Rect::new(0, 0, table_width.saturating_sub(HIGHLIGHT_SYMBOL_WIDTH), 1);
     let width = Layout::horizontal(agent_column_constraints(columns, widths))
         .flex(Flex::Start)
@@ -515,7 +492,6 @@ fn truncate_prompts(
     }
 }
 
-/// Width constraints of the configured agent columns, in order.
 fn agent_column_constraints(
     columns: &[AgentColumn],
     widths: &AgentColumnWidths,
@@ -525,24 +501,20 @@ fn agent_column_constraints(
         .iter()
         .enumerate()
         .map(|(index, column)| match column {
-            AgentColumn::Number => Constraint::Length(2), // jump key
-            AgentColumn::Project => Constraint::Length(widths.project), // auto-sized
-            AgentColumn::Worktree => Constraint::Length(widths.worktree), // auto-sized
-            AgentColumn::Machine => Constraint::Length(widths.machine), // auto-sized
-            AgentColumn::Git => Constraint::Length(widths.git), // auto-sized
-            AgentColumn::Pr => Constraint::Length(widths.pr), // auto-sized
+            AgentColumn::Number => Constraint::Length(2),
+            AgentColumn::Project => Constraint::Length(widths.project),
+            AgentColumn::Worktree => Constraint::Length(widths.worktree),
+            AgentColumn::Machine => Constraint::Length(widths.machine),
+            AgentColumn::Git => Constraint::Length(widths.git),
+            AgentColumn::Pr => Constraint::Length(widths.pr),
             AgentColumn::PrTitle if index == last_column => Constraint::Fill(1),
             AgentColumn::PrTitle => Constraint::Length(widths.pr_title),
             AgentColumn::PrIssues if index == last_column => Constraint::Fill(1),
             AgentColumn::PrIssues => Constraint::Length(widths.pr_issues),
-            AgentColumn::Window => Constraint::Length(4), // window index
-            AgentColumn::Label => Constraint::Length(widths.label), // auto-sized
+            AgentColumn::Window => Constraint::Length(4),
+            AgentColumn::Label => Constraint::Length(widths.label),
             AgentColumn::Status => Constraint::Length(widths.status),
-            AgentColumn::Time => Constraint::Length(10), // HH:MM:SS + padding
-            // A Fill column absorbs slack at its own position, which would
-            // strand every column after it against the right edge. Only the
-            // trailing title takes the remaining width; elsewhere it sizes to
-            // its content like any other column, leaving the slack at the end.
+            AgentColumn::Time => Constraint::Length(10),
             AgentColumn::Title if index == last_column => Constraint::Fill(1),
             AgentColumn::Title => Constraint::Length(widths.title),
             AgentColumn::Prompt if index == last_column => Constraint::Fill(1),
@@ -551,9 +523,6 @@ fn agent_column_constraints(
         .collect()
 }
 
-/// Assemble the agents table. Header cells, row cells and width constraints are
-/// all derived from `columns`, so a reordered config can never desynchronise
-/// them.
 fn build_agent_table(
     columns: &[AgentColumn],
     row_data: Vec<AgentRowData>,
@@ -592,7 +561,6 @@ fn build_agent_table(
                 .collect();
 
             let row = Row::new(cells);
-            // Subtle background for the active worktree row
             if row_data.is_current {
                 row.style(Style::default().bg(palette.current_row_bg))
             } else {
@@ -675,10 +643,8 @@ fn recoverable_row(
 }
 
 fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
-    // Show the GitHub column when at least one agent has a PR or checks.
     let show_pr_column = app.has_any_github_status();
     let show_check_counts = app.config.dashboard.show_check_counts();
-    // Show the machine column when at least one listed agent is remote.
     let show_machine_column = app.agents.iter().any(|agent| agent.remote.is_some());
     let show_label_column = app.agents.iter().any(|agent| agent.label.is_some());
     let columns = visible_columns(
@@ -688,28 +654,24 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         show_label_column,
     );
 
-    // Group agents by (session, window_name) to detect multi-pane windows
     let mut window_groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
     for (idx, agent) in app.agents.iter().enumerate() {
         let key = (agent.session.clone(), agent.window_name.clone());
         window_groups.entry(key).or_default().push(idx);
     }
 
-    // Build a set of windows with multiple panes
     let multi_pane_windows: HashSet<(String, String)> = window_groups
         .iter()
         .filter(|(_, indices)| indices.len() > 1)
         .map(|(key, _)| key.clone())
         .collect();
 
-    // Track position within each window group for pane numbering
     let mut window_positions: BTreeMap<(String, String), usize> = BTreeMap::new();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
 
-    // Pre-compute row data to calculate max widths
     let mut row_data: Vec<_> = app
         .agents
         .iter()
@@ -739,7 +701,6 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 project_name
             };
             let (worktree_name, is_main) = app.extract_worktree_name(agent);
-            // An orchestrator row is named after its window, its agents sit below it.
             let (worktree_name, is_main) = if app.layout.headers.contains(&agent.pane_id) {
                 let name = if app.is_orchestrator_codemaxxing(&agent.pane_id) {
                     format!("{} ⚡", agent.window_name)
@@ -752,16 +713,12 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             } else {
                 (worktree_name, is_main)
             };
-            // Check if this agent corresponds to the current working directory.
-            // Try canonicalized comparison first (handles symlinks), fall back to direct comparison.
             let is_current = app.current_worktree.as_ref().is_some_and(|cwd| {
-                // Try canonical comparison first (resolves symlinks like /var -> /private/var on macOS)
                 if let (Ok(cwd_canonical), Ok(agent_canonical)) =
                     (cwd.canonicalize(), agent.path.canonicalize())
                 {
                     cwd_canonical == agent_canonical
                 } else {
-                    // Fall back to direct comparison
                     agent.path == *cwd
                 }
             });
@@ -798,8 +755,6 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 .unwrap_or_else(|| "-".to_string());
             let duration_line = format::elapsed_time_line(duration, elapsed, &app.palette);
 
-            // Get git status for this worktree (may be None if not yet fetched).
-            // A remote worktree's comes from the node with its agents.
             let git_spans = match &agent.remote {
                 Some(remote) if remote.git.is_none() => Vec::new(),
                 Some(remote) => {
@@ -815,7 +770,6 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             let pr_title = pr.map(|pr| pr.title.clone()).unwrap_or_default();
             let pr_issues = format::format_pr_issues(pr);
 
-            // Get PR status for this agent (only if column is shown)
             let pr_spans = if show_pr_column {
                 let checks = app.get_checks_for_agent(agent);
                 Some(format_pr_status(
@@ -866,12 +820,9 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             }),
     );
 
-    // Calculate max project name width (with padding, capped)
     let project_names: Vec<String> = row_data.iter().map(|r| r.project.clone()).collect();
     let max_project_width = format::calc_column_width(&project_names, 5, 20, 2);
 
-    // Calculate max worktree name width (with padding, capped)
-    // Use at least 8 to fit the "Worktree" header, at most 25 to keep layout compact
     let worktree_names: Vec<String> = row_data
         .iter()
         .map(|r| r.worktree_display.clone())
@@ -881,8 +832,6 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     let machines: Vec<String> = row_data.iter().map(|r| r.machine.clone()).collect();
     let max_machine_width = format::calc_column_width(&machines, 7, 20, 1);
 
-    // Calculate max git status width (sum of all span character counts)
-    // Use chars().count() instead of len() because Nerd Font icons are multi-byte
     let max_git_width = row_data
         .iter()
         .map(|r| {
@@ -893,10 +842,9 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         })
         .max()
         .unwrap_or(4)
-        .clamp(4, 30) // min 4, max 30 (increased for base branch)
-        + 1; // padding
+        .clamp(4, 30)
+        + 1;
 
-    // Calculate max PR status width (only if showing PR column)
     let max_pr_width = row_data
         .iter()
         .filter_map(|r| r.pr_spans.as_ref())
@@ -908,7 +856,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         })
         .max()
         .unwrap_or(4)
-        .clamp(4, 20) // Accommodate check icons + counts + inline timer
+        .clamp(4, 20)
         + 1;
 
     let pr_titles: Vec<String> = row_data.iter().map(|r| r.pr_title.clone()).collect();
@@ -916,8 +864,6 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     let pr_issues: Vec<String> = row_data.iter().map(|r| r.pr_issues.clone()).collect();
     let max_pr_issues_width = format::calc_column_width(&pr_issues, 9, 40, 1);
 
-    // Title width, used when the title is not the trailing column and so has to
-    // size to its content. Capped to leave room for the columns after it.
     let titles: Vec<String> = row_data.iter().map(|r| r.title.clone()).collect();
     let max_title_width = format::calc_column_width(&titles, 5, 60, 1);
     let labels: Vec<String> = row_data.iter().map(|r| r.label.clone()).collect();
@@ -964,7 +910,6 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         .selected()
         .map(|agent| app.layout.display_index(agent));
     let mut offset = app.table_state.offset();
-    // Scrolling up to the first agent of a group brings its heading with it.
     if let Some(row) = selected
         && row > 0
         && offset >= row
@@ -983,8 +928,6 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     render_group_headings(f, app, area, view.offset());
 }
 
-/// Draw each group heading over the blank row reserved for it, so its text is
-/// not cut to one column's width.
 fn render_group_headings(f: &mut Frame, app: &App, area: Rect, offset: usize) {
     for (position, (before, heading)) in app.layout.headings.iter().enumerate() {
         let Some(line) = (before + position).checked_sub(offset) else {
@@ -1029,7 +972,6 @@ fn recoverable_preview(app: &App, candidate: &ResurrectCandidate) -> Text<'stati
 }
 
 fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
-    // Get info about the selected agent for the title
     let selected_agent = app
         .table_state
         .selected()
@@ -1087,7 +1029,6 @@ fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
         .title_style(title_style)
         .border_style(border_style);
 
-    // Add right-aligned PR check detail to the preview border
     if let Some(agent) = selected_agent
         && let Some(pr) = app.get_pr_for_agent(agent)
     {
@@ -1100,22 +1041,16 @@ fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
         }
     }
 
-    // Calculate the inner area to determine scroll offset
     let inner_area = block.inner(area);
 
-    // Update preview height for scroll calculations
     app.preview_height = inner_area.height;
 
-    // Get preview content or show placeholder
     let text = match (&app.preview, selected_agent) {
         (Some(preview), Some(_)) => {
             let trimmed = preview.trim_end();
             if trimmed.is_empty() {
                 Text::raw("(empty output)")
             } else {
-                // Parse ANSI escape sequences to get colored text
-                // Fallback: strip ANSI escapes to prevent raw control
-                // sequences from corrupting the terminal display
                 trimmed
                     .into_text()
                     .unwrap_or_else(|_| Text::raw(super::super::ansi::strip_ansi_escapes(trimmed)))
@@ -1128,11 +1063,9 @@ fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
         ),
     };
 
-    // Update line count for scroll calculations
     app.preview_line_count = render_preview_text(f, area, block, text, &mut app.preview_scroll);
 }
 
-/// Draws the preview text and returns its number of rows.
 fn render_preview_text(
     f: &mut Frame,
     area: Rect,
@@ -1146,12 +1079,9 @@ fn render_preview_text(
         .iter()
         .flat_map(|line| wrap_line(line, inner.width.into()))
         .collect();
-    // Scroll offsets are u16: keep the newest rows
     rows.drain(..rows.len().saturating_sub(u16::MAX.into()));
     let line_count = rows.len() as u16;
 
-    // Use manual scroll if set, otherwise auto-scroll to bottom. A position at
-    // or past the last page means following the output again.
     let max_scroll = line_count.saturating_sub(inner.height);
     *manual_scroll = manual_scroll.filter(|&scroll| scroll < max_scroll);
     let scroll_offset = manual_scroll.unwrap_or(max_scroll);
@@ -1162,7 +1092,6 @@ fn render_preview_text(
     line_count
 }
 
-/// Fits a captured row into `width` columns while keeping the agent's layout.
 fn wrap_line(line: &Line, width: usize) -> Vec<Line<'static>> {
     let mut cells: Vec<StyledGrapheme> = line.styled_graphemes(Style::default()).collect();
     let content = cells
@@ -1187,7 +1116,6 @@ fn columns(cells: &[StyledGrapheme]) -> usize {
     cells.iter().map(|cell| cell.symbol.width()).sum()
 }
 
-/// Number of leading cells that fit in `width` columns.
 fn fitting(cells: &[StyledGrapheme], width: usize) -> usize {
     cells
         .iter()
@@ -1199,7 +1127,6 @@ fn fitting(cells: &[StyledGrapheme], width: usize) -> usize {
         .count()
 }
 
-/// Shortest run of `symbol` that is layout filler rather than text.
 fn filler_run(symbol: &str) -> Option<usize> {
     match symbol {
         " " => Some(4),
@@ -1208,7 +1135,6 @@ fn filler_run(symbol: &str) -> Option<usize> {
     }
 }
 
-/// Removes `overflow` columns from padding and rules, longest run first, all or nothing.
 fn shrink_runs(cells: &mut Vec<StyledGrapheme>, width: usize, overflow: usize) -> bool {
     let mut runs: Vec<Range<usize>> = cells
         .chunk_by(|a, b| a.symbol == b.symbol)
@@ -1240,12 +1166,10 @@ fn shrink_runs(cells: &mut Vec<StyledGrapheme>, width: usize, overflow: usize) -
     true
 }
 
-/// Longer leading padding than half the row only right-aligns the text.
 fn is_indentation(cells: &[StyledGrapheme], run: &Range<usize>, width: usize) -> bool {
     run.start == 0 && cells[run.start].symbol == " " && run.len() <= width / 2
 }
 
-/// Whether a cell is blank or part of a box or rule.
 fn is_drawing(cell: &StyledGrapheme) -> bool {
     cell.symbol == " "
         || cell
@@ -1253,14 +1177,12 @@ fn is_drawing(cell: &StyledGrapheme) -> bool {
             .starts_with(|c| ('\u{2500}'..='\u{259f}').contains(&c))
 }
 
-/// Cuts a row of pure box drawing to `width`, keeping its closing character.
 fn cut_drawing(cells: &[StyledGrapheme], width: usize) -> Line<'static> {
     let mut row = cells[..width.saturating_sub(1).min(cells.len())].to_vec();
     row.extend(cells.last().cloned());
     to_line(&row)
 }
 
-/// Wraps at word boundaries, indenting continuation rows like the first one.
 fn word_wrap(cells: &[StyledGrapheme], width: usize) -> Vec<Line<'static>> {
     let leading = cells.iter().take_while(|cell| cell.symbol == " ").count();
     let indent = &cells[..leading.min(width / 2)];
@@ -1280,7 +1202,6 @@ fn word_wrap(cells: &[StyledGrapheme], width: usize) -> Vec<Line<'static>> {
     .collect()
 }
 
-/// Ends a row at the last space that fits, or mid-word if one word is wider than the row.
 fn row_end(cells: &[StyledGrapheme], width: usize) -> usize {
     let fit = fitting(cells, width).max(1);
     if fit >= cells.len() {
@@ -1310,9 +1231,6 @@ fn to_line(cells: &[StyledGrapheme]) -> Line<'static> {
     line
 }
 
-// ── Footer rendering ────────────────────────────────────────────
-
-/// Filter mode footer
 fn render_footer_filter_mode<'a>(app: &'a App, filter_text: &'a str) -> Paragraph<'a> {
     Paragraph::new(Line::from(vec![
         Span::styled(
@@ -1335,7 +1253,6 @@ fn render_footer_filter<'a>(app: &'a App) -> Paragraph<'a> {
     render_footer_filter_mode(app, app.filter_text.as_str())
 }
 
-/// Input mode footer
 fn render_footer_input<'a>(app: &'a App) -> Paragraph<'a> {
     Paragraph::new(Line::from(vec![
         Span::styled(
@@ -1352,8 +1269,6 @@ fn render_footer_input<'a>(app: &'a App) -> Paragraph<'a> {
         Span::raw(" exit"),
     ]))
 }
-
-// ── Shared footer helpers ───────────────────────────────────────
 
 fn footer_cmd(k: &str, l: &str, dimmed: Style, bold_text: Style) -> Vec<Span<'static>> {
     vec![
@@ -1406,7 +1321,6 @@ fn render_right_help(f: &mut Frame, area: Rect, dimmed: Style, bold_text: Style)
     f.render_widget(Paragraph::new(right), cols[1]);
 }
 
-/// The remote servers tip shown left of `? Help`.
 fn remote_tip_line(p: &ThemePalette) -> Line<'static> {
     let dimmed = Style::default().fg(p.dimmed);
     let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
@@ -1444,9 +1358,6 @@ fn render_pinned_footer(
     render_right_help(f, area, dimmed, bold_text);
 }
 
-/// Render the agents footer hints. With `with_tip`, the remote servers tip
-/// takes the place of lower-priority hints when the footer has room for it.
-/// Returns whether the tip was drawn.
 fn render_agent_footer(
     f: &mut Frame,
     area: Rect,
@@ -1508,8 +1419,6 @@ fn agent_footer_spans(hints: Vec<AgentFooterHint>, p: &ThemePalette) -> Vec<Vec<
         .collect()
 }
 
-/// Normal mode footer with right-pinned help. Returns whether the remote
-/// servers tip was drawn.
 fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
     let hints = agent_footer_hints(app);
     let commands = agent_footer_command_count(&hints);
@@ -1518,12 +1427,10 @@ fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
     render_agent_footer(f, area, items, tip, commands, &app.palette)
 }
 
-/// Worktree filter mode footer
 fn render_worktree_footer_filter<'a>(app: &'a App) -> Paragraph<'a> {
     render_footer_filter_mode(app, app.worktree_filter_text.as_str())
 }
 
-/// Worktree normal mode footer
 fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
     let p = &app.palette;
 
@@ -1928,7 +1835,6 @@ mod tests {
         assert!(usage.scroll > 0 && usage.scroll == usage.max_scroll());
     }
 
-    /// Render the agents table and return one line of the output buffer.
     fn render_line(columns: &[AgentColumn], line: u16) -> String {
         let palette = palette();
         let table = build_agent_table(
@@ -1970,8 +1876,6 @@ mod tests {
             .to_string()
     }
 
-    /// Render the agents footer, offering the remote servers tip when `tip`
-    /// is set, and return its text and whether the tip was drawn.
     fn render_agents_footer(width: u16, tip: bool) -> (String, bool) {
         render_agents_footer_with_codemaxxing(width, tip, false)
     }
@@ -2135,8 +2039,6 @@ mod tests {
         }
     }
 
-    /// Render the agents table with the first row selected, after cutting
-    /// prompts to their column, and return the first row's line.
     fn render_prompt_row(columns: &[AgentColumn], prompt: &str, width: u16) -> String {
         let palette = palette();
         let mut data = row(&palette);
@@ -2174,9 +2076,6 @@ mod tests {
     fn trailing_prompt_is_cut_to_the_remaining_width_with_an_ellipsis() {
         let columns = [AgentColumn::Worktree, AgentColumn::Prompt];
         let line = render_prompt_row(&columns, "修正してください the dashboard layout bug", 30);
-        // A visible ellipsis proves the cut text fit: the table clips
-        // overflowing cells silently. Wide characters read back from the
-        // buffer with a blank continuation cell.
         assert!(line.ends_with('…'), "{line:?}");
         assert!(line.contains("修 正"), "{line:?}");
 
@@ -2192,7 +2091,6 @@ mod tests {
         assert!(line.trim_end().ends_with("work"), "{line:?}");
     }
 
-    /// Reordered list, including the `#` jump key away from its usual place.
     const REORDERED: [AgentColumn; 4] = [
         AgentColumn::Title,
         AgentColumn::Status,
@@ -2200,7 +2098,6 @@ mod tests {
         AgentColumn::Project,
     ];
 
-    /// Default columns while every agent is local and has GitHub status.
     fn local_default_columns() -> Vec<AgentColumn> {
         visible_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false, false)
     }
@@ -2264,7 +2161,6 @@ mod tests {
 
     #[test]
     fn agents_table_keeps_columns_after_a_title_contiguous() {
-        // A Fill title would push Status and Project to the right edge
         assert_eq!(
             render_line(&[AgentColumn::Title, AgentColumn::Status], 0),
             "Title        Status"
@@ -2336,7 +2232,6 @@ mod tests {
             visible_columns(&configured, true, true, false),
             vec![AgentColumn::Worktree, AgentColumn::Machine]
         );
-        // Leaving machine out of the configured list keeps it hidden.
         assert_eq!(
             visible_columns(&[AgentColumn::Worktree], true, true, false),
             vec![AgentColumn::Worktree]

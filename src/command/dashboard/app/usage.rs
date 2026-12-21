@@ -20,12 +20,9 @@ pub const TOKTOP_LABEL: &str = "toktop quota";
 const TOKTOP_CACHED_COMMAND: &str = "toktop quota --json --offline";
 const TOKTOP_REFRESH_COMMAND: &str = "toktop quota --json";
 
-/// Where the Usage tab gets its content.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UsageSource<'a> {
-    /// The configured `usage_command`, shown as text.
     Command(&'a str),
-    /// The installed `toktop`, drawn as gauges.
     Toktop,
 }
 
@@ -38,9 +35,7 @@ pub fn usage_source(command: Option<&str>, has_toktop: bool) -> Option<UsageSour
 #[derive(Default)]
 pub struct UsageState {
     pub parsed_lines: Vec<Line<'static>>,
-    /// Native gauges; `parsed_lines` is rebuilt from these on each draw.
     pub pools: Option<Vec<QuotaPool>>,
-    /// Whether `toktop` is on `PATH`.
     pub has_toktop: bool,
     pub has_output: bool,
     pub last_updated: Option<(String, Instant)>,
@@ -52,7 +47,6 @@ pub struct UsageState {
 }
 
 impl UsageState {
-    /// State for a new dashboard, noting whether `toktop` is installed.
     pub fn detect() -> Self {
         Self {
             has_toktop: which::which(TOKTOP_PROGRAM).is_ok(),
@@ -311,7 +305,6 @@ impl App {
         }
         self.usage.last_run = Some(Instant::now());
 
-        // Show what toktop already has cached before the first, slower fetch.
         let load_cached = self.usage.pools.is_none();
         let tx = self.event_tx.clone();
         let running = self.usage.is_running.clone();

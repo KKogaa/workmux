@@ -1,10 +1,3 @@
-//! Antigravity CLI (`agy`) status tracking setup.
-//!
-//! Antigravity lifecycle hooks report when an invocation begins and when the
-//! agent loop becomes fully idle. Workmux maps those signals to working and
-//! done status. A `PreToolUse` hook on `ask_question` marks the pane waiting
-//! while the question is shown; the next `PreInvocation` marks it working.
-
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::fs;
@@ -45,7 +38,6 @@ fn detection_reason(
     }
 }
 
-/// Detect if Antigravity CLI is present via filesystem.
 pub fn detect() -> Option<&'static str> {
     detection_reason(
         std::env::var_os("WORKMUX_TEST_AGY_DETECT").is_some(),
@@ -55,7 +47,6 @@ pub fn detect() -> Option<&'static str> {
     )
 }
 
-/// Check if workmux status tracking is installed for Antigravity.
 pub fn check() -> Result<StatusCheck> {
     let Some(path) = hooks_path() else {
         return Ok(StatusCheck::NotInstalled);
@@ -78,7 +69,6 @@ fn check_at(path: &Path) -> Result<StatusCheck> {
     }
 }
 
-/// Install workmux lifecycle hooks for Antigravity.
 pub fn install() -> Result<String> {
     let path = hooks_path().ok_or_else(|| anyhow::anyhow!("Could not determine home directory"))?;
     install_at(&path)
@@ -92,7 +82,6 @@ fn install_at(path: &Path) -> Result<String> {
     ))
 }
 
-/// Remove workmux status tracking from Antigravity.
 pub fn uninstall() -> Result<String> {
     let Some(path) = hooks_path() else {
         return Ok("Antigravity config dir not found, nothing to uninstall".to_string());

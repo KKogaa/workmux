@@ -1,6 +1,3 @@
-//! Remote agents as local views and commands see them: one row per agent
-//! the node reports, whether or not a local window relays it.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -22,8 +19,6 @@ use crate::config::Config;
 use crate::multiplexer::{AgentPane, EndReason, RemoteAgent, RemoteRef};
 use crate::state::sent::TurnFence;
 
-/// The remote workspace `target` names: a handle or branch of this
-/// repository (local worktrees win), or `project:handle`.
 pub fn find_target(target: &str) -> Option<WorkspaceRecord> {
     if let Some((project, handle)) = target.split_once(':')
         && !project.is_empty()
@@ -42,20 +37,15 @@ pub fn find_target(target: &str) -> Option<WorkspaceRecord> {
     cache::find_here(target)
 }
 
-/// Placeholder pane id of a remote agent no local pane relays; no
-/// multiplexer resolves it.
 pub fn detached_pane_id(ws_id: &str, pane: usize) -> String {
     format!("%remote-{ws_id}-{pane}")
 }
 
-/// The workspace and configured pane of [`detached_pane_id`] `id`.
 fn parse_detached_pane_id(id: &str) -> Option<(&str, usize)> {
     let (ws_id, pane) = id.strip_prefix("%remote-")?.rsplit_once('-')?;
     Some((ws_id, pane.parse().ok()?))
 }
 
-/// The remote workspace and configured pane that pane ID `pane_id` names:
-/// a local pane of `attached` that relays it, or a [`detached_pane_id`].
 pub fn find_pane(pane_id: &str, attached: &[AgentPane]) -> Option<(WorkspaceRecord, usize)> {
     let relayed = attached
         .iter()
@@ -80,11 +70,6 @@ pub fn find_pane(pane_id: &str, attached: &[AgentPane]) -> Option<(WorkspaceReco
     Some((record, pane))
 }
 
-/// Rows for the agents of `records`. `attached` are the reconciled rows of
-/// local attach panes; they stand in for the agents they relay. An agent
-/// the node no longer reports is not listed, attached or not; a workspace
-/// that was never observed shows its attach panes, or one row without a
-/// status.
 pub fn rows(
     records: &[WorkspaceRecord],
     attached: &[AgentPane],
@@ -156,7 +141,6 @@ pub fn rows(
             }
             continue;
         };
-        // An execution that ended has no agents left; one row says so.
         if observed.ended.is_some() {
             let pane = execution.panes.first().copied().unwrap_or(0);
             rows.push(match local(pane) {
@@ -174,9 +158,6 @@ pub fn rows(
                 continue;
             };
             let row = match local(pane.index) {
-                // The relay pane carries the remote pane's title, which is the
-                // node's hostname until the agent sets one; the observation
-                // has the agent's title without it.
                 Some(row) => AgentPane {
                     pane_title: agent.title.clone(),
                     waiting_reason: agent.detail.clone(),
@@ -192,11 +173,8 @@ pub fn rows(
     rows
 }
 
-/// How long a [`behind`] count is reused.
 const BEHIND_TTL: Duration = Duration::from_secs(10);
 
-/// Commits `base` gained since `record`'s workspace was created from it.
-/// Views ask on every refresh, so counts are reused for a while.
 fn behind(record: &WorkspaceRecord, base: &str) -> usize {
     type Key = (PathBuf, String, String);
     static COUNTS: OnceLock<Mutex<HashMap<Key, (Instant, usize)>>> = OnceLock::new();
@@ -254,10 +232,6 @@ fn detached_row(
     }
 }
 
-/// `agents`, reconciled with the panes that relay remote agents, as views
-/// list them: local agents followed by every remote workspace's agents,
-/// attach panes standing in for the agents they relay. Starts observing the
-/// remotes of those workspaces.
 pub fn for_views(config: &Config, agents: Vec<AgentPane>, now: u64) -> Vec<AgentPane> {
     let (mut local, attached) = crate::state::store::split_remote(agents);
     let mut records = cache::all();
@@ -277,18 +251,14 @@ pub fn for_views(config: &Config, agents: Vec<AgentPane>, now: u64) -> Vec<Agent
     local
 }
 
-/// Whether `agent` is a remote agent no local pane relays.
 pub fn is_detached(agent: &AgentPane) -> bool {
     agent.remote.as_ref().is_some_and(|remote| !remote.attached)
 }
 
-/// The worktree label of a remote agent: `handle@remote`.
 pub fn label(worktree: &str, remote: &str) -> String {
     format!("{worktree}@{remote}")
 }
 
-/// What views say about a remote they cannot reach or an execution that
-/// ended under its agent; `None` while it runs and the remote answers.
 pub fn connectivity(remote: &RemoteAgent, now: u64) -> Option<String> {
     if remote.connected {
         return remote.ended.map(|reason| match reason {
@@ -304,8 +274,6 @@ pub fn connectivity(remote: &RemoteAgent, now: u64) -> Option<String> {
     })
 }
 
-/// The short form of [`connectivity`] that rows show ahead of the agent's
-/// last title, which they keep.
 pub fn row_title(remote: &RemoteAgent, now: u64, title: Option<&str>) -> Option<String> {
     let state = if remote.connected {
         remote.ended?.label().to_string()
@@ -324,8 +292,6 @@ pub fn row_title(remote: &RemoteAgent, now: u64, title: Option<&str>) -> Option<
     })
 }
 
-/// Open a window relaying the workspace of `remote` with `workmux open`,
-/// which attaches to its running agents.
 pub fn open_window(remote: &RemoteAgent, focus: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
     let output = std::process::Command::new(exe)
@@ -347,7 +313,6 @@ pub fn open_window(remote: &RemoteAgent, focus: bool) -> Result<()> {
     ))
 }
 
-/// ssh destinations of the configured remotes, for display.
 pub fn hosts(config: &Config) -> HashMap<String, String> {
     config
         .remotes
@@ -356,8 +321,6 @@ pub fn hosts(config: &Config) -> HashMap<String, String> {
         .collect()
 }
 
-/// The remotes of `records` that run an execution, which are the ones
-/// worth observing.
 fn remotes_in_use(records: &[WorkspaceRecord]) -> Vec<String> {
     let mut names: Vec<String> = records
         .iter()
@@ -369,8 +332,6 @@ fn remotes_in_use(records: &[WorkspaceRecord]) -> Vec<String> {
     names
 }
 
-/// The observations of the remotes of `records`: as last written, or with
-/// `fetch` made current by asking nodes whose observation is stale.
 pub fn observations(
     config: &Config,
     records: &[WorkspaceRecord],
@@ -389,11 +350,6 @@ pub fn observations(
         .collect()
 }
 
-/// Type `text` into the workspace's agent in configured pane `pane`, else
-/// its only agent, through the node, and remember the agent's state before
-/// it so `wait` holds out for the turn it starts. With `require_status`,
-/// an agent that has reported no status is refused. Returns that turn,
-/// unless the node is too old to report it.
 pub fn send(
     config: &Config,
     record: &WorkspaceRecord,
@@ -418,7 +374,6 @@ pub fn send(
             false,
         )
         .map_err(|err| agent_error(config, record, err))?;
-    // Nodes from before the baseline report nothing to tell the turn by.
     let turn = response.pane.map(|pane| SentTurn {
         ex_id: execution.ex_id.clone(),
         pane,
@@ -434,16 +389,12 @@ pub fn send(
     Ok(turn)
 }
 
-/// The agent a [`SentTurn`] went to, as the latest observation shows it.
 pub enum SentAgent {
-    /// The remote is not observed right now.
     Unobserved,
-    /// The agent, its execution or its workspace is gone.
     Gone,
     Present(ObservedAgent),
 }
 
-/// Where the agent `turn` went to in `record`'s workspace stands.
 pub fn sent_agent(record: &WorkspaceRecord, turn: &SentTurn) -> SentAgent {
     let current = cache::all()
         .into_iter()
@@ -474,8 +425,6 @@ pub fn sent_agent(record: &WorkspaceRecord, turn: &SentTurn) -> SentAgent {
     }
 }
 
-/// The last `lines` of pane `pane` of the workspace, or of its only agent
-/// pane, from the node.
 pub fn capture(
     config: &Config,
     record: &WorkspaceRecord,
@@ -489,7 +438,6 @@ pub fn capture(
         .map_err(|err| agent_error(config, record, err))
 }
 
-/// [`capture`] of workspace `ws_id` on `remote`.
 pub fn capture_from(
     config: &Config,
     remote: &str,
@@ -511,8 +459,6 @@ pub fn capture_from(
     Ok(response.text)
 }
 
-/// The [`AgentError`] for a node's refusal to drive an agent of `record`,
-/// else `err` itself.
 fn agent_error(config: &Config, record: &WorkspaceRecord, err: anyhow::Error) -> anyhow::Error {
     let kind = match super::client::error_code(&err) {
         Some(protocol::code::AGENT_WAITING) => AgentErrorKind::Waiting,
@@ -531,8 +477,6 @@ fn agent_error(config: &Config, record: &WorkspaceRecord, err: anyhow::Error) ->
     AgentError::error(kind, err.to_string())
 }
 
-/// The pane IDs views give the agents of `record`'s workspace, as its node
-/// reports them now.
 fn pane_ids(config: &Config, record: &WorkspaceRecord) -> Vec<String> {
     let mux = crate::multiplexer::create_backend(crate::multiplexer::detect_backend());
     let attached = crate::state::StateStore::new()
@@ -555,23 +499,18 @@ fn pane_ids(config: &Config, record: &WorkspaceRecord) -> Vec<String> {
     .collect()
 }
 
-/// A workspace's diff as its node last returned it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedDiff {
     pub text: String,
     pub truncated: bool,
-    /// When it was fetched (laptop clock).
     pub fetched_at: u64,
 }
 
-/// The diff of workspace `ws_id` last fetched from `remote`.
 pub fn cached_diff(remote: &str, ws_id: &str, mode: DiffMode) -> Option<CachedDiff> {
     let bytes = std::fs::read(cache::diff_path(remote, ws_id, mode).ok()?).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Fetch the diff of workspace `ws_id` from `remote` and keep it for
-/// [`cached_diff`].
 pub fn fetch_diff(
     config: &Config,
     remote: &str,
@@ -742,7 +681,6 @@ mod tests {
         assert_eq!(remote.host, "me@box");
         assert_eq!(remote.handle, "feat");
 
-        // Stale: still listed, disconnected since the last answer.
         let rows = super::rows(&[record()], &[], &observations, &hosts(), 1100);
         let remote = rows[0].remote.as_ref().unwrap();
         assert!(!remote.connected);
@@ -770,7 +708,6 @@ mod tests {
         assert_eq!(row.agent_kind.as_deref(), Some("claude"));
         assert!(row.remote.as_ref().unwrap().attached);
 
-        // An untitled agent's relay pane carries the node's hostname.
         let mut untitled = agent_pane(0, AgentStatus::Done);
         untitled.agent.as_mut().unwrap().title = None;
         let observations = HashMap::from([("box".to_string(), observation(1000, vec![untitled]))]);

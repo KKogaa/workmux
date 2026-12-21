@@ -1,15 +1,9 @@
-//! Agent navigation for `workmux sidebar next`, `prev` and `jump`.
-//!
-//! Each host gathers a `NavigationContext`; `select_target` picks the agent
-//! the same way on every host.
-
 use std::collections::HashMap;
 
 use anyhow::{Result, anyhow, bail};
 
 use super::view::WindowView;
 
-/// Navigation action for sidebar hotkeys.
 #[derive(Clone, Copy, Debug)]
 pub enum NavAction {
     Next,
@@ -17,7 +11,6 @@ pub enum NavAction {
     Jump(usize),
 }
 
-/// Compute the target index for a navigation action given the current index and list length.
 fn compute_nav_target(action: &NavAction, current_idx: Option<usize>, len: usize) -> Option<usize> {
     if len == 0 {
         return None;
@@ -68,27 +61,17 @@ fn navigation_anchor_pane<'a>(
         .or(Some(current_pane_id).filter(|pane_id| panes.contains(pane_id)))
 }
 
-/// What navigation knows about the caller and the published agents.
 #[derive(Debug, Default)]
 pub(super) struct NavigationContext {
-    /// Agent panes in sidebar order, as the daemon published them.
     pub agents: Vec<String>,
-    /// The view the caller's window shows, if a view rule applies to it.
     pub view: Option<WindowView>,
     pub current_pane: String,
     pub current_window: String,
-    /// The window of each live pane.
     pub pane_windows: HashMap<String, String>,
-    /// The session of each live pane, in the form `session_filter` uses.
     pub pane_sessions: HashMap<String, String>,
-    /// The caller's session when the sidebar filter shows only it.
     pub session_filter: Option<String>,
 }
 
-/// The agent pane a navigation action moves to.
-///
-/// Under the session filter, an agent whose session is unknown is skipped:
-/// it cannot be shown to be in the caller's session.
 pub(super) fn select_target(context: &NavigationContext, action: &NavAction) -> Result<String> {
     let mut panes: Vec<&str> = context.agents.iter().map(String::as_str).collect();
     if panes.is_empty() {
@@ -147,7 +130,6 @@ mod tests {
 
     #[test]
     fn next_without_current_wraps_from_last() {
-        // No current window match: starts from last, wraps to first
         assert_eq!(compute_nav_target(&NavAction::Next, None, 3), Some(0));
     }
 
@@ -164,7 +146,6 @@ mod tests {
 
     #[test]
     fn prev_without_current_wraps_to_last() {
-        // No current window match: starts from 0, wraps to last
         assert_eq!(compute_nav_target(&NavAction::Prev, None, 3), Some(2));
     }
 
@@ -292,13 +273,9 @@ mod tests {
         );
     }
 
-    /// One layout seen through each host's identifiers: two sessions, the
-    /// caller in an agent-less window of the first, a view hiding nothing,
-    /// and one agent whose session is unknown.
     struct Fixture {
         sidebar: &'static str,
         window: &'static str,
-        /// (pane, window, session); `None` session means unknown.
         agents: [(&'static str, &'static str, Option<&'static str>); 4],
         session: &'static str,
     }
@@ -365,7 +342,6 @@ mod tests {
         }
     }
 
-    /// The index of the target among the fixture's agents.
     fn pick(fixture: &Fixture, filtered: bool, action: NavAction) -> Result<usize> {
         let target = select_target(&context(fixture, filtered), &action)?;
         Ok(fixture
@@ -386,7 +362,6 @@ mod tests {
             (true, NavAction::Next, Some(1)),
             (true, NavAction::Prev, Some(1)),
             (true, NavAction::Jump(2), Some(1)),
-            // The unknown-session agent is not a target under the filter.
             (true, NavAction::Jump(3), None),
         ];
         for fixture in [&TMUX, &ZELLIJ, &REX] {

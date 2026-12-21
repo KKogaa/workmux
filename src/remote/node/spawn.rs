@@ -1,12 +1,3 @@
-//! `node spawn`: a remote agent's `workmux add`, served on its node.
-//!
-//! The new workspace is a sibling of the agent's own: same project,
-//! isolation, agent, config and environment snapshot, with a branch that
-//! starts at the tip of the parent's branch. Everything but the branch
-//! name, prompt and background flag comes from the parent's records, never
-//! from the agent, and no hooks run. The laptop learns about it from `node
-//! watch` and adopts it when it next looks (see `remote::siblings`).
-
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -17,12 +8,9 @@ use crate::remote::protocol::{
     ProvisionPayload, RemoveRequest, StartRequest, WorkspaceIdentity, code,
 };
 
-/// Set in the sessions of executions without a sandbox, where the agent's
-/// `workmux add` reaches the node directly instead of through a supervisor.
 pub const SESSION_ROOT_ENV: &str = "WM_NODE_ROOT";
 pub const SESSION_WORKSPACE_ENV: &str = "WM_NODE_WORKSPACE";
 
-/// Node root and workspace of the node session this process runs in.
 pub fn session_parent() -> Option<(std::path::PathBuf, String)> {
     let root = std::env::var_os(SESSION_ROOT_ENV)?;
     let ws_id = std::env::var(SESSION_WORKSPACE_ENV).ok()?;
@@ -31,7 +19,6 @@ pub fn session_parent() -> Option<(std::path::PathBuf, String)> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpawnRequest {
-    /// Workspace of the agent asking; supplied by its supervisor.
     pub parent: String,
     pub branch: Option<String>,
     pub prompt: Option<String>,
@@ -172,9 +159,6 @@ pub fn spawn(root: &NodeRoot, request: SpawnRequest) -> Result<SpawnResponse> {
     })
 }
 
-/// Tip of the parent's branch in the node repository, read without the
-/// agent's hooks or config: the agent can write refs and objects there.
-/// Falls back to the parent's base.
 fn parent_tip(parent: &super::Workspace) -> Result<String> {
     let spec = format!("refs/heads/{}^{{commit}}", parent.identity.branch);
     let mut cmd = crate::git::pinned_git(&parent.repo_path)

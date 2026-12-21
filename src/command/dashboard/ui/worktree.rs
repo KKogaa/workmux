@@ -1,5 +1,3 @@
-//! Worktree table rendering for the dashboard worktree view.
-
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -19,10 +17,7 @@ use super::format::{
 };
 use super::theme::ThemePalette;
 
-/// Render the worktree table in the given area.
 pub fn render_worktree_table(f: &mut Frame, app: &mut App, area: Rect) {
-    // Don't render headers for an empty table - avoids a visual blink
-    // as column widths jump when data arrives on the next frame
     if app.worktrees.is_empty() {
         return;
     }
@@ -31,7 +26,6 @@ pub fn render_worktree_table(f: &mut Frame, app: &mut App, area: Rect) {
 
     let worktree_max_width = worktree_width_budget(area.width);
 
-    // Show the GitHub column when at least one worktree has a PR or checks.
     let show_pr_column = app.worktrees.iter().any(|worktree| {
         worktree.pr_info.is_some() || app.get_checks_for_worktree(worktree).is_some()
     });
@@ -39,7 +33,6 @@ pub fn render_worktree_table(f: &mut Frame, app: &mut App, area: Rect) {
     let columns = visible_columns(&app.config.dashboard.worktree_columns(), show_pr_column);
     let show_pr_column = columns.contains(&WorktreeColumn::Pr);
 
-    // Pre-compute row data
     let row_data: Vec<_> = app
         .worktrees
         .iter()
@@ -58,8 +51,6 @@ pub fn render_worktree_table(f: &mut Frame, app: &mut App, area: Rect) {
                 project_name
             };
 
-            // Main worktree: show branch name (handle is just the repo dir name)
-            // Other worktrees: show branch inline when it differs from the handle
             let worktree_display = if wt.is_main {
                 wt.branch.clone()
             } else if wt.branch != wt.handle {
@@ -78,7 +69,6 @@ pub fn render_worktree_table(f: &mut Frame, app: &mut App, area: Rect) {
                 truncate(&worktree_display, worktree_max_width)
             };
 
-            // Git status
             let git_status = app.git_statuses.get(&wt.path);
             let git_spans = format_git_status(git_status, app.spinner_frame, &app.palette);
 
@@ -89,7 +79,6 @@ pub fn render_worktree_table(f: &mut Frame, app: &mut App, area: Rect) {
                 .unwrap_or_default();
             let pr_issues = format::format_pr_issues(wt.pr_info.as_ref());
 
-            // PR status (only computed if column is shown)
             let pr_spans = if show_pr_column {
                 format_pr_status(
                     wt.pr_info.as_ref(),
@@ -102,7 +91,6 @@ pub fn render_worktree_table(f: &mut Frame, app: &mut App, area: Rect) {
                 Vec::new()
             };
 
-            // Agent status summary
             let agent_spans = format_agent_status_summary(
                 wt.agent_status.as_ref(),
                 &app.config.status_icons,
@@ -177,8 +165,6 @@ struct WorktreeRowData {
     age: String,
 }
 
-/// Hide PR until GitHub status is available, unless it is the only configured
-/// column and hiding it would blank the table.
 fn visible_columns(configured: &[WorktreeColumn], show_pr_column: bool) -> Vec<WorktreeColumn> {
     let visible: Vec<_> = configured
         .iter()
@@ -222,17 +208,10 @@ fn worktree_cell(
     }
 }
 
-/// Upper bound for the `worktree` cell.
-///
-/// The cell can carry both the handle and the branch, which a fixed cap cut off
-/// even in a very wide terminal. Half the table leaves room for every other
-/// column; the lower bound keeps narrow panes rendering as they always have,
-/// and the upper one stops a single long branch from crowding the rest out.
 fn worktree_width_budget(area_width: u16) -> usize {
     (area_width as usize / 2).clamp(25, 80)
 }
 
-/// Derive headers, cells and constraints from the same visible column order.
 fn build_worktree_table(
     columns: &[WorktreeColumn],
     row_data: Vec<WorktreeRowData>,
@@ -315,7 +294,6 @@ fn build_worktree_table(
             WorktreeColumn::PrIssues => Constraint::Length(max_pr_issues_width),
             WorktreeColumn::Mux => Constraint::Length(4),
             WorktreeColumn::Age => Constraint::Length(4),
-            // Fill only at the end, so columns after Agent stay contiguous.
             WorktreeColumn::Agent if index == last_column => Constraint::Fill(1),
             WorktreeColumn::Agent => Constraint::Length(max_agent_width),
         })
@@ -348,25 +326,18 @@ fn build_worktree_table(
         .highlight_symbol(highlight_symbol)
 }
 
-/// Render the worktree preview: info panel (left) + styled git log (right).
 pub fn render_worktree_preview(f: &mut Frame, app: &mut App, area: Rect) {
     let selected_worktree = app
         .worktree_table_state
         .selected()
         .and_then(|idx| app.worktrees.get(idx));
 
-    // Split preview area into info panel (left) and git log (right)
-    let chunks = Layout::horizontal([
-        Constraint::Length(40), // Info panel: fixed width
-        Constraint::Fill(1),    // Git log: remaining space
-    ])
-    .split(area);
+    let chunks = Layout::horizontal([Constraint::Length(40), Constraint::Fill(1)]).split(area);
 
     render_info_panel(f, app, chunks[0], selected_worktree);
     render_git_log(f, app, chunks[1], selected_worktree);
 }
 
-/// Render the info panel showing worktree metadata.
 fn render_info_panel(
     f: &mut Frame,
     app: &App,
@@ -392,16 +363,13 @@ fn render_info_panel(
 
     let mut lines: Vec<Line> = Vec::new();
 
-    // Branch
     lines.push(Line::from(vec![
         Span::styled("Branch  ", label_style),
         Span::styled(&wt.branch, text_style),
     ]));
 
-    // Git status details (base branch, ahead/behind, diff stats)
     let git_status = app.git_statuses.get(&wt.path);
     if let Some(status) = git_status {
-        // Base branch + ahead/behind
         let mut base_spans = vec![Span::styled("Base    ", label_style)];
         if !status.base_branch.is_empty() {
             base_spans.push(Span::styled(&status.base_branch, text_style));
@@ -429,7 +397,6 @@ fn render_info_panel(
         }
         lines.push(Line::from(base_spans));
 
-        // Committed diff stats
         if status.lines_added > 0 || status.lines_removed > 0 {
             let mut diff_spans = vec![Span::styled("Diff    ", label_style)];
             if status.lines_added > 0 {
@@ -451,7 +418,6 @@ fn render_info_panel(
             lines.push(Line::from(diff_spans));
         }
 
-        // Uncommitted changes
         if status.uncommitted_added > 0 || status.uncommitted_removed > 0 {
             let mut uc_spans = vec![Span::styled("        ", label_style)];
             if status.uncommitted_added > 0 {
@@ -473,7 +439,6 @@ fn render_info_panel(
             lines.push(Line::from(uc_spans));
         }
 
-        // Rebase indicator
         if status.is_rebasing {
             let git_icons = crate::nerdfont::git_icons();
             lines.push(Line::from(vec![
@@ -486,7 +451,6 @@ fn render_info_panel(
             ]));
         }
 
-        // Conflict indicator
         if status.has_conflict {
             lines.push(Line::from(vec![
                 Span::styled("        ", label_style),
@@ -498,7 +462,6 @@ fn render_info_panel(
         }
     }
 
-    // PR info
     if let Some(ref pr) = wt.pr_info {
         let pr_icons = crate::nerdfont::pr_icons();
         let (icon, color) = if pr.is_draft {
@@ -516,7 +479,6 @@ fn render_info_panel(
             Span::styled(format!("#{} ", pr.number), Style::default().fg(color)),
             Span::styled(icon, Style::default().fg(color)),
         ];
-        // Check status
         if let Some(ref checks) = pr.checks {
             use crate::github::CheckState;
             let check_icons = crate::nerdfont::check_icons();
@@ -530,9 +492,8 @@ fn render_info_panel(
         }
         lines.push(Line::from(pr_spans));
 
-        // PR title (truncated to fit)
-        let inner_width = area.width.saturating_sub(2) as usize; // border
-        let title_max = inner_width.saturating_sub(8); // label width
+        let inner_width = area.width.saturating_sub(2) as usize;
+        let title_max = inner_width.saturating_sub(8);
         let truncated_title = if pr.title.chars().count() > title_max {
             format!(
                 "{}...",
@@ -549,7 +510,6 @@ fn render_info_panel(
             Span::styled(truncated_title, Style::default().fg(color)),
         ]));
 
-        // Check detail: failing check name or pending elapsed time
         let detail_spans = super::format::format_pr_details(pr, app.spinner_frame, &app.palette);
         if !detail_spans.is_empty() {
             let mut line_spans = vec![Span::styled("        ", label_style)];
@@ -558,7 +518,6 @@ fn render_info_panel(
         }
     }
 
-    // Agent status
     if wt.agent_status.is_some() {
         let mut agent_spans = vec![Span::styled("Agent   ", label_style)];
         for (text, style) in format_agent_status_summary(
@@ -573,7 +532,6 @@ fn render_info_panel(
         lines.push(Line::from(agent_spans));
     }
 
-    // Mux window
     let mux_spans = vec![
         Span::styled("Mux     ", label_style),
         if wt.has_mux_window {
@@ -588,7 +546,6 @@ fn render_info_panel(
     f.render_widget(paragraph, area);
 }
 
-/// Render the styled git log panel.
 fn render_git_log(
     f: &mut Frame,
     app: &App,
@@ -616,7 +573,6 @@ fn render_git_log(
                             Span::styled(parts[2], msg_style),
                         ])
                     } else {
-                        // Fallback for lines that don't match format
                         Line::styled(line, msg_style)
                     }
                 })
@@ -804,10 +760,8 @@ mod tests {
 
     #[test]
     fn worktree_width_budget_scales_with_the_pane() {
-        // Narrow panes keep the historical fixed width.
         assert_eq!(worktree_width_budget(40), 25);
         assert_eq!(worktree_width_budget(50), 25);
-        // Wider panes get proportionally more, up to a ceiling.
         assert_eq!(worktree_width_budget(120), 60);
         assert_eq!(worktree_width_budget(200), 80);
         assert_eq!(worktree_width_budget(400), 80);

@@ -1,121 +1,66 @@
-//! Agent profile system for extensible agent-specific behavior.
-//!
-//! This module defines the `AgentProfile` trait and built-in profiles for
-//! known AI coding agents. Adding support for a new agent only requires
-//! implementing this trait.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::{AgentEntry, AgentEnvValue, Config};
 
-/// Describes agent-specific behaviors for command rewriting and status handling.
 pub trait AgentProfile: Send + Sync {
-    /// Canonical name used for matching (e.g., "claude", "gemini").
     fn name(&self) -> &'static str;
 
-    /// Whether this agent needs special handling for ! prefix (delay after !).
-    ///
-    /// Claude Code requires a small delay after sending `!` for it to register
-    /// as a bash command.
     fn needs_bang_delay(&self) -> bool {
         false
     }
 
-    /// Whether prompts should be delivered as bracketed paste.
     fn uses_bracketed_paste_for_input(&self) -> bool {
         false
     }
 
-    /// Whether this agent needs auto-status when launched with a prompt file.
-    ///
-    /// Agents with hooks that would normally set status need auto-status as a
     /// workaround when launched with injected prompts. This is a workaround for
-    /// Claude Code's broken UserPromptSubmit hook:
     /// <https://github.com/anthropics/claude-code/issues/17284>
     fn needs_auto_status(&self) -> bool {
         false
     }
 
-    /// CLI flag to skip interactive permission prompts when running in a sandbox.
-    ///
-    /// Returns `None` for agents that don't support this, or a flag string
-    /// like `--dangerously-skip-permissions` for agents that do.
     fn skip_permissions_flag(&self) -> Option<&'static str> {
         None
     }
 
-    /// CLI flags every launch of this agent in a workmux pane needs.
     fn launch_flags(&self) -> &'static [&'static str] {
         &[]
     }
 
-    /// Other CLI flags every sandboxed launch of this agent needs.
     fn sandbox_flags(&self) -> &'static [&'static str] {
         &[]
     }
 
-    /// Other spellings the agent accepts for `flag`, so a command that
-    /// already sets it under one of them doesn't get it twice.
     fn flag_aliases(&self, _flag: &str) -> &'static [&'static str] {
         &[]
     }
 
-    /// Format the prompt injection argument for this agent.
-    ///
-    /// Returns the CLI fragment to append (e.g., `-- "$(cat PROMPT.md)"`).
     fn prompt_argument(&self, prompt_path: &str) -> String {
         format!("-- \"$(cat {})\"", prompt_path)
     }
 
-    /// Subcommand to insert after the executable when launching.
-    ///
-    /// For agents like kiro-cli where the bare executable shows a menu
-    /// rather than starting chat, this returns the subcommand needed
-    /// (e.g., `"chat"` so that `kiro-cli` becomes `kiro-cli chat`).
-    ///
-    /// Skipped if the user already includes it in their config
-    /// (e.g., `agent: "kiro-cli chat"`).
     fn default_subcommand(&self) -> Option<&'static str> {
         None
     }
 
-    /// Default command for auto-naming branches with this agent's CLI.
-    ///
-    /// Returns a fast/cheap command string suitable for branch name generation,
-    /// or `None` if this profile has no known auto-name command.
     fn auto_name_command(&self) -> Option<&'static str> {
         None
     }
 
-    /// CLI flag to continue/resume the most recent conversation.
-    ///
-    /// Returns `None` for agents that don't support this, or a flag string
-    /// like `--continue` or `--resume` for agents that do.
     fn continue_flag(&self) -> Option<&'static str> {
         None
     }
 
-    /// The prompt that invokes skill `name` with `args` in this agent.
-    ///
-    /// Returns `None` for agents whose prompt syntax for skills workmux
-    /// does not know.
     fn skill_invocation(&self, _name: &str, _args: &str) -> Option<String> {
         None
     }
 
-    /// Environment variables this agent uses for its own authentication.
-    /// Kept by default when scrubbing codemaxxed pane environments.
     fn auth_env_vars(&self) -> &'static [&'static str] {
         &[]
     }
 }
 
-/// `prefix` + `name`, then `args` after a space.
-///
-/// With `closes_picker`, a bare invocation keeps a trailing space: those
-/// composers open a completion picker on a bare skill name, and the Enter
-/// that should submit the prompt accepts the completion instead.
 fn skill_prompt(prefix: &str, name: &str, args: &str, closes_picker: bool) -> String {
     let args = args.trim();
     if !args.is_empty() {
@@ -126,8 +71,6 @@ fn skill_prompt(prefix: &str, name: &str, args: &str, closes_picker: bool) -> St
         format!("{prefix}{name}")
     }
 }
-
-// === Built-in Profiles ===
 
 pub struct ClaudeProfile;
 
@@ -192,7 +135,6 @@ impl AgentProfile for GeminiProfile {
         Some("--resume")
     }
 
-    /// Gemini CLI registers each skill as a slash command.
     fn skill_invocation(&self, name: &str, args: &str) -> Option<String> {
         Some(skill_prompt("/", name, args, false))
     }
@@ -281,9 +223,6 @@ impl AgentProfile for OpenCodeProfile {
         Some("--continue")
     }
 
-    /// OpenCode has no prompt syntax for skills; `workmux setup --skills`
-    /// also installs each bundled skill as an OpenCode command of the same
-    /// name.
     fn skill_invocation(&self, name: &str, args: &str) -> Option<String> {
         Some(skill_prompt("/", name, args, true))
     }
@@ -308,19 +247,10 @@ impl AgentProfile for CodexProfile {
         Some("--yolo")
     }
 
-    /// `--no-daemon`: codex's shared background server runs every session's
-    /// hooks with the environment of the process that started the server,
-    /// so status hooks would report to that pane, or fail where its `PATH`
-    /// lacks workmux. In a sandbox, the server would also be out of reach
-    /// or installed into the host's codex home.
     fn launch_flags(&self) -> &'static [&'static str] {
         &["--no-daemon"]
     }
 
-    /// `--dangerously-bypass-hook-trust`: hooks run inside the sandbox like
-    /// any command the agent runs under `--yolo`, so reviewing them guards
-    /// nothing, and nobody is there to answer the review that would
-    /// otherwise hold back the status hooks.
     fn sandbox_flags(&self) -> &'static [&'static str] {
         &["--dangerously-bypass-hook-trust"]
     }
@@ -489,8 +419,6 @@ impl AgentProfile for DefaultProfile {
     }
 }
 
-// === Registry ===
-
 static PROFILES: &[&dyn AgentProfile] = &[
     &ClaudeProfile,
     &GeminiProfile,
@@ -505,19 +433,11 @@ static PROFILES: &[&dyn AgentProfile] = &[
     &GrokProfile,
 ];
 
-/// Check if a command matches a known agent profile.
-///
-/// Returns true for commands whose executable stem matches a built-in agent
-/// (claude, gemini, codex, opencode). Used for auto-detecting agent panes
-/// without requiring the `<agent>` placeholder.
 pub fn is_known_agent(command: &str) -> bool {
     let stem = extract_executable_stem(command);
     PROFILES.iter().any(|p| p.name() == stem)
 }
 
-/// Resolve an agent command to its profile.
-///
-/// Returns `DefaultProfile` if no specific profile matches.
 pub fn resolve_profile(agent_command: Option<&str>) -> &'static dyn AgentProfile {
     let Some(cmd) = agent_command else {
         return &DefaultProfile;
@@ -532,13 +452,6 @@ pub fn resolve_profile(agent_command: Option<&str>) -> &'static dyn AgentProfile
         .unwrap_or(&DefaultProfile)
 }
 
-/// Resolve an agent command to its profile without doing any I/O.
-///
-/// Unlike [`resolve_profile`], this does not call `tmux show-environment` or
-/// `which` to canonicalize bare command names, so it is safe to call from hot
-/// render paths. The trade-off is that commands invoked via a custom symlink
-/// or wrapper whose own filename does not match a known profile name will
-/// resolve to `DefaultProfile`.
 pub fn resolve_profile_for_display(agent_command: Option<&str>) -> &'static dyn AgentProfile {
     let Some(cmd) = agent_command else {
         return &DefaultProfile;
@@ -554,11 +467,6 @@ pub fn resolve_profile_for_display(agent_command: Option<&str>) -> &'static dyn 
         .unwrap_or(&DefaultProfile)
 }
 
-/// Resolve an agent profile with an optional type override.
-///
-/// First tries normal stem-based detection. If that yields `DefaultProfile`
-/// and a type override is provided, uses the override to find the profile.
-/// This allows opaque wrapper scripts to inherit agent-specific behavior.
 pub fn resolve_profile_with_type(
     agent_command: Option<&str>,
     type_override: Option<&str>,
@@ -676,9 +584,6 @@ impl AgentCommand {
         parts.join(" ")
     }
 
-    /// Prepend `fragment` unless the options (the arguments before any
-    /// `--`) already contain it, or one of `aliases`. Agents reject a flag
-    /// given twice.
     pub fn prepend_missing_args_fragment(&mut self, fragment: &str, aliases: &[&str]) {
         let Some(mut tokens) = shlex::split(fragment) else {
             return;
@@ -734,14 +639,10 @@ impl SelectedAgent {
         self.profile.name()
     }
 
-    /// Add the flags every launch in a workmux pane needs, skipping any the
-    /// command already sets.
     pub fn add_launch_flags(&mut self) {
         self.prepend_missing(self.profile.launch_flags().iter().copied());
     }
 
-    /// Add the skip-permissions flag and the other flags a sandboxed launch
-    /// needs, skipping any the command already sets.
     pub fn add_sandbox_flags(&mut self) {
         let profile = self.profile;
         self.prepend_missing(
@@ -752,9 +653,6 @@ impl SelectedAgent {
         );
     }
 
-    /// Add only the agent's skip-permissions flag (codemaxxing mode), skipping
-    /// it if already present or aliased. Returns `false` if this agent has no
-    /// skip-permissions flag.
     pub fn add_skip_permissions_flag(&mut self) -> bool {
         let Some(flag) = self.profile.skip_permissions_flag() else {
             return false;
@@ -796,26 +694,15 @@ pub fn resolve_selected_agent(config: &Config, selector: Option<&str>) -> Option
     SelectedAgent::from_raw(selector)
 }
 
-/// Extract the executable stem from a command string, looking past
-/// `env` wrappers and `VAR=value` assignments.
-///
-/// Examples:
-/// - "claude --verbose" -> "claude"
-/// - "/usr/bin/gemini" -> "gemini"
-/// - "env -u FOO claude" -> "claude"
-/// - "env VAR=value claude --flag" -> "claude"
 fn extract_executable_stem(command: &str) -> String {
     let token = find_executable_token(command);
 
-    // Resolve the path to handle symlinks and aliases
     let resolved =
         crate::config::resolve_executable_path(&token).unwrap_or_else(|| token.to_string());
 
     executable_stem(&resolved).to_string()
 }
 
-/// Find the real executable token in a command string, skipping past
-/// `env` wrappers and `VAR=value` assignments.
 pub(crate) fn find_executable_token(command: &str) -> String {
     AgentCommand::parse(command)
         .map(|command| command.program)
@@ -852,8 +739,6 @@ fn env_assignment(token: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // === Profile behavior tests ===
 
     #[test]
     fn skill_invocation_uses_each_agents_syntax() {
@@ -1198,8 +1083,6 @@ mod tests {
         assert_eq!(profile.continue_flag(), None);
     }
 
-    // === resolve_profile tests ===
-
     #[test]
     fn test_resolve_profile_none() {
         let profile = resolve_profile(None);
@@ -1284,8 +1167,6 @@ mod tests {
         assert_eq!(profile.name(), "default");
     }
 
-    // === is_known_agent tests ===
-
     #[test]
     fn test_is_known_agent_bare_names() {
         assert!(is_known_agent("claude"));
@@ -1314,8 +1195,6 @@ mod tests {
         assert!(!is_known_agent("clear"));
         assert!(!is_known_agent("unknown-agent"));
     }
-
-    // === find_executable_token tests ===
 
     #[test]
     fn test_find_executable_token_simple() {
@@ -1355,11 +1234,8 @@ mod tests {
 
     #[test]
     fn test_find_executable_token_env_only() {
-        // env with no real executable falls back to "env"
         assert_eq!(find_executable_token("env -u FOO"), "env");
     }
-
-    // === env-wrapped resolve_profile tests ===
 
     #[test]
     fn test_resolve_profile_env_wrapped_claude() {
@@ -1381,8 +1257,6 @@ mod tests {
         assert_eq!(profile.name(), "claude");
     }
 
-    // === env-wrapped is_known_agent tests ===
-
     #[test]
     fn test_is_known_agent_env_wrapped() {
         assert!(is_known_agent("env -u FOO claude"));
@@ -1398,18 +1272,14 @@ mod tests {
         assert!(!is_known_agent("env FOO=bar npm run dev"));
     }
 
-    // === resolve_profile_with_type tests ===
-
     #[test]
     fn test_type_override_for_wrapper_script() {
-        // Wrapper script stem doesn't match any profile
         let profile = resolve_profile_with_type(Some("/path/to/smart-picker"), Some("claude"));
         assert_eq!(profile.name(), "claude");
     }
 
     #[test]
     fn test_type_override_ignored_when_stem_matches() {
-        // codex stem matches CodexProfile, type override should be ignored
         let profile = resolve_profile_with_type(Some("codex --yolo"), Some("gemini"));
         assert_eq!(profile.name(), "codex");
     }

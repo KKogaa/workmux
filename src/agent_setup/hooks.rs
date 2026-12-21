@@ -1,9 +1,3 @@
-//! Shared JSON hook utilities for agent status tracking setup.
-//!
-//! Agents like Claude Code, Codex, and Gemini all use the same pattern:
-//! hooks are stored as JSON objects under a "hooks" key, with workmux
-//! commands in the "command" fields. This module provides shared helpers.
-
 use anyhow::{Context, Result};
 use serde_json::Value;
 
@@ -11,7 +5,6 @@ fn is_workmux_hook_command(command: &str) -> bool {
     command.contains("workmux set-window-status") || command.contains("workmux register-agent")
 }
 
-/// Check if a parsed JSON value contains any workmux status hooks.
 pub fn has_workmux_hooks(settings: &Value) -> bool {
     let Some(hooks) = settings.get("hooks").and_then(|v| v.as_object()) else {
         return false;
@@ -36,11 +29,6 @@ pub fn has_workmux_hooks(settings: &Value) -> bool {
     false
 }
 
-/// Remove workmux hook commands from `settings` in place.
-///
-/// Removes individual hook entries whose command contains
-/// `workmux set-window-status`, then cleans up empty groups
-/// and events. Returns true if anything was removed.
 pub fn remove_workmux_hooks(settings: &mut Value) -> bool {
     let Some(hooks) = settings.get_mut("hooks").and_then(|v| v.as_object_mut()) else {
         return false;
@@ -54,7 +42,6 @@ pub fn remove_workmux_hooks(settings: &mut Value) -> bool {
             continue;
         };
 
-        // For each group, remove only workmux hooks from its inner hooks array
         for group in groups_arr.iter_mut() {
             if let Some(hooks_list) = group.get_mut("hooks").and_then(|h| h.as_array_mut()) {
                 let len_before = hooks_list.len();
@@ -69,7 +56,6 @@ pub fn remove_workmux_hooks(settings: &mut Value) -> bool {
             }
         }
 
-        // Remove groups that now have empty hooks arrays
         groups_arr.retain(|group| {
             group
                 .get("hooks")
@@ -89,7 +75,6 @@ pub fn remove_workmux_hooks(settings: &mut Value) -> bool {
     modified
 }
 
-/// Remove workmux-status plugin entries from enabledPlugins.
 pub fn remove_workmux_plugins(settings: &mut Value) -> bool {
     let Some(plugins) = settings
         .get_mut("enabledPlugins")
@@ -109,8 +94,6 @@ pub fn remove_workmux_plugins(settings: &mut Value) -> bool {
     modified
 }
 
-/// Remove empty wrapper objects from the JSON tree.
-/// E.g., if "hooks" is now an empty object, remove the "hooks" key.
 pub fn remove_empty_hooks_wrapper(settings: &mut Value) -> bool {
     let root = settings.as_object_mut().map(|o| {
         let mut modified = false;
@@ -150,7 +133,6 @@ fn groups_have_hook(groups: &[Value], required_group: &Value, required_hook: &Va
     })
 }
 
-/// Check whether every required hook command is present in the same event and matcher scope.
 pub fn has_required_hook_commands(config_root: &Value, required_hooks: &Value) -> bool {
     let Some(installed_events) = config_root.get("hooks").and_then(Value::as_object) else {
         return false;
@@ -180,11 +162,6 @@ pub fn has_required_hook_commands(config_root: &Value, required_hooks: &Value) -
     })
 }
 
-/// Merge only missing hook commands into their event and matcher scope.
-///
-/// Existing groups and user hooks remain unchanged. A required command already
-/// present in a group with the same matcher is not added again, even when that
-/// group also contains user hooks.
 pub fn merge_missing_hook_commands(config_root: &mut Value, hooks_to_add: &Value) -> Result<()> {
     let config_obj = config_root
         .as_object_mut()
@@ -237,17 +214,6 @@ pub fn merge_missing_hook_commands(config_root: &mut Value, hooks_to_add: &Value
     Ok(())
 }
 
-/// Merge hook groups into a config root, deduplicating by value equality.
-///
-/// `config_root` is the parsed JSON settings file (must be an object).
-/// `hooks_to_add` is the hooks map from the embedded config file
-/// (e.g. `{"Stop": [{"hooks": [...]}]}`).
-///
-/// Ensures a "hooks" key exists in config_root, then for each event in
-/// hooks_to_add: if the event already exists in config, merges groups
-/// avoiding duplicates by serde_json::Value equality; otherwise inserts
-/// the new groups. Skips incoming hook_groups that are not arrays.
-/// Errors if an existing hooks.<event> value is not an array.
 pub fn merge_hook_groups(config_root: &mut Value, hooks_to_add: &Value) -> Result<()> {
     let config_obj = config_root
         .as_object_mut()
@@ -349,7 +315,6 @@ mod tests {
         assert!(remove_workmux_plugins(&mut settings));
         remove_empty_hooks_wrapper(&mut settings);
 
-        // Workmux hook group removed, non-workmux group preserved
         let stop = settings["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop.len(), 1);
         assert!(
@@ -359,7 +324,6 @@ mod tests {
                 .contains("Glass")
         );
 
-        // Workmux plugin removed, other plugin preserved
         assert!(
             settings["enabledPlugins"]
                 .as_object()
@@ -401,7 +365,6 @@ mod tests {
 
         assert!(remove_workmux_hooks(&mut settings));
         remove_empty_hooks_wrapper(&mut settings);
-        // Empty hooks object should be removed
         assert!(settings.get("hooks").is_none());
     }
 
@@ -421,7 +384,6 @@ mod tests {
 
         assert!(remove_workmux_hooks(&mut settings));
 
-        // The group should still exist with non-workmux hooks preserved
         let stop = settings["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop.len(), 1);
         let hooks = stop[0]["hooks"].as_array().unwrap();
@@ -440,7 +402,6 @@ mod tests {
             }
         });
         assert!(remove_workmux_hooks(&mut settings));
-        // Second call should return false (nothing to remove)
         assert!(!remove_workmux_hooks(&mut settings));
     }
 
@@ -687,7 +648,6 @@ mod tests {
             "InvalidEvent": "not an array"
         });
         merge_hook_groups(&mut config, &hooks_to_add).unwrap();
-        // InvalidEvent should be silently skipped, Stop should be merged
         assert!(config["hooks"].as_object().unwrap().contains_key("Stop"));
         assert!(
             !config["hooks"]

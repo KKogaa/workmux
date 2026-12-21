@@ -1,21 +1,14 @@
-//! Parse and reformat limactl logrus-style log lines for clean display.
-
 use console::strip_ansi_codes;
 use regex::Regex;
 use std::sync::LazyLock;
 use std::time::Instant;
 
-/// Regex to parse logrus text format: time="..." level=... msg="..."
-/// Captures: 1=level, 2=msg (with escaped quotes inside)
 static LOGRUS_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^time="[^"]*"\s+level=(\w+)\s+msg="((?:[^"\\]|\\.)*)""#).unwrap()
 });
 
-/// Info-level messages containing these substrings are filtered out entirely.
-/// Warning/error messages are never filtered.
 const FILTERED_SUBSTRINGS: &[&str] = &["Terminal is not available", "Not forwarding TCP"];
 
-/// Format elapsed time since `start` as `[MM:SS]`.
 fn format_elapsed(start: &Instant) -> String {
     let elapsed = start.elapsed().as_secs();
     let minutes = elapsed / 60;
@@ -23,12 +16,7 @@ fn format_elapsed(start: &Instant) -> String {
     format!("[{:02}:{:02}]", minutes, seconds)
 }
 
-/// Clean a non-logrus line by stripping ANSI escapes and handling carriage returns.
-///
-/// Installers (e.g. Claude Code) use `\r` to overwrite lines for progress display.
-/// We take the last `\r`-delimited segment to get the final state of the line.
 fn clean_raw_line(line: &str, start: &Instant) -> Option<String> {
-    // Take the last \r-delimited segment (the final "frame" of a progress update)
     let last_segment = line.rsplit('\r').next().unwrap_or(line);
     let stripped = strip_ansi_codes(last_segment);
     let trimmed = stripped.trim();
@@ -38,21 +26,14 @@ fn clean_raw_line(line: &str, start: &Instant) -> Option<String> {
     Some(format!("  {} {}", format_elapsed(start), trimmed))
 }
 
-/// Format a limactl logrus log line into a clean display string.
-///
-/// Returns `None` if the line should be filtered out.
-/// Returns `Some(formatted)` with the clean message.
-/// Lines that don't match logrus format are cleaned of ANSI escapes and passed through.
 pub fn format_lima_log_line(line: &str, start: &Instant) -> Option<String> {
     let Some(caps) = LOGRUS_RE.captures(line) else {
-        // Not a logrus line -- strip ANSI escapes and \r artifacts
         return clean_raw_line(line, start);
     };
 
     let level = &caps[1];
     let msg = caps[2].replace("\\\"", "\"");
 
-    // Only filter noisy messages at low severity levels
     let is_low_severity = matches!(level, "info" | "debug" | "trace");
     if is_low_severity && FILTERED_SUBSTRINGS.iter().any(|p| msg.contains(p)) {
         return None;
@@ -122,7 +103,6 @@ mod tests {
     #[test]
     fn test_warning_with_noisy_substring_not_filtered() {
         let start = Instant::now();
-        // Warnings should never be filtered, even if they match a noisy substring
         let line = r#"time="2026-02-06T07:30:37+02:00" level=warning msg="Not forwarding TCP due to critical issue""#;
         assert_eq!(
             format_lima_log_line(line, &start),
@@ -161,7 +141,6 @@ mod tests {
     #[test]
     fn test_carriage_return_takes_last_segment() {
         let start = Instant::now();
-        // Simulates progress bar: first segment is old, last is current
         let line = "old progress 50%\rnew progress 100%";
         assert_eq!(
             format_lima_log_line(line, &start),
@@ -188,7 +167,6 @@ mod tests {
 
     #[test]
     fn test_format_elapsed() {
-        // Test the format_elapsed helper with a known elapsed time
         let start = Instant::now();
         let result = format_elapsed(&start);
         assert_eq!(result, "[00:00]");

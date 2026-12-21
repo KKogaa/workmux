@@ -1,6 +1,3 @@
-//! One foreman cycle: ask the policy command what to do and enforce its answer.
-//! The JSON contract (v1) is documented in docs/src/content/docs/reference/commands/foreman.md.
-
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, Write};
@@ -74,19 +71,15 @@ pub struct Idle {
     pub loop_id: Option<String>,
 }
 
-/// What a cycle needs from the terminal multiplexer.
 pub trait Host {
     fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState>;
-    /// Foreman no longer tracks `orchestrator`: nothing would see it end.
     fn release(&self, orchestrator: &InFlight);
     fn server_started_at(&self) -> Result<i64>;
     fn running(&self) -> Result<Vec<Running>>;
     fn max_orchestrators(&self) -> Result<usize>;
     fn idle(&self, secs: u64) -> Result<Vec<Idle>>;
     fn prune_after(&self) -> Option<u64>;
-    /// Give the orchestrator in `pane_id` the id its workers know it by.
     fn relink(&self, pane_id: &str, orchestrator_id: &str) -> Result<()>;
-    /// Start a codemaxxed orchestrator that begins with the prompt in `prompt_file`.
     fn dispatch(
         &self,
         cycle: u64,
@@ -96,7 +89,6 @@ pub trait Host {
         orchestrator_id: Option<&str>,
         spec: &OrchestratorSpec,
     ) -> Result<Launched>;
-    /// Close the loop's orchestrator of `orchestrator` if it still runs; its workers keep running.
     fn close(&self, orchestrator: &InFlight, loop_id: &str) -> Result<()>;
     fn capture(&self, orchestrator: &InFlight) -> Result<Option<String>>;
 }
@@ -239,7 +231,6 @@ impl Host for MuxHost {
         }
         selection.codemaxxing = true;
         let wanted = format!("{}-foreman-{cycle}", config.orchestrator.window_name());
-        // A window just opened still runs a shell, so it is taken without counting as running.
         let taken: Vec<_> = mux
             .get_all_live_pane_info()?
             .into_iter()
@@ -501,7 +492,6 @@ impl Policy {
         Self { command, timeout }
     }
 
-    /// `None` when `cancelled` turned true while the command ran.
     fn ask(
         &self,
         repo: &Path,
@@ -527,7 +517,6 @@ impl Policy {
         let mut stdin = tempfile::tempfile()?;
         stdin.write_all(input)?;
         stdin.rewind()?;
-        // Files, not pipes: a grandchild holding a pipe open would outlive the timeout.
         let mut stdout = tempfile::tempfile()?;
         let mut stderr = tempfile::tempfile()?;
         let mut child = Command::new("sh")
@@ -550,7 +539,6 @@ impl Policy {
         .find_map(Result::transpose)
         .context("the policy wait ended early")??;
         let Some(status) = ended else {
-            // The group may already be gone; either way the child is reaped below.
             let _ = killpg(group, Signal::SIGKILL);
             child.wait()?;
             if cancelled() {
@@ -572,7 +560,6 @@ impl Policy {
     }
 }
 
-/// The last lines of stderr, as a suffix for a log reason.
 pub(crate) fn tail(stderr: &mut File) -> Result<String> {
     let length = stderr.metadata()?.len();
     stderr.seek(std::io::SeekFrom::Start(
@@ -602,8 +589,6 @@ pub struct Cycle<'a> {
 }
 
 impl Cycle<'_> {
-    /// Run the cycle `record` was just advanced to and return the time until the next one.
-    /// The record lock is not held while the policy runs.
     pub fn run(&self, store: &Store, record: &Record) -> Result<Duration> {
         let interval = Duration::from_secs(record.config.cycle_interval_secs);
         let (input, captures) = match self.input(record) {
@@ -646,7 +631,6 @@ impl Cycle<'_> {
         }
     }
 
-    /// Change the reloaded record, unless foreman was stopped in the meantime.
     fn enforce<T>(
         &self,
         store: &Store,
@@ -768,7 +752,6 @@ impl Cycle<'_> {
             Verdict::PauseUntil { until } => {
                 let logged = format!("until {until}: {reason}");
                 let pause = PolicyPause { until, reason };
-                // A time already past would make every boundary due; wait the interval.
                 record.paused_until = Some(pause).filter(sleeping);
                 log(store, record, Action::PauseUntil, None, &logged)
             }
@@ -835,7 +818,6 @@ impl Cycle<'_> {
         }
     }
 
-    /// An orchestrator whose turn goes on is left to finish; a later report closes it.
     fn park_gated(&self, store: &Store, record: &mut Record, outcomes: &[Outcome]) -> Result<()> {
         for outcome in outcomes {
             if !matches!(outcome.result, OutcomeResult::Gated) {
@@ -895,7 +877,6 @@ impl Cycle<'_> {
             return Ok(Some((Action::WouldDispatch, String::new())));
         }
         let running = self.host.running()?;
-        // Just launched ones still run a shell, so `running` does not list them yet.
         let starting = record
             .in_flight
             .iter()
@@ -919,7 +900,6 @@ impl Cycle<'_> {
         reason: &str,
         spec: &OrchestratorSpec,
     ) -> Result<()> {
-        // Recorded before the launch, so a crash in between cannot dispatch the item twice.
         let prompt_file = write_prompt(store, record.cycle, prompt);
         record.in_flight.push(InFlight {
             item: item.clone(),
@@ -972,7 +952,6 @@ fn is_in_flight(record: &Record, window: &str, loop_id: Option<&str>) -> bool {
         && record.in_flight.iter().any(|f| f.window == window)
 }
 
-/// Whether the orchestrator in `window` holds one of the loop's slots.
 pub fn is_owned(record: &Record, window: &str, loop_id: Option<&str>) -> bool {
     loop_id == Some(record.loop_id.as_str()) || is_in_flight(record, window, loop_id)
 }
@@ -1025,7 +1004,6 @@ fn log_outcomes(
         .collect()
 }
 
-/// Log the failure, pausing foreman at the third in a row. Returns the count.
 fn policy_error(store: &Store, record: &mut Record, error: &anyhow::Error) -> Result<u32> {
     record.policy_errors += 1;
     let errors = record.policy_errors;
@@ -1045,7 +1023,6 @@ fn policy_error(store: &Store, record: &mut Record, error: &anyhow::Error) -> Re
         let reason = format!("{errors} policy errors in a row");
         log(store, record, Action::Paused, None, &reason)?;
     }
-    // Paused now: `resume` should not be followed by a backed-off wait.
     Ok(0)
 }
 
@@ -1075,7 +1052,6 @@ pub fn log_outside_window_once(
     log(store, record, Action::OutsideWindow, None, &reason)
 }
 
-/// Whether the policy asked foreman to sleep past this moment.
 pub fn sleeping(pause: &PolicyPause) -> bool {
     OffsetDateTime::parse(&pause.until, &Rfc3339)
         .is_ok_and(|until| OffsetDateTime::now_utc() < until)

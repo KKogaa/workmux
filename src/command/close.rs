@@ -25,9 +25,6 @@ pub fn run(name: Option<&str>) -> Result<()> {
     let mux = create_backend(detect_backend());
     let prefix = config.window_prefix();
 
-    // Resolve the handle first. When the user passes a branch name that differs
-    // from the worktree directory name, find_worktree resolves through both handle
-    // and branch lookups, then we extract the true handle from the path basename.
     let (resolved_handle, worktree_path) = match name {
         Some(n) => {
             let (path, _branch) = git::find_worktree(n).map_err(|_| {
@@ -57,7 +54,6 @@ pub fn run(name: Option<&str>) -> Result<()> {
         ));
     }
 
-    // Determine if this worktree was created as a session or window
     let mode = git::get_worktree_mode(&resolved_handle);
     let target_name = if mode == crate::config::MuxMode::Session {
         git::get_worktree_target_session(&resolved_handle)
@@ -71,11 +67,8 @@ pub fn run(name: Option<&str>) -> Result<()> {
         None
     };
 
-    // When no name is provided, prefer the current window/session name
-    // This handles duplicate windows/sessions (e.g., wm:feature-2) correctly
     let (mut full_target_name, mut is_current_target) = match name {
         Some(_) => {
-            // Explicit name provided - worktree already validated above
             let target = MuxHandle::new(mux.as_ref(), mode, prefix, &target_name);
             let full = target.full_name();
             let current = target.current_name()?;
@@ -90,19 +83,15 @@ pub fn run(name: Option<&str>) -> Result<()> {
             (full, is_current)
         }
         None => {
-            // No name provided - check if we're in a workmux window/session
             let target = MuxHandle::new(mux.as_ref(), mode, prefix, &target_name);
             let current_name = target.current_name()?;
             if let Some(current) = current_name {
                 if current.starts_with(prefix) {
-                    // We're in a workmux target, use it directly
                     (current.clone(), true)
                 } else {
-                    // Not in a workmux target, fall back to resolved handle
                     (target.full_name(), false)
                 }
             } else {
-                // Not in multiplexer, use resolved handle
                 (target.full_name(), false)
             }
         }
@@ -186,7 +175,6 @@ pub fn run(name: Option<&str>) -> Result<()> {
         ));
     }
 
-    // Stop any running containers for this worktree before killing the target.
     sandbox::stop_containers_for_handle(&resolved_handle);
     crate::costs::record_run_end_best_effort(&worktree_path, None);
 
@@ -257,10 +245,6 @@ fn run_via_rpc_impl(name: &str, client: &mut crate::sandbox::rpc::RpcClient) -> 
     }
 }
 
-/// The remote workspace whose window the command runs in. Its panes run
-/// in the laptop's checkout, so the directory does not name it, and a
-/// local worktree of another project can have the same window name. Each
-/// relay pane is registered with the workspace it relays.
 fn current_remote_window() -> Option<crate::remote::cache::WorkspaceRecord> {
     let records = crate::remote::cache::all();
     if records.is_empty() {

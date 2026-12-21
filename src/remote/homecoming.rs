@@ -1,17 +1,3 @@
-//! Bringing a remote workspace's work to the laptop.
-//!
-//! `workmux merge <remote-handle>` and `workmux remote pull` export the
-//! workspace on the node, fetch the snapshot and rebuild it as a local
-//! worktree at the handle's usual path (see [`crate::remote::git`]). Merge
-//! then runs the local merge on that copy; pull makes it the agent's new
-//! home. The record's [`Homecoming`] stage makes each step resumable: once
-//! the work lands, the stage only asks for the remote workspace to be
-//! removed, so a retry never merges again. The node removes the workspace
-//! only while it still matches the snapshot that was brought home.
-//!
-//! `workmux rebase` goes the other way: the laptop's base branch goes to the
-//! node, which rebases the workspace onto it.
-
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -37,7 +23,6 @@ pub struct MergeOptions<'a> {
     pub no_hooks: bool,
     pub notification: bool,
     pub noninteractive: bool,
-    /// Told each stage of a merge that runs for a remote requester.
     pub progress: Option<&'a dyn Fn(&str)>,
 }
 
@@ -49,14 +34,11 @@ impl MergeOptions<'_> {
     }
 }
 
-/// What became of a remote workspace whose work came home.
 enum Removal {
     Removed,
-    /// The workspace changed after the export and was kept.
     Diverged(String),
 }
 
-/// `workmux merge` of a remote workspace.
 pub fn merge(
     context: &WorkflowContext,
     record: WorkspaceRecord,
@@ -207,7 +189,6 @@ fn merge_inner(
     }
 
     options.stage("Merged; removing the workspace…");
-    // The checkpoint that keeps a retry from merging again.
     record.homecoming = Some(Homecoming::Merged {
         snapshot: snapshot.clone(),
     });
@@ -239,9 +220,6 @@ fn merge_inner(
     local.map(|_| ())
 }
 
-/// `workmux remote pull`: make a local worktree the workspace's home. The
-/// remote agent stops, its work becomes a local worktree with a window,
-/// and the remote workspace goes.
 pub fn pull(context: &WorkflowContext, mut record: WorkspaceRecord, run_hooks: bool) -> Result<()> {
     let spec = RemoteSpec::resolve(&context.config, &record.remote)?;
     match record.homecoming.clone() {
@@ -302,7 +280,6 @@ pub fn pull(context: &WorkflowContext, mut record: WorkspaceRecord, run_hooks: b
     report_pull(&node, record, &export.snapshot)
 }
 
-/// Open the pulled worktree's window unless it is open.
 fn open_local(context: &WorkflowContext, record: &WorkspaceRecord) -> Result<()> {
     let mut options = SetupOptions::new(false, false, true);
     options.mode = context.config.mode();
@@ -332,8 +309,6 @@ fn report_pull(node: &Node, mut record: WorkspaceRecord, snapshot: &Snapshot) ->
     }
 }
 
-/// `workmux rebase` of a remote workspace: rebase its branch on the node
-/// onto the laptop's base branch, as a local rebase would.
 pub fn rebase(config: &crate::config::Config, mut record: WorkspaceRecord) -> Result<()> {
     match record.homecoming {
         Some(Homecoming::Merged { .. }) => bail!(
@@ -394,7 +369,6 @@ pub fn rebase(config: &crate::config::Config, mut record: WorkspaceRecord) -> Re
     Ok(())
 }
 
-/// The identity git commits as in `repo`.
 fn committer(repo: &Path) -> Option<protocol::Committer> {
     let ident = git::run(repo, &["var", "GIT_COMMITTER_IDENT"]).ok()?;
     let (name, rest) = ident.split_once(" <")?;
@@ -405,7 +379,6 @@ fn committer(repo: &Path) -> Option<protocol::Committer> {
     })
 }
 
-/// Remove the remote workspace of merged `record` and say how it went.
 fn report_removal(
     node: &Node,
     mut record: WorkspaceRecord,
@@ -434,15 +407,12 @@ fn report_removal(
     }
 }
 
-/// The message of the node's refusal behind `err`.
 pub(super) fn node_message(err: &anyhow::Error) -> String {
     err.downcast_ref::<protocol::NodeError>()
         .map(|err| err.message.clone())
         .unwrap_or_else(|| format!("{err:#}"))
 }
 
-/// `workmux remove` of a workspace whose work came home: remove the remote
-/// workspace if it still holds only that work.
 pub(super) fn finish_cleanup(node: &Node, record: WorkspaceRecord) -> Result<()> {
     match record.homecoming.clone() {
         Some(Homecoming::Pulled { snapshot }) => report_pull(node, record, &snapshot),
@@ -451,16 +421,12 @@ pub(super) fn finish_cleanup(node: &Node, record: WorkspaceRecord) -> Result<()>
     }
 }
 
-/// Connect to finish `record`'s pending cleanup, and the others on its
-/// remote.
 pub(super) fn connect_for_cleanup(spec: &RemoteSpec, record: &WorkspaceRecord) -> Result<Node> {
     let node = Node::connect(spec).map_err(|err| pending(record, err))?;
     finish_pending(&node, &record.ws_id);
     Ok(node)
 }
 
-/// The error of `record`'s cleanup left pending by `err`: one line with the
-/// cause and what finishes it. The whole error goes to the debug log.
 fn pending(record: &WorkspaceRecord, err: anyhow::Error) -> anyhow::Error {
     tracing::debug!(handle = %record.handle, "remote cleanup pending: {err:?}");
     let (done, retry) = match record.homecoming {
@@ -482,9 +448,6 @@ fn pending(record: &WorkspaceRecord, err: anyhow::Error) -> anyhow::Error {
     )
 }
 
-/// Remove the remote workspace if it still matches `snapshot`. The record
-/// goes once the node acknowledges; a diverged workspace stays, with its
-/// record back to normal.
 fn remove_remote(
     node: &Node,
     record: &mut WorkspaceRecord,
@@ -518,13 +481,10 @@ fn remove_remote(
     }
 }
 
-/// Finish the remote cleanups an earlier merge or pull left pending on
-/// `node`'s remote, except for workspace `skip`. Quiet unless one ends.
 pub fn finish_pending(node: &Node, skip: &str) {
     finish_pending_except(node, |id| id == skip);
 }
 
-/// Retry unrelated pending records while explicit batch targets are handled by their caller.
 pub(super) fn finish_pending_except(node: &Node, skip: impl Fn(&str) -> bool) {
     for mut record in cache::all() {
         if record.remote != node.spec.name || skip(&record.ws_id) {
@@ -569,9 +529,6 @@ pub(super) fn export(
     Ok(export)
 }
 
-/// Rebuild `export` as a headless local worktree at the handle's path, the
-/// local branch at its head. Records the `Hydrating` stage before anything
-/// is created. Returns whether the local branch was created.
 fn hydrate(
     context: &WorkflowContext,
     node: &Node,
@@ -653,7 +610,6 @@ fn hydrate(
         false,
     )
     .context("Failed to create the local worktree")?;
-    // A branch that existed before the workspace keeps the base it has.
     if let Some(base) = record.base_label_branch() {
         let _lock = crate::git::GitConfigLock::acquire(&context.git_common_dir)?;
         crate::git::set_branch_base_in(&record.branch, base, Some(&context.execution_dir))?;
@@ -662,8 +618,6 @@ fn hydrate(
     Ok(tip.is_none())
 }
 
-/// Make the files and index of the copy at `path` those of `snapshot`,
-/// whose trees [`Node::fetch_export`] brought over.
 fn apply(path: &Path, snapshot: &Snapshot) -> Result<()> {
     git::run(path, &["read-tree", "--reset", "-u", &snapshot.worktree])?;
     git::run(path, &["read-tree", &snapshot.index])?;
@@ -673,8 +627,6 @@ fn apply(path: &Path, snapshot: &Snapshot) -> Result<()> {
     Ok(())
 }
 
-/// The usual setup of a new worktree, then the export again, so the node's
-/// files win over anything the setup wrote.
 fn provision_copy(
     context: &WorkflowContext,
     record: &WorkspaceRecord,
@@ -702,9 +654,6 @@ fn provision_copy(
     apply(copy, snapshot)
 }
 
-/// The checks the local merge makes before it starts, which it skips when
-/// told to keep the worktree. `resumed`: the copy is the user's, from an
-/// earlier conflict.
 fn check_copy(record: &WorkspaceRecord, options: &MergeOptions, resumed: bool) -> Result<()> {
     let copy = &record.local_path;
     if options.noninteractive
@@ -752,8 +701,6 @@ fn check_copy(record: &WorkspaceRecord, options: &MergeOptions, resumed: bool) -
     )
 }
 
-/// After a `--keep` merge, move the remote branch to the merged local one
-/// (a staged-change commit, a rebase), as a kept local worktree would be.
 fn keep_branch_in_sync(
     context: &WorkflowContext,
     node: Result<Node>,
@@ -804,8 +751,6 @@ fn keep_branch_in_sync(
     }
 }
 
-/// Remove the local copy (and the local branch if hydrating created it)
-/// and clear the stage.
 fn discard_copy(
     context: &WorkflowContext,
     record: &mut WorkspaceRecord,
@@ -839,7 +784,6 @@ fn discard_copy(
     record.save()
 }
 
-/// Drop the refs a fetch left in the local repository.
 pub(super) fn forget_fetched(record: &WorkspaceRecord) {
     for part in ["index", "worktree"] {
         let name = format!("refs/workmux/remote/{}/{part}", record.ws_id);

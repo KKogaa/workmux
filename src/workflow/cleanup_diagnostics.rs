@@ -1,5 +1,3 @@
-//! Bounded, metadata-only evidence captured after recursive deletion fails.
-
 use std::collections::VecDeque;
 use std::fmt::Write;
 use std::path::Path;
@@ -9,8 +7,6 @@ const MAX_ENTRIES: usize = 128;
 const MAX_DEPTH: usize = 6;
 const MAX_BYTES: usize = 24 * 1024;
 
-/// Snapshot remaining entries without retrying deletion or reading file contents.
-/// This is a post-failure observation, not the location of the failed syscall.
 pub(super) fn remaining_entries(root: &Path) -> String {
     let mut output = String::from(
         "post-failure snapshot (not the failing syscall path; entries may change concurrently):",

@@ -1,5 +1,3 @@
-//! Read-only checks for agent executables on the remote user's login PATH.
-
 use std::time::Duration;
 
 use anyhow::{Result, bail, ensure};
@@ -8,8 +6,6 @@ use super::RemoteSpec;
 use super::transport::{Input, Transport};
 use crate::shell::shell_quote;
 
-/// Probe without installing the node or creating workspace state. Only the
-/// presence of each executable is returned, never the login environment.
 pub fn available(transport: &Transport, programs: &[String]) -> Result<Vec<bool>> {
     if programs.is_empty() {
         return Ok(Vec::new());

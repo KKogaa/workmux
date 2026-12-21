@@ -1,16 +1,3 @@
-//! What the laptop knows about the agents on each remote.
-//!
-//! One process per remote at a time runs `node watch` as a stream over the
-//! shared connection and keeps `remote/<name>/observed.v<N>.json` current;
-//! it holds `remote/<name>/observer.v<N>.lock` while doing so. Relays, views
-//! and commands read the file, so the remote carries one stream however
-//! many panes and views look at it.
-//!
-//! `N` is [`GENERATION`], the format of the file. Dashboards, sidebars and
-//! relays run for days, so an older build may still be observing when a
-//! newer one starts; each generation elects its own observer and keeps its
-//! own file, and no build reads what another generation writes as current.
-
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
@@ -30,36 +17,23 @@ use super::node::observe::{ObservedPane, ObservedWorkspace, Snapshot, WatchFrame
 use super::protocol::{self, ErrorEnvelope};
 use crate::config::Config;
 
-/// A remote that sent nothing for this long is disconnected.
 pub const STALE_AFTER: Duration = Duration::from_secs(15);
-/// How often a process waiting for another's observer tries to take over.
 const TAKEOVER_INTERVAL: Duration = Duration::from_secs(3);
-/// Format of the observation file and scope of the observer election. Bump
-/// it whenever [`Observation`] or anything it contains changes shape, so
-/// builds that disagree never share a file (`format_is_pinned` checks).
 const GENERATION: u32 = 4;
 
-/// Contents of `observed.v<N>.json`. Node timestamps in `workspaces` are raw;
-/// [`Observation::local_ts`] moves them to the laptop clock.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Observation {
-    /// Whether the observer's stream was live when it last wrote.
     #[serde(default)]
     pub connected: bool,
-    /// When the node last answered (laptop clock).
     #[serde(default)]
     pub last_seen: Option<u64>,
-    /// Laptop clock minus node clock, in seconds.
     #[serde(default)]
     pub skew: i64,
-    /// The last snapshot the node sent; kept while disconnected.
     #[serde(default)]
     pub workspaces: Vec<ObservedWorkspace>,
 }
 
 impl Observation {
-    /// Connected iff the stream was live and answered recently, so a dead
-    /// observer reads as disconnected.
     pub fn is_connected(&self, now: u64) -> bool {
         self.connected
             && self
@@ -67,20 +41,16 @@ impl Observation {
                 .is_some_and(|seen| now.saturating_sub(seen) <= STALE_AFTER.as_secs())
     }
 
-    /// Execution `ex_id` of `ws_id`; an observation of another execution of
-    /// the workspace says nothing about this one.
     pub fn execution(&self, ws_id: &str, ex_id: &str) -> Option<&ObservedWorkspace> {
         self.workspaces
             .iter()
             .find(|ws| ws.ws_id == ws_id && ws.ex_id == ex_id)
     }
 
-    /// The current execution of `record`, as observed.
     pub fn of(&self, record: &WorkspaceRecord) -> Option<&ObservedWorkspace> {
         self.execution(&record.ws_id, &record.execution.as_ref()?.ex_id)
     }
 
-    /// Pane `index` of execution `ex_id` of `ws_id`.
     pub fn pane(&self, ws_id: &str, ex_id: &str, index: usize) -> Option<&ObservedPane> {
         self.execution(ws_id, ex_id)?
             .panes
@@ -88,12 +58,10 @@ impl Observation {
             .find(|pane| pane.index == index)
     }
 
-    /// A node timestamp on the laptop clock.
     pub fn local_ts(&self, node_ts: u64) -> u64 {
         node_ts.saturating_add_signed(self.skew)
     }
 
-    /// Fold one frame of the stream in, at laptop time `now`.
     fn apply(&mut self, frame: WatchFrame, now: u64) {
         match frame {
             WatchFrame::Snapshot(Snapshot {
@@ -119,14 +87,10 @@ fn path(name: &str) -> Result<PathBuf> {
     Ok(super::cache::remote_dir(name)?.join(format!("observed.v{GENERATION}.json")))
 }
 
-/// The file the first generation wrote.
 fn legacy_path(name: &str) -> Result<PathBuf> {
     Ok(super::cache::remote_dir(name)?.join("observed.json"))
 }
 
-/// The last observation of remote `name`, if any was ever written. Before
-/// this generation first wrote one, the first generation's last snapshot
-/// stands in, as of when it was seen and never as connected.
 pub fn load(name: &str) -> Option<Observation> {
     let parse = |bytes: Vec<u8>| {
         serde_json::from_slice::<Observation>(&bytes)
@@ -143,7 +107,6 @@ pub fn load(name: &str) -> Option<Observation> {
     }
 }
 
-/// The observation of remote `name` while it is connected.
 pub fn load_connected(name: &str) -> Option<Observation> {
     load(name).filter(|observation| observation.is_connected(now()))
 }
@@ -155,9 +118,6 @@ fn save(name: &str, observation: &Observation) -> Result<()> {
     crate::util::write_atomic(&path, &serde_json::to_vec(observation)?)
 }
 
-/// Keep the observations of `names` current from background threads of
-/// this process, for as long as it runs. Remotes this process already
-/// observes, and names not in `config`, are skipped.
 pub fn spawn(config: &Config, names: &[String]) {
     static STARTED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     let mut started = STARTED
@@ -176,8 +136,6 @@ pub fn spawn(config: &Config, names: &[String]) {
             }
         };
         started.insert(name.clone());
-        // Elect now, so that on return the file is either kept current by
-        // another process or marked as not current.
         let lock = take_lock(name).unwrap_or_else(|err| {
             tracing::warn!(remote = name, "observer lock: {err:#}");
             None
@@ -194,7 +152,6 @@ pub fn spawn(config: &Config, names: &[String]) {
     }
 }
 
-/// What the previous observer wrote is not current until the node answers.
 fn mark_stale(name: &str) {
     let mut observation = load(name).unwrap_or_default();
     observation.connected = false;
@@ -203,8 +160,6 @@ fn mark_stale(name: &str) {
     }
 }
 
-/// Become the remote's observer unless `lock` already makes it so, then
-/// observe until the process ends.
 fn observe(spec: RemoteSpec, lock: Option<File>) {
     let _lock = match lock {
         Some(lock) => lock,
@@ -251,7 +206,6 @@ fn take_lock(name: &str) -> Result<Option<File>> {
     }
 }
 
-/// Kills the stream's ssh when dropped.
 struct Child(std::process::Child);
 
 impl Drop for Child {
@@ -261,8 +215,6 @@ impl Drop for Child {
     }
 }
 
-/// Run one `node watch` stream, folding frames into `observation` and
-/// saving it, until the stream ends or goes quiet. Returns why it ended.
 fn stream(spec: &RemoteSpec, observation: &mut Observation) -> Result<String> {
     let node = Node::connect_reader(spec, protocol::WATCH)?;
     let request = serde_json::to_vec(&WatchRequest { stream: true })?;
@@ -286,7 +238,6 @@ fn stream(spec: &RemoteSpec, observation: &mut Observation) -> Result<String> {
             }
         }
     });
-    // Wall clock: a monotonic clock stops while the laptop sleeps.
     let mut deadline = now() + STALE_AFTER.as_secs();
     loop {
         match receiver.recv_timeout(Duration::from_secs(1)) {
@@ -333,10 +284,6 @@ fn stream(spec: &RemoteSpec, observation: &mut Observation) -> Result<String> {
     }
 }
 
-/// A current observation of `name`: the file while an observer keeps it
-/// current, else one `node watch` call. Disconnected (keeping the last
-/// known workspaces) when the node cannot be reached. Adopts the siblings a
-/// connected observation reports.
 pub fn current(config: &Config, name: &str) -> Observation {
     let observation = fetch(name, || {
         let spec = RemoteSpec::resolve(config, name)?;
@@ -345,7 +292,6 @@ pub fn current(config: &Config, name: &str) -> Observation {
     adopt_siblings(name, observation)
 }
 
-/// [`current`] through `node`, a connection the caller already holds.
 pub fn current_on(node: &Node) -> Observation {
     let name = &node.spec.name;
     adopt_siblings(name, fetch(name, || watch_once(node)))
@@ -424,7 +370,6 @@ mod tests {
         assert_eq!(observation.local_ts(ts), 97);
         assert!(observation.pane("w1", "x2", 0).is_none());
 
-        // Quiet past the deadline reads as disconnected without a writer.
         assert!(observation.is_connected(100 + STALE_AFTER.as_secs()));
         assert!(!observation.is_connected(101 + STALE_AFTER.as_secs()));
 
@@ -438,7 +383,6 @@ mod tests {
             151,
         );
         assert!(!observation.is_connected(151));
-        // The last snapshot is kept while disconnected.
         assert!(observation.pane("w1", "x1", 0).is_some());
 
         observation.apply(WatchFrame::Heartbeat { now: 150 }, 160);
@@ -454,8 +398,6 @@ mod tests {
         assert_eq!(observation.local_ts(5), 0);
     }
 
-    /// Every key path of `value`, arrays looked into through their first
-    /// element.
     fn key_paths(value: &serde_json::Value, prefix: &str, out: &mut Vec<String>) {
         match value {
             serde_json::Value::Object(map) => {
@@ -474,9 +416,6 @@ mod tests {
         }
     }
 
-    /// Fails when the observation format changes. Readers of one generation
-    /// share a file, so a change needs a new [`GENERATION`]: bump it, then
-    /// update the lists here.
     #[test]
     fn format_is_pinned() {
         use crate::git::GitStatus;
@@ -486,8 +425,6 @@ mod tests {
         use crate::remote::node::observe::Sibling;
         use crate::remote::protocol::WorkspaceIdentity;
 
-        // Values travel as strings; a variant an older reader lacks makes
-        // it drop the whole file.
         let variants = |status: AgentStatus, reason: EndReason| {
             let status = match status {
                 AgentStatus::Working

@@ -1,12 +1,9 @@
-//! Pure state machine for the dashboard's list of running orchestrators.
-
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrchestratorEntry {
     pub pane_id: String,
     pub window_name: String,
-    /// `harness/model`, unknown for windows labelled without it.
     pub selection: Option<String>,
     pub dir: PathBuf,
 }
@@ -17,7 +14,6 @@ pub enum ListChoice {
     New,
 }
 
-/// The running orchestrators followed by a "New orchestrator" row.
 #[derive(Debug, Clone)]
 pub struct OrchestratorList {
     pub entries: Vec<OrchestratorEntry>,
@@ -25,7 +21,6 @@ pub struct OrchestratorList {
 }
 
 impl OrchestratorList {
-    /// Starts on the newest entry, the one the CLI would focus.
     pub fn new(entries: Vec<OrchestratorEntry>) -> Self {
         let cursor = entries.len().saturating_sub(1);
         Self { entries, cursor }

@@ -11,18 +11,12 @@ use crate::{git, naming};
 use super::context::WorkflowContext;
 use super::types::RenameResult;
 
-/// Rename a worktree, its tmux window/session, per-worktree git metadata,
-/// agent state files, and (optionally) the branch.
 pub fn rename(
     user_target: &str,
     new_name: &str,
     rename_branch: bool,
     context: &WorkflowContext,
 ) -> Result<RenameResult> {
-    // 1. Resolve source worktree. `user_target` may be a handle OR a branch;
-    //    `find_worktree` handles both. Always derive the authoritative handle
-    //    from the worktree's directory basename to keep metadata/tmux/state
-    //    migrations consistent regardless of what the user typed.
     let (old_path, branch_name) = git::find_worktree(user_target).with_context(|| {
         format!(
             "Worktree '{}' not found. Use 'workmux list' to see available worktrees.",
@@ -41,7 +35,6 @@ pub fn rename(
         })?
         .to_string();
 
-    // 2. Reject main worktree
     if old_path == context.main_worktree_root {
         return Err(anyhow!("Cannot rename the main worktree"));
     }
@@ -52,9 +45,6 @@ pub fn rename(
         ));
     }
 
-    // 3. Derive new handle (slugify + validate). Treat new_name as an explicit
-    //    handle override, matching `add --name` semantics: prefix is bypassed,
-    //    slugify still runs to keep it filesystem/tmux safe.
     let new_handle = naming::derive_handle(&branch_name, Some(new_name), &context.config)?;
 
     if new_handle == old_handle && !rename_branch {
@@ -64,7 +54,6 @@ pub fn rename(
         ));
     }
 
-    // 4. Detached HEAD + branch rename is nonsensical
     if rename_branch && branch_name == "(detached)" {
         return Err(anyhow!(
             "Cannot rename the branch of a detached HEAD worktree. \
@@ -72,21 +61,17 @@ pub fn rename(
         ));
     }
 
-    // 5. Determine new worktree path
     let parent = old_path
         .parent()
         .ok_or_else(|| anyhow!("Cannot determine parent directory of worktree"))?;
     let new_path = parent.join(&new_handle);
 
     let new_branch = if rename_branch {
-        // Keep it simple: the new branch name equals the new handle.
-        // Users wanting asymmetric names can run `git branch -m` separately.
         Some(new_handle.clone())
     } else {
         None
     };
 
-    // 6. Collision preflight
     if new_handle != old_handle {
         if new_path.exists() {
             return Err(anyhow!(
@@ -109,7 +94,6 @@ pub fn rename(
         return Err(anyhow!("Branch '{}' already exists", b));
     }
 
-    // 7. tmux target collision check (only if handle is changing)
     let mode = git::get_worktree_mode(&old_handle);
     let attachment = git::get_worktree_attachment_in(&old_handle, Some(&context.execution_dir));
     let old_full = prefixed(&context.prefix, &old_handle);
@@ -143,23 +127,15 @@ pub fn rename(
         "rename:starting"
     );
 
-    // 8. Capture the old canonical path before we move it. After `git worktree
-    //    move`, `canonicalize(old_path)` would fail and we'd be unable to
-    //    match stored agent workdirs (which are usually canonicalized).
     let old_canonical = canon_or_self(&old_path);
 
-    // 9. Change to safe CWD before filesystem ops. If we're running from inside
-    //    the worktree being moved, we'd otherwise lose our CWD.
     context.chdir_to_main_worktree()?;
 
-    // 10. Migrate metadata first so a successful path move leaves attachment
-    // state keyed by the resulting handle.
     if new_handle != old_handle {
         git::migrate_worktree_meta(&old_handle, &new_handle)
             .context("Failed to migrate worktree metadata")?;
     }
 
-    // 11. Execute: git worktree move
     if new_handle != old_handle
         && let Err(error) = git::move_worktree(&old_path, &new_path)
     {
@@ -175,7 +151,6 @@ pub fn rename(
         crate::costs::record_worktree_move_best_effort(&old_canonical, &new_path);
     }
 
-    // 12. Execute: git branch rename
     if let Some(ref nb) = new_branch
         && nb != &branch_name
     {
@@ -183,7 +158,6 @@ pub fn rename(
         info!(old = branch_name, new = nb, "rename:branch renamed");
     }
 
-    // 13. Rename tmux window(s)/session
     let mut tmux_renamed = 0;
     if mux_running && attachment.manages_mux() && new_handle != old_handle {
         match mode {
@@ -217,7 +191,6 @@ pub fn rename(
         }
     }
 
-    // 14. Migrate agent state files + container markers (best-effort)
     let agents_migrated = match StateStore::new() {
         Ok(store) => {
             let migrated = store
@@ -251,13 +224,11 @@ pub fn rename(
     })
 }
 
-/// Build a regex that matches `base` or `base-<digits>`.
 fn duplicate_name_regex(base: &str) -> Regex {
     let pattern = format!(r"^{}(-\d+)?$", regex::escape(base));
     Regex::new(&pattern).expect("static regex pattern")
 }
 
-/// Rename a window name that may carry a numeric `-N` duplicate suffix.
 fn remap_duplicate_name(name: &str, old_base: &str, new_base: &str) -> String {
     if name == old_base {
         return new_base.to_string();
@@ -295,7 +266,6 @@ mod tests {
     #[test]
     fn remap_non_matching_unchanged() {
         assert_eq!(remap_duplicate_name("other", "wm-old", "wm-new"), "other");
-        // Non-numeric suffix: not a duplicate pattern
         assert_eq!(
             remap_duplicate_name("wm-old-abc", "wm-old", "wm-new"),
             "wm-old-abc"

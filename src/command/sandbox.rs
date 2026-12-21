@@ -133,7 +133,6 @@ fn run_agent(command: Vec<String>) -> Result<()> {
 
     let cwd = std::env::current_dir().context("Failed to get current directory")?;
 
-    // Validate git repo early -- sandbox needs git dirs for mounts
     let worktree_root = crate::git::get_repo_root()
         .context(
             "Not inside a git repository. workmux sandbox agent requires a git repo for mounting.",
@@ -141,7 +140,6 @@ fn run_agent(command: Vec<String>) -> Result<()> {
         .canonicalize()
         .unwrap_or_else(|_| cwd.clone());
 
-    // Build agent command: explicit args or configured agent
     let agent_command = if command.is_empty() {
         let agent = config.agent.as_deref().unwrap_or("claude");
         vec![agent.to_string()]
@@ -236,8 +234,6 @@ fn run_init_dockerfile(force: bool) -> Result<()> {
         )
     })?;
 
-    // Merge base + agent into a single Dockerfile by stripping the ARG/FROM lines
-    // from the agent Dockerfile and appending the rest to the base
     let agent_body: String = agent_dockerfile
         .lines()
         .filter(|line| {
@@ -341,7 +337,6 @@ fn native_build(release: bool) -> Result<PathBuf> {
 }
 
 fn cross_compile(target: &str, release: bool) -> Result<PathBuf> {
-    // Check if target is installed
     let output = Command::new("rustup")
         .args(["target", "list", "--installed"])
         .output()
@@ -356,7 +351,6 @@ fn cross_compile(target: &str, release: bool) -> Result<PathBuf> {
         );
     }
 
-    // Check if cross-linker is available (unless CARGO_TARGET_*_LINKER is set)
     let linker_env = format!(
         "CARGO_TARGET_{}_LINKER",
         target.to_uppercase().replace('-', "_")
@@ -385,7 +379,6 @@ fn cross_compile(target: &str, release: bool) -> Result<PathBuf> {
     }
     cmd.current_dir(&workspace);
 
-    // Set linker env var if not already set
     if !linker_set {
         cmd.env(&linker_env, format!("{}-gcc", target));
     }
@@ -405,8 +398,6 @@ fn cross_compile(target: &str, release: bool) -> Result<PathBuf> {
 }
 
 fn install_to_vm(binary_path: &Path, vm_name: &str) -> Result<()> {
-    // Use bash -c with $HOME for absolute paths because limactl shell sets
-    // the working directory to the host cwd (if mounted), not $HOME.
     let mkdir = Command::new("limactl")
         .args([
             "shell",
@@ -423,7 +414,6 @@ fn install_to_vm(binary_path: &Path, vm_name: &str) -> Result<()> {
         bail!("Failed to create ~/.local/bin: {}", stderr.trim());
     }
 
-    // Copy to temp location to avoid "text file busy"
     let tmp_dest = format!("{}:/tmp/workmux.new", vm_name);
     let cp = Command::new("limactl")
         .args(["cp", &binary_path.to_string_lossy(), &tmp_dest])
@@ -434,7 +424,6 @@ fn install_to_vm(binary_path: &Path, vm_name: &str) -> Result<()> {
         bail!("Failed to copy binary: {}", stderr.trim());
     }
 
-    // Move into place and make executable
     let install = Command::new("limactl")
         .args([
             "shell",
@@ -460,7 +449,6 @@ fn run_install_dev(skip_build: bool, release: bool) -> Result<()> {
     let config = Config::load(None)?;
     let native = is_native_linux();
 
-    // Build (or locate existing binary)
     let binary_path = if !skip_build {
         if native {
             native_build(release)?
@@ -489,22 +477,18 @@ fn run_install_dev(skip_build: bool, release: bool) -> Result<()> {
 
     let mut did_something = false;
 
-    // --- Container image patching ---
     let agent = resolve_agent(&config);
     let image_name = config.sandbox.resolved_image(agent);
     match install_dev_container(&binary_path, &image_name, &config) {
         Ok(true) => {
             did_something = true;
         }
-        Ok(false) => {
-            // Image doesn't exist, skip silently
-        }
+        Ok(false) => {}
         Err(e) => {
             eprintln!("Warning: failed to patch container image: {}", e);
         }
     }
 
-    // --- Lima VM installation ---
     if LimaInstance::is_lima_available() {
         let instances = LimaInstance::list()?;
         let running: Vec<_> = instances
@@ -561,7 +545,6 @@ fn run_install_dev(skip_build: bool, release: bool) -> Result<()> {
 fn install_dev_container(binary_path: &Path, image_name: &str, config: &Config) -> Result<bool> {
     let runtime = config.sandbox.runtime().binary_name();
 
-    // Check if the base image exists
     let inspect = Command::new(runtime)
         .args(["image", "inspect", image_name])
         .stdout(std::process::Stdio::null())
@@ -581,19 +564,13 @@ fn install_dev_container(binary_path: &Path, image_name: &str, config: &Config) 
         .context("Failed to create temp directory")?;
     let context_path = temp_dir.path();
 
-    // Copy binary to build context
     let dest = context_path.join("workmux");
     std::fs::copy(binary_path, &dest).context("Failed to copy binary")?;
 
-    // Write overlay Dockerfile
     let dockerfile = format!("FROM {}\nCOPY workmux /usr/local/bin/workmux\n", image_name);
     std::fs::write(context_path.join("Dockerfile"), &dockerfile)
         .context("Failed to write Dockerfile")?;
 
-    // Build, tagging as the same image name (replaces it in-place).
-    // Pass the absolute context path as the argument instead of using
-    // current_dir + "." because Apple Container doesn't resolve "." correctly
-    // when current_dir differs from the process working directory.
     let status = Command::new(runtime)
         .env("DOCKER_CLI_HINTS", "false")
         .args(["build", "-t", image_name])
@@ -636,7 +613,6 @@ fn run_prune(force: bool) -> Result<()> {
     let instances =
         parse_lima_instances(&output.stdout).context("Failed to parse limactl output")?;
 
-    // Default Lima directory as fallback
     let default_lima_dir = home::home_dir()
         .context("Could not determine home directory")?
         .join(".lima");
@@ -648,7 +624,6 @@ fn run_prune(force: bool) -> Result<()> {
             continue;
         }
 
-        // Use the dir field from limactl output, fall back to default
         let vm_dir = instance
             .dir
             .as_ref()
@@ -675,7 +650,6 @@ fn run_prune(force: bool) -> Result<()> {
         return Ok(());
     }
 
-    // Display VM information
     println!("Found {} workmux Lima VM(s):\n", vm_infos.len());
 
     for (i, vm) in vm_infos.iter().enumerate() {
@@ -689,7 +663,6 @@ fn run_prune(force: bool) -> Result<()> {
         println!();
     }
 
-    // Confirm deletion unless --force
     if !force {
         print!("Delete all these VMs? [y/N] ");
         io::stdout().flush().context("Failed to flush stdout")?;
@@ -705,7 +678,6 @@ fn run_prune(force: bool) -> Result<()> {
         }
     }
 
-    // Delete VMs
     println!("\nDeleting VMs...");
     let mut deleted_count: u64 = 0;
     let mut failed: Vec<(String, String)> = Vec::new();
@@ -725,7 +697,6 @@ fn run_prune(force: bool) -> Result<()> {
                 println!("done");
                 deleted_count += 1;
 
-                // Clean up per-VM state directory
                 if let Ok(state_dir) = lima::mounts::lima_state_dir_path(&vm.name)
                     && state_dir.exists()
                     && let Err(e) = std::fs::remove_dir_all(&state_dir)
@@ -745,7 +716,6 @@ fn run_prune(force: bool) -> Result<()> {
         }
     }
 
-    // Report results
     println!();
     if deleted_count > 0 {
         println!("Deleted {} VM(s).", deleted_count);
@@ -809,31 +779,26 @@ fn run_stop(name: Option<String>, all: bool, skip_confirm: bool) -> Result<()> {
     use crate::sandbox::lima::{LimaInstance, LimaInstanceInfo, VM_PREFIX};
     use std::io::{self, IsTerminal, Write};
 
-    // Check if limactl is available
     if !LimaInstance::is_lima_available() {
         anyhow::bail!("limactl not found. Please install Lima first.");
     }
 
-    // Get list of all workmux VMs
     let all_vms = LimaInstance::list()?;
     let workmux_vms: Vec<LimaInstanceInfo> = all_vms
         .into_iter()
         .filter(|vm| vm.name.starts_with(VM_PREFIX))
         .collect();
 
-    // Filter to running VMs for display/selection
     let running_vms: Vec<&LimaInstanceInfo> =
         workmux_vms.iter().filter(|vm| vm.is_running()).collect();
 
     let vms_to_stop: Vec<&LimaInstanceInfo> = if all {
-        // Stop all running VMs
         if running_vms.is_empty() {
             println!("No running workmux VMs found.");
             return Ok(());
         }
         running_vms
     } else if let Some(ref vm_name) = name {
-        // Stop specific VM - check all VMs (not just running) for better error messages
         let vm = workmux_vms.iter().find(|v| v.name == *vm_name);
         match vm {
             Some(v) if v.is_running() => vec![v],
@@ -852,7 +817,6 @@ fn run_stop(name: Option<String>, all: bool, skip_confirm: bool) -> Result<()> {
             }
         }
     } else {
-        // Interactive mode: require TTY
         if !std::io::stdin().is_terminal() {
             anyhow::bail!("Non-interactive stdin detected. Use --all or specify a VM name.");
         }
@@ -870,13 +834,11 @@ fn run_stop(name: Option<String>, all: bool, skip_confirm: bool) -> Result<()> {
         return Ok(());
     }
 
-    // Show what will be stopped
     println!("The following VMs will be stopped:");
     for vm in &vms_to_stop {
         println!("  - {} ({})", vm.name, vm.status);
     }
 
-    // Confirm unless --yes flag is provided
     if !skip_confirm {
         print!(
             "\nAre you sure you want to stop {} VM(s)? [y/N] ",
@@ -894,7 +856,6 @@ fn run_stop(name: Option<String>, all: bool, skip_confirm: bool) -> Result<()> {
         }
     }
 
-    // Stop VMs
     let mut success_count = 0;
     let mut failed: Vec<(String, String)> = Vec::new();
 
@@ -914,7 +875,6 @@ fn run_stop(name: Option<String>, all: bool, skip_confirm: bool) -> Result<()> {
         }
     }
 
-    // Report results
     if success_count > 0 {
         println!("\n✓ Successfully stopped {} VM(s)", success_count);
     }
@@ -946,17 +906,14 @@ fn run_shell_container(exec: bool, command: Vec<String>, config: &Config) -> Res
     use crate::sandbox::network_proxy::NetworkProxy;
     use crate::state::StateStore;
 
-    // Get current directory as worktree
     let cwd = std::env::current_dir().context("Failed to get current directory")?;
     let worktree_root = cwd.clone();
 
-    // Get handle from directory name
     let handle = worktree_root
         .file_name()
         .and_then(|n| n.to_str())
         .context("Could not determine worktree handle from directory name")?;
 
-    // Build shell command
     let shell_cmd = if command.is_empty() {
         "bash".to_string()
     } else {
@@ -964,8 +921,6 @@ fn run_shell_container(exec: bool, command: Vec<String>, config: &Config) -> Res
     };
 
     if exec {
-        // --exec attaches to an existing container which already has iptables
-        // rules and proxy env vars in place -- no additional proxy needed.
         let store = StateStore::new().context("Failed to access state store")?;
         let containers = store.list_containers(handle);
 
@@ -977,7 +932,6 @@ fn run_shell_container(exec: bool, command: Vec<String>, config: &Config) -> Res
             );
         }
 
-        // Use the first (usually only) container, with its stored runtime
         let (container_name, container_runtime) = &containers[0];
         let runtime_bin = container_runtime.binary_name();
         if containers.len() > 1 {
@@ -1003,13 +957,11 @@ fn run_shell_container(exec: bool, command: Vec<String>, config: &Config) -> Res
 
         std::process::exit(status.code().unwrap_or(1));
     } else {
-        // Start new container
         sandbox::ensure_sandbox_config_dirs()?;
         let agent = resolve_agent(config);
 
         let network_deny = config.sandbox.network_policy_is_deny();
 
-        // Start proxy if network deny mode is active
         let proxy = if network_deny {
             let allowed = config.sandbox.network.allowed_domain_rules();
             let max_connections = config.sandbox.network.max_connections();
@@ -1023,7 +975,6 @@ fn run_shell_container(exec: bool, command: Vec<String>, config: &Config) -> Res
             None
         };
 
-        // Build env vars (owned, then borrowed -- same pattern as sandbox_run)
         let rpc_host = config.sandbox.resolved_rpc_host();
         let mut owned_envs = super::sandbox_run::git_user_config_envs(&worktree_root);
 
@@ -1053,7 +1004,6 @@ fn run_shell_container(exec: bool, command: Vec<String>, config: &Config) -> Res
             network_deny,
         )?;
 
-        // Add container name for easier identification
         docker_args.insert(1, "--name".to_string());
         docker_args.insert(2, format!("wm-shell-{}", std::process::id()));
 
@@ -1066,7 +1016,6 @@ fn run_shell_container(exec: bool, command: Vec<String>, config: &Config) -> Res
         let image = config.sandbox.resolved_image(agent);
         eprintln!("sandbox: image={} runtime={}", image, runtime_display);
 
-        // Ensure image is present and up-to-date (pulls if missing or stale)
         sandbox::ensure_image_ready(&config.sandbox, &image)?;
 
         debug!(runtime = runtime_bin, %image, args = ?redacted_args, "starting shell container");
@@ -1090,10 +1039,8 @@ fn run_shell_lima(exec: bool, command: Vec<String>, config: &Config) -> Result<(
 
     let cwd = std::env::current_dir().context("Failed to get current directory")?;
 
-    // Ensure VM is running (creates it if needed)
     let vm_name = lima::ensure_vm_running(config, &cwd)?;
 
-    // Build shell command
     let shell_cmd = if command.is_empty() {
         "bash".to_string()
     } else {
@@ -1143,7 +1090,6 @@ fn select_vms_interactive<'a>(
         return Ok(vms.to_vec());
     }
 
-    // Parse as number
     let idx: usize = input
         .parse()
         .context("Invalid input. Please enter a number or 'all'.")?;

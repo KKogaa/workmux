@@ -63,12 +63,11 @@ fn format_pr_status(pr_info: Option<crate::github::PrSummary>) -> String {
     pr_info
         .map(|pr| {
             let icons = nerdfont::pr_icons();
-            // GitHub-style colors: green for open, gray for draft, purple for merged, red for closed
             let (icon, color) = match pr.state.as_str() {
-                "OPEN" if pr.is_draft => (icons.draft, "\x1b[90m"), // gray
-                "OPEN" => (icons.open, "\x1b[32m"),                 // green
-                "MERGED" => (icons.merged, "\x1b[35m"),             // purple/magenta
-                "CLOSED" => (icons.closed, "\x1b[31m"),             // red
+                "OPEN" if pr.is_draft => (icons.draft, "\x1b[90m"),
+                "OPEN" => (icons.open, "\x1b[32m"),
+                "MERGED" => (icons.merged, "\x1b[35m"),
+                "CLOSED" => (icons.closed, "\x1b[31m"),
                 _ => (icons.open, "\x1b[32m"),
             };
             format!("#{} {}{}\x1b[0m", pr.number, color, icon)
@@ -76,7 +75,6 @@ fn format_pr_status(pr_info: Option<crate::github::PrSummary>) -> String {
         .unwrap_or_else(|| "-".to_string())
 }
 
-/// Format a single agent status as either an icon (TTY) or text label (piped).
 fn format_status_label(status: AgentStatus, config: &config::Config, use_icons: bool) -> String {
     if use_icons {
         match status {
@@ -120,7 +118,6 @@ fn format_agent_status(
     let label = if total == 1 {
         format_status_label(summary.statuses[0], config, use_icons)
     } else {
-        // Multiple agents: show breakdown
         let working = summary
             .statuses
             .iter()
@@ -195,13 +192,10 @@ struct JsonWorktree {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     needs_human: bool,
     created_at: Option<u64>,
-    /// The remote a remote workspace lives on.
     #[serde(skip_serializing_if = "Option::is_none")]
     remote: Option<String>,
 }
 
-/// What `list` shows of a remote workspace beyond its record, from the
-/// last observation of its node.
 #[derive(Default)]
 struct RemoteRow {
     statuses: Vec<AgentStatus>,
@@ -212,9 +206,6 @@ struct RemoteRow {
     connected: bool,
 }
 
-/// Remote workspaces of `project_root` (all without one), after asking
-/// their nodes for the workspaces their agents spawned, each with what its
-/// node last reported.
 fn remote_records(
     config: &config::Config,
     project_root: Option<&Path>,
@@ -229,7 +220,6 @@ fn remote_records(
     let row = |record: &WorkspaceRecord| {
         let observation = observations.get(&record.remote)?;
         let observed = observation.of(record)?;
-        // Work brought home is not the node's to report any more.
         let git = observed
             .git
             .as_ref()
@@ -420,7 +410,6 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
         return Ok(());
     }
 
-    // Use icons when outputting to a terminal, text labels when piped (for agents)
     let use_icons = std::io::stdout().is_terminal();
     let current_dir = std::env::current_dir()?;
     let now = std::time::SystemTime::now()

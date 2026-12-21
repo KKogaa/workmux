@@ -1,12 +1,3 @@
-//! Rex backend implementation for the Multiplexer trait.
-//!
-//! Rex (https://www.superlogical.com/rex) is driven entirely through its `rex`
-//! CLI. Rex sessions map to tmux sessions, Rex windows (tabs) to tmux windows,
-//! and Rex blocks to tmux panes. Pane IDs are Rex block IDs (`block:<uuid>`).
-//!
-//! Relies on the REX_SERVER and REX_BLOCK environment variables that Rex sets
-//! in every terminal it starts.
-
 use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -27,17 +18,6 @@ pub(crate) mod sidebar;
 
 const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 
-/// Lists every session and pane on the server in one `rex do` call.
-///
-/// A script only sees sessions it is attached to, so it attaches to each one.
-/// Attaching subscribes the script's own client to the session's events and
-/// returns the session's view; the subscription ends when the script exits.
-/// Terminal blocks add their foreground process and title.
-///
-/// It also reports each window's tiled layout, every block's label and the
-/// name of the process a terminal started, and the size of sidebar blocks and
-/// each window's focused block, which the sidebar daemon uses to place and
-/// size sidebars.
 const SNAPSHOT_SCRIPT: &str = r#"
 local terminal = "com.superlogical.terminal"
 local sessions, panes, windows = {}, {}, {}
@@ -95,11 +75,6 @@ local clients = ok_clients and type(client_list) == "table" and client_list.clie
 return { instance_id = status.instance_id, sessions = sessions, panes = panes, windows = windows, clients = clients }
 "#;
 
-/// The server from `$REX_SERVER`, passed to every `rex` call with `-S`.
-///
-/// Without `-S`, the CLI silently falls back to the default server when
-/// `$REX_SERVER` is unreachable, so commands meant for one server could act
-/// on another. With `-S`, an unreachable server is an error.
 fn server_endpoint() -> Option<&'static str> {
     static ENDPOINT: OnceLock<Option<String>> = OnceLock::new();
     ENDPOINT
@@ -113,15 +88,10 @@ fn server_endpoint() -> Option<&'static str> {
 
 static AUTOSTART: AtomicBool = AtomicBool::new(true);
 
-/// Stop this process's `rex` calls from starting a missing server.
-///
-/// The CLI starts a local server when none answers, so a background process
-/// polling Rex would bring back a server the user stopped.
 pub fn disable_autostart() {
     AUTOSTART.store(false, Ordering::Relaxed);
 }
 
-/// The `rex` invocation for shell scripts, pinned to the server like `rex_cmd`.
 fn shell_rex() -> String {
     match server_endpoint() {
         Some(server) => format!("rex -S {}", crate::shell::shell_quote(server)),
@@ -129,7 +99,6 @@ fn shell_rex() -> String {
     }
 }
 
-/// Whether this process runs in a Rex terminal (`$REX_BLOCK` is set and not empty).
 pub fn in_rex_terminal() -> bool {
     is_rex_block(std::env::var("REX_BLOCK").ok().as_deref())
 }
@@ -138,14 +107,12 @@ fn is_rex_block(value: Option<&str>) -> bool {
     value.is_some_and(|v| !v.trim().is_empty())
 }
 
-/// A session as reported by the snapshot script.
 #[derive(Debug, Clone, Deserialize)]
 struct RexSession {
     session_id: String,
     label: String,
 }
 
-/// One pane (block) as reported by the snapshot script.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RexPane {
     pub(crate) session_id: String,
@@ -163,8 +130,6 @@ pub(crate) struct RexPane {
     cwd: Option<String>,
     title: Option<String>,
     label: Option<String>,
-    /// Name of the process the terminal started, as opposed to `command`,
-    /// the one in the foreground.
     child_name: Option<String>,
     size: Option<sidebar::BlockSize>,
 }
@@ -174,18 +139,14 @@ impl RexPane {
         self.cwd.as_deref().map(PathBuf::from).unwrap_or_default()
     }
 
-    /// Arguments that address this pane's window in the server API.
     fn window_ref(&self) -> Value {
         json!({ "session_id": self.session_id, "window_id": self.window_id })
     }
 
-    /// Arguments that address this pane in the server API.
     fn block_ref(&self) -> Value {
         json!({ "session_id": self.session_id, "block_id": self.block_id })
     }
 
-    /// Live pane info keyed by block ID, with Rex's stable session and window
-    /// IDs and the window's position in the tab bar (1-based)
     fn live_pane_info(&self) -> (String, LivePaneInfo) {
         let (pane_id, mut info) = util::LivePaneSnapshot {
             pane_id: self.block_id.clone(),
@@ -204,10 +165,8 @@ impl RexPane {
     }
 }
 
-/// Everything the snapshot script reports.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct RexSnapshot {
-    /// The server's instance ID, new each time the server starts.
     instance_id: Option<String>,
     #[serde(default, deserialize_with = "lua_list")]
     sessions: Vec<RexSession>,
@@ -219,7 +178,6 @@ pub(crate) struct RexSnapshot {
     clients: Option<Vec<RexClient>>,
 }
 
-/// A Lua list. Rex prints an empty Lua table as `{}`, not `[]`.
 fn lua_list<'de, D, T>(deserializer: D) -> std::result::Result<Vec<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -237,8 +195,6 @@ where
     })
 }
 
-/// An optional Lua list: `None` when omitted or `null`, `Some(Vec)` when a list
-/// or empty Lua table `{}`.
 fn lua_optional_list<'de, D, T>(deserializer: D) -> std::result::Result<Option<Vec<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -284,8 +240,6 @@ impl RexSnapshot {
             .ok_or_else(|| anyhow!("Pane {} not found", pane_id))
     }
 
-    /// The session holding `$REX_BLOCK`: read from the snapshot when the block
-    /// is in a window, falling back to `target.resolve` for detached blocks.
     pub(crate) fn current_session_id(&self) -> Option<String> {
         let block = RexBackend::current_block_id()?;
         self.pane(&block)
@@ -301,8 +255,6 @@ impl RexSnapshot {
             .map(|p| p.block_id.clone())
     }
 
-    /// The session with this label. Rex labels need not be unique, so the
-    /// current session wins, then the first one in server order.
     fn session_id(&self, label: &str) -> Option<String> {
         self.session_id_from(label, self.current_session_id().as_deref())
     }
@@ -329,7 +281,6 @@ impl RexSnapshot {
             .map(|s| s.label.as_str())
     }
 
-    /// Tiled panes of the window with this label, preferring the current session.
     fn window_panes(&self, full_name: &str) -> Vec<&RexPane> {
         let named: Vec<&RexPane> = self
             .panes
@@ -352,8 +303,6 @@ impl RexSnapshot {
             .ok_or_else(|| anyhow!("Window '{}' not found", full_name))
     }
 
-    /// The window a target names: by label within its parent session when it
-    /// has one, otherwise as `window_panes` resolves the label.
     fn target_window(&self, target: &WindowTarget) -> Option<&RexPane> {
         match target.parent_session() {
             Some(session) => self
@@ -377,7 +326,6 @@ impl RexSnapshot {
     }
 }
 
-/// A connected client as reported by `client.list` / `rex client ls --json`.
 #[derive(Debug, Clone, Deserialize)]
 struct RexClient {
     client_id: String,
@@ -415,7 +363,6 @@ struct RexClientList {
     clients: Vec<RexClient>,
 }
 
-/// Rex backend implementation.
 #[derive(Debug, Default, Clone)]
 pub struct RexBackend;
 
@@ -455,20 +402,15 @@ impl RexBackend {
             .map(str::to_string)
     }
 
-    /// The session holding this process's Rex terminal, looked up from `$REX_BLOCK`.
     pub(crate) fn block_session_id() -> Option<String> {
         let block = Self::current_block_id()?;
         Self::resolve_block_session_id(&block)
     }
 
-    /// Call a server API method and return its JSON result.
     fn call_api(&self, method: &str, args: Value) -> Result<Value> {
         self.call_api_in(None, method, args)
     }
 
-    /// Call a server API method scoped to a session. Methods without a
-    /// `session_id` argument, like `block.close`, act on the CLI's current
-    /// session unless one is given here.
     fn call_api_in(&self, session_id: Option<&str>, method: &str, args: Value) -> Result<Value> {
         let args = args.to_string();
         let mut cmd_args = vec!["api", "call"];
@@ -490,9 +432,6 @@ impl RexBackend {
     }
 
     pub(crate) fn snapshot(&self) -> Result<RexSnapshot> {
-        // The script lists every session itself. Drop the session and block
-        // from the environment: once workmux closes the session it runs in,
-        // `rex do` can't resolve them and fails.
         let output = self
             .rex_cmd()
             .args(&["do", "-e", SNAPSHOT_SCRIPT])
@@ -503,13 +442,6 @@ impl RexBackend {
         RexSnapshot::parse(&output)
     }
 
-    /// A one-block layout in `cwd` running `command` through `sh -c`, so
-    /// quoting behaves like the other backends, or a login shell.
-    ///
-    /// The shell is started as `$SHELL -l`, like tmux does. A Rex terminal with
-    /// no command, or with the `shell: "none"` option, goes through login(1),
-    /// which resets HOME and PATH to the account's. Panes then wouldn't
-    /// inherit the environment workmux runs in.
     fn shell_layout(cwd: &Path, command: Option<&str>) -> Value {
         let argv = match command {
             Some(command) => json!(["sh", "-c", command]),
@@ -535,7 +467,6 @@ impl RexBackend {
             .ok_or_else(|| anyhow!("Rex response did not include a block ID"))
     }
 
-    /// The Rex app client to ask for session switches.
     fn app_client_id(
         &self,
         snapshot: &RexSnapshot,
@@ -566,7 +497,6 @@ impl RexBackend {
         args
     }
 
-    /// Ask the Rex app to show a session, and optionally one of its windows.
     fn select_in_app(
         &self,
         snapshot: &RexSnapshot,
@@ -585,13 +515,6 @@ impl RexBackend {
             .map(|_| ())
     }
 
-    /// Show `pane`'s window in the Rex app.
-    ///
-    /// The app keeps its own selected window per session, so focusing a
-    /// window on the server doesn't change what the app shows; only a client
-    /// action does. A window in another session gets a hint when the switch
-    /// is refused. In the current session the server-side focus still lands,
-    /// so a refused switch stays quiet.
     fn show_window(&self, snapshot: &RexSnapshot, pane: &RexPane) {
         let current = snapshot.current_session_id();
         if current.as_deref() == Some(pane.session_id.as_str()) {
@@ -613,11 +536,6 @@ impl RexBackend {
         }
     }
 
-    /// Show a session (and optionally one of its windows) in the Rex app.
-    ///
-    /// Switching the visible session is a client action, which Rex only
-    /// accepts from the CLI with Remote Control turned on. Without it the
-    /// work is already done, so say where it is instead of failing.
     fn show_session(
         &self,
         snapshot: &RexSnapshot,
@@ -696,7 +614,6 @@ impl RexBackend {
             "side": "after",
             "layout": Self::shell_layout(cwd, command),
         });
-        // `percentage` is the new pane's share; Rex's ratio is the anchor's share
         if let Some(p) = percentage.filter(|p| (1..100).contains(p)) {
             args["ratio"] = json!(f64::from(100 - p) / 100.0);
         }
@@ -706,7 +623,6 @@ impl RexBackend {
         Self::first_block_id(&result)
     }
 
-    /// Translate tmux key names (used across workmux) to Rex key syntax.
     fn rex_key(key: &str) -> String {
         match key {
             "Enter" => "enter".to_string(),
@@ -734,13 +650,11 @@ impl RexBackend {
     }
 
     fn send_text(&self, pane_id: &str, text: &str) -> Result<()> {
-        // Rex rejects empty text, and there is nothing to send anyway
         if text.is_empty() {
             return Ok(());
         }
         let snapshot = self.snapshot()?;
         let pane = snapshot.require_pane(pane_id)?;
-        // `--` so text starting with "-" isn't read as a flag
         self.rex_cmd()
             .args(&[
                 "send",
@@ -774,8 +688,6 @@ impl Multiplexer for RexBackend {
         true
     }
 
-    // === Server/Session ===
-
     fn is_running(&self) -> Result<bool> {
         self.rex_cmd()
             .args(&["--autostart=false", "api", "call", "server.status", "{}"])
@@ -786,7 +698,6 @@ impl Multiplexer for RexBackend {
         Ok(Self::block_session_id())
     }
 
-    /// Navigation runs before this command, so `preferred_session` is unused.
     fn shell_close_session_by_id_guard_cmd(
         &self,
         id: &str,
@@ -842,13 +753,10 @@ impl Multiplexer for RexBackend {
         Ok(path)
     }
 
-    // === Window/Tab Management ===
-
     fn create_window(&self, params: CreateWindowParams) -> Result<String> {
         let full_name = util::prefixed(params.prefix, params.name);
         let session_id = Self::block_session_id()
             .ok_or_else(|| anyhow!("No current Rex session; run workmux inside a Rex terminal"))?;
-        // Rex appends new windows at the end; params.after_window is ignored
         let result = self
             .call_api(
                 "session.new_window",
@@ -905,7 +813,6 @@ impl Multiplexer for RexBackend {
         Ok(())
     }
 
-    /// Accepts a session label or a stable session ID.
     fn session_exists(&self, full_name: &str) -> Result<bool> {
         let snapshot = self.snapshot()?;
         Ok(snapshot.session_label(full_name).is_some() || snapshot.session_id(full_name).is_some())
@@ -980,10 +887,6 @@ impl Multiplexer for RexBackend {
         util::run_detached_sh_c(script)
     }
 
-    // Window targets carry the parent session a window-mode worktree was
-    // opened in. Without these, the defaults look only in the session workmux
-    // runs from, so `close` from another session reports no open window.
-
     fn window_target_exists(&self, target: &WindowTarget) -> Result<bool> {
         Ok(self.snapshot()?.target_window(target).is_some())
     }
@@ -1034,7 +937,6 @@ impl Multiplexer for RexBackend {
             shell_rex(),
             pane.window_ref()
         );
-        // The app only follows a client action, see `show_window`
         Ok(
             match self.shell_show_session_cmd(&snapshot, &pane.session_id, Some(&pane.window_id)) {
                 Ok(show) => format!("{focus}; {show}"),
@@ -1124,8 +1026,6 @@ impl Multiplexer for RexBackend {
         Ok(())
     }
 
-    // === Pane Management ===
-
     fn select_pane(&self, pane_id: &str) -> Result<()> {
         self.focus_block(self.snapshot()?.require_pane(pane_id)?)
     }
@@ -1158,8 +1058,6 @@ impl Multiplexer for RexBackend {
     }
 
     fn respawn_pane(&self, pane_id: &str, cwd: &Path, cmd: Option<&str>) -> Result<String> {
-        // Rex can't restart a block in place: split beside it, then close it.
-        // The new block takes the old one's whole space once it is gone.
         let new_pane_id =
             self.split_pane_internal(pane_id, &SplitDirection::Horizontal, cwd, None, cmd)?;
         self.kill_pane(pane_id)?;
@@ -1178,8 +1076,6 @@ impl Multiplexer for RexBackend {
             None => self.capture_pane(pane_id, lines),
         }
     }
-
-    // === Text I/O ===
 
     fn send_text_fragment(&self, pane_id: &str, text: &str) -> Result<()> {
         self.send_text(pane_id, text)
@@ -1208,15 +1104,10 @@ impl Multiplexer for RexBackend {
     }
 
     fn paste_text(&self, pane_id: &str, content: &str) -> Result<()> {
-        // Bracketed paste, so shells and agents treat it as one paste
         self.send_text(pane_id, &format!("\x1b[200~{content}\x1b[201~"))
     }
 
-    // === Status ===
-
     fn set_status(&self, _pane_id: &str, _icon: &str, _auto_clear_on_focus: bool) -> Result<()> {
-        // Agent state lives in the StateStore. Rex shows agent status itself
-        // from the program status the agents report, so no UI update is needed.
         Ok(())
     }
 
@@ -1227,8 +1118,6 @@ impl Multiplexer for RexBackend {
     fn ensure_status_format(&self, _pane_id: &str) -> Result<()> {
         Ok(())
     }
-
-    // === Multi-Session Support ===
 
     fn current_session(&self) -> Option<String> {
         let snapshot = self.snapshot().ok()?;
@@ -1244,16 +1133,12 @@ impl Multiplexer for RexBackend {
             .or_else(|| self.current_session())
     }
 
-    // === State Reconciliation ===
-
     fn instance_id(&self) -> String {
         self.resolve_instance_id()
             .unwrap_or_else(|_| "default".to_string())
     }
 
     fn resolve_instance_id(&self) -> Result<String> {
-        // REX_SERVER names the server socket, so every session on one server
-        // shares an instance, matching tmux server scope.
         std::env::var("REX_SERVER")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -1261,8 +1146,6 @@ impl Multiplexer for RexBackend {
     }
 
     fn server_boot_id(&self) -> Result<Option<String>> {
-        // The server draws a new instance ID every time it starts, so agents
-        // recorded under another one survive a server restart for resurrect.
         let status = self.call_api("server.status", json!({}))?;
         Ok(status
             .get("instance_id")
@@ -1333,7 +1216,6 @@ mod tests {
 
     #[test]
     fn parses_an_empty_snapshot() {
-        // Rex prints empty Lua tables as `{}`
         for output in ["", "{}", r#"{"panes":{},"sessions":{}}"#] {
             let snapshot = RexSnapshot::parse(output).unwrap();
             assert!(snapshot.sessions.is_empty());
@@ -1352,7 +1234,6 @@ mod tests {
         assert_eq!(snapshot.panes.len(), 1);
         assert_eq!(snapshot.panes[0].block_id, "block:1");
         assert_eq!(snapshot.panes[0].cwd_path(), PathBuf::from("/tmp"));
-        // A session without panes is still known
         assert_eq!(snapshot.session_id("empty").as_deref(), Some("session:2"));
     }
 
@@ -1368,7 +1249,6 @@ mod tests {
                 .as_deref(),
             Some("session:2")
         );
-        // Outside that session, server order decides
         assert_eq!(
             snapshot
                 .session_id_from("work", Some("session:9"))
@@ -1421,7 +1301,6 @@ mod tests {
         let layout = RexBackend::shell_layout(Path::new("/tmp"), None);
         let options = &layout["block"]["options"];
         assert_eq!(options["command"][1], "-l");
-        // `shell: "none"` would route the terminal through login(1)
         assert!(options.get("shell").is_none());
     }
 

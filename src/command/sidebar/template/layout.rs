@@ -1,5 +1,3 @@
-//! Layout solver: turns a parsed token line and a template row into styled spans.
-
 use ratatui::style::Style;
 use ratatui::text::Span;
 
@@ -8,7 +6,6 @@ use super::row::TemplateRow;
 use crate::tmux_style::apply_tmux_directives;
 use crate::util::{display_width, truncate_with_ellipsis};
 
-/// Optional layout constraints applied while rendering a template line.
 #[derive(Default)]
 pub struct RenderOptions {
     field_min_widths: Vec<(TokenId, usize)>,
@@ -29,14 +26,6 @@ impl RenderOptions {
     }
 }
 
-/// Render a line of tokens into spans, fitting within `width` columns.
-///
-/// The algorithm:
-/// 1. Split at `{fill}` if present.
-/// 2. Right segment: each token renders at natural width.
-/// 3. Left segment: fixed tokens at natural width; first flex token absorbs slack.
-/// 4. If total exceeds width: drop right-segment field tokens in reverse order.
-/// 5. If still exceeding: truncate leftmost flex token with ellipsis.
 pub fn render_line(
     ctx: &(impl TemplateRow + ?Sized),
     tokens: &[Token],
@@ -61,7 +50,6 @@ pub fn render_line_with_options(
         None => (tokens, &[][..]),
     };
 
-    // Compute natural widths for all tokens
     let left_info: Vec<TokenInfo> = left_tokens
         .iter()
         .map(|t| TokenInfo::new(t, ctx, options))
@@ -82,15 +70,10 @@ pub fn render_line_with_options(
 
     let mut available = width.saturating_sub(right_width + left_fixed_width);
 
-    // If available is negative, try dropping right-segment field tokens
     if available == 0 && right_width > 0 && right_width + left_fixed_width > width {
         let mut dropped_right_width = right_width;
         let mut right_kept: Vec<&TokenInfo> = right_info.iter().collect();
 
-        // Drop field tokens (not literals) from the right in reverse order.
-        // First pop any trailing non-field tokens (zero-width style tokens or
-        // literals) so a trailing `#[default]` or whitespace does not block
-        // the loop from reaching the field that needs to be dropped.
         loop {
             while let Some(last) = right_kept.last() {
                 if !last.is_field {
@@ -106,7 +89,6 @@ pub fn render_line_with_options(
             }
             dropped_right_width -= last.natural_width;
             right_kept.pop();
-            // Drop any trailing non-field tokens that follow the dropped field
             while let Some(last) = right_kept.last() {
                 if !last.is_field {
                     dropped_right_width -= last.natural_width;
@@ -121,7 +103,6 @@ pub fn render_line_with_options(
             }
         }
 
-        // Rebuild right_info from kept tokens
         let right_info: Vec<TokenInfo> = right_kept.into_iter().cloned().collect();
         return render_with_layout(ctx, &left_info, &right_info, width, available);
     }
@@ -129,10 +110,6 @@ pub fn render_line_with_options(
     render_with_layout(ctx, &left_info, &right_info, width, available)
 }
 
-/// Check whether a configured tile line is intentionally blank.
-///
-/// Blank tile templates are skipped for every agent. Rows containing fields are
-/// still rendered, even when those fields resolve to empty for a given agent.
 pub fn is_blank_template_line(tokens: &[Token]) -> bool {
     tokens.iter().all(|token| match token {
         Token::Literal(s) => s.trim().is_empty(),
@@ -180,9 +157,6 @@ impl TokenInfo {
     }
 }
 
-/// Drop a single adjacent whitespace literal next to any field that resolves
-/// to empty, so optional fields like `{pane_suffix}` don't leave dangling
-/// joiner spaces in the output.
 fn collapse_empty_fields(infos: Vec<TokenInfo>) -> Vec<TokenInfo> {
     let mut keep = vec![true; infos.len()];
     for i in 0..infos.len() {
@@ -191,9 +165,6 @@ fn collapse_empty_fields(infos: Vec<TokenInfo>) -> Vec<TokenInfo> {
         if !is_empty_field {
             continue;
         }
-        // Prefer dropping a following whitespace literal, falling back to a
-        // preceding one. Skip over zero-width style tokens when scanning, so
-        // `{empty_field}#[fg=red] ` still drops the joiner space.
         if let Some(j) = next_kept_neighbor(&infos, &keep, i, true)
             && is_whitespace_literal(&infos[j])
         {
@@ -211,7 +182,6 @@ fn collapse_empty_fields(infos: Vec<TokenInfo>) -> Vec<TokenInfo> {
         .collect()
 }
 
-/// Find the next still-kept non-style neighbor in the given direction.
 fn next_kept_neighbor(
     infos: &[TokenInfo],
     keep: &[bool],
@@ -296,20 +266,14 @@ fn render_with_layout(
     let mut used_width = 0;
     let mut first_flex_assigned = false;
     let mut slack: usize = 0;
-    // User-supplied tmux-style overlay accumulated as we scan tokens. Stale
-    // rows ignore this overlay so state signaling stays authoritative.
     let mut user_style = Style::default();
 
-    // Render left segment
     for info in left {
         if render_common_token(info, ctx, &mut user_style, &mut spans, &mut used_width) {
             let Token::Field(id) = info.token else {
                 continue;
             };
             if info.is_flex && !first_flex_assigned {
-                // First flex token: truncate if natural exceeds slack, otherwise
-                // render at natural width and emit the leftover as a fill-space
-                // span between left and right segments (handled after the loop).
                 let allocated = available;
                 let target_width = info.natural_width.min(allocated);
                 let rendered_width =
@@ -322,7 +286,6 @@ fn render_with_layout(
                 first_flex_assigned = true;
                 available = 0;
             } else {
-                // Non-flex or subsequent flex: render at natural width
                 let max_w = width.saturating_sub(used_width);
                 used_width += render_field(
                     &mut spans,
@@ -336,9 +299,6 @@ fn render_with_layout(
         }
     }
 
-    // Slack between left and right segments (where {fill} sat). If a flex
-    // token absorbed part of the budget that's already in `slack`; otherwise
-    // the entire `available` budget is unused and goes here.
     let fill_width = if first_flex_assigned {
         slack
     } else {
@@ -354,7 +314,6 @@ fn render_with_layout(
         used_width += fill_width;
     }
 
-    // Render right segment
     for info in right {
         if render_common_token(info, ctx, &mut user_style, &mut spans, &mut used_width) {
             let Token::Field(id) = info.token else {
@@ -372,8 +331,6 @@ fn render_with_layout(
         }
     }
 
-    // Fill any remaining width with spaces so the line reaches `width`
-    // (important for background coloring in selected rows)
     if used_width < width {
         spans.push(styled_span(
             " ".repeat(width - used_width),
@@ -470,8 +427,6 @@ fn render_status_icon_spans(
     width
 }
 
-/// Build a `Span` whose style is the intrinsic base patched by the user
-/// overlay, except on stale rows where the user overlay is ignored.
 fn styled_span(
     text: String,
     base: Style,
@@ -534,7 +489,6 @@ mod tests {
     }
 
     fn make_context(agent: &AgentPane) -> RowContext<'_> {
-        // Build a minimal RowContext manually for unit tests
         RowContext {
             agent,
             sidebar_status: SidebarStatus::Reported(agent.status),
@@ -567,8 +521,6 @@ mod tests {
         let agent = test_agent("foo");
         let ctx = make_context(&agent);
         let text = render_text(&ctx, &tokens("{primary} {fill} {elapsed}"), 20);
-        // primary = "feature-auth" (12 cols), elapsed = "5:23" (4 cols), 2 spaces, fill = 2
-        // left gets 20 - 4 - 2 = 14; primary is 12 so padded by 2
         assert!(text.contains("feature-auth"));
         assert!(text.contains("5:23"));
     }
@@ -578,7 +530,6 @@ mod tests {
         let agent = test_agent("foo");
         let ctx = make_context(&agent);
         let text = render_text(&ctx, &tokens("{primary}{fill}{elapsed}"), 10);
-        // elapsed = 4, available = 10 - 4 = 6, primary truncated to ~5 + ellipsis
         assert!(text.contains("5:23"));
         assert!(text.contains('…'));
     }
@@ -587,10 +538,7 @@ mod tests {
     fn render_line_drops_right_token_when_narrow() {
         let agent = test_agent("foo");
         let ctx = make_context(&agent);
-        // Width of 4: right (5) + left fixed (1) > 4, so elapsed is dropped,
-        // then primary is truncated to fit.
         let text = render_text(&ctx, &tokens("{primary} {fill} {elapsed}"), 4);
-        // Elapsed should be dropped, primary truncated
         assert!(!text.contains("5:23"));
         assert!(text.contains('…'));
     }
@@ -777,7 +725,6 @@ mod tests {
     #[test]
     fn split_git_tokens_collapse_space_when_one_empty() {
         let agent = test_agent("g");
-        // Only uncommitted (committed is zero)
         let status = GitStatus {
             uncommitted_added: 3,
             uncommitted_removed: 1,
@@ -786,7 +733,6 @@ mod tests {
         };
         let ctx = make_git_context(&agent, &status);
         let text = render_text(&ctx, &tokens("{git_committed} {git_uncommitted}"), 40);
-        // Should not start with a leading space from the dropped committed token
         assert!(
             !text.starts_with("  "),
             "leading whitespace bleed: {:?}",
@@ -804,7 +750,6 @@ mod tests {
             ..Default::default()
         };
         let ctx = make_git_context(&agent, &status);
-        // Natural: "+1278 -400" = 10 cols. Width 7 should fit "+1278" (5 cols) variant.
         let text = render_text(&ctx, &tokens("{git_committed}"), 7);
         assert!(text.contains("+1278"), "missing +1278: {:?}", text);
         assert!(!text.contains("-400"), "should drop -400: {:?}", text);
@@ -820,7 +765,6 @@ mod tests {
             ..Default::default()
         };
         let ctx = make_git_context(&agent, &status);
-        // Width 1: only icon (1 col) fits.
         let text = render_text(&ctx, &tokens("{git_uncommitted}"), 1);
         assert!(!text.contains('+'), "should drop numbers: {:?}", text);
         assert!(!text.contains('-'), "should drop numbers: {:?}", text);
@@ -864,8 +808,6 @@ mod tests {
     fn style_token_is_zero_width_in_layout() {
         let agent = test_agent("foo");
         let ctx = make_context(&agent);
-        // Same template with and without a style wrap should render identical
-        // visible text at the same width.
         let plain_text = render_text(&ctx, &tokens("{primary}{fill}{elapsed}"), 30);
         let styled_text = render_text(
             &ctx,
@@ -893,8 +835,6 @@ mod tests {
         use ratatui::style::Color;
         let agent = test_agent("foo");
         let ctx = make_context(&agent);
-        // "x" should be red, "y" should fall back to no-overlay (literals are
-        // emitted with Style::default() by default).
         let spans = render_line(&ctx, &tokens("#[fg=red]x#[default]y"), 10);
         let x = spans.iter().find(|s| s.content == "x").unwrap();
         let y = spans.iter().find(|s| s.content == "y").unwrap();
@@ -924,8 +864,6 @@ mod tests {
     fn unclosed_style_renders_literally_and_counts_for_width() {
         let agent = test_agent("foo");
         let ctx = make_context(&agent);
-        // Parser path: an unclosed `#[` becomes a literal. Round-trip the
-        // template through the parser to exercise the real flow.
         use super::super::parser::parse_line;
         let tokens = parse_line("#[fg=red x").unwrap();
         let text = render_text(&ctx, &tokens, 20);
@@ -1023,7 +961,6 @@ mod tests {
         let agent = test_agent("foo");
         let ctx = make_context(&agent);
         let spans = render_line(&ctx, &tokens("#[bg=blue]{primary}{fill}{elapsed}"), 30);
-        // Find the slack span (whitespace between primary and elapsed).
         let pad = spans
             .iter()
             .find(|s| !s.content.is_empty() && s.content.chars().all(|c| c == ' '))
@@ -1041,9 +978,6 @@ mod tests {
             &tokens("{primary}{pane_suffix}#[fg=red] {elapsed}"),
             30,
         );
-        // No double space between primary and elapsed when pane_suffix is
-        // empty: the whitespace literal sandwiched after the style token is
-        // dropped.
         assert!(
             !text.contains("feature-auth  "),
             "joiner space leaked: {:?}",

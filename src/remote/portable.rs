@@ -1,15 +1,3 @@
-//! The configuration a remote workspace runs with.
-//!
-//! The node never reads the remote user's config or the worktree's
-//! `.workmux.yaml`; it runs the laptop's effective config, rebuilt here from
-//! an allowlist. Fields that name laptop resources (paths, devices, VM
-//! settings, host commands) are dropped and reported, so a new config field
-//! stays on the laptop until it is deliberately made portable.
-//!
-//! The container environment (`sandbox.env_passthrough` values as the
-//! laptop has them now, then `sandbox.env`) travels separately as secrets,
-//! never in the config.
-
 use std::path::Path;
 
 use crate::config::{
@@ -19,21 +7,14 @@ use crate::config::{
 use crate::remote::node::secrets::representable;
 use crate::remote::protocol::Secrets;
 
-/// A config for the node and the laptop settings it leaves behind.
 pub struct Portable {
     pub config: Config,
     pub location: Option<ConfigLocation>,
-    /// One line per dropped or changed setting, naming it but never its value.
     pub dropped: Vec<String>,
-    /// Routine adjustments that apply to most remote workspaces, such as
-    /// local-only `files` or the default hook shell. They belong in the log
-    /// rather than on every `add`.
     pub notes: Vec<String>,
-    /// Environment for the workspace's containers.
     pub secrets: Secrets,
 }
 
-/// `location` of a project config moved onto the worktree `worktree`.
 pub fn rebase_location(location: &ConfigLocation, worktree: &Path) -> ConfigLocation {
     let config_dir = worktree.join(&location.rel_dir);
     let file_name = location
@@ -48,10 +29,6 @@ pub fn rebase_location(location: &ConfigLocation, worktree: &Path) -> ConfigLoca
     }
 }
 
-/// Build the node config from the laptop's effective `config`.
-///
-/// `remote_worktree` is the workspace's worktree on the node; the location
-/// of a project config is rebased onto it.
 pub fn portable_config(
     config: &Config,
     location: Option<&ConfigLocation>,
@@ -135,8 +112,6 @@ fn portable_config_with_env(
     }
 }
 
-/// The container environment as the laptop has it now. Variables that are
-/// unset here or that docker cannot carry are reported by name.
 fn snapshot_env(
     sandbox: &SandboxConfig,
     env: &dyn Fn(&str) -> Option<String>,
@@ -179,14 +154,12 @@ fn snapshot_env(
     secrets
 }
 
-/// `sandbox.image` unless it names a Lima image.
 fn portable_image(sandbox: &SandboxConfig) -> Option<String> {
     (sandbox.backend() != SandboxBackend::Lima)
         .then(|| sandbox.image.clone())
         .flatten()
 }
 
-/// The image remote containers of `agent` run.
 pub fn remote_image(sandbox: &SandboxConfig, agent: &str) -> String {
     SandboxConfig {
         image: portable_image(sandbox),
@@ -304,7 +277,6 @@ mod tests {
 
     #[test]
     fn notifications_stay_on_the_laptop() {
-        // Node hooks report on the node; they must not alert its desktop.
         let mut config = Config::default();
         config.notifications.desktop = vec![crate::notifications::DesktopEvent::Waiting];
         let portable = portable_config(&config, None, RemoteIsolation::None, Path::new("/n/wt"));

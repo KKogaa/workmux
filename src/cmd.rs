@@ -4,7 +4,6 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use tracing::{debug, trace};
 
-/// A builder for executing shell commands with unified error handling
 pub struct Cmd<'a> {
     command: &'a str,
     args: Vec<&'a str>,
@@ -13,7 +12,6 @@ pub struct Cmd<'a> {
 }
 
 impl<'a> Cmd<'a> {
-    /// Create a new command builder
     pub fn new(command: &'a str) -> Self {
         Self {
             command,
@@ -23,32 +21,26 @@ impl<'a> Cmd<'a> {
         }
     }
 
-    /// Add a single argument
     pub fn arg(mut self, arg: &'a str) -> Self {
         self.args.push(arg);
         self
     }
 
-    /// Add multiple arguments
     pub fn args(mut self, args: &[&'a str]) -> Self {
         self.args.extend_from_slice(args);
         self
     }
 
-    /// Set the working directory for the command
     pub fn workdir(mut self, path: &'a Path) -> Self {
         self.workdir = Some(path);
         self
     }
 
-    /// Remove an environment variable from the command's environment
     pub fn env_remove(mut self, key: &'a str) -> Self {
         self.env_remove.push(key);
         self
     }
 
-    /// Execute the command and return the output
-    /// Returns an error if the command fails (non-zero exit code)
     pub fn run(self) -> Result<Output> {
         let Cmd {
             command,
@@ -96,14 +88,11 @@ impl<'a> Cmd<'a> {
         Ok(output)
     }
 
-    /// Execute the command and return stdout as a trimmed string
     pub fn run_and_capture_stdout(self) -> Result<String> {
         let output = self.run()?;
         Ok(String::from_utf8(output.stdout)?.trim().to_string())
     }
 
-    /// Execute the command, returning Ok(true) if it succeeds, Ok(false) if it fails
-    /// This is useful for commands that are used as checks (e.g., git rev-parse --verify)
     pub fn run_as_check(self) -> Result<bool> {
         let Cmd {
             command,
@@ -143,7 +132,6 @@ pub enum ShellOutput {
     RedirectToStderr,
 }
 
-/// Helper to create a shell command with additional environment variables.
 pub fn shell_command_with_env(
     hook_shell: Option<&[String]>,
     command: &str,
@@ -153,8 +141,6 @@ pub fn shell_command_with_env(
     shell_command_with_env_mode(hook_shell, command, workdir, env_vars, ShellOutput::Inherit)
 }
 
-/// Run a lifecycle hook with additional environment variables and optional output inheritance.
-/// The hook command is appended after all configured shell arguments.
 pub fn shell_command_with_env_output(
     hook_shell: Option<&[String]>,
     command: &str,

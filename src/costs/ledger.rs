@@ -94,8 +94,6 @@ pub struct RunStartInput {
 }
 
 impl RunStartInput {
-    /// The run of an orchestrator a foreman loop launched in `window`; `meta` names
-    /// the loop as its parent.
     pub fn loop_orchestrator(meta: RunMetaOverrides, repo: &Path, window: &str) -> Self {
         Self {
             id: meta.run_id.clone(),
@@ -212,8 +210,6 @@ impl RunLedger {
         Ok(record)
     }
 
-    /// Makes a run spawned from inside a foreman loop's run its child, so the loop's
-    /// cost includes it. `spawner` is the run id of the calling process.
     pub fn chain_to_loop(
         &self,
         mut input: RunStartInput,
@@ -230,7 +226,6 @@ impl RunLedger {
         Ok(input)
     }
 
-    /// Ends the open run `handle` in `workdir`.
     pub fn record_handle_end(&self, workdir: &Path, handle: &str, ended_at: u64) -> Result<()> {
         let _lock = LedgerLock::acquire(&self.base_path)?;
         let mut runs = read_runs_file(&self.runs_path())?;
@@ -333,7 +328,6 @@ impl RunLedger {
         write_runs_file(&self.runs_path(), &runs)
     }
 
-    /// Moves the open runs under `old` to `new`, so a renamed worktree keeps them.
     pub fn relocate(&self, old: &Path, new: &Path) -> Result<()> {
         let _lock = LedgerLock::acquire(&self.base_path)?;
         let mut runs = read_runs_file(&self.runs_path())?;
@@ -346,7 +340,6 @@ impl RunLedger {
         write_runs_file(&self.runs_path(), &runs)
     }
 
-    /// Ends the open runs whose worktree no longer exists, returning how many.
     pub fn reconcile(&self, noticed_at: u64) -> Result<usize> {
         let _lock = LedgerLock::acquire(&self.base_path)?;
         let mut runs = read_runs_file(&self.runs_path())?;

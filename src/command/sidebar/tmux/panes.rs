@@ -1,5 +1,3 @@
-//! Sidebar pane creation, destruction, and lifecycle management.
-
 use anyhow::{Result, anyhow};
 use tracing::debug;
 
@@ -43,7 +41,6 @@ fn query_window_panes(tmux: &TmuxHost, window_id: &str) -> Result<String> {
         .run_and_capture_stdout()
 }
 
-/// Find the sidebar pane in a window, if one exists.
 pub(crate) fn find_sidebar_pane_in_window(
     tmux: &TmuxHost,
     window_id: &str,
@@ -52,12 +49,10 @@ pub(crate) fn find_sidebar_pane_in_window(
     Ok(parse_window_panes(&output).0.map(str::to_string))
 }
 
-/// Check if a window already has a sidebar pane.
 pub(crate) fn find_sidebar_in_window(tmux: &TmuxHost, window_id: &str) -> Result<bool> {
     Ok(find_sidebar_pane_in_window(tmux, window_id)?.is_some())
 }
 
-/// Leave an agent selection for a sidebar process before switching to it.
 pub(crate) fn set_pending_selection(
     tmux: &TmuxHost,
     sidebar_pane_id: &str,
@@ -89,7 +84,6 @@ pub(crate) fn clear_pending_selection(tmux: &TmuxHost, sidebar_pane_id: &str) {
         .run();
 }
 
-/// Take the selection handed off by another sidebar process.
 pub(crate) fn take_pending_selection(tmux: &TmuxHost, sidebar_pane_id: &str) -> Option<String> {
     let selection = tmux
         .cmd()
@@ -108,7 +102,6 @@ pub(crate) fn take_pending_selection(tmux: &TmuxHost, sidebar_pane_id: &str) -> 
     selection
 }
 
-/// Create a sidebar pane in a specific window (idempotent).
 pub(crate) fn create_sidebar_in_window(
     tmux: &TmuxHost,
     window_id: &str,
@@ -223,11 +216,6 @@ fn list_windows_for_sidebars(
     }
 }
 
-/// Create sidebars in all existing tmux windows.
-///
-/// Computes width per-window from `#{window_width}` so each window gets a
-/// sidebar proportional to its own dimensions. Unattached sessions may have
-/// stale geometry, but `reflow()` corrects them on reattach.
 pub(crate) fn create_sidebars_in_all_windows(
     tmux: &TmuxHost,
     config: &crate::config::Config,
@@ -239,7 +227,6 @@ pub(crate) fn create_sidebars_in_all_windows(
     create_sidebars_from_window_output(tmux, &output, config, position)
 }
 
-/// Create sidebars in all windows of a specific session (by session_id).
 pub(crate) fn create_sidebars_in_session(
     tmux: &TmuxHost,
     session_id: &str,
@@ -312,8 +299,6 @@ fn kill_panes_and_apply_layouts(
     }
 }
 
-/// Kill sidebar panes only in a specific session (by session_id).
-/// Handles layout restoration for killed panes.
 pub(crate) fn kill_sidebars_in_session(tmux: &TmuxHost, session_id: &str) {
     let config = crate::config::Config::load(None).unwrap_or_default();
     let position = read_sidebar_position(&tmux.host(), &config);
@@ -345,7 +330,6 @@ pub(crate) fn kill_sidebars_in_session(tmux: &TmuxHost, session_id: &str) {
     kill_panes_and_apply_layouts(tmux, &session_sidebars, &layouts);
 }
 
-/// Find all sidebar panes across all windows. Returns (window_id, pane_id) pairs.
 pub(crate) fn list_sidebar_panes(tmux: &TmuxHost) -> Vec<(String, String)> {
     let output = tmux
         .cmd()
@@ -369,11 +353,6 @@ pub(crate) fn list_sidebar_panes(tmux: &TmuxHost) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Kill all sidebar panes and reflow content to fill the window.
-///
-/// Computes the target layout from the live tree BEFORE killing panes,
-/// then applies it after. This preserves pane arrangements the user
-/// created while the sidebar was open.
 pub(crate) fn kill_all_sidebars_and_restore_layouts(tmux: &TmuxHost) {
     let config = crate::config::Config::load(None).unwrap_or_default();
     let position = read_sidebar_position(&tmux.host(), &config);
@@ -387,13 +366,6 @@ fn is_own_sidebar(pane_id: &str, own_pane_id: &str) -> bool {
     pane_id == own_pane_id
 }
 
-/// Shut down sidebars (called when any sidebar quits).
-/// Kills other sidebar panes immediately, then defers our own window's
-/// layout reflow so it fires after our process exits and the pane closes.
-///
-/// In session-scoped mode, only kills sidebars in our session and removes
-/// our session from the scope set. Full cleanup (daemon, hooks) only happens
-/// when no scoped sessions remain.
 pub(crate) fn shutdown_all_sidebars(tmux: &TmuxHost, identity: &HostIdentity) {
     let config = crate::config::Config::load(None).unwrap_or_default();
     let position = read_sidebar_position(&tmux.host(), &config);
@@ -429,7 +401,6 @@ pub(crate) fn shutdown_all_sidebars(tmux: &TmuxHost, identity: &HostIdentity) {
                 })
                 .collect();
 
-            // Update scope: remove our session from the set
             let mut remaining = ids.clone();
             remaining.remove(our_sid);
             if remaining.is_empty() {
@@ -464,7 +435,6 @@ pub(crate) fn shutdown_all_sidebars(tmux: &TmuxHost, identity: &HostIdentity) {
 
     kill_panes_and_apply_layouts(tmux, &other_sidebars, &other_layouts);
 
-    // Full cleanup only if no scoped sessions remain (or global mode)
     let remaining_scope = super::current_scope(tmux);
     let full_cleanup = !matches!(remaining_scope, SidebarScope::Sessions(_));
 
@@ -474,14 +444,12 @@ pub(crate) fn shutdown_all_sidebars(tmux: &TmuxHost, identity: &HostIdentity) {
         super::clear_sidebar_globals(tmux);
     }
 
-    // Defer our own window's layout reflow until after our pane closes
     if let Some(layout) = our_layout {
         let cmd = format!("sleep 0.1; tmux select-layout -t {our_window} '{layout}' 2>/dev/null");
         let _ = tmux.cmd().args(&["run-shell", "-b", &cmd]).run();
     }
 }
 
-/// The sidebar's stable identity, from its `TMUX_PANE`.
 pub(crate) fn host_identity(tmux: &TmuxHost) -> Option<HostIdentity> {
     let pane_id = std::env::var("TMUX_PANE")
         .ok()
@@ -529,7 +497,6 @@ fn pane_kill_command(pane_id: &str) -> String {
     )
 }
 
-/// Close a sidebar pane shortly after its client exits.
 pub(crate) fn close_pane_after_exit(tmux: &TmuxHost, pane_id: &str) {
     let cmd = pane_kill_command(pane_id);
     let _ = tmux.cmd().args(&["run-shell", "-b", &cmd]).run();
@@ -543,7 +510,6 @@ fn sole_pane_is_sidebar(output: &str, pane_id: &str) -> bool {
     panes.next() == Some(pane_id) && panes.next().is_none()
 }
 
-/// Whether the sidebar pane is the only pane left in its window.
 pub(crate) fn sidebar_is_only_pane(tmux: &TmuxHost, window_id: &str, pane_id: &str) -> bool {
     tmux.cmd()
         .args(&["list-panes", "-t", window_id, "-F", "#{pane_id}"])

@@ -225,11 +225,9 @@ fn run_llm_command(model: Option<&str>, full_prompt: &str) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-/// Strip ANSI escape sequences (colors, cursor control, OSC, etc.)
 fn strip_ansi(s: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        // CSI sequences, OSC sequences, and simple two-byte escapes
         Regex::new(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[^\[\]]").unwrap()
     });
     re.replace_all(s, "").into_owned()
@@ -331,7 +329,6 @@ mod tests {
 
     #[test]
     fn sanitize_branch_name_strips_ansi_escapes() {
-        // kiro-cli emits colored output with a bell character even when piped
         assert_eq!(
             sanitize("\x1b[38;5;141m> \x1b[0minvestigate-zero-report-slow-loading\x07"),
             "investigate-zero-report-slow-loading"
@@ -340,7 +337,6 @@ mod tests {
 
     #[test]
     fn sanitize_branch_name_plain_after_ansi_fix() {
-        // When the CLI stops emitting ANSI, stripping is a no-op
         assert_eq!(
             sanitize("investigate-zero-report-slow-loading"),
             "investigate-zero-report-slow-loading"
@@ -430,8 +426,6 @@ mod tests {
 
     #[test]
     fn run_generator_dispatches_to_custom_command() {
-        // When command is set, it should attempt to run the custom command
-        // (will fail because "nonexistent-test-cmd" doesn't exist, but proves dispatch)
         let result = run_generator_command(Some("nonexistent-test-cmd"), Some("model"), "prompt");
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
@@ -444,19 +438,10 @@ mod tests {
 
     #[test]
     fn run_generator_routes_bare_llm_to_llm_command() {
-        // "llm" as the command string should route to run_llm_command (stdin-based path),
-        // not run_custom_command. Both will fail if llm isn't installed, but the error
-        // message differs: run_custom_command appends the prompt as an arg, while
-        // run_llm_command uses stdin and mentions "llm" in its error.
         let result = run_generator_command(Some("llm"), Some("model"), "prompt");
-        // Either llm is installed (ok) or it fails with the llm-specific error.
-        // The key assertion: it must NOT treat "llm" as a custom command (which would
-        // call `llm prompt` with prompt as an argument, producing a different error).
         if let Err(e) = result {
             let err = e.to_string();
-            // run_llm_command produces "Failed to run 'llm' command" or "llm command failed"
             assert!(err.contains("llm"), "Error should mention llm: {}", err);
-            // run_custom_command would produce "Failed to execute custom command"
             assert!(
                 !err.contains("Failed to execute custom command"),
                 "Should not be routed to run_custom_command: {}",

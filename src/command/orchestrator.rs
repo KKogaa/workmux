@@ -30,7 +30,6 @@ pub struct RunningOrchestrator {
     pub dir: PathBuf,
 }
 
-/// Which orchestrator the caller asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OrchestratorRequest {
     Any,
@@ -101,7 +100,6 @@ pub fn pane_number(pane_id: &str) -> Option<u64> {
     pane_id.trim_start_matches('%').parse().ok()
 }
 
-/// One entry per orchestrator window with a running agent, oldest first.
 pub fn running_orchestrators(
     live_panes: &HashMap<String, LivePaneInfo>,
     base: &str,
@@ -136,7 +134,6 @@ pub fn running_orchestrators(
         .collect()
 }
 
-/// The base name if free, otherwise the lowest free `<base>-<n>`.
 pub fn next_window_name(running: &[RunningOrchestrator], base: &str) -> String {
     let taken: HashSet<&str> = running.iter().map(|o| o.window_name.as_str()).collect();
     std::iter::once(base.to_string())
@@ -145,7 +142,6 @@ pub fn next_window_name(running: &[RunningOrchestrator], base: &str) -> String {
         .unwrap_or_else(|| base.to_string())
 }
 
-/// The window name for `--name`. Tmux reads `:` and `.` as target separators.
 pub fn named_window(base: &str, name: &str) -> Result<String> {
     let valid = !name.is_empty()
         && name
@@ -203,20 +199,16 @@ fn orchestrator_label(base: &str, window_name: &str, selection: &OrchestratorSel
     )
 }
 
-/// The `harness/model` part of a label written by [`start_orchestrator`].
 pub fn label_selection(label: &str) -> Option<&str> {
     label
         .split_once(LABEL_SEPARATOR)
         .map(|(_, selection)| selection)
 }
 
-/// Harness and model of a label written by [`start_orchestrator`]. Models may
-/// contain `/` themselves.
 pub fn parse_orchestrator_label(label: &str) -> Option<(&str, &str)> {
     label_selection(label)?.split_once('/')
 }
 
-/// Unique across windows that reuse a name, and ordered by creation time.
 fn new_orchestrator_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -225,9 +217,6 @@ fn new_orchestrator_id() -> String {
     format!("{nanos:032x}-{}", std::process::id())
 }
 
-/// The orchestrator owning whatever is created from a window, and whether that
-/// window still needs the id written to it. A window that is an orchestrator
-/// wins over the parent it was spawned by.
 fn resolve_parent(
     own_id: Option<String>,
     inherited: Option<OrchestratorRef>,
@@ -248,8 +237,6 @@ fn resolve_parent(
     is_orchestrator_window(window, base).then(|| (own(new_id()), true))
 }
 
-/// The parent to record on an agent created from the caller's pane. An
-/// orchestrator started before ids existed gets one here.
 pub fn caller_orchestrator(mux: &dyn Multiplexer, config: &Config) -> Option<OrchestratorRef> {
     let pane_id = mux.current_pane_id()?;
     let window = mux.get_live_pane_info(&pane_id).ok().flatten()?.window?;
@@ -282,7 +269,6 @@ pub fn tag_foreman_loop(mux: &dyn Multiplexer, pane_id: &str, loop_id: &str) -> 
     Ok(())
 }
 
-/// Set the flag on the orchestrator window of `pane_id`, giving it an id first if it has none.
 pub fn set_codemaxxing(mux: &dyn Multiplexer, pane_id: &str, enabled: bool) -> Result<()> {
     if mux.pane_orchestrator_id(pane_id).is_none() {
         mux.set_window_orchestrator_id(pane_id, &new_orchestrator_id())
@@ -292,7 +278,6 @@ pub fn set_codemaxxing(mux: &dyn Multiplexer, pane_id: &str, enabled: bool) -> R
     let Some(meta) = mux.pane_orchestrator_meta(pane_id) else {
         return Ok(());
     };
-    // Restore reads the setting from here, so it must follow the toggle.
     let meta = OrchestratorStateMeta {
         codemaxxing: enabled,
         ..meta
@@ -302,18 +287,14 @@ pub fn set_codemaxxing(mux: &dyn Multiplexer, pane_id: &str, enabled: bool) -> R
     Ok(())
 }
 
-/// Whether an agent created under `parent` starts with codemaxxing.
 pub fn inherits_codemaxxing(mux: &dyn Multiplexer, parent: Option<&OrchestratorRef>) -> bool {
     parent.is_some_and(|parent| mux.codemaxxing_orchestrator_ids().contains(&parent.id))
 }
 
-/// The skip-permissions flag of the harness's agent profile, if it has one.
 pub fn harness_skip_flag(harness: &OrchestratorHarnessConfig) -> Option<&'static str> {
     crate::multiplexer::agent::resolve_profile(Some(&harness.command)).skip_permissions_flag()
 }
 
-/// The running orchestrator a CLI call names: NAME is a window name or a `--name` suffix;
-/// without one, the caller's own orchestrator window, else the newest in the session.
 pub fn resolve_running<'a>(
     running: &'a [RunningOrchestrator],
     base: &str,
@@ -587,8 +568,6 @@ pub fn start_orchestrator(
     )
 }
 
-/// [`start_orchestrator`], with the harness starting on the prompt in `prompt_file`
-/// and `run_id` exported to it as its cost ledger run.
 #[allow(clippy::too_many_arguments)]
 pub fn start_orchestrator_with_prompt(
     mux: &dyn Multiplexer,
@@ -837,7 +816,6 @@ pub struct OrchestratorRunOptions {
     pub dry_run: bool,
 }
 
-/// `workmux orchestrator kill [NAME]`.
 pub fn kill_command(name: Option<&str>) -> Result<()> {
     let config = Config::load(None)?;
     let base = config.orchestrator.window_name();
@@ -1548,7 +1526,6 @@ mod tests {
         .unwrap();
         let orch_id = mux_on.pane_orchestrator_id("pane-1").unwrap();
         assert!(mux_on.codemaxxing_orchestrator_ids().contains(&orch_id));
-        // `sh` has no skip-permissions flag, so pane_codemaxxing stays false.
         assert!(!mux_on.pane_codemaxxing("pane-1"));
     }
 

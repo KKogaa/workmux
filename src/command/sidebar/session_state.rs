@@ -21,41 +21,24 @@ pub(super) struct SidebarSessionState {
     #[serde(flatten)]
     pub prefs: Preferences,
     pub ordered_agents: Vec<String>,
-    /// The view each window's sidebar shows, by window ID. Rex and Zellij only.
     pub window_views: BTreeMap<String, WindowView>,
     pub daemon_pid: Option<u32>,
-    /// Sidebars the daemon placed, by window ID. Rex only.
     pub placements: BTreeMap<String, Placement>,
-    /// Windows whose sidebar the user closed. They get no new sidebar until
-    /// the sidebar is turned on again. Rex only.
     pub dismissed: BTreeSet<String>,
-    /// The server boot that `placements` and `dismissed` belong to.
     pub boot_id: Option<String>,
 }
 
-/// A sidebar the daemon placed and the size it last gave it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "PlacementRecord", into = "PlacementRecord")]
 pub(super) struct Placement {
     pub block_id: String,
-    /// The root split ratio the daemon last set or accepted.
     pub applied_ratio: f64,
-    /// The window extent in cells when the ratio was applied, once a client
-    /// displays the window.
     pub applied_window_cells: Option<u16>,
-    /// Fingerprint of the window's block membership when the ratio was
-    /// applied.
     pub membership: u64,
-    /// What the daemon makes of ratio changes it did not ask for.
     pub tracking: Tracking,
-    /// Each block's size stamp when the daemon last changed the window's
-    /// layout. A size still carrying its stamp predates that change.
     pub stale_sizes: BTreeMap<String, String>,
 }
 
-/// A placement as the state file stores it. A daemon from another workmux
-/// version can keep running on the same server and reads every placement,
-/// so this shape must stay readable by the daemons already released.
 #[derive(Serialize, Deserialize)]
 struct PlacementRecord {
     block_id: String,
@@ -105,33 +88,23 @@ impl From<Placement> for PlacementRecord {
     }
 }
 
-/// What the daemon makes of a root ratio it did not set.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) enum Tracking {
-    /// The applied ratio holds: a new ratio may be a drag.
     #[default]
     Stable,
-    /// The blocks just changed, so the next ratio change may be the app
-    /// rebalancing the row rather than the user dragging the border.
     Settling,
-    /// A ratio seen once that differs from the applied one. Seen twice, it
-    /// is a drag.
     Candidate(f64),
 }
 
-/// Which sessions the sidebar covers.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct FileScope {
     pub enabled: bool,
-    /// Session IDs the sidebar covers while `enabled` is off. Rex only.
     pub sessions: BTreeSet<String>,
-    /// Session IDs left out while `enabled` is on. Rex only.
     pub optout_sessions: BTreeSet<String>,
 }
 
 impl FileScope {
-    /// Cover every session, or one more.
     pub(super) fn include(&mut self, session: Option<&str>) {
         match session {
             None => {
@@ -148,7 +121,6 @@ impl FileScope {
         }
     }
 
-    /// Cover no session, or one fewer.
     pub(super) fn exclude(&mut self, session: Option<&str>) {
         match session {
             None => {
@@ -165,7 +137,6 @@ impl FileScope {
         }
     }
 
-    /// Whether the sidebar covers this session.
     pub(super) fn covers(&self, session_id: &str) -> bool {
         if self.enabled {
             !self.optout_sessions.contains(session_id)
@@ -174,19 +145,16 @@ impl FileScope {
         }
     }
 
-    /// Whether the sidebar covers any session.
     pub(super) fn is_active(&self) -> bool {
         self.enabled || !self.sessions.is_empty()
     }
 }
 
 impl SidebarSessionState {
-    /// Whether the sidebar covers this session.
     pub(super) fn covers_session(&self, session_id: &str) -> bool {
         self.scope.covers(session_id)
     }
 
-    /// Whether the sidebar covers any session.
     pub(super) fn is_active(&self) -> bool {
         self.scope.is_active()
     }
@@ -230,8 +198,6 @@ fn layout_lock_file(instance_id: &str) -> Result<File> {
     lock_file(path(instance_id).with_extension("layout.lock"))
 }
 
-/// Serializes daemon startup, so concurrent callers never remove a socket
-/// that a starting daemon has just bound.
 pub(super) fn lock_spawn(instance_id: &str) -> Result<File> {
     let file = lock_file(path(instance_id).with_extension("spawn.lock"))?;
     file.lock()
@@ -239,8 +205,6 @@ pub(super) fn lock_spawn(instance_id: &str) -> Result<File> {
     Ok(file)
 }
 
-/// Held by a running daemon for its whole lifetime. `None` means another
-/// daemon for this instance holds it.
 pub(super) fn try_lock_daemon(instance_id: &str) -> Result<Option<File>> {
     let file = lock_file(path(instance_id).with_extension("daemon.lock"))?;
     match file.try_lock() {
@@ -265,7 +229,6 @@ pub(super) fn try_lock_layout(instance_id: &str) -> Result<Option<File>> {
     }
 }
 
-/// Hold an exclusive lock on the state file's companion lock for writes.
 fn lock_state(instance_id: &str) -> Result<File> {
     let file = lock_file(path(instance_id).with_extension("lock"))?;
     file.lock()
@@ -273,9 +236,6 @@ fn lock_state(instance_id: &str) -> Result<File> {
     Ok(file)
 }
 
-/// Read the state file. A file this version cannot parse reads as the
-/// default state, so a format change resets the sidebar instead of stopping
-/// every command and daemon pass that reads it.
 fn read_path(path: &Path) -> Result<SidebarSessionState> {
     match fs::read(path) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_else(|error| {
@@ -332,8 +292,6 @@ mod tests {
         assert_ne!(path("alpha"), socket_path("alpha"));
     }
 
-    /// A process another test is spawning shares every open file until it
-    /// execs, so a released lock can stay held for a moment.
     fn eventually<T>(attempt: impl Fn() -> Option<T>) -> Option<T> {
         for _ in 0..100 {
             if let Some(value) = attempt() {

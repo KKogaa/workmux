@@ -1,30 +1,9 @@
-//! Tmux layout tree parser, serializer, and reflow logic.
-//!
-//! Tmux encodes window layouts as a string like:
-//!   `checksum,WxH,X,Y{child1,child2,...}`
-//!
-//! Where:
-//! - `{children}` = horizontal split (children side by side)
-//! - `[children]` = vertical split (children stacked)
-//! - `WxH,X,Y,pane_id` = leaf pane
-//!
-//! The checksum is a 4-char hex value (tmux's rotate-right-and-add algorithm).
-//!
-//! Since 3.8, tmux reports layouts in a JSON (v2) format instead:
-//!   `{"V":2,"L":{"t":"h","w":W,"h":H,"x":X,"y":Y,"c":[...]}}`
-//! and still accepts the legacy format above as `select-layout` input.
-//!
-//! This module parses either format into a tree, allows surgical width
-//! reflow after sidebar creation, and serializes back to the legacy format
-//! for `select-layout`.
-
 use serde::Deserialize;
 use tracing::debug;
 
 use super::super::host::TmuxHost;
 use crate::config::SidebarPosition;
 
-/// A rectangle in the tmux layout coordinate system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Rect {
     w: u16,
@@ -33,7 +12,6 @@ struct Rect {
     y: u16,
 }
 
-/// A node in the tmux layout tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LayoutNode {
     Leaf {
@@ -75,8 +53,6 @@ impl LayoutNode {
         self.rect().h
     }
 }
-
-// ── Parser ──────────────────────────────────────────────────────
 
 struct Parser<'a> {
     input: &'a [u8],
@@ -122,7 +98,6 @@ impl<'a> Parser<'a> {
             .ok()
     }
 
-    /// Parse `WxH,X,Y` prefix shared by all node types.
     fn parse_rect(&mut self) -> Option<Rect> {
         let w = self.parse_num()?;
         self.expect(b'x')?;
@@ -134,7 +109,6 @@ impl<'a> Parser<'a> {
         Some(Rect { w, h, x, y })
     }
 
-    /// Parse a single layout node (leaf or split).
     fn parse_node(&mut self) -> Option<LayoutNode> {
         let rect = self.parse_rect()?;
 
@@ -158,7 +132,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parse comma-separated children until the closing bracket.
     fn parse_children(&mut self, close: u8) -> Option<Vec<LayoutNode>> {
         let mut children = Vec::new();
         loop {
@@ -177,8 +150,6 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Parse a tmux layout string, in either the JSON (v2) or the legacy
-/// checksum-prefixed format, into a tree.
 fn parse_layout(layout: &str) -> Option<LayoutNode> {
     if layout.starts_with('{') {
         parse_json_layout(layout)
@@ -187,7 +158,6 @@ fn parse_layout(layout: &str) -> Option<LayoutNode> {
     }
 }
 
-/// Top level of a JSON (v2) layout string.
 #[derive(Deserialize)]
 struct JsonLayout {
     #[serde(rename = "V")]
@@ -206,8 +176,6 @@ enum JsonCellType {
     Pane,
 }
 
-/// A JSON (v2) layout cell. Fields the reflow does not use (active, last and
-/// pane index) are ignored.
 #[derive(Deserialize)]
 struct JsonCell {
     t: JsonCellType,
@@ -217,10 +185,8 @@ struct JsonCell {
     y: i32,
     #[serde(default)]
     c: Vec<JsonCell>,
-    /// Pane ID as `%n`; present on pane cells.
     #[serde(rename = "I")]
     pane_id: Option<String>,
-    /// Z-index; present only on floating panes.
     z: Option<u32>,
 }
 
@@ -238,9 +204,6 @@ fn parse_json_layout(layout: &str) -> Option<LayoutNode> {
     json_cell_to_node(parsed.root)
 }
 
-/// Convert a JSON cell into a layout node, dropping floating panes: they sit
-/// outside the tiled tree, cannot be expressed in the legacy format, and tmux
-/// leaves them in place when a legacy layout is applied.
 fn json_cell_to_node(cell: JsonCell) -> Option<LayoutNode> {
     let rect = Rect {
         w: cell.w,
@@ -264,7 +227,6 @@ fn json_cell_to_node(cell: JsonCell) -> Option<LayoutNode> {
     }
 }
 
-/// Convert the tiled children of a split cell. A split must keep at least one.
 fn json_tiled_children(cells: Vec<JsonCell>) -> Option<Vec<LayoutNode>> {
     let children = cells
         .into_iter()
@@ -274,16 +236,13 @@ fn json_tiled_children(cells: Vec<JsonCell>) -> Option<Vec<LayoutNode>> {
     (!children.is_empty()).then_some(children)
 }
 
-/// Parse a legacy layout string (including checksum prefix) into a tree.
 fn parse_legacy_layout(layout: &str) -> Option<LayoutNode> {
-    // Skip "XXXX," checksum prefix
     let body = layout.get(5..)?;
     if layout.as_bytes().get(4).copied().is_none_or(|b| b != b',') {
         return None;
     }
     let mut parser = Parser::new(body);
     let node = parser.parse_node()?;
-    // Ensure entire input was consumed
     if parser.pos == parser.input.len() {
         Some(node)
     } else {
@@ -291,9 +250,6 @@ fn parse_legacy_layout(layout: &str) -> Option<LayoutNode> {
     }
 }
 
-// ── Serializer ──────────────────────────────────────────────────
-
-/// Serialize a layout node back to tmux format (without checksum).
 fn serialize_node(node: &LayoutNode) -> String {
     let mut out = String::new();
     write_node(node, &mut out);
@@ -332,7 +288,6 @@ fn write_node(node: &LayoutNode, out: &mut String) {
     }
 }
 
-/// Compute tmux's layout checksum (rotate-right-and-add).
 fn layout_checksum(layout: &str) -> u16 {
     let mut csum: u16 = 0;
     for &b in layout.as_bytes() {
@@ -342,17 +297,12 @@ fn layout_checksum(layout: &str) -> u16 {
     csum
 }
 
-/// Serialize a layout tree into a full tmux layout string with checksum.
 fn serialize_layout(root: &LayoutNode) -> String {
     let body = serialize_node(root);
     let checksum = layout_checksum(&body);
     format!("{:04x},{}", checksum, body)
 }
 
-// ── Reflow ──────────────────────────────────────────────────────
-
-/// Distribute `available` length among items proportionally to their old lengths.
-/// The last item gets the remainder to avoid rounding gaps.
 fn proportional_lengths(old_lengths: &[u16], available: u16) -> Vec<u16> {
     let old_total: u16 = old_lengths.iter().sum();
     if old_total == 0 || old_lengths.is_empty() {
@@ -420,7 +370,6 @@ fn rect_pos(rect: &Rect, axis: Axis) -> u16 {
     }
 }
 
-/// Recursively scale a subtree along one axis, preserving internal proportions.
 fn scale_axis(node: &mut LayoutNode, axis: Axis, new_len: u16, new_pos: u16) {
     let rect = node.rect_mut();
     match axis {
@@ -479,14 +428,6 @@ fn sidebar_layout_size_for_status(
     }
 }
 
-/// Rebalance the window layout after a sidebar pane was added.
-///
-/// After `split-window -hbf`, the root is an HSplit with 2 children:
-/// `{sidebar_leaf, content_tree}`. The sidebar stole width only from
-/// the first pane it was split from, leaving the rest of the content
-/// tree lopsided. This function scales the content subtree to fill
-/// the remaining space proportionally, then applies the fixed layout
-/// atomically via `select-layout`.
 pub(crate) fn reflow_after_sidebar_add(
     tmux: &TmuxHost,
     window_id: &str,
@@ -613,8 +554,6 @@ pub(crate) fn reflow_after_sidebar_add(
         pos = pos.saturating_add(new_len).saturating_add(1);
     }
 
-    // Record the applied extent before the layout changes, so the sidebar
-    // can tell the resize this causes apart from one made by the user.
     let content_size = content_size.to_string();
     let record_size = [
         "set-option",
@@ -625,8 +564,6 @@ pub(crate) fn reflow_after_sidebar_add(
         &content_size,
     ];
 
-    // Compare trees rather than strings: tmux may report the layout in a
-    // different format from the one serialized here.
     if root == original_root {
         debug!(window_id, "reflow: layout already matches");
         let _ = tmux.cmd().args(&record_size).run();
@@ -646,8 +583,6 @@ pub(crate) fn reflow_after_sidebar_add(
     let _ = tmux.cmd().args(&args).run();
 }
 
-// ── Sidebar removal ────────────────────────────────────────────
-
 fn prune_split_children(
     rect: Rect,
     children: Vec<LayoutNode>,
@@ -665,8 +600,6 @@ fn prune_split_children(
     }
 }
 
-/// Remove a pane from the layout tree by its numeric ID.
-/// Collapses any split that ends up with a single child.
 fn prune_pane(node: LayoutNode, target: u32) -> Option<LayoutNode> {
     match node {
         LayoutNode::Leaf { pane_id, .. } if pane_id == target => None,
@@ -684,12 +617,6 @@ fn prune_pane(node: LayoutNode, target: u32) -> Option<LayoutNode> {
     }
 }
 
-/// Compute the layout string for a window after removing the sidebar pane.
-///
-/// Reads the current live layout, prunes the sidebar node from the tree,
-/// and scales the remaining content to fill the full window width. This
-/// preserves whatever pane arrangement the user created while the sidebar
-/// was open, unlike the old save/restore approach which used a stale snapshot.
 pub(crate) fn layout_after_sidebar_remove(
     tmux: &TmuxHost,
     window_id: &str,
@@ -816,7 +743,6 @@ mod tests {
 
     #[test]
     fn test_parse_hsplit() {
-        // Two panes side by side: 40+39=79, +1 separator = 80
         let layout = "abcd,80x24,0,0{40x24,0,0,1,39x24,41,0,2}";
         let node = parse_layout(layout).unwrap();
         match node {
@@ -832,7 +758,6 @@ mod tests {
 
     #[test]
     fn test_parse_vsplit() {
-        // Two panes stacked: 12+11=23, +1 separator = 24
         let layout = "abcd,80x24,0,0[80x12,0,0,1,80x11,0,13,2]";
         let node = parse_layout(layout).unwrap();
         match node {
@@ -848,20 +773,17 @@ mod tests {
 
     #[test]
     fn test_parse_nested() {
-        // Real layout from tmux: HSplit containing [VSplit, Leaf]
         let layout = "123a,186x44,0,0{93x44,0,0[93x22,0,0,1189,93x21,0,23,1394],92x44,94,0,1387}";
         let node = parse_layout(layout).unwrap();
         match node {
             LayoutNode::HSplit { children, .. } => {
                 assert_eq!(children.len(), 2);
-                // First child is a VSplit
                 match &children[0] {
                     LayoutNode::VSplit { children: vc, .. } => {
                         assert_eq!(vc.len(), 2);
                     }
                     _ => panic!("expected VSplit as first child"),
                 }
-                // Second child is a Leaf
                 assert!(matches!(
                     &children[1],
                     LayoutNode::Leaf { pane_id: 1387, .. }
@@ -871,33 +793,23 @@ mod tests {
         }
     }
 
-    /// Parse and serialize every real layout, verify exact roundtrip.
     #[test]
     fn test_roundtrip_real_layouts() {
-        // Real layouts captured from a live tmux session
         let layouts = [
-            // HSplit with nested VSplit
             "9d0a,373x79,0,0{205x79,0,0[205x39,0,0,1070,205x39,0,40,1073],167x79,206,0,1072}",
-            // Simple HSplit (2 panes)
             "6804,373x79,0,0{205x79,0,0,1075,167x79,206,0,1077}",
             "1bd3,373x79,0,0{242x79,0,0,510,130x79,243,0,532}",
             "f6ce,373x79,0,0{211x79,0,0,509,161x79,212,0,986}",
             "7e05,373x79,0,0{205x79,0,0,988,167x79,206,0,989}",
             "37ce,373x79,0,0{221x79,0,0,521,151x79,222,0,528}",
-            // HSplit where second child is a VSplit
             "c6bc,373x79,0,0{212x79,0,0,634,160x79,213,0[160x20,213,0,636,160x58,213,21,637]}",
-            // Single pane
             "f64a,373x79,0,0,640",
             "f652,373x79,0,0,648",
             "f651,373x79,0,0,666",
-            // Smaller terminal layouts
             "ec38,373x79,0,0,67",
-            // Complex: HSplit with two nested VSplits
             "0e04,186x44,0,0{100x44,0,0[100x21,0,0,980,100x22,0,22,817],85x44,101,0[85x21,101,0,985,85x22,101,22,1169]}",
-            // HSplit with leaf + nested VSplit
             "f910,186x44,0,0{91x44,0,0,350,94x44,92,0[94x21,92,0,512,94x22,92,22,1074]}",
             "123a,186x44,0,0{93x44,0,0[93x22,0,0,1189,93x21,0,23,1394],92x44,94,0,1387}",
-            // 3 children at root (sidebar + 2 content panes)
             "7fb5,186x44,0,0{25x44,0,0,1395,91x44,26,0,1196,68x44,118,0,1307}",
             "184f,186x44,0,0,1396",
         ];
@@ -910,9 +822,6 @@ mod tests {
         }
     }
 
-    /// The same tmux 3.8 window captured in the JSON format (normal clients)
-    /// and the legacy format (control-mode clients): sidebar, content pane,
-    /// and a vertically split content column.
     const JSON_SIDEBAR_WITH_VSPLIT: &str = r#"{"V":2,"L":{"t":"h","w":548,"h":108,"x":0,"y":0,"c":[{"t":"p","w":40,"h":108,"x":0,"y":0,"l":2,"i":0,"I":"%0"},{"t":"p","w":370,"h":108,"x":41,"y":0,"l":1,"i":1,"I":"%1"},{"t":"v","w":136,"h":108,"x":412,"y":0,"c":[{"t":"p","w":136,"h":54,"x":412,"y":0,"l":0,"i":2,"I":"%2"},{"t":"p","w":136,"h":53,"x":412,"y":55,"a":true,"i":3,"I":"%3"}]}]}}"#;
     const LEGACY_SIDEBAR_WITH_VSPLIT: &str = "3e38,548x108,0,0{40x108,0,0,0,370x108,41,0,1,136x108,412,0[136x54,412,0,2,136x53,412,55,3]}";
 
@@ -926,9 +835,6 @@ mod tests {
 
     #[test]
     fn test_parse_json_layout_drops_floating_panes() {
-        // Same window with a floating pane (z-index set) opened over it; tmux
-        // nests it under the active pane's parent and omits it from the legacy
-        // format.
         let with_floating = r#"{"V":2,"L":{"t":"h","w":548,"h":108,"x":0,"y":0,"c":[{"t":"p","w":40,"h":108,"x":0,"y":0,"l":3,"i":0,"I":"%0"},{"t":"p","w":370,"h":108,"x":41,"y":0,"l":2,"i":1,"I":"%1"},{"t":"v","w":136,"h":108,"x":412,"y":0,"c":[{"t":"p","w":136,"h":54,"x":412,"y":0,"l":1,"i":2,"I":"%2"},{"t":"p","w":136,"h":53,"x":412,"y":55,"l":0,"i":3,"I":"%3"},{"t":"p","w":274,"h":27,"x":4,"y":2,"a":true,"i":4,"z":0,"I":"%4"}]}]}}"#;
         let node = parse_layout(with_floating).expect("JSON layout parses");
         assert_eq!(serialize_layout(&node), LEGACY_SIDEBAR_WITH_VSPLIT);
@@ -944,13 +850,9 @@ mod tests {
     #[test]
     fn test_parse_json_layout_rejects_unsupported_input() {
         let unsupported = [
-            // Unknown format version
             r#"{"V":3,"L":{"t":"p","w":80,"h":24,"x":0,"y":0,"I":"%1"}}"#,
-            // Pane cell without a pane ID
             r#"{"V":2,"L":{"t":"p","w":80,"h":24,"x":0,"y":0}}"#,
-            // Split whose only child is floating
             r#"{"V":2,"L":{"t":"h","w":80,"h":24,"x":0,"y":0,"c":[{"t":"p","w":20,"h":10,"x":2,"y":2,"z":0,"I":"%1"}]}}"#,
-            // Truncated
             r#"{"V":2,"L":{"t":"h","w":80"#,
         ];
         for layout in unsupported {
@@ -960,7 +862,6 @@ mod tests {
 
     #[test]
     fn test_checksum_known_values() {
-        // Verify checksum against multiple real tmux layouts
         let cases = [
             (
                 "373x79,0,0{205x79,0,0[205x39,0,0,1070,205x39,0,40,1073],167x79,206,0,1072}",
@@ -998,12 +899,11 @@ mod tests {
         scale_width(&mut node, 80, 10);
         assert_eq!(node.rect().w, 80);
         assert_eq!(node.rect().x, 10);
-        assert_eq!(node.rect().h, 50); // height unchanged
+        assert_eq!(node.rect().h, 50);
     }
 
     #[test]
     fn test_scale_width_hsplit_proportional() {
-        // HSplit 200 wide: children 100+99=199, 1 separator
         let mut node = LayoutNode::HSplit {
             rect: Rect {
                 w: 200,
@@ -1033,22 +933,16 @@ mod tests {
             ],
         };
 
-        // Scale to 150 wide, starting at x=30
         scale_width(&mut node, 150, 30);
 
         assert_eq!(node.rect().w, 150);
         assert_eq!(node.rect().x, 30);
-        // Available for children: 150 - 1 separator = 149
-        // Old total: 199. Scale factor = 149/199
-        // Child 1: round(100 * 149/199) = round(74.87) = 75
-        // Child 2: 149 - 75 = 74
         let children = match &node {
             LayoutNode::HSplit { children, .. } => children,
             _ => panic!(),
         };
         assert_eq!(children[0].width(), 75);
         assert_eq!(children[1].width(), 74);
-        // x positions: child 0 at 30, child 1 at 30+75+1=106
         assert_eq!(children[0].rect().x, 30);
         assert_eq!(children[1].rect().x, 106);
     }
@@ -1065,7 +959,6 @@ mod tests {
 
         scale_width(&mut node, 80, 20);
 
-        // Both children should get the same new width
         let children = match &node {
             LayoutNode::VSplit { children, .. } => children,
             _ => panic!(),
@@ -1074,7 +967,6 @@ mod tests {
         assert_eq!(children[1].width(), 80);
         assert_eq!(children[0].rect().x, 20);
         assert_eq!(children[1].rect().x, 20);
-        // Heights unchanged
         assert_eq!(children[0].rect().h, 24);
         assert_eq!(children[1].rect().h, 25);
     }
@@ -1147,22 +1039,17 @@ mod tests {
         assert_eq!(children[1].width(), 50);
     }
 
-    /// Simulate what reflow_after_sidebar_add does: sidebar + content VSplit.
     #[test]
     fn test_scale_sidebar_plus_vsplit_content() {
-        // Layout after split-window -hbf: {sidebar(35), content_vsplit(150)}
-        // Window is 186 wide: 35 + 1 separator + 150 = 186
         let layout =
             "0000,186x44,0,0{35x44,0,0,999,150x44,36,0[150x22,36,0,1189,150x21,36,23,1394]}";
         let mut root = parse_layout(layout).unwrap();
 
         if let LayoutNode::HSplit { children, .. } = &mut root {
-            // Scale content to fill remaining: 186 - 35 - 1 = 150 (already correct here)
             let content_w = 186u16.saturating_sub(35).saturating_sub(1);
             scale_width(&mut children[1], content_w, 36);
 
             assert_eq!(children[1].width(), content_w);
-            // All VSplit children should have the same width
             if let LayoutNode::VSplit { children: vc, .. } = &children[1] {
                 assert_eq!(vc[0].width(), content_w);
                 assert_eq!(vc[1].width(), content_w);
@@ -1170,17 +1057,15 @@ mod tests {
         }
     }
 
-    /// Test reflow where root HSplit has 2 children (sidebar nested old root).
     #[test]
     fn test_reflow_two_children() {
-        // Window=200, sidebar=30, content is nested HSplit{60, 79}
         let layout = "0000,200x50,0,0{30x50,0,0,100,169x50,31,0{60x50,31,0,101,79x50,92,0,102}}";
         let mut root = parse_layout(layout).unwrap();
 
         if let LayoutNode::HSplit { children, .. } = &mut root {
             assert_eq!(children.len(), 2);
 
-            let content_w = 200u16 - 30 - 1; // 169
+            let content_w = 200u16 - 30 - 1;
             scale_width(&mut children[1], content_w, 31);
 
             assert_eq!(children[1].width(), content_w);
@@ -1189,22 +1074,15 @@ mod tests {
             } = &children[1]
             {
                 let sum: u16 = content.iter().map(|c| c.width()).sum();
-                assert_eq!(sum, 168); // 169 - 1 separator
-                // Proportions roughly preserved (60:79 -> ~73:95)
+                assert_eq!(sum, 168);
                 assert!(content[0].width() > 70 && content[0].width() < 76);
                 assert!(content[1].width() > 92 && content[1].width() < 98);
             }
         }
     }
 
-    /// Test reflow where sidebar is inserted as sibling in existing root HSplit
-    /// (3 children: sidebar + 2 original panes). This is the case that was
-    /// previously broken because we only handled 2 children.
     #[test]
     fn test_reflow_three_children_at_root() {
-        // Original: {100x44[vsplit], 85x44} (186 wide, 2 children + 1 sep)
-        // After split-window -hbf, sidebar inserted as 3rd sibling:
-        // {25x44(sidebar), 75x44[vsplit], 85x44} - left shrunk, right untouched
         let layout =
             "0000,186x44,0,0{25x44,0,0,999,75x44,26,0[75x22,26,0,1,75x21,26,23,2],85x44,102,0,3}";
         let mut root = parse_layout(layout).unwrap();
@@ -1216,13 +1094,10 @@ mod tests {
             children[0].rect_mut().w = sidebar_width;
             children[0].rect_mut().x = 0;
 
-            // Available: 186 - 25 - 2 separators = 159
             let total_seps = 2u16;
             let available = rect.w - sidebar_width - total_seps;
             assert_eq!(available, 159);
 
-            // Old content widths: 75 + 85 = 160
-            // Scale preserves proportions: 75:85 ratio in 159 cols
             let old_total: u16 = 75 + 85;
             let mut remaining = available;
             let mut cx = sidebar_width + 1;
@@ -1233,12 +1108,10 @@ mod tests {
             cx += scaled + 1;
             scale_width(&mut children[2], remaining, cx);
 
-            // Content fills all available space
             let w1 = children[1].width();
             let w2 = children[2].width();
             assert_eq!(w1 + w2, available);
 
-            // Proportions preserved: original ratio 75:85 (~0.88)
             let original_ratio = 75.0 / 85.0;
             let result_ratio = w1 as f64 / w2 as f64;
             assert!(
@@ -1248,15 +1121,12 @@ mod tests {
                 result_ratio
             );
 
-            // VSplit children should have matching width
             if let LayoutNode::VSplit { children: vc, .. } = &children[1] {
                 assert_eq!(vc[0].width(), w1);
                 assert_eq!(vc[1].width(), w1);
             }
         }
     }
-
-    // ── prune_pane / sidebar removal tests ─────────────────────
 
     #[test]
     fn test_prune_removes_target_leaf() {
@@ -1288,7 +1158,6 @@ mod tests {
 
     #[test]
     fn test_prune_collapses_single_child_hsplit() {
-        // HSplit{sidebar, content} -> content (collapsed)
         let node = hsplit(
             186,
             44,
@@ -1302,7 +1171,6 @@ mod tests {
 
     #[test]
     fn test_prune_preserves_multi_child_hsplit() {
-        // HSplit{sidebar, a, b} -> HSplit{a, b}
         let node = hsplit(
             186,
             44,
@@ -1325,12 +1193,8 @@ mod tests {
         }
     }
 
-    /// Simulate the reported bug: sidebar + single pane, user splits content,
-    /// then sidebar is removed. The two content panes should fill the window
-    /// proportionally (near-equal since they were split evenly).
     #[test]
     fn test_remove_sidebar_two_content_panes_fill_window() {
-        // State after: sidebar=25, content split into 80+79=159, +2 seps = 186
         let layout = "0000,186x44,0,0{25x44,0,0,999,80x44,26,0,100,79x44,107,0,101}";
         let root = parse_layout(layout).unwrap();
         let window_w = root.rect().w;
@@ -1338,16 +1202,13 @@ mod tests {
         let mut content = prune_pane(root, 999).unwrap();
         scale_width(&mut content, window_w, 0);
 
-        // Should be an HSplit with 2 children filling 186 cols
         match &content {
             LayoutNode::HSplit { rect, children } => {
                 assert_eq!(rect.w, 186);
                 assert_eq!(children.len(), 2);
                 let w0 = children[0].width();
                 let w1 = children[1].width();
-                // children_total + 1 separator = 186
                 assert_eq!(w0 + w1 + 1, 186);
-                // Near-equal split (within 1 col of each other)
                 assert!(
                     (w0 as i32 - w1 as i32).abs() <= 1,
                     "panes should be near-equal: {} vs {}",
@@ -1359,10 +1220,8 @@ mod tests {
         }
     }
 
-    /// Remove sidebar when content is a VSplit (sidebar + vsplit{a,b}).
     #[test]
     fn test_remove_sidebar_vsplit_content_fills_window() {
-        // HSplit{sidebar(25), vsplit(160){a,b}} -> vsplit at full 186 width
         let layout = "0000,186x44,0,0{25x44,0,0,999,160x44,26,0[160x22,26,0,100,160x21,26,23,101]}";
         let root = parse_layout(layout).unwrap();
         let window_w = root.rect().w;
@@ -1373,7 +1232,6 @@ mod tests {
         match &content {
             LayoutNode::VSplit { rect, children } => {
                 assert_eq!(rect.w, 186);
-                // Both children get the full width
                 assert_eq!(children[0].width(), 186);
                 assert_eq!(children[1].width(), 186);
             }
@@ -1381,11 +1239,8 @@ mod tests {
         }
     }
 
-    /// Remove sidebar from 3-sibling root: {sidebar, hsplit{a,b}, c}.
-    /// Content should scale proportionally to fill the window.
     #[test]
     fn test_remove_sidebar_nested_content_proportional() {
-        // sidebar=25, hsplit{60,50}=111, leaf=48, +2 seps = 186
         let layout =
             "0000,186x44,0,0{25x44,0,0,999,111x44,26,0{60x44,26,0,1,50x44,87,0,2},48x44,138,0,3}";
         let root = parse_layout(layout).unwrap();
@@ -1398,12 +1253,9 @@ mod tests {
             LayoutNode::HSplit { rect, children } => {
                 assert_eq!(rect.w, 186);
                 assert_eq!(children.len(), 2);
-                // First child is the nested HSplit, second is the leaf
                 let w0 = children[0].width();
                 let w1 = children[1].width();
-                // Total + 1 sep = 186
                 assert_eq!(w0 + w1 + 1, 186);
-                // Proportions preserved: original 111:48 ratio
                 let orig_ratio = 111.0 / 48.0;
                 let result_ratio = w0 as f64 / w1 as f64;
                 assert!(
@@ -1417,11 +1269,8 @@ mod tests {
         }
     }
 
-    /// Remove sidebar leaving only a single content pane (the original bug scenario
-    /// step 1-2 without the user splitting).
     #[test]
     fn test_remove_sidebar_single_content_fills_window() {
-        // HSplit{sidebar(25), content(160)} -> content at full 186
         let layout = "0000,186x44,0,0{25x44,0,0,999,160x44,26,0,100}";
         let root = parse_layout(layout).unwrap();
         let window_w = root.rect().w;

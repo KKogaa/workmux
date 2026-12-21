@@ -1,8 +1,3 @@
-//! Sidebar code that runs only on tmux.
-//!
-//! Everything here takes a `TmuxHost`, which exists only when tmux hosts the
-//! sidebar, so other backends cannot reach it.
-
 pub(super) mod hooks;
 pub(super) mod layout_tree;
 pub(super) mod panes;
@@ -30,11 +25,8 @@ use super::{
 };
 
 pub(super) const SIDEBAR_ROLE_VALUE: &str = "sidebar";
-/// Pane option holding the extent the last layout reflow gave a sidebar.
-/// A sidebar resized to this extent was resized by workmux, not by the user.
 pub(super) const SIDEBAR_APPLIED_SIZE_OPTION: &str = "@workmux_sidebar_applied_size";
 
-/// Global tmux options set while the sidebar is active.
 const SIDEBAR_GLOBAL_OPTIONS: &[&str] = &[
     "@workmux_sidebar_enabled",
     "@workmux_sidebar_agents",
@@ -46,20 +38,14 @@ const SIDEBAR_GLOBAL_OPTIONS: &[&str] = &[
     "@workmux_sidebar_optout_sessions",
 ];
 
-/// Global option holding the sidebar scope.
 pub(super) const SCOPE_OPTION: &str = "@workmux_sidebar_scope";
 
-/// Window option holding the view a window's sidebar shows.
 pub(super) const VIEW_OPTION: &str = "@workmux_sidebar_scope";
 
-/// Active sidebar scope on this tmux server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SidebarScope {
-    /// No sidebar active.
     Off,
-    /// Sidebar active in all sessions.
     Global,
-    /// Sidebar active in specific sessions (by stable session_id like "$0").
     Sessions(HashSet<String>),
 }
 
@@ -72,7 +58,6 @@ fn parse_scope(raw: &str, enabled: bool) -> SidebarScope {
     }
 }
 
-/// Read the current sidebar scope.
 pub(super) fn current_scope(tmux: &TmuxHost) -> SidebarScope {
     let raw = tmux.option(SCOPE_OPTION).unwrap_or_default();
     let enabled = tmux
@@ -81,7 +66,6 @@ pub(super) fn current_scope(tmux: &TmuxHost) -> SidebarScope {
     parse_scope(&raw, enabled)
 }
 
-/// Set the sidebar scope.
 pub(super) fn set_scope(tmux: &TmuxHost, scope: &SidebarScope) {
     let _ = match scope {
         SidebarScope::Off => tmux.set_option(SCOPE_OPTION, None),
@@ -121,10 +105,6 @@ fn session_opted_out(tmux: &TmuxHost, session_id: &str) -> bool {
     current_optout_sessions(tmux).contains(session_id)
 }
 
-/// Check whether a window passes the sidebar scope filter.
-///
-/// Returns `true` if the window should be processed, `false` if it should be
-/// skipped.
 fn apply_scope_filter(tmux: &TmuxHost, scope: &SidebarScope, window_id: &str) -> bool {
     let window_session_id = get_window_session_id(tmux, window_id);
     match scope {
@@ -140,7 +120,6 @@ fn apply_scope_filter(tmux: &TmuxHost, scope: &SidebarScope, window_id: &str) ->
     }
 }
 
-/// Get the current tmux session's stable ID (e.g., "$0").
 fn get_current_session_id(tmux: &TmuxHost) -> Result<String> {
     let s = tmux
         .cmd()
@@ -154,7 +133,6 @@ fn get_current_session_id(tmux: &TmuxHost) -> Result<String> {
     Ok(s)
 }
 
-/// Get the session_id a window belongs to.
 fn get_window_session_id(tmux: &TmuxHost, window_id: &str) -> Option<String> {
     tmux.cmd()
         .args(&["display-message", "-t", window_id, "-p", "#{session_id}"])
@@ -164,7 +142,6 @@ fn get_window_session_id(tmux: &TmuxHost, window_id: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Unset all sidebar global tmux options.
 pub(super) fn clear_sidebar_globals(tmux: &TmuxHost) {
     for opt in SIDEBAR_GLOBAL_OPTIONS {
         let _ = tmux.set_option(opt, None);
@@ -175,7 +152,6 @@ fn set_sidebar_position(tmux: &TmuxHost, position: SidebarPosition) {
     let _ = tmux.host().store().set_position(position);
 }
 
-/// Read the synced sidebar width from tmux global option, falling back to settings.
 fn extent_option(position: SidebarPosition) -> &'static str {
     match position {
         SidebarPosition::Left => "@workmux_sidebar_width",
@@ -183,8 +159,6 @@ fn extent_option(position: SidebarPosition) -> &'static str {
     }
 }
 
-/// The extent along `position`'s axis every sidebar on this server takes,
-/// once the user resized one.
 fn synced_extent(tmux: &TmuxHost, position: SidebarPosition) -> Option<u16> {
     tmux.option(extent_option(position))
         .and_then(|value| value.parse::<u16>().ok())
@@ -192,7 +166,6 @@ fn synced_extent(tmux: &TmuxHost, position: SidebarPosition) -> Option<u16> {
         .or_else(|| saved_extent(position))
 }
 
-/// Give every sidebar on this server this extent, and persist it.
 pub(super) fn set_synced_extent(tmux: &TmuxHost, position: SidebarPosition, cells: u16) {
     let _ = tmux.set_option(extent_option(position), Some(&cells.to_string()));
     if let Err(error) = save_extent(position, cells) {
@@ -200,7 +173,6 @@ pub(super) fn set_synced_extent(tmux: &TmuxHost, position: SidebarPosition, cell
     }
 }
 
-/// The sidebar extent for a window, checking the synced extent first.
 pub(super) fn effective_size_for(
     tmux: &TmuxHost,
     config: &Config,
@@ -215,7 +187,6 @@ pub(super) fn effective_size_for(
     )
 }
 
-/// A window's extent along the sidebar's axis, or 0 when tmux can't say.
 fn window_extent(tmux: &TmuxHost, window_id: &str, position: SidebarPosition) -> u16 {
     let format = match position {
         SidebarPosition::Left => "#{window_width}",
@@ -229,7 +200,6 @@ fn window_extent(tmux: &TmuxHost, window_id: &str, position: SidebarPosition) ->
         .unwrap_or(0)
 }
 
-/// Reflow all sidebar windows except the given one.
 pub(super) fn reflow_all_sidebars_except(tmux: &TmuxHost, exclude_window_id: &str) {
     let config = Config::load(None).unwrap_or_default();
     let position = read_sidebar_position(&tmux.host(), &config);
@@ -245,7 +215,6 @@ pub(super) fn reflow_all_sidebars_except(tmux: &TmuxHost, exclude_window_id: &st
     }
 }
 
-/// Reflow sidebar layouts in all windows.
 pub(super) fn reflow_all(tmux: &TmuxHost, exclude_window: Option<&str>) -> Result<()> {
     let scope = current_scope(tmux);
     if matches!(scope, SidebarScope::Off) {
@@ -261,7 +230,6 @@ pub(super) fn reflow_all(tmux: &TmuxHost, exclude_window: Option<&str>) -> Resul
             continue;
         }
 
-        // Scope filter
         if !apply_scope_filter(tmux, &scope, &window_id) {
             continue;
         }
@@ -292,7 +260,6 @@ fn enable(tmux: &TmuxHost) -> Result<()> {
     Ok(())
 }
 
-/// Ensure the sidebar is running globally across all tmux windows.
 pub(super) fn on(
     tmux: &TmuxHost,
     position: Option<SidebarPosition>,
@@ -326,7 +293,6 @@ pub(super) fn on(
     Ok(())
 }
 
-/// The current window: the caller's, even if a client is focused elsewhere.
 pub(super) fn current_window(tmux: &TmuxHost) -> Result<String> {
     let pane = std::env::var("TMUX_PANE").ok();
     let mut args = vec!["display-message", "-p"];
@@ -342,7 +308,6 @@ pub(super) fn current_window(tmux: &TmuxHost) -> Result<String> {
         .to_string())
 }
 
-/// The view a window's sidebar shows, as the daemon published it.
 pub(super) fn window_view(tmux: &TmuxHost, window: &str) -> Option<WindowView> {
     let value = tmux
         .cmd()
@@ -375,14 +340,12 @@ fn focused_window(tmux: &TmuxHost) -> Result<String> {
         .to_string())
 }
 
-/// Toggle the sidebar globally across all tmux windows.
 pub(super) fn toggle(
     tmux: &TmuxHost,
     position: Option<SidebarPosition>,
     width: Option<SidebarWidth>,
     height: Option<SidebarHeight>,
 ) -> Result<()> {
-    // Determine intent based on the current window's state
     let current_window = focused_window(tmux)?;
     if find_sidebar_in_window(tmux, &current_window).unwrap_or(false) {
         stop_all(tmux);
@@ -392,7 +355,6 @@ pub(super) fn toggle(
     }
 }
 
-/// Ensure the sidebar is running for the current tmux session.
 pub(super) fn on_session(
     tmux: &TmuxHost,
     position: Option<SidebarPosition>,
@@ -443,7 +405,6 @@ pub(super) fn on_session(
     Ok(())
 }
 
-/// Ensure the sidebar is stopped for the current tmux session.
 pub(super) fn off_session(tmux: &TmuxHost) -> Result<()> {
     let scope = current_scope(tmux);
     let session_id = get_current_session_id(tmux)?;
@@ -468,7 +429,6 @@ pub(super) fn off_session(tmux: &TmuxHost) -> Result<()> {
     Ok(())
 }
 
-/// Toggle the sidebar for the current tmux session only.
 pub(super) fn toggle_session(
     tmux: &TmuxHost,
     position: Option<SidebarPosition>,
@@ -502,7 +462,6 @@ fn get_sidebar_position_and_size(tmux: &TmuxHost, target: &str) -> (SidebarPosit
     (position, size)
 }
 
-/// Resolve window ID from an optional argument, falling back to current window.
 fn resolve_target_window(tmux: &TmuxHost, window_id: Option<&str>) -> Result<String> {
     match window_id {
         Some(id) => Ok(id.to_string()),
@@ -510,14 +469,12 @@ fn resolve_target_window(tmux: &TmuxHost, window_id: Option<&str>) -> Result<Str
     }
 }
 
-/// Sync sidebar into a window (called by tmux hooks for new windows/sessions).
 pub(super) fn sync(tmux: &TmuxHost, window_id: Option<&str>) -> Result<()> {
     let scope = current_scope(tmux);
     if matches!(scope, SidebarScope::Off) {
         return Ok(());
     }
 
-    // Ensure daemon is running (may have auto-exited or crashed)
     let _ = ensure_daemon_running(&tmux.host());
 
     let target = resolve_target_window(tmux, window_id)?;
@@ -525,12 +482,10 @@ pub(super) fn sync(tmux: &TmuxHost, window_id: Option<&str>) -> Result<()> {
         return Ok(());
     }
 
-    // Session filter: skip windows not in a scoped session (or on lookup failure)
     if !apply_scope_filter(tmux, &scope, &target) {
         return Ok(());
     }
 
-    // Check if this window already has a sidebar
     if find_sidebar_in_window(tmux, &target)? {
         return Ok(());
     }
@@ -541,10 +496,6 @@ pub(super) fn sync(tmux: &TmuxHost, window_id: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Reflow sidebar layout after a window resize (called by tmux hook).
-///
-/// Finds the sidebar pane in the target window and runs the layout tree
-/// reflow to keep the sidebar at the correct width and content panes balanced.
 pub(super) fn reflow(tmux: &TmuxHost, window_id: Option<&str>) -> Result<()> {
     let scope = current_scope(tmux);
     if matches!(scope, SidebarScope::Off) {
@@ -556,7 +507,6 @@ pub(super) fn reflow(tmux: &TmuxHost, window_id: Option<&str>) -> Result<()> {
         return Ok(());
     }
 
-    // Session filter: skip windows not in a scoped session (or on lookup failure)
     if !apply_scope_filter(tmux, &scope, &target) {
         return Ok(());
     }
@@ -570,8 +520,6 @@ pub(super) fn reflow(tmux: &TmuxHost, window_id: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// What navigation needs from tmux: the caller's pane and window (even if
-/// another client is focused elsewhere) and every pane's window and session.
 pub(super) fn navigation_context(tmux: &TmuxHost) -> Result<NavigationContext> {
     let current_window = current_window(tmux)?;
     let caller_pane = std::env::var("TMUX_PANE").ok();
@@ -612,7 +560,6 @@ pub(super) fn navigation_context(tmux: &TmuxHost) -> Result<NavigationContext> {
     }
 
     let host = tmux.host();
-    // An unknown caller session matches no agent.
     let session_filter = (read_sidebar_filter_mode(&host) == SidebarFilterMode::Session)
         .then(|| host.current_session().unwrap_or_default());
     let store = host.store();
@@ -627,7 +574,6 @@ pub(super) fn navigation_context(tmux: &TmuxHost) -> Result<NavigationContext> {
     })
 }
 
-/// Switch the caller's client to a pane, across sessions.
 pub(super) fn switch_client(tmux: &TmuxHost, pane_id: &str) -> Result<()> {
     tmux.cmd().args(&["switch-client", "-t", pane_id]).run()?;
     Ok(())

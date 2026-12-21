@@ -1,10 +1,7 @@
-//! Theme and appearance logic for the dashboard.
-
 use super::super::ui::theme::ThemePalette;
 use super::App;
 
 impl App {
-    /// Cycle to the next color scheme, re-render palette, and persist to config
     pub fn cycle_color_scheme(&mut self) {
         self.scheme = self.scheme.next();
         self.palette = ThemePalette::for_scheme(self.scheme, self.theme_mode);
@@ -27,10 +24,6 @@ impl App {
     }
 }
 
-/// Update the `theme:` entry in a YAML config string.
-/// Preserves explicit mode override when present.
-/// Preserves `custom:` block when present in existing config.
-/// Prefers uncommented `theme:` over `# theme:`.
 fn update_theme_in_config(
     contents: &str,
     scheme: crate::config::ThemeScheme,
@@ -41,7 +34,6 @@ fn update_theme_in_config(
     let slug = scheme.slug();
     let lines: Vec<&str> = contents.lines().collect();
 
-    // First pass: find the best target line (prefer uncommented over commented)
     let mut uncommented_idx = None;
     let mut commented_idx = None;
     for (i, line) in lines.iter().enumerate() {
@@ -54,7 +46,6 @@ fn update_theme_in_config(
     }
     let target_idx = uncommented_idx.or(commented_idx);
 
-    // Extract existing custom block lines if the theme is a structured block
     let mut custom_lines: Vec<String> = Vec::new();
     if let Some(idx) = target_idx {
         let trimmed = lines[idx].trim_start();
@@ -74,12 +65,10 @@ fn update_theme_in_config(
                 if (lines[i].len() - next_trimmed.len()) <= block_indent {
                     break;
                 }
-                // Check if this is the custom: sub-key
                 if next_trimmed.starts_with("custom:") {
                     in_custom = true;
                     custom_lines.push(lines[i].to_string());
                 } else if in_custom {
-                    // Collect lines that are deeper than the custom: key
                     let custom_indent = custom_lines
                         .first()
                         .map(|l| l.len() - l.trim_start().len())
@@ -95,7 +84,6 @@ fn update_theme_in_config(
         }
     }
 
-    // Build replacement lines
     let needs_block = explicit_mode.is_some() || !custom_lines.is_empty();
     let new_lines_for_theme =
         if scheme == ThemeScheme::Default && explicit_mode.is_none() && custom_lines.is_empty() {
@@ -116,7 +104,6 @@ fn update_theme_in_config(
             vec![format!("theme: {}", slug)]
         };
 
-    // Second pass: build output
     let mut result_lines: Vec<String> = Vec::new();
     let mut replaced = false;
     let mut iter = lines.iter().enumerate().peekable();
@@ -126,7 +113,6 @@ fn update_theme_in_config(
             replaced = true;
             result_lines.extend(new_lines_for_theme.clone());
 
-            // Skip structured block sub-keys (including blank lines within)
             let trimmed = line.trim_start();
             let is_block = trimmed
                 .strip_prefix("theme:")

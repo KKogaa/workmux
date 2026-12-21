@@ -1,27 +1,15 @@
-//! Failures of commands that drive an agent, each with a stable name and
-//! exit code that scripts can tell apart.
-
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentErrorKind {
-    /// The agent waits on a dialog that typed input would answer.
     Waiting,
-    /// The target matches more than one agent.
     AmbiguousTarget,
-    /// No live agent matches the target.
     NotFound,
-    /// An agent that was not working showed no activity after a send.
     Stalled,
-    /// The agent exited while being waited on.
     Gone,
-    /// Enter did not submit the prompt: it is still in the input box.
     Unsubmitted,
-    /// The agent has reported no status to wait on.
     StatusUnknown,
-    /// The caller's deadline passed.
     Timeout,
-    /// workmux does not know how the agent invokes a skill.
     SkillUnsupported,
 }
 
@@ -79,7 +67,6 @@ impl fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
-/// The kind of `err`, if it is an [`AgentError`].
 pub fn kind_of(err: &anyhow::Error) -> Option<AgentErrorKind> {
     err.downcast_ref::<AgentError>().map(|err| err.kind)
 }

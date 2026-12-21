@@ -1,25 +1,8 @@
-//! Agent identity classification.
-//!
-//! Classifies an agent pane by combining tmux's `pane_current_command` with
-//! the pane title. Some agents report a version string (Claude Code: "2.1.118"),
-//! a truncated binary name (Codex: "codex-aarch64-a"), or run as a generic
-//! interpreter (Gemini, Pi, Vibe). Stem-based profile resolution alone misses
-//! these, so the result of `classify_agent_kind` is cached on `AgentState`
-//! once it becomes non-None and reused by the sidebar render path.
-//!
-//! The canonical string form (e.g. "claude", "kiro-cli") matches the existing
-//! `AgentProfile::name` so the sidebar can look up the corresponding profile.
-
 use ratatui::style::Color;
 use std::path::Path;
 
 const GENERIC_INTERPRETERS: &[&str] = &["node", "python", "python3", "bun", "deno"];
 
-/// Canonical set of agents the sidebar knows how to render.
-///
-/// Keeping per-variant metadata (icon, label) on this enum forces a compile
-/// error in every consumer when a new variant is added, instead of silently
-/// falling through to a generic default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AgentKind {
     Claude,
@@ -36,8 +19,6 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
-    /// Canonical string form. Matches `AgentProfile::name` and is the value
-    /// persisted in `AgentState::agent_kind`.
     pub fn as_str(self) -> &'static str {
         match self {
             AgentKind::Claude => "claude",
@@ -54,7 +35,6 @@ impl AgentKind {
         }
     }
 
-    /// Parse the canonical string form. Round-trips with [`AgentKind::as_str`].
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
             "claude" => Some(AgentKind::Claude),
@@ -72,8 +52,6 @@ impl AgentKind {
         }
     }
 
-    /// Default sidebar icon. Exhaustive match: adding a variant forces an
-    /// update here.
     pub fn default_icon(self) -> &'static str {
         match self {
             AgentKind::Claude => "CC",
@@ -90,8 +68,6 @@ impl AgentKind {
         }
     }
 
-    /// Default sidebar label. Exhaustive match: adding a variant forces an
-    /// update here.
     pub fn default_label(self) -> &'static str {
         match self {
             AgentKind::Claude => "Claude",
@@ -108,12 +84,6 @@ impl AgentKind {
         }
     }
 
-    /// Default sidebar icon foreground color. Brand-true mid-luminance hex
-    /// values that read on both shipped light and dark palettes.
-    ///
-    /// Sources: Anthropic, OpenAI, Google, GitHub, Mistral brand sheets;
-    /// Pi sampled from product UI. `None` means "fall through to
-    /// `palette.text`".
     pub fn default_color(self) -> Option<Color> {
         Some(match self {
             AgentKind::Claude => Color::Rgb(0xd9, 0x77, 0x57),
@@ -131,11 +101,6 @@ impl AgentKind {
     }
 }
 
-/// Classify an agent pane using its foreground command and pane title.
-///
-/// Returns the canonical profile name (e.g. "claude") or `None` if no rule
-/// matches. Callers cache the first non-None result to avoid re-classifying
-/// on every tick.
 pub fn classify_agent_kind(command: Option<&str>, pane_title: Option<&str>) -> Option<String> {
     classify_agent_kind_enum(command, pane_title).map(|k| k.as_str().to_string())
 }
@@ -362,7 +327,6 @@ mod tests {
     fn unknown_command_returns_none() {
         assert_eq!(classify("zsh", ""), None);
         assert_eq!(classify("vim", "some title"), None);
-        // Bare prefix collisions with "codex" must not match.
         assert_eq!(classify("codexploitation", ""), None);
         assert_eq!(classify("codex2", ""), None);
     }
@@ -385,9 +349,6 @@ mod tests {
         assert!(is_version_string("2.1.118"));
     }
 
-    /// Every variant has a non-empty icon and label; the classifier produces
-    /// a string that round-trips back to the same variant. Catches forgetting
-    /// to fill in metadata or string form when adding a variant.
     #[test]
     fn every_variant_has_metadata_and_round_trips() {
         let all = [
@@ -413,6 +374,6 @@ mod tests {
     fn from_str_rejects_unknown() {
         assert_eq!(AgentKind::from_str(""), None);
         assert_eq!(AgentKind::from_str("not-a-profile"), None);
-        assert_eq!(AgentKind::from_str("Claude"), None); // case-sensitive
+        assert_eq!(AgentKind::from_str("Claude"), None);
     }
 }

@@ -16,12 +16,10 @@ const FAST: Duration = Duration::from_millis(5);
 const IDLE_AFTER: Duration = Duration::from_secs(30 * 60);
 const IDLE: &str = r#"{"v":1,"action":"idle","reason":"backlog empty"}"#;
 
-/// A multiplexer that launches nothing and remembers the prompts it was given.
 #[derive(Default)]
 struct FakeHost {
     prompts: Mutex<Vec<String>>,
     fails: bool,
-    /// The store to pause while the cycle looks at its orchestrators.
     pauses: Option<Store>,
     done: bool,
     released: Mutex<Vec<String>>,
@@ -30,7 +28,6 @@ struct FakeHost {
     cap: Option<usize>,
     unreadable_cap: bool,
     gone: Mutex<Vec<String>>,
-    /// Launched orchestrators stay on their shell, so `running` omits them.
     slow_start: bool,
     idle: Mutex<Vec<(u64, Idle)>>,
     prune_after: Option<u64>,
@@ -213,7 +210,6 @@ fn night_boundary(store: &Store, at: PrimitiveDateTime, command: &str, host: &Fa
     matches!(boundary(store, true, &cycle).unwrap(), Boundary::Ran { .. })
 }
 
-/// Run one due cycle against `command`, in `/` so that the fake repo path need not exist.
 fn run_cycle(store: &Store, command: &str, host: &FakeHost) -> Duration {
     let mut moved = record(store);
     moved.repo = "/".into();

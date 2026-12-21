@@ -1,5 +1,3 @@
-//! Rendering for the sidebar TUI.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -25,7 +23,6 @@ use super::template::parser::Token;
 use super::template::row::{GroupStatusCount, HeaderContext};
 use crate::util::display_width;
 
-/// Compute pane suffixes like " (1)", " (2)" for agents sharing the same window.
 fn compute_pane_suffixes(agents: &[AgentPane]) -> Vec<String> {
     let mut counts: HashMap<(&str, &str), usize> = HashMap::new();
     for agent in agents {
@@ -157,7 +154,6 @@ fn apply_selection_bg(spans: &mut [Span<'static>], bg: Color) {
     }
 }
 
-/// Format GitHub check status for sidebar display, fitting within `available_width`.
 pub(crate) fn format_sidebar_check_status(
     summary: Option<&crate::github::CheckSummary>,
     palette: &ThemePalette,
@@ -212,15 +208,6 @@ pub(crate) fn format_sidebar_check_status(
     (Vec::new(), 0)
 }
 
-/// Format git diff stats for sidebar display, fitting within `available_width`.
-/// Uses same colors as dashboard: DIM committed stats, bright uncommitted stats.
-/// When `is_stale` is true, all colors are forced to dimmed.
-///
-/// Priority when space is limited:
-/// 1. Uncommitted diff stats (bright +N -M with diff icon)
-/// 2. Committed/branch diff stats (dimmed +N -M)
-///
-/// Returns pre-built spans (without background) and total display width.
 pub(crate) fn format_sidebar_git_stats(
     status: Option<&GitStatus>,
     palette: &ThemePalette,
@@ -239,7 +226,6 @@ pub(crate) fn format_sidebar_git_stats(
     let has_uncommitted =
         status.uncommitted_added > 0 || status.uncommitted_removed > 0 || status.is_dirty;
 
-    // Same logic as dashboard: if all changes are uncommitted, skip the dimmed committed section
     let all_uncommitted = has_uncommitted
         && status.uncommitted_added == status.lines_added
         && status.uncommitted_removed == status.lines_removed;
@@ -248,14 +234,12 @@ pub(crate) fn format_sidebar_git_stats(
         return (vec![], 0);
     }
 
-    // Build rebase indicator (shown first, highest priority)
     let mut rebase_spans: Vec<(String, Style)> = Vec::new();
     if status.is_rebasing {
         let rebase_color = stale_color(palette, is_stale, palette.warning);
         rebase_spans.push((icons.rebase.to_string(), Style::default().fg(rebase_color)));
     }
 
-    // Build uncommitted spans (bright, with diff icon)
     let mut uncommitted_spans: Vec<(String, Style)> = Vec::new();
     if has_uncommitted {
         uncommitted_spans.push((icons.diff.to_string(), Style::default().fg(colors.accent)));
@@ -273,7 +257,6 @@ pub(crate) fn format_sidebar_git_stats(
         }
     }
 
-    // Build committed spans (dimmed) - skip if all changes are uncommitted
     let mut committed_spans: Vec<(String, Style)> = Vec::new();
     if has_committed && !all_uncommitted {
         if status.lines_added > 0 {
@@ -294,7 +277,6 @@ pub(crate) fn format_sidebar_git_stats(
         }
     }
 
-    // Try variants in priority order: full > drop committed > drop uncommitted > rebase only.
     let candidates: Vec<Vec<(String, Style)>> = vec![
         {
             let mut s = rebase_spans.clone();
@@ -319,7 +301,6 @@ pub(crate) fn format_sidebar_git_stats(
     (vec![], 0)
 }
 
-/// Width of an interleaved span list (text widths + 1 col per joiner space).
 fn interleaved_width(spans: &[(String, Style)]) -> usize {
     if spans.is_empty() {
         return 0;
@@ -327,7 +308,6 @@ fn interleaved_width(spans: &[(String, Style)]) -> usize {
     spans.iter().map(|(s, _)| display_width(s)).sum::<usize>() + spans.len() - 1
 }
 
-/// Insert a single space between adjacent spans (no trailing space).
 fn interleave_spans(spans: Vec<(String, Style)>) -> Vec<(String, Style)> {
     let mut out: Vec<(String, Style)> = Vec::with_capacity(spans.len() * 2);
     let mut first = true;
@@ -341,9 +321,6 @@ fn interleave_spans(spans: Vec<(String, Style)>) -> Vec<(String, Style)> {
     out
 }
 
-/// Pick the widest variant (in priority order) that fits `max_width`.
-/// Variants are pre-interleave: each entry is a list of styled text fragments
-/// that will be joined by a single space.
 fn pick_fitting_variant(
     variants: Vec<Vec<(String, Style)>>,
     max_width: usize,
@@ -357,12 +334,6 @@ fn pick_fitting_variant(
     (Vec::new(), 0)
 }
 
-/// Format the committed/branch-diff segment of git stats with self-fitting.
-///
-/// Variant ladder (widest first): `+N -M` → `+N` → `-M` → empty.
-/// Returns empty when there are no committed changes or when all changes
-/// are uncommitted (the composite hides committed in that case to avoid
-/// duplicating the uncommitted numbers).
 pub(crate) fn format_committed_spans(
     status: Option<&GitStatus>,
     palette: &ThemePalette,
@@ -397,9 +368,6 @@ pub(crate) fn format_committed_spans(
     pick_fitting_variant(diff_variant_ladder(None, added, removed, false), max_width)
 }
 
-/// Format the uncommitted/diff segment with self-fitting.
-///
-/// Variant ladder: `icon +N -M` → `icon +N` → `icon -M` → `icon` → empty.
 pub(crate) fn format_uncommitted_spans(
     status: Option<&GitStatus>,
     palette: &ThemePalette,
@@ -432,7 +400,6 @@ pub(crate) fn format_uncommitted_spans(
     )
 }
 
-/// Format the rebase indicator with self-fitting.
 pub(crate) fn format_rebase_spans(
     status: Option<&GitStatus>,
     palette: &ThemePalette,
@@ -451,7 +418,6 @@ pub(crate) fn format_rebase_spans(
     pick_fitting_variant(vec![vec![icon]], max_width)
 }
 
-/// Render the sidebar UI.
 pub fn render_sidebar(f: &mut Frame, app: &mut SidebarApp) {
     let mut area = f.area();
     if let Some(name) = &app.view_name {
@@ -483,9 +449,7 @@ pub fn render_sidebar(f: &mut Frame, app: &mut SidebarApp) {
     }
 
     let padding = match app.layout_mode {
-        // Compact mode: pad both sides for breathing room
         SidebarLayoutMode::Compact => Padding::new(1, 1, 0, 0),
-        // Tile mode: stripe provides left edge, border is already excluded from inner area
         SidebarLayoutMode::Tiles => Padding::ZERO,
     };
 
@@ -495,7 +459,6 @@ pub fn render_sidebar(f: &mut Frame, app: &mut SidebarApp) {
     f.render_widget(block, area);
     let inner = render_template_error(f, app, inner);
 
-    // A named view footer already includes the session filter.
     let footer = if let Some(options) = app.active_notice() {
         Some(notice_line(app, options, inner.width as usize))
     } else if app.view_name.is_none() && app.filter_mode == SidebarFilterMode::Session {
@@ -528,9 +491,6 @@ pub fn render_sidebar(f: &mut Frame, app: &mut SidebarApp) {
     render_exit_confirmation(f, app);
 }
 
-/// Keys the sidebar answers to, paired with what they do. Keys that only act
-/// on groups are listed while grouping is on, since that is the only time they
-/// have anything to act on.
 fn help_entries(app: &SidebarApp) -> Vec<(&'static str, &'static str)> {
     let enter_label = match app.enter_action {
         crate::config::SidebarEnterAction::Focus => "focus pane",
@@ -560,12 +520,6 @@ fn help_entries(app: &SidebarApp) -> Vec<(&'static str, &'static str)> {
     entries
 }
 
-/// Draw the key overlay over the list. A sidebar is narrow and has no room for
-/// a permanent legend, so the keys it added stay discoverable behind `?`.
-/// Style shared by the footer's two occupants. The band background separates
-/// the line from the list above it, which otherwise runs straight into it:
-/// both are dim text on the terminal background, and the footer is chrome
-/// rather than another row.
 fn footer_line(app: &SidebarApp, text: String) -> Line<'static> {
     Line::from(Span::styled(
         text,
@@ -577,7 +531,6 @@ fn footer_line(app: &SidebarApp, text: String) -> Line<'static> {
     .style(Style::default().bg(group_band_bg(&app.palette)))
 }
 
-/// The longest wording of a notice that fits the footer.
 fn notice_line(app: &SidebarApp, options: &[&str], width: usize) -> Line<'static> {
     let text = options
         .iter()
@@ -596,13 +549,6 @@ fn filter_footer_line(app: &SidebarApp) -> Line<'static> {
     footer_line(app, label)
 }
 
-/// One dim line offering the two keys worth knowing about: the one that groups
-/// the list, and the one that lists every other key. Named so the reader sees
-/// what the key would do to this sidebar, not what the feature is called.
-///
-/// A `new` badge marks the invitation while the sidebar is still the one the
-/// reader knows. Once they have taken it the line drops the badge and offers
-/// the way back instead, since by then the mode is not news.
 fn hint_line(app: &SidebarApp, width: usize) -> Line<'static> {
     let (badge, options): (&str, Vec<String>) = match app.group_by {
         Some(_) => (
@@ -635,7 +581,6 @@ fn hint_line(app: &SidebarApp, width: usize) -> Line<'static> {
         .find(|option| badge_width + display_width(option) <= width)
         .cloned()
         .unwrap_or_else(|| options.last().cloned().unwrap_or_default());
-    // The badge is the first thing to go: the keys are the point of the line.
     let badge = if badge_width + display_width(&text) <= width {
         badge
     } else {
@@ -948,9 +893,6 @@ fn status_icon_extra_width(ctx: &RowContext<'_>) -> usize {
     status_icon_overhang(ctx.sidebar_status, ctx.is_stale)
 }
 
-/// Columns a status icon draws past its measured width. The waiting, done and
-/// sleeping glyphs are drawn double width while measuring one, so whatever sits
-/// beside them needs the extra column reserved.
 fn status_icon_overhang(status: SidebarStatus, is_stale: bool) -> usize {
     if is_stale
         || matches!(
@@ -981,23 +923,13 @@ fn truncate_to_width(s: &str, max_width: usize) -> String {
     out
 }
 
-/// Presentation row index of the group header owning `row`, if any sits above
-/// the viewport start.
 fn header_above(app: &SidebarApp, row: usize) -> Option<usize> {
     app.rows[..row]
         .iter()
         .rposition(|r| matches!(r, SidebarRow::Header { .. } | SidebarRow::StaleGroup { .. }))
 }
 
-/// Background of the group header band, stepped away from the selection.
-///
-/// Selection is the sidebar's only other background, so a band that merely
-/// approaches it reads as a dimmer selected row rather than as a section break.
-/// The step goes in whichever direction the theme has room for it: toward black
-/// on a dark palette, toward white on a light one. Palettes whose colors are
-/// not RGB cannot be shifted, so they fall back to the current-row tint.
 fn group_band_bg(palette: &ThemePalette) -> Color {
-    /// Fraction of the distance from the selection toward the theme's extreme.
     const STEP: f32 = 0.35;
 
     let Color::Rgb(r, g, b) = palette.highlight_row_bg else {
@@ -1012,13 +944,8 @@ fn group_band_bg(palette: &ThemePalette) -> Color {
     Color::Rgb(step(r), step(g), step(b))
 }
 
-/// Header line for a group, rendered through the shared template solver onto a
-/// full-width band. The band, not a divider, is what sets a header apart from
-/// the agents under it, so a group costs one row.
 fn header_line(app: &SidebarApp, label: &str, count: usize, width: usize) -> Line<'static> {
     let band = group_band_bg(&app.palette);
-    // The indent is decoration. A sidebar too narrow to spare it keeps the
-    // label and the count instead.
     let indent = display_width(GROUP_LABEL_INDENT);
     let indent = if width.saturating_sub(indent) < 4 {
         0
@@ -1027,17 +954,13 @@ fn header_line(app: &SidebarApp, label: &str, count: usize, width: usize) -> Lin
     };
     let mut spans = vec![Span::raw(&GROUP_LABEL_INDENT[..indent])];
     spans.extend(header_spans(app, label, count, width - indent));
-    // A template that sets its own `bg=` keeps it; everything else gets the band.
     apply_selection_bg(&mut spans, band);
     pad_spans_to_width(&mut spans, width, Some(band));
     Line::from(spans)
 }
 
-/// Indent shared by every group label, so a header lines up with the label of
-/// a collapsed group, which gives its first two columns to the chevron.
 const GROUP_LABEL_INDENT: &str = "  ";
 
-/// The header template solved for one group, without the band or the indent.
 fn header_spans(app: &SidebarApp, label: &str, count: usize, width: usize) -> Vec<Span<'static>> {
     let statuses = if app
         .templates
@@ -1065,15 +988,10 @@ fn header_spans(app: &SidebarApp, label: &str, count: usize, width: usize) -> Ve
     render_line(&ctx, &app.templates.group_header, width)
 }
 
-/// Tally the statuses of a group's agents, most urgent first, so a header can
-/// say what a section holds and not only how much. Stale agents are one bucket
-/// however they got there, matching the fold that hides them.
 fn group_status_counts(app: &SidebarApp, label: &str) -> Vec<GroupStatusCount> {
     let Some(group_by) = app.group_by else {
         return Vec::new();
     };
-    // An agent with no status and no staleness has no icon of its own, so it
-    // is left out rather than tallied behind a blank.
     let mut counts: Vec<usize> = vec![0; 7];
     for agent in &app.agents {
         if group_label(agent, group_by) != label {
@@ -1118,15 +1036,10 @@ fn group_status_counts(app: &SidebarApp, label: &str) -> Vec<GroupStatusCount> {
         .collect()
 }
 
-/// Chevron showing whether a toggle's agents are visible.
 fn chevron(expanded: bool) -> &'static str {
     if expanded { "\u{25be}" } else { "\u{25b8}" }
 }
 
-/// Row standing for the stale agents of a group that also holds live ones.
-/// The count sits inline so it cannot be mistaken for a group header, which
-/// carries its count on the right. Selection brightens the text as well as the
-/// background: one short dim line leaves the background little to show through.
 fn stale_tail_line(
     app: &SidebarApp,
     count: usize,
@@ -1149,7 +1062,6 @@ fn stale_tail_line(
     Line::from(spans)
 }
 
-/// Header of a group with no live agents, which is also its toggle.
 fn stale_group_line(
     app: &SidebarApp,
     label: &str,
@@ -1184,9 +1096,6 @@ fn stale_group_line(
     Line::from(spans)
 }
 
-/// Clamp a compact offset so the selected row stays visible, mirroring the/// Clamp a compact offset so the selected row stays visible, mirroring the
-/// rule ratatui applies during render. Computing it here keeps the sticky
-/// header in sync with the frame being drawn.
 fn compact_offset(offset: usize, selected: usize, height: usize) -> usize {
     if height == 0 {
         return offset;
@@ -1198,7 +1107,6 @@ fn compact_offset(offset: usize, selected: usize, height: usize) -> usize {
     start
 }
 
-/// Compact single-line-per-row list (original layout, plus group headers).
 fn render_compact_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
     if app.agents.is_empty() {
         render_no_agents(f, app, area);
@@ -1226,8 +1134,6 @@ fn render_compact_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
                 let ctx = &contexts[*idx];
                 let mut spans = render_line_with_options(ctx, &template, width, &render_options);
 
-                // Post-pass: apply selection background where the template has
-                // not already supplied an explicit user `bg=`.
                 if ctx.is_selected {
                     apply_selection_bg(&mut spans, app.palette.highlight_row_bg);
                 }
@@ -1262,7 +1168,6 @@ fn render_compact_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
         })
         .collect();
 
-    // Own the offset so the sticky header describes this frame, not the last.
     let selected = app.viewport_selection().unwrap_or(0);
     let height = area.height as usize;
     let full_start = compact_offset(app.list_state.offset(), selected, height);
@@ -1274,8 +1179,6 @@ fn render_compact_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
         && header_above(app, full_start).is_some()
     {
         let shrunk = compact_offset(app.list_state.offset(), selected, height - 1);
-        // Re-derive after shrinking: the smaller viewport can start on the
-        // next group's real header, which then needs no pin.
         if !matches!(
             app.rows.get(shrunk),
             Some(SidebarRow::Header { .. } | SidebarRow::StaleGroup { .. })
@@ -1309,7 +1212,6 @@ fn render_compact_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
         }
         None => area,
     };
-    // The pinned band is not a row, so it must not resolve to an agent.
     app.list_area = list_area;
 
     let list = List::new(items)
@@ -1319,7 +1221,6 @@ fn render_compact_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
     render_list(f, app, list, list_area);
 }
 
-/// Keep host highlighting independent of ratatui's selection-driven scrolling.
 fn render_list(f: &mut Frame, app: &mut SidebarApp, list: List<'_>, area: Rect) {
     let selected = app.list_state.selected();
     if app.viewport_selection().is_none() {
@@ -1329,7 +1230,6 @@ fn render_list(f: &mut Frame, app: &mut SidebarApp, list: List<'_>, area: Rect) 
     app.list_state.select(selected);
 }
 
-/// Fully visible tiles and the space reserved for their overflow indicator.
 #[derive(Debug, PartialEq, Eq)]
 struct TileViewport {
     start: usize,
@@ -1365,7 +1265,6 @@ fn tile_viewport(
     let mut more = end < heights.len() && heights[selected] < height;
     if more {
         (start, end) = fit(height - 1, offset);
-        // A shifted viewport can reach the end without needing an indicator.
         let (_, full_end) = fit(height, start);
         if full_end == heights.len() {
             end = full_end;
@@ -1375,7 +1274,6 @@ fn tile_viewport(
     Some(TileViewport { start, end, more })
 }
 
-/// Divider line closing a tile or a group header.
 fn tile_divider(app: &SidebarApp, width: usize) -> Line<'static> {
     Line::from(Span::styled(
         "─".repeat(width),
@@ -1383,8 +1281,6 @@ fn tile_divider(app: &SidebarApp, width: usize) -> Line<'static> {
     ))
 }
 
-/// A divider carrying a centered label, marking a break in the list itself
-/// rather than the start of one group.
 fn labeled_rule(app: &SidebarApp, label: &str, width: usize) -> Line<'static> {
     let text = format!(" {label} ");
     let text_cols = display_width(&text).min(width);
@@ -1406,10 +1302,6 @@ fn labeled_rule(app: &SidebarApp, label: &str, width: usize) -> Line<'static> {
     ])
 }
 
-/// Lines of a tile-mode group header: the divider that closes the previous
-/// group, unless the header starts the list, and the label line. The label sits
-/// directly above its first agent, so a group costs one row more than its
-/// tiles.
 fn tile_header_lines(
     app: &SidebarApp,
     label: &str,
@@ -1421,15 +1313,12 @@ fn tile_header_lines(
     if !is_first_row {
         lines.push(tile_divider(app, width));
     }
-    // One column of right margin, so the count lines up with the elapsed
-    // column of the tiles below it; the band still spans the full width.
     let mut spans = header_line(app, label, count, width.saturating_sub(1)).spans;
     pad_spans_to_width(&mut spans, width, Some(group_band_bg(&app.palette)));
     lines.push(Line::from(spans));
     lines
 }
 
-/// Tile layout: variable-height cards per agent with status stripe.
 fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
     if app.agents.is_empty() {
         render_no_agents(f, app, area);
@@ -1440,7 +1329,7 @@ fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
 
     let sep_width = area.width as usize;
     let tile_templates: Vec<_> = app.templates.tiles.clone();
-    let body_width = (area.width as usize).saturating_sub(6); // stripe(2) + icon(2) + gap(1) + right margin(1)
+    let body_width = (area.width as usize).saturating_sub(6);
 
     let items: Vec<ListItem> = app
         .rows
@@ -1450,8 +1339,6 @@ fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
             let idx = match row {
                 SidebarRow::Agent(idx) => *idx,
                 SidebarRow::Header { label, count } => {
-                    // The labeled rule above a section already closes the
-                    // group before it, so the header adds no divider of its own.
                     let opens_list =
                         row_idx == 0 || matches!(app.rows[row_idx - 1], SidebarRow::Rule { .. });
                     return ListItem::new(tile_header_lines(
@@ -1520,7 +1407,6 @@ fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
                 setup.selected_idx,
             );
 
-            // Stripe color on all lines; stale forces dimmed
             let stripe_color = if ctx.is_stale {
                 app.palette.dimmed
             } else {
@@ -1539,7 +1425,6 @@ fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
                 stripe_bg_style = stripe_bg_style.bg(bg_color);
             }
 
-            // Pad icon to fixed 2-column width
             let icon_cols: usize = ctx
                 .status_icon_spans
                 .iter()
@@ -1551,9 +1436,6 @@ fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
                 String::new()
             };
 
-            // Separator at the top, except after a header, which already
-            // closes with one, and except on the very first row. A run of
-            // collapsed rows reads as one block, so no divider splits it.
             let mut lines = Vec::new();
             let previous_collapsed = row_idx
                 .checked_sub(1)
@@ -1575,7 +1457,6 @@ fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
                 if is_blank_template_line(template) {
                     continue;
                 }
-                // A collapsed agent keeps its first line and drops the rest.
                 if collapsed && visible_lines == 1 {
                     break;
                 }
@@ -1583,7 +1464,6 @@ fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
 
                 let mut line_spans: Vec<Span> = vec![Span::styled("▌ ", stripe_bg_style)];
 
-                // Chrome: icon column (status icon on line 1, blank on lines 2+)
                 if line_idx == 0 {
                     for (text, style) in &ctx.status_icon_spans {
                         line_spans.push(Span::styled(text.clone(), *style));
@@ -1593,18 +1473,13 @@ fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
                     line_spans.push(Span::raw("  "));
                 }
 
-                // Chrome: gap
                 line_spans.push(Span::raw(" "));
 
-                // Body: template rendering
                 let body_spans = render_line(&ctx, template, body_width);
                 line_spans.extend(body_spans);
 
-                // Right margin: 1 blank column so content doesn't touch the edge.
                 line_spans.push(Span::raw(" "));
 
-                // Post-pass: apply selection background where the template
-                // has not already supplied an explicit user `bg=`.
                 if ctx.is_selected {
                     for span in &mut line_spans {
                         if span.style.bg.is_none() {
@@ -1616,7 +1491,6 @@ fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
                 lines.push(Line::from(line_spans));
             }
 
-            // If all lines were empty, render at least one blank line so the tile doesn't collapse
             if visible_lines == 0 {
                 lines.push(Line::from(vec![
                     Span::styled("▌ ", stripe_bg_style),
@@ -1627,7 +1501,6 @@ fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
                 ]));
             }
 
-            // Bottom separator after the last row
             if row_idx == app.rows.len() - 1 {
                 lines.push(tile_divider(app, sep_width));
             }
@@ -1642,8 +1515,6 @@ fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
     let full_height = area.height as usize;
     let full_view = tile_viewport(&heights, app.list_state.offset(), selected_row, full_height);
 
-    // Pin the current group's header when the viewport opens mid-group. The
-    // pin renders exactly like a header that opens the list: one label line.
     const PIN_ROWS: usize = 1;
     let mut sticky: Option<usize> = None;
     let mut viewport = full_view;
@@ -1657,8 +1528,6 @@ fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
             selected_row,
             full_height - PIN_ROWS,
         )
-        // Re-derive after shrinking: the smaller viewport can start on the
-        // next group's real header, and the selected tile must still fit.
         && !matches!(
             app.rows.get(shrunk.start),
             Some(SidebarRow::Header { .. } | SidebarRow::StaleGroup { .. })
@@ -1700,19 +1569,15 @@ fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
     if let Some(view) = &viewport {
         *app.list_state.offset_mut() = view.start;
         let visible_height: usize = heights[view.start..view.end].iter().sum();
-        // The pinned band is not a row, so it must not resolve to an agent.
         app.list_area = Rect::new(area.x, list_area.y, area.width, visible_height as u16);
     } else {
         app.list_area = Rect::new(area.x, list_area.y, area.width, 0);
     }
 
-    // Selection backgrounds belong to tile content, not separators or the footer.
     let list = List::new(items).scroll_padding(0);
     render_list(f, app, list, list_area);
 
     if let Some(view) = viewport.filter(|view| view.more) {
-        // Count agents, including the ones a collapsed toggle stands for,
-        // never presentation rows.
         let hidden: usize = app.rows[view.end..]
             .iter()
             .map(|row| match row {
@@ -1738,11 +1603,6 @@ fn render_tile_list(f: &mut Frame, app: &mut SidebarApp, area: Rect) {
     }
 }
 
-/// Get the status icon as parsed styled spans and the base style for an agent.
-///
-/// Returns `(spans, base_style)` where `spans` contains tmux style codes parsed into
-/// individual `(text, style)` pairs, and `base_style` is the fallback style (used for
-/// stripe color, etc.).
 pub(crate) fn status_icon_and_style(
     app: &SidebarApp,
     status: SidebarStatus,
@@ -1752,11 +1612,7 @@ pub(crate) fn status_icon_and_style(
 
     if is_stale {
         let style = Style::default().fg(app.palette.dimmed);
-        let icon = if use_nf {
-            "\u{f04b2}" // 󰒲 nf-md-sleep
-        } else {
-            "💤"
-        };
+        let icon = if use_nf { "\u{f04b2}" } else { "💤" };
         return (vec![(icon.to_string(), style)], style);
     }
     let status = match status {
@@ -1790,7 +1646,7 @@ pub(crate) fn status_icon_and_style(
         Some(AgentStatus::Waiting) => {
             let base_style = Style::default().fg(app.palette.accent);
             let spans = if use_nf && app.status_icons.waiting.is_none() {
-                vec![("\u{f075}".to_string(), base_style)] //  nf-fa-comment
+                vec![("\u{f075}".to_string(), base_style)]
             } else {
                 tmux_style::parse_tmux_styles(app.status_icons.waiting(), base_style)
             };
@@ -1808,7 +1664,7 @@ pub(crate) fn status_icon_and_style(
         Some(AgentStatus::Done) => {
             let base_style = Style::default().fg(app.palette.success);
             let spans = if use_nf && app.status_icons.done.is_none() {
-                vec![("\u{f0134}".to_string(), base_style)] // 󰄴 nf-md-check_circle
+                vec![("\u{f0134}".to_string(), base_style)]
             } else {
                 tmux_style::parse_tmux_styles(app.status_icons.done(), base_style)
             };
@@ -2025,7 +1881,6 @@ mod tests {
         assert_eq!(lines[4].trim(), "mobile                   2");
         assert_eq!(lines[7].trim(), "workmux                  1");
 
-        // Headers hold no agent; the agents around them still resolve.
         assert_eq!(app.hit_test(1, 0), None);
         assert_eq!(app.hit_test(1, 1), Some(0));
         assert_eq!(app.hit_test(1, 4), None);
@@ -2041,8 +1896,6 @@ mod tests {
             .into_iter()
             .map(|line| super::super::template::parser::parse_line(line).unwrap())
             .collect();
-        // Working and waiting agents are never stale. Clearing the status of
-        // the rest leaves them with no activity at all, which is stale.
         for idx in [1, 2] {
             app.agents[idx].status = None;
         }
@@ -2052,16 +1905,12 @@ mod tests {
 
         let lines = rendered(&mut app, 34, 20);
 
-        // The live agent keeps both of its tile lines; the stale ones are one
-        // toggle row saying how many it stands for.
         assert_eq!(lines[0].trim(), "api                           3");
         assert!(lines[1].contains("auth-refresh"));
         assert!(lines[3].starts_with('─'));
         assert_eq!(lines[4].trim(), "▸ 2 stale");
         assert_eq!(lines[6].trim(), "mobile                        2");
 
-        // Clicking the toggle shows them, one line each, with no divider
-        // splitting the block they form.
         let group = app.hit_test_toggle(1, 4).expect("toggle under the cursor");
         assert_eq!(group, "api");
         app.expanded_groups.insert(group);
@@ -2115,9 +1964,6 @@ mod tests {
     fn a_group_with_no_live_work_collapses_to_its_own_header() {
         let mut app = grouped_compact_app();
         app.collapse_stale = true;
-        // The last group's only agent goes quiet, which is how the daemon
-        // comes to sort that group last. It is not the sidebar's own window,
-        // whose group never collapses.
         app.agents[5].status = None;
         app.host_agent_idx = None;
         app.refresh_stale_pane_ids();
@@ -2129,10 +1975,8 @@ mod tests {
         assert_eq!(lines[0].trim(), "api                      3");
         assert_eq!(lines[4].trim(), "mobile                   2");
         assert!(lines[7].contains(" STALE "));
-        // One row for the whole group, header and toggle at once.
         assert_eq!(lines[8].trim(), "▸ workmux                  1");
 
-        // It holds no agent, and toggling it names its own group.
         assert_eq!(app.hit_test(1, 8), None);
         assert_eq!(app.hit_test_toggle(1, 8).as_deref(), Some("workmux"));
     }
@@ -2170,7 +2014,6 @@ mod tests {
         let lines = rendered(&mut app, 10, 9);
         assert_eq!(lines[0].trim(), "api  3");
 
-        // Even at the narrowest width the count survives and the label gives way.
         let lines = rendered(&mut app, 6, 9);
         assert!(lines[4].trim().starts_with('…'));
         assert!(lines[4].trim().ends_with('2'));
@@ -2181,13 +2024,11 @@ mod tests {
         let mut app = grouped_tile_app();
         let lines = rendered(&mut app, 24, 26);
 
-        // The label sits directly above its first agent, with no rule between.
         assert_eq!(lines[0].trim(), "api                 3");
         assert!(lines[1].contains("auth-refresh"));
         assert_eq!(app.hit_test(1, 0), None);
         assert_eq!(app.hit_test(1, 1), Some(0));
 
-        // A later group is opened by the divider that closes the previous one.
         let header = lines
             .iter()
             .position(|line| line.trim().starts_with("mobile"))
@@ -2204,8 +2045,6 @@ mod tests {
         terminal.draw(|f| render_sidebar(f, &mut app)).unwrap();
         let buffer = terminal.backend().buffer();
 
-        // Every cell of the header row carries the band background, including
-        // the padding past the label and count.
         for x in 0..24 {
             assert_eq!(
                 buffer[(x, 0)].style().bg,
@@ -2213,7 +2052,6 @@ mod tests {
                 "column {x} of the header band"
             );
         }
-        // The agent row below it does not.
         assert_ne!(buffer[(0, 1)].style().bg, Some(group_band_bg(&app.palette)));
     }
 
@@ -2227,13 +2065,11 @@ mod tests {
     #[test]
     fn compact_sticky_header_pins_the_current_group() {
         let mut app = grouped_compact_app();
-        app.select_index(2); // third api agent
+        app.select_index(2);
         let lines = rendered(&mut app, 24, 3);
 
-        // Viewport starts inside the api group, so its header is pinned.
         assert_eq!(lines[0].trim(), "api                3");
         assert!(lines[2].contains("rate-limit"));
-        // The pinned band is not a row and resolves to no agent.
         assert_eq!(app.hit_test(1, 0), None);
         assert_eq!(app.hit_test(1, 1), Some(1));
     }
@@ -2242,13 +2078,11 @@ mod tests {
     fn compact_sticky_header_is_not_duplicated_or_stale_at_a_boundary() {
         let mut app = grouped_compact_app();
 
-        // Real header visible at the top: no pin, no duplicate.
         app.select_index(1);
         let lines = rendered(&mut app, 24, 5);
         assert_eq!(lines[0].trim(), "api                3");
         assert!(lines[1].contains("auth-refresh"));
 
-        // Scrolling into the next group swaps the pinned header.
         app.select_index(4);
         let lines = rendered(&mut app, 24, 3);
         assert!(lines.iter().any(|line| line.trim().starts_with("mobile")));
@@ -2261,11 +2095,9 @@ mod tests {
         app.select_index(2);
         let lines = rendered(&mut app, 24, 8);
         assert_eq!(lines[0].trim(), "api                 3");
-        // One pinned line, then list content, never a second header line.
         assert!(lines[1] == "─".repeat(24) || lines[1].starts_with('▌'));
         assert_eq!(app.hit_test(1, 0), None);
 
-        // Too short to hold the pin and the selected tile: the selection wins.
         let lines = rendered(&mut app, 24, 4);
         assert!(lines.iter().any(|line| line.contains("rate-limit")));
         assert!(
@@ -2349,7 +2181,6 @@ mod tests {
     fn tile_footer_uses_template_heights_and_respects_session_footer() {
         let mut app = tile_app();
         app.filter_mode = SidebarFilterMode::Session;
-        // Blank template lines do not consume tile rows.
         app.templates.tiles[1].clear();
         app.templates.tiles[2].clear();
         app.agents.truncate(4);
@@ -2597,7 +2428,6 @@ mod tests {
         assert!(lines[0].contains("○3"), "{lines:?}");
         assert_eq!(lines.iter().filter(|line| line.contains('○')).count(), 4);
 
-        // Stale membership still folds and tallies separately when dimming is off.
         app.agents[0].activity_ts = Some(1);
         app.refresh_stale_pane_ids();
         app.rebuild_rows();
@@ -2633,14 +2463,11 @@ mod tests {
                 )
             })
             .collect();
-        // Waiting and unacknowledged completion precede working, even without
-        // activity timestamps. The working icon is an animation frame.
         assert_eq!(tally.len(), 3);
         assert_eq!(tally[0], ("\u{1f4ac}".to_string(), 1));
         assert_eq!(tally[1], ("\u{2705}".to_string(), 1));
         assert_eq!(tally[2].1, 1);
 
-        // The tally reaches the drawn header, not just the helper.
         let lines = rendered(&mut app, 36, 26);
         assert!(lines[0].contains('1'), "header was {:?}", lines[0]);
     }
@@ -2653,8 +2480,6 @@ mod tests {
         app.rebuild_rows();
         assert!(app.show_hint(), "flat list across projects offers the hint");
 
-        // Grouped: the offer survives the switch it invited, so acting on it
-        // rewords the line instead of removing the row under the list.
         app.group_by = Some(crate::config::SidebarGroupBy::Project);
         assert!(app.show_hint());
         let lines = rendered(&mut app, 36, 12);
@@ -2665,8 +2490,6 @@ mod tests {
         );
         app.group_by = None;
 
-        // The top bar cannot spare a line, and a template error owns the same
-        // one and matters more.
         app.position = crate::config::SidebarPosition::Top;
         assert!(!app.show_hint());
         app.position = crate::config::SidebarPosition::Left;
@@ -2677,7 +2500,6 @@ mod tests {
         assert!(!app.show_hint());
         app.template_error = None;
 
-        // One project: sections would only add a header.
         app.agents
             .retain(|agent| agent.path.starts_with("/demo/api"));
         app.rebuild_rows();
@@ -2718,7 +2540,6 @@ mod tests {
         let footer = lines.last().unwrap();
         assert!(footer.contains("group by project"), "footer was {footer:?}");
         assert!(footer.contains('?'));
-        // The hint takes the last row and nothing else: the list stops above it.
         assert!(app.list_area.y + app.list_area.height <= 11);
     }
 
@@ -2744,7 +2565,6 @@ mod tests {
         let flat = text(&terminal);
         assert!(flat.contains("grouping"));
         assert!(flat.contains("quit"));
-        // Nothing is grouped, so the group keys would act on nothing.
         assert!(!flat.contains("fold"));
 
         app.group_by = Some(crate::config::SidebarGroupBy::Project);

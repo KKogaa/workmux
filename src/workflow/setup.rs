@@ -25,9 +25,6 @@ pub struct ProvisionedEnvironment {
     pub post_create_hooks_run: usize,
 }
 
-/// Copies and symlinks the configured files into a new worktree, plus CLAUDE.local.md.
-///
-/// Does nothing when `options.run_file_ops` is false.
 pub fn apply_file_operations(
     options: &super::types::SetupOptions,
     worktree_path: &Path,
@@ -109,7 +106,6 @@ pub fn provision_environment(
     })
 }
 
-/// Sets up files, hooks, and a multiplexer target for a worktree.
 #[allow(clippy::too_many_arguments)]
 pub fn setup_environment(
     mux: &dyn Multiplexer,
@@ -143,34 +139,23 @@ pub fn setup_environment(
     let effective_working_dir = provisioned.working_directory.as_path();
     let hooks_run = provisioned.post_create_hooks_run;
 
-    // Build window plans: normalize windows/panes config into a list of window configs.
-    // In window mode, we always use a single window from panes config.
-    // In session mode, we can use multiple windows from windows config.
     let window_plans: Vec<WindowConfig> = if let Some(windows) = &config.windows {
-        // windows config is session-mode only (validated at config load time)
         windows.clone()
     } else {
-        // Legacy: wrap panes in a single window plan
         let panes = config.panes.clone();
         vec![WindowConfig { name: None, panes }]
     };
 
-    // Flatten all panes across all windows for prechecks.
-    // This ensures Lima pre-boot and prompt validation consider ALL panes.
     let all_panes: Vec<config::PaneConfig> = window_plans
         .iter()
         .flat_map(|w| w.panes.as_deref().unwrap_or(&[]).iter().cloned())
         .collect();
     let all_resolved_panes = resolve_pane_configuration(&all_panes, config, agent);
 
-    // Validate that prompt will be consumed if one was provided
     if options.prompt_file_path.is_some() {
         validate_prompt_consumption(&all_resolved_panes, agent, config, options)?;
     }
 
-    // Pre-boot Lima VM if needed BEFORE creating the tmux window.
-    // This ensures the user sees VM boot progress in their terminal
-    // and the window only appears once the VM is ready.
     let lima_vm_name = pre_boot_lima_vm(
         mux,
         config,
@@ -208,13 +193,11 @@ pub fn setup_environment(
         MuxMode::Session => crate::multiplexer::util::prefixed(prefix, target_session_name),
     };
 
-    // Track the focus and zoom pane across all windows
     let mut focus_pane_id: Option<String> = None;
     let mut zoom_pane_id: Option<String> = None;
 
     match options.mode {
         MuxMode::Window => {
-            // Window mode: single window, use panes config (window_plans always has 1 entry)
             let panes = window_plans[0].panes.as_deref().unwrap_or(&[]);
             let resolved_panes = resolve_pane_configuration(panes, config, agent);
 
@@ -287,7 +270,6 @@ pub fn setup_environment(
                 let resolved_panes = resolve_pane_configuration(panes, config, agent);
 
                 let initial_pane_id = if i == 0 {
-                    // First window: create the session
                     let pane_id = mux
                         .create_session(CreateSessionParams {
                             prefix,
@@ -305,7 +287,6 @@ pub fn setup_environment(
                     );
                     pane_id
                 } else {
-                    // Subsequent windows: create within the existing session
                     let pane_id = mux
                         .create_window_in_session(CreateWindowInSessionParams {
                             session_name: &session_full_name,
@@ -340,8 +321,6 @@ pub fn setup_environment(
                     )
                     .context("Failed to setup panes")?;
 
-                // Track focus: last window with a focus: true pane wins.
-                // If no pane has focus: true, use the first window's default.
                 let has_explicit_focus = resolved_panes.iter().any(|p| p.focus || p.zoom);
                 if i == 0 || has_explicit_focus {
                     focus_pane_id = Some(result.focus_pane_id);
@@ -361,28 +340,20 @@ pub fn setup_environment(
         "setup_environment:panes configured"
     );
 
-    // Focus the configured pane and optionally switch to the window/session.
     if options.focus_window {
         match options.mode {
             MuxMode::Window => {
-                // select_pane automatically selects the containing window in tmux.
                 mux.select_pane(&focus_pane_id)?;
                 if options.window_session_name.is_none() {
                     mux.select_window(prefix, target_window_name)?;
                 }
             }
             MuxMode::Session => {
-                // switch_to_pane switches the client directly to the pane,
-                // which also selects the correct window within the session.
-                // Using select_pane + switch_to_session would lose the window
-                // selection because switch_to_session targets the session by
-                // name, defaulting to its first window.
                 mux.switch_to_pane(&focus_pane_id, None)?;
             }
         }
     }
 
-    // Zoom the pane after focus is applied
     if let Some(ref zoom_id) = zoom_pane_id {
         mux.zoom_pane(zoom_id)?;
     }
@@ -418,11 +389,6 @@ pub fn setup_environment(
     })
 }
 
-/// Pre-boot a Lima VM if sandbox is enabled with the Lima backend and any
-/// pane requires sandboxing. Must be called BEFORE creating the tmux window
-/// so the user sees VM boot progress in their terminal.
-///
-/// Returns the VM name if booted, None otherwise.
 #[allow(clippy::too_many_arguments)]
 fn pre_boot_lima_vm(
     mux: &dyn crate::multiplexer::Multiplexer,
@@ -444,8 +410,6 @@ fn pre_boot_lima_vm(
 
     let shell = mux.get_default_shell()?;
 
-    // Check if any pane will actually need Lima wrapping by resolving
-    // commands the same way setup_panes does (respects run_commands flag).
     let any_pane_needs_lima = panes.iter().any(|pane_config| {
         let resolved = crate::multiplexer::util::resolve_pane_command_with_config(
             pane_config.command.as_deref(),
@@ -538,10 +502,6 @@ pub fn resolve_pane_configuration(
 
     let mut panes = original_panes.to_vec();
 
-    // Inject the agent only into a pane that has no explicit command (a plain
-    // shell), preferring the focused one. Never overwrite an explicit command
-    // such as `nvim` or a dev server: those panes are deliberately configured
-    // and must not be replaced with a second agent.
     if let Some(focused) = panes
         .iter_mut()
         .find(|pane| pane.focus && pane.command.is_none())
@@ -554,7 +514,6 @@ pub fn resolve_pane_configuration(
         return panes;
     }
 
-    // With no panes at all (default layout), create a fresh agent pane.
     if panes.is_empty() {
         return vec![config::PaneConfig {
             command: Some(injected_agent),
@@ -563,24 +522,13 @@ pub fn resolve_pane_configuration(
         }];
     }
 
-    // Every pane has an explicit command: leave the layout untouched.
     panes
 }
 
-/// Name of the file `write_prompt_file` writes under a worktree's
-/// `.workmux/` for `branch_name`.
 pub fn prompt_file_name(branch_name: &str) -> String {
     format!("PROMPT-{}.md", branch_name.replace(['/', '\\', ':'], "-"))
 }
 
-/// Write a prompt file for agent consumption.
-///
-/// When `working_dir` is provided, writes to `<working_dir>/.workmux/PROMPT-<branch>.md`
-/// so the prompt is accessible inside container sandboxes. Also adds `.workmux/` to
-/// `.git/info/exclude` to avoid polluting git status.
-///
-/// When `working_dir` is None, writes to a temp directory (legacy behavior for open command
-/// which doesn't know the worktree path at prompt write time).
 pub fn write_prompt_file(
     working_dir: Option<&Path>,
     branch_name: &str,
@@ -592,19 +540,14 @@ pub fn write_prompt_file(
             .with_context(|| format!("Failed to read prompt file '{}'", path.display()))?,
     };
 
-    // Sanitize branch name: replace path separators with dashes to avoid
-    // interpreting slashes as directory separators (e.g., "feature/foo" -> "feature-foo")
     let safe_branch_name = branch_name.replace(['/', '\\', ':'], "-");
 
     let prompt_path = if let Some(dir) = working_dir {
-        // Write to .workmux/ inside the worktree so it's accessible in container sandbox
         let workmux_dir = dir.join(".workmux");
         fs::create_dir_all(&workmux_dir).with_context(|| {
             format!("Failed to create .workmux directory in '{}'", dir.display())
         })?;
 
-        // Add .workmux/ to git exclude to avoid polluting git status
-        // In worktrees, .git is a file pointing to the real git dir, so we need to resolve it
         if let Some(exclude_path) = resolve_git_exclude_path(dir)
             && exclude_path.exists()
             && let Ok(content) = fs::read_to_string(&exclude_path)
@@ -617,7 +560,6 @@ pub fn write_prompt_file(
 
         workmux_dir.join(prompt_file_name(branch_name))
     } else {
-        // Legacy: write to temp directory for open command
         let prompt_filename = format!("workmux-prompt-{}.md", safe_branch_name);
         std::env::temp_dir().join(prompt_filename)
     };
@@ -627,24 +569,15 @@ pub fn write_prompt_file(
     Ok(prompt_path)
 }
 
-/// Resolve the path to .git/info/exclude, handling worktrees correctly.
-/// In a worktree, .git is a file containing "gitdir: /path/to/.git/worktrees/name",
-/// so we need to find the actual git directory.
 fn resolve_git_exclude_path(dir: &Path) -> Option<PathBuf> {
     let git_path = dir.join(".git");
 
     if git_path.is_dir() {
-        // Regular git repo: .git is a directory
         Some(git_path.join("info/exclude"))
     } else if git_path.is_file() {
-        // Git worktree: .git is a file pointing to the real git dir
-        // Format: "gitdir: /path/to/main/.git/worktrees/name"
         let content = fs::read_to_string(&git_path).ok()?;
         let gitdir = content.strip_prefix("gitdir: ")?.trim();
-        // A relative gitdir (`worktree.useRelativePaths`, which jj uses) is
-        // relative to the worktree.
         let gitdir = crate::util::normalize_path(&dir.join(gitdir));
-        // Go up two levels from worktrees/<name> to get to .git/
         let main_git = gitdir.ancestors().nth(2)?;
         Some(main_git.join("info/exclude"))
     } else {
@@ -652,10 +585,6 @@ fn resolve_git_exclude_path(dir: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Validates that a prompt will actually be consumed by an agent pane.
-///
-/// This prevents the case where a user provides `-p "some prompt"` but no pane
-/// is configured to run an agent that would receive it.
 pub fn validate_prompt_consumption(
     panes: &[config::PaneConfig],
     cli_agent: Option<&str>,
@@ -669,9 +598,6 @@ pub fn validate_prompt_consumption(
         ));
     }
 
-    // Known agent commands always consume prompts (they have their own agent
-    // profile), so the prompt is consumed regardless of whether a global agent
-    // is configured.
     let has_self_identifying_agent = panes.iter().any(|pane| {
         pane.command
             .as_deref()
@@ -864,8 +790,6 @@ mod tests {
         assert_eq!(result[0].command, Some("nvim".to_string()));
     }
 
-    // --- validate_prompt_consumption tests ---
-
     fn make_config_with_agent(agent: Option<&str>) -> config::Config {
         config::Config {
             agent: agent.map(|s| s.to_string()),
@@ -949,7 +873,7 @@ mod tests {
     #[test]
     fn validate_prompt_errors_when_no_agent_configured() {
         let panes = vec![prompt_pane("vim")];
-        let config = make_config_with_agent(None); // no agent
+        let config = make_config_with_agent(None);
 
         let result = validate_prompt(&panes, None, &config, true);
         assert!(result.is_err());
@@ -1007,12 +931,10 @@ mod tests {
     #[test]
     fn validate_prompt_cli_agent_overrides_config() {
         let panes = vec![prompt_pane("my-custom-agent")];
-        let config = make_config_with_agent(Some("claude")); // config says claude
+        let config = make_config_with_agent(Some("claude"));
 
-        // CLI agent is my-custom-agent, which matches the pane
         assert!(validate_prompt(&panes, Some("my-custom-agent"), &config, true).is_ok());
 
-        // CLI agent is None, falls back to config (claude), which doesn't match
         assert!(validate_prompt(&panes, None, &config, true).is_err());
     }
 
@@ -1020,12 +942,12 @@ mod tests {
     fn validate_prompt_succeeds_when_any_pane_matches() {
         let panes = vec![
             config::PaneConfig {
-                command: Some("vim".into()), // doesn't match
+                command: Some("vim".into()),
                 ..Default::default()
             },
             config::PaneConfig {
                 focus: true,
-                ..split_prompt_pane("claude --verbose") // matches
+                ..split_prompt_pane("claude --verbose")
             },
         ];
         let config = make_config_with_agent(Some("claude"));
@@ -1036,9 +958,8 @@ mod tests {
     #[test]
     fn validate_prompt_succeeds_with_known_agent_command() {
         let panes = vec![prompt_pane("codex --yolo")];
-        let config = make_config_with_agent(None); // no global agent
+        let config = make_config_with_agent(None);
 
-        // Known agent command should pass validation even without global agent
         assert!(validate_prompt(&panes, None, &config, true).is_ok());
     }
 
@@ -1098,11 +1019,9 @@ mod tests {
         let branch_name = "feature/nested/add-login";
         let prompt = Prompt::Inline("test prompt content".to_string());
 
-        // Test legacy mode (None working_dir)
         let path = super::write_prompt_file(None, branch_name, &prompt)
             .expect("Should create prompt file");
 
-        // Verify filename does not contain slashes
         let filename = path.file_name().unwrap().to_str().unwrap();
         assert!(
             filename.contains("feature-nested-add-login"),
@@ -1114,11 +1033,9 @@ mod tests {
             "Filename should not contain slashes"
         );
 
-        // Verify content was written correctly
         let content = std::fs::read_to_string(&path).unwrap();
         assert_eq!(content, "test prompt content");
 
-        // Cleanup
         let _ = std::fs::remove_file(path);
     }
 
@@ -1134,7 +1051,6 @@ mod tests {
         let path = super::write_prompt_file(Some(temp.path()), branch_name, &prompt)
             .expect("Should create prompt file");
 
-        // Verify it's in .workmux/ directory
         assert!(path.starts_with(temp.path().join(".workmux")));
         assert!(
             path.file_name()
@@ -1144,7 +1060,6 @@ mod tests {
                 .contains("PROMPT-feature-test")
         );
 
-        // Verify content
         let content = std::fs::read_to_string(&path).unwrap();
         assert_eq!(content, "test prompt");
     }

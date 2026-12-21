@@ -1,17 +1,9 @@
-//! Pi agent status tracking setup.
-//!
-//! Detects pi via its config directory at `~/.pi/agent/`.
-//! Override with `PI_CODING_AGENT_DIR` env var.
-//!
-//! Installs extension by writing `workmux-status.ts` to the extensions directory.
-
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
 use super::{StatusCheck, UpdatePreview};
 use crate::agent_setup::extension_file;
 
-/// The pi extension source, embedded at compile time.
 const EXTENSION_SOURCE: &str = include_str!("../../resources/pi/extensions/workmux-status.ts");
 
 fn pi_agent_dir() -> Option<PathBuf> {
@@ -29,8 +21,6 @@ fn extension_path_in(agent_dir: &Path) -> PathBuf {
     agent_dir.join("extensions/workmux-status.ts")
 }
 
-/// Detect if pi is present via filesystem.
-/// Returns the reason string if detected, None otherwise.
 pub fn detect() -> Option<&'static str> {
     if std::env::var("PI_CODING_AGENT_DIR").is_ok_and(|d| PathBuf::from(d).is_dir()) {
         return Some("found $PI_CODING_AGENT_DIR");
@@ -41,12 +31,10 @@ pub fn detect() -> Option<&'static str> {
     None
 }
 
-/// Check if workmux extension is installed for pi.
 pub fn check() -> Result<StatusCheck> {
     extension_file::check_installed(extension_path().as_deref(), EXTENSION_SOURCE)
 }
 
-/// [`check`] for the pi agent directory `dir`.
 pub(crate) fn check_dir(dir: &Path) -> Result<StatusCheck> {
     extension_file::check_installed(Some(&extension_path_in(dir)), EXTENSION_SOURCE)
 }
@@ -62,15 +50,12 @@ pub(crate) fn update_preview() -> Result<Option<UpdatePreview>> {
     }))
 }
 
-/// Install workmux extension for pi.
-/// Returns a description of what was done.
 pub fn install() -> Result<String> {
     let dir =
         pi_agent_dir().ok_or_else(|| anyhow::anyhow!("Could not determine home directory"))?;
     install_dir(&dir)
 }
 
-/// [`install`] into the pi agent directory `dir`.
 pub(crate) fn install_dir(dir: &Path) -> Result<String> {
     let path = extension_path_in(dir);
     extension_file::install_extension_file(
@@ -86,9 +71,6 @@ pub(crate) fn install_dir(dir: &Path) -> Result<String> {
     ))
 }
 
-/// Remove workmux extension for pi agent.
-///
-/// Deletes the extension file and cleans up empty parent directories.
 pub fn uninstall() -> Result<String> {
     let Some(path) = extension_path() else {
         return Ok("pi config dir not found, nothing to uninstall".to_string());

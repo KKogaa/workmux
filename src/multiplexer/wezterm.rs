@@ -1,8 +1,3 @@
-//! WezTerm backend implementation for the Multiplexer trait.
-//!
-//! This module provides WezTermBackend, which wraps all WezTerm-specific operations
-//! and exposes them through the Multiplexer trait interface.
-
 use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -16,21 +11,15 @@ use super::Multiplexer;
 use super::types::*;
 use super::util;
 
-/// WezTerm pane information from `wezterm cli list --format json`
 #[derive(Debug, Deserialize)]
 struct WezTermPane {
-    // The following fields are required for JSON deserialization from `wezterm cli list`
-    // but are not used after parsing. The allow(dead_code) suppresses false positives.
     #[allow(dead_code)]
     window_id: u64,
     tab_id: u64,
     pane_id: u64,
     workspace: String,
-    /// Terminal title (set by running process via escape sequences)
     title: String,
-    /// Explicit tab title (we set this for window names)
     tab_title: String,
-    /// Working directory in format "file://hostname/path"
     cwd: String,
     #[allow(dead_code)]
     tty_name: Option<String>,
@@ -44,26 +33,14 @@ struct WezTermPane {
 }
 
 impl WezTermPane {
-    /// Parse cwd from "file://hostname/path" format to PathBuf
     fn cwd_path(&self) -> PathBuf {
-        // Format: "file://hostname/path" or "file:///path" (empty hostname)
         self.cwd
             .strip_prefix("file://")
-            .and_then(|s| {
-                // Find first / after hostname
-                s.find('/').map(|idx| PathBuf::from(&s[idx..]))
-            })
-            .unwrap_or_else(|| {
-                // Fallback: try parsing as plain path
-                PathBuf::from(&self.cwd)
-            })
+            .and_then(|s| s.find('/').map(|idx| PathBuf::from(&s[idx..])))
+            .unwrap_or_else(|| PathBuf::from(&self.cwd))
     }
 }
 
-/// WezTerm backend implementation.
-///
-/// Relies on inherited WEZTERM_UNIX_SOCKET and WEZTERM_PANE environment variables.
-/// Requires proper WezTerm config (see docs/guide/wezterm.md).
 #[derive(Debug)]
 pub struct WezTermBackend;
 
@@ -74,13 +51,6 @@ impl Default for WezTermBackend {
 }
 
 impl WezTermBackend {
-    /// Create a new WezTermBackend instance.
-    ///
-    /// Requires proper WezTerm config:
-    /// - `default_gui_startup_args = { 'connect', 'unix' }` in wezterm.lua
-    /// - `SpawnTab('CurrentPaneDomain')` for new tab keybindings
-    ///
-    /// This ensures WEZTERM_UNIX_SOCKET and WEZTERM_PANE are consistent.
     pub fn new() -> Self {
         Self
     }
@@ -90,13 +60,10 @@ impl WezTermBackend {
         ["cli", "send-text", "--pane-id", pane_id, "--no-paste", text]
     }
 
-    /// Create a wezterm CLI command.
-    /// Uses inherited WEZTERM_UNIX_SOCKET from environment.
     fn wezterm_cmd(&self) -> Cmd<'static> {
         Cmd::new("wezterm")
     }
 
-    /// Query all panes from WezTerm.
     fn list_panes(&self) -> Result<Vec<WezTermPane>> {
         let output = self
             .wezterm_cmd()
@@ -110,7 +77,6 @@ impl WezTermBackend {
         Ok(panes)
     }
 
-    /// Get the current foreground process details for a pane tty.
     fn foreground_process_info(&self, tty_name: Option<&str>) -> (Option<u32>, Option<String>) {
         let tty = tty_name.map(|t| t.trim_start_matches("/dev/"));
 
@@ -180,9 +146,6 @@ impl WezTermBackend {
         Self::tab_panes(panes, tab_title, self.current_workspace().as_deref())
     }
 
-    /// Get the current workspace name from the environment.
-    /// Returns the workspace of the current pane.
-    /// Returns None if not running inside WezTerm or if the pane can't be found.
     fn current_workspace(&self) -> Option<String> {
         let pane_id: u64 = std::env::var("WEZTERM_PANE").ok()?.parse().ok()?;
         let panes = self.list_panes().ok()?;
@@ -192,7 +155,6 @@ impl WezTermBackend {
             .map(|p| p.workspace.clone())
     }
 
-    /// Set the tab title for a pane.
     fn set_tab_title(&self, pane_id: &str, title: &str) -> Result<()> {
         self.wezterm_cmd()
             .args(&["cli", "set-tab-title", "--pane-id", pane_id, title])
@@ -201,7 +163,6 @@ impl WezTermBackend {
         Ok(())
     }
 
-    /// Split a pane with optional command.
     fn split_pane_internal(
         &self,
         target_pane_id: &str,
@@ -238,10 +199,8 @@ impl WezTermBackend {
             args.push("--percent");
             args.push(&percent_arg);
         }
-        let _ = size; // WezTerm doesn't support absolute sizes via CLI
+        let _ = size;
 
-        // Handle optional command: always wrap in sh -c to correctly handle
-        // both simple commands and complex shell scripts with quoting
         if let Some(cmd) = command {
             args.push("--");
             args.push("sh");
@@ -264,15 +223,11 @@ impl Multiplexer for WezTermBackend {
         "wezterm"
     }
 
-    // === Server/Session ===
-
     fn is_running(&self) -> Result<bool> {
         self.wezterm_cmd().args(&["cli", "list"]).run_as_check()
     }
 
     fn current_pane_id(&self) -> Option<String> {
-        // WEZTERM_PANE is reliable when WezTerm is properly configured
-        // (default_gui_startup_args = { 'connect', 'unix' })
         std::env::var("WEZTERM_PANE").ok()
     }
 
@@ -296,15 +251,10 @@ impl Multiplexer for WezTermBackend {
         Ok(path)
     }
 
-    // === Window/Tab Management ===
-
     fn create_window(&self, params: CreateWindowParams) -> Result<String> {
         let full_name = util::prefixed(params.prefix, params.name);
         let cwd_str = params.cwd.to_string_lossy();
 
-        // Note: WezTerm doesn't support "insert after" - tabs appear at end
-        // params.after_window is ignored (different from tmux)
-        // spawn without --new-window creates a new tab in the current window
         let output = self
             .wezterm_cmd()
             .args(&["cli", "spawn", "--cwd", &*cwd_str])
@@ -313,7 +263,6 @@ impl Multiplexer for WezTermBackend {
 
         let pane_id = output.trim().to_string();
 
-        // CRITICAL: Set tab_title for persistent window naming
         self.set_tab_title(&pane_id, &full_name)?;
 
         Ok(pane_id)
@@ -335,14 +284,10 @@ impl Multiplexer for WezTermBackend {
     }
 
     fn session_exists(&self, _full_name: &str) -> Result<bool> {
-        // WezTerm doesn't have persistent sessions like tmux.
-        // Workspaces are ephemeral and not queryable via CLI.
         Ok(false)
     }
 
     fn kill_session(&self, _full_name: &str) -> Result<()> {
-        // WezTerm doesn't have persistent sessions to kill.
-        // Workspaces disappear when their last window closes.
         Ok(())
     }
 
@@ -351,10 +296,9 @@ impl Multiplexer for WezTermBackend {
         let tab_panes = self.matching_tab_panes(&panes, full_name);
 
         if tab_panes.is_empty() {
-            return Ok(()); // Already gone
+            return Ok(());
         }
 
-        // Kill in reverse order (last pane first)
         for pane in tab_panes.iter().rev() {
             let _ = self
                 .wezterm_cmd()
@@ -372,7 +316,6 @@ impl Multiplexer for WezTermBackend {
             return Ok(());
         }
 
-        // Build kill commands for all panes (reverse order)
         let kill_cmds: String = tab_panes
             .iter()
             .rev()
@@ -380,7 +323,6 @@ impl Multiplexer for WezTermBackend {
             .collect::<Vec<_>>()
             .join("; ");
 
-        // nohup inherits WEZTERM_UNIX_SOCKET from environment
         let script = format!(
             "nohup sh -c 'sleep {}; {}' >/dev/null 2>&1 &",
             delay.as_secs_f64(),
@@ -488,8 +430,6 @@ impl Multiplexer for WezTermBackend {
         let panes = self.list_panes()?;
         let current_ws = self.current_workspace();
 
-        // Collect unique tab_titles (our window names), filtered by current workspace
-        // If we can't determine the workspace (not in WezTerm), show all
         let names: HashSet<String> = panes
             .iter()
             .filter(|p| current_ws.as_ref().is_none_or(|ws| &p.workspace == ws))
@@ -505,8 +445,6 @@ impl Multiplexer for WezTermBackend {
         ))
     }
 
-    // === Pane Management ===
-
     fn select_pane(&self, pane_id: &str) -> Result<()> {
         self.wezterm_cmd()
             .args(&["cli", "activate-pane", "--pane-id", pane_id])
@@ -516,21 +454,17 @@ impl Multiplexer for WezTermBackend {
     }
 
     fn switch_to_pane(&self, pane_id: &str, _window_hint: Option<&str>) -> Result<()> {
-        // Check if we need to switch workspaces first
         let panes = self.list_panes()?;
         if let Some(target) = panes.iter().find(|p| p.pane_id.to_string() == pane_id) {
             let target_workspace = &target.workspace;
             if let Some(current) = self.current_workspace()
                 && &current != target_workspace
             {
-                // Cross-workspace switch: send escape sequence to trigger Lua handler
-                // Use tab_title (stable across mux contexts) instead of pane_id
                 send_pane_switch_signal(target_workspace, &target.tab_title);
                 return Ok(());
             }
         }
 
-        // Same workspace: use CLI directly
         self.select_pane(pane_id)
     }
 
@@ -551,13 +485,11 @@ impl Multiplexer for WezTermBackend {
         let tab_id = target.tab_id;
         let original_tab_title = target.tab_title.clone();
 
-        // Find a sibling pane in the same tab (to split from after kill)
         let sibling = panes
             .iter()
             .find(|p| p.tab_id == tab_id && p.pane_id.to_string() != pane_id);
 
         if let Some(sib) = sibling {
-            // Has sibling: kill target, split from sibling
             self.wezterm_cmd()
                 .args(&["cli", "kill-pane", "--pane-id", pane_id])
                 .run()?;
@@ -573,11 +505,9 @@ impl Multiplexer for WezTermBackend {
 
             Ok(new_pane_id)
         } else {
-            // Only pane in tab: spawn new tab, kill old
             let cwd_str = cwd.to_string_lossy();
             let mut args = vec!["cli", "spawn", "--cwd", &*cwd_str];
 
-            // Wrap in sh -c to correctly handle complex shell scripts with quoting
             if let Some(c) = cmd {
                 args.push("--");
                 args.push("sh");
@@ -593,10 +523,8 @@ impl Multiplexer for WezTermBackend {
 
             let new_pane_id = output.trim().to_string();
 
-            // Set tab title to preserve window name
             self.set_tab_title(&new_pane_id, &original_tab_title)?;
 
-            // Kill old pane (tab will close but new tab exists)
             let _ = self
                 .wezterm_cmd()
                 .args(&["cli", "kill-pane", "--pane-id", pane_id])
@@ -607,8 +535,6 @@ impl Multiplexer for WezTermBackend {
     }
 
     fn capture_pane(&self, pane_id: &str, lines: u16) -> Option<String> {
-        // Note: We don't use --escapes to avoid partial escape sequences like (B
-        // appearing in the preview. Plain text is cleaner for dashboard display.
         let output = self
             .wezterm_cmd()
             .args(&["cli", "get-text", "--pane-id", pane_id])
@@ -617,8 +543,6 @@ impl Multiplexer for WezTermBackend {
 
         Some(util::tail_lines(&output, lines))
     }
-
-    // === Text I/O ===
 
     fn send_text_fragment(&self, pane_id: &str, text: &str) -> Result<()> {
         self.wezterm_cmd()
@@ -641,7 +565,6 @@ impl Multiplexer for WezTermBackend {
     }
 
     fn paste_text(&self, pane_id: &str, content: &str) -> Result<()> {
-        // Without --no-paste, WezTerm uses bracketed paste
         self.wezterm_cmd()
             .args(&["cli", "send-text", "--pane-id", pane_id, content])
             .run()?;
@@ -649,38 +572,24 @@ impl Multiplexer for WezTermBackend {
         Ok(())
     }
 
-    // === Status ===
-
     fn set_status(&self, pane_id: &str, icon: &str, _auto_clear_on_focus: bool) -> Result<()> {
-        // For WezTerm, we could update the tab title to include the icon.
-        // However, agent state is now managed by StateStore, so this is just UI feedback.
-        // For now, we just log the status change - tab title remains stable.
-        // Future: could update tab title to show icon like "🔄 wm-feature"
-        let _ = (pane_id, icon); // Acknowledge parameters
+        let _ = (pane_id, icon);
         Ok(())
     }
 
     fn clear_status(&self, _pane_id: &str) -> Result<()> {
-        // No UI cleanup needed - tab title remains stable
         Ok(())
     }
 
     fn ensure_status_format(&self, _pane_id: &str) -> Result<()> {
-        // No-op for WezTerm - status is displayed via tab title, not tmux-style format
         Ok(())
     }
-
-    // === Multi-Session/Workspace Support ===
 
     fn current_session(&self) -> Option<String> {
         self.current_workspace()
     }
 
-    // === State Reconciliation ===
-
     fn instance_id(&self) -> String {
-        // Use the unix socket path as instance ID so all workspaces on the same
-        // WezTerm server share one instance, matching tmux server scope.
         std::env::var("WEZTERM_UNIX_SOCKET").unwrap_or_else(|_| "default".to_string())
     }
 
@@ -694,7 +603,6 @@ impl Multiplexer for WezTermBackend {
     }
 
     fn active_pane_id(&self) -> Option<String> {
-        // Query WezTerm for the active pane
         self.list_panes().ok().and_then(|panes| {
             panes
                 .into_iter()
@@ -716,8 +624,6 @@ impl Multiplexer for WezTermBackend {
     }
 
     fn get_all_window_names_all_sessions(&self) -> Result<HashSet<String>> {
-        // `wezterm cli list` returns ALL panes across ALL workspaces.
-        // Just collect unique tab_titles.
         let panes = self.list_panes()?;
         let names: HashSet<String> = panes.iter().map(|p| p.tab_title.clone()).collect();
         Ok(names)
@@ -751,26 +657,16 @@ impl Multiplexer for WezTermBackend {
     }
 }
 
-/// Send escape sequence to trigger cross-workspace pane switch via WezTerm's user-var-changed event.
-///
-/// This requires the user to have a Lua handler in their wezterm.lua.
-/// The value is a JSON payload with workspace and tab_title.
-/// See docs/guide/wezterm.md for the required handler.
-///
-/// Without this handler, the escape sequence is silently ignored.
 fn send_pane_switch_signal(workspace: &str, tab_title: &str) {
     use base64::Engine;
     use std::io::Write;
 
-    // Send JSON with workspace and tab_title (stable across mux contexts)
     let payload = serde_json::json!({
         "workspace": workspace,
         "tab_title": tab_title
     });
     let encoded = base64::engine::general_purpose::STANDARD.encode(payload.to_string());
-    // OSC 1337 ; SetUserVar=name=base64_value BEL
     print!("\x1b]1337;SetUserVar=workmux-switch-pane={}\x07", encoded);
-    // Flush to ensure it's sent immediately
     let _ = std::io::stdout().flush();
 }
 

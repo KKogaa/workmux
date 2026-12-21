@@ -1,5 +1,3 @@
-//! Shared popup rendering primitives.
-
 use ratatui::{
     Frame,
     layout::Rect,
@@ -10,7 +8,6 @@ use ratatui::{
 
 use super::theme::ThemePalette;
 
-/// Center a rect of given dimensions within an area, saturating at terminal edges.
 pub fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
     let popup_width = width.min(area.width);
     let popup_height = height.min(area.height);
@@ -22,7 +19,6 @@ pub fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
-/// Create a bordered rounded block with help border styling and an optional bold title.
 pub fn popup_block(title: Option<&str>, palette: &ThemePalette) -> Block<'static> {
     use ratatui::text::Span;
     use ratatui::widgets::BorderType;
@@ -47,7 +43,6 @@ pub fn popup_block(title: Option<&str>, palette: &ThemePalette) -> Block<'static
     block
 }
 
-/// Render a Clear widget followed by the content widget in the same area.
 pub fn render_popup<W: Widget>(f: &mut Frame, area: Rect, widget: W) {
     f.render_widget(Clear, area);
     f.render_widget(widget, area);

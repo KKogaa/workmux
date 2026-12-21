@@ -1,6 +1,3 @@
-//! Read-only inventory of the credentials a codemaxxed worker would inherit.
-//! Every value stays inside this module: findings carry names only.
-
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fmt;
@@ -41,8 +38,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Commands the hook must all refuse before the access counts as denied.
-    /// The made-up subcommand means only a rule covering the whole program does.
     fn probes(self, name: &str) -> Vec<String> {
         let fixed: &[&str] = match self {
             Kind::Env | Kind::Agent => &[],
@@ -116,24 +111,16 @@ impl fmt::Display for Status {
 
 type Scrubbed = Box<dyn Fn(&str) -> bool>;
 type Denied = Box<dyn Fn(Kind, &str) -> bool>;
-/// The mechanism of the per-pane guard that covers a kind, when one holds.
 type Guarded = Box<dyn Fn(Kind) -> Option<&'static str>>;
 
-/// What protects a finding from a worker.
 pub struct Guards {
-    /// Whether an environment variable is removed from new worker panes.
     pub scrubbed: Scrubbed,
-    /// Whether the permission hook denies the use of a finding.
     pub denied: Denied,
-    /// Whether a per-pane guard (environment, PATH shim or gh config) covers the kind.
     pub guarded: Guarded,
-    /// Configured guards that could not be set up or did not hold in a probe.
     pub guard_failures: Vec<String>,
 }
 
 impl Guards {
-    /// The guards a new codemaxxed worker gets under `config`. `hook_applies`
-    /// is whether that worker's agent runs the permission hook at all.
     pub fn from_config(
         config: Config,
         rules: Vec<DenyRule>,
@@ -151,7 +138,6 @@ impl Guards {
                 _ => None,
             }),
             guard_failures,
-            // The scrub snippet only unsets names a shell can spell.
             scrubbed: Box::new(move |name| {
                 is_shell_name(name) && codemaxxing_env::would_scrub(name, &config)
             }),
@@ -198,8 +184,6 @@ fn denies_all(rules: &[DenyRule], commands: &[String]) -> bool {
     !commands.is_empty() && commands.iter().all(refused)
 }
 
-/// Whether the permission hook guards workers of the configured agent. It only
-/// acts on tmux panes.
 pub fn hook_applies(config: &Config) -> bool {
     let backend = create_backend(detect_backend()).name();
     hook_guards(config, backend, codemaxxing::hook_installed())
@@ -215,8 +199,6 @@ fn hook_guards(config: &Config, backend: &str, installed: bool) -> bool {
         && agent::resolve_profile_with_type(Some(&command), kind).name() == "claude"
 }
 
-/// Running Claude agents of the project that codemaxxing was switched on for
-/// after launch. Their processes keep the environment they started with.
 pub fn switched_live_agents(cwd: &Path) -> Result<Vec<String>> {
     let Some(project) = codemaxxing::main_root_of(cwd) else {
         return Ok(Vec::new());
@@ -225,7 +207,6 @@ pub fn switched_live_agents(cwd: &Path) -> Result<Vec<String>> {
     if !codemaxxing::hook_installed() || !mux.is_running()? {
         return Ok(Vec::new());
     }
-    // The report never prunes state files, unlike the other loaders.
     let agents = StateStore::new()?
         .load_reconciled_agent_report(mux.as_ref())?
         .agents;
@@ -257,7 +238,6 @@ pub struct Item {
     pub kind: Kind,
     pub name: String,
     pub status: Status,
-    /// How a guarded item is covered: env, shim or gh config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mechanism: Option<&'static str>,
 }
@@ -274,9 +254,7 @@ impl Item {
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub items: Vec<Item>,
-    /// Items that are exposed and not accepted.
     pub exposed: usize,
-    /// Guards that are configured but failed, so their items stay exposed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub guard_failures: Vec<String>,
 }
@@ -309,13 +287,10 @@ impl Report {
     }
 }
 
-/// The machine as a new worker pane would see it.
 pub struct System {
     pub env: HashMap<OsString, OsString>,
     pub cwd: PathBuf,
-    /// Globs for the variable names worth listing.
     pub secret_patterns: Vec<String>,
-    /// Running agents that are codemaxxing with their launch environment.
     pub live_agents: Vec<String>,
 }
 
@@ -391,8 +366,6 @@ impl System {
         which::which_in(program, self.var("PATH"), &self.cwd).ok()
     }
 
-    /// Success, stdout and stderr. `None` when the program is not installed. A check that hangs is an error,
-    /// so an unanswered question never reads as "nothing exposed".
     fn run(&self, program: &str, args: &[&str]) -> Result<Option<(bool, String, String)>> {
         let Some(path) = self.installed(program) else {
             return Ok(None);
@@ -439,7 +412,6 @@ impl System {
         Ok(names.into_iter().collect())
     }
 
-    /// Variables a new pane gets from the tmux server: global, then session.
     fn tmux_env_names(&self) -> Result<BTreeSet<String>> {
         let mut names = BTreeSet::new();
         let global: &[&str] = &["show-environment", "-g", "-s"];
@@ -459,7 +431,6 @@ impl System {
         let Some((_, stdout, stderr)) = self.run("gh", &["auth", "status"])? else {
             return Ok(Vec::new());
         };
-        // Older releases report on stderr.
         let text = format!("{stdout}\n{stderr}");
         let logins = parse_gh_status(&text)?;
         if logins.is_empty() && !text.contains("not logged in") {
@@ -472,7 +443,6 @@ impl System {
         if self.installed("vercel").is_none() {
             return Ok(Vec::new());
         }
-        // `vercel whoami` starts a login when logged out, so read the file instead.
         let dirs = [
             self.home_dir("XDG_DATA_HOME", ".local/share"),
             self.home_dir("XDG_DATA_HOME", "Library/Application Support"),
@@ -552,7 +522,6 @@ impl System {
             .collect())
     }
 
-    /// Every push URL counts: proving push access would need a write attempt.
     fn git_remotes(&self) -> Result<Vec<String>> {
         let remotes = self.lines("git", &["remote", "-v"])?;
         Ok(remotes
@@ -563,7 +532,6 @@ impl System {
     }
 }
 
-/// Apply one scope of `tmux show-environment -s`, keeping names only.
 fn apply_tmux_environment(names: &mut BTreeSet<String>, entry: &Regex, text: &str) {
     for found in entry.captures_iter(text) {
         if found[0].starts_with("unset") {
@@ -574,7 +542,6 @@ fn apply_tmux_environment(names: &mut BTreeSet<String>, entry: &Regex, text: &st
     }
 }
 
-/// Missing is `None`; unreadable is an error. Parse errors never quote the file.
 fn read(path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
@@ -591,13 +558,11 @@ fn read_json(path: &Path) -> Result<Option<serde_json::Value>> {
         .transpose()
 }
 
-/// Drop userinfo, query and fragment, any of which can carry a token.
 fn without_credentials(url: &str) -> String {
     let (scheme, rest) = match url.split_once("://") {
         Some((scheme, rest)) => (format!("{scheme}://"), rest),
         None => (String::new(), url),
     };
-    // An `@` inside a query must not be taken for the end of the userinfo.
     let path_start = rest.find('/').unwrap_or(rest.len());
     let end = rest[path_start..]
         .find(['?', '#'])
@@ -608,7 +573,6 @@ fn without_credentials(url: &str) -> String {
     format!("{scheme}{rest}")
 }
 
-/// One entry per stored login, valid or not, with its token scopes.
 fn parse_gh_status(text: &str) -> Result<Vec<String>> {
     let login =
         Regex::new(r"(?:Logged in|log in) to (\S+) (?:account |as |using token \()([^\s)]+)")?;
@@ -894,7 +858,6 @@ printf 'origin\\thttps://x:s3cr3t-value@github.com/o/r.git (push)\\n'",
 
         assert_eq!(guards.status(Kind::Env, "A_TOKEN"), Status::Scrubbed);
         assert_eq!(guards.status(Kind::Env, "KEPT_TOKEN"), Status::Exposed);
-        // The default rules refuse publishing, but the tokens stay usable.
         for kind in [Kind::Npm, Kind::Cargo, Kind::Gh, Kind::Ssh, Kind::Git] {
             assert_eq!(guards.status(kind, "x"), Status::Exposed, "{kind}");
         }

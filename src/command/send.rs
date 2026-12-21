@@ -19,27 +19,23 @@ use crate::state::{PaneKey, StateStore};
 use crate::util;
 use crate::workflow::{self, AgentTarget};
 
-/// How long an agent that was not working gets to show it acted on a prompt.
 const ACTIVITY_WINDOW: Duration = Duration::from_secs(5);
-/// How often `--wait` looks at the agent.
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// What `--wait` holds out for after the send.
 pub struct WaitFor {
-    /// The statuses that end the wait once the agent acted on the prompt.
     pub until: Vec<AgentStatus>,
     pub timeout: Option<Duration>,
 }
 
-/// What to type into the agent.
 pub enum Content<'a> {
-    /// `text`, else the contents of `file`, else stdin.
     Text {
         text: Option<&'a str>,
         file: Option<&'a str>,
     },
-    /// An invocation of skill `name` with `args`, in the agent's syntax.
-    Skill { name: &'a str, args: &'a str },
+    Skill {
+        name: &'a str,
+        args: &'a str,
+    },
 }
 
 pub fn run(name: &str, content: Content<'_>, wait: Option<WaitFor>) -> Result<()> {
@@ -72,8 +68,6 @@ pub fn run(name: &str, content: Content<'_>, wait: Option<WaitFor>) -> Result<()
     Ok(())
 }
 
-/// Send `content` to the listed `agent` as `workmux send` does, without
-/// waiting for its turn.
 pub(crate) fn send_text_now(
     cfg: &config::Config,
     mux: &dyn Multiplexer,
@@ -91,8 +85,6 @@ pub(crate) fn send_text_now(
     Ok(())
 }
 
-/// A send `--wait` follows: the agent's state before it, and how to look at
-/// the agent since.
 struct Sent<'a> {
     fence: TurnFence,
     observe: Box<dyn FnMut() -> Result<Seen> + 'a>,
@@ -101,19 +93,12 @@ struct Sent<'a> {
     min_ts: OffsetDateTime,
 }
 
-/// The agent a send went to, as last seen.
 enum Seen {
-    /// It cannot be seen right now.
     Unobserved,
     Gone,
-    /// Its status, if the state belongs to the turn the send started.
     Agent(Option<AgentStatus>),
 }
 
-/// Type `content` into a local agent: refused while it is `waiting`, and,
-/// with `wait`, while it has no status. A `done` or `waiting` state from
-/// the current second is left behind first, so every status the prompt
-/// causes carries a later timestamp.
 fn send_local<'a>(
     cfg: &config::Config,
     mux: &'a dyn Multiplexer,
@@ -177,7 +162,6 @@ fn send_local<'a>(
     }))
 }
 
-/// What tells which agent runs in `agent`'s pane, for its profile.
 fn agent_identity<'a>(cfg: &'a config::Config, agent: &'a AgentPane) -> Option<&'a str> {
     agent
         .agent_kind
@@ -186,7 +170,6 @@ fn agent_identity<'a>(cfg: &'a config::Config, agent: &'a AgentPane) -> Option<&
         .or(agent.agent_command.as_deref())
 }
 
-/// The prompt that invokes skill `name` with `args` in the agent `target`.
 fn skill_content(
     cfg: &config::Config,
     target: &AgentTarget,
@@ -218,7 +201,6 @@ fn skill_invocation(agent: Option<&str>, name: &str, args: &str) -> Result<Strin
         })
 }
 
-/// The live local agent in `pane_id`.
 fn reload(store: &StateStore, mux: &dyn Multiplexer, pane_id: &str) -> Result<Option<AgentPane>> {
     Ok(store
         .load_reconciled_agents(mux)?
@@ -226,11 +208,7 @@ fn reload(store: &StateStore, mux: &dyn Multiplexer, pane_id: &str) -> Result<Op
         .find(|agent| agent.pane_id == pane_id))
 }
 
-/// Refuse an agent whose dialog typed input would answer, or, for `wait`,
-/// one whose turn could not be observed.
 fn check_sendable(agent: &AgentPane, wait: bool) -> Result<()> {
-    // A `waiting` with a reason ended its turn on a question, which typed
-    // input answers; without one it has a dialog open.
     if agent.status == Some(AgentStatus::Waiting) && agent.waiting_reason.is_none() {
         return Err(AgentError::error(
             AgentErrorKind::Waiting,
@@ -259,8 +237,6 @@ fn gone(pane_id: &str) -> anyhow::Error {
     )
 }
 
-/// Type `content` into a remote agent through its node, which refuses as
-/// [`send_local`] does.
 fn send_remote(
     cfg: &config::Config,
     record: WorkspaceRecord,
@@ -269,7 +245,6 @@ fn send_remote(
     wait: bool,
 ) -> Result<Option<Sent<'static>>> {
     if wait {
-        // Observing takes a connection; start it before the turn does.
         crate::remote::observe::spawn(cfg, std::slice::from_ref(&record.remote));
     }
     let turn = crate::remote::agents::send(cfg, &record, pane, content, wait)?;
@@ -328,9 +303,6 @@ fn event_matches_pane(
     }
 }
 
-/// Wait until the agent `sent` went to acts on the prompt, then until the
-/// turn shows one of `until`. An agent that was not working must show a
-/// state of the turn within [`ACTIVITY_WINDOW`] of being first seen.
 fn await_turn(
     name: &str,
     sent: &mut Sent<'_>,
@@ -389,15 +361,12 @@ fn await_turn(
     }
 }
 
-/// The text to send: positional arg > --file > stdin, without its trailing
-/// newlines.
 fn read_content(text: Option<&str>, file: Option<&str>) -> Result<String> {
     let content = if let Some(t) = text {
         t.to_string()
     } else if let Some(f) = file {
         std::fs::read_to_string(f)?
     } else {
-        // Guard: don't block on interactive TTY
         if std::io::stdin().is_terminal() {
             return Err(anyhow!(
                 "No content to send. Provide text argument, --file, or pipe stdin"

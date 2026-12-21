@@ -68,7 +68,6 @@ pub enum ResurrectTarget {
         window_name: String,
         session_name: Option<String>,
         selection: OrchestratorSelection,
-        /// Continue the directory's last conversation instead of starting one.
         resume: bool,
         foreman_loop: Option<String>,
     },
@@ -103,8 +102,6 @@ pub struct ResurrectCandidate {
 
 pub struct ResurrectPlan {
     pub candidates: Vec<ResurrectCandidate>,
-    /// Sources of panes that relayed remote workspaces which no longer
-    /// exist; nothing restores them.
     pub forgotten_remote_sources: Vec<AgentStateSource>,
     pub unmatched_states: usize,
 }
@@ -225,7 +222,6 @@ impl LifecycleIndex {
     }
 }
 
-/// The multiplexer as observed once per plan.
 struct LiveMux {
     panes: HashMap<String, LivePaneInfo>,
     boot_id: Option<String>,
@@ -244,8 +240,6 @@ impl LiveMux {
         })
     }
 
-    /// Whether a state was left behind by a crashed or restarted server
-    /// rather than by an agent the user closed.
     fn is_crash_leftover(
         &self,
         backend: &str,
@@ -289,12 +283,10 @@ struct RepoInfo {
     main_root: PathBuf,
     canon_main: PathBuf,
     name: String,
-    /// Canonical worktree path and handle.
     worktrees: Vec<(PathBuf, String)>,
     config: Config,
 }
 
-/// Git and config lookups, run at most once per directory and repository.
 #[derive(Default)]
 struct RepoCache {
     roots: HashMap<PathBuf, Option<PathBuf>>,
@@ -355,7 +347,6 @@ fn update_selected_agent(selected: &mut Option<RecoveryAgentChoice>, agent: &Age
     }
 }
 
-/// Stale states that collapse into one candidate.
 #[derive(Default)]
 struct Group {
     sources: Vec<AgentStateSource>,
@@ -397,7 +388,6 @@ struct WorkerGroup {
     group: Group,
 }
 
-/// Directory, session and window name of an orchestrator.
 type OrchestratorSlot = (PathBuf, Option<String>, String);
 
 struct OrchestratorGroup {
@@ -423,8 +413,6 @@ impl Planner<'_> {
             source,
             represented_count,
         } = stored;
-        // Panes relaying a remote workspace come back as attach windows, not
-        // through local worktrees.
         if let Some(at) = &state.remote {
             self.remotes
                 .entry((at.remote.clone(), at.ws_id.clone()))
@@ -518,7 +506,6 @@ impl Planner<'_> {
         let Some(repo) = repo.filter(|repo| self.in_scope(Some(repo))) else {
             return false;
         };
-        // The agent workdir may be a subdirectory of the worktree root.
         let canon_agent = canon_or_self(&state.workdir);
         let owner = owning_worktree(&canon_agent, repo.worktrees.iter().map(|(path, _)| path));
         let Some((worktree, handle)) =
@@ -551,8 +538,6 @@ impl Planner<'_> {
     }
 }
 
-/// Build a plan of what to restore from the state left by agents of an
-/// earlier multiplexer server.
 pub fn plan(
     store: &StateStore,
     mux: &dyn Multiplexer,
@@ -611,9 +596,6 @@ pub fn plan(
     })
 }
 
-/// The continue flag reopens a directory's most recent conversation, so only
-/// the newest orchestrator per directory and harness gets it, and none while
-/// another runs there. The rest start a new one.
 fn resume_one_per_directory(
     candidates: &mut [ResurrectCandidate],
     live: &LiveMux,
@@ -800,7 +782,6 @@ fn worker_candidate(
             handle,
             mode,
             agent,
-            // Skipping permission prompts needs the setting to still be on.
             codemaxxing: group.newest.as_ref().is_some_and(|state| state.codemaxxing)
                 && codemaxxing::enabled_for_dir(&worktree),
         },
@@ -842,8 +823,6 @@ fn is_open(
         .is_empty())
 }
 
-/// Attach windows to recreate for remote workspaces, from the cache alone:
-/// the node is not asked, so nothing restarts.
 fn plan_remote(
     workspaces: BTreeMap<(String, String), Group>,
     scope: &ResurrectScope,
@@ -949,8 +928,6 @@ fn plan_foreman(state_dir: &Path, scope: &ResurrectScope) -> Result<Vec<Resurrec
     Ok(candidates)
 }
 
-/// Whether the remote, as last observed and still connected, reports every
-/// pane of the workspace's execution ended. Unknown counts as running.
 fn execution_ended(record: &WorkspaceRecord) -> bool {
     let Some(execution) = &record.execution else {
         return true;
@@ -962,7 +939,6 @@ fn execution_ended(record: &WorkspaceRecord) -> bool {
     })
 }
 
-/// Restore one candidate. Its stale sources are consumed only on success.
 pub fn execute_item(
     candidate: &ResurrectCandidate,
     store: &StateStore,
@@ -1027,8 +1003,6 @@ pub fn execute_item(
     Ok(())
 }
 
-/// Where to read a repository's config from: the current directory when it
-/// belongs to that repository, so nested project configs still apply.
 fn config_dir(repo_root: &Path) -> PathBuf {
     std::env::current_dir()
         .ok()
@@ -1101,8 +1075,6 @@ fn open_orchestrator(
     Ok(pane_id)
 }
 
-/// The original window name unless the target session already has it. Every
-/// orchestrator window counts, including one whose agent is still starting.
 fn free_window_name(
     mux: &dyn Multiplexer,
     base: &str,
@@ -1129,7 +1101,6 @@ fn free_window_name(
     }
 }
 
-/// Restore each candidate in turn; one failure never stops the others.
 pub fn execute_batch(
     candidates: &[ResurrectCandidate],
     store: &StateStore,
@@ -1158,7 +1129,6 @@ pub fn execute_batch(
 }
 
 impl ResurrectCandidate {
-    /// The name shown in summaries; remote workspaces carry their remote.
     pub fn label(&self) -> String {
         match &self.target {
             ResurrectTarget::Remote { record } => {
@@ -1231,7 +1201,6 @@ mod tests {
         (root, main, worktree)
     }
 
-    /// Store the state of an agent whose pane no longer exists.
     fn seed(
         store: &StateStore,
         mux: &TestMux,

@@ -1,10 +1,4 @@
 //! Run POSIX `sh` scripts on a remote node.
-//!
-//! SSH runs share one ControlMaster per remote. The remote login shell
-//! re-parses the command string, so scripts travel base64-encoded inside a
-//! fixed `sh -c` one-liner whose only variable part is `[A-Za-z0-9+/=]`;
-//! this keeps quoting identical under bash, zsh, fish, tcsh and others.
-//! Loopback runs the same encoded command with the local `sh`, for tests.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -21,24 +15,18 @@ use sha2::{Digest, Sha256};
 use super::RemoteSpec;
 use super::protocol::first_line;
 
-/// Environment variable that selects the loopback transport.
 pub const LOOPBACK_ENV: &str = "WORKMUX_REMOTE_LOOPBACK";
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// OpenSSH binds `<ControlPath>.<16 hex>` before renaming it into place, and
-/// `sun_path` holds 104 bytes on macOS including the terminating NUL.
 const MAX_CONTROL_PATH_LEN: usize = 104 - 1 - 17;
 
-/// Exit status ssh uses for its own failures.
 const SSH_ERROR_STATUS: i32 = 255;
 
-/// Captured result of a finished command.
 #[derive(Debug)]
 pub struct Output {
-    /// Exit code, or `None` when killed by a signal.
     pub status: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -53,7 +41,6 @@ impl Output {
         String::from_utf8_lossy(&self.stdout).into_owned()
     }
 
-    /// First non-empty stderr line, for error messages.
     pub fn stderr_line(&self) -> String {
         first_line(&String::from_utf8_lossy(&self.stderr))
             .unwrap_or_default()
@@ -61,25 +48,19 @@ impl Output {
     }
 }
 
-/// Stdin for a remote script.
 pub enum Input {
     Null,
     File(PathBuf),
     Bytes(Vec<u8>),
 }
 
-/// What kind of ssh failure ended a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SshFailureKind {
-    /// The server refused every credential.
     Auth,
-    /// The host key is unknown or changed.
     HostKey,
-    /// DNS, refused or timed-out connections, dropped links and the rest.
     Other,
 }
 
-/// An ssh failure (exit 255) with a user-facing explanation.
 #[derive(Debug, Clone)]
 pub struct SshFailure {
     pub kind: SshFailureKind,
@@ -94,7 +75,6 @@ impl std::fmt::Display for SshFailure {
 
 impl std::error::Error for SshFailure {}
 
-/// Whether remote stderr is captured or also shown on the local terminal.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stderr {
     Capture,
@@ -115,7 +95,6 @@ enum Kind {
 }
 
 impl Transport {
-    /// Transport for a validated remote. Does not connect.
     pub fn open(spec: &RemoteSpec) -> Result<Self> {
         if std::env::var_os(LOOPBACK_ENV).is_some_and(|value| value == "1") {
             return Ok(Self {
@@ -132,13 +111,10 @@ impl Transport {
         })
     }
 
-    /// Ensure a working connection, replacing a master whose connection died.
     pub fn connect(&self) -> Result<()> {
         let Kind::Ssh { name, host, socket } = &self.kind else {
             return Ok(());
         };
-        // Processes reconnecting at once must not replace each other's
-        // fresh master.
         let lock_path = socket.with_extension("lock");
         let lock = fs::OpenOptions::new()
             .create(true)
@@ -154,7 +130,6 @@ impl Transport {
                 Stdio::null(),
                 Some(CHECK_TIMEOUT),
             )? {
-                // The master answers; prove its connection still carries sessions.
                 Some(check) if check.success() => {
                     let probe = run_bounded(
                         self.ssh(socket, host, &remote_command("exit 0"), None),
@@ -166,15 +141,11 @@ impl Transport {
                     }
                     true
                 }
-                // No master behind the socket: OpenSSH replaces it on connect.
                 Some(_) => false,
-                // The master accepted the check but never answered.
                 None => true,
             };
             if wedged {
                 tracing::info!(host, "replacing unresponsive ssh control master");
-                // `stop` (unlike `exit`) lets sessions other processes still
-                // run through the old master finish.
                 let _ = run_bounded(
                     self.control(socket, host, "stop"),
                     Stdio::null(),
@@ -209,19 +180,14 @@ impl Transport {
     }
 
     /// Run `script` with POSIX `sh` on the node. Returns the script's own
-    /// result; ssh failures and timeouts are errors.
     pub fn run(&self, script: &str, input: Input, timeout: Option<Duration>) -> Result<Output> {
         self.run_with(script, input, timeout, Stderr::Capture)
     }
 
-    /// Like [`Transport::run`] without a timeout, also copying the script's
-    /// stderr to the local terminal as it arrives (for hook output).
     pub fn run_streaming(&self, script: &str, input: Input) -> Result<Output> {
         self.run_with(script, input, None, Stderr::Tee)
     }
 
-    /// Start `script` with `input` on stdin and stdout and stderr piped, for
-    /// a verb that streams until the caller kills it.
     pub fn spawn(&self, script: &str, input: Vec<u8>) -> Result<Child> {
         let mut cmd = self.command(&remote_command(script), None);
         let mut child = cmd
@@ -238,8 +204,6 @@ impl Transport {
         Ok(child)
     }
 
-    /// Run `script` with this process's stdin, stdout and stderr, returning
-    /// its exit status (a helper that git drives over stdio).
     pub fn exec_inherit(&self, script: &str) -> Result<i32> {
         let mut cmd = self.command(&remote_command(script), None);
         let status = cmd
@@ -248,11 +212,6 @@ impl Transport {
         Ok(status.code().unwrap_or(SSH_ERROR_STATUS))
     }
 
-    /// Command that runs `script` on a terminal: a dedicated ssh connection
-    /// with a short keepalive, so a dead link is noticed within seconds, or
-    /// local `sh` for loopback. Each of `ports` on this machine's loopback is
-    /// forwarded to the same port on the remote's. Stdio is left to the
-    /// caller.
     pub fn terminal_command(&self, script: &str, ports: &[u16]) -> Command {
         let command = remote_command(script);
         match &self.kind {
@@ -269,9 +228,6 @@ impl Transport {
         }
     }
 
-    /// Classify a failed [`Transport::terminal_command`] or
-    /// [`Transport::spawn`] from its stderr; `None` when the exit was not an
-    /// ssh failure.
     pub fn terminal_failure(&self, status: Option<i32>, stderr: &[u8]) -> Option<SshFailure> {
         let Kind::Ssh { name, host, .. } = &self.kind else {
             return None;
@@ -289,7 +245,6 @@ impl Transport {
         })
     }
 
-    /// `log` takes ssh's own diagnostics; see [`ssh_args`].
     fn command(&self, remote_command: &str, log: Option<&Path>) -> Command {
         match &self.kind {
             Kind::Ssh { host, socket, .. } => self.ssh(socket, host, remote_command, log),
@@ -319,8 +274,6 @@ impl Transport {
             ),
             Input::Bytes(bytes) => (Stdio::piped(), Some(bytes)),
         };
-        // Streamed stderr is the script's own (hook output); ssh's
-        // diagnostics go to a file instead, for classification and the log.
         let ssh_log = match (&self.kind, stderr) {
             (Kind::Ssh { .. }, Stderr::Tee) => {
                 Some(tempfile::NamedTempFile::new().context("Failed to create the ssh log file")?)
@@ -358,8 +311,6 @@ impl Transport {
         Ok(output)
     }
 
-    /// Command that closes the shared connection, so the next run starts a
-    /// fresh login (for example to pick up new group membership).
     pub fn disconnect_hint(&self) -> Option<String> {
         match &self.kind {
             Kind::Ssh { host, socket, .. } => Some(format!(
@@ -391,7 +342,6 @@ impl Transport {
     }
 }
 
-/// `log` receives ssh's own diagnostics (`-E`) instead of stderr.
 fn ssh_args(socket: &Path, host: &str, remote_command: &str, log: Option<&Path>) -> Vec<String> {
     let mut args = vec!["-T".to_string()];
     if let Some(log) = log {
@@ -420,14 +370,6 @@ fn ssh_args(socket: &Path, host: &str, remote_command: &str, log: Option<&Path>)
     args
 }
 
-/// Arguments for an interactive ssh session that bypasses the shared
-/// master: a terminal must see its own connection die within seconds,
-/// while the master's keepalive is tuned for batch commands.
-///
-/// With `ports`, each is forwarded from this machine's loopback.
-/// `ClearAllForwardings` would drop those too, so it is pinned off: the
-/// user's configured forwards then apply as well, and one that cannot bind
-/// does not end the session.
 fn terminal_ssh_args(host: &str, remote_command: &str, ports: &[u16]) -> Vec<String> {
     let mut args = vec!["-tt".to_string()];
     let forwarding: &[&str] = if ports.is_empty() {
@@ -463,8 +405,6 @@ fn terminal_ssh_args(host: &str, remote_command: &str, ports: &[u16]) -> Vec<Str
     args
 }
 
-/// Command string that decodes and runs `script` with `sh`, immune to the
-/// quoting rules of whatever login shell receives it.
 pub fn remote_command(script: &str) -> String {
     let encoded = base64::engine::general_purpose::STANDARD.encode(script);
     format!("sh -c 'eval \"$(printf %s \"$1\" | base64 -d)\"' workmux {encoded}")
@@ -499,8 +439,6 @@ fn classify_ssh_failure(name: &str, host: &str, output: &Output) -> SshFailure {
     } else if stderr.contains("timed out") {
         (SshFailureKind::Other, "connection timed out".to_string())
     } else {
-        // ssh reports a keepalive timeout only at a log level below the
-        // relay's LogLevel=ERROR, so a dropped connection exits silently.
         let reason = match output.stderr_line() {
             line if line.is_empty() => "connection lost".to_string(),
             line => line,
@@ -513,8 +451,6 @@ fn classify_ssh_failure(name: &str, host: &str, output: &Output) -> SshFailure {
     }
 }
 
-/// Spawn `cmd` and collect its output. Returns `None` if `timeout` elapses
-/// first, after killing the process.
 pub(crate) fn run_bounded(
     cmd: Command,
     stdin: Stdio,
@@ -539,8 +475,6 @@ fn run_bounded_with(
         .with_context(|| format!("Failed to run {program}"))?;
     let writer = child.stdin.take().map(|mut pipe| {
         let bytes = input.unwrap_or_default();
-        // A script may exit without reading its input; that is its result,
-        // not a transport error.
         thread::spawn(move || {
             let _ = pipe.write_all(&bytes);
         })
@@ -563,7 +497,6 @@ fn run_bounded_with(
     }))
 }
 
-/// Collect `pipe` while copying each chunk to this process's stderr.
 fn tee_in_background(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
     thread::spawn(move || {
         let mut buf = Vec::new();
@@ -617,8 +550,6 @@ fn wait_with_deadline(
     }
 }
 
-/// ControlPath for a remote. Keyed by name and host so a changed `host`
-/// never reuses a master connected elsewhere.
 fn control_socket(name: &str, host: &str) -> Result<PathBuf> {
     let uid = unsafe { libc::getuid() };
     let path = socket_path(&crate::xdg::state_dir()?.join("ssh"), name, host, uid);
@@ -642,9 +573,6 @@ fn socket_path(preferred_dir: &Path, name: &str, host: &str, uid: u32) -> PathBu
     }
 }
 
-/// Whether ssh binds exactly `path` for `-o ControlPath=<path>`: OpenSSH
-/// splits option values on whitespace and quotes, expands `%` tokens and
-/// `${VAR}`, and limits socket paths to `sun_path`.
 fn is_literal_control_path(path: &Path) -> bool {
     path.as_os_str().len() <= MAX_CONTROL_PATH_LEN
         && path.to_str().is_some_and(|text| {
@@ -653,9 +581,6 @@ fn is_literal_control_path(path: &Path) -> bool {
         })
 }
 
-/// Create `dir` if needed and require it to be a real directory private to
-/// `uid`: anyone who can write it could plant a socket that impersonates the
-/// server behind it.
 pub(crate) fn ensure_private_dir(dir: &Path, uid: u32) -> Result<()> {
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent)

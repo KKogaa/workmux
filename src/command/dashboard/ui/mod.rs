@@ -1,5 +1,3 @@
-//! TUI rendering logic for the dashboard.
-
 mod costs;
 mod dashboard;
 mod diff;
@@ -17,7 +15,6 @@ use ratatui::style::{Modifier, Style};
 
 use super::app::{App, ViewMode};
 
-/// Dim all cells in the buffer to create a backdrop effect behind modals.
 fn dim_buffer(f: &mut Frame) {
     let area = f.area();
     let buf = f.buffer_mut();
@@ -40,17 +37,14 @@ pub use self::help::{
     render_resurrect_progress, render_row_context, render_sweep, render_sweep_progress,
 };
 
-/// Main UI entry point - renders the appropriate view based on app state.
 pub fn ui(f: &mut Frame, app: &mut App) {
     app.terminal_area = f.area();
 
-    // Render either dashboard or diff view based on view mode
     match &mut app.view_mode {
         ViewMode::Dashboard => render_dashboard(f, app),
         ViewMode::Diff(diff_view) => render_diff_view(f, diff_view, app.diff_layout, &app.palette),
     }
 
-    // Render overlays on top
     let has_modal = app.sweep_progress.is_some()
         || app.show_help
         || app.pending_kill_pane_id.is_some()

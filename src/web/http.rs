@@ -1,6 +1,3 @@
-//! Just enough HTTP/1.1 for the panel: one request per connection, with bounded
-//! sizes and one deadline for reading the whole request.
-
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::time::Instant;
@@ -56,8 +53,6 @@ impl From<io::Error> for Rejected {
     }
 }
 
-/// Reads that all count against one deadline, so trickled bytes cannot keep a
-/// connection open.
 struct Deadline<'a> {
     stream: &'a TcpStream,
     until: Instant,
@@ -140,8 +135,6 @@ fn read_head(reader: &mut impl BufRead, max_bytes: u32) -> Result<Vec<u8>, Rejec
     Ok(head)
 }
 
-/// Send `reply` and close. Whatever the client still sends is discarded first,
-/// because closing on unread input would reset the connection and lose the reply.
 pub fn respond(mut stream: &TcpStream, reply: Reply, settings: &WebConfig) -> io::Result<()> {
     stream.set_write_timeout(Some(settings.request_timeout()))?;
     let mut head = format!(
@@ -149,7 +142,6 @@ pub fn respond(mut stream: &TcpStream, reply: Reply, settings: &WebConfig) -> io
         reply.status,
         reason(reply.status)
     );
-    // A 304's length would describe the body the client already has.
     if reply.status != 304 {
         head.push_str(&format!("Content-Length: {}\r\n", reply.body.len()));
     }

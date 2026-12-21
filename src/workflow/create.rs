@@ -6,24 +6,19 @@ use crate::multiplexer::MuxHandle;
 use crate::{git, spinner};
 use tracing::{debug, info, warn};
 
-/// Check if a path is registered as a git worktree.
-/// Uses canonicalize() to handle symlinks, case sensitivity, and relative paths.
 fn is_registered_worktree(path: &Path, context: &WorkflowContext) -> Result<bool> {
-    // Canonicalize the input path for reliable comparison
     let abs_path = match std::fs::canonicalize(path) {
         Ok(p) => p,
-        Err(_) => return Ok(false), // Can't canonicalize = not a valid worktree
+        Err(_) => return Ok(false),
     };
 
     let worktrees = git::list_worktrees_in(Some(&context.execution_dir))?;
     for (wt_path, _) in worktrees {
-        // Canonicalize git's reported path as well
         if let Ok(abs_wt) = std::fs::canonicalize(&wt_path) {
             if abs_wt == abs_path {
                 return Ok(true);
             }
         } else if wt_path == path {
-            // Fallback to string comparison if canonicalization fails
             return Ok(true);
         }
     }
@@ -40,7 +35,6 @@ enum CreateOutcome {
     Provisioned(ProvisionResult),
 }
 
-/// Create a new worktree with a multiplexer target.
 pub fn create(context: &WorkflowContext, args: CreateArgs) -> Result<CreateResult> {
     match create_impl(context, args, false, false)? {
         CreateOutcome::Attached(result) => Ok(result),
@@ -50,7 +44,6 @@ pub fn create(context: &WorkflowContext, args: CreateArgs) -> Result<CreateResul
     }
 }
 
-/// Create a new worktree without reading or creating multiplexer state.
 pub fn create_headless(
     context: &WorkflowContext,
     args: CreateArgs,
@@ -62,8 +55,6 @@ pub fn create_headless(
     }
 }
 
-/// `handle` with this project's slug, the name a new workspace takes when
-/// another repository's workspace holds `handle`.
 pub fn project_suffixed_handle(context: &WorkflowContext, handle: &str) -> String {
     let project_name = context
         .main_worktree_root
@@ -84,9 +75,6 @@ pub fn project_suffixed_handle(context: &WorkflowContext, handle: &str) -> Strin
     format!("{}-{}", handle, project_slug)
 }
 
-/// Switch to [`project_suffixed_handle`] because the target named after
-/// `handle` exists while no worktree has the branch. Says so on stderr, and
-/// returns the handle and whether its target exists too.
 pub fn suffix_taken_handle(
     context: &WorkflowContext,
     mode: MuxMode,
@@ -266,7 +254,6 @@ fn create_impl(
         }
     }
 
-    // Check if branch already has a worktree
     if worktree_exists {
         return Err(anyhow!(
             "A worktree for branch '{}' already exists. Use 'workmux open {}' to open it.",
@@ -275,7 +262,6 @@ fn create_impl(
         ));
     }
 
-    // Auto-detect: create branch if it doesn't exist
     let branch_exists = git::branch_exists_in(branch_name, Some(&context.execution_dir))?;
     if rescue.is_some() && branch_exists {
         return Err(anyhow!("Branch '{}' already exists.", branch_name));
@@ -293,7 +279,6 @@ fn create_impl(
         branch_exists, create_new, "create:branch detection"
     );
 
-    // Determine the base for the new branch
     let base_branch_for_creation = if let Some(remote_spec) = remote_branch {
         let spec = git::parse_remote_branch_spec(remote_spec)?;
         if !git::remote_exists_in(&spec.remote, Some(&context.execution_dir))? {
@@ -304,7 +289,6 @@ fn create_impl(
             ));
         }
 
-        // Review refs on the target repository also cover deleted source branches.
         if let Some(checkout_ref) = checkout_ref {
             let pr_refspec = format!(
                 "+{}:refs/remotes/{}/{}",
@@ -352,10 +336,6 @@ fn create_impl(
                 remote_ref
             ));
         }
-        // A review checkout compares against the PR target branch, which lives
-        // in the target repository (origin) even when the head is on a fork
-        // remote. Refresh the target ref so the review reflects its current
-        // tip instead of a stale remote-tracking ref.
         if checkout_ref.is_some()
             && let Some(base) = base_branch.filter(|base| !base.trim().is_empty())
         {
@@ -396,12 +376,10 @@ fn create_impl(
         Some(remote_ref)
     } else if create_new {
         if let Some(base) = base_branch.filter(|base| !base.trim().is_empty()) {
-            // Use the explicitly provided base branch/commit/tag
             Some(base.to_string())
         } else if context.jj {
             Some(crate::jj::default_base(&context.execution_dir)?)
         } else {
-            // Default to the current branch when no explicit base was provided
             let current_branch = git::get_current_branch_in(&context.execution_dir)
                 .context("Failed to determine the current branch to use as the base")?;
             let current_branch = current_branch.trim().to_string();
@@ -425,10 +403,6 @@ fn create_impl(
         None
     };
 
-    // The ref recorded for review comparisons. For ordinary branch creation
-    // this is the same ref the worktree was populated from. PR checkouts store
-    // the target branch instead, so review diffs compare the head against the
-    // branch the PR would merge into.
     let comparison_base = if checkout_ref.is_some() {
         base_branch
             .filter(|base| !base.trim().is_empty())
@@ -438,17 +412,10 @@ fn create_impl(
         base_branch_for_creation.clone()
     };
 
-    // Always based on main_worktree_root (not repo_root) to ensure consistent
-    // paths even when running from inside an existing worktree.
     let base_dir = context.worktree_base_dir()?;
-    // Use current_handle for the worktree directory name (may be suffixed for cross-repo collision)
     let worktree_path = base_dir.join(&current_handle);
 
-    // Check if path already exists (handle collision detection)
     if worktree_path.exists() {
-        // Check if this is an orphan directory (exists on disk but not registered with git).
-        // This can happen when cleanup renames a worktree but a background process (build tool,
-        // file watcher, shell prompt) recreates the directory structure using stale $PWD.
         if is_registered_worktree(&worktree_path, context)? {
             return Err(anyhow!(
                 "Worktree directory '{}' already exists and is registered with git.\n\
@@ -458,8 +425,6 @@ fn create_impl(
             ));
         }
 
-        // Safety check: if the directory contains a .git file/folder, it might be a
-        // corrupted worktree or a manual clone. Don't auto-delete to prevent data loss.
         if worktree_path.join(".git").exists() {
             return Err(anyhow!(
                 "Directory '{}' exists and contains a .git resource, but is not registered.\n\
@@ -469,10 +434,6 @@ fn create_impl(
             ));
         }
 
-        // It's an orphan directory (not registered with git) - safe to remove.
-        // This typically happens when cleanup renames a worktree but a background process
-        // (build tool, file watcher) recreates files using stale $PWD paths.
-        // Since it's not a registered worktree, any files are just build artifacts.
         info!(
             path = %worktree_path.display(),
             "create:removing orphan directory from previous cleanup"
@@ -485,7 +446,6 @@ fn create_impl(
         })?;
     }
 
-    // Create worktree
     info!(
         branch = branch_name,
         path = %worktree_path.display(),
@@ -495,8 +455,6 @@ fn create_impl(
         "create:creating worktree"
     );
 
-    // Stash the changes to move only now: every cheap check above has passed, and
-    // nothing is visible yet, so an interrupted --patch selection leaves no trace.
     let moved = match &rescue {
         Some(transfer) => {
             let message = format!(
@@ -526,18 +484,11 @@ fn create_impl(
         None => None,
     };
 
-    // Everything from here until the moved changes are applied is rolled back as a
-    // unit when changes are being moved, so they are never left only in the stash.
     let mut worktree_created = false;
     let staged = (|| -> Result<SetupOptions> {
-        // Acquire an exclusive lock to serialize .git/config writes across parallel
-        // workmux processes. Without this, concurrent `workmux add` commands race on
-        // git's config.lock file and fail with "could not lock config file".
         let _config_lock = git::GitConfigLock::acquire(&context.git_common_dir)
             .context("Failed to acquire git config lock")?;
 
-        // Store the review base before checkout so observers that see the worktree
-        // appear on disk also see complete branch metadata.
         if let Some(ref base) = comparison_base {
             git::set_branch_base_in(branch_name, base, Some(&context.execution_dir)).with_context(
                 || {
@@ -658,13 +609,8 @@ fn create_impl(
             debug!(handle = %current_handle, mode = mode_str, "create:stored mux metadata");
         }
 
-        // Release the config lock before proceeding to non-git operations
-        // (prompt files, tmux setup, hooks, etc.)
         drop(_config_lock);
 
-        // Fork conversation into the new worktree if requested.
-        // Must happen after git::create_worktree() (path is finalized) and before
-        // setup_environment() (which launches the agent with resume args).
         if let Some(fork) = fork_source {
             let session_id = fork
                 .forker
@@ -679,7 +625,6 @@ fn create_impl(
             );
         }
 
-        // Write prompt file to worktree if provided
         let prompt_file_path = if let Some(p) = prompt {
             Some(setup::write_prompt_file(
                 Some(&worktree_path),
@@ -690,18 +635,14 @@ fn create_impl(
             None
         };
 
-        // In file-only mode, the prompt file is written but not passed to setup.
-        // This skips agent validation and prompt injection into pane commands.
         let setup_prompt_file_path = if prompt_file_only {
             None
         } else {
             prompt_file_path
         };
 
-        // Compute working directory from config location
         let working_dir = if !context.config_rel_dir.as_os_str().is_empty() {
             let subdir_in_worktree = worktree_path.join(&context.config_rel_dir);
-            // Only use subdir if it exists (may not exist if base branch lacks it)
             if subdir_in_worktree.exists() {
                 Some(subdir_in_worktree)
             } else {
@@ -715,10 +656,8 @@ fn create_impl(
             None
         };
 
-        // Use config_source_dir for file operations (the directory where config was found)
         let config_root = Some(context.config_source_dir.clone());
 
-        // Merge options
         let mut options_with_prompt = SetupOptions {
             prompt_file_path: setup_prompt_file_path,
             working_dir,
@@ -727,8 +666,6 @@ fn create_impl(
         };
 
         if let Some(moved) = &moved {
-            // File ops run before the apply, so a collision with a moved file fails
-            // the apply instead of overwriting the moved file.
             setup::apply_file_operations(
                 &options_with_prompt,
                 &worktree_path,
@@ -824,7 +761,6 @@ fn create_impl(
         placement_window_id,
     )
     .map_err(|error| match &moved {
-        // The new worktree is now the only place the moved changes exist: keep it.
         Some(_) => error.context(format!(
             "Your uncommitted changes were moved to '{}', which has been kept",
             worktree_path.display()
@@ -841,9 +777,6 @@ fn create_impl(
     Ok(CreateOutcome::Attached(result))
 }
 
-/// Create a jj workspace and its bookmark. A new bookmark starts on the base
-/// commit, like a Git branch created for a worktree; an existing one is used
-/// as the parent of the workspace's working-copy commit.
 fn create_jj_workspace(
     context: &WorkflowContext,
     worktree_path: &Path,
@@ -869,13 +802,11 @@ fn create_jj_workspace(
     .with_context(|| format!("Failed to record bookmark for workspace '{handle}'"))
 }
 
-/// A stash entry holding the changes that one `create` call is moving.
 struct StashedChanges {
     source: PathBuf,
     sha: String,
 }
 
-/// A stash message suffix unique to this invocation.
 fn stash_nonce() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -884,8 +815,6 @@ fn stash_nonce() -> String {
     format!("{}-{}", std::process::id(), nanos)
 }
 
-/// Undo a change transfer that failed before the changes were applied: remove the new
-/// worktree and branch, and put the changes back into the source worktree.
 fn rollback_transfer(
     context: &WorkflowContext,
     branch_name: &str,
@@ -947,7 +876,6 @@ pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    /// Multiplexer double that counts the calls which move the client's focus.
     #[derive(Default)]
     pub(crate) struct TestMux {
         pub(crate) focus_calls: AtomicUsize,
@@ -1401,8 +1329,6 @@ pub(crate) mod tests {
         test_support::run_git(&source, &["add", "feature.txt"]);
         test_support::run_git(&source, &["commit", "-m", "feature change"]);
         let feature_commit = test_support::run_git_output(&source, &["rev-parse", "HEAD"]);
-        // Advance the target branch after the feature branched off so a stale
-        // remote-tracking ref would point at the wrong commit.
         test_support::run_git(&source, &["checkout", "main"]);
         std::fs::write(source.join("main.txt"), "main moved\n").unwrap();
         test_support::run_git(&source, &["add", "main.txt"]);
@@ -1445,7 +1371,6 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        // The worktree is populated from the PR head...
         assert_eq!(
             std::fs::read_to_string(result.worktree_path.join("feature.txt")).unwrap(),
             "feature\n"
@@ -1454,13 +1379,11 @@ pub(crate) mod tests {
             test_support::run_git_output(&result.worktree_path, &["rev-parse", "HEAD"]),
             feature_commit
         );
-        // ...while the review base records the target branch.
         assert_eq!(result.base_branch.as_deref(), Some("origin/main"));
         assert_eq!(
             git::get_branch_base_in("feature", Some(&repo)).unwrap(),
             "origin/main"
         );
-        // The missing target ref was fetched and reflects the current target tip.
         assert_eq!(
             test_support::run_git_output(&result.worktree_path, &["rev-parse", "origin/main"]),
             main_commit
@@ -1591,8 +1514,6 @@ pub(crate) mod tests {
         );
         assert!(!git::branch_exists_in("feature", Some(&repo_a)).unwrap());
     }
-    /// Runs the calling test in an isolated child with a fresh repository as cwd.
-    /// Returns the repository path in the child and `None` in the parent.
     fn isolated_repo(test_name: &str) -> Option<PathBuf> {
         if !test_support::is_isolated_child(test_name) {
             let temp = tempfile::tempdir().unwrap();
@@ -1751,7 +1672,6 @@ pub(crate) mod tests {
         ) else {
             return;
         };
-        // The file-ops source is the main worktree; the changes live in a linked one.
         std::fs::write(repo.join("local.cfg"), "main cfg\n").unwrap();
         let source = repo.parent().unwrap().join("source");
         test_support::run_git(

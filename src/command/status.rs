@@ -35,7 +35,6 @@ struct StatusEntry {
     label: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     codemaxxing: bool,
-    /// Question the agent is waiting on, when it ended its turn asking for approval.
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,20 +52,15 @@ struct StatusEntry {
     remote: Option<RemoteStatus>,
 }
 
-/// Where a remote agent runs and whether the laptop can see it.
 #[derive(Serialize)]
 struct RemoteStatus {
     name: String,
     host: String,
     ws_id: String,
     pane: usize,
-    /// Whether a local pane relays the agent.
     attached: bool,
     connected: bool,
-    /// When the remote last answered.
     last_seen: Option<u64>,
-    /// Why the execution ended under the agent (`host_reboot`); `workmux
-    /// open` starts it again.
     #[serde(skip_serializing_if = "Option::is_none")]
     ended: Option<crate::multiplexer::EndReason>,
 }
@@ -171,9 +165,6 @@ fn git_label(git: &Option<GitInfo>) -> String {
     }
 }
 
-/// Whether the table needs project and session columns to disambiguate rows.
-/// True when the scope is not a single repository or the entries resolve to
-/// more than one project.
 fn spans_projects(unscoped: bool, entries: &[StatusEntry]) -> bool {
     unscoped
         || entries
@@ -181,8 +172,6 @@ fn spans_projects(unscoped: bool, entries: &[StatusEntry]) -> bool {
             .any(|e| e.project_path != entries[0].project_path)
 }
 
-/// Whether every entry's session is named after its project, making the
-/// session column redundant next to the project column.
 fn sessions_match_projects(entries: &[StatusEntry]) -> bool {
     entries.iter().all(|e| e.session == e.project)
 }
@@ -209,7 +198,6 @@ fn normalized_branch(branch: String) -> String {
     }
 }
 
-/// `project` is the name and main worktree of the agent's repository.
 fn status_entry(
     agent: &AgentPane,
     worktree: String,
@@ -296,7 +284,6 @@ fn remote_entry(agent: &AgentPane, record: &WorkspaceRecord, now: u64) -> Status
     }
 }
 
-/// Status entries of the agents of remote workspaces `records`.
 fn remote_entries(
     config: &crate::config::Config,
     records: &[WorkspaceRecord],
@@ -322,10 +309,6 @@ fn remote_entries(
         .collect()
 }
 
-/// Compute git info for a worktree path.
-///
-/// Runs git commands with the worktree's directory as the working dir,
-/// so it works correctly for cross-project agents.
 fn compute_git_info(wt_path: &std::path::Path, branch: &str) -> Result<GitInfo> {
     let has_staged = git::has_staged_changes(wt_path)?;
     let has_unstaged = git::has_unstaged_changes(wt_path)?;
@@ -343,8 +326,6 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
     let store = StateStore::open_read_only()?;
     let mut report = match store.load_reconciled_agent_report(mux.as_ref()) {
         Ok(report) => report,
-        // Nodes answer for remote agents, which need no local multiplexer
-        // unless a local pane relays them.
         Err(error)
             if !worktrees.is_empty()
                 && worktrees
@@ -383,8 +364,6 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
         .map(|d| d.as_secs())
         .unwrap_or(0);
 
-    // Nodes are asked before records are read: they report the workspaces
-    // their agents spawned, which become records.
     let config = crate::config::Config::load(None).unwrap_or_default();
     let in_repo = git::get_repo_root_if_present()?.is_some();
     let remote_scope = if worktrees.is_empty() && !all && in_repo {

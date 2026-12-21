@@ -71,8 +71,6 @@ impl EventLog {
         (matched, None)
     }
 
-    /// Read all parseable rows across the rotated and current log files,
-    /// including offline-appended unsequenced (`seq == 0`) rows.
     pub fn read_all(&self, topic: Topic) -> Vec<EventEnvelope> {
         let mut events = Vec::new();
         for path in [self.rotated_path(topic), self.topic_path(topic)] {

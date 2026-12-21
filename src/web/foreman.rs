@@ -234,8 +234,6 @@ pub struct StartForeman {
     pub objective: Option<String>,
 }
 
-/// Starts the foreman for a place as `workmux foreman start` would; the
-/// recorded objective wins when the repository already has a record.
 pub fn start(
     mux: &dyn Multiplexer,
     state_dir: &Path,

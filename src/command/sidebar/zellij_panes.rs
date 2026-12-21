@@ -123,7 +123,6 @@ fn target_slots(
         && ((original_row && current_row) || (original_column && current_column))
         && original.len() == current.len()
     {
-        // Reapplying bare slots can equalize unequal widths. Preserve order, not nearest centers.
         let mut panes: Vec<_> = original.iter().collect();
         panes.sort_by_key(|(_, rect)| (rect.x, rect.y));
         let mut slots: Vec<_> = current.values().copied().collect();
@@ -197,7 +196,6 @@ fn sidebar_size(config: &Config, position: SidebarPosition, extent: u16) -> KdlV
         },
     };
     let resolved = resolved.clamp(1, maximum);
-    // Zellij adds the separator column to a fixed-width bordered pane.
     let layout_size = match position {
         SidebarPosition::Left => resolved.saturating_sub(1).max(1),
         SidebarPosition::Top => resolved,
@@ -291,9 +289,6 @@ fn remove_existing_sidebar(node: &mut KdlNode) {
     }
 }
 
-/// Flatten stacks into plain splits. Zellij reports one shared rectangle for every
-/// pane in a stack, so slot matching needs each retained pane in its own slot.
-/// Stacks are rebuilt once the panes are back in order.
 fn unstack(node: &mut KdlNode) {
     remove_property(node, "stacked");
     remove_property(node, "expanded");
@@ -312,10 +307,6 @@ fn pane_number(pane_id: &str) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
-/// Original slot of every retained tiled pane, and the panes of each stack.
-///
-/// Tiled panes never overlap, so panes sharing a rectangle form a stack. Its
-/// members get the rows the flattened stack occupies, in pane order.
 fn retained_slots(
     panes: &[ZellijSidebarPane],
 ) -> (
@@ -397,8 +388,6 @@ fn prepare_retained_content(node: &mut KdlNode, retained: &RetainedContent<'_>) 
     }
     if node.children().is_none() {
         let placeholder_name = retained.placeholder_name;
-        // Bare slots can spawn unmarked shells when their cwd differs from the original invocation.
-        // Mark every temporary slot so cleanup cannot mistake a user pane for a placeholder.
         property(node, "name", placeholder_name);
         property(node, "command", "env");
         property(node, "start_suspended", true);
@@ -412,7 +401,6 @@ fn prepare_retained_content(node: &mut KdlNode, retained: &RetainedContent<'_>) 
     }
 }
 
-// Leaves lose their sizes: percentages from a dump rarely sum to 100 and Zellij then rejects the layout.
 fn bare_slots(node: &KdlNode) -> KdlNode {
     let mut slot = KdlNode::new("pane");
     let Some(children) = node.children().filter(|children| {
@@ -453,7 +441,6 @@ fn content_container(
     container(content, split_direction)
 }
 
-/// Wrap nodes in one pane, or return a single node without its size.
 fn container(mut nodes: Vec<KdlNode>, split_direction: Option<KdlValue>) -> KdlNode {
     if nodes.len() == 1 {
         let mut node = nodes.remove(0);
@@ -547,7 +534,6 @@ fn layout_for_tab(
     let mut inserted = false;
     for mut node in original_children {
         if node.name().value() == "floating_panes" {
-            // Floating and tiled panes are matched independently by Zellij.
             if let Some(children) = node.children_mut() {
                 for pane in children.nodes_mut() {
                     prepare_retained_content(pane, retained);
@@ -555,7 +541,6 @@ fn layout_for_tab(
             }
             replacement_children.nodes_mut().push(node);
         } else if is_zellij_ui_pane(&node) {
-            // dump-layout expands aliases, but Zellij matches plugins by their original invocation.
             if let Some(plugin) = node
                 .children_mut()
                 .as_mut()
@@ -584,7 +569,6 @@ fn layout_for_tab(
     let mut root = KdlNode::new("layout");
     let mut root_children = KdlDocument::new();
     root_children.nodes_mut().push(tab);
-    // Re-seat retained panes only after every temporary slot has been removed.
     let mut swap_tab = KdlNode::new("tab");
     swap_tab.set_children(swap_children);
     let mut swap_layout = KdlNode::new("swap_tiled_layout");
@@ -601,7 +585,6 @@ fn layout_for_tab(
     Ok(output.to_string())
 }
 
-/// Whether a pane was created for a placeholder slot of the given layout.
 fn is_placeholder(pane: &ZellijSidebarPane, placeholder_name: &str) -> bool {
     pane.title == placeholder_name
         || pane
@@ -663,7 +646,6 @@ fn restore_pane_slots(
             .values()
             .all(|rect| rect.x == first.x && rect.width == first.width);
     if aligned {
-        // Finish the leading slots first; otherwise fixing a later slot can undo the previous move.
         ordered_targets.sort_by_key(|(_, rect)| (rect.x, rect.y));
     } else {
         ordered_targets.sort_by_key(|(_, rect)| (std::cmp::Reverse(rect.area()), rect.x, rect.y));
@@ -781,9 +763,6 @@ fn finish_sidebar_updates(instance_id: &str, updates: &[SidebarUpdate<'_>]) -> R
         return Ok(());
     }
     let mux = backend(instance_id);
-    // Overrides acknowledge before spawning panes. Wait for every slot before cleanup.
-    // Snapshots come from the cheap pane table, which lacks commands. Use the full
-    // query only if a new pane cannot be identified by its title.
     let started = std::time::Instant::now();
     let tabs = loop {
         let cheap = started.elapsed() < std::time::Duration::from_secs(1);
@@ -876,7 +855,6 @@ fn finish_sidebar_updates(instance_id: &str, updates: &[SidebarUpdate<'_>]) -> R
                 .find(|tab| tab.tab_id == update.tab.tab_id)
                 .ok_or_else(|| anyhow!("Zellij tab {} disappeared", update.tab.tab_id))?;
             for pane in &tab.panes {
-                // Zellij can apply temporary slot names to retained shells.
                 if (pane.title == update.placeholder_name || is_sidebar_pane(&pane.title))
                     && let Some(original) = update
                         .tab
@@ -916,7 +894,6 @@ pub(super) fn create_sidebars_in_all_tabs(
     update_all_tabs(instance_id, Some((position, &config)), resize_existing)
 }
 
-/// The user's config with the sidebar size stored for this session.
 fn sidebar_config(state: super::session_state::SidebarSessionState) -> Result<Config> {
     let mut config = Config::load(None)?;
     config.sidebar.width = state.width;

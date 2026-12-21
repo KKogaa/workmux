@@ -4,12 +4,10 @@ use tracing::info;
 
 use crate::cmd::Cmd;
 
-/// Return a list of configured git remotes
 pub fn list_remotes() -> Result<Vec<String>> {
     list_remotes_in(None)
 }
 
-/// Return a list of configured git remotes in a specific workdir
 pub fn list_remotes_in(workdir: Option<&Path>) -> Result<Vec<String>> {
     let cmd = Cmd::new("git").arg("remote");
     let cmd = match workdir {
@@ -28,25 +26,21 @@ pub fn list_remotes_in(workdir: Option<&Path>) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Check if a remote exists
 #[allow(dead_code)]
 pub fn remote_exists(remote: &str) -> Result<bool> {
     remote_exists_in(remote, None)
 }
 
-/// Check if a remote exists in a specific workdir
 pub fn remote_exists_in(remote: &str, workdir: Option<&Path>) -> Result<bool> {
     Ok(list_remotes_in(workdir)?
         .into_iter()
         .any(|name| name == remote))
 }
 
-/// Fetch updates from the given remote
 pub fn fetch_remote(remote: &str) -> Result<()> {
     fetch_remote_in(remote, None)
 }
 
-/// Fetch updates from the given remote in a specific workdir
 pub fn fetch_remote_in(remote: &str, workdir: Option<&Path>) -> Result<()> {
     let cmd = Cmd::new("git").args(&["fetch", remote]);
     let cmd = match workdir {
@@ -58,7 +52,6 @@ pub fn fetch_remote_in(remote: &str, workdir: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Fetch from remote with prune to update remote-tracking refs
 pub fn fetch_prune() -> Result<()> {
     Cmd::new("git")
         .args(&["fetch", "--prune"])
@@ -67,14 +60,11 @@ pub fn fetch_prune() -> Result<()> {
     Ok(())
 }
 
-/// Fetch a specific refspec from a remote.
-/// Used for PR checkout to fetch refs/pull/N/head into a remote-tracking ref.
 #[allow(dead_code)]
 pub fn fetch_refspec(remote: &str, refspec: &str) -> Result<()> {
     fetch_refspec_in(remote, refspec, None)
 }
 
-/// Fetch a specific refspec from a remote in a specific workdir.
 pub fn fetch_refspec_in(remote: &str, refspec: &str, workdir: Option<&Path>) -> Result<()> {
     let cmd = Cmd::new("git").args(&["fetch", remote, refspec]);
     let cmd = match workdir {
@@ -90,13 +80,11 @@ pub fn fetch_refspec_in(remote: &str, refspec: &str, workdir: Option<&Path>) -> 
     Ok(())
 }
 
-/// Add a git remote if it doesn't exist
 #[allow(dead_code)]
 pub fn add_remote(name: &str, url: &str) -> Result<()> {
     add_remote_in(name, url, None)
 }
 
-/// Add a git remote if it doesn't exist in a specific workdir
 pub fn add_remote_in(name: &str, url: &str, workdir: Option<&Path>) -> Result<()> {
     let cmd = Cmd::new("git").args(&["remote", "add", name, url]);
     let cmd = match workdir {
@@ -108,13 +96,11 @@ pub fn add_remote_in(name: &str, url: &str, workdir: Option<&Path>) -> Result<()
     Ok(())
 }
 
-/// Set the URL for an existing git remote
 #[allow(dead_code)]
 pub fn set_remote_url(name: &str, url: &str) -> Result<()> {
     set_remote_url_in(name, url, None)
 }
 
-/// Set the URL for an existing git remote in a specific workdir
 pub fn set_remote_url_in(name: &str, url: &str, workdir: Option<&Path>) -> Result<()> {
     let cmd = Cmd::new("git").args(&["remote", "set-url", name, url]);
     let cmd = match workdir {
@@ -126,14 +112,11 @@ pub fn set_remote_url_in(name: &str, url: &str, workdir: Option<&Path>) -> Resul
     Ok(())
 }
 
-/// Get the remote URL for a given remote name
-/// Note: Returns the configured URL, not the resolved URL after insteadOf substitution
 #[allow(dead_code)]
 pub fn get_remote_url(remote: &str) -> Result<String> {
     get_remote_url_in(remote, None)
 }
 
-/// Get the remote URL for a given remote name in a specific workdir
 pub fn get_remote_url_in(remote: &str, workdir: Option<&Path>) -> Result<String> {
     let config_key = format!("remote.{}.url", remote);
     let cmd = Cmd::new("git").args(&["config", "--get", &config_key]);
@@ -145,8 +128,6 @@ pub fn get_remote_url_in(remote: &str, workdir: Option<&Path>) -> Result<String>
         .with_context(|| format!("Failed to get URL for remote '{}'", remote))
 }
 
-/// Find an existing remote that matches the given repository identity.
-/// Returns the remote name if found, None otherwise.
 #[allow(dead_code)]
 fn find_remote_for_repo(target: &RepoIdentity) -> Result<Option<String>> {
     find_remote_for_repo_in(target, None)
@@ -172,7 +153,6 @@ fn find_remote_for_repo_in(
     Ok(None)
 }
 
-/// Resolve the remote name that would be used for a fork without changing git config.
 pub fn resolve_fork_remote_name(fork_owner: &str) -> Result<String> {
     let origin_url = get_remote_url("origin")?;
     let origin_parsed = parse_git_remote_url(&origin_url)
@@ -188,16 +168,11 @@ pub fn resolve_fork_remote_name(fork_owner: &str) -> Result<String> {
     Ok(find_remote_for_repo_in(&identity, None)?.unwrap_or_else(|| format!("fork-{}", fork_owner)))
 }
 
-/// Ensure a remote exists for a specific fork owner.
-/// Returns the name of the remote (e.g., "origin" or "fork-username").
-/// If the remote needs to be created, it constructs the URL based on the origin URL's scheme.
 pub fn ensure_fork_remote(fork_owner: &str) -> Result<String> {
     ensure_fork_remote_in(fork_owner, None)
 }
 
-/// Ensure a remote exists for a specific fork owner in a specific workdir.
 pub fn ensure_fork_remote_in(fork_owner: &str, workdir: Option<&Path>) -> Result<String> {
-    // Parse origin URL to get base repo identity
     let origin_url = get_remote_url_in("origin", workdir)?;
     let origin_parsed = parse_git_remote_url(&origin_url).with_context(|| {
         format!(
@@ -210,7 +185,6 @@ pub fn ensure_fork_remote_in(fork_owner: &str, workdir: Option<&Path>) -> Result
     let scheme = origin_parsed.scheme;
     let repo_name = origin_parsed.repo;
 
-    // If the fork owner is the same as the origin owner, just use origin
     let current_owner = origin_parsed.owner;
     if fork_owner.eq_ignore_ascii_case(current_owner) {
         return Ok("origin".to_string());
@@ -222,7 +196,6 @@ pub fn ensure_fork_remote_in(fork_owner: &str, workdir: Option<&Path>) -> Result
         repo: repo_name.to_string(),
     };
 
-    // Strict matching: look for any remote pointing to the exact same repo
     if let Some(existing) = find_remote_for_repo_in(&target_identity, workdir)? {
         info!(remote = %existing, "git:reusing existing remote for fork");
         return Ok(existing);
@@ -234,12 +207,10 @@ pub fn ensure_fork_remote_in(fork_owner: &str, workdir: Option<&Path>) -> Result
         "https" => format!("https://{}/{}/{}.git", origin_host, fork_owner, repo_name),
         "http" => format!("http://{}/{}/{}.git", origin_host, fork_owner, repo_name),
         _ => {
-            // SSH or other schemes
             format!("git@{}:{}/{}.git", origin_host, fork_owner, repo_name)
         }
     };
 
-    // Check if remote exists and update URL if needed
     if remote_exists_in(&remote_name, workdir)? {
         let current_url = get_remote_url_in(&remote_name, workdir)?;
         if current_url != fork_url {
@@ -256,7 +227,6 @@ pub fn ensure_fork_remote_in(fork_owner: &str, workdir: Option<&Path>) -> Result
     Ok(remote_name)
 }
 
-/// Parsed repository identity from a git remote URL.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RepoIdentity {
     pub host: String,
@@ -324,8 +294,6 @@ fn parse_owner_repo_path(path: &str) -> Option<(&str, &str)> {
     (!owner.is_empty() && !repo.is_empty()).then_some((owner, repo))
 }
 
-/// Parse full repository identity (host, owner, repo) from a git remote URL.
-/// Supports both HTTPS and SSH formats.
 fn parse_repo_identity_from_git_url(url: &str) -> Option<RepoIdentity> {
     let parsed = parse_git_remote_url(url)?;
     Some(RepoIdentity {
@@ -335,18 +303,14 @@ fn parse_repo_identity_from_git_url(url: &str) -> Option<RepoIdentity> {
     })
 }
 
-/// Parse the repository owner from a git remote URL
-/// Supports both HTTPS and SSH formats for github.com and GitHub Enterprise domains
 pub(crate) fn parse_owner_from_git_url(url: &str) -> Option<&str> {
     parse_git_remote_url(url).map(|parsed| parsed.owner)
 }
 
-/// Get the repository owner from the origin remote URL
 pub fn get_repo_owner() -> Result<String> {
     get_repo_owner_in(None)
 }
 
-/// Get the repository owner from the origin remote URL in a specific workdir
 pub fn get_repo_owner_in(workdir: Option<&Path>) -> Result<String> {
     let url = get_remote_url_in("origin", workdir)?;
 

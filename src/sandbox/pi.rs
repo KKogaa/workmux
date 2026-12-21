@@ -1,20 +1,6 @@
-//! Pi agent sandbox helpers.
-//!
-//! Pi stores managed fd/rg binaries under `~/.pi/agent/bin/`. Workmux mounts
-//! the rest of `~/.pi/agent` read-write so auth, sessions, skills, and
-//! settings flow through to sandboxed pi. The `bin/` subpath must NOT flow
-//! through, because pi auto-downloads platform-specific binaries there and
-//! a Linux sandbox would clobber a macOS host's Mach-O binaries (or vice
-//! versa).
-//!
-//! These helpers compute a sandbox-local, arch-keyed directory used as a
-//! deeper bind-mount overlay on `bin/`.
-
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
-/// Short stable hash of a path, used to disambiguate cache directories
-/// when two different projects share a worktree basename.
 pub(crate) fn path_hash(path: &Path) -> String {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -24,8 +10,6 @@ pub(crate) fn path_hash(path: &Path) -> String {
     format!("{:016x}", hasher.finish())[..10].to_string()
 }
 
-/// Architecture key for the bin overlay subdirectory. Cheap insurance
-/// against the same class of bug appearing under x86-on-arm64 emulation.
 pub(crate) fn linux_arch_key() -> &'static str {
     match std::env::consts::ARCH {
         "aarch64" | "arm64" => "linux-arm64",
@@ -34,10 +18,6 @@ pub(crate) fn linux_arch_key() -> &'static str {
     }
 }
 
-/// Resolve and create the host-side overlay directory for pi's `bin/`.
-///
-/// `state_dir` is the per-sandbox state directory (per-VM for Lima,
-/// per-worktree-handle for containers).
 pub(crate) fn pi_bin_overlay_dir(state_dir: &Path) -> Result<PathBuf> {
     let dir = state_dir.join("pi-agent-bin").join(linux_arch_key());
     std::fs::create_dir_all(&dir)?;

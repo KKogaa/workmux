@@ -1,5 +1,3 @@
-//! Application state for the sidebar TUI.
-
 use anyhow::Result;
 use ratatui::layout::Rect;
 use ratatui::widgets::ListState;
@@ -32,7 +30,6 @@ use super::template::context::SidebarStatus;
 use super::template::parser::{ParseError, Token, TokenId, parse_line};
 use super::tmux::resize::TmuxResize;
 
-/// Sidebar layout mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SidebarLayoutMode {
@@ -50,7 +47,6 @@ impl SidebarLayoutMode {
     }
 }
 
-/// Sidebar filter mode: show all agents or only those in the host multiplexer session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SidebarFilterMode {
@@ -103,25 +99,12 @@ fn host_agent_index(
     })
 }
 
-/// Whether the sidebar auto-follows its host window or the user is navigating manually.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SelectionMode {
     FollowHost,
     Manual,
 }
 
-/// Runtime form of `sidebar.agent_icons`: icon strings and parsed colors.
-///
-/// Built once when config loads or reloads. Color strings are parsed eagerly
-/// so the render path does no string parsing per row per frame, and invalid
-/// colors warn once at load time instead of being silently ignored every
-/// render.
-///
-/// The `colors` map distinguishes:
-///   - `Some(Some(c))`: user override color.
-///   - `Some(None)`: explicit opt-out (`color: ''`); skip the
-///     `AgentKind::default_color` fallback.
-///   - kind missing from map: no override, fall through to default.
 #[derive(Debug, Default, Clone)]
 pub struct ResolvedAgentIcons {
     pub icons: BTreeMap<String, String>,
@@ -178,10 +161,6 @@ const DEFAULT_HORIZONTAL_TEMPLATES: &[&str] = &[
     "{pane_title} {fill} {pr_number} {pr_checks}",
 ];
 
-/// Tile rows for the grouped presentation. The section header already names
-/// the project or session, so the row that would repeat it is dropped. What it
-/// carried moves up: git stats join the pane title, and the pull request the
-/// dropped row would have shown sits beside the identity line.
 const DEFAULT_GROUPED_TILE_TEMPLATES: &[&str] = &[
     "{primary} {pane_suffix} {label} {fill} {pr_number} {elapsed}",
     "{pane_title} {fill} {pr_checks} {git_stats}",
@@ -189,7 +168,6 @@ const DEFAULT_GROUPED_TILE_TEMPLATES: &[&str] = &[
 
 const DEFAULT_GROUP_HEADER_TEMPLATE: &str = "{group} {fill} {group_count}";
 
-/// Parsed templates for one sidebar instance.
 #[derive(Debug, Clone)]
 pub struct ParsedTemplates {
     pub compact: Vec<Token>,
@@ -198,9 +176,6 @@ pub struct ParsedTemplates {
     pub group_header: Vec<Token>,
 }
 
-/// Template strings currently parsed into `ParsedTemplates`. Tracked so an
-/// unchanged config does not re-parse, and a broken value is not retried on
-/// every snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TemplateStrings {
     pub compact: String,
@@ -209,7 +184,6 @@ pub struct TemplateStrings {
     pub group_header: String,
 }
 
-/// Latest sidebar template parsing failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TemplateError {
     pub location: String,
@@ -237,11 +211,6 @@ pub(super) struct HostIdentity {
     pub pane_id: String,
 }
 
-/// Lightweight sidebar app state. No preview, git, PR, diff, or input mode.
-/// One rendered entry of a vertical sidebar list.
-///
-/// Headers are presentation only: they are never selected, never counted by
-/// `{idx}`/`{jump_key}`, and never resolve to an agent under the mouse.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarRow {
     Header {
@@ -249,19 +218,14 @@ pub enum SidebarRow {
         count: usize,
     },
     Agent(usize),
-    /// A labeled rule. Marks where the groups holding no live work begin.
     Rule {
         label: String,
     },
-    /// Stands for the stale agents of a group that also holds live ones, and
-    /// toggles them.
     StaleTail {
         group: String,
         count: usize,
         expanded: bool,
     },
-    /// Header of a group with no live agents. It doubles as the toggle for the
-    /// whole group, so a dormant project costs one row while it is collapsed.
     StaleGroup {
         label: String,
         count: usize,
@@ -269,113 +233,63 @@ pub enum SidebarRow {
     },
 }
 
-/// Label of the rule above the groups that hold nothing but stale agents.
 pub const STALE_RULE_LABEL: &str = "STALE";
 
 pub struct SidebarApp {
     pub mux: Arc<dyn Multiplexer>,
     host: SidebarHost,
-    /// Manual resize tracking, which only tmux sidebars do.
     resize: Option<TmuxResize>,
     pub agents: Vec<AgentPane>,
-    /// Presentation rows over `agents`. Without grouping this is one `Agent`
-    /// row per agent in order, so row indices equal agent indices.
     pub rows: Vec<SidebarRow>,
-    /// Grouping the daemon ordered the current agent list with.
     pub group_by: Option<SidebarGroupBy>,
-    /// Grouping the config asks for, which the runtime toggle restores.
     pub configured_group_by: Option<SidebarGroupBy>,
-    /// Groups whose stale agents are currently shown. Shared through tmux, so
-    /// every sidebar pane expands and collapses together.
     pub expanded_groups: std::collections::HashSet<String>,
     pub codemaxxing_projects: std::collections::HashSet<String>,
-    /// Pane IDs the daemon judged stale, so clients and the published pane
-    /// list fold the same agents.
     pub stale_pane_ids: std::collections::HashSet<String>,
-    /// Number each agent answers to for `{idx}`, `{jump_key}` and
-    /// `workmux sidebar jump`, or `None` for an agent this pane shows but the
-    /// published list does not. Indexed by agent.
     pub jump_numbers: Vec<Option<usize>>,
     pub has_loaded_snapshot: bool,
     pub list_state: ListState,
     pub should_quit: bool,
     pub pending_exit: bool,
-    /// Whether the key overlay is open.
     pub show_help: bool,
-    /// Whether this sidebar still offers the grouping hint.
     pub hint_pending: bool,
-    /// A message for the footer line, until it expires.
     pub notice: Option<Notice>,
-    /// When true, quit without triggering global sidebar shutdown (last-pane auto-exit).
     pub quit_silent: bool,
     pub quit_reason: Option<String>,
     pub palette: ThemePalette,
-    /// Terminal background mode detected before the TUI input reader starts.
     detected_theme_mode: ThemeMode,
     pub status_icons: StatusIcons,
-    /// Base window name that marks an agent as an orchestrator.
     orchestrator_name: String,
     pub spinner_frame: u8,
     pub stale_threshold_secs: u64,
-    /// Whether stale agents use the dimmed visual treatment.
     pub dim_stale: bool,
-    /// Whether stale agents fold, as published by the daemon. Read from the
-    /// snapshot rather than this client's config so the rows drawn here and
-    /// the pane list behind `jump` fold the same agents.
     pub collapse_stale: bool,
     pub position: SidebarPosition,
     pub layout_mode: SidebarLayoutMode,
     pub enter_action: SidebarEnterAction,
-    /// Area where the list was last rendered (for mouse hit testing)
     pub list_area: Rect,
-    /// Window prefix from config
     window_prefix: String,
-    /// Stable identity of the sidebar's host pane, detected once at startup.
     host_identity: Option<HostIdentity>,
-    /// Index of the agent in the sidebar's host window (updated each snapshot)
     pub host_agent_idx: Option<usize>,
-    /// Whether this sidebar's host window is the active window in the session.
     host_window_active: bool,
-    /// Whether this sidebar pane itself was active in the latest snapshot.
     host_sidebar_active: bool,
     selection_mode: SelectionMode,
-    /// Git status per worktree path (received from daemon snapshots).
     pub git_statuses: HashMap<PathBuf, GitStatus>,
-    /// PR summary per worktree path (received from daemon snapshots).
     pub pr_statuses: HashMap<PathBuf, PrSummary>,
-    /// GitHub check summary per worktree path (received from daemon snapshots).
     pub check_statuses: HashMap<PathBuf, CheckSummary>,
-    /// Pane IDs of agents detected as interrupted by the daemon.
     pub interrupted_pane_ids: std::collections::HashSet<String>,
-    /// Pane IDs of agents manually marked as sleeping by the user.
     pub sleeping_pane_ids: std::collections::HashSet<String>,
-    /// Parsed sidebar templates.
     pub templates: ParsedTemplates,
-    /// Most recent template parse failure, shown in the sidebar until fixed.
     pub template_error: Option<TemplateError>,
-    /// Per-agent icon and color overrides, parsed once at config load.
     pub agent_icons: ResolvedAgentIcons,
-    /// Cached tile row heights, including separators, for hit testing.
-    /// Indexed by presentation row and updated on every tile render.
     pub tile_heights: Vec<usize>,
-    /// Cached horizontal chip hitboxes for top bar mouse hit testing.
     pub horizontal_hitboxes: Vec<HitBox>,
-    /// First agent index rendered in the horizontal top bar.
     pub first_visible_agent_idx: usize,
-    /// Maximum width of each horizontal item in columns.
     pub horizontal_item_width: usize,
-    /// Last `config_version` from the daemon snapshot. Increments trigger a
-    /// client-side config reload.
     pub last_config_version: u64,
-    /// Template strings currently parsed into `templates`.
     pub current_templates: TemplateStrings,
-    /// Templates as configured, kept so switching presentation can re-resolve
-    /// them without re-reading config from disk.
     template_config: Option<TemplatesConfig>,
-    /// Live sidebar width as last loaded from config. Stored for parity with
-    /// other live keys; tmux pane resize is not driven from here.
     pub current_width: Option<SidebarWidth>,
-    /// Filter mode: show all agents or only those in the host multiplexer session.
     pub filter_mode: SidebarFilterMode,
     pub view_name: Option<String>,
 }
@@ -460,7 +374,6 @@ impl SidebarApp {
         }
     }
 
-    /// How `agent`'s activity is presented in this sidebar.
     pub(crate) fn sidebar_status(&self, agent: &AgentPane) -> SidebarStatus {
         SidebarStatus::for_agent(
             agent,
@@ -469,12 +382,9 @@ impl SidebarApp {
         )
     }
 
-    /// Create a new sidebar client. Does config + host detection only, no tmux polling.
     pub fn new_client(mux: Arc<dyn Multiplexer>, host: SidebarHost) -> Result<Self> {
         let config = Config::load(None)?;
 
-        // Detection must happen before the TUI input reader starts because the
-        // terminal query reads its response from stdin.
         let detected_theme_mode = detect_terminal_theme_mode();
         let theme_mode = config.theme.mode.unwrap_or(detected_theme_mode);
         let palette = ThemePalette::from_config(&config.theme, theme_mode);
@@ -525,7 +435,6 @@ impl SidebarApp {
             spinner_frame: 0,
             stale_threshold_secs: config.stale_after_secs(),
             dim_stale: config.sidebar.dim_stale(),
-            // Folding arrives with the first snapshot, from the daemon.
             collapse_stale: false,
             position,
             layout_mode: SidebarLayoutMode::default(),
@@ -558,13 +467,9 @@ impl SidebarApp {
         })
     }
 
-    /// Apply a snapshot received from the daemon.
     pub fn apply_snapshot(&mut self, snapshot: SidebarSnapshot) {
         self.has_loaded_snapshot = true;
 
-        // Compute host agent index from the new snapshot first so that a
-        // config_version bump anchors the reload to the *current* host path,
-        // not whatever was selected from the previous snapshot.
         self.host_agent_idx = host_agent_index(
             &snapshot.agents,
             self.host_window_id(),
@@ -590,7 +495,6 @@ impl SidebarApp {
         self.interrupted_pane_ids = snapshot.interrupted_pane_ids;
         self.sleeping_pane_ids = snapshot.sleeping_pane_ids;
 
-        // Track whether the host window and its sidebar pane are active.
         self.host_window_active = if let Some(identity) = &self.host_identity {
             snapshot
                 .active_windows
@@ -605,13 +509,10 @@ impl SidebarApp {
         let sidebar_became_active = host_sidebar_active == Some(true) && !self.host_sidebar_active;
         self.host_sidebar_active = host_sidebar_active.unwrap_or(false);
 
-        // Manual selection belongs to direct sidebar interaction. When an agent
-        // pane has focus, the selection follows the agent in the host window.
         if self.host_window_active && host_sidebar_active == Some(false) {
             self.selection_mode = SelectionMode::FollowHost;
         }
 
-        // Preserve selection by pane_id, or by group when it rests on a toggle
         let selected_pane = self
             .selected_agent_idx()
             .and_then(|i| self.agents.get(i))
@@ -633,7 +534,6 @@ impl SidebarApp {
                 .retain(|agent| view.pane_ids.contains(&agent.pane_id));
         }
 
-        // Apply session filter: retain only agents in the sidebar's host session.
         if self.filter_mode == SidebarFilterMode::Session
             && let Some(host_session) = self.host_session().map(str::to_owned)
         {
@@ -645,13 +545,8 @@ impl SidebarApp {
             &snapshot.active_pane_ids,
         );
 
-        // Rows are rebuilt after filtering so header counts reflect what this
-        // client actually shows.
         self.rebuild_rows();
 
-        // A source sidebar leaves the exact agent pane ID on the destination
-        // pane before switching to it. Consume that one-shot handoff when this
-        // sidebar gains focus so navigation continues from the selected agent.
         let handed_off_agent = sidebar_became_active
             .then(|| {
                 self.host_identity
@@ -670,14 +565,12 @@ impl SidebarApp {
             return;
         }
 
-        // A selection resting on a toggle follows its group, not an agent.
         if let Some(row) = selected_toggle.and_then(|group| self.toggle_row_of(&group)) {
             self.list_state.select(Some(row));
             self.sync_selection();
             return;
         }
 
-        // Restore selection in agent space, then map back to a row.
         let restored_agent = if let Some(ref pane_id) = selected_pane {
             if let Some(idx) = self.agents.iter().position(|a| &a.pane_id == pane_id) {
                 Some(idx)
@@ -687,7 +580,6 @@ impl SidebarApp {
                 None
             }
         } else if !self.agents.is_empty() {
-            // No pane was selected before, so start at the first agent.
             Some(0)
         } else {
             None
@@ -697,7 +589,6 @@ impl SidebarApp {
         self.sync_selection();
     }
 
-    /// Select the agent belonging to this sidebar's host window (only in FollowHost mode).
     pub fn sync_selection(&mut self) {
         if self.selection_mode != SelectionMode::FollowHost {
             return;
@@ -709,7 +600,6 @@ impl SidebarApp {
         self.first_visible_agent_idx = 0;
     }
 
-    /// Automatic host highlighting does not move the viewport away from the top.
     pub(super) fn viewport_selection(&self) -> Option<usize> {
         match self.selection_mode {
             SelectionMode::FollowHost => None,
@@ -717,10 +607,6 @@ impl SidebarApp {
         }
     }
 
-    /// Re-read the merged config from disk and apply live presentation fields.
-    /// Templates are anchored at the host agent's worktree path so per-project
-    /// `.workmux.yaml` overrides are honored. On any parse error, keep the
-    /// previously valid templates.
     fn reload_config_from_disk(&mut self, snapshot: &SidebarSnapshot) {
         let host_path = self
             .host_agent_idx
@@ -751,17 +637,6 @@ impl SidebarApp {
         self.configured_group_by = cfg.sidebar.group_by();
     }
 
-    /// Whether to offer the grouping hint on this frame.
-    ///
-    /// The hint stays through the switch it invites rather than vanishing the
-    /// moment it is acted on, so pressing `t` changes a line of text instead of
-    /// reflowing the sidebar, and someone who has just landed in an unfamiliar
-    /// mode can read the way back out of it.
-    ///
-    /// It is drawn only where it applies: more than one project, since a single
-    /// project has nothing to group; not in the top bar, where a line is a
-    /// third of the sidebar; and not over a template error, which owns the same
-    /// row and matters more.
     pub fn show_hint(&self) -> bool {
         self.hint_pending
             && self.position != SidebarPosition::Top
@@ -780,7 +655,6 @@ impl SidebarApp {
         projects.len()
     }
 
-    /// The hint has served its purpose once the user answers it.
     pub fn dismiss_hint(&mut self) {
         if !self.hint_pending {
             return;
@@ -794,8 +668,6 @@ impl SidebarApp {
         }
     }
 
-    /// Re-resolve templates for the presentation now on screen, reparsing only
-    /// when the resolved strings actually change.
     fn refresh_templates(&mut self) {
         let new_templates =
             resolved_template_strings(self.template_config.as_ref(), self.group_by.is_some());
@@ -844,7 +716,6 @@ impl SidebarApp {
         }
     }
 
-    /// The footer message to show now, as wordings from longest to shortest.
     pub fn active_notice(&self) -> Option<&'static [&'static str]> {
         self.notice
             .as_ref()
@@ -859,7 +730,6 @@ impl SidebarApp {
         });
     }
 
-    /// Conservative refresh interval for state that can produce time-dependent content.
     pub(super) fn refresh_interval(&self) -> Option<Duration> {
         let notice = self
             .notice
@@ -895,11 +765,6 @@ impl SidebarApp {
             .then_some(ELAPSED_INTERVAL)
     }
 
-    /// Rebuild presentation rows from the current (already filtered) agents.
-    ///
-    /// Headers and folds appear only in vertical sidebars with grouping
-    /// active; the horizontal bar and the flat list keep one row per agent, so
-    /// row indices equal agent indices.
     pub(crate) fn rebuild_rows(&mut self) {
         let group_by = match self.group_by {
             Some(mode) if self.position != SidebarPosition::Top => mode,
@@ -918,8 +783,6 @@ impl SidebarApp {
         let stale = self.stale_agents();
         let mut rows = Vec::with_capacity(self.agents.len() + labels.len());
         let mut pinned_agents: Vec<usize> = Vec::new();
-        // Row a group opens on, and whether it holds only stale agents. The
-        // daemon already sorted those groups to the end.
         let mut groups: Vec<(usize, bool)> = Vec::new();
         let mut start = 0;
         while start < labels.len() {
@@ -931,9 +794,6 @@ impl SidebarApp {
             let group = start..start + count;
             let hidden = group.clone().filter(|idx| stale[*idx]).count();
             let expanded = self.expanded_groups.contains(&label);
-            // A collapsed group still shows the agent the sidebar's own window
-            // sits in, so the sidebar never hides where the user is. Only that
-            // one row differs between panes, rather than a whole group.
             let pinned = self
                 .host_agent_idx
                 .filter(|idx| !expanded && group.contains(idx) && stale[*idx]);
@@ -979,9 +839,6 @@ impl SidebarApp {
             start += count;
         }
 
-        // Label the trailing run of dormant groups, including an all-stale list,
-        // so a session filter that strips a group's live agents cannot
-        // strand the rule in the middle of the list.
         if self.collapse_stale
             && let Some((row, _)) = groups
                 .iter()
@@ -1000,7 +857,6 @@ impl SidebarApp {
         self.rebuild_jump_numbers();
     }
 
-    /// Show or hide the stale agents of one group, for every sidebar pane.
     pub fn toggle_group(&mut self, group: &str) {
         if !self.expanded_groups.remove(group) {
             self.expanded_groups.insert(group.to_string());
@@ -1008,15 +864,11 @@ impl SidebarApp {
         self.publish_expanded_groups();
     }
 
-    /// Group of the selected agent, so a key can toggle what the mouse can.
     pub fn selected_group(&self) -> Option<String> {
         let agent = self.agents.get(self.selected_agent_idx()?)?;
         Some(group_label(agent, self.group_by?))
     }
 
-    /// Expand every group holding stale agents, or collapse them all when any
-    /// is already expanded. This is the only way to reach a collapsed group
-    /// from the keyboard, since its rows are not selectable.
     pub fn toggle_all_groups(&mut self) {
         let Some(group_by) = self.group_by else {
             return;
@@ -1036,8 +888,6 @@ impl SidebarApp {
         self.publish_expanded_groups();
     }
 
-    /// Persist the expanded set to tmux and rebuild immediately, so the pane
-    /// that was clicked responds before the next snapshot arrives.
     fn publish_expanded_groups(&mut self) {
         let mut labels: Vec<&str> = self.expanded_groups.iter().map(String::as_str).collect();
         labels.sort_unstable();
@@ -1047,7 +897,6 @@ impl SidebarApp {
         let selected_agent = self.selected_agent_idx();
         let selected_toggle = self.selected_toggle();
         self.rebuild_rows();
-        // Stay on the toggle that was just used, so it can be toggled back.
         match selected_toggle.and_then(|group| self.toggle_row_of(&group)) {
             Some(row) => self.list_state.select(Some(row)),
             None => self.select_agent(selected_agent),
@@ -1055,7 +904,6 @@ impl SidebarApp {
         super::daemon_ctrl::signal_daemon(&self.host);
     }
 
-    /// Fill in the staleness the daemon would publish for the current agents.
     #[cfg(test)]
     pub(crate) fn refresh_stale_pane_ids(&mut self) {
         let now = super::ui::now_secs();
@@ -1075,8 +923,6 @@ impl SidebarApp {
             .collect();
     }
 
-    /// Staleness by agent index, or all false when stale agents are shown
-    /// exactly like live ones.
     fn stale_agents(&self) -> Vec<bool> {
         self.agents
             .iter()
@@ -1084,26 +930,13 @@ impl SidebarApp {
             .collect()
     }
 
-    /// Whether an agent folds, and gives up its extra tile lines while shown.
-    /// The daemon judges staleness so its published pane list and the rows
-    /// here agree on which agents a fold stands for.
     pub fn renders_collapsed(&self, agent: &AgentPane) -> bool {
         self.collapse_stale && self.stale_pane_ids.contains(&agent.pane_id)
     }
 
-    /// Number the agents the published pane list carries, in row order.
-    ///
-    /// Stale agents are not jump targets, whether they are folded away or
-    /// sitting in plain sight under a live one. Jumping is for reaching work in
-    /// progress, and a hotkey that lands on an agent nobody is waiting on costs
-    /// more than it saves. They answer to no number and the numbers close up
-    /// behind them, so what `1` means does not depend on how many idle agents
-    /// happen to sit above it.
     fn rebuild_jump_numbers(&mut self) {
         let mut numbers = vec![None; self.agents.len()];
         let mut next = 0;
-        // Grouping sorts stale agents into a tail it offers to fold, so the
-        // hotkeys skip them there. A flat list numbers everything it draws.
         let skip_stale = self.group_by.is_some();
         for row in &self.rows {
             if let SidebarRow::Agent(idx) = row
@@ -1116,7 +949,6 @@ impl SidebarApp {
         self.jump_numbers = numbers;
     }
 
-    /// Agent index of a presentation row, or `None` for a header.
     pub fn agent_of_row(&self, row: usize) -> Option<usize> {
         match self.rows.get(row) {
             Some(SidebarRow::Agent(idx)) => Some(*idx),
@@ -1124,23 +956,18 @@ impl SidebarApp {
         }
     }
 
-    /// Presentation row of an agent.
     pub fn row_of_agent(&self, agent_idx: usize) -> Option<usize> {
         self.rows
             .iter()
             .position(|row| matches!(row, SidebarRow::Agent(idx) if *idx == agent_idx))
     }
 
-    /// Currently selected agent, ignoring headers.
     pub fn selected_agent_idx(&self) -> Option<usize> {
         self.list_state
             .selected()
             .and_then(|row| self.agent_of_row(row))
     }
 
-    /// Select an agent by index, mapping it to its presentation row. An agent
-    /// inside a collapsed group falls back to the nearest agent still shown,
-    /// so a selection is never lost to a row that is not rendered.
     fn select_agent(&mut self, agent_idx: Option<usize>) {
         let row = agent_idx.and_then(|idx| {
             self.row_of_agent(idx)
@@ -1156,8 +983,6 @@ impl SidebarApp {
             .map(|(row, _)| row)
     }
 
-    /// Presentation row and agent index of every agent with a row, in row
-    /// order. A collapsed group leaves gaps in the agent indices.
     fn visible_agents(&self) -> Vec<(usize, usize)> {
         self.rows
             .iter()
@@ -1169,8 +994,6 @@ impl SidebarApp {
             .collect()
     }
 
-    /// Rows the selection can rest on: agents and the toggles that stand for
-    /// folded ones. Headers and rules are labels and stay unreachable.
     fn selectable_rows(&self) -> Vec<usize> {
         self.rows
             .iter()
@@ -1184,8 +1007,6 @@ impl SidebarApp {
             .collect()
     }
 
-    /// Row holding a group's toggle, for restoring a selection that rested on
-    /// one after the rows are rebuilt.
     fn toggle_row_of(&self, group: &str) -> Option<usize> {
         self.rows.iter().position(|row| match row {
             SidebarRow::StaleTail { group: label, .. } | SidebarRow::StaleGroup { label, .. } => {
@@ -1195,7 +1016,6 @@ impl SidebarApp {
         })
     }
 
-    /// Group of the toggle the selection rests on, if it rests on one.
     pub fn selected_toggle(&self) -> Option<String> {
         match self
             .list_state
@@ -1208,8 +1028,6 @@ impl SidebarApp {
         }
     }
 
-    /// Step `delta` selectable rows from the selection, wrapping when `wrap`
-    /// is set.
     fn step_selection(&mut self, delta: isize, wrap: bool) {
         let rows = self.selectable_rows();
         if rows.is_empty() {
@@ -1260,16 +1078,12 @@ impl SidebarApp {
         }
     }
 
-    /// Fold or unfold the group the selection is in, from the keyboard. On a
-    /// toggle row that is the group it stands for; on an agent, its own group.
     pub fn toggle_selected_group(&mut self) {
         if let Some(group) = self.selected_toggle().or_else(|| self.selected_group()) {
             self.toggle_group(&group);
         }
     }
 
-    /// Fold (`expand` false) or unfold the group the selection is in, for keys
-    /// that mean one direction rather than a toggle.
     pub fn set_selected_group_expanded(&mut self, expand: bool) {
         let Some(group) = self.selected_toggle().or_else(|| self.selected_group()) else {
             return;
@@ -1301,7 +1115,6 @@ impl SidebarApp {
             .and_then(|row| self.agent_of_row(row))
     }
 
-    /// Group whose toggle sits under the cursor, if any.
     pub fn hit_test_toggle(&self, column: u16, row: u16) -> Option<String> {
         match self
             .hit_test_row(column, row)
@@ -1313,7 +1126,6 @@ impl SidebarApp {
         }
     }
 
-    /// Presentation row under the cursor, if the cursor is over the list.
     fn hit_test_row(&self, column: u16, row: u16) -> Option<usize> {
         if self.agents.is_empty() {
             return None;
@@ -1364,8 +1176,6 @@ impl SidebarApp {
         }
     }
 
-    /// Height in rows of a tile-mode presentation row, separators included.
-    /// Uses cached heights from the last render pass.
     fn tile_item_height(&self, row: usize) -> usize {
         self.tile_heights.get(row).copied().unwrap_or(3)
     }
@@ -1392,10 +1202,8 @@ impl SidebarApp {
         self.focus_pane(&pane_id);
     }
 
-    /// Open a window relaying a remote agent that no local pane relays.
     fn open_detached(&self, remote: crate::multiplexer::RemoteAgent) {
         let host = self.host.clone();
-        // `workmux open` contacts the node; the sidebar keeps drawing.
         std::thread::spawn(move || {
             if let Err(err) = crate::remote::agents::open_window(&remote, true) {
                 tracing::warn!(handle = remote.handle, "sidebar open: {err:#}");
@@ -1408,7 +1216,6 @@ impl SidebarApp {
     fn focus_pane(&mut self, pane_id: &str) {
         match self.host.focus(self.mux.as_ref(), pane_id) {
             Ok(FocusOutcome::Focused) => {}
-            // A window beside this sidebar is already on screen
             Ok(FocusOutcome::WindowNotSwitched)
                 if self.agent_window(pane_id) != self.host_window_id() =>
             {
@@ -1420,7 +1227,6 @@ impl SidebarApp {
                 return;
             }
         }
-        // Signal daemon directly to bypass hook round-trip latency.
         super::daemon_ctrl::signal_daemon(&self.host);
     }
 
@@ -1448,8 +1254,6 @@ impl SidebarApp {
             return;
         };
 
-        // The selected window is already visible and this sidebar already has
-        // focus, so switching panes would only disturb the current selection.
         if self.host_window_id() == Some(window_id.as_str()) {
             return;
         }
@@ -1462,9 +1266,6 @@ impl SidebarApp {
             return;
         }
 
-        // Session-scoped sidebars may show agents in sessions where no sidebar
-        // exists, and only tmux hands selections over. Preserve reachability
-        // by falling back to the focus action.
         self.focus_pane(&agent_pane_id);
     }
 
@@ -1477,7 +1278,6 @@ impl SidebarApp {
             SidebarLayoutMode::Tiles => SidebarLayoutMode::Compact,
         };
         let _ = self.host.store().set_layout(self.layout_mode);
-        // Persist to settings.json so it survives tmux restarts
         if let Ok(store) = crate::state::StateStore::new()
             && let Ok(mut settings) = store.load_settings()
         {
@@ -1487,9 +1287,6 @@ impl SidebarApp {
         super::daemon_ctrl::signal_daemon(&self.host);
     }
 
-    /// Toggle the sleeping state of the selected agent.
-    /// Does a read-modify-write on shared sidebar state so concurrent clients
-    /// do not clobber each other.
     pub fn toggle_sleeping(&mut self) {
         let Some(pane_id) = self
             .selected_agent_idx()
@@ -1499,13 +1296,11 @@ impl SidebarApp {
             return;
         };
 
-        // Update local state for immediate rendering
         match self.host.store().toggle_sleeping(&pane_id) {
             Ok(current) => self.sleeping_pane_ids = current,
             Err(error) => warn!(%error, "failed to persist sleeping sidebar agent"),
         }
 
-        // Signal daemon for immediate refresh (re-sort + broadcast)
         super::daemon_ctrl::signal_daemon(&self.host);
     }
 
@@ -1514,7 +1309,6 @@ impl SidebarApp {
         if let Err(error) = self.host.store().set_filter(self.filter_mode) {
             warn!(%error, "failed to persist sidebar filter mode");
         }
-        // Persist to settings.json so it survives tmux restarts
         match crate::state::StateStore::new().and_then(|store| {
             let mut settings = store.load_settings()?;
             settings.sidebar_filter = Some(self.filter_mode.as_str().to_string());
@@ -1523,13 +1317,9 @@ impl SidebarApp {
             Ok(()) => {}
             Err(error) => warn!(%error, "failed to persist sidebar filter mode to settings"),
         }
-        // Signal daemon for immediate refresh
         super::daemon_ctrl::signal_daemon(&self.host);
     }
 
-    /// Switch between the configured grouping and one ungrouped list. The
-    /// choice is shared, so every sidebar and the agent navigation commands
-    /// move together.
     pub fn toggle_grouping(&mut self) {
         let next = match self.group_by {
             Some(_) => None,
@@ -1557,20 +1347,16 @@ impl SidebarApp {
         &self.window_prefix
     }
 
-    /// Record a resize event for debounced manual pane resize processing.
     pub fn on_resize_event(&mut self, cols: u16, rows: u16) {
         if let Some(resize) = self.resize.as_mut() {
             resize.on_resize_event(self.position, cols, rows);
         }
     }
 
-    /// When a pending resize is due, if one is pending.
     pub fn resize_deadline(&self) -> Option<Instant> {
         self.resize.as_ref().and_then(TmuxResize::deadline)
     }
 
-    /// Process any pending resize after the debounce period has elapsed.
-    /// Skips detection during startup grace period.
     pub fn process_pending_resize(&mut self, startup: &Instant, startup_grace: Duration) {
         let window_id = self.host_identity.as_ref().map(|id| id.window_id.clone());
         if let Some(resize) = self.resize.as_mut() {
@@ -1583,7 +1369,6 @@ impl SidebarApp {
     }
 }
 
-/// A footer message and when it goes away.
 pub struct Notice {
     pub options: &'static [&'static str],
     pub until: Instant,
@@ -1591,23 +1376,14 @@ pub struct Notice {
 
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
 
-/// Rex only lets the CLI switch the app's window with Remote Control on.
 const REMOTE_CONTROL_NOTICE: &[&str] = &[
     "Turn on Remote Control in Rex Settings to jump",
     "Turn on Rex Remote Control to jump",
     "Rex Remote Control is off",
 ];
 
-/// How long the grouping hint stays on offer before retiring itself.
 const HINT_LIFETIME_SECS: u64 = 14 * 24 * 60 * 60;
 
-/// Whether this client should still offer the grouping hint, recording the
-/// installed version the first time it asks.
-///
-/// The hint belongs to a version, not to a sidebar: a new release offers it
-/// once, and answering it, or simply leaving it alone for a fortnight, retires
-/// it. State is shared by every pane, so the answer holds across windows and
-/// tmux restarts.
 fn claim_hint_for_this_version() -> bool {
     let Ok(store) = crate::state::StateStore::new() else {
         return false;
@@ -1633,11 +1409,6 @@ fn claim_hint_for_this_version() -> bool {
         .is_some_and(|since| now.saturating_sub(since) < HINT_LIFETIME_SECS)
 }
 
-/// Resolve template strings for the presentation currently on screen.
-///
-/// While grouped, a `templates.grouped` field wins, then the ungrouped
-/// template of the same name, so a sidebar customized before grouping existed
-/// keeps its rows. Only a user who writes neither gets the grouped defaults.
 fn resolved_template_strings(
     templates: Option<&TemplatesConfig>,
     grouped: bool,
@@ -1678,8 +1449,6 @@ fn resolved_template_strings(
     }
 }
 
-/// Whether an agent template the sidebar renders, grouped or not, shows
-/// `{prompt}`.
 pub(crate) fn templates_use_prompt(templates: &TemplatesConfig) -> bool {
     [false, true].into_iter().any(|grouped| {
         let (parsed, _) = parse_templates(&resolved_template_strings(Some(templates), grouped));
@@ -1757,9 +1526,6 @@ fn parse_templates(strings: &TemplateStrings) -> (ParsedTemplates, Option<Templa
     )
 }
 
-/// Reject agent tokens in a group header template. A header does not
-/// represent one agent, so only group tokens, `{fill}`, literals and style
-/// directives are meaningful there.
 fn validate_group_header_tokens(tokens: &[Token]) -> Result<(), TemplateError> {
     for token in tokens {
         if let Token::Field(id) = token
@@ -1783,10 +1549,6 @@ fn parse_group_header(template: &str) -> Result<Vec<Token>, TemplateError> {
     Ok(tokens)
 }
 
-/// Parse new template strings, mutating `templates` and the cached strings.
-/// On any parse error, keep `templates` as-is and log a warning. The cached
-/// strings are still updated so we don't retry the same broken value on every
-/// snapshot.
 fn try_reparse_templates(
     templates: &mut ParsedTemplates,
     current: &mut TemplateStrings,
@@ -1955,7 +1717,6 @@ mod tests {
             }),
         );
         let r = ResolvedAgentIcons::from_config(Some(&map));
-        // No entry: lookup falls through to AgentKind::default_color at use site.
         assert!(!r.colors.contains_key("claude"));
     }
 
@@ -2001,7 +1762,6 @@ mod tests {
 
         assert_eq!(error, None);
         assert_eq!(current, new);
-        // 3 tokens: secondary field, literal " ", fill
         assert_eq!(templates.compact.len(), 3);
     }
 
@@ -2024,9 +1784,7 @@ mod tests {
                 message: "unclosed brace at column 1: '{unclosed'".to_string(),
             })
         );
-        // Templates unchanged
         assert_eq!(templates.compact, original_tokens);
-        // But cached strings updated so we don't retry the broken value
         assert_eq!(current.compact, bad_compact);
     }
 
@@ -2352,8 +2110,6 @@ mod grouping_tests {
         }
     }
 
-    /// A snapshot from a daemon with folding on, which is what publishes the
-    /// decision to clients.
     fn folding_snapshot(
         group_by: Option<SidebarGroupBy>,
         agents: Vec<AgentPane>,
@@ -2560,7 +2316,6 @@ mod grouping_tests {
         app.select_index(1);
         assert_eq!(app.agents[app.selected_agent_idx().unwrap()].pane_id, "%2");
 
-        // The same agents in a different order keep the selected pane.
         let reordered = vec![
             agent("%2", "api", "beta"),
             agent("%1", "api", "alpha"),
@@ -2569,7 +2324,6 @@ mod grouping_tests {
         app.apply_snapshot(snapshot(Some(SidebarGroupBy::Project), reordered));
         assert_eq!(app.agents[app.selected_agent_idx().unwrap()].pane_id, "%2");
 
-        // Re-applying an unchanged snapshot does not drift the selection.
         app.apply_snapshot(snapshot(Some(SidebarGroupBy::Project), grouped_agents()));
         assert_eq!(app.agents[app.selected_agent_idx().unwrap()].pane_id, "%2");
     }
@@ -2651,8 +2405,6 @@ mod grouping_tests {
 
     #[test]
     fn the_default_header_asks_only_for_the_name_and_the_count() {
-        // `{group_status}` is available but not assumed: it costs columns a
-        // narrow sidebar would rather give the label.
         assert_eq!(
             DEFAULT_GROUP_HEADER_TEMPLATE,
             "{group} {fill} {group_count}"
@@ -2681,12 +2433,9 @@ mod grouping_tests {
 
         assert_eq!(templates.group_header, previous);
         assert_eq!(error.map(|e| e.location), Some("group_header".to_string()));
-        // The broken value is cached so it is not retried every snapshot.
         assert_eq!(current, new);
     }
 
-    /// An agent with recent activity, which is never stale. Fixture agents
-    /// carry no activity timestamp at all, which counts as stale.
     fn active(mut agent: AgentPane) -> AgentPane {
         agent.activity_ts = Some(super::super::ui::now_secs());
         agent
@@ -2711,8 +2460,6 @@ mod grouping_tests {
             ],
         ));
 
-        // Every agent is drawn, and a flat list numbers all of them: it has no
-        // stale tail to sort them into and no fold to hide them behind.
         assert_eq!(app.rows, vec![SidebarRow::Agent(0), SidebarRow::Agent(1)]);
         assert_eq!(app.jump_numbers, vec![Some(0), Some(1)]);
         app.select_first();
@@ -2727,8 +2474,6 @@ mod grouping_tests {
             agent("%2", "api", "beta"),
         ];
 
-        // A client that folded on its own would hide a row the daemon's pane
-        // list still carries.
         app.collapse_stale = true;
         app.apply_snapshot(snapshot(Some(SidebarGroupBy::Project), agents.clone()));
 
@@ -2750,8 +2495,6 @@ mod grouping_tests {
     #[test]
     fn a_rule_marks_where_the_groups_without_live_work_begin() {
         let mut app = app();
-        // The daemon sorts groups with no live work last; the client marks
-        // where that run begins and folds each of them into one row.
         app.apply_snapshot(folding_snapshot(
             Some(SidebarGroupBy::Project),
             vec![
@@ -2808,7 +2551,6 @@ mod grouping_tests {
             ]
         );
 
-        // Hidden agents keep their indices, so numbering never shifts.
         app.expanded_groups.insert("api".to_string());
         app.rebuild_rows();
         assert_eq!(
@@ -2831,7 +2573,6 @@ mod grouping_tests {
         ));
 
         assert_eq!(app.selected_agent_idx(), Some(0));
-        // The folded agent is skipped, but its toggle is reachable.
         app.next();
         assert_eq!(app.selected_agent_idx(), None);
         assert_eq!(app.selected_toggle().as_deref(), Some("api"));
@@ -2861,8 +2602,6 @@ mod grouping_tests {
         assert!(app.expanded_groups.contains("api"));
         assert!(app.rows.contains(&SidebarRow::Agent(1)));
 
-        // A new snapshot, with the daemon echoing the expanded set back, keeps
-        // the selection on the toggle rather than dropping it to an agent.
         let mut next = folding_snapshot(Some(SidebarGroupBy::Project), agents);
         next.expanded_groups = vec!["api".to_string()];
         app.apply_snapshot(next);
@@ -2889,12 +2628,8 @@ mod grouping_tests {
             ],
         ));
 
-        // The stale agent answers to no number, and numbering closes up behind
-        // it rather than leaving a gap.
         assert_eq!(app.jump_numbers, vec![Some(0), None, Some(1)]);
 
-        // Unfolding shows the agent without making it a jump target: the
-        // hotkeys reach live work, not whatever happens to be on screen.
         app.toggle_group("api");
         assert!(app.rows.contains(&SidebarRow::Agent(1)));
         assert_eq!(app.jump_numbers, vec![Some(0), None, Some(1)]);
@@ -2912,8 +2647,6 @@ mod grouping_tests {
             ],
         ));
 
-        // This pane shows its own agent inside the folded group, but the
-        // published pane list leaves it out, so no number may point at it.
         app.host_agent_idx = Some(1);
         app.rebuild_rows();
 
@@ -2937,7 +2670,6 @@ mod grouping_tests {
         app.host_agent_idx = Some(1);
         app.rebuild_rows();
 
-        // Only the host agent surfaces, and the toggle counts what is left.
         assert_eq!(
             app.rows,
             vec![
@@ -3024,7 +2756,6 @@ mod grouping_tests {
         app.apply_snapshot(snapshot(None, agents.clone()));
         assert_eq!(app.current_templates.tiles, DEFAULT_TILE_TEMPLATES);
 
-        // Grouping is switched at runtime, without a config reload.
         app.apply_snapshot(snapshot(Some(SidebarGroupBy::Project), agents.clone()));
         assert_eq!(app.current_templates.tiles, DEFAULT_GROUPED_TILE_TEMPLATES);
 
@@ -3049,7 +2780,6 @@ mod grouping_tests {
 
     #[test]
     fn grouped_rows_inherit_custom_templates_before_grouped_defaults() {
-        // Nothing configured: each presentation gets its own default rows.
         assert_eq!(
             resolved_template_strings(None, false).tiles,
             DEFAULT_TILE_TEMPLATES
@@ -3059,8 +2789,6 @@ mod grouping_tests {
             DEFAULT_GROUPED_TILE_TEMPLATES
         );
 
-        // A sidebar customized before grouping existed keeps its own rows when
-        // grouping is switched on.
         let custom = TemplatesConfig {
             tiles: Some(vec!["{primary}".to_string()]),
             ..Default::default()
@@ -3070,7 +2798,6 @@ mod grouping_tests {
             vec!["{primary}".to_string()]
         );
 
-        // Until it says what the grouped rows should be.
         let both = TemplatesConfig {
             tiles: Some(vec!["{primary}".to_string()]),
             grouped: Some(crate::config::GroupedTemplatesConfig {

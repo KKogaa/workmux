@@ -53,7 +53,6 @@ pub fn resolve_file_operations(
     Ok(operations)
 }
 
-/// Performs copy and symlink operations from the repo root to the worktree
 pub fn handle_file_operations(
     repo_root: &Path,
     worktree_path: &Path,
@@ -70,7 +69,6 @@ pub fn handle_file_operations(
     let mut copy_count = 0;
     let mut symlinks = Vec::new();
 
-    // Handle copies
     if let Some(copy_patterns) = &file_config.copy {
         for pattern in copy_patterns {
             let full_pattern = repo_root.join(pattern).to_string_lossy().to_string();
@@ -83,7 +81,6 @@ pub fn handle_file_operations(
                 let dest_path = worktree_path.join(relative_path);
 
                 if source_path.is_dir() {
-                    // Recursively copy directory contents
                     copy_dir_recursive(&source_path, &dest_path).with_context(|| {
                         format!(
                             "Failed to copy directory {:?} to {:?}",
@@ -91,7 +88,6 @@ pub fn handle_file_operations(
                         )
                     })?;
                 } else {
-                    // Copy single file
                     if let Some(parent) = dest_path.parent() {
                         fs::create_dir_all(parent).with_context(|| {
                             format!("Failed to create parent directory for {:?}", dest_path)
@@ -106,7 +102,6 @@ pub fn handle_file_operations(
         }
     }
 
-    // Handle symlinks
     if let Some(symlink_patterns) = &file_config.symlink {
         for pattern in symlink_patterns {
             let full_pattern = repo_root.join(pattern).to_string_lossy().to_string();
@@ -124,7 +119,6 @@ pub fn handle_file_operations(
                     })?;
                 }
 
-                // Critical: create a relative path for the symlink
                 let dest_parent = dest_path.parent().ok_or_else(|| {
                     anyhow!(
                         "Could not determine parent directory for destination path: {:?}",
@@ -135,15 +129,12 @@ pub fn handle_file_operations(
                 let relative_source = pathdiff::diff_paths(&source_path, dest_parent)
                     .ok_or_else(|| anyhow!("Could not create relative path for symlink"))?;
 
-                // Remove existing file/symlink at destination to avoid errors
-                // IMPORTANT: Use symlink_metadata to avoid following symlinks
                 if let Ok(metadata) = dest_path.symlink_metadata() {
                     if metadata.is_dir() {
                         fs::remove_dir_all(&dest_path).with_context(|| {
                             format!("Failed to remove existing directory at {:?}", dest_path)
                         })?;
                     } else {
-                        // Handles both files and symlinks
                         fs::remove_file(&dest_path).with_context(|| {
                             format!("Failed to remove existing file/symlink at {:?}", dest_path)
                         })?;
@@ -189,7 +180,6 @@ pub fn handle_file_operations(
     Ok(())
 }
 
-/// Symlink CLAUDE.local.md from main worktree if it exists and is gitignored.
 pub fn symlink_claude_local_md(repo_root: &Path, worktree_path: &Path) -> Result<()> {
     let source = repo_root.join("CLAUDE.local.md");
     if !source.exists() {
@@ -202,7 +192,6 @@ pub fn symlink_claude_local_md(repo_root: &Path, worktree_path: &Path) -> Result
 
     let dest = worktree_path.join("CLAUDE.local.md");
     if dest.symlink_metadata().is_ok() {
-        // Already exists (file, symlink, or dir) -- skip
         return Ok(());
     }
 
@@ -249,9 +238,6 @@ fn validate_path_within_repo(
     Ok(())
 }
 
-/// Recursively copy a directory's contents into the destination, overwriting existing files.
-/// Symlinks are preserved rather than followed to avoid infinite recursion on symlink loops.
-/// Special files (sockets, FIFOs) are skipped to avoid blocking.
 pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
@@ -260,10 +246,8 @@ pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
         let dst_path = dst.join(entry.file_name());
         let file_type = entry.file_type()?;
 
-        // Remove existing entry at destination to support overwrite
         if let Ok(meta) = dst_path.symlink_metadata() {
             if meta.is_dir() && file_type.is_dir() {
-                // Both are directories; merge contents
             } else if meta.is_dir() {
                 fs::remove_dir_all(&dst_path)?;
             } else {

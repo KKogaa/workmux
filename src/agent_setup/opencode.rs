@@ -1,10 +1,3 @@
-//! OpenCode status tracking setup.
-//!
-//! Resolves the plugin directory from `OPENCODE_CONFIG_DIR`,
-//! `XDG_CONFIG_HOME/opencode`, or `~/.config/opencode`. `OPENCODE_CONFIG`
-//! identifies a config file and does not change plugin discovery directories.
-//! Installs the status plugin while preserving other OpenCode configuration.
-
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,18 +11,16 @@ use std::process::Command;
 
 use super::{StatusCheck, UpdatePreview};
 
-/// OpenCode distribution files, embedded at compile time.
 const PLUGIN_SOURCE: &str = include_str!("../../resources/opencode/plugins/workmux-status.ts");
 const PACKAGE_JSON: &str = include_str!("../../resources/opencode/package.json");
 const MANIFEST_FILE: &str = ".workmux-status.json";
-// SHA-256 of shipped sources before installation manifests were introduced.
 const V1_FINGERPRINTS: &[&str] = &[
-    "7bf6a3de74f324c33e8879d0a083420d9b691ae0a6be18cbdb1f9cdb63dd65ca", // 0b0c3875
-    "2575dad519ce2aa0d0271380afeae9f967ba6b1432bc4afdaf30e1f6f457064d", // d0cd0326
-    "2be9fadfb44207ddd1750f6858bcbb858ba3ac40b948599b5ad162b41bf9cc1d", // 6bc94476
-    "6085de8df9ae56ffc8be36bf255f3f164b23f52b6ed68c8ffc011826e0232bff", // aa499538
-    "2ae703841563b7c2c3e90c17bee122c232c63bd55e4f355a79e93f8382964f37", // 6ed495cf
-    "26c18a9f20deb3b8f1216ec6e57c62a24ed870c2afd2dc594504f951df55194c", // 3aa7705e
+    "7bf6a3de74f324c33e8879d0a083420d9b691ae0a6be18cbdb1f9cdb63dd65ca",
+    "2575dad519ce2aa0d0271380afeae9f967ba6b1432bc4afdaf30e1f6f457064d",
+    "2be9fadfb44207ddd1750f6858bcbb858ba3ac40b948599b5ad162b41bf9cc1d",
+    "6085de8df9ae56ffc8be36bf255f3f164b23f52b6ed68c8ffc011826e0232bff",
+    "2ae703841563b7c2c3e90c17bee122c232c63bd55e4f355a79e93f8382964f37",
+    "26c18a9f20deb3b8f1216ec6e57c62a24ed870c2afd2dc594504f951df55194c",
 ];
 const V2_FILES: &[(&str, &str)] = &[
     (
@@ -202,8 +193,6 @@ pub fn opencode_config_dir() -> Option<PathBuf> {
     )
 }
 
-/// Detect if OpenCode is present via filesystem.
-/// Returns the reason string if detected, None otherwise.
 pub fn detect() -> Option<&'static str> {
     if non_empty(std::env::var_os("OPENCODE_CONFIG_DIR"))
         .is_some_and(|dir| PathBuf::from(dir).is_dir())
@@ -279,7 +268,6 @@ fn check_installed_at(config_dir: &Path) -> Result<StatusCheck> {
     check_at(config_dir, version)
 }
 
-/// Check installed plugin files without starting OpenCode.
 pub fn check() -> Result<StatusCheck> {
     let Some(config_dir) = opencode_config_dir() else {
         return Ok(StatusCheck::NotInstalled);
@@ -287,7 +275,6 @@ pub fn check() -> Result<StatusCheck> {
     check_installed_at(&config_dir)
 }
 
-/// Check that installed plugin files match the installed OpenCode version.
 pub fn check_for_setup() -> Result<StatusCheck> {
     let Some(config_dir) = opencode_config_dir() else {
         return Ok(StatusCheck::NotInstalled);
@@ -295,8 +282,6 @@ pub fn check_for_setup() -> Result<StatusCheck> {
     check_at(&config_dir, installed_version()?)
 }
 
-/// [`check_for_setup`] in `config_dir` for the OpenCode whose `--version`
-/// printed `version`.
 pub(crate) fn check_dir_for(config_dir: &Path, version: &str) -> Result<StatusCheck> {
     check_at(config_dir, supported_version(version)?)
 }
@@ -394,8 +379,6 @@ fn install_at(config_dir: &Path, version: OpenCodeVersion) -> Result<()> {
     let manifest = InstallManifest::read(config_dir)?;
     let plugin = config_dir.join("plugins/workmux-status.ts");
     let legacy_plugin = config_dir.join("plugin/workmux-status.ts");
-    // Mixed/partial installations can contain either version. Validate every
-    // file we will replace or remove before the first filesystem mutation.
     validate_v2_files(config_dir, &manifest)?;
     for (relative, path) in [
         ("plugins/workmux-status.ts", &plugin),
@@ -444,16 +427,12 @@ fn install_at(config_dir: &Path, version: OpenCodeVersion) -> Result<()> {
     Ok(())
 }
 
-/// Install workmux plugin for OpenCode.
-/// Returns a description of what was done.
 pub fn install() -> Result<String> {
     let config_dir = opencode_config_dir()
         .ok_or_else(|| anyhow::anyhow!("Could not determine OpenCode config directory"))?;
     install_version(&config_dir, installed_version()?)
 }
 
-/// [`install`] into `config_dir` for the OpenCode whose `--version` printed
-/// `version`.
 pub(crate) fn install_dir_for(config_dir: &Path, version: &str) -> Result<String> {
     install_version(config_dir, supported_version(version)?)
 }
@@ -471,10 +450,6 @@ fn install_version(config_dir: &Path, version: OpenCodeVersion) -> Result<String
     ))
 }
 
-/// Remove workmux plugin files from OpenCode config directory.
-///
-/// Removes plugin files from both supported locations. It removes package.json
-/// only when the file consists entirely of the bundled package configuration.
 pub fn uninstall() -> Result<String> {
     let Some(config_dir) = opencode_config_dir() else {
         return Ok("No OpenCode config directory found".to_string());
@@ -774,7 +749,6 @@ mod tests {
                     V2_FILES.len()
                 }
             );
-            // A subsequent switch uses the installer-written fingerprint record.
             install_at(
                 tmp.path(),
                 if version == OpenCodeVersion::V1 {

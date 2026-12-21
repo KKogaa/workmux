@@ -1,8 +1,3 @@
-//! The `workmux sandbox run` supervisor process.
-//!
-//! Runs inside a tmux pane. Starts a TCP RPC server and executes the agent
-//! command inside a sandbox (Lima VM or Docker/Podman container).
-
 use anyhow::{Context, Result, anyhow, bail};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
@@ -25,8 +20,6 @@ use crate::sandbox::shims;
 use crate::sandbox::toolchain;
 use crate::state::StateStore;
 
-/// Guard that stops a container when dropped.
-/// Ensures cleanup even if the supervisor is killed or panics.
 struct ContainerGuard {
     runtime: &'static str,
     name: String,
@@ -44,7 +37,6 @@ impl Drop for ContainerGuard {
                 debug!(container = %self.name, "container stopped");
             }
             Ok(output) => {
-                // Container may have already exited, which is fine
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 if !stderr.contains("No such container") {
                     warn!(container = %self.name, stderr = %stderr.trim(), "failed to stop container");
@@ -55,22 +47,12 @@ impl Drop for ContainerGuard {
             }
         }
 
-        // Unregister container from state store
         if let Ok(store) = StateStore::new() {
             store.unregister_container(&self.handle, &self.name);
         }
     }
 }
 
-/// Run the sandbox supervisor.
-///
-/// Detects the sandbox backend from config and dispatches to the
-/// appropriate handler (Lima VM or Docker/Podman container).
-///
-/// With `node` (root and workspace id), the supervisor runs on a remote node
-/// for an agent the laptop started: the config is the workspace's frozen
-/// snapshot, state lives under the node root, listeners bind only to
-/// docker's bridge, and the container gets the workspace's secrets.
 pub fn run(
     worktree: PathBuf,
     worktree_root: Option<PathBuf>,
@@ -123,8 +105,6 @@ pub fn run(
     }
 }
 
-/// Docker's bridge gateway: the host's address on the network containers
-/// join by default, reachable from them and not routed from outside.
 fn bridge_gateway() -> Result<Ipv4Addr> {
     let output = Command::new("docker")
         .args([
@@ -158,8 +138,6 @@ fn parse_bridge_gateway(text: &str) -> Result<Ipv4Addr> {
         })
 }
 
-/// Start RPC server and return (server, port, token, context).
-/// Shared setup between Lima and Container backends.
 #[allow(clippy::too_many_arguments)]
 fn start_rpc(
     config: &Config,
@@ -201,11 +179,6 @@ fn start_rpc(
     Ok((rpc_server, rpc_port, rpc_token, ctx))
 }
 
-/// Build command-scope Git configuration for a sandbox guest.
-///
-/// The worktree is marked safe for runtimes whose mount ownership differs from
-/// the guest UID. Host user identity is copied so guest commits retain the
-/// configured author name and email.
 pub(super) fn git_user_config_envs(worktree_dir: &Path) -> Vec<(String, String)> {
     let mut entries = vec![(
         "safe.directory".to_string(),
@@ -251,7 +224,6 @@ fn run_lima(
 ) -> Result<i32> {
     info!(worktree = %worktree.display(), "sandbox supervisor starting (lima)");
 
-    // Ensure Lima VM is running
     let vm_name = lima::ensure_vm_running(config, worktree)?;
     info!(vm_name = %vm_name, "Lima VM ready");
 
@@ -267,15 +239,12 @@ fn run_lima(
         tracing::warn!(vm_name = %vm_name, error = %e, "failed to seed ~/.claude.json; continuing");
     }
 
-    // Detect toolchain for both agent wrapping and host-exec
     let detected = toolchain::resolve_toolchain(&config.sandbox.toolchain(), worktree);
     if detected != toolchain::DetectedToolchain::None {
         info!(toolchain = ?detected, "wrapping command with toolchain environment");
     }
 
-    // Create shims (built-in commands like afplay, clipboard shims, + user-configured ones)
     let host_commands = shims::effective_host_commands(config.sandbox.host_commands());
-    // Clipboard shims use ClipboardRead RPC, not Exec -- exclude from exec allowlist
     let allowed_commands: HashSet<String> = host_commands
         .iter()
         .filter(|cmd| !shims::is_clipboard_shim(cmd))
@@ -298,7 +267,6 @@ fn run_lima(
     )?;
     let _rpc_handle = rpc_server.spawn(ctx);
 
-    // Build limactl shell command
     let mut lima_cmd = Command::new("limactl");
     lima_cmd
         .arg("shell")
@@ -325,12 +293,10 @@ fn run_lima(
         }
     }
 
-    // Explicit env vars from config
     for (key, val) in config.sandbox.env_vars() {
         env_exports.push(format!("{}='{}'", key, crate::shell::shell_escape(val)));
     }
 
-    // Inject host git user config (user.name, user.email) for commits
     for (key, val) in git_user_config_envs(worktree) {
         env_exports.push(format!("{}='{}'", key, crate::shell::shell_escape(&val)));
     }
@@ -375,7 +341,6 @@ fn run_container(
         "sandbox supervisor starting (container)"
     );
 
-    // Validate that pane_cwd is under worktree_root
     if !pane_cwd.starts_with(worktree_root) {
         bail!(
             "Working directory {} is not under worktree root {}",
@@ -384,8 +349,6 @@ fn run_container(
         );
     }
 
-    // On a node, listeners bind to docker's bridge only, never to every
-    // interface of a public host.
     let bind_ip = if on_node {
         if config.sandbox.runtime() != SandboxRuntime::Docker {
             bail!("remote agents need docker; podman is not supported on remotes");
@@ -395,11 +358,8 @@ fn run_container(
         None
     };
 
-    // Ensure sandbox config dirs exist before building container args
     ensure_sandbox_config_dirs()?;
 
-    // Ensure image is present and up-to-date before setting up RPC/state.
-    // Done early so an interrupted pull doesn't leave stale state entries.
     let agent = crate::multiplexer::agent::resolve_profile_with_type(
         config.agent.as_deref(),
         config.agent_type.as_deref(),
@@ -408,29 +368,22 @@ fn run_container(
     let freshness_image = config.sandbox.resolved_image(agent);
     crate::sandbox::ensure_image_ready(&config.sandbox, &freshness_image)?;
 
-    // Merge built-in commands (e.g. afplay, clipboard shims) with user-configured ones.
-    // A node's host is not the user's machine, so it runs none.
     let host_commands = if on_node {
         Vec::new()
     } else {
         shims::effective_host_commands(config.sandbox.host_commands())
     };
-    // Clipboard shims use ClipboardRead RPC, not Exec -- exclude from exec allowlist
     let allowed_commands: HashSet<String> = host_commands
         .iter()
         .filter(|cmd| !shims::is_clipboard_shim(cmd))
         .cloned()
         .collect();
 
-    // Resolve toolchain for host-exec command wrapping (runs on host, not in container)
     let detected = toolchain::resolve_toolchain(&config.sandbox.toolchain(), worktree_root);
     if detected != toolchain::DetectedToolchain::None {
         info!(toolchain = ?detected, "wrapping host-exec commands with toolchain environment");
     }
 
-    // Create shims directory for host-exec (on host, will be bind-mounted into container).
-    // Use $XDG_CACHE_HOME/workmux/shims/ instead of system temp (/var/folders/... on macOS)
-    // so the path is inside ~ and accessible to VM-based runtimes like Colima.
     let _shim_dir = if on_node {
         None
     } else {
@@ -459,7 +412,6 @@ fn run_container(
     let pane_id = ctx.pane_id.clone();
     let _rpc_handle = rpc_server.spawn(ctx);
 
-    // Start network proxy when policy is deny
     let network_deny = config.sandbox.network_policy_is_deny();
     let proxy = if network_deny {
         let allowed = config.sandbox.network.allowed_domain_rules();
@@ -478,7 +430,6 @@ fn run_container(
         None
     };
 
-    // Compute RPC host BEFORE matching on runtime (SandboxRuntime is not Copy)
     let rpc_host = match bind_ip {
         Some(ip) => ip.to_string(),
         None => config.sandbox.resolved_rpc_host(),
@@ -487,27 +438,19 @@ fn run_container(
     crate::sandbox::validate_git_metadata_boundary(runtime)?;
     let runtime_bin = runtime.binary_name();
 
-    // Generate container name from worktree directory name so cleanup can find it.
-    // Include PID to allow multiple agents in the same worktree (e.g., open -n).
     let handle = worktree_root
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("unknown")
         .to_string();
-    // Slugify only the container name; the raw handle is used as the state store key
-    // so cleanup (which derives the handle from the directory name without slugifying)
-    // can find it.
     let container_name = format!("wm-{}-{}", slug::slugify(&handle), std::process::id());
 
-    // Register container in state store so cleanup can find it without docker ps
     if let Ok(store) = StateStore::new()
         && let Err(e) = store.register_container(&handle, &container_name, &runtime)
     {
         warn!(error = %e, "failed to register container state");
     }
 
-    // Build owned env pairs first, then borrow at call site.
-    // Proxy URL is a local String so we can't use &str slices directly.
     let rpc_port_str = rpc_port.to_string();
     let mut owned_envs: Vec<(String, String)> = vec![
         ("WM_SANDBOX_GUEST".into(), "1".into()),
@@ -524,10 +467,8 @@ fn run_container(
         ));
     }
 
-    // Inject host git user config (user.name, user.email) for commits
     owned_envs.extend(git_user_config_envs(worktree_root));
 
-    // Borrow owned envs for call site
     let env_refs: Vec<(&str, &str)> = owned_envs
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -546,12 +487,9 @@ fn run_container(
         network_deny,
     )?;
 
-    // Insert --name after "run" (index 0 is "run")
     docker_args.insert(1, "--name".to_string());
     docker_args.insert(2, container_name.clone());
 
-    // A node's workspace environment goes through a private pipe, so values
-    // never appear in argv or change this process's own environment.
     let _env_file = match node {
         Some((root, ws_id)) => {
             let secrets = secrets::for_execution(root, ws_id, Some(agent))?;
@@ -570,7 +508,6 @@ fn run_container(
         .collect();
     debug!(runtime = runtime_bin, container = %container_name, args = ?redacted_args, "spawning container");
 
-    // Create guard to stop container on exit (panic, SIGTERM, etc.)
     let _guard = ContainerGuard {
         runtime: runtime_bin,
         name: container_name,
@@ -581,8 +518,6 @@ fn run_container(
         .args(&docker_args)
         .spawn()
         .with_context(|| format!("Failed to execute {} run", runtime_bin))?;
-    // While the runtime runs it reads the pane's input, so a node may type
-    // into an agent that has not reported yet.
     let marker =
         node.map(|(root, _)| crate::remote::node::execution::AgentMarker::write(root, &pane_id));
     let status = child.wait();
@@ -594,9 +529,6 @@ fn run_container(
     Ok(exit_code)
 }
 
-/// Redact sensitive values in docker run args for debug logging.
-/// Covers RPC token, proxy URLs (which embed the proxy auth token),
-/// and explicit sandbox.env values (which may contain secrets).
 pub(super) fn redact_env_arg(arg: &str, extra_redact_keys: &[&str]) -> String {
     if let Some((key, _)) = arg.split_once('=')
         && (key == "WM_RPC_TOKEN"
@@ -657,7 +589,6 @@ mod tests {
 
     #[test]
     fn redact_no_proxy_env_var() {
-        // NO_PROXY contains "PROXY" so it gets redacted too (safe default)
         let redacted = redact_env_arg("NO_PROXY=localhost,127.0.0.1", &[]);
         assert_eq!(redacted, "NO_PROXY=<redacted>");
     }
@@ -683,13 +614,9 @@ mod tests {
             redact_env_arg("OPENAI_API_KEY=sk-abc", &extra),
             "OPENAI_API_KEY=<redacted>"
         );
-        // Non-extra keys still pass through
         assert_eq!(redact_env_arg("HOME=/tmp", &extra), "HOME=/tmp");
     }
 
-    // ── git_user_config_envs tests ──────────────────────────────────────
-
-    /// Create a temp directory with a git repo and local user config.
     fn git_repo_with_user(name: &str, email: &str) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
         let mut init = Command::new("git");
@@ -745,16 +672,12 @@ mod tests {
     #[test]
     fn test_git_user_config_envs_with_no_config() {
         let tmp = tempfile::tempdir().unwrap();
-        // Init repo but don't set user config
         Command::new("git")
             .args(["init"])
             .current_dir(tmp.path())
             .output()
             .unwrap();
         let envs = git_user_config_envs(tmp.path());
-        // May return values from global/system config or empty vec
-        // We can't assert empty because the test runner's global git config may have user.*
-        // Instead, verify the structure is correct if any values are returned
         if !envs.is_empty() {
             assert!(envs[0].0 == "GIT_CONFIG_COUNT");
         }
@@ -763,9 +686,7 @@ mod tests {
     #[test]
     fn test_git_user_config_envs_not_a_git_repo() {
         let tmp = tempfile::tempdir().unwrap();
-        // No git init -- not a git repo
         let envs = git_user_config_envs(tmp.path());
-        // Should not crash, returns empty or global config values
         for (key, _) in &envs {
             assert!(key.starts_with("GIT_CONFIG_"), "unexpected key: {}", key);
         }

@@ -1,11 +1,3 @@
-//! Diff and patch mode operations for the dashboard.
-//!
-//! This module contains all operations related to:
-//! - Loading diffs (WIP and branch diffs)
-//! - Patch mode (hunk-by-hunk staging)
-//! - Hunk manipulation (stage, skip, split, undo)
-//! - Sending commands to agents (commit, merge)
-
 use std::io::Write;
 
 use super::app::{App, ViewMode};
@@ -24,8 +16,6 @@ fn diff_mode(branch_diff: bool) -> DiffMode {
     }
 }
 
-/// Show a remote workspace's diff: the copy last fetched from its node at
-/// once, then the node's current one when it arrives.
 fn load_remote_diff(
     app: &mut App,
     remote: RemoteDiff,
@@ -64,8 +54,6 @@ fn load_remote_diff(
     });
 }
 
-/// Apply a diff fetched from a node to the open diff view it was fetched
-/// for. A failed fetch leaves the cached copy, if any, with a note.
 pub(super) fn apply_remote_diff(
     app: &mut App,
     ws_id: &str,
@@ -110,8 +98,6 @@ pub(super) fn apply_remote_diff(
     app.view_mode = ViewMode::Diff(Box::new(next));
 }
 
-/// A read-only diff view of a remote workspace's diff, or of `message`
-/// when there is none to show.
 fn remote_diff_view(
     remote: &RemoteDiff,
     branch_diff: bool,
@@ -162,7 +148,6 @@ fn remote_diff_view(
     }
 }
 
-/// Extension trait for diff and patch mode operations on App.
 pub trait DiffOps {
     fn stage_hunk(&mut self) -> Result<(), String>;
     fn next_hunk(&mut self) -> bool;
@@ -182,8 +167,6 @@ pub trait DiffOps {
     fn trigger_merge_for_selected(&mut self);
 }
 
-/// Reload diff showing only unstaged changes (for patch mode).
-/// Private helper - not part of the public trait.
 fn reload_unstaged_diff(app: &mut App) {
     let (path, pane_id, worktree_name) = if let ViewMode::Diff(ref diff) = app.view_mode {
         (
@@ -198,8 +181,6 @@ fn reload_unstaged_diff(app: &mut App) {
         return;
     };
 
-    // Use empty diff_arg for unstaged changes only (git diff without args)
-    // Include untracked files, parse hunks for patch mode
     match get_diff_content(&path, "", true, true) {
         Ok((content, lines_added, lines_removed, hunks)) => {
             let (content, line_count) = if content.trim().is_empty() {
@@ -260,7 +241,6 @@ fn reload_unstaged_diff(app: &mut App) {
     }
 }
 
-/// Focus the diff agent pane and send a command, then close the diff modal
 fn focus_and_send(app: &mut App, command: String) {
     if let ViewMode::Diff(diff) = &app.view_mode {
         if app.mux.requires_focus_for_input() {
@@ -282,7 +262,6 @@ fn focus_and_send(app: &mut App, command: String) {
 }
 
 impl DiffOps for App {
-    /// Stage a single hunk using git apply --cached
     fn stage_hunk(&mut self) -> Result<(), String> {
         let ViewMode::Diff(ref diff) = self.view_mode else {
             return Err("Not in diff view".to_string());
@@ -293,7 +272,6 @@ impl DiffOps for App {
         }
 
         let hunk = &diff.hunks[diff.current_hunk];
-        // Hunks are clean (no ANSI codes) since we use --no-color for diff
         let patch_content = format!("{}\n{}\n", hunk.file_header, hunk.hunk_body);
 
         let mut child = crate::git::pinned_git(&diff.worktree_path)
@@ -323,7 +301,6 @@ impl DiffOps for App {
         Ok(())
     }
 
-    /// Move to next hunk in patch mode, returns true if there are more hunks
     fn next_hunk(&mut self) -> bool {
         if let ViewMode::Diff(ref mut diff) = self.view_mode
             && diff.patch_mode
@@ -336,7 +313,6 @@ impl DiffOps for App {
         false
     }
 
-    /// Move to previous hunk in patch mode
     fn prev_hunk(&mut self) {
         if let ViewMode::Diff(ref mut diff) = self.view_mode
             && diff.patch_mode
@@ -347,7 +323,6 @@ impl DiffOps for App {
         }
     }
 
-    /// Enter patch mode for the current diff view
     fn enter_patch_mode(&mut self) {
         if let ViewMode::Diff(ref diff) = self.view_mode
             && diff.remote.is_some()
@@ -358,7 +333,6 @@ impl DiffOps for App {
             ));
             return;
         }
-        // Check if we are in WIP diff view (patch mode not supported for branch diffs)
         let is_wip_diff = if let ViewMode::Diff(ref diff) = self.view_mode {
             !diff.is_branch_diff
         } else {
@@ -369,13 +343,8 @@ impl DiffOps for App {
             return;
         }
 
-        // Reload the diff to show only unstaged changes.
-        // This ensures we only patch hunks that aren't already staged.
-        // The WIP view uses `git diff HEAD` which shows all uncommitted changes,
-        // but patch mode should only show unstaged changes (like `git add -p`).
         reload_unstaged_diff(self);
 
-        // Enable patch mode if there are unstaged hunks
         if let ViewMode::Diff(ref mut diff) = self.view_mode {
             if diff.hunks.is_empty() {
                 return;
@@ -383,14 +352,12 @@ impl DiffOps for App {
             diff.patch_mode = true;
             diff.current_hunk = 0;
             diff.scroll = 0;
-            // Initialize progress tracking
             diff.hunks_total = diff.hunks.len();
             diff.hunks_processed = 0;
             diff.staged_hunks.clear();
         }
     }
 
-    /// Exit patch mode back to normal diff view
     fn exit_patch_mode(&mut self) {
         if let ViewMode::Diff(ref mut diff) = self.view_mode {
             diff.patch_mode = false;
@@ -398,23 +365,17 @@ impl DiffOps for App {
         }
     }
 
-    /// Stage current hunk and advance to next, refreshing if needed
     fn stage_and_next(&mut self) {
         if let Err(e) = self.stage_hunk() {
-            // TODO: Show error to user
             eprintln!("Failed to stage hunk: {}", e);
             return;
         }
 
-        // Remove the staged hunk from the in-memory list and advance
-        // Don't reload from git immediately - this preserves split hunks
         let should_reload = if let ViewMode::Diff(ref mut diff) = self.view_mode {
             if !diff.hunks.is_empty() {
-                // Save the staged hunk for undo functionality
                 let staged_hunk = diff.hunks.remove(diff.current_hunk);
                 diff.staged_hunks.push(staged_hunk);
                 diff.hunks_processed += 1;
-                // Adjust index if we were at the end
                 if diff.current_hunk >= diff.hunks.len() && !diff.hunks.is_empty() {
                     diff.current_hunk = diff.hunks.len() - 1;
                 }
@@ -426,10 +387,8 @@ impl DiffOps for App {
         };
 
         if should_reload {
-            // No more hunks in memory - reload to check for any remaining unstaged changes
             reload_unstaged_diff(self);
 
-            // Re-enter patch mode if git found more hunks
             if let ViewMode::Diff(ref mut diff) = self.view_mode {
                 if !diff.hunks.is_empty() {
                     diff.patch_mode = true;
@@ -441,19 +400,15 @@ impl DiffOps for App {
         }
     }
 
-    /// Skip current hunk and move to next
     fn skip_hunk(&mut self) {
-        // Increment processed count
         if let ViewMode::Diff(ref mut diff) = self.view_mode {
             diff.hunks_processed += 1;
         }
         if !self.next_hunk() {
-            // No more hunks, exit patch mode
             self.exit_patch_mode();
         }
     }
 
-    /// Undo the last staged hunk (unstage it and restore to the list)
     fn undo_staged_hunk(&mut self) {
         let ViewMode::Diff(ref mut diff) = self.view_mode else {
             return;
@@ -463,10 +418,8 @@ impl DiffOps for App {
             return;
         }
 
-        // Pop the last staged hunk
         let hunk = diff.staged_hunks.pop().unwrap();
 
-        // Unstage it using git apply --cached --reverse
         let patch_content = format!("{}\n{}\n", hunk.file_header, hunk.hunk_body);
 
         let result = crate::git::pinned_git(&diff.worktree_path)
@@ -489,14 +442,12 @@ impl DiffOps for App {
         if let Ok(output) = result
             && output.status.success()
         {
-            // Insert the hunk back at the current position
             diff.hunks.insert(diff.current_hunk, hunk);
             diff.hunks_processed = diff.hunks_processed.saturating_sub(1);
             diff.scroll = 0;
         }
     }
 
-    /// Send a comment about the current hunk to the agent
     fn send_hunk_comment(&mut self) {
         let ViewMode::Diff(ref mut diff) = self.view_mode else {
             return;
@@ -513,31 +464,24 @@ impl DiffOps for App {
 
         let hunk = &diff.hunks[diff.current_hunk];
 
-        // Extract line number from hunk header (e.g., "@@ -10,5 +12,7 @@" -> 12)
         let line_num = parse_hunk_header(&hunk.hunk_body)
             .map(|(_, new_start)| new_start)
             .unwrap_or(1);
 
-        // Determine safe code fence (use more backticks if content contains ```)
         let mut fence = "```".to_string();
         while hunk.hunk_body.contains(&fence) {
             fence.push('`');
         }
 
-        // Format the message with file path, line number, hunk content, and comment
         let message = format!(
             "{}:{}\n\n{}diff\n{}\n{}\n\n{}",
             hunk.filename, line_num, fence, hunk.hunk_body, fence, comment
         );
 
-        // Use paste_multiline to properly handle newlines in the message
         let _ = self.mux.paste_multiline(&diff.pane_id, &message);
-        // Send an additional Enter to submit the comment to the agent
         let _ = self.mux.send_key(&diff.pane_id, "Enter");
     }
 
-    /// Split the current hunk into smaller hunks if possible
-    /// Returns true if the split was successful
     fn split_current_hunk(&mut self) -> bool {
         if let ViewMode::Diff(ref mut diff) = self.view_mode {
             if !diff.patch_mode || diff.hunks.is_empty() {
@@ -549,14 +493,11 @@ impl DiffOps for App {
 
             if let Some(sub_hunks) = current.split() {
                 let num_new_hunks = sub_hunks.len();
-                // Remove the original hunk and insert the split hunks
                 diff.hunks.remove(current_idx);
                 for (i, h) in sub_hunks.into_iter().enumerate() {
                     diff.hunks.insert(current_idx + i, h);
                 }
-                // Adjust total to account for the split (one hunk became num_new_hunks)
                 diff.hunks_total += num_new_hunks - 1;
-                // Stay at the first split hunk, reset scroll
                 diff.scroll = 0;
                 return num_new_hunks > 1;
             }
@@ -564,8 +505,6 @@ impl DiffOps for App {
         false
     }
 
-    /// Load diff for the selected worktree
-    /// - `branch_diff`: if true, diff against main branch; if false, diff HEAD (uncommitted)
     fn load_diff(&mut self, branch_diff: bool) {
         let Some(selected) = self.table_state.selected() else {
             return;
@@ -600,7 +539,6 @@ impl DiffOps for App {
         }
 
         let (diff_arg, title) = if branch_diff {
-            // Get the base branch from git status if available, then config, then "main"
             let base = self
                 .git_statuses
                 .get(path)
@@ -616,9 +554,6 @@ impl DiffOps for App {
             ("HEAD".to_string(), format!("WIP: {}", worktree_name))
         };
 
-        // Include untracked files only for uncommitted changes view
-        // Don't parse hunks eagerly - they're only needed for patch mode,
-        // which reloads and parses them on demand via reload_unstaged_diff()
         let include_untracked = !branch_diff;
         let parse_hunks = false;
         match get_diff_content(path, &diff_arg, include_untracked, parse_hunks) {
@@ -635,7 +570,6 @@ impl DiffOps for App {
                     (content, count)
                 };
 
-                // Get file list: from hunks for WIP, or via numstat for review mode
                 let file_list = if !hunks.is_empty() {
                     extract_file_list(&hunks)
                 } else {
@@ -647,7 +581,7 @@ impl DiffOps for App {
                     canvas: Default::default(),
                     scroll: 0,
                     line_count,
-                    viewport_height: 0, // Will be set by UI
+                    viewport_height: 0,
                     title,
                     worktree_path: path.clone(),
                     pane_id,
@@ -666,7 +600,6 @@ impl DiffOps for App {
                 }));
             }
             Err(e) => {
-                // Show error in diff view
                 self.view_mode = ViewMode::Diff(Box::new(DiffView {
                     content: e,
                     canvas: Default::default(),
@@ -693,29 +626,24 @@ impl DiffOps for App {
         }
     }
 
-    /// Close the diff modal and return to dashboard view
     fn close_diff(&mut self) {
         self.diff_layout = None;
         self.view_mode = ViewMode::Dashboard;
     }
 
-    /// Send commit action to the agent pane and close diff modal
     fn send_commit_to_agent(&mut self) {
         focus_and_send(self, self.config.dashboard.commit().to_string());
     }
 
-    /// Send merge action to the agent pane and close diff modal
     fn trigger_merge(&mut self) {
         focus_and_send(self, self.config.dashboard.merge().to_string());
     }
 
-    /// Send commit action to the currently selected agent's pane (from dashboard view)
     fn send_commit_to_selected(&mut self) {
         let keys = self.config.dashboard.commit().to_string();
         self.send_keys_to_selected_agent(&keys);
     }
 
-    /// Send merge action to the currently selected agent's pane (from dashboard view)
     fn trigger_merge_for_selected(&mut self) {
         let keys = self.config.dashboard.merge().to_string();
         self.send_keys_to_selected_agent(&keys);

@@ -1,15 +1,3 @@
-//! Sidebar placement on Rex.
-//!
-//! Rex has no hooks, so the sidebar daemon reconciles every window against
-//! the scope on each observation: it places a sidebar where the scope wants
-//! one, closes sidebars outside it, and keeps each sidebar at its size. A
-//! sidebar wraps the window's whole tiled tree, so it is the `before` half
-//! of the root split.
-//!
-//! A block labeled `workmux-sidebar` belongs to workmux only when its
-//! process is this workmux binary or the daemon placed it. Other labeled
-//! blocks are never touched.
-
 use anyhow::{Context, Result, anyhow};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -27,16 +15,12 @@ use crate::multiplexer::rex::sidebar::{
 use super::host::RexHost;
 use super::session_state::{self, Placement, SidebarSessionState, Tracking};
 
-/// Columns a left sidebar always leaves for content, and rows for a top one.
 const MIN_CONTENT_COLS: f64 = 10.0;
 const MIN_CONTENT_ROWS: f64 = 3.0;
 
-/// Window extents assumed before any client has displayed a window.
 const ASSUMED_WINDOW_COLS: u16 = 200;
 const ASSUMED_WINDOW_ROWS: u16 = 50;
 
-/// The workmux binary, resolved so its file name matches the name Rex
-/// reports for the process.
 fn exe_path() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("failed to locate the workmux binary")?;
     Ok(exe.canonicalize().unwrap_or(exe))
@@ -48,36 +32,24 @@ fn exe_name(exe: &std::path::Path) -> String {
         .unwrap_or_default()
 }
 
-/// A labeled sidebar block in a window.
 #[derive(Debug, Clone, PartialEq)]
 struct Candidate {
     block_id: String,
     owned: bool,
-    /// Whether the block is the `before` half of the root split, split the
-    /// way the position wants.
     at_edge: bool,
 }
 
-/// One window as the planner sees it.
 #[derive(Debug, Clone)]
 struct WindowView {
-    /// The ID that addresses the window's whole tiled tree.
     anchor: Option<String>,
     candidates: Vec<Candidate>,
     content_blocks: Vec<String>,
-    /// False when a labeled block's process could not be read, so ownership
-    /// is unknown.
     complete: bool,
     membership: u64,
-    /// The root split ratio and the first block after the sidebar, when an
-    /// owned sidebar sits at the edge.
     root: Option<(f64, String)>,
-    /// The window extent along the sidebar's axis, once a client displays it.
     window_cells: Option<u16>,
 }
 
-/// Fingerprint of a window's block membership. A placement compares it to
-/// tell a ratio the app changed while rebalancing new blocks from a drag.
 fn membership<'a>(block_ids: impl IntoIterator<Item = &'a str>) -> u64 {
     let mut ids: Vec<&str> = block_ids.into_iter().collect();
     ids.sort_unstable();
@@ -94,8 +66,6 @@ fn split_matches(horizontal: bool, position: SidebarPosition) -> bool {
     horizontal == (position == SidebarPosition::Left)
 }
 
-/// The window extent in cells, from a block's extent and its share of the
-/// window along the same axis.
 fn window_extent(block_cells: u16, share: f64) -> Option<u16> {
     if block_cells == 0 || share.is_nan() || share <= 0.0 {
         return None;
@@ -104,7 +74,6 @@ fn window_extent(block_cells: u16, share: f64) -> Option<u16> {
     (cells >= 1.0 && cells <= f64::from(u16::MAX)).then_some(cells as u16)
 }
 
-/// Each displayed block's size stamp.
 fn size_stamps(window: &RexSidebarWindow) -> BTreeMap<String, String> {
     window
         .blocks
@@ -116,11 +85,6 @@ fn size_stamps(window: &RexSidebarWindow) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The window extent along the sidebar's axis, from a block a client
-/// displays at the current layout, preferring the sidebar's own block.
-///
-/// A hidden window keeps the sizes it was last shown at, so a block whose
-/// stamp is in `stale` measures a layout that no longer exists.
 fn measured_extent(
     window: &RexSidebarWindow,
     layout: &LayoutNode,
@@ -198,26 +162,13 @@ fn window_view(
 
 #[derive(Debug, Clone, PartialEq)]
 enum Action {
-    Place {
-        anchor: String,
-    },
-    Close {
-        block_id: String,
-    },
-    /// Start tracking a sidebar the daemon did not place, such as one from
-    /// before a daemon restart.
-    Adopt {
-        block_id: String,
-    },
-    /// The user closed the sidebar: leave the window alone until the
-    /// sidebar is turned on again.
+    Place { anchor: String },
+    Close { block_id: String },
+    Adopt { block_id: String },
     Dismiss,
 }
 
-/// What a window needs so it has exactly the sidebars the scope wants.
 fn plan(w: &WindowView, wanted: bool, placed: Option<&Placement>, dismissed: bool) -> Vec<Action> {
-    // A window with nothing but a sidebar is closing: the sidebar quits
-    // when it is the last block.
     if !w.complete || w.content_blocks.is_empty() {
         return Vec::new();
     }
@@ -245,7 +196,6 @@ fn plan(w: &WindowView, wanted: bool, placed: Option<&Placement>, dismissed: boo
                 });
             }
         }
-        // Moved sidebars close first; the next pass places a new one.
         None if !actions.is_empty() => {}
         None if placed.is_some() => actions.push(Action::Dismiss),
         None => {
@@ -259,8 +209,6 @@ fn plan(w: &WindowView, wanted: bool, placed: Option<&Placement>, dismissed: boo
     actions
 }
 
-/// The split fraction that gives the sidebar `cells` while leaving room for
-/// content.
 fn sidebar_ratio(cells: u16, window_cells: u16, position: SidebarPosition) -> f64 {
     let window = f64::from(window_cells.max(1));
     let min_content = match position {
@@ -273,43 +221,29 @@ fn sidebar_ratio(cells: u16, window_cells: u16, position: SidebarPosition) -> f6
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SizeDecision {
-    /// No client shows the window at its current layout yet.
     Wait,
     Keep,
-    /// The blocks changed but the ratio did not, yet: the app may still
-    /// rebalance the row.
     Settle,
-    /// Move the border to this ratio.
     Enforce(f64),
-    /// A ratio seen once. A second sighting makes it a drag.
     Candidate(f64),
-    /// The user dragged the border: this extent becomes every sidebar's.
     Persist(u16),
 }
 
-/// A placed sidebar's window as one pass sees it.
 #[derive(Debug, Clone)]
 struct Measure {
     membership: u64,
-    /// The root split ratio now.
     ratio_now: f64,
-    /// The window extent along the sidebar's axis, once a client displays it.
     window_cells: Option<u16>,
-    /// Each displayed block's size stamp.
     size_stamps: BTreeMap<String, String>,
 }
 
-/// What became of a resize a size decision asked for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Applied {
-    /// The decision asked for no resize.
     Nothing,
     Resized,
     Failed,
 }
 
-/// How a placed sidebar's size should change, given its window now and the
-/// ratio its target extent needs.
 fn size_decision(
     placed: &Placement,
     measure: &Measure,
@@ -317,16 +251,12 @@ fn size_decision(
     configured: bool,
 ) -> SizeDecision {
     let ratio_now = measure.ratio_now;
-    // Without a client the window has no real size: keep what was placed.
     let Some(window_cells) = measure.window_cells else {
         return SizeDecision::Wait;
     };
     let epsilon = 0.5 / f64::from(window_cells.max(1));
     let same = |a: f64, b: f64| (a - b).abs() < epsilon;
     let moved = !same(ratio_now, placed.applied_ratio);
-    // Rex keeps ratios when the app resizes a window, so a new extent at the
-    // same ratio is a window resize. The extent is measured through blocks
-    // with padding, so it also shifts when the ratio does.
     if placed.applied_window_cells.is_none()
         || (!moved && placed.applied_window_cells != Some(window_cells))
     {
@@ -364,7 +294,6 @@ fn size_decision(
     }
 }
 
-/// The placement after acting on a size decision.
 fn next(
     placed: &Placement,
     measure: &Measure,
@@ -383,7 +312,6 @@ fn next(
                 next.applied_window_cells = measure.window_cells;
                 next.stale_sizes.clone_from(&measure.size_stamps);
             }
-            // New blocks may still rebalance the row after this resize.
             next.tracking = if placed.membership == measure.membership {
                 Tracking::Stable
             } else {
@@ -400,7 +328,6 @@ fn next(
     next
 }
 
-/// The user's config with the sidebar size stored for this server.
 fn sidebar_config(state: &SidebarSessionState) -> Config {
     let mut config = Config::load(None).unwrap_or_default();
     if state.width.is_some() {
@@ -412,13 +339,11 @@ fn sidebar_config(state: &SidebarSessionState) -> Config {
     config
 }
 
-/// Sizing inputs shared by every window in one pass.
 struct Sizing {
     config: Config,
     position: SidebarPosition,
     synced: Option<u16>,
     configured: bool,
-    /// An extent some displayed window has, for windows no client shows.
     fallback_cells: u16,
 }
 
@@ -454,7 +379,6 @@ impl Sizing {
     }
 }
 
-/// Rex's runtime records after one reconcile pass.
 #[derive(Debug, Default)]
 struct Records {
     placements: BTreeMap<String, Placement>,
@@ -470,8 +394,6 @@ struct Executor<'a> {
 
 impl Executor<'_> {
     fn launch_argv(&self) -> Vec<String> {
-        // Rex terminals don't inherit the server address, and the sidebar
-        // must reach this server and pick the Rex backend.
         vec![
             "/usr/bin/env".to_string(),
             "WORKMUX_BACKEND=rex".to_string(),
@@ -512,7 +434,6 @@ impl Executor<'_> {
             applied_ratio: ratio,
             applied_window_cells: view.window_cells,
             membership,
-            // The app may rebalance the new split once it shows the window.
             tracking: Tracking::Settling,
             stale_sizes: size_stamps(window),
         })
@@ -521,7 +442,6 @@ impl Executor<'_> {
     fn close(&self, window: &RexSidebarWindow, block_id: &str) -> Result<()> {
         match self.rex.close_block(&window.session_id, block_id, true) {
             Err(error) if error.is::<LastBlockRefused>() => {
-                // The content closed under us; the sidebar quits by itself.
                 tracing::debug!(block_id, "sidebar is the last block, leaving it");
                 Ok(())
             }
@@ -546,7 +466,6 @@ impl Executor<'_> {
     }
 }
 
-/// Bring every window in line with the scope. Callers hold the layout lock.
 pub(super) fn reconcile(rex: &RexHost, obs: &RexSidebarObservation) -> Result<()> {
     let instance_id = rex.instance_id();
     let state = session_state::read(instance_id)?;
@@ -639,9 +558,6 @@ pub(super) fn reconcile(rex: &RexHost, obs: &RexSidebarObservation) -> Result<()
     Ok(())
 }
 
-/// Whether the state's runtime records describe this server run. Rex
-/// reuses block and window IDs after a restart, so records from an earlier
-/// run would claim blocks the daemon never placed.
 fn same_boot(state: &SidebarSessionState, obs: &RexSidebarObservation) -> bool {
     obs.boot_id.is_some() && state.boot_id == obs.boot_id
 }
@@ -685,8 +601,6 @@ fn resize_placed(
         }
         SizeDecision::Persist(cells) => {
             tracing::info!(cells, "Rex sidebar resized by the user");
-            // The border stays where the user put it even when the size
-            // cannot be saved for other sidebars.
             if let Err(error) = super::save_extent(sizing.position, cells) {
                 tracing::warn!(%error, "failed to save the Rex sidebar size");
             }
@@ -697,8 +611,6 @@ fn resize_placed(
     next(placement, &measure, decision, applied)
 }
 
-/// Observe the server and reconcile under the layout lock, waiting for a
-/// daemon pass in progress to finish.
 pub(super) fn sync(rex: &RexHost) -> Result<RexSidebarObservation> {
     let _lock = session_state::lock_layout(rex.instance_id())?;
     let obs = rex.backend().sidebar_observation()?;
@@ -706,7 +618,6 @@ pub(super) fn sync(rex: &RexHost) -> Result<RexSidebarObservation> {
     Ok(obs)
 }
 
-/// The window holding the Rex block this process runs in.
 pub(super) fn current_window(obs: &RexSidebarObservation) -> Option<&RexSidebarWindow> {
     let block = RexBackend::current_block_id()?;
     obs.windows
@@ -714,15 +625,12 @@ pub(super) fn current_window(obs: &RexSidebarObservation) -> Option<&RexSidebarW
         .find(|w| w.blocks.iter().any(|b| b.block_id == block))
 }
 
-/// The session holding `$REX_BLOCK`: read from the observation when the block
-/// is in a window, falling back to `target.resolve` for detached blocks.
 pub(super) fn current_session_id(obs: &RexSidebarObservation) -> Option<String> {
     current_window(obs)
         .map(|w| w.session_id.clone())
         .or_else(RexBackend::block_session_id)
 }
 
-/// Whether the current window shows a workmux sidebar.
 pub(super) fn current_window_has_sidebar(
     obs: &RexSidebarObservation,
     state: &SidebarSessionState,
@@ -741,7 +649,6 @@ pub(super) fn current_window_has_sidebar(
     })
 }
 
-/// Forget dismissals in these sessions, or in all of them.
 pub(super) fn clear_dismissals(
     state: &mut SidebarSessionState,
     obs: &RexSidebarObservation,
@@ -757,7 +664,6 @@ pub(super) fn clear_dismissals(
     }
 }
 
-/// Whether the sidebar block is the only tiled block left in its window.
 pub(super) fn sidebar_is_only_pane(rex: &RexHost, window_id: &str, pane_id: &str) -> bool {
     rex.backend().sidebar_observation().is_ok_and(|obs| {
         obs.windows
@@ -812,8 +718,6 @@ mod tests {
         }
     }
 
-    /// Run observations through `size_decision` and `next`, returning each
-    /// decision. Every resize succeeds and moves the border.
     fn run(
         placed: &mut Placement,
         target: f64,
@@ -935,7 +839,6 @@ mod tests {
 
     #[test]
     fn size_rebalance_of_a_new_sidebar_is_not_a_drag() {
-        // The app splits a sidebar placed in the window it shows evenly.
         let mut p = placement("block:s");
         p.tracking = Tracking::Settling;
         assert_eq!(
@@ -1003,7 +906,6 @@ mod tests {
 
     #[test]
     fn size_drag_is_not_a_window_resize_when_the_extent_shifts() {
-        // Block padding makes the measured extent move with the ratio.
         let mut p = placement("block:s");
         assert_eq!(
             size_decision(&p, &measure(1, 0.2, Some(196)), 0.125, false),
@@ -1041,8 +943,6 @@ mod tests {
 
     #[test]
     fn sequence_a_new_sidebar_is_rebalanced_then_held() {
-        // Placed before any client showed the window, then the app splits
-        // the row evenly when it shows it.
         let mut p = placement("block:s");
         p.applied_window_cells = None;
         p.tracking = Tracking::Settling;
@@ -1090,7 +990,6 @@ mod tests {
             ]
         );
         assert_eq!((p.applied_ratio, p.tracking), (0.2, Tracking::Stable));
-        // Once persisted, the target is the dragged extent.
         assert_eq!(
             run(&mut p, 0.2, false, &[measure(1, 0.2, Some(200))]),
             [SizeDecision::Keep]
@@ -1105,9 +1004,7 @@ mod tests {
             0.125,
             false,
             &[
-                // A block joins; the ratio holds for now.
                 measure(2, 0.125, Some(200)),
-                // The app rebalances the row: not a drag.
                 measure(2, 1.0 / 3.0, Some(200)),
                 measure(2, 0.125, Some(200)),
             ],
@@ -1274,8 +1171,6 @@ mod tests {
 
         #[test]
         fn sizes_from_before_a_resize_do_not_measure_the_window() {
-            // A hidden window resized from 25 to 50 columns of 200 keeps
-            // reporting the old sizes against the new layout.
             let mut sidebar = block("block:s", SIDEBAR_LABEL, Some("workmux"));
             sidebar.size = shown(25, "t1");
             let mut content = block("block:c", "shell", Some("zsh"));
@@ -1296,7 +1191,6 @@ mod tests {
             );
             assert_eq!(decision, SizeDecision::Wait);
 
-            // Once a client shows the window, the sidebar's new size counts.
             w.blocks[0].size = shown(50, "t2");
             let v = window_view(&w, SidebarPosition::Left, "workmux", Some(&p));
             assert_eq!(v.window_cells, Some(200));

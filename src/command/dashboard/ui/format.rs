@@ -1,10 +1,7 @@
-//! Formatting helpers for dashboard UI rendering.
-
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Row};
 
-/// Truncate a string to max_len characters, appending ellipsis if truncated.
 pub fn truncate(s: &str, max_len: usize) -> String {
     if s.chars().count() > max_len {
         s.chars().take(max_len - 1).collect::<String>() + "…"
@@ -26,11 +23,8 @@ use super::super::ansi;
 use super::super::spinner::SPINNER_FRAMES;
 use super::theme::ThemePalette;
 
-/// Spacing mode for agent status icon rendering.
 pub enum AgentStatusFormat {
-    /// Table cell: trailing space after each icon, spinner padded with spaces.
     TableCell,
-    /// Detail line: single space separators between present statuses only.
     DetailLine,
 }
 
@@ -66,7 +60,6 @@ fn count_agent_statuses(summary: &AgentStatusSummary) -> AgentStatusCounts {
     }
 }
 
-/// Format agent status icons for dashboard table cells and detail lines.
 pub fn format_agent_status_summary(
     summary: Option<&AgentStatusSummary>,
     icons: &StatusIcons,
@@ -150,8 +143,6 @@ pub fn format_agent_status_summary(
     parts
 }
 
-/// Add diff icon and uncommitted (+N/-N) spans. Caller is responsible for
-/// the leading separator if needed.
 fn add_uncommitted_spans(
     spans: &mut Vec<(String, Style)>,
     status: &GitStatus,
@@ -176,9 +167,6 @@ fn add_uncommitted_spans(
     }
 }
 
-/// Format git status for the Git column: base branch, diff stats, then indicators
-/// Format: "→branch +N -M 󰏫 +X -Y 󰀪 ↑A ↓B"
-/// When there are uncommitted changes that differ from total, branch totals are dimmed
 pub fn format_git_status(
     status: Option<&GitStatus>,
     spinner_frame: u8,
@@ -191,11 +179,9 @@ pub fn format_git_status(
         let has_uncommitted =
             status.uncommitted_added > 0 || status.uncommitted_removed > 0 || status.is_dirty;
 
-        // Check if uncommitted equals total (all changes are uncommitted, nothing committed yet)
         let all_uncommitted = status.uncommitted_added == status.lines_added
             && status.uncommitted_removed == status.lines_removed;
 
-        // Rebase indicator (shown first, before everything else)
         if status.is_rebasing {
             spans.push((
                 icons.rebase.to_string(),
@@ -203,7 +189,6 @@ pub fn format_git_status(
             ));
         }
 
-        // Base branch (dimmed) - only show if not default (main/master)
         if !status.base_branch.is_empty()
             && status.base_branch != "main"
             && status.base_branch != "master"
@@ -214,18 +199,12 @@ pub fn format_git_status(
             ));
         }
 
-        // Always dim branch totals (historical), always bright uncommitted (active work)
-        // - Clean: dim branch totals only
-        // - All uncommitted: icon + bright uncommitted only
-        // - Mixed: dim branch totals + icon + bright uncommitted
         if has_uncommitted && all_uncommitted {
-            // All changes are uncommitted - show icon + bright numbers only
             if !spans.is_empty() {
                 spans.push((" ".to_string(), Style::default()));
             }
             add_uncommitted_spans(&mut spans, status, &icons, palette);
         } else {
-            // Either clean or mixed - show dim branch totals
             if status.lines_added > 0 {
                 if !spans.is_empty() {
                     spans.push((" ".to_string(), Style::default()));
@@ -249,7 +228,6 @@ pub fn format_git_status(
                 ));
             }
 
-            // If there are uncommitted changes, show icon + bright uncommitted
             if has_uncommitted {
                 if !spans.is_empty() {
                     spans.push((" ".to_string(), Style::default()));
@@ -258,7 +236,6 @@ pub fn format_git_status(
             }
         }
 
-        // Conflict indicator
         if status.has_conflict {
             if !spans.is_empty() {
                 spans.push((" ".to_string(), Style::default()));
@@ -269,7 +246,6 @@ pub fn format_git_status(
             ));
         }
 
-        // Ahead/behind upstream
         if status.ahead > 0 {
             if !spans.is_empty() {
                 spans.push((" ".to_string(), Style::default()));
@@ -295,13 +271,11 @@ pub fn format_git_status(
             spans
         }
     } else {
-        // No status yet - show spinner
         let frame = SPINNER_FRAMES[spinner_frame as usize % SPINNER_FRAMES.len()];
         vec![(frame.to_string(), Style::default().fg(palette.dimmed))]
     }
 }
 
-/// Format the issues GitHub reports as closed by a pull request.
 pub fn format_pr_issues(pr: Option<&PrSummary>) -> String {
     let Some(pr) = pr else {
         return String::new();
@@ -328,7 +302,6 @@ pub fn format_pr_issues(pr: Option<&PrSummary>) -> String {
         .join(" ")
 }
 
-/// Format GitHub PR and check status as styled spans for dashboard display
 pub fn format_pr_status(
     pr: Option<&PrSummary>,
     checks: Option<&CheckSummary>,
@@ -350,10 +323,6 @@ pub fn format_pr_status(
     )
 }
 
-/// Returns minimal PR detail spans for the preview title.
-/// - Pending: "◷ 12m" (dimmed)
-/// - Failure: "× lint-check" (danger color)
-/// - Success/None: empty
 pub fn format_pr_details(
     pr: &PrSummary,
     spinner_frame: u8,
@@ -362,7 +331,6 @@ pub fn format_pr_details(
     shared_format_pr_details(pr, spinner_frame, palette)
 }
 
-/// Shared git/PR fetch state for resource table headers.
 pub(crate) struct ResourceHeaderState<'a> {
     pub palette: &'a ThemePalette,
     pub spinner_frame: u8,
@@ -370,17 +338,12 @@ pub(crate) struct ResourceHeaderState<'a> {
     pub pr_fetching: bool,
 }
 
-/// A header cell of an agent or worktree resource table.
 pub(crate) enum ResourceHeaderCell {
-    /// Plain label with no fetch state.
     Plain(&'static str),
-    /// `Git` label, spinning while git data is being fetched.
     Git,
-    /// `PR` label, spinning while GitHub data is being fetched.
     Pr,
 }
 
-/// Build the header row for agent and worktree resource tables.
 pub(crate) fn resource_table_header(
     state: ResourceHeaderState<'_>,
     columns: &[ResourceHeaderCell],
@@ -405,7 +368,6 @@ pub(crate) fn resource_table_header(
     Row::new(header_cells.collect::<Vec<_>>()).height(1)
 }
 
-/// Bordered panel block with dashboard header styling.
 pub(crate) fn panel_block(
     title: impl Into<Line<'static>>,
     palette: &ThemePalette,
@@ -420,7 +382,6 @@ pub(crate) fn panel_block(
         .border_style(border_style)
 }
 
-/// Build a column header with optional spinner when data is being fetched.
 pub fn build_column_header(
     name: &str,
     is_fetching: bool,
@@ -444,7 +405,6 @@ pub fn build_column_header(
     }
 }
 
-/// Convert vec of (string, style) pairs into a ratatui Line for table cell rendering.
 pub fn spans_to_line(spans: Vec<(String, Style)>) -> Line<'static> {
     Line::from(
         spans
@@ -454,7 +414,6 @@ pub fn spans_to_line(spans: Vec<(String, Style)>) -> Line<'static> {
     )
 }
 
-/// Calculate column width from string items with min/max clamping.
 pub fn calc_column_width(items: &[String], min: usize, max: usize, padding: usize) -> u16 {
     items
         .iter()
@@ -465,7 +424,6 @@ pub fn calc_column_width(items: &[String], min: usize, max: usize, padding: usiz
         .saturating_add(padding) as u16
 }
 
-/// Color elapsed time by age without using the destructive-action color.
 pub(crate) fn elapsed_time_style(secs: Option<u64>, palette: &ThemePalette) -> Style {
     match secs {
         None => Style::default().fg(palette.dimmed),
@@ -477,7 +435,6 @@ pub(crate) fn elapsed_time_style(secs: Option<u64>, palette: &ThemePalette) -> S
     }
 }
 
-/// Render zero-valued clock units with less emphasis than active units.
 pub(crate) fn elapsed_time_line(
     duration: String,
     secs: Option<u64>,
@@ -507,7 +464,6 @@ pub(crate) fn elapsed_time_line(
     ])
 }
 
-/// Create a style for a table row based on whether it's the current or main worktree.
 pub fn make_row_style(is_current: bool, is_main: bool, palette: &ThemePalette) -> Style {
     if is_current {
         Style::default().fg(palette.current_worktree_fg)

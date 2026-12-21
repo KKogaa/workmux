@@ -1,17 +1,12 @@
-//! Error handling for the sandbox TCP accept loops.
-
 use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 use tracing::warn;
 
-/// Delay before calling `accept()` again after a transient error.
 const RETRY_DELAY: Duration = Duration::from_millis(100);
 
-/// Minimum interval between repeated accept error warnings.
 const WARN_INTERVAL: Duration = Duration::from_secs(10);
 
-/// Tracks `accept()` failures for one listener.
 pub(crate) struct AcceptErrors {
     listener: &'static str,
     last_warned: Option<Instant>,
@@ -27,10 +22,6 @@ impl AcceptErrors {
         }
     }
 
-    /// Log an accept error and wait before the next attempt.
-    ///
-    /// Returns `false` when the listener is unusable and the accept loop
-    /// should stop. Transient errors such as `EMFILE` return `true`.
     pub(crate) fn backoff(&mut self, error: &io::Error) -> bool {
         if is_fatal(error) {
             warn!(listener = self.listener, %error, "accept failed, shutting down");
@@ -59,7 +50,6 @@ impl AcceptErrors {
     }
 }
 
-/// Whether an `accept()` error means the listening socket itself is broken.
 fn is_fatal(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error(),

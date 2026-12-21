@@ -42,26 +42,19 @@ impl PrDetails {
     }
 }
 
-/// Aggregated status of PR checks
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum CheckState {
-    /// All checks passed
     Success,
-    /// Some checks failed (passed/total)
     Failure { passed: u32, total: u32 },
-    /// Checks still running (passed/total)
     Pending { passed: u32, total: u32 },
 }
 
-/// An issue GitHub reports as closed by a pull request.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ClosingIssue {
     pub number: u32,
-    /// Repository name with owner, for example `raine/workmux`.
     pub repository: String,
 }
 
-/// Summary of a PR found by head ref search
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PrSummary {
     pub number: u32,
@@ -69,35 +62,26 @@ pub struct PrSummary {
     pub state: String,
     #[serde(rename = "isDraft")]
     pub is_draft: bool,
-    /// Aggregated check status (None if no checks configured)
     #[serde(default)]
     pub checks: Option<CheckState>,
-    /// Check timing and name metadata
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_meta: Option<CheckMeta>,
-    /// PR URL for opening in browser
     #[serde(default)]
     pub url: Option<String>,
-    /// Issues GitHub reports as closed by this pull request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closing_issues: Vec<ClosingIssue>,
 }
 
-/// Metadata about PR checks (timing, names) separate from aggregated state
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct CheckMeta {
-    /// Earliest start time among pending/running checks (Unix timestamp).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<u64>,
-    /// Pre-computed total duration in seconds for completed check runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_secs: Option<u64>,
-    /// Name of the first failing check, if any
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failing_name: Option<String>,
 }
 
-/// Aggregated checks for a GitHub commit.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CheckSummary {
     pub state: CheckState,
@@ -111,27 +95,23 @@ impl CheckSummary {
     }
 }
 
-/// GitHub state associated with a branch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BranchSummary {
     pub pr: Option<PrSummary>,
     pub checks: Option<CheckSummary>,
 }
 
-/// One local repository's branches requested by the sidebar GitHub worker.
 pub struct BranchQueryRequest {
     pub repo_key: PathBuf,
     pub repo_root: PathBuf,
     pub branches: Vec<String>,
 }
 
-/// Fresh branch results, plus the complete active branch set for cache merging.
 pub struct BranchQueryOutcome {
     pub requested: HashSet<String>,
     pub answered: HashMap<String, BranchSummary>,
 }
 
-/// Handles both CheckRun (status/conclusion) and StatusContext (state) from GitHub API
 #[derive(Debug, Deserialize)]
 struct CheckRollupItem {
     #[serde(alias = "state")]
@@ -143,9 +123,7 @@ struct CheckRollupItem {
     started_at: Option<String>,
 }
 
-/// Parse a GitHub ISO 8601 UTC timestamp (e.g., "2026-03-24T14:02:00Z") to Unix seconds.
 fn parse_github_timestamp(s: &str) -> Option<u64> {
-    // GitHub always returns UTC timestamps in format: YYYY-MM-DDTHH:MM:SSZ
     let s = s.trim();
     if s.len() < 20 || !s.ends_with('Z') {
         return None;
@@ -165,8 +143,6 @@ fn parse_github_timestamp(s: &str) -> Option<u64> {
         return None;
     }
 
-    // Days from year 0 to Unix epoch (1970-01-01)
-    // Using a simplified days-since-epoch calculation
     let mut days: u64 = 0;
     for y in 1970..year {
         days += if is_leap_year(y) { 366 } else { 365 };
@@ -187,7 +163,6 @@ fn is_leap_year(y: u64) -> bool {
     (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400)
 }
 
-/// Aggregate check results into a single CheckState with optional metadata
 fn aggregate_checks(checks: &[CheckRollupItem]) -> (Option<CheckState>, Option<CheckMeta>) {
     if checks.is_empty() {
         return (None, None);
@@ -207,16 +182,13 @@ fn aggregate_checks(checks: &[CheckRollupItem]) -> (Option<CheckState>, Option<C
         let conclusion = check.conclusion.as_deref().unwrap_or("");
         let ts = check.started_at.as_deref().and_then(parse_github_timestamp);
 
-        // Track global start time range
         if let Some(t) = ts {
             earliest_any_start = Some(earliest_any_start.map_or(t, |prev: u64| prev.min(t)));
             latest_any_start = Some(latest_any_start.map_or(t, |prev: u64| prev.max(t)));
         }
 
         match (status, conclusion) {
-            // Success states
             (_, "SUCCESS") | ("SUCCESS", _) => passed += 1,
-            // Failure states (expanded to catch all failure-like conclusions)
             (_, "FAILURE" | "CANCELLED" | "TIMED_OUT" | "STARTUP_FAILURE" | "ACTION_REQUIRED")
             | ("FAILURE" | "ERROR", _) => {
                 failed += 1;
@@ -224,9 +196,7 @@ fn aggregate_checks(checks: &[CheckRollupItem]) -> (Option<CheckState>, Option<C
                     failing_name = check.name.clone();
                 }
             }
-            // Neutral/skipped - track but don't count toward active total
             (_, "NEUTRAL" | "SKIPPED") => skipped += 1,
-            // Pending states (expanded)
             ("IN_PROGRESS" | "QUEUED" | "PENDING" | "REQUESTED" | "WAITING", _) => {
                 pending += 1;
                 if let Some(t) = ts {
@@ -240,7 +210,6 @@ fn aggregate_checks(checks: &[CheckRollupItem]) -> (Option<CheckState>, Option<C
 
     let total = passed + failed + pending;
 
-    // If no active checks but some were skipped, treat as success (GitHub behavior)
     if total == 0 {
         return if skipped > 0 {
             (Some(CheckState::Success), None)
@@ -257,9 +226,7 @@ fn aggregate_checks(checks: &[CheckRollupItem]) -> (Option<CheckState>, Option<C
         CheckState::Success
     };
 
-    // Build metadata
     let meta = if pending > 0 {
-        // Use earliest pending start, fall back to earliest any start
         let started = earliest_pending_start.or(earliest_any_start);
         if started.is_some() || failing_name.is_some() {
             Some(CheckMeta {
@@ -271,7 +238,6 @@ fn aggregate_checks(checks: &[CheckRollupItem]) -> (Option<CheckState>, Option<C
             None
         }
     } else if failed > 0 {
-        // For failures, compute duration if we know when checks started
         let duration_secs = match (earliest_any_start, current_unix_timestamp()) {
             (Some(start), Some(now)) => Some(now.saturating_sub(start)),
             _ => None,
@@ -297,7 +263,6 @@ fn summarize_checks(checks: &[CheckRollupItem]) -> Option<CheckSummary> {
     state.map(|state| CheckSummary { state, meta })
 }
 
-/// Get current Unix timestamp in seconds
 fn current_unix_timestamp() -> Option<u64> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -305,7 +270,6 @@ fn current_unix_timestamp() -> Option<u64> {
         .map(|d| d.as_secs())
 }
 
-/// Internal struct for parsing PR list results with owner info
 #[derive(Debug, Deserialize)]
 struct PrListResult {
     pub number: u32,
@@ -319,11 +283,7 @@ struct PrListResult {
     pub url: Option<String>,
 }
 
-/// Find a PR by its head ref (e.g., "owner:branch" format).
-/// Returns None if no PR is found, or the first matching PR if found.
 pub fn find_pr_by_head_ref(owner: &str, branch: &str) -> Result<Option<PrSummary>> {
-    // gh pr list --head only matches branch name, not owner:branch format
-    // So we query by branch and filter by owner in the results
     let output = Command::new("gh")
         .args([
             "pr",
@@ -331,11 +291,11 @@ pub fn find_pr_by_head_ref(owner: &str, branch: &str) -> Result<Option<PrSummary
             "--head",
             branch,
             "--state",
-            "all", // Include closed/merged PRs
+            "all",
             "--json",
             "number,title,state,isDraft,headRepositoryOwner,url",
             "--limit",
-            "50", // Get enough results to handle common branch names
+            "50",
         ])
         .output();
 
@@ -361,11 +321,9 @@ pub fn find_pr_by_head_ref(owner: &str, branch: &str) -> Result<Option<PrSummary
 
     let json_str = String::from_utf8(output.stdout).context("gh output is not valid UTF-8")?;
 
-    // gh pr list returns an array
     let prs: Vec<PrListResult> =
         serde_json::from_str(&json_str).context("Failed to parse gh JSON output")?;
 
-    // Find the PR from the specified owner (case-insensitive, as GitHub usernames are case-insensitive)
     let matching_pr = prs
         .into_iter()
         .find(|pr| pr.head_repository_owner.login.eq_ignore_ascii_case(owner));
@@ -382,7 +340,6 @@ pub fn find_pr_by_head_ref(owner: &str, branch: &str) -> Result<Option<PrSummary
     }))
 }
 
-/// An open PR entry for display in the add-worktree modal.
 pub struct PrListEntry {
     pub number: u32,
     pub title: String,
@@ -391,7 +348,6 @@ pub struct PrListEntry {
     pub is_draft: bool,
 }
 
-/// List open PRs for a repository using the GitHub CLI.
 pub fn list_open_prs(repo_root: &Path) -> Result<Vec<PrListEntry>> {
     #[derive(Deserialize)]
     struct RawPr {
@@ -446,15 +402,11 @@ pub fn list_open_prs(repo_root: &Path) -> Result<Vec<PrListEntry>> {
         .collect())
 }
 
-/// Fetches pull request details using the GitHub CLI
 pub fn get_pr_details(pr_number: u32) -> Result<PrDetails> {
     get_pr_details_in(None, pr_number)
 }
 
-/// Fetches pull request details using the GitHub CLI in a specific repository path
 pub fn get_pr_details_in(repo_root: Option<&Path>, pr_number: u32) -> Result<PrDetails> {
-    // Fetch PR details using gh CLI
-    // Note: We don't pre-check with 'which' because it doesn't respect test PATH modifications
     let mut command = Command::new("gh");
     if let Some(path) = repo_root {
         command.current_dir(path);
@@ -560,7 +512,6 @@ impl From<RawClosingIssue> for ClosingIssue {
     }
 }
 
-/// Internal struct for parsing batch PR list results
 #[derive(Debug, Deserialize)]
 struct PrBatchItem {
     number: u32,
@@ -577,7 +528,6 @@ struct PrBatchItem {
     closing_issues: Vec<RawClosingIssue>,
 }
 
-/// Fetch all PRs for the repository containing `repo_root`.
 pub fn list_prs_in(repo_root: Option<&Path>) -> Result<HashMap<String, PrSummary>> {
     let args = ["pr", "list", "--state", "all", "--limit", "200"];
     let output = run_pr_list(repo_root, &args, PR_LIST_FIELDS_WITH_CHECKS);
@@ -631,8 +581,6 @@ pub fn list_prs_in(repo_root: Option<&Path>) -> Result<HashMap<String, PrSummary
     Ok(pr_map)
 }
 
-/// Fetch GitHub state for specific branches using a single GraphQL query.
-/// Falls back to per-branch PR calls if GraphQL fails.
 pub fn list_branch_summaries(
     repo_root: &Path,
     branches: &[String],
@@ -795,8 +743,6 @@ impl GraphqlCheckNode {
     }
 }
 
-/// Repository context resolved by `gh`, matching its own repo detection logic
-/// (respects `gh repo set-default`, fork conventions, GHES hosts).
 #[derive(Debug, Deserialize)]
 struct RepoContext {
     name: String,
@@ -814,9 +760,6 @@ fn repo_context_cache_key(repo_root: &Path) -> PathBuf {
         .unwrap_or_else(|| repo_root.to_path_buf())
 }
 
-/// Get the repo owner, name, and API hostname using `gh repo view`.
-/// This delegates repo resolution to `gh` so it works correctly with forks,
-/// `gh repo set-default`, and GitHub Enterprise.
 fn get_repo_context(repo_root: &Path) -> Result<ResolvedRepoContext> {
     let cache_key = repo_context_cache_key(repo_root);
     let cache = REPO_CONTEXT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -840,7 +783,6 @@ fn get_repo_context(repo_root: &Path) -> Result<ResolvedRepoContext> {
     let ctx: RepoContext =
         serde_json::from_slice(&output.stdout).context("Failed to parse gh repo view output")?;
 
-    // Extract hostname from the repo URL for GHES support
     let hostname = ctx
         .url
         .strip_prefix("https://")
@@ -886,7 +828,6 @@ struct GraphqlCommandResponse {
     response: BatchGraphqlResponse,
 }
 
-/// Fetch sidebar GitHub state with one bounded GraphQL query per hostname chunk.
 pub fn list_branch_summaries_batch(
     requests: Vec<BranchQueryRequest>,
 ) -> HashMap<PathBuf, BranchQueryOutcome> {
@@ -1215,7 +1156,6 @@ fn parse_branch_summary_values(
     Ok(BranchSummary { pr, checks })
 }
 
-/// Fetch branch and PR status for multiple branches in one GraphQL API call.
 fn list_branch_summaries_graphql(
     repo_root: &Path,
     branches: &[String],
@@ -1261,7 +1201,6 @@ fn list_branch_summaries_graphql(
     Ok(summaries)
 }
 
-/// Fallback: fetch PR status one branch at a time using REST-style gh pr list.
 fn list_prs_for_branches_rest(
     repo_root: &Path,
     branches: &[String],
@@ -1309,14 +1248,12 @@ fn list_prs_for_branches_rest(
     Ok(map)
 }
 
-/// Get the path to the PR status cache file
 fn get_pr_cache_path() -> Result<PathBuf> {
     let cache_dir = crate::xdg::cache_dir()?;
     std::fs::create_dir_all(&cache_dir)?;
     Ok(cache_dir.join("pr_status_cache.json"))
 }
 
-/// Load the PR status cache from disk
 pub fn load_pr_cache() -> HashMap<PathBuf, HashMap<String, PrSummary>> {
     if let Ok(path) = get_pr_cache_path()
         && path.exists()
@@ -1327,7 +1264,6 @@ pub fn load_pr_cache() -> HashMap<PathBuf, HashMap<String, PrSummary>> {
     HashMap::new()
 }
 
-/// Save the PR status cache to disk
 pub fn save_pr_cache(statuses: &HashMap<PathBuf, HashMap<String, PrSummary>>) {
     let Ok(path) = get_pr_cache_path() else {
         return;
@@ -1487,7 +1423,6 @@ mod tests {
 
     #[test]
     fn aggregate_checks_status_context_success() {
-        // StatusContext uses "state" field (aliased to status) with values like SUCCESS
         let checks = vec![check_item(Some("SUCCESS"), None)];
         assert_eq!(aggregate_checks(&checks).0, Some(CheckState::Success));
     }
@@ -1532,7 +1467,6 @@ mod tests {
             check_item(Some("COMPLETED"), Some("SKIPPED")),
             check_item(Some("IN_PROGRESS"), None),
         ];
-        // Only SUCCESS and IN_PROGRESS count toward total (2), not SKIPPED
         assert_eq!(
             aggregate_checks(&checks).0,
             Some(CheckState::Pending {
@@ -1568,11 +1502,10 @@ mod tests {
 
     #[test]
     fn aggregate_checks_mixed_check_types() {
-        // Mix of CheckRun (status/conclusion) and StatusContext (state only)
         let checks = vec![
-            check_item(Some("COMPLETED"), Some("SUCCESS")), // CheckRun success
-            check_item(Some("IN_PROGRESS"), None),          // CheckRun pending
-            check_item(Some("SUCCESS"), None),              // StatusContext success
+            check_item(Some("COMPLETED"), Some("SUCCESS")),
+            check_item(Some("IN_PROGRESS"), None),
+            check_item(Some("SUCCESS"), None),
         ];
         assert_eq!(
             aggregate_checks(&checks).0,
@@ -1894,7 +1827,6 @@ mod tests {
             parse_github_timestamp("2026-03-24T14:02:00Z"),
             Some(1774360920)
         );
-        // Unix epoch
         assert_eq!(parse_github_timestamp("1970-01-01T00:00:00Z"), Some(0));
     }
 
@@ -2220,7 +2152,6 @@ mod tests {
         ];
         let (_state, meta) = aggregate_checks(&checks);
         let meta = meta.unwrap();
-        // started_at should be the pending check's time (2026-03-24T14:05:00Z)
         assert_eq!(meta.started_at, Some(1774361100));
     }
 }

@@ -1,15 +1,3 @@
-//! Folder-trust dialogs for node worktrees.
-//!
-//! Claude and Codex ask whether to trust a folder the first time they start
-//! there, even with permission checks skipped, and wait for an answer nobody
-//! is there to give.
-//!
-//! - Claude trusts a folder when its config marks that folder or a parent as
-//!   accepted, so one entry for `<root>/projects` covers every worktree the
-//!   node creates.
-//! - Codex looks up only the working directory and the main repository a
-//!   worktree belongs to, so each project's node repository gets an entry.
-
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -23,9 +11,6 @@ use crate::config::{AgentEnvValue, Config, RemoteIsolation};
 const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 const CODEX_HOME_ENV: &str = "CODEX_HOME";
 
-/// Make sure the config the workspace's agent reads trusts the node's
-/// worktrees, for agents that ask. A failure is reported and leaves the
-/// file alone; the agent then shows the dialog.
 pub fn ensure_for_execution(root: &NodeRoot, workspace: &Workspace, config: &Config) {
     let result = match workspace.agent_kind(config) {
         Some("claude") => ensure_claude(root, workspace, config),
@@ -53,8 +38,6 @@ fn ensure_claude(root: &NodeRoot, workspace: &Workspace, config: &Config) -> Res
     ensure_trusted(&path, &with_canonical(&root.path.join("projects")), seed)
 }
 
-/// Codex's `config.toml` in the codex home the agent uses: the one mounted
-/// into the container, or the host's.
 fn ensure_codex(root: &NodeRoot, workspace: &Workspace, config: &Config) -> Result<()> {
     let home = match workspace.isolation {
         RemoteIsolation::Container => config.sandbox.resolved_agent_config_dir("codex"),
@@ -71,7 +54,6 @@ fn ensure_codex(root: &NodeRoot, workspace: &Workspace, config: &Config) -> Resu
     )
 }
 
-/// `path` as given and, when it differs, with symlinks resolved.
 fn with_canonical(path: &Path) -> Vec<String> {
     let mut dirs = vec![path.to_string_lossy().into_owned()];
     if let Ok(canonical) = path.canonicalize() {
@@ -83,10 +65,6 @@ fn with_canonical(path: &Path) -> Vec<String> {
     dirs
 }
 
-/// `name` in the environment of the workspace's agent on the node host:
-/// from the agent's `env` (which the command line sets last), its inline
-/// assignments, the workspace's secrets, the login environment or this
-/// process. An `env` entry taken `from_env` reads that variable instead.
 fn host_env(
     root: &NodeRoot,
     workspace: &Workspace,
@@ -130,9 +108,6 @@ fn host_env(
         .filter(|dir| !dir.is_empty())
 }
 
-/// The agent's directory on the node host: `name` from its environment
-/// (unquoted, with `~/` expanded, relative to the agent's working
-/// directory), else `default` under the home directory.
 fn host_dir(
     root: &NodeRoot,
     workspace: &Workspace,
@@ -152,11 +127,6 @@ fn host_dir(
     })
 }
 
-/// Mark each of `dirs` as trusted in the Claude config at `path`. Reads
-/// first and writes only when an entry is missing, keeping every other key.
-/// The file is rewritten in place, so a bind mount of it keeps seeing the
-/// new contents. A missing file starts from `seed`; an empty one from `{}`.
-/// A file that is not a JSON object is left untouched.
 pub fn ensure_trusted(path: &Path, dirs: &[String], seed: &str) -> Result<()> {
     let existed = path.exists();
     edit_locked(path, |text| {
@@ -184,12 +154,6 @@ pub fn ensure_trusted(path: &Path, dirs: &[String], seed: &str) -> Result<()> {
     })
 }
 
-/// Give each of `dirs` `trust_level = "trusted"` under `[projects]` in the
-/// Codex config at `path`, unless it already has a trust level (an
-/// explicit "untrusted" stays). Reads first and writes only when something
-/// is missing, keeping the rest of the file as written. A missing or empty
-/// file starts empty; a file that is not valid TOML, or whose `projects`
-/// has an unexpected shape, is left untouched.
 pub fn ensure_codex_trusted(path: &Path, dirs: &[String]) -> Result<()> {
     edit_locked(path, |text| {
         let mut document: toml_edit::DocumentMut = text
@@ -205,9 +169,6 @@ pub fn ensure_codex_trusted(path: &Path, dirs: &[String]) -> Result<()> {
     })
 }
 
-/// Read `path` under the lock, and write back what `edit` returns, if
-/// anything. The file is rewritten in place, so a bind mount of it keeps
-/// seeing the new contents.
 fn edit_locked(path: &Path, edit: impl FnOnce(&str) -> Result<Option<String>>) -> Result<()> {
     let mut file = open_locked(path)?;
     let mut text = String::new();
@@ -224,8 +185,6 @@ fn edit_locked(path: &Path, edit: impl FnOnce(&str) -> Result<Option<String>>) -
     Ok(())
 }
 
-/// Open `path` for reading and writing, creating it private when missing,
-/// and hold an advisory lock so concurrent workmux writers take turns.
 fn open_locked(path: &Path) -> Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(parent) = path.parent() {
@@ -245,8 +204,6 @@ fn open_locked(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-/// Set `projects[dir].hasTrustDialogAccepted` for each of `dirs`; returns
-/// whether anything changed.
 fn mark_trusted(object: &mut Map<String, Value>, dirs: &[String]) -> Result<bool> {
     let projects = object
         .entry("projects")
@@ -268,8 +225,6 @@ fn mark_trusted(object: &mut Map<String, Value>, dirs: &[String]) -> Result<bool
     Ok(changed)
 }
 
-/// Set `projects[dir].trust_level` for each of `dirs` that has none;
-/// returns whether anything changed.
 fn mark_codex_trusted(document: &mut toml_edit::DocumentMut, dirs: &[String]) -> Result<bool> {
     let projects = document.entry("projects").or_insert_with(|| {
         let mut table = toml_edit::Table::new();
@@ -429,7 +384,6 @@ mod tests {
         assert!(text.starts_with(original), "{text}");
         assert_eq!(codex_trust(&path).as_deref(), Some("trusted"));
 
-        // Trusted now: nothing to write.
         ensure_codex_trusted(&path, &codex_dirs()).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }

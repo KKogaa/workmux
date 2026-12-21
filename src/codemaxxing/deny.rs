@@ -123,8 +123,6 @@ pub fn pushes_current_branch(command: &str) -> bool {
     Regex::new(&implicit).is_ok_and(|re| re.is_match(command))
 }
 
-/// The command changes directory or branch, so the hook's own branch says
-/// nothing about where a bare push goes.
 pub fn moves_before_push(command: &str) -> bool {
     Regex::new(
         r"(?:^|[;&|\n(])\s*(?:cd|pushd|git\s+(?:switch|checkout))\s|\bgit\s+(?:-c\s+\S+\s+)*-C\s",

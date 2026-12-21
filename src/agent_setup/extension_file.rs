@@ -1,12 +1,9 @@
-//! Shared extension file lifecycle helpers for agent setup.
-
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::Path;
 
 use super::StatusCheck;
 
-/// Check whether an extension file contains the bundled source.
 pub fn check_installed(path: Option<&Path>, source: &str) -> Result<StatusCheck> {
     let Some(path) = path else {
         return Ok(StatusCheck::NotInstalled);
@@ -24,8 +21,6 @@ pub fn check_installed(path: Option<&Path>, source: &str) -> Result<StatusCheck>
     }
 }
 
-/// Canonicalize the documentation link in the leading extension comment.
-/// Executable code and other comments remain significant for update detection.
 pub(super) fn normalize_documentation_link(source: &str) -> String {
     let Some((header, rest)) = source.split_once("*/") else {
         return source.to_string();
@@ -41,7 +36,6 @@ pub(super) fn normalize_documentation_link(source: &str) -> String {
     format!("{header}*/{rest}")
 }
 
-/// Create parent directories and write an extension source file.
 pub fn install_extension_file(
     path: &Path,
     source: &str,
@@ -56,7 +50,6 @@ pub fn install_extension_file(
     Ok(())
 }
 
-/// Remove an extension file and clean up an empty parent directory.
 pub fn remove_extension_file(path: &Path) -> Result<bool> {
     if !path.exists() {
         return Ok(false);
