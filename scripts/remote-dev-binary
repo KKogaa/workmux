@@ -40,7 +40,6 @@ ssh -- "$host" "mkdir -p $remote_dir"
 # (including the remote target/ build cache) are left alone.
 rsync -az --delete \
   --exclude /target \
-  --exclude /docs/node_modules \
   --exclude /tests/venv \
   --exclude /.git \
   --exclude /history \
