@@ -60,6 +60,9 @@ impl Panel {
         let token = SessionToken::generate()?;
         let listener = server::bind(port)?;
         let port = server::local_port(&listener)?;
+        let event_instance = crate::multiplexer::detect_backend_strict()
+            .ok()
+            .map(|backend| crate::multiplexer::create_backend(backend).instance_id());
         let app = Arc::new(server::App {
             token,
             settings: config.web.clone(),
@@ -67,6 +70,7 @@ impl Panel {
             agents: Box::new(agents::LiveAgents::new(config, state_dir)),
             titles: Box::new(nesting::GhTitles::default()),
             prs: Box::new(pr::GhPrs::default()),
+            event_instance,
         });
         server::spawn(listener, app.clone());
         Ok(Self {
