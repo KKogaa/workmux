@@ -7,15 +7,15 @@ When a pane ends its turn on a usage limit (the `limits.patterns` that put it in
 
 ```yaml
 failover:
-  enabled: true            # default: on for codemaxxing panes, off for the rest
+  enabled: true # default: on for codemaxxing panes, off for the rest
   route_command: fleet-route failover
   route_timeout: 60s
-  max_failovers: 2         # per item; then one ntfy push and a human takes over
-  transcript_messages: 12  # last messages of the old session put in the handoff prompt
+  max_failovers: 2 # per item; then one ntfy push and a human takes over
+  transcript_messages: 12 # last messages of the old session put in the handoff prompt
   transcript_chars: 4000
-  pane_tail_lines: 40      # last report taken from the pane when there is no transcript
-  reason_chars: 500        # usage-limit message passed to the route command
-  route_poll_ms: 200       # how often the route command is checked for completion
+  pane_tail_lines: 40 # last report taken from the pane when there is no transcript
+  reason_chars: 500 # usage-limit message passed to the route command
+  route_poll_ms: 200 # how often the route command is checked for completion
 ```
 
 The status hook starts `workmux failover run --pane <id> --reason <text>` in the background. Nothing polls.
@@ -32,7 +32,7 @@ stdin:
   "event": "failover",
   "kind": "worker",
   "item": "feat-x",
-  "exhausted": {"harness": "claude", "model": "opus"},
+  "exhausted": { "harness": "claude", "model": "opus" },
   "skip": ["claude"],
   "reason": "Usage limit reached for 5 hour",
   "attempt": 1
@@ -44,13 +44,19 @@ stdin:
 stdout:
 
 ```json
-{"candidate": {"harness": "codex", "model": "gpt-5", "effort": "high"}, "resets": []}
+{
+  "candidate": { "harness": "codex", "model": "gpt-5", "effort": "high" },
+  "resets": []
+}
 ```
 
 With every harness out of quota, answer `"candidate": null` and list when each one resets:
 
 ```json
-{"candidate": null, "resets": [{"harness": "claude", "until": "2026-12-21T07:30:00Z"}]}
+{
+  "candidate": null,
+  "resets": [{ "harness": "claude", "until": "2026-12-21T07:30:00Z" }]
+}
 ```
 
 ## What happens
