@@ -1494,6 +1494,10 @@ mod tests {
     }
 
     fn read_until_contains(stream: &mut TcpStream, needle: &str) -> String {
+        read_until_all(stream, &[needle])
+    }
+
+    fn read_until_all(stream: &mut TcpStream, needles: &[&str]) -> String {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 1024];
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -1506,7 +1510,7 @@ mod tests {
                 Ok(n) => {
                     buf.extend_from_slice(&chunk[..n]);
                     let text = String::from_utf8_lossy(&buf);
-                    if text.contains(needle) {
+                    if needles.iter().all(|needle| text.contains(needle)) {
                         return text.into_owned();
                     }
                 }
@@ -1587,14 +1591,19 @@ mod tests {
             serde_json::json!({"status": "working"}),
         ));
 
-        let received = read_until_contains(&mut stream, "event: agent-status\n");
+        let received = read_until_all(
+            &mut stream,
+            &[
+                "event: foreman\n",
+                "event: agent-status\n",
+                ": keepalive\n\n",
+            ],
+        );
         assert!(received.contains("event: foreman\n"), "{received}");
         assert!(received.contains("event: agent-status\n"), "{received}");
         assert!(received.contains("data: {"), "{received}");
         assert!(!received.contains("event: costs-runs\n"), "{received}");
-
-        let heartbeat = read_until_contains(&mut stream, ": keepalive\n\n");
-        assert!(heartbeat.contains(": keepalive\n\n"), "{heartbeat}");
+        assert!(received.contains(": keepalive\n\n"), "{received}");
 
         drop(stream);
         drop(broker);
