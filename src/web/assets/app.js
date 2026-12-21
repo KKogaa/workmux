@@ -731,7 +731,6 @@ const openViewFresh = () => {
   $("reason").hidden = true;
   renderDialog(null);
   $("action-error").textContent = "";
-  // A draft stays with the agent it was written for.
   const pane = paneFromHash();
   if (pane && pane !== state.draftPane) {
     $("prompt").value = "";

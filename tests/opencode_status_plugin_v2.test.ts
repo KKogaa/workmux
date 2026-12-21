@@ -6,8 +6,6 @@ import { join } from 'node:path';
 mock.module('@opencode/plugin/tui', () => ({ Plugin: { define: (definition: unknown) => definition } }));
 
 const { default: plugin } = await import('../resources/opencode/v2/workmux-status/tui');
-// SDK snapshots default to the fixture data; tests can supply an independent
-// client to model server state that has not reached the TUI cache.
 function setup(ctx: any) {
   if (ctx.data && !ctx.client) {
     const session = ctx.data.session;
@@ -363,7 +361,6 @@ test('releases closed tabs after background work finishes', async () => {
     '%123|set-window-status done',
   ]);
 
-  // Closing the tab must not make a later, unrelated turn belong to this pane.
   emit('session.execution.started', { sessionID: 'ours' });
   await Bun.sleep(50);
   expect(await calls()).toHaveLength(5);
@@ -372,7 +369,6 @@ test('releases closed tabs after background work finishes', async () => {
   emit('session.execution.failed', { sessionID: 'ours' });
   await Bun.sleep(50);
   expect(await calls()).toHaveLength(5);
-  // Navigating back to the session explicitly acquires it again.
   tabOpen = true;
   emit('session.execution.started', { sessionID: 'ours' });
   await waitForCalls(6);
@@ -384,7 +380,6 @@ test('releases closed tabs after background work finishes', async () => {
 test('shared tabs do not claim another pane', async () => {
   process.env.TMUX = 'test-tmux';
   const handlers: Array<(input: any) => void> = [];
-  // The tabs and server events are shared, but each TUI has its own route.
   const tabs = [{ sessionID: 'ours' }, { sessionID: 'other' }];
   function client(sessionID: string) {
     return {
@@ -425,8 +420,6 @@ test('shared tabs do not claim another pane', async () => {
     '%123|set-window-status working',
     '%123|set-window-status done',
   ]);
-  // Switch the test process's pane marker before dispatching to each client;
-  // separate TUI processes have separate environments in production.
   if (typeof cleanupA === 'function') await cleanupA();
   if (typeof cleanupB === 'function') await cleanupB();
 });
