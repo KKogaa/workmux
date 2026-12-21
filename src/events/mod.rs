@@ -10,8 +10,8 @@ pub use broker::EventBroker;
 pub use client::{Subscription, publish_best_effort, subscribe};
 pub use log::EventLog;
 pub use types::{
-    AgentStatusPayload, CostsRunsPayload, DEFAULT_MAX_LOG_BYTES, EventEnvelope, GitPrPayload,
-    PaneLifecyclePayload, SubscriptionItem, Topic, socket_path,
+    AgentStatusPayload, CostsRunsPayload, DEFAULT_MAX_LOG_BYTES, EventEnvelope, ForemanPayload,
+    GitPrPayload, PaneLifecyclePayload, SubscriptionItem, Topic, socket_path,
 };
 #[cfg(test)]
 pub use types::{ClientMsg, MAX_ROW_BYTES, ServerMsg, read_frame, write_frame};

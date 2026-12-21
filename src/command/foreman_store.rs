@@ -13,9 +13,11 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use crate::events::{EventEnvelope, ForemanPayload, Topic, publish_best_effort};
 use crate::util::write_atomic_durable;
 
 pub const SCHEMA_VERSION: u32 = 1;
+const MAX_EVENT_REASON_BYTES: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -249,11 +251,48 @@ pub struct Lock {
 #[derive(Clone)]
 pub struct Store {
     dir: PathBuf,
+    event_instance: Option<String>,
 }
 
 impl Store {
     pub fn at(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            event_instance: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_event_instance(mut self, instance_id: impl Into<String>) -> Self {
+        self.event_instance = Some(instance_id.into());
+        self
+    }
+
+    pub(crate) fn event_instance(&self) -> Option<String> {
+        if let Some(instance) = &self.event_instance {
+            return Some(instance.clone());
+        }
+        #[cfg(not(test))]
+        {
+            Some(
+                crate::multiplexer::create_backend(crate::multiplexer::detect_backend())
+                    .instance_id(),
+            )
+        }
+        #[cfg(test)]
+        {
+            None
+        }
+    }
+
+    fn state_base(&self) -> &Path {
+        if let Some(foreman_dir) = self.dir.parent()
+            && foreman_dir.file_name().is_some_and(|n| n == "foreman")
+            && let Some(base) = foreman_dir.parent()
+        {
+            return base;
+        }
+        &self.dir
     }
 
     pub fn for_repo(state_dir: &Path, repo: &Path) -> Self {
@@ -397,7 +436,48 @@ impl Store {
         self.append(&decision)?;
         record.updated_at = decision.time.clone();
         record.last_decision = Some(decision);
-        self.save(record)
+        self.save(record)?;
+        let item = record.last_decision.as_ref().and_then(|d| d.item.clone());
+        self.publish_foreman_event(record, "decision", Some(action), item, reason);
+        Ok(())
+    }
+
+    pub(crate) fn publish_state_event(
+        &self,
+        record: &Record,
+        kind: &str,
+        item: Option<String>,
+        reason: &str,
+    ) {
+        self.publish_foreman_event(record, kind, None, item, reason);
+    }
+
+    fn publish_foreman_event(
+        &self,
+        record: &Record,
+        kind: &str,
+        action: Option<Action>,
+        item: Option<String>,
+        reason: &str,
+    ) {
+        let Some(instance_id) = self.event_instance() else {
+            return;
+        };
+        let Ok(payload) = serde_json::to_value(ForemanPayload {
+            repo: record.repo.to_string_lossy().into_owned(),
+            state: record.state.to_string(),
+            cycle: record.cycle,
+            action: action.map(|a| a.to_string()),
+            item,
+            reason: truncate_utf8(reason, MAX_EVENT_REASON_BYTES),
+        }) else {
+            return;
+        };
+        publish_best_effort(
+            &instance_id,
+            self.state_base(),
+            EventEnvelope::new(Topic::Foreman, kind, None, payload),
+        );
     }
 
     fn append(&self, decision: &Decision) -> Result<()> {
@@ -427,6 +507,17 @@ impl Store {
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect())
     }
+}
+
+fn truncate_utf8(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_string();
+    }
+    let mut end = max_bytes;
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_string()
 }
 
 fn ends_mid_line(file: &mut File) -> std::io::Result<bool> {

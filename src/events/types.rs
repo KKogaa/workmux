@@ -143,6 +143,16 @@ pub struct GitPrPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForemanPayload {
+    pub repo: String,
+    pub state: String,
+    pub cycle: u64,
+    pub action: Option<String>,
+    pub item: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CostsRunsPayload {
     pub run_id: String,
     pub workdir: String,
