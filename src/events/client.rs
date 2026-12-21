@@ -1,4 +1,3 @@
-#[cfg(test)]
 use std::collections::HashMap;
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -6,18 +5,17 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::log::append_unsequenced_best_effort;
-use super::types::{ClientMsg, EventEnvelope, socket_path, write_frame};
-#[cfg(test)]
-use super::types::{ServerMsg, SubscriptionItem, Topic, read_frame};
+use super::types::{
+    ClientMsg, EventEnvelope, ServerMsg, SubscriptionItem, Topic, read_frame, socket_path,
+    write_frame,
+};
 
 const PUBLISH_TIMEOUT: Duration = Duration::from_millis(50);
 
-#[cfg(test)]
 pub struct Subscription {
     stream: UnixStream,
 }
 
-#[cfg(test)]
 impl Subscription {
     pub fn recv_timeout(&mut self, timeout: Duration) -> SubscriptionItem {
         let _ = self.stream.set_read_timeout(Some(timeout));
@@ -62,7 +60,6 @@ fn try_publish_socket(instance_id: &str, event: &EventEnvelope) -> io::Result<()
     )
 }
 
-#[cfg(test)]
 pub fn subscribe(
     instance_id: &str,
     topics: &[Topic],

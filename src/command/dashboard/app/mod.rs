@@ -173,6 +173,8 @@ pub struct App {
     pub costs: costs::CostsState,
     /// Unified event sender (cloned by all background threads)
     pub event_tx: mpsc::Sender<AppEvent>,
+    pub(in crate::command::dashboard) broker_connected: bool,
+    pending_broker_refreshes: super::events::RefreshBatch,
     /// Cache of repo roots for agent paths
     main_roots: HashMap<PathBuf, PathBuf>,
     /// Common Git directory keys for agent paths, separate from checkout roots.
@@ -414,6 +416,8 @@ impl App {
             usage: usage::UsageState::detect(),
             costs: costs::CostsState::default(),
             event_tx,
+            broker_connected: false,
+            pending_broker_refreshes: super::events::RefreshBatch::default(),
             main_roots: HashMap::new(),
             repo_keys: HashMap::new(),
             codemaxxing_projects: HashMap::new(),
@@ -507,13 +511,95 @@ impl App {
         self.spawn_resurrect_fetch(false);
     }
 
+    pub(in crate::command::dashboard) fn flush_broker_refreshes(&mut self) {
+        let batch = self.pending_broker_refreshes.take();
+        if batch.is_empty() {
+            return;
+        }
+        if batch.resync {
+            self.refresh();
+            return;
+        }
+        if batch.needs_agents() {
+            self.sleeping_pane_ids = load_sleeping_pane_ids(self.mux.as_ref());
+            self.refresh_agents_state(None);
+        } else if batch.needs_foreman() {
+            self.refresh_foreman_row();
+        }
+        if batch.needs_git_pr() {
+            self.last_git_fetch = std::time::Instant::now();
+            self.spawn_git_status_fetch();
+            if self.spawn_pr_status_fetch() {
+                self.last_pr_fetch = std::time::Instant::now();
+            }
+        }
+        if batch.needs_worktrees() && self.active_tab == DashboardTab::Worktrees {
+            self.last_worktree_fetch = std::time::Instant::now();
+            self.spawn_worktree_fetch();
+        }
+    }
+
+    pub(in crate::command::dashboard) fn refresh_safety_net(&mut self) {
+        self.refresh_web_state();
+        self.maybe_spawn_usage_command();
+        if self.active_tab == DashboardTab::Costs {
+            self.refresh_costs_live_statuses();
+            self.maybe_spawn_costs_fetch();
+        }
+        if self.last_pr_fetch.elapsed() >= PR_FETCH_INTERVAL && self.spawn_pr_status_fetch() {
+            self.last_pr_fetch = std::time::Instant::now();
+        }
+        self.spawn_resurrect_fetch(false);
+    }
+
+    pub(in crate::command::dashboard) fn clear_expired_status_message(&mut self) {
+        if let Some((_, created)) = &self.status_message
+            && created.elapsed() >= Duration::from_millis(1500)
+        {
+            self.status_message = None;
+        }
+    }
+
     fn refresh_with_snapshot(
         &mut self,
         snapshot: Option<(HashMap<String, LivePaneInfo>, Option<String>)>,
     ) {
         self.sleeping_pane_ids = load_sleeping_pane_ids(self.mux.as_ref());
         self.refresh_web_state();
+        self.refresh_agents_state(snapshot);
 
+        // Trigger background git status fetch every 5 seconds
+        if self.last_git_fetch.elapsed() >= Duration::from_secs(5) {
+            self.last_git_fetch = std::time::Instant::now();
+            self.spawn_git_status_fetch();
+        }
+
+        self.maybe_spawn_usage_command();
+        if self.active_tab == DashboardTab::Costs {
+            self.refresh_costs_live_statuses();
+            self.maybe_spawn_costs_fetch();
+        }
+
+        // Trigger PR fetch every 30 seconds (only update timer if fetch actually started)
+        if self.last_pr_fetch.elapsed() >= PR_FETCH_INTERVAL && self.spawn_pr_status_fetch() {
+            self.last_pr_fetch = std::time::Instant::now();
+        }
+
+        // Trigger background worktree fetch every 5 seconds
+        if self.active_tab == DashboardTab::Worktrees
+            && self.last_worktree_fetch.elapsed() >= Duration::from_secs(5)
+        {
+            self.last_worktree_fetch = std::time::Instant::now();
+            self.spawn_worktree_fetch();
+        }
+
+        self.clear_expired_status_message();
+    }
+
+    fn refresh_agents_state(
+        &mut self,
+        snapshot: Option<(HashMap<String, LivePaneInfo>, Option<String>)>,
+    ) {
         // Load agents from StateStore with reconciliation against live pane state
         let now_ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -619,38 +705,6 @@ impl App {
         // Apply session scope filter after caching repo roots
         if self.session_only {
             agents::retain_session(&mut self.all_agents, self.launch_session.as_deref());
-        }
-
-        // Trigger background git status fetch every 5 seconds
-        if self.last_git_fetch.elapsed() >= Duration::from_secs(5) {
-            self.last_git_fetch = std::time::Instant::now();
-            self.spawn_git_status_fetch();
-        }
-
-        self.maybe_spawn_usage_command();
-        if self.active_tab == DashboardTab::Costs {
-            self.refresh_costs_live_statuses();
-            self.maybe_spawn_costs_fetch();
-        }
-
-        // Trigger PR fetch every 30 seconds (only update timer if fetch actually started)
-        if self.last_pr_fetch.elapsed() >= PR_FETCH_INTERVAL && self.spawn_pr_status_fetch() {
-            self.last_pr_fetch = std::time::Instant::now();
-        }
-
-        // Trigger background worktree fetch every 5 seconds
-        if self.active_tab == DashboardTab::Worktrees
-            && self.last_worktree_fetch.elapsed() >= Duration::from_secs(5)
-        {
-            self.last_worktree_fetch = std::time::Instant::now();
-            self.spawn_worktree_fetch();
-        }
-
-        // Clear expired status messages
-        if let Some((_, created)) = &self.status_message
-            && created.elapsed() >= Duration::from_millis(1500)
-        {
-            self.status_message = None;
         }
 
         // Apply name filter, sort, and restore selection

@@ -80,7 +80,11 @@ impl App {
                 // Force a PR re-fetch on initial load or after project switch
                 // (confirm_project_picker clears all_worktrees, so this fires)
                 if needs_pr_fetch {
-                    self.last_pr_fetch = std::time::Instant::now() - super::PR_FETCH_INTERVAL;
+                    if self.spawn_pr_status_fetch() {
+                        self.last_pr_fetch = std::time::Instant::now();
+                    } else {
+                        self.last_pr_fetch = std::time::Instant::now() - super::PR_FETCH_INTERVAL;
+                    }
                 }
             }
             AppEvent::WorktreeLog(path, log) => {
@@ -135,6 +139,18 @@ impl App {
                     }
                 }
                 self.trigger_worktree_refetch();
+            }
+            AppEvent::BrokerConnected => {
+                self.broker_connected = true;
+            }
+            AppEvent::BrokerDisconnected => {
+                self.broker_connected = false;
+            }
+            AppEvent::BrokerEvent(event) => {
+                self.pending_broker_refreshes.record_event(event.topic);
+            }
+            AppEvent::BrokerResyncRequired => {
+                self.pending_broker_refreshes.record_resync();
             }
         }
     }

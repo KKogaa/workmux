@@ -101,7 +101,6 @@ pub enum ServerMsg {
     Pong,
 }
 
-#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum SubscriptionItem {
     Event(EventEnvelope),
