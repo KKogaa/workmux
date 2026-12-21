@@ -73,6 +73,10 @@ pub fn messages(forker: &ClaudeForker, worktree: &Path, after: &str) -> Messages
     page(parse(&text), after)
 }
 
+pub fn transcript_path(forker: &ClaudeForker, worktree: &Path) -> Option<PathBuf> {
+    find_transcript(forker, worktree)
+}
+
 fn find_transcript(forker: &ClaudeForker, worktree: &Path) -> Option<PathBuf> {
     let session = forker.find_latest_conversation(worktree).ok().flatten()?;
     let root = forker.projects_dir().canonicalize().ok()?;

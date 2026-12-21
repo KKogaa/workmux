@@ -40,6 +40,10 @@ struct StatusEntry {
     reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handed_off_to: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    needs_human: bool,
     session: Option<String>,
     window_name: Option<String>,
     updated_ts: Option<u64>,
@@ -235,11 +239,33 @@ fn status_entry(
             .waiting_reason
             .clone()
             .filter(|_| agent.status == Some(AgentStatus::Check)),
+        handed_off_to: None,
+        needs_human: false,
         session: optional_name(&agent.session),
         window_name: optional_name(&agent.window_name),
         updated_ts: agent.updated_ts,
         git,
         remote: None,
+    }
+}
+
+fn mark_failovers(entries: &mut [StatusEntry], mux: &dyn crate::multiplexer::Multiplexer) {
+    if entries.is_empty() {
+        return;
+    }
+    let (ledger, boot) = crate::failover::ledger_for_display(mux);
+    apply_ledger(entries, &ledger, boot.as_deref());
+}
+
+fn apply_ledger(entries: &mut [StatusEntry], ledger: &crate::failover::Ledger, boot: Option<&str>) {
+    for entry in entries {
+        if let Some(link) = ledger.handed_off_pane(&entry.pane_id, boot) {
+            entry.status = crate::failover::HANDED_OFF.to_string();
+            entry.handed_off_to = Some(link.to_handle.clone());
+            entry.detail = None;
+        } else if ledger.needs_human(&entry.pane_id, boot) {
+            entry.needs_human = true;
+        }
     }
 }
 
@@ -520,6 +546,7 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
         }
     }
 
+    mark_failovers(&mut entries, mux.as_ref());
     entries.extend(remote_entries(
         &config,
         &remote_records,
@@ -607,8 +634,10 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
                             .unwrap_or("-".to_string()),
                         git: git_label(&e.git),
                         title: e
-                            .reason
-                            .clone()
+                            .handed_off_to
+                            .as_ref()
+                            .map(|to| format!("handed off to {to}"))
+                            .or_else(|| e.reason.clone())
                             .or_else(|| e.detail.clone())
                             .or_else(|| e.title.clone())
                             .unwrap_or("-".to_string()),
@@ -725,6 +754,8 @@ mod tests {
             codemaxxing: false,
             reason: None,
             detail: None,
+            handed_off_to: None,
+            needs_human: false,
             worktree: "wt".to_string(),
             branch: "wt".to_string(),
             project: None,
@@ -757,6 +788,46 @@ mod tests {
     }
 
     #[test]
+    fn a_handed_off_pane_shows_the_worker_that_took_over() {
+        let ledger = crate::failover::Ledger {
+            links: vec![crate::failover::Link {
+                item: "feat-x".to_string(),
+                chain: "c".to_string(),
+                hop: 1,
+                boot: Some("b".to_string()),
+                from_pane: "%1".to_string(),
+                from_handle: "feat-x".to_string(),
+                from_path: PathBuf::from("/w/feat-x"),
+                from_harness: Some("claude".to_string()),
+                to_pane: "%5".to_string(),
+                to_handle: "feat-x-2".to_string(),
+                to_branch: None,
+                at: "2026-12-20T00:00:00Z".to_string(),
+            }],
+            ..Default::default()
+        };
+        let mut handed = entry("/p");
+        handed.pane_id = "%1".to_string();
+        handed.status = "check".to_string();
+        handed.detail = Some("Usage limit".to_string());
+        let mut other = entry("/p");
+        other.pane_id = "%9".to_string();
+        let mut entries = [handed, other];
+        apply_ledger(&mut entries, &ledger, Some("b"));
+        assert_eq!(entries[0].status, "handed-off");
+        let mut after_restart = [entry("/p")];
+        after_restart[0].pane_id = "%1".to_string();
+        apply_ledger(&mut after_restart, &ledger, Some("other"));
+        assert_ne!(after_restart[0].status, "handed-off");
+        let json = serde_json::to_value(&entries[0]).unwrap();
+        assert_eq!(json["status"], "handed-off");
+        assert_eq!(json["handed_off_to"], "feat-x-2");
+        assert!(json.get("detail").is_none());
+        assert_ne!(entries[1].status, "handed-off");
+        assert!(entries[1].handed_off_to.is_none());
+    }
+
+    #[test]
     fn check_detail_is_serialized_only_when_present() {
         let without = serde_json::to_value(entry("/a")).unwrap();
         assert!(without.get("detail").is_none());
@@ -764,6 +835,8 @@ mod tests {
         let with = serde_json::to_value(StatusEntry {
             status: "check".to_string(),
             detail: Some("Usage limit reached for 5 hour".to_string()),
+            handed_off_to: None,
+            needs_human: false,
             ..entry("/a")
         })
         .unwrap();

@@ -11,6 +11,7 @@ pub mod costs;
 pub mod dashboard;
 pub mod docs;
 pub mod exec;
+pub mod failover;
 pub mod foreman;
 pub mod foreman_breaker;
 pub mod foreman_overview;

@@ -440,7 +440,7 @@ pub fn build_command(
     Ok(parts.join(" "))
 }
 
-fn with_prompt(command: String, harness: &str, prompt_file: &Path) -> Result<String> {
+pub(crate) fn with_prompt(command: String, harness: &str, prompt_file: &Path) -> Result<String> {
     let file = prompt_file
         .to_str()
         .context("Prompt file path contains non-UTF8 characters")?;

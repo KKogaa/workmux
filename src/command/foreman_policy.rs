@@ -490,6 +490,10 @@ impl Policy {
         }
     }
 
+    pub fn with(command: String, timeout: Duration) -> Self {
+        Self { command, timeout }
+    }
+
     /// `None` when `cancelled` turned true while the command ran.
     fn ask(
         &self,
@@ -498,6 +502,21 @@ impl Policy {
         poll: Duration,
         cancelled: impl Fn() -> bool,
     ) -> Result<Option<Answer>> {
+        let Some((answer, mut stderr)) = self.run(repo, input, poll, cancelled)? else {
+            return Ok(None);
+        };
+        parse_answer(&answer)
+            .map_err(|error| anyhow!("{error:#}{}", tail(&mut stderr).unwrap_or_default()))
+            .map(Some)
+    }
+
+    pub fn run(
+        &self,
+        repo: &Path,
+        input: &[u8],
+        poll: Duration,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<(Vec<u8>, File)>> {
         let mut stdin = tempfile::tempfile()?;
         stdin.write_all(input)?;
         stdin.rewind()?;
@@ -542,14 +561,12 @@ impl Policy {
         let mut answer = Vec::new();
         stdout.rewind()?;
         stdout.read_to_end(&mut answer)?;
-        parse_answer(&answer)
-            .map_err(|error| anyhow!("{error:#}{}", tail(&mut stderr).unwrap_or_default()))
-            .map(Some)
+        Ok(Some((answer, stderr)))
     }
 }
 
 /// The last lines of stderr, as a suffix for a log reason.
-fn tail(stderr: &mut File) -> Result<String> {
+pub(crate) fn tail(stderr: &mut File) -> Result<String> {
     let length = stderr.metadata()?.len();
     stderr.seek(std::io::SeekFrom::Start(
         length.saturating_sub(STDERR_BYTES),
@@ -966,7 +983,7 @@ fn policy_error(store: &Store, record: &mut Record, error: &anyhow::Error) -> Re
     Ok(0)
 }
 
-pub(super) fn log(
+pub(crate) fn log(
     store: &Store,
     record: &mut Record,
     action: Action,

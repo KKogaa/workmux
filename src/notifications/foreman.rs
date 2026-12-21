@@ -343,7 +343,12 @@ fn listed(items: Vec<String>) -> String {
 fn ran_no_cycle(action: Action) -> bool {
     matches!(
         action,
-        Action::Start | Action::Paused | Action::Stopped | Action::OutsideWindow | Action::Watchdog
+        Action::Start
+            | Action::Paused
+            | Action::Stopped
+            | Action::OutsideWindow
+            | Action::Watchdog
+            | Action::Failover
     )
 }
 

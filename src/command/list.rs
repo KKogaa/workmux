@@ -188,6 +188,12 @@ struct JsonWorktree {
     codemaxxing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handed_off_to: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    needs_human: bool,
     created_at: Option<u64>,
     /// The remote a remote workspace lives on.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -351,10 +357,14 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
     }
 
     if json {
+        let (ledger, boot) = crate::failover::ledger_for_display(mux.as_ref());
         let entries: Vec<JsonWorktree> = worktrees
             .into_iter()
             .map(|entry| {
                 let wt = entry.worktree;
+                let link = ledger.handed_off_path(&wt.path, boot.as_deref());
+                let needs_human =
+                    link.is_none() && ledger.needs_human_at(&wt.path, boot.as_deref());
                 JsonWorktree {
                     project: entry.project,
                     project_path: entry.project_path.to_string_lossy().into_owned(),
@@ -375,6 +385,9 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
                         .unwrap_or_default(),
                     codemaxxing: wt.agent_status.as_ref().is_some_and(|s| s.codemaxxing),
                     detail: wt.agent_status.as_ref().and_then(check_details),
+                    status: link.map(|_| crate::failover::HANDED_OFF),
+                    handed_off_to: link.map(|link| link.to_handle.clone()),
+                    needs_human,
                     created_at: wt.created_at,
                     remote: None,
                 }
@@ -396,6 +409,9 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
                     details: row.details.clone(),
                     codemaxxing: false,
                 }),
+                status: None,
+                handed_off_to: None,
+                needs_human: false,
                 created_at: Some(record.created_at),
                 remote: Some(record.remote.clone()),
             }))
@@ -549,6 +565,9 @@ mod tests {
             agent_statuses: vec![status],
             codemaxxing: false,
             detail,
+            status: None,
+            handed_off_to: None,
+            needs_human: false,
             created_at: None,
             remote: None,
         };

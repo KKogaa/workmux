@@ -198,6 +198,7 @@ export default defineConfig({
             { label: "dashboard", slug: "reference/commands/dashboard" },
             { label: "orchestrator", slug: "reference/commands/orchestrator" },
             { label: "foreman", slug: "reference/commands/foreman" },
+            { label: "failover", slug: "reference/commands/failover" },
             { label: "sidebar", slug: "reference/commands/sidebar" },
             { label: "reap-agents", slug: "reference/commands/reap-agents" },
             { label: "config edit", slug: "reference/commands/config" },

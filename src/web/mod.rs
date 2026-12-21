@@ -1,7 +1,7 @@
 mod agents;
 mod assets;
 mod auth;
-mod conversation;
+pub(crate) mod conversation;
 mod daemon;
 mod foreman;
 mod foreman_quota;
