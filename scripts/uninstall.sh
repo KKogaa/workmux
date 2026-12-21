@@ -26,7 +26,6 @@ echo ""
 echo "  workmux uninstall"
 echo ""
 
-# 1. Detect install method and delegate to package manager if applicable
 brew_path=""
 if command -v brew &>/dev/null; then
     brew_path=$(brew --prefix workmux 2>/dev/null || true)
@@ -54,7 +53,6 @@ if [ "$workmux_path" = "$cargo_bin" ] || [ -f "$cargo_bin" ]; then
     log_info "You can also run the remaining cleanup steps:"
 fi
 
-# 2. If workmux binary is available, run binary uninstall first
 if [ -n "$workmux_path" ]; then
     log_info "Removing status tracking hooks and skills..."
     if ! workmux uninstall 2>&1 | sed 's/^/  /'; then
@@ -63,7 +61,6 @@ if [ -n "$workmux_path" ]; then
     echo ""
 fi
 
-# 3. Remove binary from known locations
 log_info "Removing workmux binary..."
 for path in "$usr_bin" "$local_bin" "$cargo_bin"; do
     if [ -f "$path" ]; then
@@ -79,7 +76,6 @@ for path in "$usr_bin" "$local_bin" "$cargo_bin"; do
 done
 echo ""
 
-# 4. Manual cleanup guidance
 log_info "Manual cleanup (check your shell config):"
 echo "  - Remove 'eval \"\$(workmux completions bash)\"' or similar from"
 echo "    ~/.bashrc, ~/.zshrc, ~/.config/fish/config.fish"
