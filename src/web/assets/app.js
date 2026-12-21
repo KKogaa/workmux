@@ -294,6 +294,36 @@ const sinceStart = (startedAt) => {
   return Number.isFinite(secs) ? `in flight ${formatElapsed(Math.max(secs, 0))}` : "";
 };
 
+const prTime = (pr) => {
+  const iso = pr.state === "merged" ? pr.merged_at : pr.closed_at;
+  return iso ? ` ${localTime(iso, STAMP)}` : "";
+};
+
+const prLine = (pr) => {
+  if (!pr) return line("span", "muted pr", "no PR yet");
+  const isFailing = pr.state === "open" && pr.checks.failing > 0;
+  const row = line("span", `pr${isFailing ? " failing" : ""}`, "");
+  const link = line("a", "", `#${pr.number}`);
+  link.href = pr.url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  if (pr.state === "merged" || pr.state === "closed") {
+    row.append("PR ", link, ` ${pr.state}${prTime(pr)}`);
+    return row;
+  }
+  const parts = [pr.is_draft ? "draft" : "ready"];
+  if (pr.review_decision) parts.push(pr.review_decision.toLowerCase().replaceAll("_", " "));
+  const { passing, failing, running } = pr.checks;
+  const counts = [];
+  if (passing) counts.push(`${passing} passing`);
+  if (failing) counts.push(`${failing} failing`);
+  if (running) counts.push(`${running} running`);
+  parts.push(counts.length ? counts.join(" · ") : "no checks");
+  if (isFailing && pr.checks.first_failing) parts.push(`failing: ${pr.checks.first_failing}`);
+  row.append("PR ", link, ` · ${parts.join(" · ")}`);
+  return row;
+};
+
 const itemRow = (item) => {
   const agents = state.list?.agents ?? [];
   const named = (pane) => agents.find((agent) => agent.pane_id === pane);
@@ -309,7 +339,7 @@ const itemRow = (item) => {
   } else {
     heading.textContent = `${item.item} ${item.title ?? ""}`;
   }
-  row.append(heading, line("span", "muted", sinceStart(item.started_at)));
+  row.append(heading, line("span", "muted", sinceStart(item.started_at)), prLine(item.pr));
   const orchestrator = named(item.orchestrator);
   if (orchestrator) row.append(nestedRow("orchestrator", orchestrator));
   row.append(...item.workers.map(named).filter(Boolean).map((agent) => nestedRow("worker", agent)));

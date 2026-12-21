@@ -13,6 +13,7 @@ use super::auth::{self, SessionToken};
 use super::foreman::{self, Control, ForemanView, Outcome, StartForeman, Target};
 use super::http::{self, Rejected, Reply, Request};
 use super::nesting::{self, TitleSource};
+use super::pr::PrSource;
 use super::settings::WebConfig;
 use super::start::{StartError, StartRequest};
 use crate::agent_error::{self, AgentErrorKind};
@@ -23,6 +24,7 @@ pub struct App {
     pub settings: WebConfig,
     pub state_dir: PathBuf,
     pub titles: Box<dyn TitleSource>,
+    pub prs: Box<dyn PrSource>,
 }
 
 pub fn bind(port: u16) -> Result<TcpListener> {
@@ -343,7 +345,13 @@ fn nest(app: &App, foremen: &mut [ForemanView]) {
         .map(|path| nesting::read_runs(&path))
         .unwrap_or_default();
     for foreman in foremen {
-        foreman.items = nesting::items(foreman.in_flight(), &agents, &runs, app.titles.as_ref());
+        foreman.items = nesting::items(
+            foreman.in_flight(),
+            &agents,
+            &runs,
+            app.titles.as_ref(),
+            app.prs.as_ref(),
+        );
     }
 }
 
@@ -438,6 +446,19 @@ mod tests {
 
     impl TitleSource for NoTitles {
         fn title(&self, _repo: &str, _issue: u64) -> Option<String> {
+            None
+        }
+    }
+
+    struct NoPrs;
+
+    impl PrSource for NoPrs {
+        fn pr(
+            &self,
+            _repo: &str,
+            _issue: u64,
+            _branches: &[String],
+        ) -> Option<crate::web::pr::PrView> {
             None
         }
     }
@@ -589,6 +610,7 @@ mod tests {
                 settings,
                 state_dir: state_path,
                 titles: Box::new(NoTitles),
+                prs: Box::new(NoPrs),
             };
             spawn(listener, Arc::new(app));
             running

@@ -7,6 +7,7 @@ use serde::Serialize;
 use wait_timeout::ChildExt;
 
 use super::agents::AgentCard;
+use super::pr::{PrSource, PrView};
 use crate::command::foreman_store::InFlight;
 
 const FOUND_TTL: Duration = Duration::from_secs(600);
@@ -21,6 +22,7 @@ pub struct ItemView {
     pub started_at: String,
     pub orchestrator: Option<String>,
     pub workers: Vec<String>,
+    pub pr: Option<PrView>,
 }
 
 pub trait TitleSource: Send + Sync {
@@ -119,13 +121,17 @@ pub fn read_runs(path: &Path) -> Vec<WorkerRun> {
         .collect()
 }
 
-fn issue_of_worker(agent: &AgentCard, runs: &[WorkerRun]) -> Option<u64> {
-    let recorded = runs
-        .iter()
+fn branch_of_worker(agent: &AgentCard, runs: &[WorkerRun]) -> Option<String> {
+    runs.iter()
         .rev()
         .find(|run| run.worktree == agent.worktree)
-        .and_then(|run| issue_of_branch(&run.branch));
-    recorded.or_else(|| issue_of_branch(&agent.worktree))
+        .map(|run| run.branch.clone())
+}
+
+fn issue_of_worker(agent: &AgentCard, runs: &[WorkerRun]) -> Option<u64> {
+    branch_of_worker(agent, runs)
+        .and_then(|branch| issue_of_branch(&branch))
+        .or_else(|| issue_of_branch(&agent.worktree))
 }
 
 fn repo_name(repo: &str) -> &str {
@@ -137,8 +143,9 @@ pub fn items(
     agents: &[AgentCard],
     runs: &[WorkerRun],
     titles: &dyn TitleSource,
+    prs: &dyn PrSource,
 ) -> Vec<ItemView> {
-    let mut views: Vec<ItemView> = in_flight
+    let mut views: Vec<(ItemView, Vec<String>)> = in_flight
         .iter()
         .map(|flight| {
             let parsed = split_item(&flight.item);
@@ -146,33 +153,49 @@ pub fn items(
                 .iter()
                 .find(|agent| agent.pane_id == flight.pane_id)
                 .map(|agent| agent.pane_id.clone());
-            ItemView {
-                item: flight.item.clone(),
-                url: parsed
-                    .map(|(repo, issue)| format!("https://github.com/{repo}/issues/{issue}")),
-                title: parsed.and_then(|(repo, issue)| titles.title(repo, issue)),
-                started_at: flight.started_at.clone(),
-                orchestrator,
-                workers: Vec::new(),
-            }
+            (
+                ItemView {
+                    item: flight.item.clone(),
+                    url: parsed
+                        .map(|(repo, issue)| format!("https://github.com/{repo}/issues/{issue}")),
+                    title: parsed.and_then(|(repo, issue)| titles.title(repo, issue)),
+                    started_at: flight.started_at.clone(),
+                    orchestrator,
+                    workers: Vec::new(),
+                    pr: None,
+                },
+                Vec::new(),
+            )
         })
         .collect();
     for agent in agents {
         let taken = views
             .iter()
-            .any(|view| view.orchestrator.as_deref() == Some(agent.pane_id.as_str()));
+            .any(|(view, _)| view.orchestrator.as_deref() == Some(agent.pane_id.as_str()));
         let Some(issue) = issue_of_worker(agent, runs).filter(|_| !taken) else {
             continue;
         };
-        let owner = views.iter_mut().find(|view| {
+        let owner = views.iter_mut().find(|(view, _)| {
             split_item(&view.item)
                 .is_some_and(|(repo, number)| number == issue && repo_name(repo) == agent.project)
         });
-        if let Some(view) = owner {
+        if let Some((view, branches)) = owner {
             view.workers.push(agent.pane_id.clone());
+            if let Some(branch) = branch_of_worker(agent, runs)
+                && !branches.contains(&branch)
+            {
+                branches.push(branch);
+            }
         }
     }
     views
+        .into_iter()
+        .map(|(mut view, branches)| {
+            view.pr =
+                split_item(&view.item).and_then(|(repo, issue)| prs.pr(repo, issue, &branches));
+            view
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -184,6 +207,14 @@ mod tests {
     impl TitleSource for Titles {
         fn title(&self, _repo: &str, issue: u64) -> Option<String> {
             (issue != 99).then(|| format!("title {issue}"))
+        }
+    }
+
+    struct NoPrs;
+
+    impl PrSource for NoPrs {
+        fn pr(&self, _repo: &str, _issue: u64, _branches: &[String]) -> Option<PrView> {
+            None
         }
     }
 
@@ -232,7 +263,7 @@ mod tests {
 
     #[test]
     fn an_item_links_to_its_issue_with_a_title() {
-        let shown = items(&[flight("o/r#8", "%2")], &[], &[], &Titles);
+        let shown = items(&[flight("o/r#8", "%2")], &[], &[], &Titles, &NoPrs);
 
         assert_eq!(
             shown[0].url.as_deref(),
@@ -254,6 +285,7 @@ mod tests {
             &agents,
             &[],
             &Titles,
+            &NoPrs,
         );
 
         assert_eq!(shown[0].orchestrator.as_deref(), Some("%2"));
@@ -270,7 +302,7 @@ mod tests {
             agent("%5", "r", "feat-77-unlisted"),
         ];
 
-        let shown = items(&[flight("o/r#8", "%2")], &agents, &[], &Titles);
+        let shown = items(&[flight("o/r#8", "%2")], &agents, &[], &Titles, &NoPrs);
 
         assert!(shown[0].workers.is_empty());
     }
@@ -283,14 +315,14 @@ mod tests {
             branch: "feat/8-thing".to_string(),
         }];
 
-        let shown = items(&[flight("o/r#8", "%2")], &agents, &runs, &Titles);
+        let shown = items(&[flight("o/r#8", "%2")], &agents, &runs, &Titles, &NoPrs);
 
         assert_eq!(shown[0].workers, ["%3"]);
     }
 
     #[test]
     fn a_missing_title_leaves_the_item_listed() {
-        let shown = items(&[flight("o/r#99", "%2")], &[], &[], &Titles);
+        let shown = items(&[flight("o/r#99", "%2")], &[], &[], &Titles, &NoPrs);
 
         assert_eq!(shown[0].title, None);
         assert_eq!(shown[0].item, "o/r#99");
@@ -316,6 +348,37 @@ mod tests {
                 worktree: "feat-8-x".to_string(),
                 branch: "feat/8-x".to_string()
             }]
+        );
+    }
+
+    #[test]
+    fn pr_lookup_receives_the_worker_branches_for_each_item() {
+        use std::sync::Mutex;
+
+        struct RecordingPrs(Mutex<Vec<(String, u64, Vec<String>)>>);
+
+        impl PrSource for RecordingPrs {
+            fn pr(&self, repo: &str, issue: u64, branches: &[String]) -> Option<PrView> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((repo.to_string(), issue, branches.to_vec()));
+                None
+            }
+        }
+
+        let agents = [agent("%3", "r", "custom-folder")];
+        let runs = [WorkerRun {
+            worktree: "custom-folder".to_string(),
+            branch: "feat/8-thing".to_string(),
+        }];
+        let prs = RecordingPrs(Mutex::default());
+
+        items(&[flight("o/r#8", "%2")], &agents, &runs, &Titles, &prs);
+
+        assert_eq!(
+            *prs.0.lock().unwrap(),
+            [("o/r".to_string(), 8, vec!["feat/8-thing".to_string()])]
         );
     }
 }
