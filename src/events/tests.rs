@@ -443,3 +443,26 @@ fn dashboard_subscriber_resubscribes_with_since_after_broker_restart() {
         "subscriber should receive seq 2 via since replay"
     );
 }
+
+#[test]
+fn read_all_includes_offline_seq_zero_and_rotated_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = EventLog::new(dir.path(), 400);
+    let mut seq1 = sample_event(Topic::PaneLifecycle, "pane-exited");
+    seq1.seq = 1;
+    let mut seq2 = sample_event(Topic::PaneLifecycle, "pane-killed");
+    seq2.seq = 2;
+    let offline = sample_event(Topic::PaneLifecycle, "session-closed");
+
+    log.append(&seq1).unwrap();
+    log.append(&seq2).unwrap();
+    append_unsequenced_best_effort(dir.path(), &offline);
+
+    let (replayed, _) = log.replay(Topic::PaneLifecycle, 0, 100);
+    assert_eq!(replayed.len(), 2);
+    assert!(replayed.iter().all(|event| event.seq > 0));
+
+    let all = log.read_all(Topic::PaneLifecycle);
+    let kinds: Vec<&str> = all.iter().map(|event| event.kind.as_str()).collect();
+    assert_eq!(kinds, vec!["pane-exited", "pane-killed", "session-closed"]);
+}

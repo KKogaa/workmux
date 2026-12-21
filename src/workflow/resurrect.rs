@@ -14,6 +14,7 @@ use crate::command::orchestrator::{
 };
 use crate::command::{foreman, foreman_store};
 use crate::config::{Config, MuxMode};
+use crate::events::{EventEnvelope, EventLog, PaneLifecyclePayload, Topic};
 use crate::git;
 use crate::multiplexer::types::ResumeMode;
 use crate::multiplexer::{LivePaneInfo, Multiplexer};
@@ -114,6 +115,116 @@ pub struct ResurrectItemOutcome {
     pub result: Result<(), String>,
 }
 
+const CLEAN_CLOSE_KINDS: &[&str] = &["pane-exited", "pane-killed", "session-closed"];
+
+fn parse_boot_change_old_id(reason: &str) -> Option<&str> {
+    let (old, _new) = reason.split_once("->")?;
+    let old = old.trim();
+    (!old.is_empty()).then_some(old)
+}
+
+fn parse_event_unix_ts(ts: &str) -> Option<u64> {
+    let dt =
+        time::OffsetDateTime::parse(ts, &time::format_description::well_known::Rfc3339).ok()?;
+    u64::try_from(dt.unix_timestamp()).ok()
+}
+
+#[derive(Default)]
+struct LifecycleIndex {
+    closed_panes_with_pid: HashSet<(String, String, u32)>,
+    closed_panes_no_pid: HashSet<(String, String)>,
+    closed_sessions: HashMap<(String, String), u64>,
+    boot_changed_old: HashSet<String>,
+}
+
+impl LifecycleIndex {
+    fn load(state_base: &Path, max_log_bytes: u64) -> Self {
+        let events = EventLog::new(state_base, max_log_bytes).read_all(Topic::PaneLifecycle);
+        Self::from_events(&events)
+    }
+
+    fn from_events(events: &[EventEnvelope]) -> Self {
+        let mut index = Self::default();
+        for event in events {
+            let payload: Option<PaneLifecyclePayload> =
+                serde_json::from_value(event.payload.clone()).ok();
+            if event.kind == "boot-changed" {
+                let parsed_old = payload
+                    .as_ref()
+                    .and_then(|p| p.reason.as_deref())
+                    .and_then(parse_boot_change_old_id);
+                if let Some(old) = parsed_old {
+                    index.boot_changed_old.insert(old.to_string());
+                } else if let Some(boot_id) = &event.boot_id {
+                    index.boot_changed_old.insert(boot_id.clone());
+                }
+                continue;
+            }
+            if !CLEAN_CLOSE_KINDS.contains(&event.kind.as_str()) {
+                continue;
+            }
+            let (Some(boot_id), Some(payload)) = (&event.boot_id, payload) else {
+                continue;
+            };
+            index.record_clean_close(&event.kind, boot_id, &event.ts, payload);
+        }
+        index
+    }
+
+    fn record_clean_close(
+        &mut self,
+        kind: &str,
+        boot_id: &str,
+        ts: &str,
+        payload: PaneLifecyclePayload,
+    ) {
+        if let (Some(pane_id), Some(pane_pid)) = (payload.pane_id.clone(), payload.pane_pid) {
+            self.closed_panes_with_pid
+                .insert((boot_id.to_string(), pane_id, pane_pid));
+            return;
+        }
+        if kind == "session-closed" {
+            if let (Some(session), Some(closed_ts)) = (payload.session, parse_event_unix_ts(ts)) {
+                let entry = self
+                    .closed_sessions
+                    .entry((boot_id.to_string(), session))
+                    .or_insert(closed_ts);
+                *entry = (*entry).max(closed_ts);
+            }
+            return;
+        }
+        if let Some(pane_id) = payload.pane_id {
+            self.closed_panes_no_pid
+                .insert((boot_id.to_string(), pane_id));
+        }
+    }
+
+    fn has_clean_close(&self, boot_id: &str, state: &AgentState) -> bool {
+        if self.closed_panes_with_pid.contains(&(
+            boot_id.to_string(),
+            state.pane_key.pane_id.clone(),
+            state.pane_pid,
+        )) {
+            return true;
+        }
+        if self
+            .closed_panes_no_pid
+            .contains(&(boot_id.to_string(), state.pane_key.pane_id.clone()))
+        {
+            return true;
+        }
+        state.session_name.as_ref().is_some_and(|session| {
+            self.closed_sessions
+                .get(&(boot_id.to_string(), session.clone()))
+                .is_some_and(|closed_ts| state.updated_ts <= *closed_ts)
+        })
+    }
+
+    fn has_boot_change(&self, boot_id: &str) -> bool {
+        self.boot_changed_old.contains(boot_id)
+    }
+}
+
 /// The multiplexer as observed once per plan.
 struct LiveMux {
     panes: HashMap<String, LivePaneInfo>,
@@ -135,11 +246,32 @@ impl LiveMux {
 
     /// Whether a state was left behind by a crashed or restarted server
     /// rather than by an agent the user closed.
-    fn is_crash_leftover(&self, backend: &str, stored: &ResurrectionAgentState) -> bool {
+    fn is_crash_leftover(
+        &self,
+        backend: &str,
+        lifecycle: &LifecycleIndex,
+        stored: &ResurrectionAgentState,
+    ) -> bool {
         if matches!(stored.source, AgentStateSource::Recovery { .. }) {
             return true;
         }
-        let state = &stored.state;
+        self.is_state_crash_leftover(backend, lifecycle, &stored.state)
+    }
+
+    fn is_state_crash_leftover(
+        &self,
+        backend: &str,
+        lifecycle: &LifecycleIndex,
+        state: &AgentState,
+    ) -> bool {
+        if let Some(boot_id) = state.boot_id.as_deref() {
+            if lifecycle.has_clean_close(boot_id, state) {
+                return false;
+            }
+            if lifecycle.has_boot_change(boot_id) {
+                return true;
+            }
+        }
         match (&state.boot_id, &self.boot_id) {
             (Some(then), Some(now)) => is_previous_server_boot(backend, then, now),
             _ => !self.panes.get(&state.pane_key.pane_id).is_some_and(|live| {
@@ -436,10 +568,12 @@ pub fn plan(
         backend, instance, "resurrect:plan loading agent state"
     );
 
+    let fallback = Config::load(None)?;
+    let lifecycle = LifecycleIndex::load(store.base_path(), fallback.events.max_log_bytes);
     let mut planner = Planner {
         scope,
         repos: RepoCache::default(),
-        fallback: Config::load(None)?,
+        fallback,
         orchestrators: BTreeMap::new(),
         workers: BTreeMap::new(),
         remotes: BTreeMap::new(),
@@ -448,7 +582,7 @@ pub fn plan(
     };
     relevant
         .into_iter()
-        .filter(|stored| live.is_crash_leftover(backend, stored))
+        .filter(|stored| live.is_crash_leftover(backend, &lifecycle, stored))
         .filter(|stored| !launch_unconfirmed(&stored.state))
         .for_each(|stored| planner.classify(stored));
 
@@ -1688,5 +1822,303 @@ mod tests {
             plan.candidates[1].target,
             ResurrectTarget::Foreman { .. }
         ));
+    }
+
+    fn make_lifecycle_event(
+        kind: &str,
+        boot_id: Option<&str>,
+        payload: PaneLifecyclePayload,
+    ) -> EventEnvelope {
+        EventEnvelope::new(
+            Topic::PaneLifecycle,
+            kind,
+            boot_id.map(str::to_string),
+            serde_json::to_value(payload).unwrap(),
+        )
+    }
+
+    fn make_state(
+        pane_id: &str,
+        pane_pid: u32,
+        boot_id: Option<&str>,
+        session_name: Option<&str>,
+    ) -> AgentState {
+        let mut state = test_agent_state("claude", Some("claude"), 1);
+        state.pane_key.pane_id = pane_id.to_string();
+        state.pane_pid = pane_pid;
+        state.boot_id = boot_id.map(str::to_string);
+        state.session_name = session_name.map(str::to_string);
+        state
+    }
+
+    #[test]
+    fn parse_boot_change_old_id_extracts_previous_boot() {
+        assert_eq!(parse_boot_change_old_id("100:1 -> 200:2"), Some("100:1"));
+        assert_eq!(parse_boot_change_old_id("old->new"), Some("old"));
+        assert_eq!(parse_boot_change_old_id("  a:b  ->  c:d "), Some("a:b"));
+        assert_eq!(parse_boot_change_old_id(" -> 200:2"), None);
+        assert_eq!(parse_boot_change_old_id("no arrow here"), None);
+        assert_eq!(parse_boot_change_old_id(""), None);
+    }
+
+    #[test]
+    fn clean_close_events_exclude_candidate_from_resurrect() {
+        let live = LiveMux {
+            panes: HashMap::new(),
+            boot_id: Some("200:2".to_string()),
+            windows: HashSet::new(),
+            sessions: HashSet::new(),
+        };
+        let events = vec![
+            make_lifecycle_event(
+                "pane-exited",
+                Some("100:1"),
+                PaneLifecyclePayload {
+                    pane_id: Some("%1".to_string()),
+                    pane_pid: Some(11),
+                    window_id: None,
+                    session: None,
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: None,
+                },
+            ),
+            make_lifecycle_event(
+                "pane-killed",
+                Some("100:1"),
+                PaneLifecyclePayload {
+                    pane_id: Some("%2".to_string()),
+                    pane_pid: Some(22),
+                    window_id: None,
+                    session: None,
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: None,
+                },
+            ),
+            make_lifecycle_event(
+                "session-closed",
+                Some("100:1"),
+                PaneLifecyclePayload {
+                    pane_id: None,
+                    pane_pid: None,
+                    window_id: None,
+                    session: Some("work".to_string()),
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: None,
+                },
+            ),
+            make_lifecycle_event(
+                "pane-exited",
+                Some("100:1"),
+                PaneLifecyclePayload {
+                    pane_id: Some("%3".to_string()),
+                    pane_pid: None,
+                    window_id: Some("@3".to_string()),
+                    session: None,
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: None,
+                },
+            ),
+            make_lifecycle_event(
+                "pane-died",
+                Some("100:1"),
+                PaneLifecyclePayload {
+                    pane_id: Some("%4".to_string()),
+                    pane_pid: Some(44),
+                    window_id: None,
+                    session: None,
+                    command: None,
+                    exit_status: Some(1),
+                    signal: None,
+                    reason: None,
+                },
+            ),
+            make_lifecycle_event(
+                "window-unlinked",
+                Some("100:1"),
+                PaneLifecyclePayload {
+                    pane_id: None,
+                    pane_pid: None,
+                    window_id: Some("@5".to_string()),
+                    session: Some("other".to_string()),
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: None,
+                },
+            ),
+            make_lifecycle_event(
+                "boot-changed",
+                Some("200:2"),
+                PaneLifecyclePayload {
+                    pane_id: None,
+                    pane_pid: None,
+                    window_id: None,
+                    session: None,
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: Some("100:1 -> 200:2".to_string()),
+                },
+            ),
+        ];
+        let lifecycle = LifecycleIndex::from_events(&events);
+
+        assert!(!live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%1", 11, Some("100:1"), None)
+        ));
+        assert!(!live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%2", 22, Some("100:1"), None)
+        ));
+        assert!(!live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%9", 99, Some("100:1"), Some("work"))
+        ));
+        assert!(!live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%3", 33, Some("100:1"), None)
+        ));
+        assert!(live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%1", 999, Some("100:1"), None)
+        ));
+        assert!(live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%4", 44, Some("100:1"), None)
+        ));
+        assert!(live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%5", 55, Some("100:1"), Some("other"))
+        ));
+    }
+
+    #[test]
+    fn boot_changed_marks_old_boot_as_crash_without_marking_new_boot() {
+        let live = LiveMux {
+            panes: HashMap::new(),
+            boot_id: Some("200:2".to_string()),
+            windows: HashSet::new(),
+            sessions: HashSet::new(),
+        };
+        let events = vec![
+            make_lifecycle_event(
+                "boot-changed",
+                Some("200:2"),
+                PaneLifecyclePayload {
+                    pane_id: None,
+                    pane_pid: None,
+                    window_id: None,
+                    session: None,
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: Some("100:1 -> 200:2".to_string()),
+                },
+            ),
+            make_lifecycle_event(
+                "boot-changed",
+                Some("90:9"),
+                PaneLifecyclePayload {
+                    pane_id: None,
+                    pane_pid: None,
+                    window_id: None,
+                    session: None,
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: None,
+                },
+            ),
+        ];
+        let lifecycle = LifecycleIndex::from_events(&events);
+
+        assert!(live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%1", 11, Some("100:1"), None)
+        ));
+        assert!(live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%1", 11, Some("90:9"), None)
+        ));
+        assert!(!live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%1", 11, Some("200:2"), None)
+        ));
+    }
+
+    #[test]
+    fn missing_lifecycle_log_falls_back_to_boot_id_check() {
+        let live = LiveMux {
+            panes: HashMap::new(),
+            boot_id: Some("200:2".to_string()),
+            windows: HashSet::new(),
+            sessions: HashSet::new(),
+        };
+        let empty = LifecycleIndex::default();
+
+        assert!(live.is_state_crash_leftover(
+            "tmux",
+            &empty,
+            &make_state("%1", 11, Some("100:1"), None)
+        ));
+        assert!(!live.is_state_crash_leftover(
+            "tmux",
+            &empty,
+            &make_state("%1", 11, Some("200:2"), None)
+        ));
+    }
+
+    #[test]
+    fn session_closed_does_not_mask_recreated_session_with_later_updated_ts() {
+        let live = LiveMux {
+            panes: HashMap::new(),
+            boot_id: Some("200:2".to_string()),
+            windows: HashSet::new(),
+            sessions: HashSet::new(),
+        };
+        let mut closed = make_lifecycle_event(
+            "session-closed",
+            Some("100:1"),
+            PaneLifecyclePayload {
+                pane_id: None,
+                pane_pid: None,
+                window_id: None,
+                session: Some("work".to_string()),
+                command: None,
+                exit_status: None,
+                signal: None,
+                reason: None,
+            },
+        );
+        closed.ts = "2026-01-01T00:01:40Z".to_string();
+        let closed_ts = parse_event_unix_ts(&closed.ts).unwrap();
+        let lifecycle = LifecycleIndex::from_events(&[closed]);
+
+        let mut old_agent = make_state("%1", 11, Some("100:1"), Some("work"));
+        old_agent.updated_ts = closed_ts - 5;
+        let mut new_agent = make_state("%2", 22, Some("100:1"), Some("work"));
+        new_agent.updated_ts = closed_ts + 5;
+
+        assert!(!live.is_state_crash_leftover("tmux", &lifecycle, &old_agent));
+        assert!(live.is_state_crash_leftover("tmux", &lifecycle, &new_agent));
     }
 }

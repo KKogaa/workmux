@@ -331,6 +331,17 @@ pub fn run_daemon() -> Result<()> {
     daemon::run()
 }
 
+pub use tmux::hooks::EmitEventArgs;
+
+/// Publish a pane-lifecycle event from a tmux hook (always succeeds and prints nothing).
+pub fn emit_event(args: EmitEventArgs) -> Result<()> {
+    if let Ok(store) = crate::state::StateStore::new() {
+        let instance_id = create_backend(crate::multiplexer::detect_backend()).instance_id();
+        tmux::hooks::emit_event_to_store(&instance_id, store.base_path(), args);
+    }
+    Ok(())
+}
+
 /// Run the sidebar TUI (called by the hidden `_sidebar-run` command).
 pub fn run_sidebar() -> Result<()> {
     runtime::run_sidebar()

@@ -832,6 +832,29 @@ enum Commands {
     #[command(hide = true, name = "_sidebar-daemon")]
     SidebarDaemon,
 
+    /// Emit a pane lifecycle event from a tmux hook (internal use)
+    #[command(hide = true, name = "_emit-event")]
+    EmitEvent {
+        #[arg(long)]
+        kind: String,
+        #[arg(long, allow_hyphen_values = true)]
+        pane_id: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        pane_pid: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        window_id: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        session: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        command: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        exit_status: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        signal: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        boot_id: Option<String>,
+    },
+
     /// Show a TUI dashboard of all active workmux agents across all sessions
     Dashboard {
         /// Preview pane size as percentage (10-90). Larger = more preview, less table.
@@ -1616,6 +1639,27 @@ pub fn run() -> Result<()> {
         Commands::SidebarReflow { window } => command::sidebar::reflow(window.as_deref()),
         Commands::SidebarReflowAll { exclude } => command::sidebar::reflow_all(exclude.as_deref()),
         Commands::SidebarDaemon => command::sidebar::run_daemon(),
+        Commands::EmitEvent {
+            kind,
+            pane_id,
+            pane_pid,
+            window_id,
+            session,
+            command,
+            exit_status,
+            signal,
+            boot_id,
+        } => command::sidebar::emit_event(command::sidebar::EmitEventArgs {
+            kind,
+            pane_id,
+            pane_pid,
+            window_id,
+            session,
+            command,
+            exit_status,
+            signal,
+            boot_id,
+        }),
         Commands::Dashboard {
             preview_size,
             diff,
