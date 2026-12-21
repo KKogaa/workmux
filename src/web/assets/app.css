@@ -113,6 +113,8 @@ ul { margin: 0; padding: 0; list-style: none; }
 .foreman summary { min-height: 44px; line-height: 44px; }
 .foreman .item { margin-top: 0.5rem; min-width: 0; overflow-wrap: anywhere; }
 .foreman .item a { color: inherit; }
+.foreman .item .pr { font-size: 0.85rem; }
+.foreman .item .pr.failing { color: var(--error); }
 .foreman .plain { display: block; margin-top: 0.25rem; overflow-wrap: anywhere; }
 .foreman details details { margin-left: 0.75rem; }
 .foreman details details span { display: block; overflow-wrap: anywhere; }

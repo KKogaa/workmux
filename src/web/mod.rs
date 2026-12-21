@@ -8,6 +8,7 @@ mod foreman_quota;
 mod foreman_words;
 mod http;
 mod nesting;
+mod pr;
 mod qr;
 mod reflow;
 mod server;
@@ -65,6 +66,7 @@ impl Panel {
             state_dir: state_dir.clone(),
             agents: Box::new(agents::LiveAgents::new(config, state_dir)),
             titles: Box::new(nesting::GhTitles::default()),
+            prs: Box::new(pr::GhPrs::default()),
         });
         server::spawn(listener, app.clone());
         Ok(Self {
