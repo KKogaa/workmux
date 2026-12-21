@@ -72,8 +72,8 @@ pub const DEFAULT_FAILOVER_MAX_FAILOVERS: u32 = 2;
 pub const DEFAULT_FAILOVER_TRANSCRIPT_MESSAGES: usize = 12;
 pub const DEFAULT_FAILOVER_TRANSCRIPT_CHARS: usize = 4000;
 pub const DEFAULT_FAILOVER_PANE_TAIL_LINES: u16 = 40;
-pub const FAILOVER_REASON_CHARS: usize = 500;
-pub const FAILOVER_ROUTE_POLL: std::time::Duration = std::time::Duration::from_millis(200);
+pub const DEFAULT_FAILOVER_REASON_CHARS: usize = 500;
+pub const DEFAULT_FAILOVER_ROUTE_POLL_MS: u64 = 200;
 
 #[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
 pub struct FailoverConfig {
@@ -101,6 +101,12 @@ pub struct FailoverConfig {
 
     #[serde(default)]
     pub pane_tail_lines: Option<u16>,
+
+    #[serde(default)]
+    pub reason_chars: Option<usize>,
+
+    #[serde(default)]
+    pub route_poll_ms: Option<u64>,
 }
 
 impl FailoverConfig {
@@ -138,6 +144,18 @@ impl FailoverConfig {
     pub fn pane_tail_lines(&self) -> u16 {
         self.pane_tail_lines
             .unwrap_or(DEFAULT_FAILOVER_PANE_TAIL_LINES)
+    }
+
+    pub fn reason_chars(&self) -> usize {
+        self.reason_chars.unwrap_or(DEFAULT_FAILOVER_REASON_CHARS)
+    }
+
+    pub fn route_poll(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(
+            self.route_poll_ms
+                .unwrap_or(DEFAULT_FAILOVER_ROUTE_POLL_MS)
+                .max(1),
+        )
     }
 }
 
@@ -5448,6 +5466,8 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   transcript_messages: 12  # bounded transcript summary in the handoff prompt
 #   transcript_chars: 4000
 #   pane_tail_lines: 40      # last report from the pane when there is no transcript
+#   reason_chars: 500        # usage-limit message passed to the route command
+#   route_poll_ms: 200       # how often the route command is checked for completion
 
 # Shared settings for approval and usage-limit message matching.
 # turn_end:
@@ -10253,6 +10273,13 @@ codemaxxing:
             "failover:\n  route_command: theirs\n  enabled: false",
         ));
         assert_eq!(merged.failover.route_command(), "mine");
+        assert_eq!(default.reason_chars(), 500);
+        assert_eq!(default.route_poll().as_millis(), 200);
+        let tuned = parse("failover:\n  reason_chars: 80\n  route_poll_ms: 50").failover;
+        assert_eq!(
+            (tuned.reason_chars(), tuned.route_poll().as_millis()),
+            (80, 50)
+        );
         assert!(merged.failover.applies_to(true));
     }
 

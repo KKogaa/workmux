@@ -272,7 +272,7 @@ fn start_failover_if_due(
         && status == Some(AgentStatus::Check)
         && config.failover.applies_to(codemaxxing())
     {
-        crate::command::failover::spawn(pane_id, reason);
+        crate::command::failover::spawn(&config.failover, pane_id, reason);
     }
 }
 

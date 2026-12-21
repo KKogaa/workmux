@@ -10,7 +10,7 @@ use clap::{Args, Subcommand};
 use crate::command::foreman_policy::{self, Host, Launched, MuxHost, OrchestratorSpec, Policy};
 use crate::command::foreman_store::{Action, PolicyPause, Record, Store};
 use crate::command::orchestrator;
-use crate::config::{Config, FAILOVER_REASON_CHARS, FAILOVER_ROUTE_POLL};
+use crate::config::{Config, FailoverConfig};
 use crate::failover::{
     self, Env, Handoff, HandoffContext, LedgerStore, Outcome, RouteAnswer, RouteRequest, Started,
     Subject,
@@ -68,8 +68,8 @@ pub fn run(args: FailoverArgs) -> Result<()> {
     }
 }
 
-pub fn spawn(pane_id: &str, reason: &str) {
-    let reason: String = reason.chars().take(FAILOVER_REASON_CHARS).collect();
+pub fn spawn(config: &FailoverConfig, pane_id: &str, reason: &str) {
+    let reason: String = reason.chars().take(config.reason_chars()).collect();
     #[cfg(test)]
     {
         SPAWNED.with(|spawned| spawned.borrow_mut().push((pane_id.to_string(), reason)));
@@ -82,7 +82,10 @@ pub fn spawn(pane_id: &str, reason: &str) {
         let log = crate::xdg::state_dir().and_then(|dir| open_log(&dir));
         let (stdout, stderr) = match log.and_then(|file| Ok((file.try_clone()?, file))) {
             Ok((out, err)) => (Stdio::from(out), Stdio::from(err)),
-            Err(_) => (Stdio::null(), Stdio::null()),
+            Err(error) => {
+                tracing::warn!(pane_id, %error, "failover log unavailable; the run's output is dropped");
+                (Stdio::null(), Stdio::null())
+            }
         };
         let spawned = Command::new(exe)
             .args(["failover", "run", "--pane", pane_id, "--reason", &reason])
@@ -478,7 +481,7 @@ impl Env for RealEnv {
         let cwd = std::env::current_dir().unwrap_or_else(|_| self.state_dir.clone());
         let input = serde_json::to_vec(request)?;
         let (stdout, mut stderr) = policy
-            .run(&cwd, &input, FAILOVER_ROUTE_POLL, || false)?
+            .run(&cwd, &input, config.route_poll(), || false)?
             .context("the route command was cancelled")?;
         failover::parse_route_answer(&stdout).map_err(|error| {
             anyhow!(

@@ -348,6 +348,14 @@ fn a_pane_id_reused_after_a_server_restart_is_a_new_pane() {
     let (_dir, ledger) = ledger();
     let first = Fake::new(worker("%1", "claude"), candidate("codex"));
     run(&first, &ledger, &on(), "%1", "limit").unwrap();
+    let before = ledger.read().unwrap();
+    assert!(before.handed_off_pane("%1", Some("boot-1")).is_some());
+    assert!(before.handed_off_pane("%1", Some("boot-2")).is_none());
+    assert!(
+        before
+            .handed_off_path(&PathBuf::from("/w/feat-x"), Some("boot-2"))
+            .is_none()
+    );
 
     let mut reused = worker("%1", "claude");
     reused.boot = Some("boot-2".to_string());

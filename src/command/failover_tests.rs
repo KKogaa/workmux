@@ -192,7 +192,12 @@ fn a_route_answer_without_a_candidate_is_not_an_error_for_the_route_command_runn
     );
     let dir = tempfile::tempdir().unwrap();
     let (stdout, _) = policy
-        .run(dir.path(), b"{}", FAILOVER_ROUTE_POLL, || false)
+        .run(
+            dir.path(),
+            b"{}",
+            FailoverConfig::default().route_poll(),
+            || false,
+        )
         .unwrap()
         .unwrap();
     assert!(

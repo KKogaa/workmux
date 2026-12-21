@@ -14,6 +14,8 @@ failover:
   transcript_messages: 12  # last messages of the old session put in the handoff prompt
   transcript_chars: 4000
   pane_tail_lines: 40      # last report taken from the pane when there is no transcript
+  reason_chars: 500        # usage-limit message passed to the route command
+  route_poll_ms: 200       # how often the route command is checked for completion
 ```
 
 The status hook starts `workmux failover run --pane <id> --reason <text>` in the background. Nothing polls.
