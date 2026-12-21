@@ -229,8 +229,7 @@ fn persist_agent_snapshot(
         // retrying forever, and rejected snapshots must never be applied.
         const MAX_SNAPSHOT_ATTEMPTS: usize = 3;
         for _ in 0..MAX_SNAPSHOT_ATTEMPTS {
-            let expected_revision = store.pane_revision(&pane_key)?;
-            let expected_boot = store.last_compacted_boot(&pane_key.backend, &pane_key.instance)?;
+            let (expected_revision, expected_boot) = store.pane_revision(&pane_key)?;
             let snapshot = match mux.get_live_pane_snapshot(pane_id) {
                 Ok(Some(snapshot)) => snapshot,
                 Ok(None) => {
@@ -244,14 +243,12 @@ fn persist_agent_snapshot(
             };
             // `None` means the pane file revision or compacted server boot changed:
             // retry. `Some(None)` is a committed write without a transition.
-            if let Some(Some(transition)) =
-                store.with_pane_revision(&pane_key, expected_revision.as_ref(), |store| {
-                    if store.last_compacted_boot_locked(&pane_key.backend, &pane_key.instance)?
-                        != expected_boot
-                    {
-                        return Ok(None);
-                    }
-                    Ok(Some(persist_agent_snapshot_locked(
+            if let Some(transition) = store.with_pane_revision(
+                &pane_key,
+                expected_revision.as_ref(),
+                expected_boot.as_deref(),
+                |store| {
+                    Ok(persist_agent_snapshot_locked(
                         store,
                         pane_key.clone(),
                         snapshot,
@@ -266,9 +263,9 @@ fn persist_agent_snapshot(
                         mux.pane_codemaxxing(pane_id),
                         mux.pane_orchestrator_meta(pane_id),
                         waiting_reason.clone(),
-                    )))
-                })?
-            {
+                    ))
+                },
+            )? {
                 return Ok(transition);
             }
         }
