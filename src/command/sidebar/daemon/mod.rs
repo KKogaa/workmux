@@ -249,7 +249,8 @@ pub fn run() -> Result<()> {
     let mut last_interrupted: HashSet<String> = HashSet::new();
     let backend_name = mux.name().to_string();
     let mut agent_state_cache = crate::state::AgentStateCache::default();
-    let mut compacted_boot_id: Option<String> = initial_boot_id;
+    let mut compacted_boot_id: Option<String> = None;
+    let mut last_boot_id: Option<String> = initial_boot_id;
     let mut cached_inputs: Option<(Vec<crate::multiplexer::AgentPane>, MuxState)> = None;
     let mut pending_captures: Option<HashMap<String, String>> = None;
     let mut publish_pending = false;
@@ -320,7 +321,7 @@ pub fn run() -> Result<()> {
                                     "agent state compaction complete"
                                 );
                                 if let (Some(old), Some(new)) =
-                                    (&compacted_boot_id, &tmux_state.server_boot_id)
+                                    (&last_boot_id, &tmux_state.server_boot_id)
                                     && old != new
                                 {
                                     emit_lifecycle_event(
@@ -330,6 +331,7 @@ pub fn run() -> Result<()> {
                                         Some(format!("{old} -> {new}")),
                                     );
                                 }
+                                last_boot_id = tmux_state.server_boot_id.clone();
                                 compacted_boot_id = tmux_state.server_boot_id.clone();
                             }
                             Err(error) => {

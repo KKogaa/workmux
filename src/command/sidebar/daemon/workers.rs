@@ -612,6 +612,15 @@ fn clear_check_path_cache(path_cache: &CheckPathCache) -> bool {
     }
 }
 
+fn publish_git_changed_events(
+    broker: Option<&crate::events::EventBroker>,
+    agent_paths: &[PathBuf],
+) {
+    for agent_path in agent_paths {
+        publish_git_pr_event(broker, agent_path, None, true, false, false);
+    }
+}
+
 fn publish_git_pr_event(
     broker: Option<&crate::events::EventBroker>,
     path: &Path,
@@ -1288,16 +1297,7 @@ pub(super) fn spawn_git_worker(
                         &mut computations,
                     ) {
                         any_changed = true;
-                        for agent_path in &worktree.agent_paths {
-                            publish_git_pr_event(
-                                event_broker.as_deref(),
-                                agent_path,
-                                None,
-                                true,
-                                false,
-                                false,
-                            );
-                        }
+                        publish_git_changed_events(event_broker.as_deref(), &worktree.agent_paths);
                     }
                     last_refreshed.insert(path, Instant::now());
                 }

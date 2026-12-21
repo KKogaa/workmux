@@ -221,7 +221,10 @@ fn handle_subscribe(
         }
     }
 
-    while !shutdown.load(Ordering::Relaxed) {
+    loop {
+        if shutdown.load(Ordering::Relaxed) {
+            return;
+        }
         match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(msg) => {
                 if write_frame(&mut stream, &msg).is_err() {

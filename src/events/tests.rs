@@ -188,8 +188,10 @@ fn slow_subscriber_is_dropped_without_blocking_publisher() {
     let broker = EventBroker::bind(&sock_path, dir.path(), DEFAULT_MAX_LOG_BYTES).unwrap();
 
     let _sub = subscribe(&instance_id, &[Topic::AgentStatus], &HashMap::new()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while broker.subscriber_count() == 0 && Instant::now() < deadline {
+    for _ in 0..200 {
+        if broker.subscriber_count() > 0 {
+            break;
+        }
         thread::sleep(Duration::from_millis(5));
     }
 

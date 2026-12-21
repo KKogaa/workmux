@@ -38,17 +38,11 @@ impl EventLog {
     }
 
     pub fn max_seq(&self, topic: Topic) -> u64 {
-        let mut max_seq = 0u64;
-        for path in [self.rotated_path(topic), self.topic_path(topic)] {
-            if let Ok(content) = fs::read_to_string(&path) {
-                for line in content.lines() {
-                    if let Ok(event) = serde_json::from_str::<EventEnvelope>(line) {
-                        max_seq = max_seq.max(event.seq);
-                    }
-                }
-            }
-        }
-        max_seq
+        [self.rotated_path(topic), self.topic_path(topic)]
+            .into_iter()
+            .map(|path| max_seq_in_file(&path))
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn replay(
@@ -60,24 +54,7 @@ impl EventLog {
         let mut earliest_seq: Option<u64> = None;
         let mut matched = Vec::new();
         for path in [self.rotated_path(topic), self.topic_path(topic)] {
-            let Ok(content) = fs::read_to_string(&path) else {
-                continue;
-            };
-            for line in content.lines() {
-                let Ok(event) = serde_json::from_str::<EventEnvelope>(line) else {
-                    continue;
-                };
-                if event.seq == 0 {
-                    continue;
-                }
-                earliest_seq = Some(match earliest_seq {
-                    Some(cur) => cur.min(event.seq),
-                    None => event.seq,
-                });
-                if event.seq > since_seq && matched.len() < limit {
-                    matched.push(event);
-                }
-            }
+            replay_file(&path, since_seq, limit, &mut earliest_seq, &mut matched);
         }
         if since_seq > 0
             && let Some(earliest) = earliest_seq
@@ -111,6 +88,45 @@ impl EventLog {
                 rotated.display()
             )
         })
+    }
+}
+
+fn max_seq_in_file(path: &Path) -> u64 {
+    let Ok(content) = fs::read_to_string(path) else {
+        return 0;
+    };
+    content
+        .lines()
+        .filter_map(|line| serde_json::from_str::<EventEnvelope>(line).ok())
+        .map(|event| event.seq)
+        .max()
+        .unwrap_or(0)
+}
+
+fn replay_file(
+    path: &Path,
+    since_seq: u64,
+    limit: usize,
+    earliest_seq: &mut Option<u64>,
+    matched: &mut Vec<EventEnvelope>,
+) {
+    let Ok(content) = fs::read_to_string(path) else {
+        return;
+    };
+    for line in content.lines() {
+        let Ok(event) = serde_json::from_str::<EventEnvelope>(line) else {
+            continue;
+        };
+        if event.seq == 0 {
+            continue;
+        }
+        *earliest_seq = Some(match *earliest_seq {
+            Some(cur) => cur.min(event.seq),
+            None => event.seq,
+        });
+        if event.seq > since_seq && matched.len() < limit {
+            matched.push(event);
+        }
     }
 }
 
