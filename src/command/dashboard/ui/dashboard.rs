@@ -1430,12 +1430,44 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     } else {
         HIGHLIGHT_SYMBOL_WIDTH
     };
+    render_second_lines(f, app, area, &lines, indent, second_lines);
+}
+
+fn render_second_lines(
+    f: &mut Frame,
+    app: &App,
+    area: Rect,
+    lines: &RowLines,
+    indent: u16,
+    second_lines: Vec<Line<'static>>,
+) {
     for (agent, second_line) in second_lines.into_iter().enumerate() {
         let below = lines.line_of(app.layout.display_index(agent));
-        if let Some(row) = below.and_then(|top| table_line(area, top + 1, indent)) {
-            f.render_widget(Paragraph::new(second_line), row);
-        }
+        let Some(row) = below.and_then(|top| table_line(area, top + 1, indent)) else {
+            continue;
+        };
+        let clipped = clip_line(second_line, usize::from(row.width));
+        f.render_widget(Paragraph::new(clipped), row);
     }
+}
+
+fn clip_line(line: Line<'static>, width: usize) -> Line<'static> {
+    if line.width() <= width {
+        return line;
+    }
+    let mut room = width.max(1);
+    let mut clipped = Line::default();
+    for span in line.spans {
+        let length = span.content.chars().count();
+        if length >= room {
+            let cut = format::truncate(&format!("{}…", span.content), room);
+            clipped.push_span(Span::styled(cut, span.style));
+            break;
+        }
+        room -= length;
+        clipped.push_span(span);
+    }
+    clipped
 }
 
 fn render_group_headings(f: &mut Frame, app: &App, area: Rect, lines: &RowLines) {
@@ -3232,11 +3264,22 @@ mod tests {
             );
             assert_eq!(lines[6], "     rev · opus · fm · acme", "{width}");
         }
+    }
+
+    #[test]
+    fn tables_of_80_columns_and_more_keep_one_line_per_agent() {
         for width in [80, 108, 140, 232] {
             let lines = screen(width);
             assert!(lines[2].contains("sonnet 5.6"), "{width}: {:?}", lines[2]);
             assert!(lines[2].contains("feat-billing"), "{width}: {:?}", lines[2]);
         }
+    }
+
+    #[test]
+    fn a_second_line_too_long_for_the_table_ends_in_an_ellipsis() {
+        let lines = screen(40);
+        assert!(lines[4].ends_with("PR …"), "{:?}", lines[4]);
+        assert_eq!(lines[4].chars().count(), 40);
     }
 
     #[test]
@@ -3297,6 +3340,13 @@ mod tests {
         handle_mouse_event(app, event);
     }
 
+    fn scroll(app: &mut App, kind: MouseEventKind) {
+        for _ in 0..6 {
+            mouse(app, kind, 4);
+            draw_dashboard(app, 20);
+        }
+    }
+
     #[test]
     fn clicks_on_either_line_select_the_agent_below_a_heading() {
         let mut app = grouped_app(3);
@@ -3320,10 +3370,7 @@ mod tests {
     fn scrolled_two_line_rows_stay_aligned_with_headings_and_clicks() {
         let mut app = grouped_app(8);
         draw_dashboard(&mut app, 20);
-        for _ in 0..6 {
-            mouse(&mut app, MouseEventKind::ScrollDown, 4);
-            draw_dashboard(&mut app, 20);
-        }
+        scroll(&mut app, MouseEventKind::ScrollDown);
         assert_eq!(app.table_state.selected(), Some(7));
         assert!(app.table_state.offset() > 0);
 
@@ -3342,10 +3389,7 @@ mod tests {
         );
         assert_eq!(app.table_state.selected(), Some(6));
 
-        for _ in 0..6 {
-            mouse(&mut app, MouseEventKind::ScrollUp, 4);
-            draw_dashboard(&mut app, 20);
-        }
+        scroll(&mut app, MouseEventKind::ScrollUp);
         let lines = draw_dashboard(&mut app, 20);
         assert_eq!(app.table_state.selected(), Some(0));
         let billing = line_with(&lines, "feat-billing");
