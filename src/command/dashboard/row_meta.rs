@@ -37,6 +37,7 @@ pub struct AgentRowMeta {
     pub origin: Origin,
     pub role: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub is_orchestrator: bool,
 }
 
@@ -309,6 +310,23 @@ pub fn resolve_role_model(inputs: RoleModelInputs<'_>) -> (Option<String>, Optio
     });
 
     (role, model)
+}
+
+pub fn resolve_effort(inputs: &RoleModelInputs<'_>) -> Option<String> {
+    let suffix = |raw: Option<&str>| raw.and_then(|raw| parse_label_model_effort(raw).1);
+    suffix(inputs.explicit_model)
+        .or_else(|| {
+            inputs
+                .orchestrator_meta
+                .and_then(|meta| non_empty(meta.effort.as_deref()))
+        })
+        .or_else(|| {
+            suffix(
+                inputs
+                    .label
+                    .and_then(|label| label.split_once('·').map(|l| l.1)),
+            )
+        })
 }
 
 fn strip_harness_prefix(raw: &str) -> Option<String> {

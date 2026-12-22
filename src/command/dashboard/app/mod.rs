@@ -96,6 +96,30 @@ fn build_foreman_entries(
         .collect()
 }
 
+fn own_claude_sessions(
+    states: &[crate::state::AgentState],
+    agents: &[AgentPane],
+) -> HashMap<String, super::session_model::SessionRef> {
+    let session_ids: HashMap<&str, &str> = states
+        .iter()
+        .filter_map(|state| {
+            let id = state.agent_session_id.as_deref()?;
+            Some((state.pane_key.pane_id.as_str(), id))
+        })
+        .collect();
+    agents
+        .iter()
+        .filter(|agent| agent.remote.is_none() && agent.agent_kind.as_deref() == Some("claude"))
+        .filter_map(|agent| {
+            let session = super::session_model::SessionRef {
+                session_id: session_ids.get(agent.pane_id.as_str())?.to_string(),
+                cwd: agent.path.clone(),
+            };
+            Some((agent.pane_id.clone(), session))
+        })
+        .collect()
+}
+
 pub struct App {
     pub terminal_area: Rect,
     pub mux: Arc<dyn Multiplexer>,
@@ -105,6 +129,7 @@ pub struct App {
     orchestrator_candidates: Vec<AgentPane>,
     pub row_meta: HashMap<String, super::row_meta::AgentRowMeta>,
     runs_cache: super::row_meta::CachedRunsIndex,
+    pub session_models: super::session_model::SessionModels,
     pub layout: grouping::Layout,
     live_panes: HashMap<String, LivePaneInfo>,
     pub default_foreman_repo: Option<PathBuf>,
@@ -284,6 +309,7 @@ impl App {
             orchestrator_candidates: Vec::new(),
             row_meta: HashMap::new(),
             runs_cache: super::row_meta::CachedRunsIndex::default(),
+            session_models: super::session_model::SessionModels::default(),
             layout: grouping::Layout::default(),
             live_panes: HashMap::new(),
             table_state: TableState::default(),
@@ -443,6 +469,7 @@ impl App {
 
     pub(in crate::command::dashboard) fn refresh_safety_net(&mut self) {
         self.refresh_web_state();
+        self.session_models.scan();
         self.maybe_spawn_usage_command();
         if self.active_tab == DashboardTab::Costs {
             self.refresh_costs_live_statuses();
@@ -637,6 +664,19 @@ impl App {
         self.main_roots.get(path).is_some_and(|root| root == path)
     }
 
+    #[cfg(test)]
+    pub(in crate::command::dashboard) fn set_pr(
+        &mut self,
+        path: &std::path::Path,
+        branch: &str,
+        pr: PrSummary,
+    ) {
+        self.repo_keys
+            .insert(path.to_path_buf(), path.to_path_buf());
+        let branches = self.pr_statuses.entry(path.to_path_buf()).or_default();
+        branches.insert(branch.to_string(), pr);
+    }
+
     fn refresh_row_meta(&mut self) {
         use super::row_meta::{AgentRowMeta, ForemanIndex, RoleModelInputs, is_foreman_window};
 
@@ -650,16 +690,21 @@ impl App {
         };
         let backend = self.mux.name();
         let instance = self.mux.instance_id();
-        let state_orch_meta: HashMap<String, crate::state::OrchestratorStateMeta> =
-            StateStore::new()
-                .and_then(|store| store.list_all_agents())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|state| {
-                    state.pane_key.backend == backend && state.pane_key.instance == instance
-                })
-                .filter_map(|state| Some((state.pane_key.pane_id, state.orchestrator?)))
-                .collect();
+        let states: Vec<crate::state::AgentState> = StateStore::new()
+            .and_then(|store| store.list_all_agents())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|state| {
+                state.pane_key.backend == backend && state.pane_key.instance == instance
+            })
+            .collect();
+        let sessions = own_claude_sessions(&states, &self.all_agents);
+        self.session_models.track(sessions);
+        self.session_models.scan();
+        let state_orch_meta: HashMap<String, crate::state::OrchestratorStateMeta> = states
+            .into_iter()
+            .filter_map(|state| Some((state.pane_key.pane_id, state.orchestrator?)))
+            .collect();
 
         let orch_window_by_pane: HashMap<&str, &grouping::OrchestratorWindow> = self
             .orchestrator_windows
@@ -698,7 +743,7 @@ impl App {
             let repo_path = self.main_roots.get(&agent.path).map(|p| p.as_path());
             let run_meta = runs_index
                 .and_then(|idx| idx.lookup(&agent.path, repo_path, &agent.window_name, true));
-            let (role, model) = super::row_meta::resolve_role_model(RoleModelInputs {
+            let inputs = RoleModelInputs {
                 is_orchestrator: true,
                 explicit_role: explicit_role.as_deref(),
                 explicit_model: explicit_model.as_deref(),
@@ -706,13 +751,16 @@ impl App {
                 run_meta,
                 label: agent.label.as_deref(),
                 agent_command: None,
-            });
+            };
+            let effort = super::row_meta::resolve_effort(&inputs);
+            let (role, model) = super::row_meta::resolve_role_model(inputs);
             next_meta.insert(
                 agent.pane_id.clone(),
                 AgentRowMeta {
                     origin,
                     role,
                     model,
+                    effort,
                     is_orchestrator: true,
                 },
             );
@@ -727,7 +775,7 @@ impl App {
             let explicit_model = self.mux.pane_model(&agent.pane_id);
             let handle = agent.window_name.as_str();
             let run_meta = runs_index.and_then(|idx| idx.lookup(&agent.path, None, handle, false));
-            let (role, model) = super::row_meta::resolve_role_model(RoleModelInputs {
+            let inputs = RoleModelInputs {
                 is_orchestrator: false,
                 explicit_role: explicit_role.as_deref(),
                 explicit_model: explicit_model.as_deref(),
@@ -735,13 +783,16 @@ impl App {
                 run_meta,
                 label: agent.label.as_deref(),
                 agent_command: None,
-            });
+            };
+            let effort = super::row_meta::resolve_effort(&inputs);
+            let (role, model) = super::row_meta::resolve_role_model(inputs);
             next_meta.insert(
                 agent.pane_id.clone(),
                 AgentRowMeta {
                     origin,
                     role,
                     model,
+                    effort,
                     is_orchestrator: false,
                 },
             );

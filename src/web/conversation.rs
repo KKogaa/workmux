@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -93,6 +94,54 @@ fn read_capped(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+pub struct ModelScan {
+    pub offset: u64,
+    pub model: Option<String>,
+}
+
+pub fn scan_model(path: &Path, from: u64) -> Option<ModelScan> {
+    let mut file = fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    let from = if from > size { 0 } else { from };
+    let start = from.max(size.saturating_sub(MAX_TRANSCRIPT_BYTES));
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(size - start).read_to_end(&mut bytes).ok()?;
+    let complete = bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |end| end + 1);
+    let model = String::from_utf8_lossy(&bytes[..complete])
+        .lines()
+        .rev()
+        .find_map(reply_model);
+    Some(ModelScan {
+        offset: start + complete as u64,
+        model,
+    })
+}
+
+fn reply_model(line: &str) -> Option<String> {
+    if !line.contains("\"model\"") {
+        return None;
+    }
+    let record: Value = serde_json::from_str(line).ok()?;
+    if record.get("type").and_then(Value::as_str) != Some("assistant") || is_hidden(&record) {
+        return None;
+    }
+    record
+        .pointer("/message/model")
+        .and_then(Value::as_str)
+        .filter(|model| !model.is_empty() && *model != "<synthetic>")
+        .map(str::to_string)
+}
+
+fn is_hidden(record: &Value) -> bool {
+    ["isMeta", "isSidechain"]
+        .iter()
+        .any(|key| record.get(key).and_then(Value::as_bool) == Some(true))
+}
+
 fn page(entries: Vec<Entry>, after: &str) -> MessagesResponse {
     let total = entries.len();
     let from = after
@@ -133,8 +182,7 @@ fn entries(record: &Value, tools: &mut HashMap<String, String>) -> Vec<Entry> {
         Some("assistant") => Role::Assistant,
         _ => return Vec::new(),
     };
-    let skipped = |key: &str| record.get(key).and_then(Value::as_bool) == Some(true);
-    if skipped("isMeta") || skipped("isSidechain") {
+    if is_hidden(record) {
         return Vec::new();
     }
     let Some(content) = record.pointer("/message/content") else {
