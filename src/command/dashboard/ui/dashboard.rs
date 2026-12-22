@@ -358,12 +358,34 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TableColumn {
+    Number,
+    Project,
+    Worktree,
+    Origin,
+    Machine,
+    Git,
+    Pr,
+    PrTitle,
+    PrIssues,
+    Window,
+    Role,
+    Model,
+    Status,
+    Time,
+    Title,
+    Prompt,
+}
+
 struct AgentRowData {
     jump_key: String,
     project: String,
     worktree_display: String,
     worktree_base: String,
     worktree_suffix: String,
+    origin_is_foreman: bool,
+    origin_repo: Option<String>,
     is_main: bool,
     is_current: bool,
     machine: String,
@@ -372,7 +394,8 @@ struct AgentRowData {
     pr_title: String,
     pr_issues: String,
     window_index_label: String,
-    label: String,
+    role: Option<String>,
+    model: Option<String>,
     status_spans: Vec<(String, Style)>,
     duration_line: Line<'static>,
     title: String,
@@ -382,48 +405,160 @@ struct AgentRowData {
 struct AgentColumnWidths {
     project: u16,
     worktree: u16,
+    origin: u16,
+    origin_compact: u16,
     machine: u16,
     git: u16,
     pr: u16,
     pr_title: u16,
     pr_issues: u16,
-    label: u16,
+    role: u16,
+    model: u16,
     title: u16,
     prompt: u16,
     status: u16,
 }
 
-fn visible_columns(
+fn expand_columns(
     configured: &[AgentColumn],
     show_pr_column: bool,
     show_machine_column: bool,
-    show_label_column: bool,
-) -> Vec<AgentColumn> {
-    let visible: Vec<AgentColumn> = configured
-        .iter()
-        .copied()
-        .filter(|column| match column {
-            AgentColumn::Pr => show_pr_column,
-            AgentColumn::Machine => show_machine_column,
-            AgentColumn::Label => show_label_column,
-            _ => true,
-        })
-        .collect();
-
-    if visible.is_empty() {
-        configured.to_vec()
+) -> Vec<TableColumn> {
+    let mut expanded = Vec::new();
+    let mut inserted_origin = false;
+    for column in configured {
+        match column {
+            AgentColumn::Number => expanded.push(TableColumn::Number),
+            AgentColumn::Project => expanded.push(TableColumn::Project),
+            AgentColumn::Worktree => {
+                expanded.push(TableColumn::Worktree);
+                expanded.push(TableColumn::Origin);
+                inserted_origin = true;
+            }
+            AgentColumn::Machine if show_machine_column => expanded.push(TableColumn::Machine),
+            AgentColumn::Machine => {}
+            AgentColumn::Git => expanded.push(TableColumn::Git),
+            AgentColumn::Pr if show_pr_column => expanded.push(TableColumn::Pr),
+            AgentColumn::Pr => {}
+            AgentColumn::PrTitle => expanded.push(TableColumn::PrTitle),
+            AgentColumn::PrIssues => expanded.push(TableColumn::PrIssues),
+            AgentColumn::Window => expanded.push(TableColumn::Window),
+            AgentColumn::Label => {
+                expanded.push(TableColumn::Role);
+                expanded.push(TableColumn::Model);
+            }
+            AgentColumn::Status => expanded.push(TableColumn::Status),
+            AgentColumn::Time => expanded.push(TableColumn::Time),
+            AgentColumn::Title => expanded.push(TableColumn::Title),
+            AgentColumn::Prompt => expanded.push(TableColumn::Prompt),
+        }
+    }
+    if !inserted_origin {
+        expanded.insert(0, TableColumn::Origin);
+    }
+    if expanded.is_empty() {
+        vec![
+            TableColumn::Worktree,
+            TableColumn::Origin,
+            TableColumn::Status,
+        ]
     } else {
-        visible
+        expanded
     }
 }
 
-fn agent_cell(column: AgentColumn, row: &AgentRowData, palette: &ThemePalette) -> Cell<'static> {
+fn column_fixed_width(column: TableColumn, widths: &AgentColumnWidths) -> u16 {
     match column {
-        AgentColumn::Number => {
+        TableColumn::Number => 2,
+        TableColumn::Project => widths.project,
+        TableColumn::Worktree => widths.worktree,
+        TableColumn::Origin => widths.origin,
+        TableColumn::Machine => widths.machine,
+        TableColumn::Git => widths.git,
+        TableColumn::Pr => widths.pr,
+        TableColumn::PrTitle => widths.pr_title,
+        TableColumn::PrIssues => widths.pr_issues,
+        TableColumn::Window => 4,
+        TableColumn::Role => widths.role,
+        TableColumn::Model => widths.model,
+        TableColumn::Status => widths.status,
+        TableColumn::Time => 10,
+        TableColumn::Title => widths.title,
+        TableColumn::Prompt => widths.prompt,
+    }
+}
+
+fn required_table_width(columns: &[TableColumn], widths: &AgentColumnWidths) -> u16 {
+    let sum: u16 = columns
+        .iter()
+        .map(|col| column_fixed_width(*col, widths))
+        .sum();
+    let spacing = columns.len().saturating_sub(1) as u16;
+    sum.saturating_add(spacing)
+        .saturating_add(HIGHLIGHT_SYMBOL_WIDTH)
+}
+
+fn fit_columns_to_width(
+    columns: &mut Vec<TableColumn>,
+    widths: &mut AgentColumnWidths,
+    table_width: u16,
+) -> bool {
+    let mut compact_origin = false;
+    let max_steps = columns.len().saturating_add(1);
+    for _ in 0..max_steps {
+        if required_table_width(columns, widths) <= table_width {
+            break;
+        }
+        if !compact_origin && widths.origin > widths.origin_compact {
+            compact_origin = true;
+            widths.origin = widths.origin_compact;
+            continue;
+        }
+        if drop_column(columns, TableColumn::Model) {
+            continue;
+        }
+        if drop_column(columns, TableColumn::Title) {
+            continue;
+        }
+        if drop_column(columns, TableColumn::Role) {
+            continue;
+        }
+        let dropped_optional = [
+            TableColumn::Machine,
+            TableColumn::PrTitle,
+            TableColumn::PrIssues,
+            TableColumn::Window,
+        ]
+        .into_iter()
+        .any(|col| drop_column(columns, col));
+        if !dropped_optional {
+            break;
+        }
+    }
+    compact_origin
+}
+
+fn drop_column(columns: &mut Vec<TableColumn>, target: TableColumn) -> bool {
+    if let Some(pos) = columns.iter().position(|col| *col == target) {
+        columns.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+fn agent_cell(
+    column: TableColumn,
+    row: &AgentRowData,
+    palette: &ThemePalette,
+    compact_origin: bool,
+) -> Cell<'static> {
+    match column {
+        TableColumn::Number => {
             Cell::from(row.jump_key.clone()).style(Style::default().fg(palette.keycap))
         }
-        AgentColumn::Project => Cell::from(row.project.clone()),
-        AgentColumn::Worktree => {
+        TableColumn::Project => Cell::from(row.project.clone()),
+        TableColumn::Worktree => {
             let worktree_style = format::make_row_style(row.is_current, row.is_main, palette);
             let worktree_line = if row.worktree_suffix.is_empty() {
                 Line::from(Span::styled(row.worktree_base.clone(), worktree_style))
@@ -438,24 +573,57 @@ fn agent_cell(column: AgentColumn, row: &AgentRowData, palette: &ThemePalette) -
             };
             Cell::from(worktree_line)
         }
-        AgentColumn::Machine => Cell::from(row.machine.clone()),
-        AgentColumn::Git => Cell::from(format::spans_to_line(row.git_spans.clone())),
-        AgentColumn::Pr => Cell::from(format::spans_to_line(
+        TableColumn::Origin => {
+            if row.origin_is_foreman {
+                if !compact_origin
+                    && let Some(repo) = row.origin_repo.as_deref()
+                    && !repo.is_empty()
+                {
+                    Cell::from(Line::from(vec![
+                        Span::raw("foreman"),
+                        Span::styled(format!(" · {repo}"), Style::default().fg(palette.dimmed)),
+                    ]))
+                } else {
+                    Cell::from("foreman")
+                }
+            } else {
+                Cell::from("manual").style(Style::default().fg(palette.dimmed))
+            }
+        }
+        TableColumn::Machine => Cell::from(row.machine.clone()),
+        TableColumn::Git => Cell::from(format::spans_to_line(row.git_spans.clone())),
+        TableColumn::Pr => Cell::from(format::spans_to_line(
             row.pr_spans.clone().unwrap_or_default(),
         )),
-        AgentColumn::PrTitle => Cell::from(row.pr_title.clone()),
-        AgentColumn::PrIssues => Cell::from(row.pr_issues.clone()),
-        AgentColumn::Window => {
+        TableColumn::PrTitle => Cell::from(row.pr_title.clone()),
+        TableColumn::PrIssues => Cell::from(row.pr_issues.clone()),
+        TableColumn::Window => {
             Cell::from(row.window_index_label.clone()).style(Style::default().fg(palette.dimmed))
         }
-        AgentColumn::Label => Cell::from(row.label.clone()),
-        AgentColumn::Status => Cell::from(format::spans_to_line(row.status_spans.clone())),
-        AgentColumn::Time => Cell::from(row.duration_line.clone()),
-        AgentColumn::Title => Cell::from(row.title.clone()),
-        AgentColumn::Prompt => {
+        TableColumn::Role => match row.role.as_deref() {
+            Some(role) => Cell::from(role.to_string()),
+            None => Cell::from("-").style(Style::default().fg(palette.dimmed)),
+        },
+        TableColumn::Model => match row.model.as_deref() {
+            Some(model) => Cell::from(model.to_string()),
+            None => Cell::from("-").style(Style::default().fg(palette.dimmed)),
+        },
+        TableColumn::Status => Cell::from(format::spans_to_line(row.status_spans.clone())),
+        TableColumn::Time => Cell::from(row.duration_line.clone()),
+        TableColumn::Title => Cell::from(row.title.clone()),
+        TableColumn::Prompt => {
             Cell::from(row.prompt.clone()).style(Style::default().fg(palette.dimmed))
         }
     }
+}
+
+fn clean_pane_title(raw: Option<&str>) -> String {
+    raw.filter(|t| !crate::agent_display::is_injected_pane_title(t, &[]))
+        .map(|t| {
+            let t = strip_oc_title_prefix(t);
+            t.strip_prefix("... ").unwrap_or(t).to_string()
+        })
+        .unwrap_or_default()
 }
 
 fn title_or_detail(title: String, agent: &AgentPane) -> String {
@@ -468,17 +636,19 @@ fn title_or_detail(title: String, agent: &AgentPane) -> String {
 const STATUS_WIDTH: u16 = 8;
 const RECOVERABLE_STATUS_WIDTH: u16 = 9;
 
-const MAX_LABEL_WIDTH: usize = 32;
+const MAX_ROLE_WIDTH: usize = 16;
+const MAX_MODEL_WIDTH: usize = 24;
+const MAX_ORIGIN_REPO_WIDTH: usize = 18;
 
 const HIGHLIGHT_SYMBOL_WIDTH: u16 = 2;
 
 fn truncate_prompts(
     row_data: &mut [AgentRowData],
-    columns: &[AgentColumn],
+    columns: &[TableColumn],
     widths: &AgentColumnWidths,
     table_width: u16,
 ) {
-    let Some(index) = columns.iter().position(|c| *c == AgentColumn::Prompt) else {
+    let Some(index) = columns.iter().position(|c| *c == TableColumn::Prompt) else {
         return;
     };
     let column_area = Rect::new(0, 0, table_width.saturating_sub(HIGHLIGHT_SYMBOL_WIDTH), 1);
@@ -493,7 +663,7 @@ fn truncate_prompts(
 }
 
 fn agent_column_constraints(
-    columns: &[AgentColumn],
+    columns: &[TableColumn],
     widths: &AgentColumnWidths,
 ) -> Vec<Constraint> {
     let last_column = columns.len().saturating_sub(1);
@@ -501,54 +671,59 @@ fn agent_column_constraints(
         .iter()
         .enumerate()
         .map(|(index, column)| match column {
-            AgentColumn::Number => Constraint::Length(2),
-            AgentColumn::Project => Constraint::Length(widths.project),
-            AgentColumn::Worktree => Constraint::Length(widths.worktree),
-            AgentColumn::Machine => Constraint::Length(widths.machine),
-            AgentColumn::Git => Constraint::Length(widths.git),
-            AgentColumn::Pr => Constraint::Length(widths.pr),
-            AgentColumn::PrTitle if index == last_column => Constraint::Fill(1),
-            AgentColumn::PrTitle => Constraint::Length(widths.pr_title),
-            AgentColumn::PrIssues if index == last_column => Constraint::Fill(1),
-            AgentColumn::PrIssues => Constraint::Length(widths.pr_issues),
-            AgentColumn::Window => Constraint::Length(4),
-            AgentColumn::Label => Constraint::Length(widths.label),
-            AgentColumn::Status => Constraint::Length(widths.status),
-            AgentColumn::Time => Constraint::Length(10),
-            AgentColumn::Title if index == last_column => Constraint::Fill(1),
-            AgentColumn::Title => Constraint::Length(widths.title),
-            AgentColumn::Prompt if index == last_column => Constraint::Fill(1),
-            AgentColumn::Prompt => Constraint::Length(widths.prompt),
+            TableColumn::Number => Constraint::Length(2),
+            TableColumn::Project => Constraint::Length(widths.project),
+            TableColumn::Worktree => Constraint::Length(widths.worktree),
+            TableColumn::Origin => Constraint::Length(widths.origin),
+            TableColumn::Machine => Constraint::Length(widths.machine),
+            TableColumn::Git => Constraint::Length(widths.git),
+            TableColumn::Pr => Constraint::Length(widths.pr),
+            TableColumn::PrTitle if index == last_column => Constraint::Fill(1),
+            TableColumn::PrTitle => Constraint::Length(widths.pr_title),
+            TableColumn::PrIssues if index == last_column => Constraint::Fill(1),
+            TableColumn::PrIssues => Constraint::Length(widths.pr_issues),
+            TableColumn::Window => Constraint::Length(4),
+            TableColumn::Role => Constraint::Length(widths.role),
+            TableColumn::Model => Constraint::Length(widths.model),
+            TableColumn::Status => Constraint::Length(widths.status),
+            TableColumn::Time => Constraint::Length(10),
+            TableColumn::Title if index == last_column => Constraint::Fill(1),
+            TableColumn::Title => Constraint::Length(widths.title),
+            TableColumn::Prompt if index == last_column => Constraint::Fill(1),
+            TableColumn::Prompt => Constraint::Length(widths.prompt),
         })
         .collect()
 }
 
 fn build_agent_table(
-    columns: &[AgentColumn],
+    columns: &[TableColumn],
     row_data: Vec<AgentRowData>,
     widths: AgentColumnWidths,
     header_state: format::ResourceHeaderState<'_>,
     headings: &[(usize, grouping::Heading)],
+    compact_origin: bool,
 ) -> Table<'static> {
     let palette = header_state.palette;
 
     let header_cells: Vec<format::ResourceHeaderCell> = columns
         .iter()
         .map(|column| match column {
-            AgentColumn::Number => format::ResourceHeaderCell::Plain("#"),
-            AgentColumn::Project => format::ResourceHeaderCell::Plain("Project"),
-            AgentColumn::Worktree => format::ResourceHeaderCell::Plain("Worktree"),
-            AgentColumn::Machine => format::ResourceHeaderCell::Plain("Machine"),
-            AgentColumn::Git => format::ResourceHeaderCell::Git,
-            AgentColumn::Pr => format::ResourceHeaderCell::Pr,
-            AgentColumn::PrTitle => format::ResourceHeaderCell::Plain("PR Title"),
-            AgentColumn::PrIssues => format::ResourceHeaderCell::Plain("PR Issues"),
-            AgentColumn::Window => format::ResourceHeaderCell::Plain("Win"),
-            AgentColumn::Label => format::ResourceHeaderCell::Plain("Label"),
-            AgentColumn::Status => format::ResourceHeaderCell::Plain("Status"),
-            AgentColumn::Time => format::ResourceHeaderCell::Plain("Time"),
-            AgentColumn::Title => format::ResourceHeaderCell::Plain("Title"),
-            AgentColumn::Prompt => format::ResourceHeaderCell::Plain("Prompt"),
+            TableColumn::Number => format::ResourceHeaderCell::Plain("#"),
+            TableColumn::Project => format::ResourceHeaderCell::Plain("Project"),
+            TableColumn::Worktree => format::ResourceHeaderCell::Plain("Worktree"),
+            TableColumn::Origin => format::ResourceHeaderCell::Plain("Origin"),
+            TableColumn::Machine => format::ResourceHeaderCell::Plain("Machine"),
+            TableColumn::Git => format::ResourceHeaderCell::Git,
+            TableColumn::Pr => format::ResourceHeaderCell::Pr,
+            TableColumn::PrTitle => format::ResourceHeaderCell::Plain("PR Title"),
+            TableColumn::PrIssues => format::ResourceHeaderCell::Plain("PR Issues"),
+            TableColumn::Window => format::ResourceHeaderCell::Plain("Win"),
+            TableColumn::Role => format::ResourceHeaderCell::Plain("Role"),
+            TableColumn::Model => format::ResourceHeaderCell::Plain("Model"),
+            TableColumn::Status => format::ResourceHeaderCell::Plain("Status"),
+            TableColumn::Time => format::ResourceHeaderCell::Plain("Time"),
+            TableColumn::Title => format::ResourceHeaderCell::Plain("Title"),
+            TableColumn::Prompt => format::ResourceHeaderCell::Plain("Prompt"),
         })
         .collect();
 
@@ -557,7 +732,7 @@ fn build_agent_table(
         .map(|row_data| {
             let cells: Vec<Cell> = columns
                 .iter()
-                .map(|column| agent_cell(*column, &row_data, palette))
+                .map(|column| agent_cell(*column, &row_data, palette, compact_origin))
                 .collect();
 
             let row = Row::new(cells);
@@ -603,16 +778,16 @@ fn recoverable_row(
     } else {
         ("↺ crashed", app.palette.warning)
     };
-    let title = [
-        Some(&candidate.agent_display),
-        candidate.pane_title.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|part| !part.is_empty())
-    .map(String::as_str)
-    .collect::<Vec<_>>()
-    .join(" · ");
+    let filtered_pane_title = candidate
+        .pane_title
+        .as_deref()
+        .filter(|t| !crate::agent_display::is_injected_pane_title(t, &[]));
+    let title = [Some(candidate.agent_display.as_str()), filtered_pane_title]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
     AgentRowData {
         jump_key: if row < 9 {
             format!("{}", row + 1)
@@ -623,6 +798,8 @@ fn recoverable_row(
         worktree_display: candidate.handle.clone(),
         worktree_base: truncate(&candidate.handle, 25),
         worktree_suffix: String::new(),
+        origin_is_foreman: false,
+        origin_repo: None,
         is_main: false,
         is_current: false,
         machine: match &candidate.target {
@@ -634,7 +811,8 @@ fn recoverable_row(
         pr_title: String::new(),
         pr_issues: String::new(),
         window_index_label: String::new(),
-        label: String::new(),
+        role: None,
+        model: None,
         status_spans: vec![(status.0.to_string(), Style::default().fg(status.1))],
         duration_line: format::elapsed_time_line(duration, elapsed, &app.palette),
         title,
@@ -646,12 +824,10 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     let show_pr_column = app.has_any_github_status();
     let show_check_counts = app.config.dashboard.show_check_counts();
     let show_machine_column = app.agents.iter().any(|agent| agent.remote.is_some());
-    let show_label_column = app.agents.iter().any(|agent| agent.label.is_some());
-    let columns = visible_columns(
+    let mut columns = expand_columns(
         &app.config.dashboard.agent_columns(),
         show_pr_column,
         show_machine_column,
-        show_label_column,
     );
 
     let mut window_groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
@@ -700,7 +876,10 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             } else {
                 project_name
             };
-            let (worktree_name, is_main) = app.extract_worktree_name(agent);
+            let (worktree_name, raw_is_main) = app.extract_worktree_name(agent);
+            let is_orch = app.layout.headers.contains(&agent.pane_id)
+                || app.is_orchestrator_pane(&agent.pane_id);
+            let is_main_checkout = app.is_main_checkout(&agent.path) || raw_is_main;
             let (worktree_name, is_main) = if app.layout.headers.contains(&agent.pane_id) {
                 let name = if app.is_orchestrator_codemaxxing(&agent.pane_id) {
                     format!("{} ⚡", agent.window_name)
@@ -709,9 +888,9 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 };
                 (name, false)
             } else if app.layout.members.contains(&agent.pane_id) {
-                (format!("└ {worktree_name}"), is_main)
+                (format!("└ {worktree_name}"), raw_is_main)
             } else {
-                (worktree_name, is_main)
+                (worktree_name, raw_is_main)
             };
             let is_current = app.current_worktree.as_ref().is_some_and(|cwd| {
                 if let (Ok(cwd_canonical), Ok(agent_canonical)) =
@@ -728,14 +907,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 25usize.saturating_sub(pane_suffix.chars().count()),
             );
             let worktree_suffix = pane_suffix;
-            let title = agent
-                .pane_title
-                .as_ref()
-                .map(|t| {
-                    let t = strip_oc_title_prefix(t);
-                    t.strip_prefix("... ").unwrap_or(t).to_string()
-                })
-                .unwrap_or_default();
+            let title = clean_pane_title(agent.pane_title.as_deref());
             let title = agent
                 .remote
                 .as_ref()
@@ -755,14 +927,21 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 .unwrap_or_else(|| "-".to_string());
             let duration_line = format::elapsed_time_line(duration, elapsed, &app.palette);
 
-            let git_spans = match &agent.remote {
-                Some(remote) if remote.git.is_none() => Vec::new(),
-                Some(remote) => {
-                    format_git_status(remote.git.as_ref(), app.spinner_frame, &app.palette)
-                }
-                None => {
-                    let git_status = app.git_statuses.get(&agent.path);
-                    format_git_status(git_status, app.spinner_frame, &app.palette)
+            let git_spans = if is_orch && is_main_checkout {
+                vec![(
+                    "main checkout".to_string(),
+                    Style::default().fg(app.palette.dimmed),
+                )]
+            } else {
+                match &agent.remote {
+                    Some(remote) if remote.git.is_none() => Vec::new(),
+                    Some(remote) => {
+                        format_git_status(remote.git.as_ref(), app.spinner_frame, &app.palette)
+                    }
+                    None => {
+                        let git_status = app.git_statuses.get(&agent.path);
+                        format_git_status(git_status, app.spinner_frame, &app.palette)
+                    }
                 }
             };
 
@@ -783,12 +962,26 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 None
             };
 
+            let row_meta = app.row_meta.get(&agent.pane_id);
+            let origin_is_foreman = row_meta.is_some_and(|meta| meta.origin.is_foreman());
+            let origin_repo = row_meta
+                .and_then(|meta| meta.origin.repo())
+                .map(|repo| truncate(repo, MAX_ORIGIN_REPO_WIDTH));
+            let role = row_meta
+                .and_then(|meta| meta.role.as_deref())
+                .map(|r| truncate(r, MAX_ROLE_WIDTH));
+            let model = row_meta
+                .and_then(|meta| meta.model.as_deref())
+                .map(|m| crate::util::truncate_with_ellipsis(m, MAX_MODEL_WIDTH));
+
             AgentRowData {
                 jump_key,
                 project,
                 worktree_display,
                 worktree_base,
                 worktree_suffix,
+                origin_is_foreman,
+                origin_repo,
                 is_main,
                 is_current,
                 machine: agent.remote.as_ref().map_or_else(
@@ -803,7 +996,8 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                     .window_index
                     .map(|index| index.to_string())
                     .unwrap_or_default(),
-                label: truncate(agent.label.as_deref().unwrap_or_default(), MAX_LABEL_WIDTH),
+                role,
+                model,
                 status_spans,
                 duration_line,
                 title,
@@ -864,22 +1058,49 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     let pr_issues: Vec<String> = row_data.iter().map(|r| r.pr_issues.clone()).collect();
     let max_pr_issues_width = format::calc_column_width(&pr_issues, 9, 40, 1);
 
+    let origin_labels: Vec<String> = row_data
+        .iter()
+        .map(|r| {
+            if r.origin_is_foreman {
+                match r.origin_repo.as_deref() {
+                    Some(repo) if !repo.is_empty() => format!("foreman · {repo}"),
+                    _ => "foreman".to_string(),
+                }
+            } else {
+                "manual".to_string()
+            }
+        })
+        .collect();
+    let max_origin_width = format::calc_column_width(&origin_labels, 6, 28, 1);
+    let compact_origin_width = 8u16;
+
     let titles: Vec<String> = row_data.iter().map(|r| r.title.clone()).collect();
     let max_title_width = format::calc_column_width(&titles, 5, 60, 1);
-    let labels: Vec<String> = row_data.iter().map(|r| r.label.clone()).collect();
-    let max_label_width = format::calc_column_width(&labels, 5, MAX_LABEL_WIDTH, 1);
+    let roles: Vec<String> = row_data
+        .iter()
+        .map(|r| r.role.clone().unwrap_or_else(|| "-".to_string()))
+        .collect();
+    let max_role_width = format::calc_column_width(&roles, 4, MAX_ROLE_WIDTH, 1);
+    let models: Vec<String> = row_data
+        .iter()
+        .map(|r| r.model.clone().unwrap_or_else(|| "-".to_string()))
+        .collect();
+    let max_model_width = format::calc_column_width(&models, 5, MAX_MODEL_WIDTH, 1);
     let prompts: Vec<String> = row_data.iter().map(|r| r.prompt.clone()).collect();
     let max_prompt_width = format::calc_column_width(&prompts, 6, 60, 1);
 
-    let widths = AgentColumnWidths {
+    let mut widths = AgentColumnWidths {
         project: max_project_width,
         worktree: max_worktree_width,
+        origin: max_origin_width,
+        origin_compact: compact_origin_width,
         machine: max_machine_width,
         git: max_git_width as u16,
         pr: max_pr_width as u16,
         pr_title: max_pr_title_width,
         pr_issues: max_pr_issues_width,
-        label: max_label_width,
+        role: max_role_width,
+        model: max_model_width,
         title: max_title_width,
         prompt: max_prompt_width,
         status: if app.recoverable.is_empty() {
@@ -888,6 +1109,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             RECOVERABLE_STATUS_WIDTH
         },
     };
+    let compact_origin = fit_columns_to_width(&mut columns, &mut widths, area.width);
     truncate_prompts(&mut row_data, &columns, &widths, area.width);
 
     let table = build_agent_table(
@@ -903,6 +1125,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             pr_fetching: app.is_pr_fetching(),
         },
         &app.layout.headings,
+        compact_origin,
     );
 
     let selected = app
@@ -954,7 +1177,11 @@ fn recoverable_preview(app: &App, candidate: &ResurrectCandidate) -> Text<'stati
         agent => agent,
     };
     let mut lines = vec![Line::from(format!("Agent: {agent}"))];
-    if let Some(title) = &candidate.pane_title {
+    if let Some(title) = candidate
+        .pane_title
+        .as_deref()
+        .filter(|t| !crate::agent_display::is_injected_pane_title(t, &[]))
+    {
         lines.push(Line::from(format!("Last title: {title}")));
     }
     if let Some(error) = app.resurrect_errors.get(&candidate.key) {
@@ -1704,12 +1931,13 @@ mod tests {
 
     fn row(palette: &ThemePalette) -> AgentRowData {
         AgentRowData {
-            label: "developer".to_string(),
             jump_key: "1".to_string(),
             project: "proj".to_string(),
             worktree_display: "wt".to_string(),
             worktree_base: "wt".to_string(),
             worktree_suffix: String::new(),
+            origin_is_foreman: true,
+            origin_repo: Some("workmux".to_string()),
             is_main: false,
             is_current: false,
             machine: "devbox".to_string(),
@@ -1718,6 +1946,8 @@ mod tests {
             pr_title: "fix the dashboard".to_string(),
             pr_issues: "#308 #270".to_string(),
             window_index_label: "3".to_string(),
+            role: Some("developer".to_string()),
+            model: Some("sonnet".to_string()),
             status_spans: vec![("work".to_string(), Style::default())],
             duration_line: format::elapsed_time_line("00:42".to_string(), Some(42), palette),
             title: "the title".to_string(),
@@ -1835,20 +2065,23 @@ mod tests {
         assert!(usage.scroll > 0 && usage.scroll == usage.max_scroll());
     }
 
-    fn render_line(columns: &[AgentColumn], line: u16) -> String {
+    fn render_line(columns: &[TableColumn], line: u16) -> String {
         let palette = palette();
         let table = build_agent_table(
             columns,
             vec![row(&palette)],
             AgentColumnWidths {
-                label: 10,
                 project: 8,
                 worktree: 9,
+                origin: 18,
+                origin_compact: 8,
                 machine: 8,
                 git: 6,
                 pr: 5,
                 pr_title: 20,
                 pr_issues: 12,
+                role: 10,
+                model: 8,
                 title: 12,
                 prompt: 6,
                 status: STATUS_WIDTH,
@@ -1860,9 +2093,10 @@ mod tests {
                 pr_fetching: false,
             },
             &[],
+            false,
         );
 
-        let width = 80u16;
+        let width = 120u16;
         let mut terminal = Terminal::new(TestBackend::new(width, 4)).unwrap();
         terminal
             .draw(|f| f.render_stateful_widget(table, f.area(), &mut TableState::default()))
@@ -2025,21 +2259,24 @@ mod tests {
 
     fn widths() -> AgentColumnWidths {
         AgentColumnWidths {
-            label: 8,
             project: 8,
             worktree: 9,
+            origin: 18,
+            origin_compact: 8,
             machine: 8,
             git: 6,
             pr: 5,
             pr_title: 20,
             pr_issues: 12,
+            role: 10,
+            model: 8,
             title: 12,
             prompt: 60,
             status: STATUS_WIDTH,
         }
     }
 
-    fn render_prompt_row(columns: &[AgentColumn], prompt: &str, width: u16) -> String {
+    fn render_prompt_row(columns: &[TableColumn], prompt: &str, width: u16) -> String {
         let palette = palette();
         let mut data = row(&palette);
         data.prompt = prompt.to_string();
@@ -2056,6 +2293,7 @@ mod tests {
                 pr_fetching: false,
             },
             &[],
+            false,
         );
 
         let mut state = TableState::default();
@@ -2074,7 +2312,7 @@ mod tests {
 
     #[test]
     fn trailing_prompt_is_cut_to_the_remaining_width_with_an_ellipsis() {
-        let columns = [AgentColumn::Worktree, AgentColumn::Prompt];
+        let columns = [TableColumn::Worktree, TableColumn::Prompt];
         let line = render_prompt_row(&columns, "修正してください the dashboard layout bug", 30);
         assert!(line.ends_with('…'), "{line:?}");
         assert!(line.contains("修 正"), "{line:?}");
@@ -2085,28 +2323,28 @@ mod tests {
 
     #[test]
     fn inner_prompt_is_cut_to_its_content_width() {
-        let columns = [AgentColumn::Prompt, AgentColumn::Status];
+        let columns = [TableColumn::Prompt, TableColumn::Status];
         let line = render_prompt_row(&columns, &"word ".repeat(30), 100);
         assert!(line.contains("…"), "{line:?}");
         assert!(line.trim_end().ends_with("work"), "{line:?}");
     }
 
-    const REORDERED: [AgentColumn; 4] = [
-        AgentColumn::Title,
-        AgentColumn::Status,
-        AgentColumn::Number,
-        AgentColumn::Project,
+    const REORDERED: [TableColumn; 4] = [
+        TableColumn::Title,
+        TableColumn::Status,
+        TableColumn::Number,
+        TableColumn::Project,
     ];
 
-    fn local_default_columns() -> Vec<AgentColumn> {
-        visible_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false, false)
+    fn local_default_columns() -> Vec<TableColumn> {
+        expand_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false)
     }
 
     #[test]
     fn agents_table_header_follows_column_order() {
         assert_eq!(
             render_line(&local_default_columns(), 0),
-            "#  Project  Worktree  Git    PR    Status   Time       Title"
+            "#  Project  Worktree  Origin             Git    PR    Status   Role       Model    Time       Title"
         );
         assert_eq!(
             render_line(&REORDERED, 0),
@@ -2118,7 +2356,7 @@ mod tests {
     fn agents_table_rows_follow_column_order() {
         assert_eq!(
             render_line(&local_default_columns(), 1),
-            "1  proj     wt        +1     #7    work     00:42      the title"
+            "1  proj     wt        foreman · workmux  +1     #7    work     developer  sonnet   00:42      the title"
         );
         assert_eq!(render_line(&REORDERED, 1), "the title    work     1  proj");
     }
@@ -2126,11 +2364,11 @@ mod tests {
     #[test]
     fn agents_table_omits_unlisted_columns() {
         assert_eq!(
-            render_line(&[AgentColumn::Worktree, AgentColumn::Title], 0),
+            render_line(&[TableColumn::Worktree, TableColumn::Title], 0),
             "Worktree  Title"
         );
         assert_eq!(
-            render_line(&[AgentColumn::Worktree, AgentColumn::Title], 1),
+            render_line(&[TableColumn::Worktree, TableColumn::Title], 1),
             "wt        the title"
         );
     }
@@ -2138,11 +2376,11 @@ mod tests {
     #[test]
     fn agents_table_renders_opt_in_pr_metadata_without_pr_status() {
         assert_eq!(
-            render_line(&[AgentColumn::PrTitle, AgentColumn::PrIssues], 0),
+            render_line(&[TableColumn::PrTitle, TableColumn::PrIssues], 0),
             "PR Title             PR Issues"
         );
         assert_eq!(
-            render_line(&[AgentColumn::PrTitle, AgentColumn::PrIssues], 1),
+            render_line(&[TableColumn::PrTitle, TableColumn::PrIssues], 1),
             "fix the dashboard    #308 #270"
         );
     }
@@ -2150,11 +2388,11 @@ mod tests {
     #[test]
     fn agents_table_renders_window_index_column() {
         assert_eq!(
-            render_line(&[AgentColumn::Window, AgentColumn::Worktree], 0),
+            render_line(&[TableColumn::Window, TableColumn::Worktree], 0),
             "Win  Worktree"
         );
         assert_eq!(
-            render_line(&[AgentColumn::Window, AgentColumn::Worktree], 1),
+            render_line(&[TableColumn::Window, TableColumn::Worktree], 1),
             "3    wt"
         );
     }
@@ -2162,62 +2400,231 @@ mod tests {
     #[test]
     fn agents_table_keeps_columns_after_a_title_contiguous() {
         assert_eq!(
-            render_line(&[AgentColumn::Title, AgentColumn::Status], 0),
+            render_line(&[TableColumn::Title, TableColumn::Status], 0),
             "Title        Status"
         );
         assert_eq!(
-            render_line(&[AgentColumn::Title, AgentColumn::Status], 1),
+            render_line(&[TableColumn::Title, TableColumn::Status], 1),
             "the title    work"
         );
     }
 
     #[test]
-    fn label_column_hidden_until_an_agent_has_a_label() {
-        let configured = crate::config::DEFAULT_AGENT_COLUMNS;
-        assert!(!visible_columns(&configured, true, false, false).contains(&AgentColumn::Label));
-        assert!(visible_columns(&configured, true, false, true).contains(&AgentColumn::Label));
+    fn label_expands_to_role_and_model_with_origin_after_worktree() {
+        let columns = expand_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false);
+        let wt_idx = columns
+            .iter()
+            .position(|c| *c == TableColumn::Worktree)
+            .unwrap();
+        assert_eq!(columns[wt_idx + 1], TableColumn::Origin);
+        assert!(columns.contains(&TableColumn::Role));
+        assert!(columns.contains(&TableColumn::Model));
     }
 
     #[test]
-    fn agents_table_shows_label_after_status() {
-        let columns = visible_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false, true);
-        assert_eq!(
-            render_line(&columns, 0),
-            "#  Project  Worktree  Git    PR    Status   Label      Time       Title"
+    fn missing_role_and_model_render_placeholder() {
+        let palette = palette();
+        let mut r = row(&palette);
+        r.origin_is_foreman = false;
+        r.origin_repo = None;
+        r.role = None;
+        r.model = None;
+        let table = build_agent_table(
+            &[TableColumn::Origin, TableColumn::Role, TableColumn::Model],
+            vec![r],
+            AgentColumnWidths {
+                role: 6,
+                model: 6,
+                ..widths()
+            },
+            format::ResourceHeaderState {
+                palette: &palette,
+                spinner_frame: 0,
+                git_fetching: false,
+                pr_fetching: false,
+            },
+            &[],
+            false,
         );
+        let mut terminal = Terminal::new(TestBackend::new(40, 3)).unwrap();
+        terminal
+            .draw(|f| f.render_stateful_widget(table, f.area(), &mut TableState::default()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let line: String = (0..40)
+            .map(|x| buffer[(x, 1)].symbol())
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+        assert_eq!(line, "manual             -      -");
+    }
+
+    #[test]
+    fn fit_columns_degrades_repo_and_model_before_role_keeping_origin() {
+        let mut columns = expand_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false);
+        let mut w = widths();
+        let compact = fit_columns_to_width(&mut columns, &mut w, 86);
+        assert!(compact);
+        assert!(columns.contains(&TableColumn::Origin));
+        assert!(!columns.contains(&TableColumn::Model));
+        assert!(columns.contains(&TableColumn::Role));
+
+        let mut narrow_cols = expand_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false);
+        let mut narrow_w = widths();
+        let compact = fit_columns_to_width(&mut narrow_cols, &mut narrow_w, 72);
+        assert!(compact);
+        assert!(narrow_cols.contains(&TableColumn::Origin));
+        assert!(narrow_cols.contains(&TableColumn::Worktree));
+        assert!(narrow_cols.contains(&TableColumn::Status));
+        assert!(!narrow_cols.contains(&TableColumn::Model));
+    }
+
+    #[test]
+    fn clean_pane_title_filters_wm_v_wrapper() {
+        assert_eq!(clean_pane_title(Some("for _wm_v in ; do; case $_wm_v")), "");
         assert_eq!(
-            render_line(&columns, 1),
-            "1  proj     wt        +1     #7    work     developer  00:42      the title"
+            clean_pane_title(Some("OC | ... working on #168")),
+            "working on #168"
         );
+    }
+
+    #[test]
+    fn orchestrator_row_in_main_checkout_shows_main_checkout_marker() {
+        use std::path::PathBuf;
+        use std::sync::{Arc, mpsc};
+
+        use crate::command::dashboard::row_meta::{AgentRowMeta, Origin};
+        use crate::git::GitStatus;
+        use crate::multiplexer::AgentPane;
+        use crate::workflow::create::tests::TestMux;
+
+        let main_path = PathBuf::from("/tmp/repo-main");
+        let wt_path = PathBuf::from("/tmp/repo-main__worktrees/feat-1");
+        let (tx, _rx) = mpsc::channel();
+        let mut app = App::new(Arc::new(TestMux::default()), false, tx).unwrap();
+        app.main_roots.insert(main_path.clone(), main_path.clone());
+        app.main_roots.insert(wt_path.clone(), main_path.clone());
+        let dirty = GitStatus {
+            is_dirty: true,
+            lines_added: 3,
+            lines_removed: 1,
+            uncommitted_added: 3,
+            uncommitted_removed: 1,
+            branch: Some("main".to_string()),
+            ..GitStatus::default()
+        };
+        app.git_statuses.insert(main_path.clone(), dirty.clone());
+        app.git_statuses.insert(wt_path.clone(), dirty);
+        app.agents = vec![
+            AgentPane {
+                session: "repo".to_string(),
+                window_name: "orchestrator-foreman-1".to_string(),
+                pane_id: "%1".to_string(),
+                window_id: "@1".to_string(),
+                window_index: Some(1),
+                path: main_path,
+                pane_title: Some("for _wm_v in ; do".to_string()),
+                status: Some(AgentStatus::Working),
+                status_ts: None,
+                activity_ts: None,
+                updated_ts: None,
+                window_cmd: None,
+                agent_command: None,
+                agent_kind: None,
+                label: None,
+                codemaxxing: false,
+                prompt: None,
+                waiting_reason: None,
+                parent: None,
+                remote: None,
+            },
+            AgentPane {
+                session: "repo".to_string(),
+                window_name: "wm-feat-1".to_string(),
+                pane_id: "%2".to_string(),
+                window_id: "@2".to_string(),
+                window_index: Some(2),
+                path: wt_path,
+                pane_title: Some("developer · #1".to_string()),
+                status: Some(AgentStatus::Working),
+                status_ts: None,
+                activity_ts: None,
+                updated_ts: None,
+                window_cmd: None,
+                agent_command: None,
+                agent_kind: None,
+                label: None,
+                codemaxxing: false,
+                prompt: None,
+                waiting_reason: None,
+                parent: None,
+                remote: None,
+            },
+        ];
+        app.row_meta.insert(
+            "%1".to_string(),
+            AgentRowMeta {
+                origin: Origin::Foreman {
+                    repo: Some("workmux".to_string()),
+                },
+                role: Some("orchestrator".to_string()),
+                model: Some("gemini-helium-high".to_string()),
+                is_orchestrator: true,
+            },
+        );
+        app.row_meta.insert(
+            "%2".to_string(),
+            AgentRowMeta {
+                origin: Origin::Foreman {
+                    repo: Some("workmux".to_string()),
+                },
+                role: Some("developer".to_string()),
+                model: Some("sonnet".to_string()),
+                is_orchestrator: false,
+            },
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(160, 6)).unwrap();
+        terminal
+            .draw(|f| render_table(f, &mut app, f.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let lines: Vec<String> = (0..6)
+            .map(|y| {
+                (0..160)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+        assert!(lines[1].contains("main checkout"), "{:?}", lines[1]);
+        assert!(!lines[1].contains("_wm_v"), "{:?}", lines[1]);
+        assert!(!lines[2].contains("main checkout"), "{:?}", lines[2]);
     }
 
     #[test]
     fn agents_table_shows_machine_beside_worktree_by_default() {
-        let columns = visible_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, true, false);
+        let columns = expand_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, true);
         assert_eq!(
             render_line(&columns, 0),
-            "#  Project  Worktree  Machine  Git    PR    Status   Time       Title"
+            "#  Project  Worktree  Origin             Machine  Git    PR    Status   Role       Model    Time       Title"
         );
         assert_eq!(
             render_line(&columns, 1),
-            "1  proj     wt        devbox   +1     #7    work     00:42      the title"
+            "1  proj     wt        foreman · workmux  devbox   +1     #7    work     developer  sonnet   00:42      the title"
         );
     }
 
     #[test]
     fn pr_column_hidden_until_an_agent_has_github_status() {
         assert_eq!(
-            visible_columns(
-                &[AgentColumn::Worktree, AgentColumn::Pr],
-                false,
-                true,
-                false
-            ),
-            vec![AgentColumn::Worktree]
+            expand_columns(&[AgentColumn::Worktree, AgentColumn::Pr], false, true),
+            vec![TableColumn::Worktree, TableColumn::Origin]
         );
         assert_eq!(
-            visible_columns(&[AgentColumn::Worktree, AgentColumn::Pr], true, true, false),
-            vec![AgentColumn::Worktree, AgentColumn::Pr]
+            expand_columns(&[AgentColumn::Worktree, AgentColumn::Pr], true, true),
+            vec![TableColumn::Worktree, TableColumn::Origin, TableColumn::Pr]
         );
     }
 
@@ -2225,28 +2632,32 @@ mod tests {
     fn machine_column_hidden_until_an_agent_is_remote() {
         let configured = [AgentColumn::Worktree, AgentColumn::Machine];
         assert_eq!(
-            visible_columns(&configured, true, false, false),
-            vec![AgentColumn::Worktree]
+            expand_columns(&configured, true, false),
+            vec![TableColumn::Worktree, TableColumn::Origin]
         );
         assert_eq!(
-            visible_columns(&configured, true, true, false),
-            vec![AgentColumn::Worktree, AgentColumn::Machine]
+            expand_columns(&configured, true, true),
+            vec![
+                TableColumn::Worktree,
+                TableColumn::Origin,
+                TableColumn::Machine
+            ]
         );
         assert_eq!(
-            visible_columns(&[AgentColumn::Worktree], true, true, false),
-            vec![AgentColumn::Worktree]
+            expand_columns(&[AgentColumn::Worktree], true, true),
+            vec![TableColumn::Worktree, TableColumn::Origin]
         );
     }
 
     #[test]
     fn hiding_conditional_columns_never_empties_the_table() {
         assert_eq!(
-            visible_columns(&[AgentColumn::Pr], false, false, false),
-            vec![AgentColumn::Pr]
+            expand_columns(&[AgentColumn::Pr], false, false),
+            vec![TableColumn::Origin]
         );
         assert_eq!(
-            visible_columns(&[AgentColumn::Machine], false, false, false),
-            vec![AgentColumn::Machine]
+            expand_columns(&[AgentColumn::Machine], false, false),
+            vec![TableColumn::Origin]
         );
     }
 }

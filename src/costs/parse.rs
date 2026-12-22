@@ -269,7 +269,7 @@ pub fn parse_label_meta(label: &str) -> ParsedAgentMeta {
     ParsedAgentMeta::default()
 }
 
-fn parse_label_model_effort(rhs: &str) -> (Option<String>, Option<String>) {
+pub fn parse_label_model_effort(rhs: &str) -> (Option<String>, Option<String>) {
     let trimmed = rhs.trim();
     if trimmed.is_empty() {
         return (None, None);
