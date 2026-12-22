@@ -97,20 +97,29 @@ fn spawn_daemon(host: &SidebarHost) -> Result<()> {
     Ok(())
 }
 
+fn poll_until(timeout: Duration, mut check: impl FnMut() -> Result<bool>) -> Result<bool> {
+    let attempts = (timeout.as_millis() / DAEMON_POLL_INTERVAL.as_millis()).max(1) as usize;
+    for attempt in 0..attempts {
+        if check()? {
+            return Ok(true);
+        }
+        if attempt + 1 < attempts {
+            std::thread::sleep(DAEMON_POLL_INTERVAL);
+        }
+    }
+    Ok(false)
+}
+
 fn wait_for_daemon(
     sidebar_sock: &Path,
     instance_id: &str,
     require_broker: bool,
     timeout: Duration,
 ) -> bool {
-    let start = std::time::Instant::now();
-    while start.elapsed() < timeout {
-        if daemon_healthy(sidebar_sock, instance_id, require_broker) {
-            return true;
-        }
-        std::thread::sleep(DAEMON_POLL_INTERVAL);
-    }
-    false
+    poll_until(timeout, || {
+        Ok(daemon_healthy(sidebar_sock, instance_id, require_broker))
+    })
+    .unwrap_or(false)
 }
 
 fn process_alive(pid: &str) -> bool {
@@ -131,24 +140,30 @@ fn send_sigterm(pid: &str) -> bool {
 }
 
 fn wait_for_lock_release(instance_id: &str, timeout: Duration) -> Result<bool> {
-    let start = std::time::Instant::now();
-    loop {
-        if let Some(lock) = super::session_state::try_lock_daemon(instance_id)? {
-            drop(lock);
-            return Ok(true);
-        }
-        if start.elapsed() >= timeout {
+    poll_until(timeout, || {
+        let Some(lock) = super::session_state::try_lock_daemon(instance_id)? else {
             return Ok(false);
+        };
+        drop(lock);
+        Ok(true)
+    })
+}
+
+pub(super) fn is_sidebar_active(host: &SidebarHost) -> bool {
+    match host {
+        SidebarHost::Tmux(tmux) => !matches!(
+            super::tmux::current_scope(tmux),
+            super::tmux::SidebarScope::Off
+        ),
+        SidebarHost::Zellij { .. } | SidebarHost::Rex(_) => {
+            super::session_state::read(&host.instance_id())
+                .map(|state| state.is_active())
+                .unwrap_or(false)
         }
-        std::thread::sleep(DAEMON_POLL_INTERVAL);
     }
 }
 
 pub(super) fn stop_daemon(host: &SidebarHost, timeout: Duration) -> Result<bool> {
-    if let SidebarHost::Tmux(tmux) = host {
-        remove_event_hooks(tmux);
-    }
-
     let instance_id = host.instance_id();
     let store = host.store();
     let mut signaled = false;
@@ -165,6 +180,9 @@ pub(super) fn stop_daemon(host: &SidebarHost, timeout: Duration) -> Result<bool>
         ));
     }
 
+    if let SidebarHost::Tmux(tmux) = host {
+        remove_event_hooks(tmux);
+    }
     let _ = std::fs::remove_file(crate::events::socket_path(&instance_id));
     let _ = std::fs::remove_file(daemon::socket_path(&instance_id));
     store.clear_daemon_pid();
@@ -184,21 +202,11 @@ pub(super) fn daemon_status(host: &SidebarHost) -> DaemonStatus {
     } else {
         BrokerSocketState::Missing
     };
-    let (hooks, sidebar_active) = match host {
-        SidebarHost::Tmux(tmux) => (
-            Some(event_hooks_status(tmux)),
-            !matches!(
-                super::tmux::current_scope(tmux),
-                super::tmux::SidebarScope::Off
-            ),
-        ),
-        SidebarHost::Zellij { .. } | SidebarHost::Rex(_) => (
-            None,
-            super::session_state::read(&instance_id)
-                .map(|state| state.is_active())
-                .unwrap_or(false),
-        ),
+    let hooks = match host {
+        SidebarHost::Tmux(tmux) => Some(event_hooks_status(tmux)),
+        SidebarHost::Zellij { .. } | SidebarHost::Rex(_) => None,
     };
+    let sidebar_active = is_sidebar_active(host);
     DaemonStatus {
         pid,
         pid_alive,

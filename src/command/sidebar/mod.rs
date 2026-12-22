@@ -285,9 +285,7 @@ pub(crate) fn daemon_on() -> Result<()> {
 
 pub(crate) fn daemon_off() -> Result<bool> {
     let (_, host) = sidebar_mux()?;
-    if let SidebarHost::Tmux(tmux) = &host
-        && !matches!(tmux::current_scope(tmux), tmux::SidebarScope::Off)
-    {
+    if daemon_ctrl::is_sidebar_active(&host) {
         bail!("Sidebar is currently visible; run `workmux sidebar off` first");
     }
     daemon_ctrl::stop_daemon(&host, std::time::Duration::from_secs(4))

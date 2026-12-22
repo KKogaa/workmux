@@ -194,7 +194,9 @@ def test_daemon_off_cleans_hooks_and_socket(
     _daemon_run(env, workmux_exe_path, "off")
     assert not broker_sock.exists()
     assert not _daemon_pid(env)
-    hooks = env.tmux(["show-hooks", "-g"]).stdout
+    hooks = (
+        env.tmux(["show-hooks", "-g"]).stdout + env.tmux(["show-hooks", "-gw"]).stdout
+    )
     assert "pane-exited[98]" not in hooks
     assert "after-kill-pane[98]" not in hooks
 
