@@ -37,6 +37,7 @@ pub struct AgentRowMeta {
     pub origin: Origin,
     pub role: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub is_orchestrator: bool,
 }
 
@@ -165,7 +166,7 @@ pub struct RunsIndex {
     by_handle: HashMap<String, (u64, RunRoleModel)>,
 }
 
-type RunRoleModel = (Option<String>, Option<String>);
+pub type RunRoleModel = (Option<String>, Option<String>, Option<String>);
 
 impl RunsIndex {
     pub fn from_records(records: &[RunRecord]) -> Self {
@@ -176,7 +177,8 @@ impl RunsIndex {
             if role.is_none() && model.is_none() {
                 continue;
             }
-            let entry = (record.started_at, (role, model));
+            let effort = non_empty(record.effort.as_deref());
+            let entry = (record.started_at, (role, model, effort));
             let wt = canonical_or_raw(&record.worktree_path);
             insert_if_newer(&mut index.by_worktree, wt, entry.clone());
             if let Some(handle) = non_empty(record.handle.as_deref()) {
@@ -264,7 +266,7 @@ pub struct RoleModelInputs<'a> {
     pub explicit_role: Option<&'a str>,
     pub explicit_model: Option<&'a str>,
     pub orchestrator_meta: Option<&'a OrchestratorStateMeta>,
-    pub run_meta: Option<&'a (Option<String>, Option<String>)>,
+    pub run_meta: Option<&'a RunRoleModel>,
     pub label: Option<&'a str>,
     pub agent_command: Option<&'a str>,
 }
@@ -282,7 +284,7 @@ pub fn resolve_role_model(inputs: RoleModelInputs<'_>) -> (Option<String>, Optio
 
     let role = non_empty(inputs.explicit_role)
         .or_else(|| inputs.is_orchestrator.then(|| "orchestrator".to_string()))
-        .or_else(|| inputs.run_meta.and_then(|(r, _)| r.clone()))
+        .or_else(|| inputs.run_meta.and_then(|(r, _, _)| r.clone()))
         .or(parsed.agent);
 
     let raw_model = non_empty(inputs.explicit_model)
@@ -296,7 +298,7 @@ pub fn resolve_role_model(inputs: RoleModelInputs<'_>) -> (Option<String>, Optio
                 })
                 .flatten()
         })
-        .or_else(|| inputs.run_meta.and_then(|(_, m)| m.clone()))
+        .or_else(|| inputs.run_meta.and_then(|(_, m, _)| m.clone()))
         .or(parsed.model)
         .or(label_model);
 
@@ -309,6 +311,24 @@ pub fn resolve_role_model(inputs: RoleModelInputs<'_>) -> (Option<String>, Optio
     });
 
     (role, model)
+}
+
+pub fn resolve_effort(inputs: &RoleModelInputs<'_>) -> Option<String> {
+    let suffix = |raw: Option<&str>| raw.and_then(|raw| parse_label_model_effort(raw).1);
+    suffix(inputs.explicit_model)
+        .or_else(|| {
+            inputs
+                .orchestrator_meta
+                .and_then(|meta| non_empty(meta.effort.as_deref()))
+        })
+        .or_else(|| inputs.run_meta.and_then(|(_, _, effort)| effort.clone()))
+        .or_else(|| {
+            suffix(
+                inputs
+                    .label
+                    .and_then(|label| label.split_once('·').map(|l| l.1)),
+            )
+        })
 }
 
 fn strip_harness_prefix(raw: &str) -> Option<String> {
@@ -561,7 +581,11 @@ mod tests {
             explicit_role: Some("reviewer"),
             explicit_model: Some("opus"),
             orchestrator_meta: None,
-            run_meta: Some(&(Some("developer".to_string()), Some("sonnet".to_string()))),
+            run_meta: Some(&(
+                Some("developer".to_string()),
+                Some("sonnet".to_string()),
+                None,
+            )),
             label: Some("planner · haiku/low"),
             agent_command: None,
         });

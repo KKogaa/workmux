@@ -26,6 +26,11 @@ fn kill_needs_confirm(status: Option<AgentStatus>, is_orchestrator: bool) -> boo
     is_orchestrator || status == Some(AgentStatus::Working)
 }
 
+pub struct ModelLabel {
+    pub name: String,
+    pub guess: bool,
+}
+
 #[derive(Clone)]
 pub struct PendingOrchestrator {
     pane_id: String,
@@ -221,7 +226,7 @@ impl App {
             .unwrap_or(u64::MAX)
     }
 
-    fn sort_agents(&mut self) {
+    pub(in crate::command::dashboard) fn sort_agents(&mut self) {
         let stale_threshold = self.stale_threshold_secs;
         let sleeping = &self.sleeping_pane_ids;
         let interrupted = &self.interrupted_pane_ids;
@@ -302,14 +307,19 @@ impl App {
                 });
             }
             SortMode::Model => {
+                let models: HashMap<String, String> = self
+                    .agents
+                    .iter()
+                    .filter_map(|a| {
+                        let label = self.model_label(a)?;
+                        Some((a.pane_id.clone(), label.name.to_lowercase()))
+                    })
+                    .collect();
                 self.agents.sort_by_cached_key(|a| {
-                    let model = self
-                        .row_meta
-                        .get(&a.pane_id)
-                        .and_then(|m| m.model.as_deref());
+                    let model = models.get(&a.pane_id);
                     (
                         model.is_none(),
-                        model.map(|m| m.to_lowercase()).unwrap_or_default(),
+                        model.cloned().unwrap_or_default(),
                         get_priority(a),
                         pane_num(a),
                     )
@@ -667,6 +677,15 @@ impl App {
         {
             let _ = self.mux.paste_text(&agent.pane_id, text);
         }
+    }
+
+    pub fn model_label(&self, agent: &AgentPane) -> Option<ModelLabel> {
+        if let Some(name) = self.session_models.model(&agent.pane_id) {
+            return Some(ModelLabel { name, guess: false });
+        }
+        let name = self.row_meta.get(&agent.pane_id)?.model.clone()?;
+        let guess = agent.agent_kind.as_deref() == Some("claude");
+        Some(ModelLabel { name, guess })
     }
 
     pub fn format_duration(&self, secs: u64) -> String {
@@ -1381,6 +1400,7 @@ mod tests {
                 origin: Origin::Manual,
                 role: None,
                 model: None,
+                effort: None,
                 is_orchestrator: false,
             },
         );
@@ -1392,6 +1412,7 @@ mod tests {
                 },
                 role: Some("reviewer".to_string()),
                 model: Some("sonnet".to_string()),
+                effort: None,
                 is_orchestrator: false,
             },
         );
@@ -1403,6 +1424,7 @@ mod tests {
                 },
                 role: Some("developer".to_string()),
                 model: Some("gemini-helium-medium".to_string()),
+                effort: None,
                 is_orchestrator: false,
             },
         );

@@ -340,6 +340,7 @@ pub(crate) struct ResourceHeaderState<'a> {
 
 pub(crate) enum ResourceHeaderCell {
     Plain(&'static str),
+    Text(String),
     Git,
     Pr,
 }
@@ -351,6 +352,7 @@ pub(crate) fn resource_table_header(
     let header_style = Style::default().fg(state.palette.header).bold();
     let header_cells = columns.iter().map(|column| match column {
         ResourceHeaderCell::Plain(label) => Cell::from(*label).style(header_style),
+        ResourceHeaderCell::Text(label) => Cell::from(label.clone()).style(header_style),
         ResourceHeaderCell::Git => Cell::from(build_column_header(
             "Git",
             state.git_fetching,
