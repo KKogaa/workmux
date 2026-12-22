@@ -11,8 +11,9 @@ use super::app::{
 };
 use super::layout::{
     AgentFooterHint, FOOTER_HELP_WIDTH, REMOTE_TIP_GUIDE_COLUMNS, REMOTE_TIP_HIDE_COLUMNS,
-    RemoteTipFooter, TABLE_HEADER_HEIGHT, agent_footer_command_count, agent_footer_hints,
-    dashboard_content_areas, dashboard_outer_areas, remote_tip_footer, split_foreman_row,
+    RemoteTipFooter, RowLines, TABLE_HEADER_HEIGHT, agent_footer_command_count, agent_footer_hints,
+    agent_row_height, dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
+    split_foreman_row,
 };
 use super::ui::foreman_stack_height;
 use crate::config::DashboardLayout;
@@ -468,6 +469,7 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
             layout: app.config.dashboard.layout.unwrap_or_default(),
             offset,
             count,
+            heading_rows: app.layout.heading_rows(),
             foreman_lines: foreman_stack_height(app, dashboard_outer_areas(area)[1]),
             foreman_multi: !app.is_single_default_foreman_view(),
             foreman_visible_count: app.visible_foreman_entries().len(),
@@ -494,6 +496,7 @@ struct SurfaceLayout {
     layout: DashboardLayout,
     offset: usize,
     count: usize,
+    heading_rows: Vec<usize>,
     foreman_lines: u16,
     foreman_multi: bool,
     foreman_visible_count: usize,
@@ -566,8 +569,16 @@ fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> Mo
             };
         let body_y = table_area.y.saturating_add(body_offset);
         if row >= body_y {
-            let index = surface.offset + usize::from(row - body_y);
-            if index < surface.count {
+            let lines = RowLines {
+                offset: surface.offset,
+                row_height: if surface.active_tab == DashboardTab::Agents {
+                    agent_row_height(table_area.width)
+                } else {
+                    1
+                },
+                headings: &surface.heading_rows,
+            };
+            if let Some(index) = lines.row_at(usize::from(row - body_y), surface.count) {
                 return MouseTarget::Row(index);
             }
         }
@@ -1014,6 +1025,7 @@ mod tests {
             layout: DashboardLayout::Stacked,
             offset: 0,
             count: 20,
+            heading_rows: Vec::new(),
             foreman_lines: 0,
             foreman_multi: false,
             foreman_visible_count: 0,
@@ -1049,6 +1061,7 @@ mod tests {
             layout: DashboardLayout::Stacked,
             offset: 0,
             count: 5,
+            heading_rows: Vec::new(),
             foreman_lines: 2,
             foreman_multi: false,
             foreman_visible_count: 1,
@@ -1085,6 +1098,7 @@ mod tests {
             layout: DashboardLayout::Stacked,
             offset: 0,
             count: 5,
+            heading_rows: Vec::new(),
             foreman_lines: 4,
             foreman_multi: true,
             foreman_visible_count: 6,
@@ -1117,6 +1131,7 @@ mod tests {
             layout: DashboardLayout::Stacked,
             offset: 7,
             count: 20,
+            heading_rows: Vec::new(),
             foreman_lines: 0,
             foreman_multi: false,
             foreman_visible_count: 0,
@@ -1142,6 +1157,7 @@ mod tests {
         let with_usage = SurfaceLayout {
             has_worktrees_tab: true,
             has_usage_tab: true,
+            heading_rows: Vec::new(),
             ..surface
         };
         assert_eq!(
@@ -1158,6 +1174,7 @@ mod tests {
         );
         let with_costs = SurfaceLayout {
             has_costs_tab: true,
+            heading_rows: Vec::new(),
             ..surface
         };
         assert_eq!(
@@ -1168,6 +1185,7 @@ mod tests {
             has_worktrees_tab: true,
             has_usage_tab: true,
             has_costs_tab: true,
+            heading_rows: Vec::new(),
             ..surface
         };
         assert_eq!(
@@ -1182,6 +1200,7 @@ mod tests {
         let on_costs = SurfaceLayout {
             active_tab: DashboardTab::Costs,
             has_costs_tab: true,
+            heading_rows: Vec::new(),
             ..surface
         };
         assert_eq!(
@@ -1216,6 +1235,7 @@ mod tests {
             layout: DashboardLayout::Stacked,
             offset: 0,
             count: 10,
+            heading_rows: Vec::new(),
             foreman_lines: 0,
             foreman_multi: false,
             foreman_visible_count: 0,
@@ -1240,6 +1260,7 @@ mod tests {
             layout: DashboardLayout::SideBySide,
             offset: 7,
             count: 30,
+            heading_rows: Vec::new(),
             foreman_lines: 0,
             foreman_multi: false,
             foreman_visible_count: 0,
@@ -1254,10 +1275,11 @@ mod tests {
         );
         assert_eq!(
             dashboard_surface_target(&surface, (70, 20)),
-            MouseTarget::Row(24)
+            MouseTarget::Row(15)
         );
         let no_preview = SurfaceLayout {
             supports_preview: false,
+            heading_rows: Vec::new(),
             ..surface
         };
         assert_eq!(

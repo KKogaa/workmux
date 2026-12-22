@@ -6,6 +6,44 @@ use crate::config::DashboardLayout;
 
 pub const TABLE_HEADER_HEIGHT: u16 = 1;
 
+const TWO_LINE_BELOW_WIDTH: u16 = 80;
+
+pub(super) fn agent_row_height(table_width: u16) -> u16 {
+    if table_width < TWO_LINE_BELOW_WIDTH {
+        2
+    } else {
+        1
+    }
+}
+
+pub(super) struct RowLines<'a> {
+    pub offset: usize,
+    pub row_height: u16,
+    pub headings: &'a [usize],
+}
+
+impl RowLines<'_> {
+    fn height(&self, display: usize) -> usize {
+        if self.headings.contains(&display) {
+            1
+        } else {
+            usize::from(self.row_height)
+        }
+    }
+
+    pub fn line_of(&self, display: usize) -> Option<usize> {
+        (display >= self.offset).then(|| (self.offset..display).map(|row| self.height(row)).sum())
+    }
+
+    pub fn row_at(&self, line: usize, count: usize) -> Option<usize> {
+        let mut end = 0;
+        (self.offset..count).find(|row| {
+            end += self.height(*row);
+            line < end
+        })
+    }
+}
+
 pub(super) fn dashboard_outer_areas(area: Rect) -> std::rc::Rc<[Rect]> {
     Layout::vertical([
         Constraint::Length(2),
@@ -279,6 +317,27 @@ fn live_footer_commands(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_line_rows_map_screen_lines_around_one_line_headings() {
+        let lines = RowLines {
+            offset: 1,
+            row_height: 2,
+            headings: &[2],
+        };
+        let tops: Vec<_> = (0..5).map(|row| lines.line_of(row)).collect();
+        assert_eq!(tops, [None, Some(0), Some(2), Some(3), Some(5)]);
+        let rows: Vec<_> = (0..8).map(|line| lines.row_at(line, 5)).collect();
+        assert_eq!(
+            rows,
+            [1, 1, 2, 3, 3, 4, 4]
+                .map(Some)
+                .into_iter()
+                .chain([None])
+                .collect::<Vec<_>>()
+        );
+        assert_eq!([79, 80].map(agent_row_height), [2, 1]);
+    }
 
     const AGENT_HINTS: [(&str, u16); 9] = [
         ("i Input", 7),
