@@ -294,30 +294,28 @@ fn parse_ref_from_name(name: &str) -> Option<(String, String)> {
 }
 
 fn strip_prefixed_digits<'a>(name: &'a str, prefixes: &[&str]) -> Option<(&'a str, &'a str)> {
-    for prefix in prefixes {
-        for sep in ['/', '-'] {
-            let Some(after_prefix) = name.strip_prefix(prefix).and_then(|s| s.strip_prefix(sep))
-            else {
-                continue;
-            };
-            let digit_len = after_prefix
-                .bytes()
-                .take_while(|b| b.is_ascii_digit())
-                .count();
-            if digit_len == 0 {
-                continue;
-            }
-            let (digits, tail) = after_prefix.split_at(digit_len);
-            if let Some(first) = tail.chars().next()
-                && !matches!(first, '-' | '_' | '/')
-            {
-                continue;
-            }
-            let rest = tail.trim_start_matches(['-', '_', '/']);
-            return Some((digits, rest));
-        }
+    prefixes
+        .iter()
+        .find_map(|prefix| strip_single_prefix_digits(name, prefix))
+}
+
+fn strip_single_prefix_digits<'a>(name: &'a str, prefix: &str) -> Option<(&'a str, &'a str)> {
+    let rest = name.strip_prefix(prefix)?;
+    let after_prefix = rest.strip_prefix('/').or_else(|| rest.strip_prefix('-'))?;
+    let digit_len = after_prefix
+        .bytes()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if digit_len == 0 {
+        return None;
     }
-    None
+    let (digits, tail) = after_prefix.split_at(digit_len);
+    if let Some(first) = tail.chars().next()
+        && !matches!(first, '-' | '_' | '/')
+    {
+        return None;
+    }
+    Some((digits, tail.trim_start_matches(['-', '_', '/'])))
 }
 
 fn humanize_slug(rest: &str) -> String {

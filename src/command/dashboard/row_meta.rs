@@ -69,27 +69,28 @@ impl ForemanIndex {
                     .by_loop_id
                     .insert(record.loop_id.clone(), repo.clone());
             }
-            for flight in &record.in_flight {
-                if let Some(orch_id) = flight.orchestrator_id.as_deref()
-                    && !orch_id.trim().is_empty()
-                {
-                    index
-                        .by_orchestrator_id
-                        .insert(orch_id.to_string(), repo.clone());
-                }
-                if !flight.pane_id.trim().is_empty() {
-                    index
-                        .by_in_flight_pane
-                        .insert(flight.pane_id.clone(), repo.clone());
-                }
-                if !flight.window.trim().is_empty() {
-                    index
-                        .by_in_flight_window
-                        .insert(flight.window.clone(), repo.clone());
-                }
-            }
+            index.index_in_flight(&record.in_flight, &repo);
         }
         index
+    }
+
+    fn index_in_flight(&mut self, flights: &[foreman_store::InFlight], repo: &str) {
+        for flight in flights {
+            if let Some(orch_id) = flight.orchestrator_id.as_deref()
+                && !orch_id.trim().is_empty()
+            {
+                self.by_orchestrator_id
+                    .insert(orch_id.to_string(), repo.to_string());
+            }
+            if !flight.pane_id.trim().is_empty() {
+                self.by_in_flight_pane
+                    .insert(flight.pane_id.clone(), repo.to_string());
+            }
+            if !flight.window.trim().is_empty() {
+                self.by_in_flight_window
+                    .insert(flight.window.clone(), repo.to_string());
+            }
+        }
     }
 
     pub fn resolve_orchestrator(

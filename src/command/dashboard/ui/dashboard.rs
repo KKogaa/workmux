@@ -504,7 +504,11 @@ fn fit_columns_to_width(
     table_width: u16,
 ) -> bool {
     let mut compact_origin = false;
-    while required_table_width(columns, widths) > table_width {
+    let max_steps = columns.len().saturating_add(1);
+    for _ in 0..max_steps {
+        if required_table_width(columns, widths) <= table_width {
+            break;
+        }
         if !compact_origin && widths.origin > widths.origin_compact {
             compact_origin = true;
             widths.origin = widths.origin_compact;

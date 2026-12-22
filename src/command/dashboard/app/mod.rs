@@ -661,12 +661,11 @@ impl App {
                 .filter_map(|state| Some((state.pane_key.pane_id, state.orchestrator?)))
                 .collect();
 
-        let mut orch_window_by_pane: HashMap<&str, &grouping::OrchestratorWindow> = HashMap::new();
-        for window in &self.orchestrator_windows {
-            for pane in &window.panes {
-                orch_window_by_pane.insert(pane.as_str(), window);
-            }
-        }
+        let orch_window_by_pane: HashMap<&str, &grouping::OrchestratorWindow> = self
+            .orchestrator_windows
+            .iter()
+            .flat_map(|window| window.panes.iter().map(move |pane| (pane.as_str(), window)))
+            .collect();
 
         let mut parent_origins: HashMap<String, super::row_meta::Origin> = HashMap::new();
         let mut next_meta: HashMap<String, AgentRowMeta> = HashMap::new();
