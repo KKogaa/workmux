@@ -107,7 +107,7 @@ pub fn run(args: ForemanArgs) -> Result<()> {
     if let ForemanAction::Run { state_dir } = args.action {
         let store = Store::at(state_dir);
         let record = store.load()?.context("the foreman record is gone")?;
-        let config = Config::load(None)?;
+        let config = Config::load_with_location_from(Path::new(&record.repo), None)?.0;
         let codemaxxing_on = config::global_codemaxxing_enabled()
             || config::project_codemaxxing_enabled(Path::new(&record.repo));
         let cycle = Cycle {
