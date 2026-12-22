@@ -1057,8 +1057,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn orchestrator_takes_focus_only_with_the_focus_flag() {
+    fn apply_on_test_mux(
+        decision: OrchestratorDecision,
+        codemaxxing: bool,
+        focus: bool,
+    ) -> TestMux {
         let mut config = Config::default();
         config.orchestrator.default.harness = Some("shell".to_string());
         config.orchestrator.harnesses.insert(
@@ -1074,39 +1077,43 @@ mod tests {
         );
         let (mut selection, harness_cfg) =
             resolve_selection(&config.orchestrator, None, None, None).unwrap();
-        let apply = |mux: &TestMux, selection: &OrchestratorSelection, decision, focus| {
-            apply_decision(
-                mux,
-                &config,
-                selection,
-                &harness_cfg,
-                decision,
-                Path::new("/tmp/repo"),
-                Some("main"),
-                focus,
-            )
-            .unwrap();
-        };
+        selection.codemaxxing = codemaxxing;
+        let mux = TestMux::default();
+        apply_decision(
+            &mux,
+            &config,
+            &selection,
+            &harness_cfg,
+            decision,
+            Path::new("/tmp/repo"),
+            Some("main"),
+            focus,
+        )
+        .unwrap();
+        mux
+    }
 
+    #[test]
+    fn new_orchestrator_takes_focus_only_with_the_focus_flag() {
         for (focus, expected_focus_calls) in [(false, 0), (true, 1)] {
-            let mux = TestMux::default();
             let decision = OrchestratorDecision::CreateNew {
                 window_name: "orchestrator".to_string(),
             };
-            apply(&mux, &selection, decision, focus);
+            let mux = apply_on_test_mux(decision, false, focus);
             assert_eq!(mux.focus_calls.load(Ordering::SeqCst), expected_focus_calls);
             assert_eq!(mux.orchestrator_ids.lock().unwrap().len(), 1);
         }
+    }
 
-        selection.codemaxxing = true;
+    #[test]
+    fn running_orchestrator_takes_focus_only_with_the_focus_flag() {
         for (focus, expected_focus_calls) in [(false, 0), (true, 1)] {
-            let mux = TestMux::default();
             let decision = OrchestratorDecision::FocusExisting {
                 pane_id: "%5".to_string(),
                 window_name: "orchestrator".to_string(),
                 others: Vec::new(),
             };
-            apply(&mux, &selection, decision, focus);
+            let mux = apply_on_test_mux(decision, true, focus);
             assert_eq!(mux.focus_calls.load(Ordering::SeqCst), expected_focus_calls);
             let id = mux.pane_orchestrator_id("%5").unwrap();
             assert!(mux.codemaxxing_orchestrator_ids().contains(&id));
