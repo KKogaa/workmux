@@ -3161,6 +3161,9 @@ fn validate_project_key(path: &Path, key: &str) -> anyhow::Result<()> {
 }
 
 fn validate_projects_raw(path: &Path, contents: &str) -> anyhow::Result<()> {
+    if !contents.contains("projects") {
+        return Ok(());
+    }
     let value: serde_yaml::Value = serde_yaml::from_str(contents)
         .map_err(|e| anyhow::anyhow!("Failed to parse config at {}: {}", path.display(), e))?;
     let Some(projects) = value
@@ -3202,11 +3205,19 @@ fn resolve_project_override<'a>(
         .unwrap_or_else(|_| dir.to_path_buf());
     let canonical_root = main_root.canonicalize().unwrap_or(main_root);
 
+    let config_dir = global_config_path().and_then(|p| p.parent().map(Path::to_path_buf));
     for (key, value) in &global.projects {
         if !is_path_project_key(key) {
             continue;
         }
-        let expanded = crate::util::expand_tilde(key);
+        let expanded = if key.starts_with("./") {
+            let Some(base) = config_dir.as_deref() else {
+                continue;
+            };
+            base.join(key)
+        } else {
+            crate::util::expand_tilde(key)
+        };
         let canonical_key = expanded.canonicalize().unwrap_or(expanded);
         if canonical_key == canonical_root {
             return Some((key.as_str(), value));
@@ -10157,6 +10168,16 @@ codemaxxing:
         let ov = global_on.projects.get("acme/app").unwrap().clone();
         let applied = super::apply_project_override(global_on, &ov, true);
         assert!(applied.is_codemaxxing());
+
+        let relative_repo = global_path.parent().unwrap().join("rel-repo");
+        std::fs::create_dir_all(&relative_repo).unwrap();
+        let rel_cfg: Config = serde_yaml::from_str(
+            "projects:\n  ./rel-repo:\n    foreman:\n      max_orchestrators: 8\n",
+        )
+        .unwrap();
+        let (rel_key, rel_ov) = super::resolve_project_override(&rel_cfg, &relative_repo).unwrap();
+        assert_eq!(rel_key, "./rel-repo");
+        assert_eq!(rel_ov.foreman.as_ref().unwrap().max_orchestrators, Some(8));
     }
 
     #[test]

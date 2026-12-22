@@ -320,9 +320,10 @@ Keys may be:
 
 - An origin slug (`owner/repo`, case-insensitive) — matches every clone and
   linked worktree of that repository.
-- A path starting with `/`, `~`, or `./` — matched against the canonical main
-  worktree root (covers all linked worktrees of that checkout) and takes
-  precedence over a slug key when both match.
+- A path starting with `/`, `~`, or `./` (relative to the directory
+  containing `config.yaml`) — matched against the canonical main worktree root
+  (covers all linked worktrees of that checkout) and takes precedence over a
+  slug key when both match.
 
 ```yaml
 projects:
