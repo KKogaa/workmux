@@ -2185,8 +2185,10 @@ fn run_cycle_codemaxxing(
 #[test]
 fn codemaxxing_gated_item_is_not_parked_or_closed() {
     let (_dir, store, _alive) = started();
-    let mut host = FakeHost::default();
-    host.done = true;
+    let host = FakeHost {
+        done: true,
+        ..Default::default()
+    };
     run_cycle_codemaxxing(&store, &dispatch("o/r#1"), &host, Default::default());
 
     run_cycle_codemaxxing(
