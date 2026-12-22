@@ -55,6 +55,14 @@ impl Layout {
     pub fn display_len(&self, agents: usize) -> usize {
         agents + self.headings.len()
     }
+
+    pub fn heading_rows(&self) -> Vec<usize> {
+        self.headings
+            .iter()
+            .enumerate()
+            .map(|(position, (before, _))| before + position)
+            .collect()
+    }
 }
 
 pub fn orchestrator_windows(
