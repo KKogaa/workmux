@@ -16,7 +16,7 @@ use crate::command::foreman_store::{
 use crate::command::foreman_tend::Tend;
 use crate::command::foreman_watchdog;
 use crate::command::foreman_watchdog_timer;
-use crate::config::{Config, ForemanConfig};
+use crate::config::{self, Config, ForemanConfig};
 use crate::costs;
 use crate::events::{EventEnvelope, Subscription, SubscriptionItem, Topic, subscribe};
 use crate::multiplexer::{
@@ -108,6 +108,8 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         let store = Store::at(state_dir);
         let record = store.load()?.context("the foreman record is gone")?;
         let config = Config::load(None)?;
+        let codemaxxing_on = config::global_codemaxxing_enabled()
+            || config::project_codemaxxing_enabled(Path::new(&record.repo));
         let cycle = Cycle {
             policy: Policy::new(&config.foreman),
             breaker: config.foreman.breaker.clone(),
@@ -119,6 +121,7 @@ pub fn run(args: ForemanArgs) -> Result<()> {
             window: config.foreman.window(),
             clock: &local_time,
             idle_after: config.foreman.idle_after(),
+            codemaxxing_on,
         };
         let notifier = ForemanNotifier::new(
             config.notifications.ntfy,
@@ -226,6 +229,8 @@ fn run_start_with_mux(
         shell::shell_quote(&exe.to_string_lossy()),
         shell::shell_quote(&store.dir().to_string_lossy()),
     );
+    let codemaxxing_on =
+        config::global_codemaxxing_enabled() || config::project_codemaxxing_enabled(repo);
     start_with_mode(
         store,
         request,
@@ -256,6 +261,7 @@ fn run_start_with_mux(
             })
         },
         only_if_running,
+        codemaxxing_on,
     )
 }
 
@@ -266,7 +272,7 @@ fn start(
     exposed: impl FnOnce() -> Result<Vec<String>>,
     launch: impl FnOnce() -> Result<Window>,
 ) -> Result<String> {
-    start_with_mode(store, request, exposed, launch, false).map(|(_, msg)| msg)
+    start_with_mode(store, request, exposed, launch, false, false).map(|(_, msg)| msg)
 }
 
 fn start_with_mode(
@@ -275,6 +281,7 @@ fn start_with_mode(
     exposed: impl FnOnce() -> Result<Vec<String>>,
     launch: impl FnOnce() -> Result<Window>,
     only_if_running: bool,
+    codemaxxing_on: bool,
 ) -> Result<(RestartOutcome, String)> {
     store.ensure_writable()?;
     let _record = store.lock_record()?;
@@ -301,12 +308,22 @@ fn start_with_mode(
         bail!("foreman is already running for this repository in window {window}");
     }
     let exposed = exposed()?;
-    if !exposed.is_empty() {
-        bail!(
-            "codemaxxing audit found exposed items not listed in codemaxxing.accept:\n  {}",
-            exposed.join("\n  ")
-        );
-    }
+    let audit_warning = if !exposed.is_empty() {
+        if codemaxxing_on {
+            let list = exposed.join(", ");
+            eprintln!(
+                "warning: codemaxxing audit found exposed items not listed in codemaxxing.accept: {list}"
+            );
+            Some(list)
+        } else {
+            bail!(
+                "codemaxxing audit found exposed items not listed in codemaxxing.accept:\n  {}",
+                exposed.join("\n  ")
+            );
+        }
+    } else {
+        None
+    };
 
     let recovered = previous.is_some();
     let mut record = match previous {
@@ -330,11 +347,14 @@ fn start_with_mode(
     if only_if_running {
         record.logged_window_opening = None;
     }
-    let reason = if recovered {
+    let mut reason = if recovered {
         format!("continued from cycle {}", record.cycle)
     } else {
         "new loop".to_string()
     };
+    if let Some(warning) = audit_warning {
+        reason = format!("{reason} (audit warnings: {warning})");
+    }
     store.record_decision(&mut record, Action::Start, &reason)?;
 
     let window = launch()?;

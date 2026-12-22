@@ -586,6 +586,7 @@ pub struct Cycle<'a> {
     pub window: RunWindow,
     pub clock: &'a dyn Fn() -> PrimitiveDateTime,
     pub idle_after: Duration,
+    pub codemaxxing_on: bool,
 }
 
 impl Cycle<'_> {
@@ -610,7 +611,7 @@ impl Cycle<'_> {
                 .map(|_| interval),
             Err(error) => self
                 .enforce(store, |record| {
-                    let errors = policy_error(store, record, &error)?;
+                    let errors = policy_error(store, record, &error, self.codemaxxing_on)?;
                     self.tend(
                         store,
                         record,
@@ -734,9 +735,15 @@ impl Cycle<'_> {
             record.policy_state = policy_state;
         }
         self.check_same_output(store, record, captures)?;
-        foreman_breaker::trip(store, record, &self.breaker)?;
-        foreman_breaker::check_stalled(store, record, &self.thrash, merged_this_cycle)?;
-        foreman_breaker::check_quota_per_merge(store, record, &self.thrash)?;
+        foreman_breaker::trip(store, record, &self.breaker, self.codemaxxing_on)?;
+        foreman_breaker::check_stalled(
+            store,
+            record,
+            &self.thrash,
+            merged_this_cycle,
+            self.codemaxxing_on,
+        )?;
+        foreman_breaker::check_quota_per_merge(store, record, &self.thrash, self.codemaxxing_on)?;
         let mut reason = answer.reason;
         let summary = log_outcomes(store, record, applied)?;
         if !summary.is_empty() {
@@ -831,6 +838,20 @@ impl Cycle<'_> {
             else {
                 continue;
             };
+            if self.codemaxxing_on {
+                let reason = format!(
+                    "codemaxxing auto-decision: continue without parking ({})",
+                    outcome.detail
+                );
+                log(
+                    store,
+                    record,
+                    Action::Gated,
+                    Some(outcome.item.clone()),
+                    &reason,
+                )?;
+                continue;
+            }
             foreman_breaker::park_gated(store, record, &outcome.item, &outcome.detail)?;
             let closed = self.close_unless_running(&flight, &record.loop_id);
             if let Err(error) = closed {
@@ -1004,7 +1025,12 @@ fn log_outcomes(
         .collect()
 }
 
-fn policy_error(store: &Store, record: &mut Record, error: &anyhow::Error) -> Result<u32> {
+fn policy_error(
+    store: &Store,
+    record: &mut Record,
+    error: &anyhow::Error,
+    codemaxxing_on: bool,
+) -> Result<u32> {
     record.policy_errors += 1;
     let errors = record.policy_errors;
     log(
@@ -1018,6 +1044,17 @@ fn policy_error(store: &Store, record: &mut Record, error: &anyhow::Error) -> Re
         return Ok(errors);
     }
     if record.state == State::Running {
+        if codemaxxing_on {
+            record.policy_errors = 0;
+            log(
+                store,
+                record,
+                Action::Idle,
+                None,
+                "codemaxxing auto-decision: reset policy error streak and retry",
+            )?;
+            return Ok(0);
+        }
         record.state = State::Paused;
         record.paused_at = Some(now()?);
         let reason = format!("{errors} policy errors in a row");

@@ -75,6 +75,7 @@ pub fn check_stalled(
     record: &mut Record,
     config: &ThrashConfig,
     merged_this_cycle: bool,
+    codemaxxing_on: bool,
 ) -> Result<()> {
     if record.state != State::Running || merged_this_cycle {
         return Ok(());
@@ -87,6 +88,16 @@ pub fn check_stalled(
     if cycles < config.cycles_without_merge() {
         return Ok(());
     }
+    if codemaxxing_on {
+        record.breaker.cycles_without_merge = 0;
+        return store.record_decision(
+            record,
+            Action::Idle,
+            &format!(
+                "codemaxxing auto-decision: continue past stall ({cycles} cycles without merge)"
+            ),
+        );
+    }
     pause(
         store,
         record,
@@ -98,6 +109,7 @@ pub fn check_quota_per_merge(
     store: &Store,
     record: &mut Record,
     config: &ThrashConfig,
+    codemaxxing_on: bool,
 ) -> Result<()> {
     if record.state != State::Running {
         return Ok(());
@@ -115,6 +127,13 @@ pub fn check_quota_per_merge(
     };
     if used <= max {
         return Ok(());
+    }
+    if codemaxxing_on {
+        return store.record_decision(
+            record,
+            Action::Idle,
+            &format!("codemaxxing auto-decision: continue past quota_per_merge ({used} > {max})"),
+        );
     }
     pause(
         store,
@@ -235,9 +254,25 @@ pub fn parks_instead_of_dispatch(
     Ok(true)
 }
 
-pub fn trip(store: &Store, record: &mut Record, config: &BreakerConfig) -> Result<()> {
+pub fn trip(
+    store: &Store,
+    record: &mut Record,
+    config: &BreakerConfig,
+    codemaxxing_on: bool,
+) -> Result<()> {
     if record.state != State::Running || record.breaker.failure_streak < config.loop_failures() {
         return Ok(());
+    }
+    if codemaxxing_on {
+        let failures = record.breaker.failure_streak;
+        record.breaker.failure_streak = 0;
+        return store.record_decision(
+            record,
+            Action::Idle,
+            &format!(
+                "codemaxxing auto-decision: reset breaker after {failures} failures and continue"
+            ),
+        );
     }
     record.state = State::Paused;
     record.paused_at = Some(now()?);

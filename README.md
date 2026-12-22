@@ -2660,6 +2660,16 @@ codemaxxing:
 `.workmux.yaml`. `exposed` in the JSON counts the exposed items that are not
 accepted, and the command exits non-zero while it is above zero.
 
+When codemaxxing is enabled, `workmux foreman start` still runs the audit, logs
+any unaccepted exposed items as a warning (and records them in the `start`
+decision reason), and proceeds instead of refusing to start. Under codemaxxing,
+foreman also does not auto-pause or park items on `gated` outcomes, stall or
+`quota_per_merge` thrash checks, circuit-breaker trips, or repeated policy
+errors; it records each auto-decision in the decision log and keeps running.
+Manual `workmux foreman pause` and automatic `pause_until` quota sleeps still
+work as before. When codemaxxing is off, foreman keeps its refusal and
+auto-pause behavior.
+
 ### Enabling per orchestrator
 
 Codemaxxing can also be enabled at the orchestrator level so it applies to the
