@@ -466,3 +466,24 @@ fn read_all_includes_offline_seq_zero_and_rotated_events() {
     let kinds: Vec<&str> = all.iter().map(|event| event.kind.as_str()).collect();
     assert_eq!(kinds, vec!["pane-exited", "pane-killed", "session-closed"]);
 }
+
+#[test]
+fn ping_returns_true_for_live_broker_and_false_for_missing_or_stale_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let live_id = unique_instance_id("ping-live");
+    let live_sock = socket_path(&live_id);
+    assert!(!ping(&live_id));
+
+    let broker = EventBroker::bind(&live_sock, dir.path(), DEFAULT_MAX_LOG_BYTES).unwrap();
+    assert!(ping(&live_id));
+    drop(broker);
+    assert!(!ping(&live_id));
+
+    let stale_id = unique_instance_id("ping-stale");
+    let stale_sock = socket_path(&stale_id);
+    let listener = std::os::unix::net::UnixListener::bind(&stale_sock).unwrap();
+    drop(listener);
+    assert!(stale_sock.exists());
+    assert!(!ping(&stale_id));
+    let _ = fs::remove_file(&stale_sock);
+}

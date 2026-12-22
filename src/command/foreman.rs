@@ -120,6 +120,7 @@ pub fn run(args: ForemanArgs) -> Result<()> {
             clock: &local_time,
             idle_after: config.foreman.idle_after(),
         };
+        crate::command::daemon::ensure_if_configured(&config);
         let notifier = ForemanNotifier::new(
             config.notifications.ntfy,
             config.foreman.digest_at(),

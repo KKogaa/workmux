@@ -7,7 +7,7 @@ use super::super::app::HostIdentity;
 use super::super::daemon_ctrl::kill_daemon;
 use super::super::host::TmuxHost;
 use super::super::read_sidebar_position;
-use super::hooks::remove_hooks;
+use super::hooks::{remove_event_hooks, remove_sidebar_hooks};
 use super::layout_tree::{layout_after_sidebar_remove, reflow_after_sidebar_add};
 use super::{SIDEBAR_ROLE_VALUE, SidebarScope};
 
@@ -439,9 +439,12 @@ pub(crate) fn shutdown_all_sidebars(tmux: &TmuxHost, identity: &HostIdentity) {
     let full_cleanup = !matches!(remaining_scope, SidebarScope::Sessions(_));
 
     if full_cleanup {
-        kill_daemon(&tmux.host());
-        remove_hooks(tmux);
+        remove_sidebar_hooks(tmux);
         super::clear_sidebar_globals(tmux);
+        if !config.events.broker {
+            kill_daemon(&tmux.host());
+            remove_event_hooks(tmux);
+        }
     }
 
     if let Some(layout) = our_layout {

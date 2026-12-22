@@ -11,6 +11,7 @@ use super::types::{
 };
 
 const PUBLISH_TIMEOUT: Duration = Duration::from_millis(50);
+const PING_TIMEOUT: Duration = Duration::from_millis(200);
 
 pub struct Subscription {
     stream: UnixStream,
@@ -58,6 +59,18 @@ fn try_publish_socket(instance_id: &str, event: &EventEnvelope) -> io::Result<()
             event: event.clone(),
         },
     )
+}
+
+pub fn ping(instance_id: &str) -> bool {
+    let Ok(mut stream) = UnixStream::connect(socket_path(instance_id)) else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(Some(PING_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(PING_TIMEOUT));
+    if write_frame(&mut stream, &ClientMsg::Ping).is_err() {
+        return false;
+    }
+    matches!(read_frame::<_, ServerMsg>(&mut stream), Ok(ServerMsg::Pong))
 }
 
 pub fn subscribe(

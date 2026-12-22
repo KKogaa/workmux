@@ -8,6 +8,7 @@ pub mod close;
 pub mod codemaxxing;
 pub mod config;
 pub mod costs;
+pub mod daemon;
 pub mod dashboard;
 pub mod docs;
 pub mod exec;

@@ -909,6 +909,8 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         return Ok(());
     }
 
+    crate::command::daemon::ensure_if_configured(&config);
+
     match decision {
         OrchestratorDecision::FocusExisting {
             pane_id,

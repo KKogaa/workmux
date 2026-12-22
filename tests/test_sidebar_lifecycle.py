@@ -43,6 +43,7 @@ def test_quick_server_restart_registers_surviving_daemon(
         assert poll_until(lambda: daemon_pid() == pid, timeout=4)
     finally:
         env.run_command([str(workmux_exe_path), "sidebar", "off"])
+        env.run_command([str(workmux_exe_path), "daemon", "off"])
 
 
 @pytest.mark.parametrize("event", ["last-pane-exit", "split-pane-exit", "pane-focus"])
@@ -154,5 +155,12 @@ def test_pane_event_wakes_sidebar_daemon(
         finally:
             cli("off")
         hooks = env.tmux(["show-hooks", "-g"]).stdout
-        assert "pane-exited[98]" not in hooks
-        assert "window-pane-changed[98]" not in hooks
+        whooks = env.tmux(["show-hooks", "-gw"]).stdout
+        assert "after-new-window[99]" not in hooks
+        assert "after-kill-pane[99]" not in hooks
+        assert "pane-exited[98]" in whooks
+        assert "window-pane-changed[98]" in whooks
+        env.run_command([str(workmux_exe_path), "daemon", "off"])
+        whooks_after = env.tmux(["show-hooks", "-gw"]).stdout
+        assert "pane-exited[98]" not in whooks_after
+        assert "window-pane-changed[98]" not in whooks_after

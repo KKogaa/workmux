@@ -2061,6 +2061,41 @@ orchestrator:
 
 ---
 
+### `workmux daemon`
+
+Runs the multi-topic event broker and tmux pane-lifecycle hooks headless,
+independent of the sidebar UI. This lets `dashboard`, `foreman`, `wait`,
+`send --wait`, and `web` wake immediately on broker events without keeping
+sidebar panes open.
+
+```bash
+workmux daemon on      # Start the event broker and install pane-lifecycle hooks
+workmux daemon off     # Stop the daemon and remove pane-lifecycle hooks
+workmux daemon status  # Report daemon PID, broker socket state, and hooks (read-only)
+```
+
+`workmux daemon off` refuses to stop while the sidebar UI is visible; run
+`workmux sidebar off` first. When `events.broker` is enabled (the default),
+`workmux sidebar off` and pressing `q` in the sidebar hide the sidebar UI and
+remove its layout hooks (`[99]`) while keeping the event broker and
+pane-lifecycle hooks (`[98]`) running.
+
+Configure auto-start behavior in `config.yaml`:
+
+```yaml
+events:
+  broker: true
+  daemon: always  # always (default) | manual
+```
+
+When `events.daemon` is `always` (default) and `events.broker` is `true`,
+`dashboard`, `foreman run`, `orchestrator`, and `add` best-effort auto-start
+the daemon when the multiplexer server is running (skipped on `--dry-run`,
+`--headless`, and remote/sandbox RPC). On non-tmux backends, `status` reports
+`hooks: n/a`.
+
+---
+
 ### `workmux sidebar`
 
 Toggles a live agent status sidebar on the left or top edge of tmux windows or

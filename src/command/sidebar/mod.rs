@@ -275,6 +275,39 @@ pub(crate) fn request_refresh_for(mux: &dyn crate::multiplexer::Multiplexer) {
     }
 }
 
+pub(crate) use self::daemon_ctrl::{BrokerSocketState, DaemonStatus};
+
+pub(crate) fn daemon_on() -> Result<()> {
+    let (_, host) = sidebar_mux()?;
+    daemon_ctrl::ensure_daemon_running(&host)?;
+    Ok(())
+}
+
+pub(crate) fn daemon_off() -> Result<bool> {
+    let (_, host) = sidebar_mux()?;
+    if let SidebarHost::Tmux(tmux) = &host
+        && !matches!(tmux::current_scope(tmux), tmux::SidebarScope::Off)
+    {
+        bail!("Sidebar is currently visible; run `workmux sidebar off` first");
+    }
+    daemon_ctrl::stop_daemon(&host, std::time::Duration::from_secs(4))
+}
+
+pub(crate) fn daemon_status() -> Result<DaemonStatus> {
+    let (_, host) = sidebar_mux()?;
+    Ok(daemon_ctrl::daemon_status(&host))
+}
+
+pub(crate) fn ensure_events_daemon_best_effort() -> Result<()> {
+    let mux = create_backend(detect_backend_strict()?);
+    if !mux.is_running().unwrap_or(false) {
+        return Ok(());
+    }
+    let host = SidebarHost::resolve(mux.as_ref())?;
+    daemon_ctrl::ensure_daemon_running(&host)?;
+    Ok(())
+}
+
 pub fn run_daemon() -> Result<()> {
     daemon::run()
 }

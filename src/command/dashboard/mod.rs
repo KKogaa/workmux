@@ -141,6 +141,10 @@ pub fn run(
         return Ok(());
     }
 
+    if let Ok(config) = crate::config::Config::load(None) {
+        crate::command::daemon::ensure_if_configured(&config);
+    }
+
     let mut terminal_session = TerminalSession::start()?;
     let stdout = io::stdout();
     let backend = CrosstermBackend::new(stdout);

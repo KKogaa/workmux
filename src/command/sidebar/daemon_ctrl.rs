@@ -5,25 +5,82 @@ use std::time::Duration;
 
 use super::daemon;
 use super::host::SidebarHost;
+use super::tmux::hooks::{HookStatus, event_hooks_status, install_event_hooks, remove_event_hooks};
+
+const DAEMON_START_TIMEOUT: Duration = Duration::from_secs(4);
+const DAEMON_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BrokerSocketState {
+    Listening,
+    Stale,
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DaemonStatus {
+    pub pid: Option<u32>,
+    pub pid_alive: bool,
+    pub broker_socket: PathBuf,
+    pub broker_state: BrokerSocketState,
+    pub hooks: Option<HookStatus>,
+    pub sidebar_active: bool,
+}
+
+fn require_broker_enabled() -> bool {
+    crate::config::Config::load(None)
+        .map(|cfg| cfg.events.broker)
+        .unwrap_or(true)
+}
+
+fn daemon_healthy(sidebar_sock: &Path, instance_id: &str, require_broker: bool) -> bool {
+    UnixStream::connect(sidebar_sock).is_ok()
+        && (!require_broker || crate::events::ping(instance_id))
+}
+
+fn ensure_hooks_on_tmux(host: &SidebarHost) -> Result<()> {
+    if let SidebarHost::Tmux(tmux) = host {
+        install_event_hooks(tmux)?;
+    }
+    Ok(())
+}
 
 pub(super) fn ensure_daemon_running(host: &SidebarHost) -> Result<PathBuf> {
     let instance_id = host.instance_id();
     let sock_path = daemon::socket_path(&instance_id);
+    let events_sock_path = crate::events::socket_path(&instance_id);
+    let require_broker = require_broker_enabled();
 
-    if UnixStream::connect(&sock_path).is_ok() {
+    if daemon_healthy(&sock_path, &instance_id, require_broker) {
+        ensure_hooks_on_tmux(host)?;
         return Ok(sock_path);
     }
 
     let _spawn = super::session_state::lock_spawn(&instance_id)?;
-    if UnixStream::connect(&sock_path).is_ok() {
+    if daemon_healthy(&sock_path, &instance_id, require_broker) {
+        ensure_hooks_on_tmux(host)?;
         return Ok(sock_path);
     }
 
+    let Some(daemon_lock) = super::session_state::try_lock_daemon(&instance_id)? else {
+        return Err(anyhow!(
+            "Daemon is running but event broker socket is unreachable; run `workmux daemon off` then `workmux daemon on`"
+        ));
+    };
+    drop(daemon_lock);
+
     let _ = std::fs::remove_file(&sock_path);
+    let _ = std::fs::remove_file(&events_sock_path);
     spawn_daemon(host)?;
-    if !wait_for_daemon(&sock_path, Duration::from_secs(4)) {
+    if !wait_for_daemon(
+        &sock_path,
+        &instance_id,
+        require_broker,
+        DAEMON_START_TIMEOUT,
+    ) {
         return Err(anyhow!("Sidebar daemon failed to start"));
     }
+    ensure_hooks_on_tmux(host)?;
     Ok(sock_path)
 }
 
@@ -40,24 +97,122 @@ fn spawn_daemon(host: &SidebarHost) -> Result<()> {
     Ok(())
 }
 
-fn wait_for_daemon(path: &Path, timeout: Duration) -> bool {
+fn wait_for_daemon(
+    sidebar_sock: &Path,
+    instance_id: &str,
+    require_broker: bool,
+    timeout: Duration,
+) -> bool {
     let start = std::time::Instant::now();
     while start.elapsed() < timeout {
-        if UnixStream::connect(path).is_ok() {
+        if daemon_healthy(sidebar_sock, instance_id, require_broker) {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(DAEMON_POLL_INTERVAL);
     }
     false
+}
+
+fn process_alive(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn send_sigterm(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-TERM", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn wait_for_lock_release(instance_id: &str, timeout: Duration) -> Result<bool> {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(lock) = super::session_state::try_lock_daemon(instance_id)? {
+            drop(lock);
+            return Ok(true);
+        }
+        if start.elapsed() >= timeout {
+            return Ok(false);
+        }
+        std::thread::sleep(DAEMON_POLL_INTERVAL);
+    }
+}
+
+pub(super) fn stop_daemon(host: &SidebarHost, timeout: Duration) -> Result<bool> {
+    if let SidebarHost::Tmux(tmux) = host {
+        remove_event_hooks(tmux);
+    }
+
+    let instance_id = host.instance_id();
+    let store = host.store();
+    let mut signaled = false;
+    if let Some(pid) = store.daemon_pid()
+        && process_alive(&pid)
+    {
+        signaled = send_sigterm(&pid);
+    }
+
+    let released = wait_for_lock_release(&instance_id, timeout)?;
+    if !released {
+        return Err(anyhow!(
+            "Timed out waiting for daemon to exit and release lock"
+        ));
+    }
+
+    let _ = std::fs::remove_file(crate::events::socket_path(&instance_id));
+    let _ = std::fs::remove_file(daemon::socket_path(&instance_id));
+    store.clear_daemon_pid();
+    Ok(signaled)
+}
+
+pub(super) fn daemon_status(host: &SidebarHost) -> DaemonStatus {
+    let instance_id = host.instance_id();
+    let pid_str = host.store().daemon_pid();
+    let pid = pid_str.as_deref().and_then(|s| s.parse::<u32>().ok());
+    let pid_alive = pid_str.as_deref().is_some_and(process_alive);
+    let broker_socket = crate::events::socket_path(&instance_id);
+    let broker_state = if crate::events::ping(&instance_id) {
+        BrokerSocketState::Listening
+    } else if broker_socket.exists() {
+        BrokerSocketState::Stale
+    } else {
+        BrokerSocketState::Missing
+    };
+    let (hooks, sidebar_active) = match host {
+        SidebarHost::Tmux(tmux) => (
+            Some(event_hooks_status(tmux)),
+            !matches!(
+                super::tmux::current_scope(tmux),
+                super::tmux::SidebarScope::Off
+            ),
+        ),
+        SidebarHost::Zellij { .. } | SidebarHost::Rex(_) => (
+            None,
+            super::session_state::read(&instance_id)
+                .map(|state| state.is_active())
+                .unwrap_or(false),
+        ),
+    };
+    DaemonStatus {
+        pid,
+        pid_alive,
+        broker_socket,
+        broker_state,
+        hooks,
+        sidebar_active,
+    }
 }
 
 pub(super) fn kill_daemon(host: &SidebarHost) {
     let store = host.store();
     if let Some(pid) = store.daemon_pid() {
-        let _ = std::process::Command::new("kill")
-            .args(["-TERM", &pid])
-            .stderr(std::process::Stdio::null())
-            .status();
+        let _ = send_sigterm(&pid);
     }
     store.clear_daemon_pid();
 }

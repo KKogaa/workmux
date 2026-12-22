@@ -7,7 +7,7 @@ mod types;
 mod tests;
 
 pub use broker::EventBroker;
-pub use client::{Subscription, publish_best_effort, subscribe};
+pub use client::{Subscription, ping, publish_best_effort, subscribe};
 pub use log::EventLog;
 pub use types::{
     AgentStatusPayload, CostsRunsPayload, DEFAULT_MAX_LOG_BYTES, EventEnvelope, ForemanPayload,
