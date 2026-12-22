@@ -2021,14 +2021,17 @@ Then press `prefix + Ctrl-s` to open the dashboard as a tmux popup.
 ### `workmux orchestrator`
 
 Starts an interactive fleet orchestrator agent session in the current directory
-with no worktree or branch, or focuses an orchestrator whose agent is still
-running. If the agent has exited back to a shell, a new orchestrator window is
-started.
+with no worktree or branch, or reports the orchestrator whose agent is still
+running, with its window name and pane id. If the agent has exited back to a
+shell, a new orchestrator window is started.
 
 You can run several at once, for example one per feature. `--new` starts another
-in `orchestrator-2`, `orchestrator-3`, and so on, and `--name <name>` focuses or
+in `orchestrator-2`, `orchestrator-3`, and so on, and `--name <name>` reports or
 starts `orchestrator-<name>`. With several running, `workmux orchestrator`
-focuses the newest and lists the others.
+reports the newest and lists the others.
+
+Your tmux session, window and pane stay where they are. Pass `--focus` to switch
+to the orchestrator window, whether it was just started or already running.
 
 The new tmux window is marked with `@workmux_token` (so
 `track_agents: workmux-only` shows it) and labeled
@@ -2037,7 +2040,8 @@ The new tmux window is marked with `@workmux_token` (so
 ```bash
 workmux orchestrator                                       # Launch with global defaults (claude / sonnet / high)
 workmux orchestrator --new                                 # Start another one
-workmux orchestrator --name docs                           # Focus or start orchestrator-docs
+workmux orchestrator --focus                               # Switch to it, starting it if needed
+workmux orchestrator --name docs                           # Start orchestrator-docs unless it is running
 workmux orchestrator --harness agy --model gemini-4-neon-high --effort medium
 workmux orchestrator --harness opencode --dir ~/src/app
 workmux orchestrator --dry-run                             # Print resolved window, dir, and command without changing tmux
