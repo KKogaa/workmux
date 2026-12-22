@@ -865,7 +865,7 @@ enum Commands {
         tab: Option<command::dashboard::DashboardTab>,
     },
 
-    /// Focus a running orchestrator window or start a new one in the current directory
+    /// Start an orchestrator in the current directory, or report the one already running
     #[command(args_conflicts_with_subcommands = true)]
     Orchestrator {
         #[command(subcommand)]
@@ -891,7 +891,7 @@ enum Commands {
         #[arg(long, conflicts_with = "name")]
         new: bool,
 
-        /// Start or focus the orchestrator with this name (window `<window_name>-<NAME>`)
+        /// Use the orchestrator with this name, starting it if needed (window `<window_name>-<NAME>`)
         #[arg(long)]
         name: Option<String>,
 
@@ -902,6 +902,10 @@ enum Commands {
         /// Print the resolved window, directory, and command without changing tmux
         #[arg(long)]
         dry_run: bool,
+
+        /// Switch to the orchestrator window, whether it is new or already running
+        #[arg(long)]
+        focus: bool,
     },
 
     #[command(about = "Show recorded agent runs and token/cost totals grouped by dimension")]
@@ -1654,6 +1658,7 @@ pub fn run() -> Result<()> {
             name,
             codemaxxing,
             dry_run,
+            focus,
         } => command::orchestrator::run(command::orchestrator::OrchestratorRunOptions {
             harness,
             model,
@@ -1663,6 +1668,7 @@ pub fn run() -> Result<()> {
             name,
             codemaxxing,
             dry_run,
+            focus,
         }),
         Commands::Costs {
             by,

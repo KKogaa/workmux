@@ -831,6 +831,7 @@ pub struct OrchestratorRunOptions {
     pub name: Option<String>,
     pub codemaxxing: bool,
     pub dry_run: bool,
+    pub focus: bool,
 }
 
 pub fn kill_command(name: Option<&str>) -> Result<()> {
@@ -858,6 +859,7 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         name,
         codemaxxing,
         dry_run,
+        focus,
     } = opts;
     let config = Config::load(None)?;
     let target_dir = match dir {
@@ -926,16 +928,45 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         return Ok(());
     }
 
+    apply_decision(
+        mux.as_ref(),
+        &config,
+        &selection,
+        &harness_cfg,
+        decision,
+        &target_dir,
+        session.as_deref(),
+        focus,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_decision(
+    mux: &dyn Multiplexer,
+    config: &Config,
+    selection: &OrchestratorSelection,
+    harness_cfg: &OrchestratorHarnessConfig,
+    decision: OrchestratorDecision,
+    dir: &Path,
+    session: Option<&str>,
+    focus: bool,
+) -> Result<()> {
     match decision {
         OrchestratorDecision::FocusExisting {
             pane_id,
             window_name,
             others,
         } => {
-            focus_orchestrator_pane(mux.as_ref(), &pane_id, &window_name)?;
-            println!("Focused running orchestrator window '{window_name}' ({pane_id})");
-            if codemaxxing {
-                set_codemaxxing(mux.as_ref(), &pane_id, true)?;
+            if focus {
+                focus_orchestrator_pane(mux, &pane_id, &window_name)?;
+                println!("Focused running orchestrator window '{window_name}' ({pane_id})");
+            } else {
+                println!(
+                    "Orchestrator window '{window_name}' ({pane_id}) is already running; use --focus to go there"
+                );
+            }
+            if selection.codemaxxing {
+                set_codemaxxing(mux, &pane_id, true)?;
                 println!(
                     "⚡ Codemaxxing enabled for orchestrator '{window_name}': only new agents it creates will skip permissions; the orchestrator and running agents are not restarted."
                 );
@@ -946,20 +977,20 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
             Ok(())
         }
         OrchestratorDecision::CreateNew { window_name } => {
-            if selection.codemaxxing && harness_skip_flag(&harness_cfg).is_none() {
+            if selection.codemaxxing && harness_skip_flag(harness_cfg).is_none() {
                 eprintln!(
                     "Warning: codemaxxing is enabled, but agent '{}' has no skip-permissions flag; launching unchanged (agents it creates will still inherit codemaxxing)",
                     selection.harness
                 );
             }
             let OrchestratorLaunchOutcome::Started { pane_id, .. } = start_orchestrator(
-                mux.as_ref(),
-                &config,
-                &selection,
+                mux,
+                config,
+                selection,
                 &window_name,
-                &target_dir,
-                session.as_deref(),
-                true,
+                dir,
+                session,
+                focus,
                 false,
             )?;
             println!(
@@ -1023,6 +1054,69 @@ mod tests {
             )
             .unwrap();
             assert_eq!(mux.focus_calls.load(Ordering::SeqCst), expected_focus_calls);
+        }
+    }
+
+    fn apply_on_test_mux(
+        decision: OrchestratorDecision,
+        codemaxxing: bool,
+        focus: bool,
+    ) -> TestMux {
+        let mut config = Config::default();
+        config.orchestrator.default.harness = Some("shell".to_string());
+        config.orchestrator.harnesses.insert(
+            "shell".to_string(),
+            OrchestratorHarnessConfig {
+                command: "sh".to_string(),
+                model_flag: "--model".to_string(),
+                effort_flag: None,
+                extra_args: Vec::new(),
+                env: BTreeMap::new(),
+                models: vec!["m1".to_string()],
+            },
+        );
+        let (mut selection, harness_cfg) =
+            resolve_selection(&config.orchestrator, None, None, None).unwrap();
+        selection.codemaxxing = codemaxxing;
+        let mux = TestMux::default();
+        apply_decision(
+            &mux,
+            &config,
+            &selection,
+            &harness_cfg,
+            decision,
+            Path::new("/tmp/repo"),
+            Some("main"),
+            focus,
+        )
+        .unwrap();
+        mux
+    }
+
+    #[test]
+    fn new_orchestrator_takes_focus_only_with_the_focus_flag() {
+        for (focus, expected_focus_calls) in [(false, 0), (true, 1)] {
+            let decision = OrchestratorDecision::CreateNew {
+                window_name: "orchestrator".to_string(),
+            };
+            let mux = apply_on_test_mux(decision, false, focus);
+            assert_eq!(mux.focus_calls.load(Ordering::SeqCst), expected_focus_calls);
+            assert_eq!(mux.orchestrator_ids.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn running_orchestrator_takes_focus_only_with_the_focus_flag() {
+        for (focus, expected_focus_calls) in [(false, 0), (true, 1)] {
+            let decision = OrchestratorDecision::FocusExisting {
+                pane_id: "%5".to_string(),
+                window_name: "orchestrator".to_string(),
+                others: Vec::new(),
+            };
+            let mux = apply_on_test_mux(decision, true, focus);
+            assert_eq!(mux.focus_calls.load(Ordering::SeqCst), expected_focus_calls);
+            let id = mux.pane_orchestrator_id("%5").unwrap();
+            assert!(mux.codemaxxing_orchestrator_ids().contains(&id));
         }
     }
 
