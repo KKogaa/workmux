@@ -206,6 +206,7 @@ fn night_boundary(store: &Store, at: PrimitiveDateTime, command: &str, host: &Fa
         idle_after: IDLE_AFTER,
         window: ForemanConfig::default().window(),
         clock: &move || at,
+        codemaxxing_on: false,
     };
     matches!(boundary(store, true, &cycle).unwrap(), Boundary::Ran { .. })
 }
@@ -223,6 +224,7 @@ fn run_cycle(store: &Store, command: &str, host: &FakeHost) -> Duration {
         idle_after: IDLE_AFTER,
         window: RunWindow::Always,
         clock: &noon,
+        codemaxxing_on: false,
     };
     match boundary(store, true, &cycle).unwrap() {
         Boundary::Ran { next_in } => next_in,
@@ -310,6 +312,7 @@ fn start_loop(store: &Store) -> JoinHandle<Result<()>> {
                     idle_after: IDLE_AFTER,
                     window: RunWindow::Always,
                     clock: &noon,
+                    codemaxxing_on: false,
                 };
                 serve(&loop_store, &cycle, None)
             }));
@@ -383,6 +386,39 @@ fn start_refuses_and_lists_exposed_items() {
     assert!(error.contains("env:FAKE_TOKEN\n  gh:fake"), "{error}");
     assert!(store.load().unwrap().is_none());
     assert!(actions(&store).is_empty());
+}
+
+#[test]
+fn start_warns_and_logs_exposed_items_under_codemaxxing() {
+    let (_dir, store) = setup();
+    let (sender, receiver) = mpsc::channel();
+
+    let (outcome, message) = start_with_mode(
+        &store,
+        request(Some("ship it")),
+        || Ok(vec!["env:FAKE_TOKEN".to_string(), "gh:fake".to_string()]),
+        || {
+            sender.send(store.lock_loop()?)?;
+            Ok(window())
+        },
+        false,
+        true,
+    )
+    .unwrap();
+    let _alive = receiver.recv().unwrap();
+
+    assert_eq!(outcome, RestartOutcome::Restarted);
+    assert!(message.contains("foreman started"), "{message}");
+    let start_decision = store
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.action == Action::Start)
+        .unwrap();
+    assert_eq!(
+        start_decision.reason,
+        "new loop (audit warnings: env:FAKE_TOKEN, gh:fake)"
+    );
 }
 
 #[test]
@@ -861,6 +897,7 @@ fn an_elapsed_policy_pause_makes_the_cycle_due() {
         idle_after: IDLE_AFTER,
         window: RunWindow::Always,
         clock: &noon,
+        codemaxxing_on: false,
     };
 
     boundary(&store, false, &cycle).unwrap();
@@ -997,6 +1034,7 @@ fn a_slow_policy_is_killed_and_logged() {
         idle_after: IDLE_AFTER,
         window: RunWindow::Always,
         clock: &noon,
+        codemaxxing_on: false,
     };
     let begun = Instant::now();
 
@@ -1273,6 +1311,7 @@ fn a_cycle_held_by_the_window_runs_when_it_opens() {
                     true => local(1, 23, 0),
                     false => local(1, 22, 59) + time::Duration::seconds(59),
                 },
+                codemaxxing_on: false,
             };
             serve(&loop_store, &cycle, None)
         }));
@@ -1769,6 +1808,7 @@ fn restart_if_running_leaves_paused_or_stopped_foreman_alone() {
                 Ok(window())
             },
             true,
+            false,
         )
         .unwrap();
 
@@ -1803,6 +1843,7 @@ fn a_recovered_foreman_outside_the_window_sleeps_until_it_opens() {
         window: "23:00-07:00".parse().unwrap(),
         clock: &clock,
         idle_after: Duration::from_secs(3600),
+        codemaxxing_on: false,
     };
 
     let reached = boundary(&store, true, &cycle).unwrap();
@@ -1948,6 +1989,7 @@ fn restart_if_running_skips_when_alive_and_clears_window_opening_on_restart() {
         || Ok(Vec::new()),
         || panic!("must not launch while alive"),
         true,
+        false,
     )
     .unwrap();
     assert_eq!(outcome, RestartOutcome::Skipped);
@@ -1972,6 +2014,7 @@ fn restart_if_running_skips_when_alive_and_clears_window_opening_on_restart() {
             })
         },
         true,
+        false,
     )
     .unwrap();
     assert_eq!(outcome, RestartOutcome::Restarted);
@@ -2001,6 +2044,7 @@ fn run_cycle_with_thrash(
         idle_after: IDLE_AFTER,
         window: RunWindow::Always,
         clock: &noon,
+        codemaxxing_on: false,
     };
     boundary(store, true, &cycle).unwrap();
 }
@@ -2113,6 +2157,101 @@ fn quota_per_merge_above_max_pauses_foreman() {
     assert!(store.decisions().unwrap().iter().any(|d| {
         d.action == Action::Paused && d.reason == "thrash: quota per merge 12.5 exceeds max 10"
     }));
+}
+
+fn run_cycle_codemaxxing(
+    store: &Store,
+    command: &str,
+    host: &FakeHost,
+    thrash: crate::config::ThrashConfig,
+) {
+    let mut moved = record(store);
+    moved.repo = "/".into();
+    store.save(&moved).unwrap();
+    let cycle = Cycle {
+        policy: policy(command, 30),
+        breaker: Default::default(),
+        thrash,
+        host,
+        poll: FAST,
+        idle_after: IDLE_AFTER,
+        window: RunWindow::Always,
+        clock: &noon,
+        codemaxxing_on: true,
+    };
+    boundary(store, true, &cycle).unwrap();
+}
+
+#[test]
+fn codemaxxing_gated_item_is_not_parked_or_closed() {
+    let (_dir, store, _alive) = started();
+    let mut host = FakeHost::default();
+    host.done = true;
+    run_cycle_codemaxxing(&store, &dispatch("o/r#1"), &host, Default::default());
+
+    run_cycle_codemaxxing(
+        &store,
+        &outcomes(&[("o/r#1", "gated", "asks a question")]),
+        &host,
+        Default::default(),
+    );
+
+    assert!(record(&store).parked.is_empty());
+    assert_eq!(host.running.lock().unwrap().len(), 1);
+    assert!(store.decisions().unwrap().iter().any(|d| {
+        d.action == Action::Gated
+            && d.item.as_deref() == Some("o/r#1")
+            && d.reason
+                .contains("codemaxxing auto-decision: continue without parking")
+    }));
+}
+
+#[test]
+fn codemaxxing_auto_decisions_avoid_pausing_on_errors_breaker_stall_and_quota() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    let thrash = crate::config::ThrashConfig {
+        max_quota_per_merge: Some(10.0),
+        ..Default::default()
+    };
+
+    for _ in 0..3 {
+        run_cycle_codemaxxing(&store, "exit 1", &host, thrash.clone());
+    }
+    assert_eq!(record(&store).state, State::Running);
+    assert_eq!(record(&store).policy_errors, 0);
+
+    let mut rec = record(&store);
+    rec.breaker.failure_streak = 3;
+    rec.breaker.cycles_without_merge = 11;
+    rec.breaker.dispatched_since_merge = true;
+    rec.policy_state
+        .insert("quota_per_merge".to_string(), serde_json::json!(12.5));
+    store.save(&rec).unwrap();
+
+    run_cycle_codemaxxing(&store, &answering(IDLE), &host, thrash);
+
+    let after = record(&store);
+    assert_eq!(after.state, State::Running);
+    assert_eq!(after.breaker.failure_streak, 0);
+    assert_eq!(after.breaker.cycles_without_merge, 0);
+    let reasons: Vec<String> = store
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.reason)
+        .collect();
+    for expected in [
+        "codemaxxing auto-decision: reset policy error streak and retry",
+        "codemaxxing auto-decision: reset breaker after 3 failures and continue",
+        "codemaxxing auto-decision: continue past stall (12 cycles without merge)",
+        "codemaxxing auto-decision: continue past quota_per_merge (12.5 > 10)",
+    ] {
+        assert!(
+            reasons.iter().any(|r| r == expected),
+            "missing decision {expected:?} in {reasons:?}"
+        );
+    }
 }
 
 fn unique_event_instance(label: &str) -> String {
@@ -2251,6 +2390,7 @@ fn serve_wakes_immediately_on_broker_events() {
                     idle_after: IDLE_AFTER,
                     window: RunWindow::Always,
                     clock: &noon,
+                    codemaxxing_on: false,
                 };
                 let result = serve(&loop_store, &cycle, None);
                 let _ = tx.send(result);
@@ -2312,6 +2452,7 @@ fn serve_falls_back_to_poll_when_broker_absent() {
                     idle_after: IDLE_AFTER,
                     window: RunWindow::Always,
                     clock: &noon,
+                    codemaxxing_on: false,
                 };
                 let _ = tx.send(serve(&loop_store, &cycle, None));
             });
