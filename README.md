@@ -310,6 +310,55 @@ panes:
 For a real-world example, see
 [workmux's own `.workmux.yaml`](https://github.com/raine/workmux/blob/main/.workmux.yaml).
 
+### Per-project user overrides (`projects:`)
+
+To keep machine-specific overrides out of a repository's tracked `.workmux.yaml`,
+add a `projects:` map to `~/.config/workmux/config.yaml`. `projects:` is
+user-only; if placed in a repo's `.workmux.yaml`, it is ignored with a warning.
+
+Keys may be:
+
+- An origin slug (`owner/repo`, case-insensitive) — matches every clone and
+  linked worktree of that repository.
+- A path starting with `/`, `~`, or `./` — matched against the canonical main
+  worktree root (covers all linked worktrees of that checkout) and takes
+  precedence over a slug key when both match.
+
+```yaml
+projects:
+  acme/widget:
+    codemaxxing:
+      enabled: true
+      accept:
+        - my-tool
+      deny:
+        - name: dangerous-cmd
+          pattern: dangerous-cmd
+    foreman:
+      policy_command: ~/bin/my-policy
+      max_orchestrators: 4
+      cycle_interval: 30s
+  ~/src/widget-special:
+    foreman:
+      max_orchestrators: 1
+```
+
+Each matching entry supports `codemaxxing` (`enabled`, `accept`, `deny`, `env`,
+`guards`) and `foreman` (`policy_command`, `max_orchestrators`,
+`cycle_interval`, `boundary_poll`, `handover_timeout`, `idle_after`,
+`digest_at`, `window`, `watchdog_interval`, `policy_timeout`, `breaker`,
+`thrash`):
+
+- User `projects.<key>` values win over the repo's `.workmux.yaml` and top-level
+  global defaults.
+- `codemaxxing.accept` and `codemaxxing.deny` are additive
+  (`global + repo + projects.<key>`).
+- Global `codemaxxing: true` cannot be opted out by `projects.<key>.codemaxxing.enabled: false`.
+- The runtime toggle (`workmux codemaxxing on/off`) continues to override config files.
+- `foreman.policy_command` remains user-only: ignored with a warning in
+  `.workmux.yaml`, and honored from `~/.config/workmux/config.yaml` (top-level
+  or under `projects.<key>`).
+
 ### Configuration options
 
 Most options have sensible defaults. You only need to configure what you want to

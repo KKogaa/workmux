@@ -814,13 +814,17 @@ impl App {
                 .or_insert_with(|| self.repo_keys.get(cwd).cloned());
         }
         self.codemaxxing_projects.clear();
-        let global = crate::config::global_codemaxxing_enabled();
+        let global_config = crate::config::Config::load_global().ok().flatten();
+        let global = global_config
+            .as_ref()
+            .is_some_and(crate::config::Config::is_codemaxxing);
         let overrides = crate::state::StateStore::open_read_only()
             .and_then(|store| store.codemaxxing_overrides());
         for (path, common_dir) in paths {
             let enabled = global
                 || overrides.as_ref().is_ok_and(|overrides| {
                     crate::config::project_codemaxxing_cached(
+                        global_config.as_ref(),
                         overrides,
                         &path,
                         common_dir.as_deref(),

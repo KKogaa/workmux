@@ -129,7 +129,7 @@ impl Host for MuxHost {
     }
 
     fn running(&self) -> Result<Vec<Running>> {
-        let config = Config::load(None)?;
+        let config = Config::load_with_location_from(&self.repo, None)?.0;
         let mux = create_backend(detect_backend());
         let base = config.orchestrator.window_name();
         let live = orchestrator::find_running_orchestrators(mux.as_ref(), base, None)?;
@@ -146,7 +146,7 @@ impl Host for MuxHost {
     }
 
     fn idle(&self, secs: u64) -> Result<Vec<Idle>> {
-        let config = Config::load(None)?;
+        let config = Config::load_with_location_from(&self.repo, None)?.0;
         let mux = create_backend(detect_backend());
         let worker_links = mux.orchestrator_window_ids();
         if worker_links.is_empty() {
@@ -177,7 +177,8 @@ impl Host for MuxHost {
     }
 
     fn prune_after(&self) -> Option<u64> {
-        Config::load(None)
+        Config::load_with_location_from(&self.repo, None)
+            .map(|(config, _)| config)
             .inspect_err(|error| tracing::warn!(%error, "failed to load the prune age"))
             .ok()?
             .orchestrator
@@ -203,7 +204,10 @@ impl Host for MuxHost {
     }
 
     fn max_orchestrators(&self) -> Result<usize> {
-        Ok(Config::load(None)?.foreman.max_orchestrators())
+        Ok(Config::load_with_location_from(&self.repo, None)?
+            .0
+            .foreman
+            .max_orchestrators())
     }
 
     fn dispatch(
@@ -215,7 +219,7 @@ impl Host for MuxHost {
         orchestrator_id: Option<&str>,
         spec: &OrchestratorSpec,
     ) -> Result<Launched> {
-        let config = Config::load(None)?;
+        let config = Config::load_with_location_from(&self.repo, None)?.0;
         let mux = create_backend(detect_backend());
         let (mut selection, _) = match spec.harness.as_deref() {
             Some(harness) => orchestrator::resolve_selection(
