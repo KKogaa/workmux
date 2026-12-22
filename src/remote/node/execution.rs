@@ -366,6 +366,7 @@ pub fn start(root: &NodeRoot, request: StartRequest) -> Result<StartResponse> {
                     path_prefix: status_bin.as_deref(),
                     agent_env: Vec::new(),
                     codemaxxing: config.is_codemaxxing(),
+                    initial_title: None,
                 },
                 &config,
                 workspace.agent.as_deref(),

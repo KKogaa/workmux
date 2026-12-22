@@ -222,6 +222,7 @@ pub struct PaneSetupOptions<'a> {
     pub path_prefix: Option<&'a std::path::Path>,
     pub agent_env: Vec<(&'static str, String)>,
     pub codemaxxing: bool,
+    pub initial_title: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

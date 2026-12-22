@@ -5,6 +5,9 @@ pub enum SortMode {
     #[default]
     Priority,
     Project,
+    Origin,
+    Role,
+    Model,
     Recency,
     Natural,
 }
@@ -13,16 +16,22 @@ impl SortMode {
     pub fn next(self) -> Self {
         match self {
             SortMode::Priority => SortMode::Project,
-            SortMode::Project => SortMode::Recency,
+            SortMode::Project => SortMode::Origin,
+            SortMode::Origin => SortMode::Role,
+            SortMode::Role => SortMode::Model,
+            SortMode::Model => SortMode::Recency,
             SortMode::Recency => SortMode::Natural,
             SortMode::Natural => SortMode::Priority,
         }
     }
 
-    fn as_str(&self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             SortMode::Priority => "priority",
             SortMode::Project => "project",
+            SortMode::Origin => "origin",
+            SortMode::Role => "role",
+            SortMode::Model => "model",
             SortMode::Recency => "recency",
             SortMode::Natural => "natural",
         }
@@ -31,6 +40,9 @@ impl SortMode {
     pub fn parse(s: &str) -> Self {
         match s.trim().to_lowercase().as_str() {
             "project" => SortMode::Project,
+            "origin" => SortMode::Origin,
+            "role" => SortMode::Role,
+            "model" => SortMode::Model,
             "recency" => SortMode::Recency,
             "natural" => SortMode::Natural,
             _ => SortMode::Priority,
@@ -115,8 +127,34 @@ mod tests {
     fn parse_known_modes() {
         assert_eq!(SortMode::parse("priority"), SortMode::Priority);
         assert_eq!(SortMode::parse("project"), SortMode::Project);
+        assert_eq!(SortMode::parse("origin"), SortMode::Origin);
+        assert_eq!(SortMode::parse("role"), SortMode::Role);
+        assert_eq!(SortMode::parse("model"), SortMode::Model);
         assert_eq!(SortMode::parse("recency"), SortMode::Recency);
         assert_eq!(SortMode::parse("natural"), SortMode::Natural);
+    }
+
+    #[test]
+    fn next_cycles_through_all_modes() {
+        let mut mode = SortMode::Priority;
+        let mut seen = vec![mode];
+        for _ in 0..7 {
+            mode = mode.next();
+            seen.push(mode);
+        }
+        assert_eq!(
+            seen,
+            vec![
+                SortMode::Priority,
+                SortMode::Project,
+                SortMode::Origin,
+                SortMode::Role,
+                SortMode::Model,
+                SortMode::Recency,
+                SortMode::Natural,
+                SortMode::Priority,
+            ]
+        );
     }
 
     #[test]

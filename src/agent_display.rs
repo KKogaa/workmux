@@ -231,6 +231,111 @@ pub fn sanitize_pane_title<'a>(
     Some(title)
 }
 
+pub fn is_injected_pane_title(line: &str, post_create: &[String]) -> bool {
+    let line = line.trim();
+    line.contains("_wm_v") || post_create.iter().any(|hook| hook.trim() == line)
+}
+
+pub fn format_pane_title(
+    role: Option<&str>,
+    branch_or_handle: &str,
+    window_name: &str,
+    is_orchestrator: bool,
+) -> String {
+    let role = role.map(str::trim).filter(|r| !r.is_empty());
+    let candidate = if !branch_or_handle.trim().is_empty() {
+        branch_or_handle.trim()
+    } else {
+        window_name.trim()
+    };
+
+    let raw = if let Some((tag, slug)) = parse_ref_tag(candidate, window_name.trim()) {
+        let mut head = match role {
+            Some(r) => format!("{r} · {tag}"),
+            None => tag,
+        };
+        if !slug.is_empty() {
+            head.push(' ');
+            head.push_str(&slug);
+        }
+        head
+    } else if is_orchestrator && !window_name.trim().is_empty() {
+        window_name.trim().to_string()
+    } else {
+        candidate.to_string()
+    };
+
+    let cleaned = raw.replace("_wm_v", "");
+    truncate_chars(&cleaned, 48)
+}
+
+fn parse_ref_tag(branch_or_handle: &str, window_name: &str) -> Option<(String, String)> {
+    parse_ref_from_name(branch_or_handle).or_else(|| parse_ref_from_name(window_name))
+}
+
+fn parse_ref_from_name(name: &str) -> Option<(String, String)> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+
+    if let Some((digits, rest)) = strip_prefixed_digits(name, &["pr"]) {
+        return Some((format!("PR #{digits}"), humanize_slug(rest)));
+    }
+
+    let prefixes = [
+        "feat", "fix", "chore", "refactor", "docs", "test", "perf", "plan", "dev",
+    ];
+    if let Some((digits, rest)) = strip_prefixed_digits(name, &prefixes) {
+        return Some((format!("#{digits}"), humanize_slug(rest)));
+    }
+
+    None
+}
+
+fn strip_prefixed_digits<'a>(name: &'a str, prefixes: &[&str]) -> Option<(&'a str, &'a str)> {
+    for prefix in prefixes {
+        for sep in ['/', '-'] {
+            let Some(after_prefix) = name.strip_prefix(prefix).and_then(|s| s.strip_prefix(sep))
+            else {
+                continue;
+            };
+            let digit_len = after_prefix
+                .bytes()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            if digit_len == 0 {
+                continue;
+            }
+            let (digits, tail) = after_prefix.split_at(digit_len);
+            if let Some(first) = tail.chars().next()
+                && !matches!(first, '-' | '_' | '/')
+            {
+                continue;
+            }
+            let rest = tail.trim_start_matches(['-', '_', '/']);
+            return Some((digits, rest));
+        }
+    }
+    None
+}
+
+fn humanize_slug(rest: &str) -> String {
+    rest.split(['-', '_', '/'])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let truncated: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{}…", truncated.trim_end())
+}
+
 pub fn strip_oc_title_prefix(mut title: &str) -> &str {
     while let Some((prefix, rest)) = title.split_once('|') {
         if prefix.trim() != "OC" {
@@ -465,5 +570,69 @@ mod tests {
             strip_oc_title_prefix("Claude Code | Investigating..."),
             "Claude Code | Investigating..."
         );
+    }
+
+    #[test]
+    fn test_is_injected_pane_title() {
+        assert!(is_injected_pane_title(
+            "for _wm_v in ; do; case $_wm_v in",
+            &[]
+        ));
+        assert!(is_injected_pane_title(
+            "  pnpm install  ",
+            &["pnpm install".to_string()]
+        ));
+        assert!(!is_injected_pane_title("developer · #168 dashboard", &[]));
+    }
+
+    #[test]
+    fn test_format_pane_title_issue_and_pr() {
+        assert_eq!(
+            format_pane_title(
+                Some("developer"),
+                "feat/165-projects-config",
+                "feat-165",
+                false
+            ),
+            "developer · #165 projects config"
+        );
+        assert_eq!(
+            format_pane_title(Some("planner"), "plan/168-dashboard", "plan-168", false),
+            "planner · #168 dashboard"
+        );
+        assert_eq!(format_pane_title(None, "dev-163", "dev-163", false), "#163");
+        assert_eq!(
+            format_pane_title(Some("reviewer"), "pr-167-headless-daemon", "pr-167", false),
+            "reviewer · PR #167 headless daemon"
+        );
+        assert_eq!(
+            format_pane_title(Some("developer"), "2026-12-22-notes", "2026-12-22", false),
+            "2026-12-22-notes"
+        );
+        assert_eq!(
+            format_pane_title(
+                Some("orchestrator"),
+                "main",
+                "orchestrator-foreman-11",
+                true
+            ),
+            "orchestrator-foreman-11"
+        );
+        assert!(
+            !format_pane_title(Some("developer"), "for _wm_v in ; do", "win", false)
+                .contains("_wm_v")
+        );
+    }
+
+    #[test]
+    fn test_format_pane_title_truncates_to_48_chars() {
+        let title = format_pane_title(
+            Some("developer"),
+            "feat/168-this-is-a-very-long-branch-name-that-exceeds-the-title-limit",
+            "win",
+            false,
+        );
+        assert!(title.chars().count() <= 48);
+        assert!(title.ends_with('…'));
     }
 }

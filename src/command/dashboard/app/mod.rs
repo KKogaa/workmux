@@ -103,6 +103,8 @@ pub struct App {
     all_agents: Vec<AgentPane>,
     orchestrator_windows: Vec<grouping::OrchestratorWindow>,
     orchestrator_candidates: Vec<AgentPane>,
+    pub row_meta: HashMap<String, super::row_meta::AgentRowMeta>,
+    runs_cache: super::row_meta::CachedRunsIndex,
     pub layout: grouping::Layout,
     live_panes: HashMap<String, LivePaneInfo>,
     pub default_foreman_repo: Option<PathBuf>,
@@ -143,7 +145,7 @@ pub struct App {
     pub event_tx: mpsc::Sender<AppEvent>,
     pub(in crate::command::dashboard) broker_connected: bool,
     pending_broker_refreshes: super::events::RefreshBatch,
-    main_roots: HashMap<PathBuf, PathBuf>,
+    pub(in crate::command::dashboard) main_roots: HashMap<PathBuf, PathBuf>,
     repo_keys: HashMap<PathBuf, PathBuf>,
     codemaxxing_projects: HashMap<PathBuf, bool>,
     codemaxxing_orchestrators: HashSet<String>,
@@ -280,6 +282,8 @@ impl App {
             all_agents: Vec::new(),
             orchestrator_windows: Vec::new(),
             orchestrator_candidates: Vec::new(),
+            row_meta: HashMap::new(),
+            runs_cache: super::row_meta::CachedRunsIndex::default(),
             layout: grouping::Layout::default(),
             live_panes: HashMap::new(),
             table_state: TableState::default(),
@@ -588,6 +592,7 @@ impl App {
         self.refresh_codemaxxing_projects();
 
         self.refresh_orchestrators();
+        self.refresh_row_meta();
         self.prune_idle_orchestrators(now_ts);
         self.refresh_foreman_row();
 
@@ -616,6 +621,134 @@ impl App {
             .cloned()
             .collect();
         self.codemaxxing_orchestrators = self.mux.codemaxxing_orchestrator_ids();
+    }
+
+    pub fn is_orchestrator_pane(&self, pane_id: &str) -> bool {
+        self.row_meta
+            .get(pane_id)
+            .is_some_and(|meta| meta.is_orchestrator)
+            || self
+                .orchestrator_windows
+                .iter()
+                .any(|window| window.panes.iter().any(|p| p == pane_id))
+    }
+
+    pub fn is_main_checkout(&self, path: &std::path::Path) -> bool {
+        self.main_roots.get(path).is_some_and(|root| root == path)
+    }
+
+    fn refresh_row_meta(&mut self) {
+        use super::row_meta::{AgentRowMeta, ForemanIndex, RoleModelInputs, is_foreman_window};
+
+        let orch_base = self.config.orchestrator.window_name();
+        let foreman_index = crate::xdg::state_dir()
+            .map(|dir| ForemanIndex::load(&dir))
+            .unwrap_or_default();
+        let runs_index = match crate::costs::RunLedger::open_default() {
+            Ok(store) => Some(self.runs_cache.refresh(&store)),
+            Err(_) => None,
+        };
+        let backend = self.mux.name();
+        let instance = self.mux.instance_id();
+        let state_orch_meta: HashMap<String, crate::state::OrchestratorStateMeta> =
+            StateStore::new()
+                .and_then(|store| store.list_all_agents())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|state| {
+                    state.pane_key.backend == backend && state.pane_key.instance == instance
+                })
+                .filter_map(|state| Some((state.pane_key.pane_id, state.orchestrator?)))
+                .collect();
+
+        let mut orch_window_by_pane: HashMap<&str, &grouping::OrchestratorWindow> = HashMap::new();
+        for window in &self.orchestrator_windows {
+            for pane in &window.panes {
+                orch_window_by_pane.insert(pane.as_str(), window);
+            }
+        }
+
+        let mut parent_origins: HashMap<String, super::row_meta::Origin> = HashMap::new();
+        let mut next_meta: HashMap<String, AgentRowMeta> = HashMap::new();
+
+        for agent in &self.all_agents {
+            let orch_window = orch_window_by_pane.get(agent.pane_id.as_str()).copied();
+            let is_orch = orch_window.is_some() || is_foreman_window(&agent.window_name, orch_base);
+            if !is_orch {
+                continue;
+            }
+            let orch_meta = state_orch_meta
+                .get(&agent.pane_id)
+                .cloned()
+                .or_else(|| self.mux.pane_orchestrator_meta(&agent.pane_id));
+            let foreman_loop = self
+                .mux
+                .pane_foreman_loop(&agent.pane_id)
+                .or_else(|| orch_meta.as_ref().and_then(|m| m.foreman_loop.clone()));
+            let origin = foreman_index.resolve_orchestrator(
+                &agent.pane_id,
+                &agent.window_name,
+                foreman_loop.as_deref(),
+                orch_base,
+            );
+            if let Some(id) = orch_window.and_then(|w| w.id.as_deref()) {
+                parent_origins.insert(id.to_string(), origin.clone());
+            }
+            let explicit_role = self.mux.pane_role(&agent.pane_id);
+            let explicit_model = self.mux.pane_model(&agent.pane_id);
+            let repo_path = self.main_roots.get(&agent.path).map(|p| p.as_path());
+            let run_meta = runs_index
+                .and_then(|idx| idx.lookup(&agent.path, repo_path, &agent.window_name, true));
+            let (role, model) = super::row_meta::resolve_role_model(RoleModelInputs {
+                is_orchestrator: true,
+                explicit_role: explicit_role.as_deref(),
+                explicit_model: explicit_model.as_deref(),
+                orchestrator_meta: orch_meta.as_ref(),
+                run_meta,
+                label: agent.label.as_deref(),
+                agent_command: None,
+            });
+            next_meta.insert(
+                agent.pane_id.clone(),
+                AgentRowMeta {
+                    origin,
+                    role,
+                    model,
+                    is_orchestrator: true,
+                },
+            );
+        }
+
+        for agent in &self.all_agents {
+            if next_meta.contains_key(&agent.pane_id) {
+                continue;
+            }
+            let origin = foreman_index.resolve_worker(agent, &parent_origins, orch_base);
+            let explicit_role = self.mux.pane_role(&agent.pane_id);
+            let explicit_model = self.mux.pane_model(&agent.pane_id);
+            let handle = agent.window_name.as_str();
+            let run_meta = runs_index.and_then(|idx| idx.lookup(&agent.path, None, handle, false));
+            let (role, model) = super::row_meta::resolve_role_model(RoleModelInputs {
+                is_orchestrator: false,
+                explicit_role: explicit_role.as_deref(),
+                explicit_model: explicit_model.as_deref(),
+                orchestrator_meta: None,
+                run_meta,
+                label: agent.label.as_deref(),
+                agent_command: None,
+            });
+            next_meta.insert(
+                agent.pane_id.clone(),
+                AgentRowMeta {
+                    origin,
+                    role,
+                    model,
+                    is_orchestrator: false,
+                },
+            );
+        }
+
+        self.row_meta = next_meta;
     }
 
     pub(in crate::command::dashboard) fn reload_known_repos(&mut self) {

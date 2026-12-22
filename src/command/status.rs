@@ -213,7 +213,10 @@ fn status_entry(
         project_path,
         status: status_label(agent.status),
         elapsed_secs: agent.status_ts.map(|ts| now.saturating_sub(ts)),
-        title: agent.pane_title.clone(),
+        title: agent
+            .pane_title
+            .clone()
+            .filter(|t| !crate::agent_display::is_injected_pane_title(t, &[])),
         pane_id: agent.pane_id.clone(),
         workdir: agent.path.clone(),
         agent_kind: agent.agent_kind.clone(),
@@ -859,5 +862,42 @@ mod tests {
             named("a", "a"),
             named("b", "generic")
         ]));
+    }
+
+    #[test]
+    fn status_entry_drops_injected_wm_v_title() {
+        let agent = AgentPane {
+            session: "proj".to_string(),
+            window_name: "feat-168".to_string(),
+            pane_id: "%1".to_string(),
+            window_id: String::new(),
+            window_index: None,
+            path: PathBuf::from("/tmp/proj"),
+            pane_title: Some("for _wm_v in ; do; case".to_string()),
+            status: Some(AgentStatus::Working),
+            status_ts: None,
+            activity_ts: None,
+            updated_ts: Some(0),
+            window_cmd: None,
+            agent_command: None,
+            agent_kind: None,
+            label: None,
+            codemaxxing: false,
+            prompt: None,
+            waiting_reason: None,
+            parent: None,
+            remote: None,
+        };
+        let entry = status_entry(
+            &agent,
+            "feat-168".to_string(),
+            "feat/168".to_string(),
+            (Some("proj".to_string()), None),
+            100,
+            None,
+        );
+        assert!(entry.title.is_none());
+        let json = serde_json::to_value(&entry).unwrap();
+        assert!(json["title"].is_null());
     }
 }

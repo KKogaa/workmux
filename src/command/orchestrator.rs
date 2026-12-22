@@ -772,6 +772,14 @@ fn configure_and_send(
     let label = orchestrator_label(config.orchestrator.window_name(), window_name, selection);
     mux.set_window_label(pane_id, &label)
         .context("Failed to label orchestrator window")?;
+    if let Err(err) = mux.set_window_role(pane_id, "orchestrator") {
+        tracing::warn!(pane_id, %err, "failed to set orchestrator role");
+    }
+    if !selection.model.trim().is_empty()
+        && let Err(err) = mux.set_window_model(pane_id, &selection.model)
+    {
+        tracing::warn!(pane_id, %err, "failed to set orchestrator model");
+    }
 
     mux.set_window_orchestrator_id(pane_id, &new_orchestrator_id())
         .context("Failed to mark orchestrator window")?;
@@ -801,6 +809,15 @@ fn configure_and_send(
 
     mux.send_keys(pane_id, command)
         .context("Failed to launch orchestrator command")?;
+    let title = crate::agent_display::format_pane_title(
+        Some("orchestrator"),
+        window_name,
+        window_name,
+        true,
+    );
+    if let Err(err) = mux.set_pane_title(pane_id, &title) {
+        tracing::warn!(pane_id, %err, "failed to set orchestrator pane title");
+    }
     crate::state::persist_orchestrator_registration(mux, pane_id);
     Ok(())
 }

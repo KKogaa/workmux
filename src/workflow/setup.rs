@@ -166,6 +166,23 @@ pub fn setup_environment(
         agent,
     )?;
 
+    let target_window_name = options.target_window_name.as_deref().unwrap_or(handle);
+    let target_session_name = options.target_session_name.as_deref().unwrap_or(handle);
+    let agent_command = all_resolved_panes
+        .iter()
+        .find_map(|p| p.command.as_deref())
+        .or(agent);
+    let parsed_meta = crate::costs::parse::resolve_run_meta(
+        agent_command,
+        options.label.as_deref(),
+        &options.run_meta,
+    );
+    let initial_title = crate::agent_display::format_pane_title(
+        parsed_meta.agent.as_deref(),
+        branch_name,
+        target_window_name,
+        false,
+    );
     let run_id = options
         .run_meta
         .run_id
@@ -184,10 +201,8 @@ pub fn setup_environment(
             (HANDLE_ENV, handle.to_string()),
         ],
         codemaxxing: options.codemaxxing || crate::codemaxxing::enabled_for_dir(worktree_path),
+        initial_title: Some(&initial_title),
     };
-
-    let target_window_name = options.target_window_name.as_deref().unwrap_or(handle);
-    let target_session_name = options.target_session_name.as_deref().unwrap_or(handle);
     let mux_target_full_name = match options.mode {
         MuxMode::Window => crate::multiplexer::util::prefixed(prefix, target_window_name),
         MuxMode::Session => crate::multiplexer::util::prefixed(prefix, target_session_name),
@@ -241,6 +256,18 @@ pub fn setup_environment(
             if let Some(label) = options.label.as_deref() {
                 mux.set_window_label(&initial_pane_id, label)
                     .context("Failed to attach label to window")?;
+            }
+
+            if let Some(role) = parsed_meta.agent.as_deref()
+                && let Err(err) = mux.set_window_role(&initial_pane_id, role)
+            {
+                tracing::warn!(pane = %initial_pane_id, %err, "failed to attach role to window");
+            }
+
+            if let Some(model) = parsed_meta.model.as_deref()
+                && let Err(err) = mux.set_window_model(&initial_pane_id, model)
+            {
+                tracing::warn!(pane = %initial_pane_id, %err, "failed to attach model to window");
             }
 
             if let Some(parent) = options.parent.as_ref() {

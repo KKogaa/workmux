@@ -516,8 +516,7 @@ fn role_of(agent: &AgentPane, orchestrator_window: &str) -> Option<&'static str>
 }
 
 fn injected_by_workmux(line: &str, post_create: &[String]) -> bool {
-    let line = line.trim();
-    line.contains("_wm_v") || post_create.iter().any(|hook| hook.trim() == line)
+    crate::agent_display::is_injected_pane_title(line, post_create)
 }
 
 fn summary_line(
