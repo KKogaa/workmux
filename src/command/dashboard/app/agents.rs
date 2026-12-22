@@ -226,7 +226,7 @@ impl App {
             .unwrap_or(u64::MAX)
     }
 
-    fn sort_agents(&mut self) {
+    pub(in crate::command::dashboard) fn sort_agents(&mut self) {
         let stale_threshold = self.stale_threshold_secs;
         let sleeping = &self.sleeping_pane_ids;
         let interrupted = &self.interrupted_pane_ids;

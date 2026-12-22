@@ -11,6 +11,7 @@ use ratatui::{
 use crate::multiplexer::AgentPane;
 
 use super::super::app::App;
+use super::super::row_meta::AgentRowMeta;
 use super::dashboard::{agent_git_spans, agent_title, is_orchestrator_row, wrap_line};
 
 const MIN_PREVIEW_HEIGHT: u16 = 3;
@@ -54,13 +55,7 @@ fn details_line(app: &App, agent: &AgentPane) -> Line<'static> {
         };
         vec![Span::styled(name, style)]
     });
-    let origin = match meta.filter(|meta| meta.origin.is_foreman()) {
-        Some(meta) => match meta.origin.repo().filter(|repo| !repo.is_empty()) {
-            Some(repo) => plain(format!("foreman · {repo}")),
-            None => plain("foreman".to_string()),
-        },
-        None => vec![Span::styled("manual", dimmed)],
-    };
+    let origin = origin_spans(meta, dimmed);
     let git: Vec<Span<'static>> = agent_git_spans(app, agent, main_checkout)
         .into_iter()
         .map(|(text, style)| Span::styled(text, style))
@@ -90,6 +85,16 @@ fn details_line(app: &App, agent: &AgentPane) -> Line<'static> {
         line.spans.extend(field);
     }
     line
+}
+
+fn origin_spans(meta: Option<&AgentRowMeta>, dimmed: Style) -> Vec<Span<'static>> {
+    let Some(meta) = meta.filter(|meta| meta.origin.is_foreman()) else {
+        return vec![Span::styled("manual", dimmed)];
+    };
+    match meta.origin.repo().filter(|repo| !repo.is_empty()) {
+        Some(repo) => plain(format!("foreman · {repo}")),
+        None => plain("foreman".to_string()),
+    }
 }
 
 fn plain(text: String) -> Vec<Span<'static>> {

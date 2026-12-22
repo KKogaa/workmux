@@ -572,12 +572,9 @@ fn fit_columns_to_width(
     widths: &mut AgentColumnWidths,
     table_width: u16,
 ) -> ColumnFit {
-    let mut fit = ColumnFit::default();
-    for shorten in SHORTENINGS {
-        if required_table_width(columns, widths) <= table_width {
-            return fit;
-        }
-        shorten(&mut fit, widths);
+    let mut fit = shorten_to_fit(columns, widths, table_width);
+    if required_table_width(columns, widths) <= table_width {
+        return fit;
     }
 
     let full_worktree = widths.worktree;
@@ -586,15 +583,7 @@ fn fit_columns_to_width(
         .saturating_sub(overflow)
         .max(MIN_WORKTREE_WIDTH.min(full_worktree));
 
-    for column in HIDE_ORDER {
-        if required_table_width(columns, widths) <= table_width {
-            break;
-        }
-        if drop_column(columns, column) {
-            fit.hidden += 1;
-            widths.worktree = widths.worktree.max(MIN_WORKTREE_WIDTH);
-        }
-    }
+    fit.hidden = hide_to_fit(columns, widths, table_width);
 
     let spare = table_width.saturating_sub(required_table_width(columns, widths));
     widths.worktree = widths
@@ -602,6 +591,39 @@ fn fit_columns_to_width(
         .saturating_add(spare)
         .min(full_worktree.max(widths.worktree));
     fit
+}
+
+fn shorten_to_fit(
+    columns: &[TableColumn],
+    widths: &mut AgentColumnWidths,
+    table_width: u16,
+) -> ColumnFit {
+    let mut fit = ColumnFit::default();
+    for shorten in SHORTENINGS {
+        if required_table_width(columns, widths) <= table_width {
+            break;
+        }
+        shorten(&mut fit, widths);
+    }
+    fit
+}
+
+fn hide_to_fit(
+    columns: &mut Vec<TableColumn>,
+    widths: &mut AgentColumnWidths,
+    table_width: u16,
+) -> usize {
+    let mut hidden = 0;
+    for column in HIDE_ORDER {
+        if required_table_width(columns, widths) <= table_width {
+            break;
+        }
+        if drop_column(columns, column) {
+            hidden += 1;
+            widths.worktree = widths.worktree.max(MIN_WORKTREE_WIDTH);
+        }
+    }
+    hidden
 }
 
 fn drop_column(columns: &mut Vec<TableColumn>, target: TableColumn) -> bool {
@@ -658,28 +680,7 @@ fn agent_cell(
             };
             Cell::from(worktree_line)
         }
-        TableColumn::Origin => {
-            if fit.short_origin {
-                if row.origin_is_foreman {
-                    Cell::from("fm")
-                } else {
-                    Cell::from("me").style(Style::default().fg(palette.dimmed))
-                }
-            } else if row.origin_is_foreman {
-                if let Some(repo) = row.origin_repo.as_deref()
-                    && !repo.is_empty()
-                {
-                    Cell::from(Line::from(vec![
-                        Span::raw("foreman"),
-                        Span::styled(format!(" · {repo}"), Style::default().fg(palette.dimmed)),
-                    ]))
-                } else {
-                    Cell::from("foreman")
-                }
-            } else {
-                Cell::from("manual").style(Style::default().fg(palette.dimmed))
-            }
-        }
+        TableColumn::Origin => origin_cell(row, palette, fit),
         TableColumn::Machine => Cell::from(row.machine.clone()),
         TableColumn::Git if fit.short_checkout && row.main_checkout => {
             Cell::from("main").style(Style::default().fg(palette.dimmed))
@@ -706,19 +707,40 @@ fn agent_cell(
             None => Cell::from("-").style(Style::default().fg(palette.dimmed)),
         },
         TableColumn::Status => Cell::from(format::spans_to_line(row.status_spans.clone())),
-        TableColumn::Time => match row.elapsed.filter(|_| fit.short_time) {
-            Some(secs) => Cell::from(format::elapsed_time_line(
-                crate::util::format_compact_age(secs),
-                Some(secs),
-                palette,
-            )),
-            None => Cell::from(row.duration_line.clone()),
-        },
+        TableColumn::Time => Cell::from(time_line(row, palette, fit)),
         TableColumn::Title => Cell::from(row.title.clone()),
         TableColumn::Prompt => {
             Cell::from(row.prompt.clone()).style(Style::default().fg(palette.dimmed))
         }
     }
+}
+
+fn origin_cell(row: &AgentRowData, palette: &ThemePalette, fit: ColumnFit) -> Cell<'static> {
+    let dimmed = Style::default().fg(palette.dimmed);
+    if !row.origin_is_foreman {
+        let label = if fit.short_origin { "me" } else { "manual" };
+        return Cell::from(label).style(dimmed);
+    }
+    if fit.short_origin {
+        return Cell::from("fm");
+    }
+    let Some(repo) = row.origin_repo.as_deref().filter(|repo| !repo.is_empty()) else {
+        return Cell::from("foreman");
+    };
+    Cell::from(Line::from(vec![
+        Span::raw("foreman"),
+        Span::styled(format!(" · {repo}"), dimmed),
+    ]))
+}
+
+fn time_line(row: &AgentRowData, palette: &ThemePalette, fit: ColumnFit) -> Line<'static> {
+    let Some(secs) = row.elapsed.filter(|_| fit.short_time) else {
+        return row.duration_line.clone();
+    };
+    Line::styled(
+        crate::util::format_compact_age(secs),
+        format::elapsed_time_style(Some(secs), palette),
+    )
 }
 
 fn clean_pane_title(raw: Option<&str>) -> String {
@@ -3024,14 +3046,36 @@ mod tests {
             .collect()
     }
 
+    fn assert_headings(width: u16, header: &str) {
+        for heading in ["Worktree", "Role", "Model", "Status"] {
+            assert!(header.contains(heading), "{width}: {header:?}");
+        }
+    }
+
+    #[test]
+    fn unanswered_panes_show_a_guess_only_for_claude_and_sort_by_shown_model() {
+        let mut app = dashboard_app();
+        let label = |app: &App, index: usize| {
+            let label = app.model_label(&app.agents[index]).unwrap();
+            (label.name, label.guess)
+        };
+        assert_eq!(label(&app, 1), ("sonnet 5.6".to_string(), false));
+        assert_eq!(label(&app, 2), ("opus".to_string(), true));
+        app.agents[2].agent_kind = Some("opencode".to_string());
+        assert_eq!(label(&app, 2), ("opus".to_string(), false));
+
+        app.sort_mode = crate::command::dashboard::sort::SortMode::Model;
+        app.sort_agents();
+        let order: Vec<&str> = app.agents.iter().map(|a| a.pane_id.as_str()).collect();
+        assert_eq!(order, ["%3", "%1", "%2"]);
+    }
+
     #[test]
     fn key_columns_survive_every_width() {
         for width in [60, 80, 108, 140, 232] {
             let lines = screen(width);
             println!("--- {width} columns\n{}", lines[..8].join("\n"));
-            for heading in ["Worktree", "Role", "Model", "Status"] {
-                assert!(lines[0].contains(heading), "{width}: {:?}", lines[0]);
-            }
+            assert_headings(width, &lines[0]);
             assert!(lines[1].contains("opus 5.6"), "{width}: {:?}", lines[1]);
             assert!(lines[2].contains("sonnet 5.6"), "{width}: {:?}", lines[2]);
             assert!(!lines[3].contains("opus 5.6"), "{width}: {:?}", lines[3]);
