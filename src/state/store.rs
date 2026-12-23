@@ -1375,6 +1375,7 @@ impl StateStore {
         mux: &dyn crate::multiplexer::Multiplexer,
         live_panes: &HashMap<String, crate::multiplexer::LivePaneInfo>,
         current_boot_id: Option<&str>,
+        prune_stale: bool,
     ) -> Result<Vec<crate::multiplexer::AgentPane>> {
         let all_agents = self.list_all_agents()?;
         let instance = mux.instance_id();
@@ -1384,7 +1385,7 @@ impl StateStore {
             &instance,
             live_panes,
             current_boot_id,
-            true,
+            prune_stale,
         )
     }
 
@@ -1458,6 +1459,7 @@ impl StateStore {
         mux: &dyn crate::multiplexer::Multiplexer,
         live_panes: &HashMap<String, crate::multiplexer::LivePaneInfo>,
         current_boot_id: Option<&str>,
+        prune_stale: bool,
     ) -> Result<(Vec<crate::multiplexer::AgentPane>, AgentCacheStats)> {
         let instance = mux.instance_id();
         let load = cache.load_context(self, mux.name(), &instance)?;
@@ -1467,7 +1469,7 @@ impl StateStore {
             &instance,
             live_panes,
             current_boot_id,
-            true,
+            prune_stale,
         )?;
         Ok((agents, load.stats))
     }

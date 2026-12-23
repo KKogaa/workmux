@@ -232,7 +232,11 @@ pub fn run(
         app.clear_expired_status_message();
 
         let poll_due = last_refresh.elapsed() >= refresh_interval;
-        if poll_due && (!app.broker_connected || !crate::remote::cache::all().is_empty()) {
+        if poll_due
+            && (!app.broker_connected
+                || !app.sidebar_active
+                || !crate::remote::cache::all().is_empty())
+        {
             app.refresh();
             last_refresh = std::time::Instant::now();
         } else if app.broker_connected

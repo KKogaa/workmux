@@ -277,6 +277,10 @@ pub(crate) fn request_refresh_for(mux: &dyn crate::multiplexer::Multiplexer) {
 
 pub(crate) use self::daemon_ctrl::{BrokerSocketState, DaemonStatus};
 
+pub(crate) fn sidebar_active(mux: &dyn crate::multiplexer::Multiplexer) -> bool {
+    SidebarHost::resolve(mux).is_ok_and(|host| daemon_ctrl::is_sidebar_active(&host))
+}
+
 pub(crate) fn daemon_on() -> Result<()> {
     let (_, host) = sidebar_mux()?;
     daemon_ctrl::ensure_daemon_running(&host)?;
@@ -312,10 +316,20 @@ pub fn run_daemon() -> Result<()> {
 
 pub use tmux::hooks::EmitEventArgs;
 
+const SERVER_SHUTDOWN_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+
 pub fn emit_event(args: EmitEventArgs) -> Result<()> {
+    let mux = create_backend(crate::multiplexer::detect_backend());
+    if args.kind == "session-closed"
+        && let Some(boot_id) = args.boot_id.as_deref()
+    {
+        std::thread::sleep(SERVER_SHUTDOWN_SETTLE);
+        if mux.server_boot_id().ok().flatten().as_deref() != Some(boot_id) {
+            return Ok(());
+        }
+    }
     if let Ok(store) = crate::state::StateStore::new() {
-        let instance_id = create_backend(crate::multiplexer::detect_backend()).instance_id();
-        tmux::hooks::emit_event_to_store(&instance_id, store.base_path(), args);
+        tmux::hooks::emit_event_to_store(&mux.instance_id(), store.base_path(), args);
     }
     Ok(())
 }

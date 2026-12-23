@@ -205,6 +205,7 @@ impl Observer {
                     &self.mux,
                     live,
                     boot_id.as_deref(),
+                    true,
                 )?
                 .0
         };

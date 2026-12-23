@@ -8,6 +8,7 @@ use super::daemon;
 use super::host::SidebarHost;
 use super::tmux::hooks::{HookStatus, event_hooks_status, install_event_hooks, remove_event_hooks};
 
+const DYING_DAEMON_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
 const DAEMON_START_TIMEOUT: Duration = Duration::from_secs(4);
 const DAEMON_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -49,22 +50,28 @@ pub(super) fn ensure_daemon_running(host: &SidebarHost) -> Result<PathBuf> {
     let instance_id = host.instance_id();
     let sock_path = daemon::socket_path(&instance_id);
 
-    if daemon_listening(&sock_path) {
+    let require_broker = require_broker_enabled();
+    let healthy =
+        || daemon_listening(&sock_path) && (!require_broker || crate::events::ping(&instance_id));
+    if healthy() {
         ensure_hooks_on_tmux(host)?;
         return Ok(sock_path);
     }
 
     let _spawn = super::session_state::lock_spawn(&instance_id)?;
-    if daemon_listening(&sock_path) {
+    if healthy() {
         ensure_hooks_on_tmux(host)?;
         return Ok(sock_path);
     }
 
-    let require_broker = require_broker_enabled();
-    let Some(daemon_lock) = super::session_state::try_lock_daemon(&instance_id)? else {
+    let released = wait_for_lock_release(&instance_id, DYING_DAEMON_LOCK_TIMEOUT)?;
+    if daemon_listening(&sock_path) {
+        ensure_hooks_on_tmux(host)?;
+        return Ok(sock_path);
+    }
+    if !released {
         return Err(broker_unreachable());
-    };
-    drop(daemon_lock);
+    }
 
     let _ = std::fs::remove_file(&sock_path);
     let _ = std::fs::remove_file(crate::events::socket_path(&instance_id));
