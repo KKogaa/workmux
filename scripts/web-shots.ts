@@ -46,6 +46,7 @@ const serve = (scenario: Scenario) =>
           headers: { 'Content-Type': 'text/event-stream' },
         });
       }
+      if (pathname === '/api/foreman' && scenario.foremanError) return Response.json({ error: scenario.foremanError }, { status: 500 });
       const body = api(scenario, pathname);
       if (body) return Response.json(body);
       const asset = Bun.file(join(assets, pathname === '/' ? 'index.html' : pathname));

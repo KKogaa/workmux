@@ -111,7 +111,7 @@ const renderList = () => {
   const agents = state.list?.agents ?? [];
   renderAgentsTab($("agents"), { agents, listAt, openAgent });
   renderForemenTab($("foremen"), { foremen, rows, warnings, agents, listAt, pending, controlForeman, openAgent });
-  renderQuotaTab($("quota"), { foremen });
+  renderQuotaTab($("quota"), { foremen, error: state.foremanError });
   $("quota-banner").replaceChildren(...[quotaBanner(foremen, () => openTab("quota"))].filter(Boolean));
   setBadge("foremen", foremenBadge(foremen, rows));
   setBadge("quota", quotaBadge(foremen));

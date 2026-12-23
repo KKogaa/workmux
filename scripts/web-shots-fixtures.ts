@@ -41,7 +41,7 @@ const quota = (fields: { used?: number; age?: number; blocked?: boolean } = {}) 
     windows,
     skipped: blocked,
     skipped_until: blocked ? at(3 * HOUR) : null,
-    age_minutes: age,
+    age_minutes: age > 15 ? age : null,
   });
   return {
     harnesses: [
@@ -186,6 +186,7 @@ const scenario = (fields: object = {}) => ({
   rows: fourRows,
   output: output(),
   messages: compactedMessages,
+  foremanError: null as string | null,
   ...fields,
 });
 
@@ -205,6 +206,9 @@ export const scenarios: Record<string, () => Scenario> = {
     }),
   'agent-worker-compacted': () => scenario(),
   'agent-dialog': () => scenario({ output: output({ status: 'waiting', waiting_reason: 'permission', dialog }) }),
+  'quota-partly-blocked': () =>
+    scenario({ foremen: [foreman('shop', { quota: quota({ blocked: true }) }), foreman(LONG, { quota: quota({ blocked: true }) }), foreman('docs')] }),
+  'quota-error': () => scenario({ foremanError: 'state file is unreadable' }),
 };
 
 export const shots = [
@@ -222,4 +226,7 @@ export const shots = [
   { name: 'many-and-long-foremen', scenario: 'many-and-long', hash: '#tab=foremen' },
   { name: 'agent-worker-compacted', scenario: 'agent-worker-compacted', hash: '#agent=%251' },
   { name: 'agent-dialog', scenario: 'agent-dialog', hash: '#agent=%251' },
+  { name: 'quota-partly-blocked-agents', scenario: 'quota-partly-blocked', hash: '#tab=agents' },
+  { name: 'quota-partly-blocked-quota', scenario: 'quota-partly-blocked', hash: '#tab=quota' },
+  { name: 'quota-error-quota', scenario: 'quota-error', hash: '#tab=quota' },
 ];
