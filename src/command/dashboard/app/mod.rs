@@ -41,8 +41,6 @@ use super::keymap::Context;
 use super::ui::theme::ThemePalette;
 use crate::command::foreman_overview;
 
-const PR_FETCH_INTERVAL: Duration = Duration::from_secs(30);
-
 use super::settings::load_preview_size;
 use super::sort::{SortMode, WorktreeSortMode};
 
@@ -163,7 +161,7 @@ pub struct App {
     pub is_git_fetching: Arc<AtomicBool>,
     pr_statuses: HashMap<PathBuf, HashMap<String, PrSummary>>,
     check_statuses: HashMap<PathBuf, HashMap<String, CheckSummary>>,
-    last_pr_fetch: std::time::Instant,
+    last_pr_fetch: Option<std::time::Instant>,
     is_pr_fetching: Arc<AtomicBool>,
     pub usage: usage::UsageState,
     pub costs: costs::CostsState,
@@ -343,7 +341,7 @@ impl App {
             is_git_fetching: Arc::new(AtomicBool::new(false)),
             pr_statuses,
             check_statuses,
-            last_pr_fetch: std::time::Instant::now() - PR_FETCH_INTERVAL,
+            last_pr_fetch: None,
             is_pr_fetching: Arc::new(AtomicBool::new(false)),
             usage: usage::UsageState::detect(),
             costs: costs::CostsState::default(),
@@ -457,9 +455,7 @@ impl App {
         if batch.needs_git_pr() {
             self.last_git_fetch = std::time::Instant::now();
             self.spawn_git_status_fetch();
-            if self.spawn_pr_status_fetch() {
-                self.last_pr_fetch = std::time::Instant::now();
-            }
+            self.maybe_spawn_pr_status_fetch();
         }
         if batch.needs_worktrees() && self.active_tab == DashboardTab::Worktrees {
             self.last_worktree_fetch = std::time::Instant::now();
@@ -475,9 +471,7 @@ impl App {
             self.refresh_costs_live_statuses();
             self.maybe_spawn_costs_fetch();
         }
-        if self.last_pr_fetch.elapsed() >= PR_FETCH_INTERVAL && self.spawn_pr_status_fetch() {
-            self.last_pr_fetch = std::time::Instant::now();
-        }
+        self.maybe_spawn_pr_status_fetch();
         self.spawn_resurrect_fetch(false);
     }
 
@@ -508,9 +502,7 @@ impl App {
             self.maybe_spawn_costs_fetch();
         }
 
-        if self.last_pr_fetch.elapsed() >= PR_FETCH_INTERVAL && self.spawn_pr_status_fetch() {
-            self.last_pr_fetch = std::time::Instant::now();
-        }
+        self.maybe_spawn_pr_status_fetch();
 
         if self.active_tab == DashboardTab::Worktrees
             && self.last_worktree_fetch.elapsed() >= Duration::from_secs(5)

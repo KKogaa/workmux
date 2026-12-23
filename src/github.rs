@@ -6,8 +6,9 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
-use tracing::debug;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+use tracing::{debug, warn};
 
 use crate::util::write_atomic;
 
@@ -110,6 +111,28 @@ pub struct BranchQueryRequest {
 pub struct BranchQueryOutcome {
     pub requested: HashSet<String>,
     pub answered: HashMap<String, BranchSummary>,
+}
+
+pub fn merge_branch_outcome(
+    mut prs: HashMap<String, PrSummary>,
+    mut checks: HashMap<String, CheckSummary>,
+    outcome: BranchQueryOutcome,
+) -> (HashMap<String, PrSummary>, HashMap<String, CheckSummary>) {
+    prs.retain(|branch, _| outcome.requested.contains(branch));
+    checks.retain(|branch, _| outcome.requested.contains(branch));
+    for (branch, summary) in outcome.answered {
+        if let Some(pr) = summary.pr {
+            prs.insert(branch.clone(), pr);
+        } else {
+            prs.remove(&branch);
+        }
+        if let Some(check_summary) = summary.checks {
+            checks.insert(branch, check_summary);
+        } else {
+            checks.remove(&branch);
+        }
+    }
+    (prs, checks)
 }
 
 #[derive(Debug, Deserialize)]
@@ -452,16 +475,9 @@ pub fn get_pr_details_in(repo_root: Option<&Path>, pr_number: u32) -> Result<PrD
     Ok(pr_details)
 }
 
-const PR_LIST_FIELDS_WITH_ISSUES_AND_CHECKS: &str =
-    "number,title,state,isDraft,headRefName,url,statusCheckRollup,closingIssuesReferences";
 const PR_LIST_FIELDS_WITH_CHECKS: &str =
     "number,title,state,isDraft,headRefName,url,statusCheckRollup";
 const PR_LIST_FIELDS: &str = "number,title,state,isDraft,headRefName,url";
-const DASHBOARD_PR_LIST_FIELD_SETS: [&str; 3] = [
-    PR_LIST_FIELDS_WITH_ISSUES_AND_CHECKS,
-    PR_LIST_FIELDS_WITH_CHECKS,
-    PR_LIST_FIELDS,
-];
 
 fn run_pr_list(
     repo_root: Option<&Path>,
@@ -473,22 +489,6 @@ fn run_pr_list(
         command.current_dir(path);
     }
     command.args(args).args(["--json", json_fields]).output()
-}
-
-fn run_pr_list_with_fallback(
-    field_sets: &[&str],
-    mut run: impl FnMut(&str) -> std::io::Result<std::process::Output>,
-) -> std::io::Result<std::process::Output> {
-    let mut last_output = None;
-    for fields in field_sets {
-        let output = run(fields)?;
-        if output.status.success() {
-            return Ok(output);
-        }
-        debug!(fields, stderr = %String::from_utf8_lossy(&output.stderr), "github:pr list failed, retrying with fewer JSON fields");
-        last_output = Some(output);
-    }
-    Ok(last_output.expect("PR field fallback requires at least one field set"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -524,8 +524,6 @@ struct PrBatchItem {
     url: String,
     #[serde(rename = "statusCheckRollup", default)]
     status_check_rollup: Vec<CheckRollupItem>,
-    #[serde(rename = "closingIssuesReferences", default)]
-    closing_issues: Vec<RawClosingIssue>,
 }
 
 pub fn list_prs_in(repo_root: Option<&Path>) -> Result<HashMap<String, PrSummary>> {
@@ -579,39 +577,6 @@ pub fn list_prs_in(repo_root: Option<&Path>) -> Result<HashMap<String, PrSummary
         .collect();
 
     Ok(pr_map)
-}
-
-pub fn list_branch_summaries(
-    repo_root: &Path,
-    branches: &[String],
-) -> Result<HashMap<String, BranchSummary>> {
-    if branches.is_empty() {
-        return Ok(HashMap::new());
-    }
-
-    match list_branch_summaries_graphql(repo_root, branches) {
-        Ok(map) => Ok(map),
-        Err(e) => {
-            debug!("github:graphql batch failed, falling back to per-branch REST: {e}");
-            list_prs_for_branches_rest(repo_root, branches).map(|prs| {
-                prs.into_iter()
-                    .map(|(branch, pr)| {
-                        let checks = pr.checks.clone().map(|state| CheckSummary {
-                            state,
-                            meta: pr.check_meta.clone(),
-                        });
-                        (
-                            branch,
-                            BranchSummary {
-                                pr: Some(pr),
-                                checks,
-                            },
-                        )
-                    })
-                    .collect()
-            })
-        }
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -777,6 +742,9 @@ fn get_repo_context(repo_root: &Path) -> Result<ResolvedRepoContext> {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
+        if is_rate_limit_message(&stderr) {
+            return Err(RateLimited.into());
+        }
         return Err(anyhow!("gh repo view failed: {stderr}"));
     }
 
@@ -797,6 +765,47 @@ fn get_repo_context(repo_root: &Path) -> Result<ResolvedRepoContext> {
     }
     Ok(context)
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("GitHub rate limit reached")]
+struct RateLimited;
+
+fn is_rate_limit_message(stderr: &str) -> bool {
+    let stderr = stderr.to_ascii_lowercase();
+    stderr.contains("rate limit") || stderr.contains("http 429")
+}
+
+const MIN_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(60);
+const MAX_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(15 * 60);
+
+struct RateLimitBackoff {
+    next_delay: Duration,
+    retry_at: Option<Instant>,
+}
+
+impl RateLimitBackoff {
+    const fn new() -> Self {
+        Self {
+            next_delay: MIN_RATE_LIMIT_BACKOFF,
+            retry_at: None,
+        }
+    }
+
+    fn is_waiting(&self, now: Instant) -> bool {
+        self.retry_at.is_some_and(|retry_at| now < retry_at)
+    }
+
+    fn record_rate_limit(&mut self, now: Instant) {
+        warn!(
+            retry_in_secs = self.next_delay.as_secs(),
+            "github:rate limit reached, pausing status requests"
+        );
+        self.retry_at = Some(now + self.next_delay);
+        self.next_delay = (self.next_delay * 2).min(MAX_RATE_LIMIT_BACKOFF);
+    }
+}
+
+static RATE_LIMIT_BACKOFF: Mutex<RateLimitBackoff> = Mutex::new(RateLimitBackoff::new());
 
 const MAX_BATCH_BRANCHES: usize = 32;
 const MAX_BATCH_BODY_BYTES: usize = 64 * 1024;
@@ -823,20 +832,67 @@ struct BatchGraphqlResponse {
     errors: Vec<GraphqlError>,
 }
 
-struct GraphqlCommandResponse {
-    success: bool,
-    response: BatchGraphqlResponse,
+struct BatchFetch {
+    outcomes: HashMap<PathBuf, BranchQueryOutcome>,
+    rate_limited: bool,
 }
 
 pub fn list_branch_summaries_batch(
     requests: Vec<BranchQueryRequest>,
 ) -> HashMap<PathBuf, BranchQueryOutcome> {
+    fetch_unless_backing_off(
+        &RATE_LIMIT_BACKOFF,
+        Instant::now(),
+        requests,
+        &mut get_repo_context,
+        &mut run_graphql,
+    )
+}
+
+fn fetch_unless_backing_off(
+    backoff: &Mutex<RateLimitBackoff>,
+    now: Instant,
+    requests: Vec<BranchQueryRequest>,
+    resolve: &mut impl FnMut(&Path) -> Result<ResolvedRepoContext>,
+    run: &mut impl FnMut(&str, &[u8]) -> Result<BatchGraphqlResponse>,
+) -> HashMap<PathBuf, BranchQueryOutcome> {
+    if lock_backoff(backoff).is_waiting(now) {
+        return HashMap::new();
+    }
+    let fetch = fetch_branch_summaries(requests, resolve, run);
+    if fetch.rate_limited {
+        lock_backoff(backoff).record_rate_limit(now);
+    } else if !fetch.outcomes.is_empty() {
+        *lock_backoff(backoff) = RateLimitBackoff::new();
+    }
+    fetch.outcomes
+}
+
+fn lock_backoff(backoff: &Mutex<RateLimitBackoff>) -> MutexGuard<'_, RateLimitBackoff> {
+    backoff.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn fetch_branch_summaries(
+    requests: Vec<BranchQueryRequest>,
+    resolve: &mut impl FnMut(&Path) -> Result<ResolvedRepoContext>,
+    run: &mut impl FnMut(&str, &[u8]) -> Result<BatchGraphqlResponse>,
+) -> BatchFetch {
     let mut remotes: BTreeMap<(String, String, String), RemoteQuery> = BTreeMap::new();
 
     for request in requests {
         let requested: BTreeSet<String> = request.branches.into_iter().collect();
-        let Ok((owner, name, hostname)) = get_repo_context(&request.repo_root) else {
-            continue;
+        let (owner, name, hostname) = match resolve(&request.repo_root) {
+            Ok(context) => context,
+            Err(error) if error.is::<RateLimited>() => {
+                return BatchFetch {
+                    outcomes: HashMap::new(),
+                    rate_limited: true,
+                };
+            }
+            Err(error) => {
+                debug!(repo = %request.repo_root.display(), %error, "github:repository lookup failed");
+                continue;
+            }
         };
         let key = (
             hostname.to_ascii_lowercase(),
@@ -870,7 +926,12 @@ pub fn list_branch_summaries_batch(
     let mut outcomes = HashMap::new();
     for remotes in by_host.into_values() {
         for chunk in pack_remote_queries(remotes) {
-            let remote_outcomes = execute_remote_chunk(&chunk);
+            let Ok(remote_outcomes) = execute_remote_chunk(&chunk, run) else {
+                return BatchFetch {
+                    outcomes,
+                    rate_limited: true,
+                };
+            };
             for (remote, remote_outcome) in chunk.into_iter().zip(remote_outcomes) {
                 let Some(remote_outcome) = remote_outcome else {
                     continue;
@@ -894,7 +955,10 @@ pub fn list_branch_summaries_batch(
             }
         }
     }
-    outcomes
+    BatchFetch {
+        outcomes,
+        rate_limited: false,
+    }
 }
 
 fn pack_remote_queries(remotes: Vec<RemoteQuery>) -> Vec<Vec<RemoteQuery>> {
@@ -981,7 +1045,7 @@ fn build_batch_body(remotes: &[RemoteQuery]) -> Result<Vec<u8>> {
     .context("JSON serialize")
 }
 
-fn run_graphql(hostname: &str, body: &[u8]) -> Result<GraphqlCommandResponse> {
+fn run_graphql(hostname: &str, body: &[u8]) -> Result<BatchGraphqlResponse> {
     let mut child = Command::new("gh")
         .args(["api", "graphql", "--hostname", hostname, "--input", "-"])
         .stdin(Stdio::piped())
@@ -1000,50 +1064,55 @@ fn run_graphql(hostname: &str, body: &[u8]) -> Result<GraphqlCommandResponse> {
         .wait_with_output()
         .context("Failed to wait for gh api graphql")?;
 
-    let response = serde_json::from_slice(&output.stdout).with_context(|| {
+    if !output.status.success() && is_rate_limit_message(&String::from_utf8_lossy(&output.stderr)) {
+        return Err(RateLimited.into());
+    }
+
+    serde_json::from_slice(&output.stdout).with_context(|| {
         format!(
             "gh api graphql returned invalid JSON with status {}",
             output.status
         )
-    })?;
-    Ok(GraphqlCommandResponse {
-        success: output.status.success(),
-        response,
     })
 }
 
-fn execute_remote_chunk(chunk: &[RemoteQuery]) -> Vec<Option<RemoteQueryOutcome>> {
-    execute_remote_chunk_with(chunk, &mut run_graphql)
-}
-
-fn execute_remote_chunk_with(
+fn execute_remote_chunk(
     chunk: &[RemoteQuery],
-    run: &mut impl FnMut(&str, &[u8]) -> Result<GraphqlCommandResponse>,
-) -> Vec<Option<RemoteQueryOutcome>> {
-    match execute_remote_chunk_once(chunk, run) {
-        Ok(outcomes) => outcomes,
-        Err(_) if chunk.len() > 1 => chunk
-            .iter()
-            .map(|remote| {
-                execute_remote_chunk_once(std::slice::from_ref(remote), run)
-                    .ok()
-                    .and_then(|mut outcomes| outcomes.pop().flatten())
-            })
-            .collect(),
-        Err(_) => vec![None],
+    run: &mut impl FnMut(&str, &[u8]) -> Result<BatchGraphqlResponse>,
+) -> std::result::Result<Vec<Option<RemoteQueryOutcome>>, RateLimited> {
+    let error = match execute_remote_chunk_once(chunk, run) {
+        Ok(outcomes) => return Ok(outcomes),
+        Err(error) => error.downcast::<RateLimited>(),
+    };
+    match error {
+        Ok(rate_limited) => Err(rate_limited),
+        Err(error) if chunk.len() > 1 => {
+            debug!(%error, "github:graphql batch failed, retrying each repository");
+            chunk
+                .iter()
+                .map(|remote| {
+                    execute_remote_chunk(std::slice::from_ref(remote), run)
+                        .map(|mut outcomes| outcomes.pop().flatten())
+                })
+                .collect()
+        }
+        Err(error) => {
+            debug!(%error, "github:graphql repository query failed");
+            Ok(vec![None])
+        }
     }
 }
 
 fn execute_remote_chunk_once(
     chunk: &[RemoteQuery],
-    run: &mut impl FnMut(&str, &[u8]) -> Result<GraphqlCommandResponse>,
+    run: &mut impl FnMut(&str, &[u8]) -> Result<BatchGraphqlResponse>,
 ) -> Result<Vec<Option<RemoteQueryOutcome>>> {
     let body = build_batch_body(chunk)?;
-    let response = run(&chunk[0].hostname, &body)?.response;
+    let response = run(&chunk[0].hostname, &body)?;
     let aliases: HashSet<String> = (0..chunk.len())
         .map(|index| format!("repo_{index}"))
         .collect();
-    if response.errors.iter().any(|error| {
+    if let Some(error) = response.errors.iter().find(|error| {
         !is_closing_issues_error(error)
             && error
                 .path
@@ -1051,7 +1120,10 @@ fn execute_remote_chunk_once(
                 .and_then(serde_json::Value::as_str)
                 .is_none_or(|alias| !aliases.contains(alias))
     }) {
-        return Err(anyhow!("GraphQL response contained an unscoped error"));
+        return Err(anyhow!(
+            "GraphQL response contained an unscoped error: {}",
+            error.message
+        ));
     }
     let data = response
         .data
@@ -1154,98 +1226,6 @@ fn parse_branch_summary_values(
         })
         .or(branch_checks);
     Ok(BranchSummary { pr, checks })
-}
-
-fn list_branch_summaries_graphql(
-    repo_root: &Path,
-    branches: &[String],
-) -> Result<HashMap<String, BranchSummary>> {
-    let (owner, name, hostname) = get_repo_context(repo_root)?;
-    let remote = RemoteQuery {
-        hostname,
-        owner,
-        name,
-        branches: branches.to_vec(),
-        locals: Vec::new(),
-    };
-    let body = build_batch_body(std::slice::from_ref(&remote))?;
-    let command = run_graphql(&remote.hostname, &body)?;
-    let material_errors: Vec<_> = command
-        .response
-        .errors
-        .iter()
-        .filter(|error| !is_closing_issues_error(error))
-        .collect();
-    if !command.success && material_errors.is_empty() && command.response.data.is_none() {
-        return Err(anyhow!("gh api graphql failed"));
-    }
-    if !material_errors.is_empty() {
-        let messages: Vec<&str> = material_errors
-            .iter()
-            .map(|error| error.message.as_str())
-            .collect();
-        return Err(anyhow!("GraphQL errors: {}", messages.join("; ")));
-    }
-    let data = command
-        .response
-        .data
-        .ok_or_else(|| anyhow!("No data in GraphQL response"))?;
-    let summaries = parse_remote_query(&data, &[], 0, &remote)
-        .ok_or_else(|| anyhow!("Missing repository data in GraphQL response"))?;
-    if branches
-        .iter()
-        .any(|branch| !summaries.contains_key(branch))
-    {
-        return Err(anyhow!("Missing branch data in GraphQL response"));
-    }
-    Ok(summaries)
-}
-
-fn list_prs_for_branches_rest(
-    repo_root: &Path,
-    branches: &[String],
-) -> Result<HashMap<String, PrSummary>> {
-    let mut map = HashMap::new();
-
-    for branch in branches {
-        let args = [
-            "pr", "list", "--head", branch, "--state", "all", "--limit", "1",
-        ];
-        let output = match run_pr_list_with_fallback(&DASHBOARD_PR_LIST_FIELD_SETS, |fields| {
-            run_pr_list(Some(repo_root), &args, fields)
-        }) {
-            Ok(output) => output,
-            Err(_) => continue,
-        };
-
-        if !output.status.success() {
-            continue;
-        }
-
-        let prs: Vec<PrBatchItem> = match serde_json::from_slice(&output.stdout) {
-            Ok(prs) => prs,
-            Err(_) => continue,
-        };
-
-        if let Some(pr) = prs.into_iter().next() {
-            let (checks, check_meta) = aggregate_checks(&pr.status_check_rollup);
-            map.insert(
-                pr.head_ref_name,
-                PrSummary {
-                    number: pr.number,
-                    title: pr.title,
-                    state: pr.state,
-                    is_draft: pr.is_draft,
-                    checks,
-                    check_meta,
-                    url: Some(pr.url),
-                    closing_issues: pr.closing_issues.into_iter().map(Into::into).collect(),
-                },
-            );
-        }
-    }
-
-    Ok(map)
 }
 
 fn get_pr_cache_path() -> Result<PathBuf> {
@@ -1637,7 +1617,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_issues_match_between_graphql_and_cli_shapes() {
+    fn graphql_closing_issues_include_their_repository() {
         let issue = serde_json::json!({
             "number": 308,
             "repository": { "name": "workmux", "owner": { "login": "raine" } }
@@ -1650,34 +1630,21 @@ mod tests {
                     "state": "OPEN",
                     "isDraft": false,
                     "url": "https://github.com/raine/workmux/pull/42",
-                    "closingIssuesReferences": { "nodes": [issue.clone()] },
+                    "closingIssuesReferences": { "nodes": [issue] },
                     "commits": { "nodes": [] }
                 }]
             }),
             serde_json::Value::Null,
         )
         .unwrap();
-        let cli: Vec<PrBatchItem> = serde_json::from_value(serde_json::json!([{
-            "number": 42,
-            "title": "Feature",
-            "state": "OPEN",
-            "isDraft": false,
-            "headRefName": "feature",
-            "url": "https://github.com/raine/workmux/pull/42",
-            "closingIssuesReferences": [issue]
-        }]))
-        .unwrap();
-        let cli_issues: Vec<ClosingIssue> = cli
-            .into_iter()
-            .next()
-            .unwrap()
-            .closing_issues
-            .into_iter()
-            .map(Into::into)
-            .collect();
 
-        assert_eq!(summary.pr.unwrap().closing_issues, cli_issues);
-        assert_eq!(cli_issues[0].repository, "raine/workmux");
+        assert_eq!(
+            summary.pr.unwrap().closing_issues,
+            vec![ClosingIssue {
+                number: 308,
+                repository: "raine/workmux".to_string(),
+            }]
+        );
     }
 
     #[test]
@@ -1693,27 +1660,6 @@ mod tests {
         .unwrap();
 
         assert!(pr.closing_issues.is_empty());
-    }
-
-    #[test]
-    fn pr_list_field_fallback_preserves_supported_fields() {
-        let mut attempts = Vec::new();
-        let output = run_pr_list_with_fallback(&DASHBOARD_PR_LIST_FIELD_SETS, |fields| {
-            attempts.push(fields.to_string());
-            let command = if fields.contains("closingIssuesReferences") {
-                "exit 1"
-            } else {
-                "printf '[]'"
-            };
-            std::process::Command::new("sh")
-                .args(["-c", command])
-                .output()
-        })
-        .unwrap();
-
-        assert!(output.status.success());
-        assert_eq!(attempts.len(), 2);
-        assert!(attempts[1].contains("statusCheckRollup"));
     }
 
     #[test]
@@ -1934,6 +1880,162 @@ mod tests {
         assert_eq!(chunks[1].len(), 1);
     }
 
+    fn branch_request(name: &str) -> BranchQueryRequest {
+        BranchQueryRequest {
+            repo_key: PathBuf::from(format!("/{name}/.git")),
+            repo_root: PathBuf::from(format!("/{name}")),
+            branches: vec!["main".to_string()],
+        }
+    }
+
+    fn resolve_by_directory(repo_root: &Path) -> Result<ResolvedRepoContext> {
+        let name = repo_root.file_name().unwrap().to_string_lossy();
+        Ok((
+            "owner".to_string(),
+            name.into_owned(),
+            "github.com".to_string(),
+        ))
+    }
+
+    fn empty_answer(body: &[u8]) -> BatchGraphqlResponse {
+        let request: serde_json::Value = serde_json::from_slice(body).unwrap();
+        let repositories = request["variables"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter_map(|key| key.strip_prefix("owner_"))
+            .map(|index| {
+                (
+                    format!("repo_{index}"),
+                    serde_json::json!({
+                        format!("pr_r{index}_b0"): { "nodes": [] },
+                        format!("ref_r{index}_b0"): null
+                    }),
+                )
+            })
+            .collect();
+        BatchGraphqlResponse {
+            data: Some(repositories),
+            errors: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn two_repositories_share_one_request() {
+        let mut calls = 0;
+        let outcomes = fetch_unless_backing_off(
+            &Mutex::new(RateLimitBackoff::new()),
+            Instant::now(),
+            vec![branch_request("one"), branch_request("two")],
+            &mut resolve_by_directory,
+            &mut |_, body| {
+                calls += 1;
+                Ok(empty_answer(body))
+            },
+        );
+
+        assert_eq!(calls, 1);
+        assert_eq!(outcomes.len(), 2);
+    }
+
+    #[test]
+    fn rate_limit_stops_requests_until_backoff_ends() {
+        let backoff = Mutex::new(RateLimitBackoff::new());
+        let start = Instant::now();
+        let calls = std::cell::Cell::new(0);
+        let fetch_at = |seconds: u64, limited: bool| {
+            calls.set(0);
+            let outcomes = fetch_unless_backing_off(
+                &backoff,
+                start + Duration::from_secs(seconds),
+                vec![branch_request("one"), branch_request("two")],
+                &mut resolve_by_directory,
+                &mut |_, body| {
+                    calls.set(calls.get() + 1);
+                    if limited {
+                        Err(RateLimited.into())
+                    } else {
+                        Ok(empty_answer(body))
+                    }
+                },
+            );
+            (calls.get(), outcomes.len())
+        };
+
+        assert_eq!(fetch_at(0, true), (1, 0));
+        assert_eq!(fetch_at(59, true), (0, 0));
+        assert_eq!(fetch_at(60, true), (1, 0));
+        assert_eq!(fetch_at(179, false), (0, 0));
+        assert_eq!(fetch_at(180, false), (1, 2));
+        assert_eq!(fetch_at(181, true), (1, 0));
+        assert_eq!(fetch_at(241, false), (1, 2));
+    }
+
+    #[test]
+    fn rate_limit_backoff_is_capped_at_fifteen_minutes() {
+        let mut backoff = RateLimitBackoff::new();
+        let now = Instant::now();
+        let delays: Vec<u64> = (0..6)
+            .map(|_| {
+                backoff.record_rate_limit(now);
+                (backoff.retry_at.unwrap() - now).as_secs() / 60
+            })
+            .collect();
+
+        assert_eq!(delays, [1, 2, 4, 8, 15, 15]);
+    }
+
+    #[test]
+    fn rate_limited_repository_lookup_stops_the_batch() {
+        let mut lookups = 0;
+        let backoff = Mutex::new(RateLimitBackoff::new());
+        let now = Instant::now();
+        let outcomes = fetch_unless_backing_off(
+            &backoff,
+            now,
+            vec![branch_request("one"), branch_request("two")],
+            &mut |_| {
+                lookups += 1;
+                Err(RateLimited.into())
+            },
+            &mut |_, _| panic!("no query may follow a rate-limited lookup"),
+        );
+
+        assert!(outcomes.is_empty());
+        assert_eq!(lookups, 1);
+        assert!(lock_backoff(&backoff).is_waiting(now));
+    }
+
+    #[test]
+    fn rate_limit_during_repository_retries_stops_the_rest() {
+        let remotes = ["one", "two", "three"].map(|name| remote_query(name, vec!["main".into()]));
+        let mut calls = 0;
+        let result = execute_remote_chunk(&remotes, &mut |_, _| {
+            calls += 1;
+            if calls == 1 {
+                Err(anyhow!("HTTP 502"))
+            } else {
+                Err(RateLimited.into())
+            }
+        });
+
+        assert!(result.is_err());
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn recognizes_github_rate_limit_errors() {
+        for stderr in [
+            "gh: API rate limit exceeded for user ID 1.",
+            "GraphQL: API rate limit already exceeded for user ID 1.",
+            "gh: You have exceeded a secondary rate limit. (HTTP 403)",
+            "gh: HTTP 429",
+        ] {
+            assert!(is_rate_limit_message(stderr), "{stderr}");
+        }
+        assert!(!is_rate_limit_message("gh: Not Found (HTTP 404)"));
+    }
+
     #[test]
     fn unscoped_batch_failure_retries_each_repository_once() {
         let remotes = vec![
@@ -1942,18 +2044,15 @@ mod tests {
             remote_query("three", vec!["main".to_string()]),
         ];
         let mut calls = 0;
-        let outcomes = execute_remote_chunk_with(&remotes, &mut |_hostname, body| {
+        let outcomes = execute_remote_chunk(&remotes, &mut |_hostname, body| {
             calls += 1;
             if calls == 1 {
-                return Ok(GraphqlCommandResponse {
-                    success: false,
-                    response: BatchGraphqlResponse {
-                        data: None,
-                        errors: vec![GraphqlError {
-                            message: "unscoped".to_string(),
-                            path: Vec::new(),
-                        }],
-                    },
+                return Ok(BatchGraphqlResponse {
+                    data: None,
+                    errors: vec![GraphqlError {
+                        message: "unscoped".to_string(),
+                        path: Vec::new(),
+                    }],
                 });
             }
             let request: serde_json::Value = serde_json::from_slice(body).unwrap();
@@ -1966,20 +2065,18 @@ mod tests {
                     .count(),
                 1
             );
-            Ok(GraphqlCommandResponse {
-                success: true,
-                response: BatchGraphqlResponse {
-                    data: Some(HashMap::from([(
-                        "repo_0".to_string(),
-                        serde_json::json!({
-                            "pr_r0_b0": { "nodes": [] },
-                            "ref_r0_b0": null
-                        }),
-                    )])),
-                    errors: Vec::new(),
-                },
+            Ok(BatchGraphqlResponse {
+                data: Some(HashMap::from([(
+                    "repo_0".to_string(),
+                    serde_json::json!({
+                        "pr_r0_b0": { "nodes": [] },
+                        "ref_r0_b0": null
+                    }),
+                )])),
+                errors: Vec::new(),
             })
-        });
+        })
+        .unwrap();
 
         assert_eq!(calls, 4);
         assert_eq!(outcomes.len(), 3);
@@ -2010,12 +2107,10 @@ mod tests {
             remote_query("visible", vec!["feature".to_string()]),
         ];
         let mut response = Some(response);
-        let outcomes = execute_remote_chunk_with(&remotes, &mut |_hostname, _body| {
-            Ok(GraphqlCommandResponse {
-                success: false,
-                response: response.take().unwrap(),
-            })
-        });
+        let outcomes = execute_remote_chunk(&remotes, &mut |_hostname, _body| {
+            Ok(response.take().unwrap())
+        })
+        .unwrap();
 
         assert!(outcomes[0].is_none());
         assert_eq!(
@@ -2095,12 +2190,8 @@ mod tests {
                 remote_query("two", vec!["healthy".to_string()]),
             ];
             let mut response = Some(response);
-            let outcomes = execute_remote_chunk_with(&remotes, &mut |_, _| {
-                Ok(GraphqlCommandResponse {
-                    success: false,
-                    response: response.take().unwrap(),
-                })
-            });
+            let outcomes =
+                execute_remote_chunk(&remotes, &mut |_, _| Ok(response.take().unwrap())).unwrap();
 
             let first = outcomes[0].as_ref().unwrap();
             assert!(!first.contains_key("failed"), "{failed_alias}: {first:?}");
