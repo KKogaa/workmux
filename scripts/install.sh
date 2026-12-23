@@ -6,6 +6,7 @@
 # Environment variables:
 #   WORKMUX_VERSION      - Pin a specific version (e.g., v0.1.96)
 #   WORKMUX_INSTALL_DIR  - Override install directory (default: /usr/local/bin or ~/.local/bin)
+#   WORKMUX_SKIP_SKILLS  - Set to skip installing the bundled agent skills
 #
 # Examples:
 #   WORKMUX_VERSION=v0.1.96 bash install.sh
@@ -317,6 +318,19 @@ verify_installation() {
 	echo ""
 }
 
+install_skills() {
+	local binary="$1"
+
+	if [ -n "${WORKMUX_SKIP_SKILLS:-}" ]; then
+		return 0
+	fi
+
+	log_info "Installing agent skills..."
+	if ! "$binary" setup --skills --yes; then
+		log_warning "Agent skills were not installed. Run: $binary setup --skills"
+	fi
+}
+
 main() {
 	echo ""
 	echo "🚀 workmux installer"
@@ -332,6 +346,8 @@ main() {
 	install_from_release "$platform"
 
 	verify_installation "$INSTALL_DIR"
+
+	install_skills "$INSTALL_DIR/workmux"
 }
 
 main "$@"

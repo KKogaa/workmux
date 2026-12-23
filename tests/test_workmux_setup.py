@@ -196,6 +196,55 @@ class TestSetupNoPrompt:
         assert "interactive terminal" in result.stderr
 
 
+class TestSetupSkillsUnattended:
+    def test_no_agents_detected(
+        self,
+        mux_server: MuxEnvironment,
+        workmux_exe_path: Path,
+        repo_path: Path,
+    ):
+        result = run_workmux_command(
+            mux_server,
+            workmux_exe_path,
+            repo_path,
+            "setup --skills --yes",
+            stdin_input="",
+        )
+
+        assert "No agents detected" in result.stdout
+
+    def test_installs_once_and_keeps_edited_files(
+        self,
+        mux_server: MuxEnvironment,
+        workmux_exe_path: Path,
+        repo_path: Path,
+    ):
+        (mux_server.home_path / ".claude").mkdir()
+        (mux_server.home_path / ".codex").mkdir()
+        claude_merge = mux_server.home_path / ".claude/skills/merge/SKILL.md"
+        shared_merge = mux_server.home_path / ".agents/skills/merge/SKILL.md"
+
+        def run():
+            return run_workmux_command(
+                mux_server,
+                workmux_exe_path,
+                repo_path,
+                "setup --skills --yes",
+                stdin_input="",
+            )
+
+        assert "6 installed" in run().stdout
+        assert claude_merge.exists()
+        assert shared_merge.exists()
+
+        claude_merge.write_text("my version")
+        second = run().stdout
+
+        assert "1 skipped" in second
+        assert "6 up to date" in second
+        assert claude_merge.read_text() == "my version"
+
+
 class TestSetupInstall:
     """Tests that exercise the interactive install prompt."""
 

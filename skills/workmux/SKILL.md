@@ -248,6 +248,26 @@ its turn asking one: answer it with `workmux send`, then wait again.
 After a `send`, `workmux wait` counts only the agent sent to and only states of
 the turn the send started.
 
+### Fork commands
+
+This build is a fork. **Never run `workmux update`**: it replaces the binary
+with the upstream release, which lacks these commands. Ignore its "update
+available" notice.
+
+```bash
+workmux add <branch> --label "developer · sonnet/medium"  # shown in dashboard/sidebar (tmux only)
+workmux rebase [name]         # rebase a worktree branch onto its base
+workmux resurrect --dry-run   # preview windows to restore after a crash
+workmux costs --by model      # recorded runs and token/cost totals (--json, --window)
+workmux reap-agents           # list agent processes over 24h old; --force exits them
+workmux web --detach          # mobile panel of running agents (web status, web stop)
+workmux orchestrator          # start or report an orchestrator here (kill to stop it)
+workmux foreman status        # supervisor loop: start, status, pause, resume, stop
+```
+
+Run `orchestrator`, `foreman`, `web`, `resurrect` without `--dry-run` and
+`reap-agents --force` only when the user asks for it.
+
 ### Other commands
 
 ```bash
