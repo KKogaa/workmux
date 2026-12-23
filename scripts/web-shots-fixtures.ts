@@ -102,7 +102,7 @@ const foreman = (name: string, fields: object = {}) => ({
   in_flight: [],
   items: [],
   parked: [],
-  decisions: [decision(1), decision(2)],
+  decisions: [decision(2), decision(1)],
   summary: { next: null, waiting_on: 'the next cycle to look for work', until: null },
   quota: quota(),
   ...fields,
@@ -136,6 +136,38 @@ const fourRows = [
   row('blog', 'paused'),
   row('docs', 'stopped'),
   row('site', 'never_started', { cycle: null, last_decision: null, orchestrator_without_foreman: true }),
+];
+
+const waiting = (waiting_on: string, next: string | null = null, until: string | null = null) => ({ next, waiting_on, until });
+
+const UNAVAILABLE =
+  'All harnesses unavailable: agy:gemini (5h +44/30); claude-code (weekly 60/60); agy:claude (weekly 90/85); copilot (quota unknown (no 5h or weekly reading)); opencode (5h +56/30)';
+
+const asleep = {
+  sleeping: true,
+  decisions: [{
+    ...decision(1),
+    action: 'pause_until',
+    item: null,
+    reason: `until ${at(3 * HOUR)}: ${UNAVAILABLE}`,
+    label: 'paused until later',
+    text: `Paused until {time}: ${UNAVAILABLE}`,
+    until: at(3 * HOUR),
+  }],
+  summary: waiting(`${UNAVAILABLE} until {time}`, null, at(3 * HOUR)),
+};
+
+const foremenInEveryState = [
+  foreman('shop', {
+    items: [item(1, '%1', ['%3'], pr), item(2, null, [])],
+    parked: ['acme/shop#7'],
+    summary: waiting('a free slot (2 of 2 in use); next is #8 on claude opus', '#8 on claude opus'),
+  }),
+  foreman('api', asleep),
+  foreman('blog', { state: 'paused', summary: waiting('you to resume (the circuit breaker tripped after repeated failures)') }),
+  foreman('mail', { loop_alive: false }),
+  foreman('wiki', { state: 'paused', summary: waiting('you to resume (paused by user)') }),
+  foreman('docs', { state: 'stopped', loop_alive: false, window: null, decisions: [], summary: waiting('you to start it again') }),
 ];
 
 const LONG = 'migrate-every-customer-notification-template-to-the-new-rendering-pipeline';
@@ -215,7 +247,7 @@ export type Scenario = ReturnType<typeof scenario>;
 
 export const scenarios: Record<string, () => Scenario> = {
   default: () => scenario(),
-  'quota-blocked': () => scenario({ foremen: threeForemen.map((entry) => ({ ...entry, quota: quota({ blocked: true }) })) }),
+  'quota-blocked': () => scenario({ foremen: threeForemen.map((entry) => ({ ...entry, ...(entry.state === 'running' ? asleep : {}), quota: quota({ blocked: true }) })) }),
   'quota-stale-divergent': () =>
     scenario({ foremen: threeForemen.map((entry, index) => ({ ...entry, quota: quota({ used: 30 + index * 15, age: 45 * index }) })) }),
   empty: () => scenario({ agents: [], foremen: [], rows: [] }),
@@ -229,9 +261,10 @@ export const scenarios: Record<string, () => Scenario> = {
   'agent-dialog': () => scenario({ output: output({ status: 'waiting', waiting_reason: 'permission', dialog }) }),
   'agent-question': () => scenario({ output: output({ status: 'waiting' }), messages: askingMessages }),
   'agent-approval': () => scenario({ output: output({ status: 'waiting' }), messages: approvalMessages }),
+  'foremen-states': () => scenario({ foremen: foremenInEveryState, rows: [] }),
 };
 
-type Shot = { name: string; scenario: string; hash: string; tap?: string[] };
+type Shot = { name: string; scenario: string; hash: string; tap?: string[]; isOpen?: boolean };
 
 export const shots: Shot[] = [
   { name: 'default-agents', scenario: 'default', hash: '#tab=agents' },
@@ -252,4 +285,6 @@ export const shots: Shot[] = [
   { name: 'agent-approval', scenario: 'agent-approval', hash: '#agent=%251' },
   { name: 'agent-expanded', scenario: 'agent-worker-compacted', hash: '#agent=%251', tap: ['details', 'tools', 'keys-toggle'] },
   { name: 'agent-long-names', scenario: 'many-and-long', hash: '#agent=%2513', tap: ['details'] },
+  { name: 'default-foremen-open', scenario: 'default', hash: '#tab=foremen', isOpen: true },
+  { name: 'foremen-states', scenario: 'foremen-states', hash: '#tab=foremen' },
 ];

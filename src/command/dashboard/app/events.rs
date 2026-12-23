@@ -41,25 +41,16 @@ impl App {
             AppEvent::GitStatus(path, status) => {
                 self.git_statuses.insert(path, status);
             }
-            AppEvent::GithubStatus(repo_root, summaries) => {
-                let mut prs = std::collections::HashMap::new();
-                let mut checks = std::collections::HashMap::new();
-                for (branch, summary) in summaries {
-                    if let Some(pr) = summary.pr {
-                        prs.insert(branch.clone(), pr);
-                    }
-                    if let Some(check_summary) = summary.checks {
-                        checks.insert(branch, check_summary);
-                    }
-                }
-                if prs.is_empty() {
-                    self.pr_statuses.remove(&repo_root);
-                } else {
+            AppEvent::GithubStatus(repo_root, outcome) => {
+                let (prs, checks) = crate::github::merge_branch_outcome(
+                    self.pr_statuses.remove(&repo_root).unwrap_or_default(),
+                    self.check_statuses.remove(&repo_root).unwrap_or_default(),
+                    outcome,
+                );
+                if !prs.is_empty() {
                     self.pr_statuses.insert(repo_root.clone(), prs);
                 }
-                if checks.is_empty() {
-                    self.check_statuses.remove(&repo_root);
-                } else {
+                if !checks.is_empty() {
                     self.check_statuses.insert(repo_root, checks);
                 }
                 if !self.all_worktrees.is_empty() {
@@ -74,11 +65,8 @@ impl App {
                 self.apply_worktree_filters();
 
                 if needs_pr_fetch {
-                    if self.spawn_pr_status_fetch() {
-                        self.last_pr_fetch = std::time::Instant::now();
-                    } else {
-                        self.last_pr_fetch = std::time::Instant::now() - super::PR_FETCH_INTERVAL;
-                    }
+                    self.last_pr_fetch = None;
+                    self.maybe_spawn_pr_status_fetch();
                 }
             }
             AppEvent::WorktreeLog(path, log) => {
