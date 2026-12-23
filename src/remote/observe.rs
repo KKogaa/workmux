@@ -142,6 +142,15 @@ fn stopped(epoch: u64) -> bool {
     EPOCH.load(Ordering::Relaxed) != epoch
 }
 
+fn sleep_unless_stopped(duration: Duration, epoch: u64) -> bool {
+    let step = Duration::from_millis(200);
+    let steps = duration.as_millis().div_ceil(step.as_millis()) as u32;
+    (0..steps).all(|_| {
+        thread::sleep(step);
+        !stopped(epoch)
+    })
+}
+
 pub fn spawn(config: &Config, names: &[String]) {
     let mut started = started();
     let epoch = EPOCH.load(Ordering::Relaxed);
@@ -219,12 +228,8 @@ fn observe(spec: RemoteSpec, lock: Option<File>, epoch: u64) {
         if started.elapsed() >= super::attach::STABLE {
             attempt = 0;
         }
-        let retry_at = Instant::now() + super::attach::backoff(attempt);
-        while Instant::now() < retry_at {
-            if stopped(epoch) {
-                return;
-            }
-            thread::sleep(Duration::from_millis(200));
+        if !sleep_unless_stopped(super::attach::backoff(attempt), epoch) {
+            return;
         }
         attempt += 1;
     }

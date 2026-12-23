@@ -4,6 +4,7 @@ reaches the local attach pane, views and commands.
 A fake agent on the node reports through `workmux set-window-status`, as
 real agent hooks do, and is driven through a control file."""
 
+import fcntl
 import json
 import subprocess
 import sys
@@ -329,6 +330,43 @@ def test_send_reaches_a_remote_agent_the_config_picks(
         f"prompt was not pasted; input={received.read_bytes()!r}"
     )
     assert submitted.read_text() == prompt
+
+
+def test_sidebar_off_stops_the_daemon_observing(
+    mux_server: TmuxEnvironment,
+    workmux_exe_path: Path,
+    mux_repo_path: Path,
+    node: Node,
+    tmp_path: Path,
+):
+    env = mux_server
+    repo = mux_repo_path
+    exe = workmux_exe_path
+    # Unix sidebar sockets must fit macOS sockaddr_un, unlike pytest paths.
+    env.env["TMPDIR"] = "/tmp"
+    env.env.update(LOOPBACK)
+    for name, value in [("TMPDIR", "/tmp"), *LOOPBACK.items()]:
+        env.tmux(["set-environment", "-g", name, value])
+    setup_agent_project(repo, FakeAgent(tmp_path))
+    wm(env, exe, repo, "add ob --remote lo")
+    lock_path = observation_path(env).parent / "observer.v4.lock"
+
+    def observed() -> bool:
+        with lock_path.open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            return False
+
+    # The attach pane observes too; without it only the daemon can hold the lock.
+    env.tmux(["kill-window", "-t", get_window_name("ob")])
+    assert poll_until(lambda: not observed(), timeout=20)
+    for _ in range(2):
+        wm(env, exe, repo, "sidebar on")
+        assert poll_until(observed, timeout=20)
+        wm(env, exe, repo, "sidebar off")
+        assert poll_until(lambda: not observed(), timeout=20)
 
 
 def test_views_list_remote_agents_beside_local_ones(
