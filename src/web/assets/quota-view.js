@@ -16,7 +16,7 @@ const differingWindows = (reading, shown) =>
 const mergeReadings = (name, readings) => {
   const [shown, ...rest] = readings
     .filter((reading) => reading.windows.length)
-    .sort((a, b) => (a.age_minutes ?? 0) - (b.age_minutes ?? 0));
+    .sort((a, b) => (a.age_minutes ?? 0) - (b.age_minutes ?? 0) || b.last_decision_ms - a.last_decision_ms);
   if (!shown) return { name, windows: [], age_minutes: null, others: [] };
   const others = rest
     .map((reading) => ({ repo: reading.repo, age_minutes: reading.age_minutes, windows: differingWindows(reading, shown) }))
@@ -24,8 +24,15 @@ const mergeReadings = (name, readings) => {
   return { name, windows: shown.windows, age_minutes: shown.age_minutes, others };
 };
 
+const lastDecisionMs = ({ decisions }) => Math.max(0, ...decisions.map(({ time }) => Date.parse(time) || 0));
+
+const foremanReadings = (foreman) => {
+  const source = { repo: repoName(foreman.repo), last_decision_ms: lastDecisionMs(foreman) };
+  return (foreman.quota?.harnesses ?? []).map((harness) => ({ ...harness, ...source }));
+};
+
 export const aggregateQuota = (foremen) => {
-  const readings = foremen.flatMap(({ repo, quota }) => (quota?.harnesses ?? []).map((harness) => ({ ...harness, repo: repoName(repo) })));
+  const readings = foremen.flatMap(foremanReadings);
   const names = [...new Set(readings.map(({ name }) => name))];
   return names.map((name) => mergeReadings(name, readings.filter((reading) => reading.name === name)));
 };
@@ -76,10 +83,10 @@ const quotaHarness = (harness, container) => {
 
 const blockedForemen = (foremen) => foremen.filter((foreman) => foreman.quota?.all_over_cap);
 
-export const quotaWarning = (foremen) => {
+export const quotaWarning = (foremen, nowMs = Date.now()) => {
   const blocked = blockedForemen(foremen);
   if (!blocked.length) return null;
-  const resets = blocked.map(({ quota }) => quota.all_over_cap_until).filter(Boolean);
+  const resets = blocked.map(({ quota }) => quota.all_over_cap_until).filter((until) => Date.parse(until) > nowMs);
   const who = blocked.length === foremen.length ? "new work" : blocked.map(({ repo }) => repoName(repo)).join(", ");
   return {
     text: `Quota blocks ${who}`,
@@ -103,7 +110,7 @@ export const quotaBanner = (foremen, onOpen) => {
 const capNote = (windows) => {
   const unknown = windows.filter(({ cap_pct }) => cap_pct === null).length;
   if (!unknown) return null;
-  return line("p", "muted", unknown === windows.length ? "Caps unknown." : "No cap shown: cap unknown.");
+  return line("p", "muted", unknown === windows.length ? "Caps unknown." : "Some caps unknown.");
 };
 
 export const renderQuotaTab = (container, { foremen, error }) => {

@@ -3,15 +3,17 @@ import { aggregateQuota, quotaBadge, quotaBanner, quotaWarning } from '../src/we
 
 const RESET = '2026-01-05T10:00:00Z';
 const LATER = '2026-01-05T12:00:00Z';
+const BEFORE_RESET = Date.parse('2026-01-05T09:00:00Z');
+const AFTER_RESET = Date.parse('2026-01-05T11:00:00Z');
 
 const window = (used_pct: number, fields: object = {}) => ({ name: '5h', used_pct, cap_pct: null, resets_at: RESET, over_cap: false, ...fields });
 const harness = (windows: object[], age_minutes: number | null = null, name = 'claude') => ({ name, windows, age_minutes });
-const reads = (repo: string, ...harnesses: object[]) => ({ repo: `/src/${repo}`, quota: { harnesses, all_over_cap: false, all_over_cap_until: null } });
+const reads = (repo: string, ...harnesses: object[]) => ({ repo: `/src/${repo}`, decisions: [] as object[], quota: { harnesses, all_over_cap: false, all_over_cap_until: null } });
 const foreman = (repo: string, all_over_cap: boolean, all_over_cap_until: string | null = null) => ({
   repo: `/src/${repo}`,
   quota: { harnesses: [], all_over_cap, all_over_cap_until },
 });
-const unread = { repo: '/src/blog', quota: null };
+const unread = { repo: '/src/blog', decisions: [], quota: null };
 
 test('foremen that agree share one entry per harness', () => {
   const quota = aggregateQuota([reads('shop', harness([window(42)]), harness([window(10)], null, 'codex')), reads('docs', harness([window(42.4)])), unread]);
@@ -23,6 +25,13 @@ test('the freshest reading wins and older ones are kept as differences', () => {
   expect(claude.windows[0].used_pct).toBe(60);
   expect(claude.age_minutes).toBeNull();
   expect(claude.others.map(({ repo, age_minutes }) => [repo, age_minutes])).toEqual([['shop', 45]]);
+});
+
+test('without ages, the foreman that decided last wins', () => {
+  const paused = { ...reads('shop', harness([window(61)])), decisions: [{ time: '2026-01-04T08:00:00Z' }] };
+  const running = { ...reads('docs', harness([window(5)])), decisions: [{ time: '2026-01-05T08:00:00Z' }] };
+  expect(aggregateQuota([paused, running])[0].windows[0].used_pct).toBe(5);
+  expect(aggregateQuota([running, paused, reads('blog', harness([window(80)]))])[0].windows[0].used_pct).toBe(5);
 });
 
 test('only the windows that differ are listed', () => {
@@ -72,7 +81,9 @@ test('the warning names the blocked foremen unless all are blocked', () => {
   expect(quotaWarning([foreman('shop', true), foreman('docs', false), unread])?.text).toBe('Quota blocks shop');
 });
 
-test('the warning gives the earliest reset, if any is known', () => {
-  expect(quotaWarning([foreman('shop', true, LATER), foreman('docs', true, RESET)])?.until).toBe(RESET);
+test('the warning gives the earliest reset still ahead, if any is known', () => {
+  const blocked = [foreman('shop', true, LATER), foreman('docs', true, RESET)];
+  expect(quotaWarning(blocked, BEFORE_RESET)?.until).toBe(RESET);
+  expect(quotaWarning(blocked, AFTER_RESET)?.until).toBe(LATER);
   expect(quotaWarning([foreman('shop', true)])?.until).toBeNull();
 });
