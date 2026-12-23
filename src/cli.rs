@@ -946,6 +946,9 @@ enum Commands {
     /// Run a supervisor loop for this repository with a durable decision log
     Foreman(command::foreman::ForemanArgs),
 
+    #[command(about = "Read and update the local board store of a GitHub repository")]
+    Board(command::board::BoardArgs),
+
     /// Fail a pane over to another harness after its usage limit
     #[command(hide = true)]
     Failover(command::failover::FailoverArgs),
@@ -1678,6 +1681,7 @@ pub fn run() -> Result<()> {
         } => command::costs::run(by, window, json, foreman),
         Commands::Codemaxxing(args) => command::codemaxxing::run(args),
         Commands::Foreman(args) => command::foreman::run(args),
+        Commands::Board(args) => command::board::run(args),
         Commands::Failover(args) => command::failover::run(args),
         Commands::Repos(args) => command::repos::run(args),
         Commands::Config(args) => command::config::run(args),
