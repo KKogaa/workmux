@@ -206,22 +206,27 @@ button.nested.stale { opacity: 0.55; }
 /* Quota */
 
 .quota-banner {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
   width: 100%;
   margin-bottom: 0.75rem;
-  overflow: hidden;
+  padding: 0 0.75rem;
   border-color: var(--waiting);
   text-align: left;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.quota { margin-top: 0.5rem; overflow-wrap: anywhere; }
-.quota.all-over { border: 1px solid var(--waiting); border-radius: 8px; padding: 0.5rem; margin-bottom: 0.75rem; }
-.quota-harness { margin-top: 0.5rem; }
-.quota-harness > * { display: block; }
-.quota-skipped { color: var(--waiting); }
-.quota-bar { position: relative; height: 0.5rem; margin: 0.25rem 0; border-radius: 4px; background: #343949; overflow: hidden; }
+.quota-banner span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#quota { overflow-wrap: anywhere; }
+#quota p { margin: 0 0 0.75rem; }
+.quota-blocked { color: var(--waiting); }
+.quota-harness { margin-bottom: 1.25rem; }
+.quota-head, .quota-window { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: 0.5rem; }
+.quota-window { margin-top: 0.25rem; }
+.quota-harness summary { min-height: 44px; line-height: 44px; }
+.quota-bar { position: relative; flex-basis: 100%; height: 0.5rem; margin: 0.25rem 0; border-radius: 4px; background: #343949; overflow: hidden; }
 .quota-bar::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--used); background: var(--working); }
 .quota-window.over .quota-bar::before { background: var(--waiting); }
 .quota-bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: var(--cap, 100%); width: 2px; background: var(--text); }
