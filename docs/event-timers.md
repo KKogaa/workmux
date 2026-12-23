@@ -23,6 +23,7 @@ These timers stay by design even when the broker is healthy:
 | Dashboard preview capture | `src/command/dashboard/mod.rs` | `500ms` normal / `100ms` input mode | tmux pane terminal capture has no push event source. |
 | Dashboard spinner tick | `src/command/dashboard/mod.rs` | `250ms` | UI animation frame advance only (no I/O). |
 | Dashboard safety-net reconcile | `src/command/dashboard/events.rs` | `30s` | Slow reconciliation in case an event or external change was missed. |
+| Dashboard GitHub status fetch | `src/command/dashboard/app/background.rs` | `120s`, or `30s` while checks are pending | One batched request for all repositories. GitHub has no push event source, and `git-pr` events don't shorten the interval. A rate limit pauses requests for `1m`, doubling up to `15m`. |
 | Dashboard reconnect sleep slice | `src/command/dashboard/events.rs` | `50ms` (only while disconnected) | Keeps shutdown responsive during reconnect backoff. |
 | Dashboard usage probe wait | `src/command/dashboard/app/usage.rs` | `10ms` | Bounded subprocess exit wait inside a one-shot CLI usage probe. |
 | Foreman handover check | `src/command/foreman.rs` (`wait_for_loop`) | Bounded (`timeout / HANDOVER_POLLS`) | One-shot stop/handover check, not a serve loop. |
