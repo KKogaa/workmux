@@ -1,162 +1,207 @@
-import { formatElapsed, line, localTime, relativeTime, repoName, SOON, STAMP, statusLabel } from "./format.js";
+import { line, localTime, relativeTime, repoName, SOON, statusLabel } from "./format.js";
 
 const CONTROLS = {
-  pause: { label: "Pause", busy: "pausing", offered: (f) => f.state === "running" },
-  resume: { label: "Resume", busy: "resuming", offered: (f) => f.state === "paused" || (f.state === "running" && f.sleeping) },
-  stop: { label: "Stop", busy: "stopping", offered: (f) => f.state !== "stopped" },
+  pause: { label: "Pause", busy: "pausing" },
+  resume: { label: "Resume", busy: "resuming" },
+  stop: { label: "Stop", busy: "stopping" },
 };
 
-const foremanState = (foreman, ctx) => {
-  const pending = ctx.pending.get(foreman.loop_id);
-  if (pending) return CONTROLS[pending.action].busy;
+const ACTIONS = {
+  running: ["pause", "stop"],
+  sleeping: ["resume", "stop"],
+  paused: ["resume", "stop"],
+  dead: ["start", "stop"],
+  stopped: ["start"],
+  never_started: ["start"],
+  stopping: [],
+};
+
+const IMPLIED_WAITS = {
+  "the next cycle to look for work": "",
+  "the running items to finish": "",
+};
+
+export const foremanStatus = (foreman) => {
   if (foreman.state === "stopped") return foreman.loop_alive ? "stopping" : "stopped";
-  const current = foreman.state === "running" && foreman.sleeping ? "sleeping" : foreman.state;
-  return foreman.loop_alive ? current : "dead";
+  if (!foreman.loop_alive) return "dead";
+  return foreman.state === "running" && foreman.sleeping ? "sleeping" : foreman.state;
 };
 
-const itemList = (label, names) =>
-  line("span", "muted", `${label}: ${names.join(", ") || "none"}`);
-
-const controlButton = (loopId, action, ctx) => {
-  const button = line("button", "", CONTROLS[action].label);
-  button.type = "button";
-  button.disabled = ctx.pending.has(loopId);
-  button.addEventListener("click", () => ctx.controlForeman(loopId, action));
-  return button;
+export const mergeForemanEntries = (foremen, rows) => {
+  const shown = new Set(foremen.map((foreman) => foreman.repo));
+  return [
+    ...foremen.map((foreman) => ({ repo: foreman.repo, status: foremanStatus(foreman), foreman })),
+    ...rows
+      .filter((row) => !shown.has(row.repo))
+      .map((row) => ({ repo: row.repo, status: row.state, isOrphan: row.orchestrator_without_foreman })),
+  ];
 };
 
-const controlRow = (foreman, ctx) => {
-  const row = line("div", "controls", "");
-  const offered = Object.keys(CONTROLS).filter((action) => CONTROLS[action].offered(foreman));
-  row.append(...offered.map((action) => controlButton(foreman.loop_id, action, ctx)));
-  return row;
-};
+export const countsLabel = ({ items, parked }) =>
+  [[items.length, "in progress"], [parked.length, "parked"]]
+    .filter(([count]) => count > 0)
+    .map(([count, name]) => `${count} ${name}`)
+    .join(" · ");
+
+const capitalised = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
 const inLocalTime = (words) =>
   words.text.replace("{time}", words.until ? localTime(words.until, SOON) : "later");
 
-const wasOpen = (container, selector) => Boolean(container.querySelector(selector)?.open);
+const QUOTA_READINGS_OR_OUTCOMES = /(: \S+ \(|; ).*(?= until \{time\}$)/;
 
-const decisionLine = (loopId, ctx) => (d) => {
-  const entry = document.createElement("details");
-  entry.dataset.decision = `${loopId}|${d.time}|${d.action}|${d.item ?? ""}`;
-  entry.open = wasOpen(ctx.container, `details[data-decision="${entry.dataset.decision}"]`);
-  entry.append(
-    line("summary", "muted", `${localTime(d.time, STAMP)} · ${d.label} · ${inLocalTime(d)}`),
-    line("span", "muted", `cycle ${d.cycle} · ${d.action} · ${d.reason}`),
-    ...d.skipped.map((text) => line("span", "muted", text)),
-  );
-  return entry;
+const activeReason = ({ next, waiting_on, until }) => {
+  const headline = waiting_on.replace(QUOTA_READINGS_OR_OUTCOMES, "");
+  const wait = IMPLIED_WAITS[waiting_on] ?? inLocalTime({ text: headline, until });
+  if (!wait) return next ? `Next: ${next}` : "";
+  return /^(a|the|new) /.test(wait) ? `Waiting for ${wait}` : capitalised(wait);
 };
 
-const decisionLog = (foreman, ctx) => {
-  const log = document.createElement("details");
-  log.dataset.loop = foreman.loop_id;
-  log.open = wasOpen(ctx.container, `details[data-loop="${foreman.loop_id}"]`);
-  log.append(
-    line("summary", "muted", "Decisions"),
-    ...foreman.decisions.toReversed().map(decisionLine(foreman.loop_id, ctx)),
-  );
-  return log;
+export const waitReason = (foreman) => {
+  const status = foremanStatus(foreman);
+  if (status === "paused") return capitalised(foreman.summary.waiting_on.match(/\((?!paused by user\))(.*)\)$/)?.[1] ?? "");
+  const isSaidByQuotaBanner = status === "sleeping" && foreman.quota?.all_over_cap;
+  if (isSaidByQuotaBanner) return "";
+  return status === "running" || status === "sleeping" ? activeReason(foreman.summary) : "";
 };
 
-const plainWords = (foreman) => {
-  const now = foreman.items.map((item) => `#${item.item.split("#").pop()} ${item.title ?? ""}`.trim());
-  const rows = [["Now", now.join("; ") || "nothing running"]];
-  if (foreman.summary.next) rows.push(["Next", foreman.summary.next]);
-  rows.push(["Waiting on", inLocalTime({ text: foreman.summary.waiting_on, until: foreman.summary.until })]);
-  return rows.map(([name, text]) => line("span", "plain", `${name}: ${text}`));
+export const prStatus = (pr) => {
+  if (pr.state !== "open") {
+    const endedAt = pr.state === "merged" ? pr.merged_at : pr.closed_at;
+    return endedAt ? `${pr.state} ${relativeTime(endedAt)}` : pr.state;
+  }
+  const { passing, failing, running, first_failing } = pr.checks;
+  const checks = [
+    failing && `${failing} failing${first_failing ? `: ${first_failing}` : ""}`,
+    running && `${running} running`,
+  ].filter(Boolean);
+  return [
+    pr.is_draft && "draft",
+    pr.review_decision?.toLowerCase().replaceAll("_", " "),
+    ...(checks.length || !passing ? checks : ["checks pass"]),
+  ].filter(Boolean).join(" · ");
+};
+
+const actionButton = (label, isDisabled, onClick) => {
+  const button = line("button", "", label);
+  button.type = "button";
+  button.disabled = isDisabled;
+  button.addEventListener("click", onClick);
+  return button;
+};
+
+const entryButton = ({ repo, foreman }, ctx) => (action) =>
+  action === "start"
+    ? actionButton("Start", false, () => ctx.startForeman(repo))
+    : actionButton(CONTROLS[action].label, ctx.pending.has(foreman.loop_id), () => ctx.controlForeman(foreman.loop_id, action));
+
+const entryHead = (entry, ctx) => {
+  const pending = ctx.pending.get(entry.foreman?.loop_id);
+  const status = pending ? CONTROLS[pending.action].busy : entry.status.replace("_", " ");
+  const name = line("div", "name", "");
+  name.append(
+    line("strong", "", repoName(entry.repo)),
+    line("span", "state", entry.isOrphan ? "orchestrator without foreman" : status),
+  );
+  const head = line("div", "head", "");
+  head.append(name, ...ACTIONS[entry.status].map(entryButton(entry, ctx)));
+  return head;
+};
+
+const fold = (key, label, children, ctx) => {
+  const details = document.createElement("details");
+  details.dataset.key = key;
+  details.open = ctx.openFolds.has(key);
+  details.append(line("summary", "muted", label), ...children);
+  return details;
+};
+
+const externalLink = (text, url) => {
+  const link = line("a", "", text);
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
 };
 
 const nestedRow = (role, agent, ctx) => {
   const button = line("button", `nested ${agent.status}${agent.stale ? " stale" : ""}`, "");
   button.type = "button";
   button.append(
-    line("strong", "", `${role} · ${agent.worktree}`),
+    line("span", "who", `${role} · ${agent.worktree}`),
     line("span", "muted", statusLabel(agent, ctx.listAt)),
   );
   button.addEventListener("click", () => ctx.openAgent(agent));
   return button;
 };
 
-const sinceStart = (startedAt) => {
-  const secs = Math.floor((Date.now() - Date.parse(startedAt)) / 1000);
-  return Number.isFinite(secs) ? `in flight ${formatElapsed(Math.max(secs, 0))}` : "";
-};
-
-const prTime = (pr) => {
-  const iso = pr.state === "merged" ? pr.merged_at : pr.closed_at;
-  return iso ? ` ${localTime(iso, STAMP)}` : "";
-};
-
 const prLine = (pr) => {
-  if (!pr) return line("span", "muted pr", "no PR yet");
   const isFailing = pr.state === "open" && pr.checks.failing > 0;
-  const row = line("span", `pr${isFailing ? " failing" : ""}`, "");
-  const link = line("a", "", `#${pr.number}`);
-  link.href = pr.url;
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  if (pr.state === "merged" || pr.state === "closed") {
-    row.append("PR ", link, ` ${pr.state}${prTime(pr)}`);
-    return row;
-  }
-  const parts = [pr.is_draft ? "draft" : "ready"];
-  if (pr.review_decision) parts.push(pr.review_decision.toLowerCase().replaceAll("_", " "));
-  const { passing, failing, running } = pr.checks;
-  const counts = [];
-  if (passing) counts.push(`${passing} passing`);
-  if (failing) counts.push(`${failing} failing`);
-  if (running) counts.push(`${running} running`);
-  parts.push(counts.length ? counts.join(" · ") : "no checks");
-  if (isFailing && pr.checks.first_failing) parts.push(`failing: ${pr.checks.first_failing}`);
-  row.append("PR ", link, ` · ${parts.join(" · ")}`);
+  const row = line("span", `pr${isFailing ? " failing" : ""}`, "PR ");
+  const status = prStatus(pr);
+  row.append(externalLink(`#${pr.number}`, pr.url), status && ` · ${status}`);
   return row;
 };
 
 const itemRow = (ctx) => (item) => {
   const named = (pane) => ctx.agents.find((agent) => agent.pane_id === pane);
-  const row = line("div", "item", "");
-  const issue = item.item.split("#").pop();
   const heading = line("strong", "", "");
-  if (item.url) {
-    const link = line("a", "", `#${issue}`);
-    link.href = item.url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    heading.append(link, ` ${item.title ?? ""}`);
-  } else {
-    heading.textContent = `${item.item} ${item.title ?? ""}`;
-  }
-  row.append(heading, line("span", "muted", sinceStart(item.started_at)), prLine(item.pr));
+  heading.append(
+    item.url ? externalLink(`#${item.item.split("#").pop()}`, item.url) : item.item,
+    ` ${item.title ?? ""}`,
+  );
+  const row = line("div", "item", "");
+  row.append(heading, line("span", "muted", `started ${relativeTime(item.started_at)}`));
+  if (item.pr) row.append(prLine(item.pr));
   const orchestrator = named(item.orchestrator);
   if (orchestrator) row.append(nestedRow("orchestrator", orchestrator, ctx));
   row.append(...item.workers.map(named).filter(Boolean).map((agent) => nestedRow("worker", agent, ctx)));
   return row;
 };
 
-const foremanCard = (ctx) => (foreman) => {
-  const box = line("div", `card foreman ${foreman.state}`, "");
-  const window = foreman.window ? `window ${foreman.window.name}` : "no window";
-  box.append(
-    line("strong", "", `Foreman ${repoName(foreman.repo)}: ${foremanState(foreman, ctx)}`),
-    line("span", "muted", `cycle ${foreman.cycle} · ${window}`),
+const itemsFold = (foreman, ctx) =>
+  fold(`${foreman.loop_id}|items`, countsLabel(foreman), [
     ...foreman.items.map(itemRow(ctx)),
-    ...(foreman.items.length ? [] : [itemList("In flight", [])]),
-    itemList("Parked", foreman.parked),
-    ...plainWords(foreman),
-    controlRow(foreman, ctx),
-    decisionLog(foreman, ctx),
+    ...(foreman.parked.length ? [line("span", "muted", `Parked: ${foreman.parked.map((item) => `#${item.split("#").pop()}`).join(", ")}`)] : []),
+  ], ctx);
+
+const REASON_MISSING_FROM_TEXT = ["failed", "merged"];
+
+const decisionFold = (loopId, ctx) => (decision) => {
+  const reason = REASON_MISSING_FROM_TEXT.includes(decision.action) ? ` · ${decision.reason}` : "";
+  return fold(
+    `${loopId}|${decision.time}|${decision.action}|${decision.item ?? ""}`,
+    `${relativeTime(decision.time)} · ${inLocalTime(decision)}`,
+    [`cycle ${decision.cycle}${reason}`, ...decision.skipped].map((words) => line("span", "muted", words)),
+    ctx,
   );
-  return box;
 };
 
-const foremanRow = (row) => {
-  const parts = [row.state.replace("_", " "), `window ${row.window_live ? "live" : "none"}`];
-  if (row.cycle !== null) parts.push(`cycle ${row.cycle}`);
-  if (row.last_decision) parts.push(`last ${row.last_decision.action} ${relativeTime(row.last_decision.time)}`);
-  if (row.orchestrator_without_foreman) parts.push("orchestrator without foreman");
-  return line("p", `foreman-row ${row.state}`, `${repoName(row.repo)}: ${parts.join(" · ")}`);
+const detailsFold = (foreman, ctx) => {
+  const facts = [
+    foreman.repo,
+    foreman.objective,
+    [`cycle ${foreman.cycle}`, foreman.window && `window ${foreman.window.name}`].filter(Boolean).join(" · "),
+  ];
+  return fold(`${foreman.loop_id}|details`, "Details", [
+    ...facts.map((text) => line("span", "muted", text)),
+    ...foreman.decisions.toReversed().map(decisionFold(foreman.loop_id, ctx)),
+  ], ctx);
+};
+
+const foremanBody = (foreman, ctx) => {
+  const reason = ctx.pending.has(foreman.loop_id) ? "" : waitReason(foreman);
+  return [
+    ...(reason ? [line("span", "wait", reason)] : []),
+    ...(countsLabel(foreman) ? [itemsFold(foreman, ctx)] : []),
+    detailsFold(foreman, ctx),
+  ];
+};
+
+const entryCard = (ctx) => (entry) => {
+  const box = line("div", `card foreman ${entry.status}`, "");
+  box.append(entryHead(entry, ctx), ...(entry.foreman ? foremanBody(entry.foreman, ctx) : []));
+  return box;
 };
 
 const needsAttention = (foreman) =>
@@ -171,11 +216,11 @@ export const foremenBadge = (foremen, rows) => {
 };
 
 export const renderForemenTab = (container, ctx) => {
-  const view = { ...ctx, container };
-  const nodes = [
-    ...ctx.rows.map(foremanRow),
-    ...ctx.foremen.map(foremanCard(view)),
+  const openFolds = new Set([...container.querySelectorAll("details[open]")].map((details) => details.dataset.key));
+  const entries = mergeForemanEntries(ctx.foremen, ctx.rows);
+  container.replaceChildren(
+    ...entries.map(entryCard({ ...ctx, openFolds })),
+    ...(entries.length ? [] : [line("p", "muted", "No foremen yet.")]),
     ...ctx.warnings.map((text) => line("p", "muted", text)),
-  ];
-  container.replaceChildren(...nodes);
+  );
 };

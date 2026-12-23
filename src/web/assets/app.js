@@ -110,7 +110,7 @@ const renderList = () => {
   const { foremen, foremanRows: rows, foremanWarnings: warnings, listAt, pending } = state;
   const agents = state.list?.agents ?? [];
   renderAgentsTab($("agents"), { agents, listAt, openAgent });
-  renderForemenTab($("foremen"), { foremen, rows, warnings, agents, listAt, pending, controlForeman, openAgent });
+  renderForemenTab($("foremen"), { foremen, rows, warnings, agents, listAt, pending, controlForeman, startForeman: openForemanStart, openAgent });
   renderQuotaTab($("quota"), { foremen, error: state.foremanError });
   $("quota-banner").replaceChildren(...[quotaBanner(foremen, () => openTab("quota"))].filter(Boolean));
   setBadge("foremen", foremenBadge(foremen, rows));
@@ -646,7 +646,7 @@ const chooseForemanPlace = (place) => {
   showForemanStep("details");
 };
 
-const openForemanStart = async () => {
+const openForemanStart = async (repo) => {
   showForemanStep("place");
   $("fs-places").replaceChildren();
   $("foreman-start").showModal();
@@ -675,6 +675,8 @@ const openForemanStart = async () => {
       return button;
     }),
   );
+  const wanted = foremanStart.places.find((place) => place.dir === repo);
+  if (wanted) chooseForemanPlace(wanted);
 };
 
 async function startForeman() {
@@ -707,7 +709,7 @@ async function startForeman() {
   }
 }
 
-$("new-foreman").addEventListener("click", openForemanStart);
+$("new-foreman").addEventListener("click", () => openForemanStart());
 $("fs-cancel").addEventListener("click", () => $("foreman-start").close());
 $("fs-back").addEventListener("click", () =>
   showForemanStep(foremanStart.step === "confirm" ? "details" : "place"));

@@ -15,6 +15,8 @@ if (!chromePath) throw new Error('Chrome not found: set CHROME to its path');
 
 const VIEWPORT = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
 
+const OPEN_FOLDS = "document.querySelectorAll('details').forEach((fold) => { fold.open = true; })";
+
 const audit = (view: string) => `(() => {
   const shown = [...document.querySelectorAll('button')].filter((button) => button.checkVisibility());
   const main = document.querySelector('main');
@@ -117,6 +119,7 @@ const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (type
     });
     await page('Runtime.evaluate', { expression: `location.hash = '${shot.hash}'` });
     const layout = await load(shot.hash.startsWith('#agent=') ? 'detail' : 'list');
+    if (shot.isOpen) await page('Runtime.evaluate', { expression: OPEN_FOLDS });
     const { data } = await page('Page.captureScreenshot', { format: 'png' });
     await Bun.write(join(outDir, `${shot.name}.png`), Buffer.from(data, 'base64'));
     const problems = [
