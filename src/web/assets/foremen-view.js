@@ -48,15 +48,20 @@ const capitalised = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const inLocalTime = (words) =>
   words.text.replace("{time}", words.until ? localTime(words.until, SOON) : "later");
 
+const QUOTA_READINGS_OR_OUTCOMES = /(: \S+ \(|; ).*(?= until \{time\}$)/;
+
 const activeReason = ({ next, waiting_on, until }) => {
-  const wait = IMPLIED_WAITS[waiting_on] ?? inLocalTime({ text: waiting_on, until });
+  const headline = waiting_on.replace(QUOTA_READINGS_OR_OUTCOMES, "");
+  const wait = IMPLIED_WAITS[waiting_on] ?? inLocalTime({ text: headline, until });
   if (!wait) return next ? `Next: ${next}` : "";
   return /^(a|the|new) /.test(wait) ? `Waiting for ${wait}` : capitalised(wait);
 };
 
 export const waitReason = (foreman) => {
   const status = foremanStatus(foreman);
-  if (status === "paused") return capitalised(foreman.summary.waiting_on.match(/\((.*)\)$/)?.[1] ?? "");
+  if (status === "paused") return capitalised(foreman.summary.waiting_on.match(/\((?!paused by user\))(.*)\)$/)?.[1] ?? "");
+  const isSaidByQuotaBanner = status === "sleeping" && foreman.quota?.all_over_cap;
+  if (isSaidByQuotaBanner) return "";
   return status === "running" || status === "sleeping" ? activeReason(foreman.summary) : "";
 };
 
@@ -157,15 +162,16 @@ const itemRow = (ctx) => (item) => {
 const itemsFold = (foreman, ctx) =>
   fold(`${foreman.loop_id}|items`, countsLabel(foreman), [
     ...foreman.items.map(itemRow(ctx)),
-    ...(foreman.parked.length ? [line("span", "muted", `Parked: ${foreman.parked.join(", ")}`)] : []),
+    ...(foreman.parked.length ? [line("span", "muted", `Parked: ${foreman.parked.map((item) => `#${item.split("#").pop()}`).join(", ")}`)] : []),
   ], ctx);
 
+const REASON_MISSING_FROM_TEXT = ["failed", "merged"];
+
 const decisionFold = (loopId, ctx) => (decision) => {
-  const text = inLocalTime(decision);
-  const reason = text.includes(decision.reason) ? "" : ` · ${decision.reason}`;
+  const reason = REASON_MISSING_FROM_TEXT.includes(decision.action) ? ` · ${decision.reason}` : "";
   return fold(
     `${loopId}|${decision.time}|${decision.action}|${decision.item ?? ""}`,
-    `${relativeTime(decision.time)} · ${text}`,
+    `${relativeTime(decision.time)} · ${inLocalTime(decision)}`,
     [`cycle ${decision.cycle}${reason}`, ...decision.skipped].map((words) => line("span", "muted", words)),
     ctx,
   );

@@ -140,15 +140,33 @@ const fourRows = [
 
 const waiting = (waiting_on: string, next: string | null = null, until: string | null = null) => ({ next, waiting_on, until });
 
+const UNAVAILABLE =
+  'All harnesses unavailable: agy:gemini (5h +44/30); claude-code (weekly 60/60); agy:claude (weekly 90/85); copilot (quota unknown (no 5h or weekly reading)); opencode (5h +56/30)';
+
+const asleep = {
+  sleeping: true,
+  decisions: [{
+    ...decision(1),
+    action: 'pause_until',
+    item: null,
+    reason: `until ${at(3 * HOUR)}: ${UNAVAILABLE}`,
+    label: 'paused until later',
+    text: `Paused until {time}: ${UNAVAILABLE}`,
+    until: at(3 * HOUR),
+  }],
+  summary: waiting(`${UNAVAILABLE} until {time}`, null, at(3 * HOUR)),
+};
+
 const foremenInEveryState = [
   foreman('shop', {
     items: [item(1, '%1', ['%3'], pr), item(2, null, [])],
     parked: ['acme/shop#7'],
     summary: waiting('a free slot (2 of 2 in use); next is #8 on claude opus', '#8 on claude opus'),
   }),
-  foreman('api', { sleeping: true, summary: waiting('usage limit until {time}', null, at(3 * HOUR)) }),
+  foreman('api', asleep),
   foreman('blog', { state: 'paused', summary: waiting('you to resume (the circuit breaker tripped after repeated failures)') }),
   foreman('mail', { loop_alive: false }),
+  foreman('wiki', { state: 'paused', summary: waiting('you to resume (paused by user)') }),
   foreman('docs', { state: 'stopped', loop_alive: false, window: null, decisions: [], summary: waiting('you to start it again') }),
 ];
 
@@ -207,7 +225,7 @@ export type Scenario = ReturnType<typeof scenario>;
 
 export const scenarios: Record<string, () => Scenario> = {
   default: () => scenario(),
-  'quota-blocked': () => scenario({ foremen: threeForemen.map((entry) => ({ ...entry, quota: quota({ blocked: true }) })) }),
+  'quota-blocked': () => scenario({ foremen: threeForemen.map((entry) => ({ ...entry, ...(entry.state === 'running' ? asleep : {}), quota: quota({ blocked: true }) })) }),
   'quota-stale-divergent': () =>
     scenario({ foremen: threeForemen.map((entry, index) => ({ ...entry, quota: quota({ used: 30 + index * 15, age: 45 * index }) })) }),
   empty: () => scenario({ agents: [], foremen: [], rows: [] }),
@@ -238,5 +256,4 @@ export const shots: { name: string; scenario: string; hash: string; isOpen?: boo
   { name: 'agent-worker-compacted', scenario: 'agent-worker-compacted', hash: '#agent=%251' },
   { name: 'agent-dialog', scenario: 'agent-dialog', hash: '#agent=%251' },
   { name: 'default-foremen-open', scenario: 'default', hash: '#tab=foremen', isOpen: true },
-  { name: 'foremen-states', scenario: 'foremen-states', hash: '#tab=foremen' },
-];
+  { name: 'foremen-states', scenario: 'foremen-states', hash: '#tab=foremen' },];
