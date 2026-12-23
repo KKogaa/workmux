@@ -95,7 +95,8 @@ const ORIGINS = [
   { kind: "compaction", pattern: /Your REPL VM state was kept across this compaction/ },
   { kind: "prompt", pattern: new RegExp(`^${PASTE}This session is a dotagents software-factory worker`) },
   { kind: "prompt", pattern: new RegExp(`^${PASTE}Load the fleet skill and act as `) },
-  { kind: "prompt", pattern: /^Autonomy: \w+\nItem: / },
+  { kind: "prompt", pattern: new RegExp(`^${PASTE}Autonomy: \\w+\\nItem: `) },
+  { kind: "tool", pattern: /^<task-notification>/ },
 ];
 const TASK_HEADING = /^## Task$/m;
 const TASK_PROMPT_CHARS = 600;
@@ -113,8 +114,8 @@ export const classifyMessage = (message, isFirst = false) => {
   return text.trim() === "Poll" ? "tool" : "assistant";
 };
 
-export const shouldShowYesNo = (detail) =>
-  Boolean(detail.dialog) || detail.status === "waiting" || detail.status === "check";
+export const shouldShowYesNo = (detail, lastKind = null) =>
+  Boolean(detail.dialog) || (lastKind !== "question" && (detail.status === "waiting" || detail.status === "check"));
 
 const QUESTION = /"question": ("(?:[^"\\]|\\.)*")/g;
 
@@ -122,7 +123,7 @@ const parseQuestions = (json) => {
   try {
     return JSON.parse(json).questions ?? [];
   } catch {
-    return [...json.matchAll(QUESTION)].map(([, question]) => ({ question: JSON.parse(question), options: [] }));
+    return [...json.matchAll(QUESTION)].map(([, question]) => ({ question: JSON.parse(question), options: [{ label: "Open Raw to see the options" }] }));
   }
 };
 
@@ -147,7 +148,7 @@ const toolBubble = (message) => {
   const result = message.role === "user";
   const body = result ? message.text : rest.join("\n");
   const summary = document.createElement("summary");
-  summary.append(line("strong", "", result ? `${message.tool} result` : message.tool));
+  summary.append(line("strong", "", result ? `${message.tool ?? "Task"} result` : message.tool));
   summary.append(line("span", "muted", ` ${first || (result ? "(empty)" : "")}`));
   const details = document.createElement("details");
   details.className = `tool ${result ? "result" : "call"}`;
@@ -211,7 +212,7 @@ export const createAgentDetail = (onRawChange) => {
     showDetails: false,
     showTools: false,
     showKeys: false,
-    chat: { pane: null, count: 0, tools: 0, firstUser: null, list: null, tail: null, tailKey: null },
+    chat: { pane: null, count: 0, tools: 0, firstUser: null, lastKind: null, list: null, tail: null, tailKey: null },
   };
 
   const facts = line("dl", "", "");
@@ -279,6 +280,7 @@ export const createAgentDetail = (onRawChange) => {
     chat.count = 0;
     chat.tools = 0;
     chat.firstUser = null;
+    chat.lastKind = null;
     chat.tailKey = null;
     chat.list = line("div", "chat", "");
     chat.tail = line("div", "chat-tail", "");
@@ -297,6 +299,7 @@ export const createAgentDetail = (onRawChange) => {
     const toolCount = kinds.filter((kind) => kind === "tool").length;
     chat.list.append(...fresh.map((message, index) => BUBBLES[kinds[index]](message)));
     chat.tools += toolCount;
+    chat.lastKind = kinds.at(-1) ?? chat.lastKind;
     showTools();
     chat.count = Number(conversation.cursor) || chat.count;
     const tailKey = detail.status;
@@ -358,7 +361,8 @@ export const createAgentDetail = (onRawChange) => {
       else renderOutput(detail.output);
       renderDialog(detail.dialog);
       renderFacts(agent);
-      view.asking = shouldShowYesNo(detail);
+      view.asking = shouldShowYesNo(detail, isChat ? view.chat.lastKind : null);
+      view.chat.list?.classList.toggle("unread-question", view.asking && !detail.dialog);
       showKeys();
     },
   };

@@ -9,6 +9,8 @@ test.each([
   ['This session is a dotagents software-factory worker in its own worktree.', 'prompt'],
   ['<pasted_content id="1a2b">\nLoad the fleet skill and act as the orchestrator.', 'prompt'],
   ['Autonomy: codemaxxing\nItem: acme/shop#7 "Coupons"', 'prompt'],
+  ['<pasted_content id="1a2b">\nAutonomy: codemaxxing\nItem: acme/shop#7', 'prompt'],
+  ['<task-notification>\n<status>completed</status>', 'tool'],
   ['This session is being continued from a previous conversation that ran out of context.', 'compaction'],
   ['Summary\n\nYour REPL VM state was kept across this compaction.', 'compaction'],
   ['approved, go ahead', 'human'],
@@ -38,7 +40,7 @@ test('a question lists its options, and survives a cut-off call', () => {
   const json = JSON.stringify({ questions: [{ question: 'Which "one"?', options: [{ label: 'A' }, { label: 'B' }] }] }, null, 2);
   const ask = (text: string) => questionText(message('assistant', 'tool', `\n${text}`, 'AskUserQuestion'));
   expect(ask(json)).toBe('**Which "one"?**\n- A\n- B');
-  expect(ask(`${json.slice(0, -12)}…`)).toBe('**Which "one"?**');
+  expect(ask(`${json.slice(0, -12)}…`)).toBe('**Which "one"?**\n- Open Raw to see the options');
   expect(ask('{}')).toContain('Open Raw');
 });
 
@@ -49,6 +51,8 @@ test('yes and no show only while the agent is asking', () => {
   expect(shouldShowYesNo({ status: 'working', dialog })).toBe(true);
   expect(shouldShowYesNo({ status: 'waiting', dialog: null })).toBe(true);
   expect(shouldShowYesNo({ status: 'check', dialog: null })).toBe(true);
+  expect(shouldShowYesNo({ status: 'waiting', dialog: null }, 'question')).toBe(false);
+  expect(shouldShowYesNo({ status: 'waiting', dialog }, 'question')).toBe(true);
 });
 
 test('details leave out empty facts and name the harness once', () => {

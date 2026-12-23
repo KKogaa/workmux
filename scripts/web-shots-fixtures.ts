@@ -184,6 +184,12 @@ const question = {
 
 const askingMessages = [...compactedMessages, message(9, 'assistant', 'tool', `\n${JSON.stringify(question, null, 2)}`, 'AskUserQuestion')];
 
+const approvalMessages = [
+  ...compactedMessages,
+  message(9, 'user', 'text', '<task-notification>\n<status>completed</status>\n<result>Coupon tests pass.</result>\n</task-notification>'),
+  message(10, 'assistant', 'tool', '\n{\n  "plan": "Add a stacking rule"\n}', 'ExitPlanMode'),
+];
+
 const dialog = { question: 'Do you want to proceed?', detail: ['Bash command', 'touch probe-file.txt'], yes_key: '1' };
 
 const output = (fields: object = {}) => ({
@@ -222,6 +228,7 @@ export const scenarios: Record<string, () => Scenario> = {
   'agent-worker-compacted': () => scenario(),
   'agent-dialog': () => scenario({ output: output({ status: 'waiting', waiting_reason: 'permission', dialog }) }),
   'agent-question': () => scenario({ output: output({ status: 'waiting' }), messages: askingMessages }),
+  'agent-approval': () => scenario({ output: output({ status: 'waiting' }), messages: approvalMessages }),
 };
 
 type Shot = { name: string; scenario: string; hash: string; tap?: string[] };
@@ -242,6 +249,7 @@ export const shots: Shot[] = [
   { name: 'agent-worker-compacted', scenario: 'agent-worker-compacted', hash: '#agent=%251' },
   { name: 'agent-dialog', scenario: 'agent-dialog', hash: '#agent=%251' },
   { name: 'agent-question', scenario: 'agent-question', hash: '#agent=%251' },
+  { name: 'agent-approval', scenario: 'agent-approval', hash: '#agent=%251' },
   { name: 'agent-expanded', scenario: 'agent-worker-compacted', hash: '#agent=%251', tap: ['details', 'tools', 'keys-toggle'] },
   { name: 'agent-long-names', scenario: 'many-and-long', hash: '#agent=%2513', tap: ['details'] },
 ];

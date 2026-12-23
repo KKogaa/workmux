@@ -288,6 +288,7 @@ button.nested strong, button.nested span { display: block; }
 .collapsed-msg { align-self: stretch; color: var(--muted); font-size: 0.85rem; }
 .collapsed-msg summary, .tool summary { line-height: 44px; }
 .chat:not(.show-tools) .tool { display: none; }
+.chat.unread-question > .tool.call:last-child { display: block; }
 .tool { align-self: stretch; font-size: 0.85rem; color: var(--muted); }
 .tool summary { cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool summary.flat { cursor: default; list-style: none; }
