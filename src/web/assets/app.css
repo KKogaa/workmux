@@ -155,9 +155,9 @@ h1 {
 .card.agent { padding: 0.5rem 0.75rem; }
 .agent-group h2 { margin: 0 0 0.25rem; font-weight: 600; }
 .agent-group summary { min-height: 44px; line-height: 44px; font-weight: 600; cursor: pointer; }
-.card .agent-head { display: flex; align-items: baseline; gap: 0.75rem; }
-.agent-head .muted { flex: none; }
-.agent-name { flex: 1; min-width: 0; }
+.card .agent-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.75rem; }
+.agent-head .muted { flex: none; max-width: 100%; }
+.agent-name { flex: 1 1 50%; min-width: 0; }
 .card .agent-name { display: flex; gap: 0.3rem; }
 .card .agent-name span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
