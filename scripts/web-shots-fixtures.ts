@@ -102,7 +102,7 @@ const foreman = (name: string, fields: object = {}) => ({
   in_flight: [],
   items: [],
   parked: [],
-  decisions: [decision(1), decision(2)],
+  decisions: [decision(2), decision(1)],
   summary: { next: null, waiting_on: 'the next cycle to look for work', until: null },
   quota: quota(),
   ...fields,
@@ -136,6 +136,20 @@ const fourRows = [
   row('blog', 'paused'),
   row('docs', 'stopped'),
   row('site', 'never_started', { cycle: null, last_decision: null, orchestrator_without_foreman: true }),
+];
+
+const waiting = (waiting_on: string, next: string | null = null, until: string | null = null) => ({ next, waiting_on, until });
+
+const foremenInEveryState = [
+  foreman('shop', {
+    items: [item(1, '%1', ['%3'], pr), item(2, null, [])],
+    parked: ['acme/shop#7'],
+    summary: waiting('a free slot (2 of 2 in use); next is #8 on claude opus', '#8 on claude opus'),
+  }),
+  foreman('api', { sleeping: true, summary: waiting('usage limit until {time}', null, at(3 * HOUR)) }),
+  foreman('blog', { state: 'paused', summary: waiting('you to resume (the circuit breaker tripped after repeated failures)') }),
+  foreman('mail', { loop_alive: false }),
+  foreman('docs', { state: 'stopped', loop_alive: false, window: null, decisions: [], summary: waiting('you to start it again') }),
 ];
 
 const LONG = 'migrate-every-customer-notification-template-to-the-new-rendering-pipeline';
@@ -205,9 +219,10 @@ export const scenarios: Record<string, () => Scenario> = {
     }),
   'agent-worker-compacted': () => scenario(),
   'agent-dialog': () => scenario({ output: output({ status: 'waiting', waiting_reason: 'permission', dialog }) }),
+  'foremen-states': () => scenario({ foremen: foremenInEveryState, rows: [] }),
 };
 
-export const shots = [
+export const shots: { name: string; scenario: string; hash: string; isOpen?: boolean }[] = [
   { name: 'default-agents', scenario: 'default', hash: '#tab=agents' },
   { name: 'default-foremen', scenario: 'default', hash: '#tab=foremen' },
   { name: 'default-quota', scenario: 'default', hash: '#tab=quota' },
@@ -222,4 +237,6 @@ export const shots = [
   { name: 'many-and-long-foremen', scenario: 'many-and-long', hash: '#tab=foremen' },
   { name: 'agent-worker-compacted', scenario: 'agent-worker-compacted', hash: '#agent=%251' },
   { name: 'agent-dialog', scenario: 'agent-dialog', hash: '#agent=%251' },
+  { name: 'default-foremen-open', scenario: 'default', hash: '#tab=foremen', isOpen: true },
+  { name: 'foremen-states', scenario: 'foremen-states', hash: '#tab=foremen' },
 ];
