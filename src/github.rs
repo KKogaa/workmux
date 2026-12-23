@@ -716,7 +716,19 @@ struct RepoContext {
 }
 
 type ResolvedRepoContext = (String, String, String);
-static REPO_CONTEXT_CACHE: OnceLock<Mutex<HashMap<PathBuf, ResolvedRepoContext>>> = OnceLock::new();
+const REPOSITORY_NOT_FOUND_RETRY: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Debug, thiserror::Error)]
+#[error("repository not found on GitHub")]
+struct RepositoryNotFound;
+
+enum CachedRepoLookup {
+    Found(ResolvedRepoContext),
+    NotFound { retry_at: Instant },
+}
+
+type RepoContextCache = Mutex<HashMap<PathBuf, CachedRepoLookup>>;
+static REPO_CONTEXT_CACHE: OnceLock<RepoContextCache> = OnceLock::new();
 
 fn repo_context_cache_key(repo_root: &Path) -> PathBuf {
     crate::git::get_git_common_dir_in(Some(repo_root))
@@ -726,14 +738,47 @@ fn repo_context_cache_key(repo_root: &Path) -> PathBuf {
 }
 
 fn get_repo_context(repo_root: &Path) -> Result<ResolvedRepoContext> {
-    let cache_key = repo_context_cache_key(repo_root);
-    let cache = REPO_CONTEXT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(cache) = cache.lock()
-        && let Some(context) = cache.get(&cache_key)
-    {
-        return Ok(context.clone());
+    resolve_repo_context(
+        REPO_CONTEXT_CACHE.get_or_init(|| Mutex::new(HashMap::new())),
+        repo_context_cache_key(repo_root),
+        Instant::now(),
+        || lookup_repo_context(repo_root),
+    )
+}
+
+fn resolve_repo_context(
+    cache: &RepoContextCache,
+    cache_key: PathBuf,
+    now: Instant,
+    lookup: impl FnOnce() -> Result<ResolvedRepoContext>,
+) -> Result<ResolvedRepoContext> {
+    match lock_ignoring_poison(cache).get(&cache_key) {
+        Some(CachedRepoLookup::Found(context)) => return Ok(context.clone()),
+        Some(CachedRepoLookup::NotFound { retry_at }) if now < *retry_at => {
+            return Err(RepositoryNotFound.into());
+        }
+        _ => {}
     }
 
+    let result = lookup();
+    let cached = match &result {
+        Ok(context) => Some(CachedRepoLookup::Found(context.clone())),
+        Err(error) => {
+            warn!(repo = %cache_key.display(), %error, "github:repository lookup failed");
+            error
+                .is::<RepositoryNotFound>()
+                .then(|| CachedRepoLookup::NotFound {
+                    retry_at: now + REPOSITORY_NOT_FOUND_RETRY,
+                })
+        }
+    };
+    if let Some(cached) = cached {
+        lock_ignoring_poison(cache).insert(cache_key, cached);
+    }
+    result
+}
+
+fn lookup_repo_context(repo_root: &Path) -> Result<ResolvedRepoContext> {
     let output = Command::new("gh")
         .current_dir(repo_root)
         .args(["repo", "view", "--json", "owner,name,url"])
@@ -744,6 +789,9 @@ fn get_repo_context(repo_root: &Path) -> Result<ResolvedRepoContext> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if is_rate_limit_message(&stderr) {
             return Err(RateLimited.into());
+        }
+        if stderr.contains("Could not resolve to a Repository") {
+            return Err(RepositoryNotFound.into());
         }
         return Err(anyhow!("gh repo view failed: {stderr}"));
     }
@@ -759,11 +807,7 @@ fn get_repo_context(repo_root: &Path) -> Result<ResolvedRepoContext> {
         .unwrap_or("github.com")
         .to_string();
 
-    let context = (ctx.owner.login, ctx.name, hostname);
-    if let Ok(mut cache) = cache.lock() {
-        cache.insert(cache_key, context.clone());
-    }
-    Ok(context)
+    Ok((ctx.owner.login, ctx.name, hostname))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -856,20 +900,20 @@ fn fetch_unless_backing_off(
     resolve: &mut impl FnMut(&Path) -> Result<ResolvedRepoContext>,
     run: &mut impl FnMut(&str, &[u8]) -> Result<BatchGraphqlResponse>,
 ) -> HashMap<PathBuf, BranchQueryOutcome> {
-    if lock_backoff(backoff).is_waiting(now) {
+    if lock_ignoring_poison(backoff).is_waiting(now) {
         return HashMap::new();
     }
     let fetch = fetch_branch_summaries(requests, resolve, run);
     if fetch.rate_limited {
-        lock_backoff(backoff).record_rate_limit(now);
+        lock_ignoring_poison(backoff).record_rate_limit(now);
     } else if !fetch.outcomes.is_empty() {
-        *lock_backoff(backoff) = RateLimitBackoff::new();
+        *lock_ignoring_poison(backoff) = RateLimitBackoff::new();
     }
     fetch.outcomes
 }
 
-fn lock_backoff(backoff: &Mutex<RateLimitBackoff>) -> MutexGuard<'_, RateLimitBackoff> {
-    backoff.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock_ignoring_poison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn fetch_branch_summaries(
@@ -890,7 +934,7 @@ fn fetch_branch_summaries(
                 };
             }
             Err(error) => {
-                debug!(repo = %request.repo_root.display(), %error, "github:repository lookup failed");
+                debug!(repo = %request.repo_root.display(), %error, "github:skipping repository");
                 continue;
             }
         };
@@ -1070,8 +1114,9 @@ fn run_graphql(hostname: &str, body: &[u8]) -> Result<BatchGraphqlResponse> {
 
     serde_json::from_slice(&output.stdout).with_context(|| {
         format!(
-            "gh api graphql returned invalid JSON with status {}",
-            output.status
+            "gh api graphql returned invalid JSON with status {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
         )
     })
 }
@@ -1097,7 +1142,7 @@ fn execute_remote_chunk(
                 .collect()
         }
         Err(error) => {
-            debug!(%error, "github:graphql repository query failed");
+            warn!(%error, "github:graphql repository query failed");
             Ok(vec![None])
         }
     }
@@ -2003,7 +2048,45 @@ mod tests {
 
         assert!(outcomes.is_empty());
         assert_eq!(lookups, 1);
-        assert!(lock_backoff(&backoff).is_waiting(now));
+        assert!(lock_ignoring_poison(&backoff).is_waiting(now));
+    }
+
+    #[test]
+    fn missing_repository_is_looked_up_again_only_after_an_hour() {
+        let cache = RepoContextCache::default();
+        let start = Instant::now();
+        let mut lookups = 0;
+        let mut resolve_at = |secs| {
+            let result = resolve_repo_context(
+                &cache,
+                "/repo/.git".into(),
+                start + Duration::from_secs(secs),
+                || {
+                    lookups += 1;
+                    Err(RepositoryNotFound.into())
+                },
+            );
+            assert!(result.unwrap_err().is::<RepositoryNotFound>());
+            lookups
+        };
+
+        assert_eq!(resolve_at(0), 1);
+        assert_eq!(resolve_at(3599), 1);
+        assert_eq!(resolve_at(3600), 2);
+    }
+
+    #[test]
+    fn failed_lookup_is_retried_and_success_is_kept() {
+        let cache = RepoContextCache::default();
+        let now = Instant::now();
+        let context = ("o".to_string(), "r".to_string(), "github.com".to_string());
+        let resolve = |answer: Result<ResolvedRepoContext>| {
+            resolve_repo_context(&cache, "/repo/.git".into(), now, || answer)
+        };
+
+        assert!(resolve(Err(anyhow!("network is down"))).is_err());
+        assert_eq!(resolve(Ok(context.clone())).unwrap(), context);
+        assert_eq!(resolve(Err(anyhow!("not asked"))).unwrap(), context);
     }
 
     #[test]
