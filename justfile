@@ -48,6 +48,7 @@ build:
 # Install release binary globally from local source
 install:
     cargo install --offline --path . --locked
+    scripts/install-skills "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/workmux"
 
 # Install release binary globally from GitHub Actions
 install-ci:

@@ -701,28 +701,6 @@ fn publish_check_path_cache(
     }
 }
 
-fn merge_github_outcome(
-    mut prs: HashMap<String, PrSummary>,
-    mut checks: HashMap<String, CheckSummary>,
-    outcome: crate::github::BranchQueryOutcome,
-) -> (HashMap<String, PrSummary>, HashMap<String, CheckSummary>) {
-    prs.retain(|branch, _| outcome.requested.contains(branch));
-    checks.retain(|branch, _| outcome.requested.contains(branch));
-    for (branch, summary) in outcome.answered {
-        if let Some(pr) = summary.pr {
-            prs.insert(branch.clone(), pr);
-        } else {
-            prs.remove(&branch);
-        }
-        if let Some(check_summary) = summary.checks {
-            checks.insert(branch, check_summary);
-        } else {
-            checks.remove(&branch);
-        }
-    }
-    (prs, checks)
-}
-
 pub(super) fn spawn_github_worker(
     term: Arc<AtomicBool>,
     dirty_flag: Arc<AtomicBool>,
@@ -855,7 +833,7 @@ pub(super) fn spawn_github_worker(
             let mut fetched_prs = HashMap::new();
             let mut fetched_checks = HashMap::new();
             for (repo_key, outcome) in outcomes {
-                let (prs, checks) = merge_github_outcome(
+                let (prs, checks) = crate::github::merge_branch_outcome(
                     previous_prs.get(&repo_key).cloned().unwrap_or_default(),
                     previous_checks.get(&repo_key).cloned().unwrap_or_default(),
                     outcome,
@@ -1982,7 +1960,8 @@ mod tests {
             )]),
         };
 
-        let (prs, checks) = merge_github_outcome(previous_prs, previous_checks, outcome);
+        let (prs, checks) =
+            crate::github::merge_branch_outcome(previous_prs, previous_checks, outcome);
 
         assert!(!prs.contains_key("answered"));
         assert!(!checks.contains_key("answered"));

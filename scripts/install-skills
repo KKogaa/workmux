@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+binary=${1:?usage: install-skills <workmux-binary>}
+
+if [[ -n "${WORKMUX_SKIP_SKILLS:-}" ]]; then
+    exit 0
+fi
+
+if ! "$binary" setup --skills --yes; then
+    printf 'Warning: agent skills were not installed. Run: %s setup --skills\n' "$binary" >&2
+fi

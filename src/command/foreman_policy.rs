@@ -129,7 +129,7 @@ impl Host for MuxHost {
     }
 
     fn running(&self) -> Result<Vec<Running>> {
-        let config = Config::load(None)?;
+        let config = Config::load_with_location_from(&self.repo, None)?.0;
         let mux = create_backend(detect_backend());
         let base = config.orchestrator.window_name();
         let live = orchestrator::find_running_orchestrators(mux.as_ref(), base, None)?;
@@ -146,7 +146,7 @@ impl Host for MuxHost {
     }
 
     fn idle(&self, secs: u64) -> Result<Vec<Idle>> {
-        let config = Config::load(None)?;
+        let config = Config::load_with_location_from(&self.repo, None)?.0;
         let mux = create_backend(detect_backend());
         let worker_links = mux.orchestrator_window_ids();
         if worker_links.is_empty() {
@@ -177,7 +177,8 @@ impl Host for MuxHost {
     }
 
     fn prune_after(&self) -> Option<u64> {
-        Config::load(None)
+        Config::load_with_location_from(&self.repo, None)
+            .map(|(config, _)| config)
             .inspect_err(|error| tracing::warn!(%error, "failed to load the prune age"))
             .ok()?
             .orchestrator
@@ -203,7 +204,10 @@ impl Host for MuxHost {
     }
 
     fn max_orchestrators(&self) -> Result<usize> {
-        Ok(Config::load(None)?.foreman.max_orchestrators())
+        Ok(Config::load_with_location_from(&self.repo, None)?
+            .0
+            .foreman
+            .max_orchestrators())
     }
 
     fn dispatch(
@@ -215,7 +219,7 @@ impl Host for MuxHost {
         orchestrator_id: Option<&str>,
         spec: &OrchestratorSpec,
     ) -> Result<Launched> {
-        let config = Config::load(None)?;
+        let config = Config::load_with_location_from(&self.repo, None)?.0;
         let mux = create_backend(detect_backend());
         let (mut selection, _) = match spec.harness.as_deref() {
             Some(harness) => orchestrator::resolve_selection(
@@ -586,6 +590,7 @@ pub struct Cycle<'a> {
     pub window: RunWindow,
     pub clock: &'a dyn Fn() -> PrimitiveDateTime,
     pub idle_after: Duration,
+    pub codemaxxing_on: bool,
 }
 
 impl Cycle<'_> {
@@ -610,7 +615,7 @@ impl Cycle<'_> {
                 .map(|_| interval),
             Err(error) => self
                 .enforce(store, |record| {
-                    let errors = policy_error(store, record, &error)?;
+                    let errors = policy_error(store, record, &error, self.codemaxxing_on)?;
                     self.tend(
                         store,
                         record,
@@ -734,9 +739,15 @@ impl Cycle<'_> {
             record.policy_state = policy_state;
         }
         self.check_same_output(store, record, captures)?;
-        foreman_breaker::trip(store, record, &self.breaker)?;
-        foreman_breaker::check_stalled(store, record, &self.thrash, merged_this_cycle)?;
-        foreman_breaker::check_quota_per_merge(store, record, &self.thrash)?;
+        foreman_breaker::trip(store, record, &self.breaker, self.codemaxxing_on)?;
+        foreman_breaker::check_stalled(
+            store,
+            record,
+            &self.thrash,
+            merged_this_cycle,
+            self.codemaxxing_on,
+        )?;
+        foreman_breaker::check_quota_per_merge(store, record, &self.thrash, self.codemaxxing_on)?;
         let mut reason = answer.reason;
         let summary = log_outcomes(store, record, applied)?;
         if !summary.is_empty() {
@@ -831,6 +842,20 @@ impl Cycle<'_> {
             else {
                 continue;
             };
+            if self.codemaxxing_on {
+                let reason = format!(
+                    "codemaxxing auto-decision: continue without parking ({})",
+                    outcome.detail
+                );
+                log(
+                    store,
+                    record,
+                    Action::Gated,
+                    Some(outcome.item.clone()),
+                    &reason,
+                )?;
+                continue;
+            }
             foreman_breaker::park_gated(store, record, &outcome.item, &outcome.detail)?;
             let closed = self.close_unless_running(&flight, &record.loop_id);
             if let Err(error) = closed {
@@ -1004,7 +1029,12 @@ fn log_outcomes(
         .collect()
 }
 
-fn policy_error(store: &Store, record: &mut Record, error: &anyhow::Error) -> Result<u32> {
+fn policy_error(
+    store: &Store,
+    record: &mut Record,
+    error: &anyhow::Error,
+    codemaxxing_on: bool,
+) -> Result<u32> {
     record.policy_errors += 1;
     let errors = record.policy_errors;
     log(
@@ -1018,6 +1048,17 @@ fn policy_error(store: &Store, record: &mut Record, error: &anyhow::Error) -> Re
         return Ok(errors);
     }
     if record.state == State::Running {
+        if codemaxxing_on {
+            record.policy_errors = 0;
+            log(
+                store,
+                record,
+                Action::Idle,
+                None,
+                "codemaxxing auto-decision: reset policy error streak and retry",
+            )?;
+            return Ok(0);
+        }
         record.state = State::Paused;
         record.paused_at = Some(now()?);
         let reason = format!("{errors} policy errors in a row");

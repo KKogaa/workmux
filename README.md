@@ -310,6 +310,56 @@ panes:
 For a real-world example, see
 [workmux's own `.workmux.yaml`](https://github.com/raine/workmux/blob/main/.workmux.yaml).
 
+### Per-project user overrides (`projects:`)
+
+To keep machine-specific overrides out of a repository's tracked `.workmux.yaml`,
+add a `projects:` map to `~/.config/workmux/config.yaml`. `projects:` is
+user-only; if placed in a repo's `.workmux.yaml`, it is ignored with a warning.
+
+Keys may be:
+
+- An origin slug (`owner/repo`, case-insensitive) — matches every clone and
+  linked worktree of that repository.
+- A path starting with `/`, `~`, or `./` (relative to the directory
+  containing `config.yaml`) — matched against the canonical main worktree root
+  (covers all linked worktrees of that checkout) and takes precedence over a
+  slug key when both match.
+
+```yaml
+projects:
+  acme/widget:
+    codemaxxing:
+      enabled: true
+      accept:
+        - my-tool
+      deny:
+        - name: dangerous-cmd
+          pattern: dangerous-cmd
+    foreman:
+      policy_command: ~/bin/my-policy
+      max_orchestrators: 4
+      cycle_interval: 30s
+  ~/src/widget-special:
+    foreman:
+      max_orchestrators: 1
+```
+
+Each matching entry supports `codemaxxing` (`enabled`, `accept`, `deny`, `env`,
+`guards`) and `foreman` (`policy_command`, `max_orchestrators`,
+`cycle_interval`, `boundary_poll`, `handover_timeout`, `idle_after`,
+`digest_at`, `window`, `watchdog_interval`, `policy_timeout`, `breaker`,
+`thrash`):
+
+- User `projects.<key>` values win over the repo's `.workmux.yaml` and top-level
+  global defaults.
+- `codemaxxing.accept` and `codemaxxing.deny` are additive
+  (`global + repo + projects.<key>`).
+- Global `codemaxxing: true` cannot be opted out by `projects.<key>.codemaxxing.enabled: false`.
+- The runtime toggle (`workmux codemaxxing on/off`) continues to override config files.
+- `foreman.policy_command` remains user-only: ignored with a warning in
+  `.workmux.yaml`, and honored from `~/.config/workmux/config.yaml` (top-level
+  or under `projects.<key>`).
+
 ### Configuration options
 
 Most options have sensible defaults. You only need to configure what you want to
@@ -1971,14 +2021,17 @@ Then press `prefix + Ctrl-s` to open the dashboard as a tmux popup.
 ### `workmux orchestrator`
 
 Starts an interactive fleet orchestrator agent session in the current directory
-with no worktree or branch, or focuses an orchestrator whose agent is still
-running. If the agent has exited back to a shell, a new orchestrator window is
-started.
+with no worktree or branch, or reports the orchestrator whose agent is still
+running, with its window name and pane id. If the agent has exited back to a
+shell, a new orchestrator window is started.
 
 You can run several at once, for example one per feature. `--new` starts another
-in `orchestrator-2`, `orchestrator-3`, and so on, and `--name <name>` focuses or
+in `orchestrator-2`, `orchestrator-3`, and so on, and `--name <name>` reports or
 starts `orchestrator-<name>`. With several running, `workmux orchestrator`
-focuses the newest and lists the others.
+reports the newest and lists the others.
+
+Your tmux session, window and pane stay where they are. Pass `--focus` to switch
+to the orchestrator window, whether it was just started or already running.
 
 The new tmux window is marked with `@workmux_token` (so
 `track_agents: workmux-only` shows it) and labeled
@@ -1987,7 +2040,8 @@ The new tmux window is marked with `@workmux_token` (so
 ```bash
 workmux orchestrator                                       # Launch with global defaults (claude / sonnet / high)
 workmux orchestrator --new                                 # Start another one
-workmux orchestrator --name docs                           # Focus or start orchestrator-docs
+workmux orchestrator --focus                               # Switch to it, starting it if needed
+workmux orchestrator --name docs                           # Start orchestrator-docs unless it is running
 workmux orchestrator --harness agy --model gemini-4-neon-high --effort medium
 workmux orchestrator --harness opencode --dir ~/src/app
 workmux orchestrator --dry-run                             # Print resolved window, dir, and command without changing tmux
@@ -2345,6 +2399,21 @@ You can also run specific parts: `workmux setup --hooks` or
 `workmux setup --skills`. For Claude Code, `CLAUDE_CONFIG_DIR` is respected for
 both hook and skill installation.
 
+`workmux setup --skills --yes` installs the skills for every detected agent
+without a terminal. It updates the copies workmux installed, and skips files you
+edited or that something else put there. `just install`, `just install-ci`,
+`just install-release` and `scripts/install.sh` run it with the binary they just
+installed; set `WORKMUX_SKIP_SKILLS=1` to skip it. `cargo install` has no
+post-install step, so run it yourself or accept the first-run prompt.
+
+OpenCode also reads `~/.agents/skills` and `~/.claude/skills`, so it may log
+duplicate skill names when another agent installs there. It keeps one of them.
+
+Claude Code and OpenCode, Pi, Oh My Pi and Grok get skills in their own config
+directories. Antigravity CLI, Codex, Copilot CLI and Gemini CLI share
+`~/.agents/skills` (`$COPILOT_HOME/skills` for Copilot and
+`$GEMINI_CLI_HOME/.agents/skills` for Gemini when those are set).
+
 Workmux will also prompt you on first run if it detects an agent without status
 tracking or skills configured.
 
@@ -2694,6 +2763,16 @@ codemaxxing:
 `accept` is read from the global config and the main worktree's
 `.workmux.yaml`. `exposed` in the JSON counts the exposed items that are not
 accepted, and the command exits non-zero while it is above zero.
+
+When codemaxxing is enabled, `workmux foreman start` still runs the audit, logs
+any unaccepted exposed items as a warning (and records them in the `start`
+decision reason), and proceeds instead of refusing to start. Under codemaxxing,
+foreman also does not auto-pause or park items on `gated` outcomes, stall or
+`quota_per_merge` thrash checks, circuit-breaker trips, or repeated policy
+errors; it records each auto-decision in the decision log and keeps running.
+Manual `workmux foreman pause` and automatic `pause_until` quota sleeps still
+work as before. When codemaxxing is off, foreman keeps its refusal and
+auto-pause behavior.
 
 ### Enabling per orchestrator
 

@@ -759,6 +759,9 @@ enum Commands {
         /// Only install skills
         #[arg(long)]
         skills: bool,
+        /// Install skills without prompting, keeping files you edited
+        #[arg(long, requires = "skills", conflicts_with = "hooks")]
+        yes: bool,
     },
 
     /// Remove agent status tracking hooks, skills, and cache/state dirs
@@ -871,7 +874,7 @@ enum Commands {
         tab: Option<command::dashboard::DashboardTab>,
     },
 
-    /// Focus a running orchestrator window or start a new one in the current directory
+    /// Start an orchestrator in the current directory, or report the one already running
     #[command(args_conflicts_with_subcommands = true)]
     Orchestrator {
         #[command(subcommand)]
@@ -897,7 +900,7 @@ enum Commands {
         #[arg(long, conflicts_with = "name")]
         new: bool,
 
-        /// Start or focus the orchestrator with this name (window `<window_name>-<NAME>`)
+        /// Use the orchestrator with this name, starting it if needed (window `<window_name>-<NAME>`)
         #[arg(long)]
         name: Option<String>,
 
@@ -908,6 +911,10 @@ enum Commands {
         /// Print the resolved window, directory, and command without changing tmux
         #[arg(long)]
         dry_run: bool,
+
+        /// Switch to the orchestrator window, whether it is new or already running
+        #[arg(long)]
+        focus: bool,
     },
 
     #[command(about = "Show recorded agent runs and token/cost totals grouped by dimension")]
@@ -947,6 +954,9 @@ enum Commands {
 
     /// Run a supervisor loop for this repository with a durable decision log
     Foreman(command::foreman::ForemanArgs),
+
+    #[command(about = "Read and update the local board store of a GitHub repository")]
+    Board(command::board::BoardArgs),
 
     /// Fail a pane over to another harness after its usage limit
     #[command(hide = true)]
@@ -1554,7 +1564,7 @@ pub fn run() -> Result<()> {
         Commands::Exec { run_dir } => command::exec::run(&run_dir),
         Commands::SyncFiles { all } => command::sync_files::run(all),
         Commands::Init => crate::config::Config::init(),
-        Commands::Setup { hooks, skills } => command::setup::run(hooks, skills),
+        Commands::Setup { hooks, skills, yes } => command::setup::run(hooks, skills, yes),
         Commands::Uninstall { dry_run } => command::uninstall::run(dry_run),
         Commands::Docs => command::docs::run(),
         Commands::Changelog => command::changelog::run(),
@@ -1675,6 +1685,7 @@ pub fn run() -> Result<()> {
             name,
             codemaxxing,
             dry_run,
+            focus,
         } => command::orchestrator::run(command::orchestrator::OrchestratorRunOptions {
             harness,
             model,
@@ -1684,6 +1695,7 @@ pub fn run() -> Result<()> {
             name,
             codemaxxing,
             dry_run,
+            focus,
         }),
         Commands::Costs {
             by,
@@ -1693,6 +1705,7 @@ pub fn run() -> Result<()> {
         } => command::costs::run(by, window, json, foreman),
         Commands::Codemaxxing(args) => command::codemaxxing::run(args),
         Commands::Foreman(args) => command::foreman::run(args),
+        Commands::Board(args) => command::board::run(args),
         Commands::Failover(args) => command::failover::run(args),
         Commands::Repos(args) => command::repos::run(args),
         Commands::Config(args) => command::config::run(args),

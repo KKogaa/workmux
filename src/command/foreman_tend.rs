@@ -67,7 +67,7 @@ impl Cycle<'_> {
         if let Err(error) = self.prune(record) {
             tracing::warn!(%error, "failed to prune foreman orchestrators");
         }
-        foreman_breaker::trip(store, record, &self.breaker)?;
+        foreman_breaker::trip(store, record, &self.breaker, self.codemaxxing_on)?;
         if tend == Tend::KillIdleAndRevive {
             for flight in record.in_flight.clone() {
                 self.revive(store, record, &flight, spec)?;
@@ -149,7 +149,7 @@ impl Cycle<'_> {
         if !record.in_flight[position].death_counted {
             record.in_flight[position].death_counted = true;
             foreman_breaker::failed(record, &item, "orchestrator gone");
-            foreman_breaker::trip(store, record, &self.breaker)?;
+            foreman_breaker::trip(store, record, &self.breaker, self.codemaxxing_on)?;
         }
         if let Err(error) = self.host.close(flight, &record.loop_id) {
             tracing::warn!(item, %error, "failed to close the dead foreman orchestrator");
@@ -209,7 +209,7 @@ impl Cycle<'_> {
                 foreman_breaker::failed(record, &item, &reason);
                 log(store, record, Action::Idle, Some(item.clone()), &reason)?;
                 foreman_breaker::parks_instead_of_dispatch(store, record, &self.breaker, &item)?;
-                foreman_breaker::trip(store, record, &self.breaker)
+                foreman_breaker::trip(store, record, &self.breaker, self.codemaxxing_on)
             }
         }
     }

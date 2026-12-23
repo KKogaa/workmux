@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::git::GitStatus;
-use crate::github::{BranchSummary, PrListEntry};
+use crate::github::{BranchQueryOutcome, PrListEntry};
 use crate::workflow::types::WorktreeInfo;
 
 use super::super::diff::DiffView;
@@ -14,7 +14,7 @@ pub enum AppEvent {
     CostsData(super::costs::CostsFetchResult),
     Terminal(crossterm::event::Event),
     GitStatus(PathBuf, GitStatus),
-    GithubStatus(PathBuf, HashMap<String, BranchSummary>),
+    GithubStatus(PathBuf, BranchQueryOutcome),
     WorktreeList(Vec<WorktreeInfo>),
     WorktreeLog(PathBuf, String),
     RemoveWorktreeResult(

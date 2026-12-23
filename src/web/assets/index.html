@@ -17,7 +17,13 @@
     <span id="pill" class="pill">connecting</span>
   </header>
 
-  <main>
+  <div id="tabs" role="tablist" aria-label="Views" hidden>
+    <button id="tab-agents" type="button" role="tab" data-tab="agents" aria-controls="panel-agents">Agents</button>
+    <button id="tab-foremen" type="button" role="tab" data-tab="foremen" aria-controls="panel-foremen">Foremen<span id="badge-foremen" class="badge" hidden></span></button>
+    <button id="tab-quota" type="button" role="tab" data-tab="quota" aria-controls="panel-quota">Quota<span id="badge-quota" class="badge" hidden></span></button>
+  </div>
+
+  <main id="main">
     <section id="pair" hidden>
       <h2>Pair this device</h2>
       <p>The session expired or this device is not paired. Scan the QR code printed by <code>workmux web</code>, or paste its token or pairing link.</p>
@@ -29,16 +35,19 @@
     </section>
 
     <section id="list" hidden>
-      <button id="new-orchestrator" type="button">New orchestrator</button>
-      <button id="new-foreman" type="button">Start foreman</button>
-      <div id="quota"></div>
-      <div id="foreman-rows"></div>
-      <div id="foreman"></div>
-      <div id="foreman-warnings"></div>
-      <p id="foreman-error" class="error" role="alert"></p>
-      <p id="empty" class="muted" hidden>No active agents.</p>
-      <h2 id="other" class="muted" hidden>Other agents</h2>
-      <ul id="agents"></ul>
+      <div id="quota-banner"></div>
+      <div id="panel-agents" role="tabpanel" aria-labelledby="tab-agents">
+        <button id="new-orchestrator" type="button">New orchestrator</button>
+        <div id="agents"></div>
+      </div>
+      <div id="panel-foremen" role="tabpanel" aria-labelledby="tab-foremen" hidden>
+        <button id="new-foreman" type="button">Start foreman</button>
+        <div id="foremen"></div>
+        <p id="foreman-error" class="error" role="alert"></p>
+      </div>
+      <div id="panel-quota" role="tabpanel" aria-labelledby="tab-quota" hidden>
+        <div id="quota"></div>
+      </div>
     </section>
 
     <section id="detail" hidden>

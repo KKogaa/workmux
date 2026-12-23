@@ -3,10 +3,14 @@ use console::style;
 use std::io::{self, IsTerminal};
 
 use crate::agent_setup::{self, Agent, StatusCheck};
-use crate::skills;
+use crate::skills::{self, OnEdited};
 use crate::ui::confirm::{self, ConfirmDefault};
 
-pub fn run(hooks_only: bool, skills_only: bool) -> Result<()> {
+pub fn run(hooks_only: bool, skills_only: bool, yes: bool) -> Result<()> {
+    if yes {
+        return install_skills_unattended();
+    }
+
     if !io::stdin().is_terminal() {
         anyhow::bail!("workmux setup requires an interactive terminal");
     }
@@ -39,6 +43,15 @@ pub fn run(hooks_only: bool, skills_only: bool) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn install_skills_unattended() -> Result<()> {
+    let agents: Vec<Agent> = agent_setup::check_all().iter().map(|c| c.agent).collect();
+    if agents.is_empty() {
+        println!("No agents detected; no skills installed.");
+        return Ok(());
+    }
+    skills::install_skills(&agents, OnEdited::Keep)
 }
 
 fn run_hooks_setup(checks: &[agent_setup::AgentCheck]) -> Result<()> {
@@ -168,20 +181,8 @@ fn run_skills_setup(checks: &[agent_setup::AgentCheck]) -> Result<()> {
     println!();
 
     if confirm::confirm("Install bundled skills?", ConfirmDefault::Yes)? {
-        let mut any_failed = false;
-        for agent in &skill_agents {
-            match skills::install_skills(*agent) {
-                Ok(msg) => println!("  {}", msg),
-                Err(e) => {
-                    println!("  {} {}: {}", style("✗").red(), agent.name(), e);
-                    any_failed = true;
-                }
-            }
-        }
+        skills::install_skills(&skill_agents, OnEdited::Ask)?;
         println!();
-        if any_failed {
-            anyhow::bail!("Some skill installations failed");
-        }
     }
 
     Ok(())

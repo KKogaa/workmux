@@ -1,5 +1,6 @@
 mod costs;
 mod dashboard;
+mod details;
 mod diff;
 mod foreman;
 mod format;

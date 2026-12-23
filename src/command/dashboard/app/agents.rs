@@ -26,6 +26,11 @@ fn kill_needs_confirm(status: Option<AgentStatus>, is_orchestrator: bool) -> boo
     is_orchestrator || status == Some(AgentStatus::Working)
 }
 
+pub struct ModelLabel {
+    pub name: String,
+    pub guess: bool,
+}
+
 #[derive(Clone)]
 pub struct PendingOrchestrator {
     pane_id: String,
@@ -221,7 +226,7 @@ impl App {
             .unwrap_or(u64::MAX)
     }
 
-    fn sort_agents(&mut self) {
+    pub(in crate::command::dashboard) fn sort_agents(&mut self) {
         let stale_threshold = self.stale_threshold_secs;
         let sleeping = &self.sleeping_pane_ids;
         let interrupted = &self.interrupted_pane_ids;
@@ -273,6 +278,53 @@ impl App {
                     (Self::extract_project_name(a), get_priority(a), pane_num(a))
                 });
             }
+            SortMode::Origin => {
+                self.agents.sort_by_cached_key(|a| {
+                    let meta = self.row_meta.get(&a.pane_id);
+                    let rank = match meta.map(|m| &m.origin) {
+                        Some(super::super::row_meta::Origin::Foreman { .. }) => 0u8,
+                        _ => 1u8,
+                    };
+                    let repo = meta
+                        .and_then(|m| m.origin.repo())
+                        .map(|r| r.to_lowercase())
+                        .unwrap_or_default();
+                    (rank, repo, get_priority(a), pane_num(a))
+                });
+            }
+            SortMode::Role => {
+                self.agents.sort_by_cached_key(|a| {
+                    let role = self
+                        .row_meta
+                        .get(&a.pane_id)
+                        .and_then(|m| m.role.as_deref());
+                    (
+                        role.is_none(),
+                        role.map(|r| r.to_lowercase()).unwrap_or_default(),
+                        get_priority(a),
+                        pane_num(a),
+                    )
+                });
+            }
+            SortMode::Model => {
+                let models: HashMap<String, String> = self
+                    .agents
+                    .iter()
+                    .filter_map(|a| {
+                        let label = self.model_label(a)?;
+                        Some((a.pane_id.clone(), label.name.to_lowercase()))
+                    })
+                    .collect();
+                self.agents.sort_by_cached_key(|a| {
+                    let model = models.get(&a.pane_id);
+                    (
+                        model.is_none(),
+                        model.cloned().unwrap_or_default(),
+                        get_priority(a),
+                        pane_num(a),
+                    )
+                });
+            }
             SortMode::Recency => {
                 self.agents
                     .sort_by_cached_key(|a| (get_activity_age(a), pane_num(a)));
@@ -286,6 +338,10 @@ impl App {
     pub fn cycle_sort_mode(&mut self) {
         self.sort_mode = self.sort_mode.next();
         self.sort_mode.save();
+        self.status_message = Some((
+            format!("sort: {}", self.sort_mode.as_str()),
+            std::time::Instant::now(),
+        ));
         self.apply_filters();
     }
 
@@ -621,6 +677,15 @@ impl App {
         {
             let _ = self.mux.paste_text(&agent.pane_id, text);
         }
+    }
+
+    pub fn model_label(&self, agent: &AgentPane) -> Option<ModelLabel> {
+        if let Some(name) = self.session_models.model(&agent.pane_id) {
+            return Some(ModelLabel { name, guess: false });
+        }
+        let name = self.row_meta.get(&agent.pane_id)?.model.clone()?;
+        let guess = agent.agent_kind.as_deref() == Some("claude");
+        Some(ModelLabel { name, guess })
     }
 
     pub fn format_duration(&self, secs: u64) -> String {
@@ -1309,5 +1374,74 @@ mod tests {
         super::retain_session(&mut agents, None);
 
         assert!(agents.is_empty());
+    }
+
+    #[test]
+    fn sort_by_origin_role_and_model_orders_missing_last() {
+        use std::sync::{Arc, mpsc};
+
+        use super::super::super::row_meta::{AgentRowMeta, Origin};
+        use super::super::super::sort::SortMode;
+        use super::super::App;
+        use crate::workflow::create::tests::TestMux;
+
+        let (tx, _rx) = mpsc::channel();
+        let mut app = App::new(Arc::new(TestMux::default()), false, tx).unwrap();
+        let mut a1 = agent(Some(AgentStatus::Working), None);
+        a1.pane_id = "%1".to_string();
+        let mut a2 = agent(Some(AgentStatus::Working), None);
+        a2.pane_id = "%2".to_string();
+        let mut a3 = agent(Some(AgentStatus::Working), None);
+        a3.pane_id = "%3".to_string();
+        app.agents = vec![a1, a2, a3];
+        app.row_meta.insert(
+            "%1".to_string(),
+            AgentRowMeta {
+                origin: Origin::Manual,
+                role: None,
+                model: None,
+                effort: None,
+                is_orchestrator: false,
+            },
+        );
+        app.row_meta.insert(
+            "%2".to_string(),
+            AgentRowMeta {
+                origin: Origin::Foreman {
+                    repo: Some("beta".to_string()),
+                },
+                role: Some("reviewer".to_string()),
+                model: Some("sonnet".to_string()),
+                effort: None,
+                is_orchestrator: false,
+            },
+        );
+        app.row_meta.insert(
+            "%3".to_string(),
+            AgentRowMeta {
+                origin: Origin::Foreman {
+                    repo: Some("alpha".to_string()),
+                },
+                role: Some("developer".to_string()),
+                model: Some("gemini-helium-medium".to_string()),
+                effort: None,
+                is_orchestrator: false,
+            },
+        );
+
+        app.sort_mode = SortMode::Origin;
+        app.sort_agents();
+        let ids: Vec<&str> = app.agents.iter().map(|a| a.pane_id.as_str()).collect();
+        assert_eq!(ids, vec!["%3", "%2", "%1"]);
+
+        app.sort_mode = SortMode::Role;
+        app.sort_agents();
+        let ids: Vec<&str> = app.agents.iter().map(|a| a.pane_id.as_str()).collect();
+        assert_eq!(ids, vec!["%3", "%2", "%1"]);
+
+        app.sort_mode = SortMode::Model;
+        app.sort_agents();
+        let ids: Vec<&str> = app.agents.iter().map(|a| a.pane_id.as_str()).collect();
+        assert_eq!(ids, vec!["%3", "%2", "%1"]);
     }
 }

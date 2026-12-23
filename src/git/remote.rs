@@ -307,6 +307,12 @@ pub(crate) fn parse_owner_from_git_url(url: &str) -> Option<&str> {
     parse_git_remote_url(url).map(|parsed| parsed.owner)
 }
 
+pub(crate) fn get_repo_slug_in(workdir: Option<&Path>) -> Option<String> {
+    let url = get_remote_url_in("origin", workdir).ok()?;
+    let parsed = parse_repo_identity_from_git_url(&url)?;
+    Some(format!("{}/{}", parsed.owner, parsed.repo))
+}
+
 pub fn get_repo_owner() -> Result<String> {
     get_repo_owner_in(None)
 }

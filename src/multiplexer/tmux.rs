@@ -1023,6 +1023,48 @@ impl Multiplexer for TmuxBackend {
         (!label.is_empty()).then(|| label.to_string())
     }
 
+    fn set_pane_title(&self, pane_id: &str, title: &str) -> Result<()> {
+        self.tmux_cmd(&["select-pane", "-t", pane_id, "-T", title])
+    }
+
+    fn set_window_role(&self, pane_id: &str, role: &str) -> Result<()> {
+        self.tmux_cmd(&[
+            "set-window-option",
+            "-q",
+            "-t",
+            pane_id,
+            "@workmux_role",
+            role,
+        ])
+    }
+
+    fn pane_role(&self, pane_id: &str) -> Option<String> {
+        let output = self
+            .tmux_query(&["display-message", "-t", pane_id, "-p", "#{@workmux_role}"])
+            .ok()?;
+        let role = output.trim();
+        (!role.is_empty()).then(|| role.to_string())
+    }
+
+    fn set_window_model(&self, pane_id: &str, model: &str) -> Result<()> {
+        self.tmux_cmd(&[
+            "set-window-option",
+            "-q",
+            "-t",
+            pane_id,
+            "@workmux_model",
+            model,
+        ])
+    }
+
+    fn pane_model(&self, pane_id: &str) -> Option<String> {
+        let output = self
+            .tmux_query(&["display-message", "-t", pane_id, "-p", "#{@workmux_model}"])
+            .ok()?;
+        let model = output.trim();
+        (!model.is_empty()).then(|| model.to_string())
+    }
+
     fn set_window_orchestrator_id(&self, pane_id: &str, id: &str) -> Result<()> {
         self.tmux_cmd(&[
             "set-window-option",

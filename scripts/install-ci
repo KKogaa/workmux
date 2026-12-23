@@ -173,6 +173,7 @@ main() {
     staged_binary=""
 
     "$target_binary" --version
+    "$script_dir/install-skills" "$target_binary"
     printf 'Installed %s from %.12s to %s.\n' "$binary_name" "$commit_sha" "$target_binary"
 }
 

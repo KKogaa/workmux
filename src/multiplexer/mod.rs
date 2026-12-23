@@ -225,6 +225,31 @@ pub trait Multiplexer: Send + Sync {
         None
     }
 
+    fn set_pane_title(&self, pane_id: &str, title: &str) -> Result<()> {
+        let _ = (pane_id, title);
+        Ok(())
+    }
+
+    fn set_window_role(&self, pane_id: &str, role: &str) -> Result<()> {
+        let _ = (pane_id, role);
+        Ok(())
+    }
+
+    fn pane_role(&self, pane_id: &str) -> Option<String> {
+        let _ = pane_id;
+        None
+    }
+
+    fn set_window_model(&self, pane_id: &str, model: &str) -> Result<()> {
+        let _ = (pane_id, model);
+        Ok(())
+    }
+
+    fn pane_model(&self, pane_id: &str) -> Option<String> {
+        let _ = pane_id;
+        None
+    }
+
     fn set_window_orchestrator_id(&self, pane_id: &str, id: &str) -> Result<()> {
         let _ = (pane_id, id);
         Ok(())
@@ -914,6 +939,13 @@ pub trait Multiplexer: Send + Sync {
 
                 let _ = self.clear_pane(&spawned_id);
                 self.send_keys(&spawned_id, &final_command)?;
+
+                if is_agent_pane
+                    && let Some(title) = options.initial_title
+                    && let Err(err) = self.set_pane_title(&spawned_id, title)
+                {
+                    tracing::warn!(pane = %spawned_id, %err, "failed to set pane title");
+                }
 
                 if resolved.prompt_injected
                     && resolved

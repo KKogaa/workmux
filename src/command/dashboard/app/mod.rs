@@ -41,8 +41,6 @@ use super::keymap::Context;
 use super::ui::theme::ThemePalette;
 use crate::command::foreman_overview;
 
-const PR_FETCH_INTERVAL: Duration = Duration::from_secs(30);
-
 use super::settings::load_preview_size;
 use super::sort::{SortMode, WorktreeSortMode};
 
@@ -96,6 +94,30 @@ fn build_foreman_entries(
         .collect()
 }
 
+fn own_claude_sessions(
+    states: &[crate::state::AgentState],
+    agents: &[AgentPane],
+) -> HashMap<String, super::session_model::SessionRef> {
+    let session_ids: HashMap<&str, &str> = states
+        .iter()
+        .filter_map(|state| {
+            let id = state.agent_session_id.as_deref()?;
+            Some((state.pane_key.pane_id.as_str(), id))
+        })
+        .collect();
+    agents
+        .iter()
+        .filter(|agent| agent.remote.is_none() && agent.agent_kind.as_deref() == Some("claude"))
+        .filter_map(|agent| {
+            let session = super::session_model::SessionRef {
+                session_id: session_ids.get(agent.pane_id.as_str())?.to_string(),
+                cwd: agent.path.clone(),
+            };
+            Some((agent.pane_id.clone(), session))
+        })
+        .collect()
+}
+
 pub struct App {
     pub terminal_area: Rect,
     pub mux: Arc<dyn Multiplexer>,
@@ -103,6 +125,9 @@ pub struct App {
     all_agents: Vec<AgentPane>,
     orchestrator_windows: Vec<grouping::OrchestratorWindow>,
     orchestrator_candidates: Vec<AgentPane>,
+    pub row_meta: HashMap<String, super::row_meta::AgentRowMeta>,
+    runs_cache: super::row_meta::CachedRunsIndex,
+    pub session_models: super::session_model::SessionModels,
     pub layout: grouping::Layout,
     live_panes: HashMap<String, LivePaneInfo>,
     pub default_foreman_repo: Option<PathBuf>,
@@ -136,14 +161,14 @@ pub struct App {
     pub is_git_fetching: Arc<AtomicBool>,
     pr_statuses: HashMap<PathBuf, HashMap<String, PrSummary>>,
     check_statuses: HashMap<PathBuf, HashMap<String, CheckSummary>>,
-    last_pr_fetch: std::time::Instant,
+    last_pr_fetch: Option<std::time::Instant>,
     is_pr_fetching: Arc<AtomicBool>,
     pub usage: usage::UsageState,
     pub costs: costs::CostsState,
     pub event_tx: mpsc::Sender<AppEvent>,
     pub(in crate::command::dashboard) broker_connected: bool,
     pending_broker_refreshes: super::events::RefreshBatch,
-    main_roots: HashMap<PathBuf, PathBuf>,
+    pub(in crate::command::dashboard) main_roots: HashMap<PathBuf, PathBuf>,
     repo_keys: HashMap<PathBuf, PathBuf>,
     codemaxxing_projects: HashMap<PathBuf, bool>,
     codemaxxing_orchestrators: HashSet<String>,
@@ -280,6 +305,9 @@ impl App {
             all_agents: Vec::new(),
             orchestrator_windows: Vec::new(),
             orchestrator_candidates: Vec::new(),
+            row_meta: HashMap::new(),
+            runs_cache: super::row_meta::CachedRunsIndex::default(),
+            session_models: super::session_model::SessionModels::default(),
             layout: grouping::Layout::default(),
             live_panes: HashMap::new(),
             table_state: TableState::default(),
@@ -313,7 +341,7 @@ impl App {
             is_git_fetching: Arc::new(AtomicBool::new(false)),
             pr_statuses,
             check_statuses,
-            last_pr_fetch: std::time::Instant::now() - PR_FETCH_INTERVAL,
+            last_pr_fetch: None,
             is_pr_fetching: Arc::new(AtomicBool::new(false)),
             usage: usage::UsageState::detect(),
             costs: costs::CostsState::default(),
@@ -427,9 +455,7 @@ impl App {
         if batch.needs_git_pr() {
             self.last_git_fetch = std::time::Instant::now();
             self.spawn_git_status_fetch();
-            if self.spawn_pr_status_fetch() {
-                self.last_pr_fetch = std::time::Instant::now();
-            }
+            self.maybe_spawn_pr_status_fetch();
         }
         if batch.needs_worktrees() && self.active_tab == DashboardTab::Worktrees {
             self.last_worktree_fetch = std::time::Instant::now();
@@ -439,14 +465,13 @@ impl App {
 
     pub(in crate::command::dashboard) fn refresh_safety_net(&mut self) {
         self.refresh_web_state();
+        self.session_models.scan();
         self.maybe_spawn_usage_command();
         if self.active_tab == DashboardTab::Costs {
             self.refresh_costs_live_statuses();
             self.maybe_spawn_costs_fetch();
         }
-        if self.last_pr_fetch.elapsed() >= PR_FETCH_INTERVAL && self.spawn_pr_status_fetch() {
-            self.last_pr_fetch = std::time::Instant::now();
-        }
+        self.maybe_spawn_pr_status_fetch();
         self.spawn_resurrect_fetch(false);
     }
 
@@ -477,9 +502,7 @@ impl App {
             self.maybe_spawn_costs_fetch();
         }
 
-        if self.last_pr_fetch.elapsed() >= PR_FETCH_INTERVAL && self.spawn_pr_status_fetch() {
-            self.last_pr_fetch = std::time::Instant::now();
-        }
+        self.maybe_spawn_pr_status_fetch();
 
         if self.active_tab == DashboardTab::Worktrees
             && self.last_worktree_fetch.elapsed() >= Duration::from_secs(5)
@@ -588,6 +611,7 @@ impl App {
         self.refresh_codemaxxing_projects();
 
         self.refresh_orchestrators();
+        self.refresh_row_meta();
         self.prune_idle_orchestrators(now_ts);
         self.refresh_foreman_row();
 
@@ -616,6 +640,157 @@ impl App {
             .cloned()
             .collect();
         self.codemaxxing_orchestrators = self.mux.codemaxxing_orchestrator_ids();
+    }
+
+    pub fn is_orchestrator_pane(&self, pane_id: &str) -> bool {
+        self.row_meta
+            .get(pane_id)
+            .is_some_and(|meta| meta.is_orchestrator)
+            || self
+                .orchestrator_windows
+                .iter()
+                .any(|window| window.panes.iter().any(|p| p == pane_id))
+    }
+
+    pub fn is_main_checkout(&self, path: &std::path::Path) -> bool {
+        self.main_roots.get(path).is_some_and(|root| root == path)
+    }
+
+    #[cfg(test)]
+    pub(in crate::command::dashboard) fn set_pr(
+        &mut self,
+        path: &std::path::Path,
+        branch: &str,
+        pr: PrSummary,
+    ) {
+        self.repo_keys
+            .insert(path.to_path_buf(), path.to_path_buf());
+        let branches = self.pr_statuses.entry(path.to_path_buf()).or_default();
+        branches.insert(branch.to_string(), pr);
+    }
+
+    fn refresh_row_meta(&mut self) {
+        use super::row_meta::{AgentRowMeta, ForemanIndex, RoleModelInputs, is_foreman_window};
+
+        let orch_base = self.config.orchestrator.window_name();
+        let foreman_index = crate::xdg::state_dir()
+            .map(|dir| ForemanIndex::load(&dir))
+            .unwrap_or_default();
+        let runs_index = match crate::costs::RunLedger::open_default() {
+            Ok(store) => Some(self.runs_cache.refresh(&store)),
+            Err(_) => None,
+        };
+        let backend = self.mux.name();
+        let instance = self.mux.instance_id();
+        let states: Vec<crate::state::AgentState> = StateStore::new()
+            .and_then(|store| store.list_all_agents())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|state| {
+                state.pane_key.backend == backend && state.pane_key.instance == instance
+            })
+            .collect();
+        let sessions = own_claude_sessions(&states, &self.all_agents);
+        self.session_models.track(sessions);
+        self.session_models.scan();
+        let state_orch_meta: HashMap<String, crate::state::OrchestratorStateMeta> = states
+            .into_iter()
+            .filter_map(|state| Some((state.pane_key.pane_id, state.orchestrator?)))
+            .collect();
+
+        let orch_window_by_pane: HashMap<&str, &grouping::OrchestratorWindow> = self
+            .orchestrator_windows
+            .iter()
+            .flat_map(|window| window.panes.iter().map(move |pane| (pane.as_str(), window)))
+            .collect();
+
+        let mut parent_origins: HashMap<String, super::row_meta::Origin> = HashMap::new();
+        let mut next_meta: HashMap<String, AgentRowMeta> = HashMap::new();
+
+        for agent in &self.all_agents {
+            let orch_window = orch_window_by_pane.get(agent.pane_id.as_str()).copied();
+            let is_orch = orch_window.is_some() || is_foreman_window(&agent.window_name, orch_base);
+            if !is_orch {
+                continue;
+            }
+            let orch_meta = state_orch_meta
+                .get(&agent.pane_id)
+                .cloned()
+                .or_else(|| self.mux.pane_orchestrator_meta(&agent.pane_id));
+            let foreman_loop = self
+                .mux
+                .pane_foreman_loop(&agent.pane_id)
+                .or_else(|| orch_meta.as_ref().and_then(|m| m.foreman_loop.clone()));
+            let origin = foreman_index.resolve_orchestrator(
+                &agent.pane_id,
+                &agent.window_name,
+                foreman_loop.as_deref(),
+                orch_base,
+            );
+            if let Some(id) = orch_window.and_then(|w| w.id.as_deref()) {
+                parent_origins.insert(id.to_string(), origin.clone());
+            }
+            let explicit_role = self.mux.pane_role(&agent.pane_id);
+            let explicit_model = self.mux.pane_model(&agent.pane_id);
+            let repo_path = self.main_roots.get(&agent.path).map(|p| p.as_path());
+            let run_meta = runs_index
+                .and_then(|idx| idx.lookup(&agent.path, repo_path, &agent.window_name, true));
+            let inputs = RoleModelInputs {
+                is_orchestrator: true,
+                explicit_role: explicit_role.as_deref(),
+                explicit_model: explicit_model.as_deref(),
+                orchestrator_meta: orch_meta.as_ref(),
+                run_meta,
+                label: agent.label.as_deref(),
+                agent_command: None,
+            };
+            let effort = super::row_meta::resolve_effort(&inputs);
+            let (role, model) = super::row_meta::resolve_role_model(inputs);
+            next_meta.insert(
+                agent.pane_id.clone(),
+                AgentRowMeta {
+                    origin,
+                    role,
+                    model,
+                    effort,
+                    is_orchestrator: true,
+                },
+            );
+        }
+
+        for agent in &self.all_agents {
+            if next_meta.contains_key(&agent.pane_id) {
+                continue;
+            }
+            let origin = foreman_index.resolve_worker(agent, &parent_origins, orch_base);
+            let explicit_role = self.mux.pane_role(&agent.pane_id);
+            let explicit_model = self.mux.pane_model(&agent.pane_id);
+            let handle = agent.window_name.as_str();
+            let run_meta = runs_index.and_then(|idx| idx.lookup(&agent.path, None, handle, false));
+            let inputs = RoleModelInputs {
+                is_orchestrator: false,
+                explicit_role: explicit_role.as_deref(),
+                explicit_model: explicit_model.as_deref(),
+                orchestrator_meta: None,
+                run_meta,
+                label: agent.label.as_deref(),
+                agent_command: None,
+            };
+            let effort = super::row_meta::resolve_effort(&inputs);
+            let (role, model) = super::row_meta::resolve_role_model(inputs);
+            next_meta.insert(
+                agent.pane_id.clone(),
+                AgentRowMeta {
+                    origin,
+                    role,
+                    model,
+                    effort,
+                    is_orchestrator: false,
+                },
+            );
+        }
+
+        self.row_meta = next_meta;
     }
 
     pub(in crate::command::dashboard) fn reload_known_repos(&mut self) {
@@ -814,13 +989,17 @@ impl App {
                 .or_insert_with(|| self.repo_keys.get(cwd).cloned());
         }
         self.codemaxxing_projects.clear();
-        let global = crate::config::global_codemaxxing_enabled();
+        let global_config = crate::config::Config::load_global().ok().flatten();
+        let global = global_config
+            .as_ref()
+            .is_some_and(crate::config::Config::is_codemaxxing);
         let overrides = crate::state::StateStore::open_read_only()
             .and_then(|store| store.codemaxxing_overrides());
         for (path, common_dir) in paths {
             let enabled = global
                 || overrides.as_ref().is_ok_and(|overrides| {
                     crate::config::project_codemaxxing_cached(
+                        global_config.as_ref(),
                         overrides,
                         &path,
                         common_dir.as_deref(),

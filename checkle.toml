@@ -27,6 +27,11 @@ mode = "auto"
 command = ["bun", "test", "tests/opencode_status_plugin_v2.test.ts", "tests/opencode_status_tracker_v2.test.ts"]
 
 [[check]]
+name = "web-ui-tests"
+mode = "auto"
+command = ["bun", "test", "tests/web_"]
+
+[[check]]
 name = "ruff-check"
 mode = "auto"
 command = ["ruff", "check", "tests", "--quiet"]
@@ -38,4 +43,4 @@ command = ["bash", "-lc", "source tests/venv/bin/activate && pyright tests"]
 
 [[group]]
 name = "all"
-checks = ["format-rust-check", "format-python-check", "clippy", "unit-tests", "status-plugin-tests", "opencode-v2-status-plugin-tests", "ruff-check", "pyright"]
+checks = ["format-rust-check", "format-python-check", "clippy", "unit-tests", "status-plugin-tests", "opencode-v2-status-plugin-tests", "web-ui-tests", "ruff-check", "pyright"]

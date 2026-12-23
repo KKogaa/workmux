@@ -1,0 +1,158 @@
+#!/usr/bin/env bun
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { scenarios, shots, type Scenario } from './web-shots-fixtures';
+
+const [outDir, assetsDir = join(import.meta.dir, '../src/web/assets')] = Bun.argv.slice(2);
+if (!outDir) {
+  console.error('usage: bun scripts/web-shots.ts <out-dir> [assets-dir]');
+  process.exit(2);
+}
+const assets = resolve(assetsDir);
+const chromePath = process.env.CHROME ?? Bun.which('google-chrome-stable') ?? Bun.which('google-chrome') ?? Bun.which('chromium');
+if (!chromePath) throw new Error('Chrome not found: set CHROME to its path');
+
+const VIEWPORT = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
+
+const OPEN_FOLDS = "document.querySelectorAll('details').forEach((fold) => { fold.open = true; })";
+
+const audit = (view: string) => `(() => {
+  const shown = [...document.querySelectorAll('button')].filter((button) => button.checkVisibility());
+  const main = document.querySelector('main');
+  return {
+    ready: document.getElementById('pill').textContent === 'live' && !document.getElementById('${view}').hidden,
+    width: Math.max(document.documentElement.scrollWidth, main.scrollWidth),
+    height: main.scrollHeight,
+    small: shown.filter((button) => button.getBoundingClientRect().height < 44).map((button) => button.textContent),
+  };
+})()`;
+
+const api = (scenario: Scenario, path: string) => {
+  if (path === '/api/agents') return { generated_at: 0, agents: scenario.agents };
+  if (path === '/api/foreman') return { foremen: scenario.foremen, rows: scenario.rows, warnings: [], timeout_ms: 5000 };
+  if (path.endsWith('/output')) return scenario.output;
+  if (path.endsWith('/messages')) return { messages: scenario.messages, cursor: String(scenario.messages.length), source: 'transcript' };
+  return null;
+};
+
+const serve = (scenario: Scenario) =>
+  Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const { pathname } = new URL(request.url);
+      if (pathname === '/api/events') {
+        return new Response(new ReadableStream({ start: (stream) => stream.enqueue(': connected\n\n') }), {
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      if (pathname === '/api/foreman' && scenario.foremanError) return Response.json({ error: scenario.foremanError }, { status: 500 });
+      const body = api(scenario, pathname);
+      if (body) return Response.json(body);
+      const asset = Bun.file(join(assets, pathname === '/' ? 'index.html' : pathname));
+      return (await asset.exists()) ? new Response(asset) : new Response('not found', { status: 404 });
+    },
+  });
+
+const connect = async (url: string) => {
+  const socket = new WebSocket(url);
+  const pending = new Map<number, (reply: any) => void>();
+  const errors: string[] = [];
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(String(data));
+    pending.get(message.id)?.(message);
+    pending.delete(message.id);
+    if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.exception?.description ?? 'exception');
+  };
+  await new Promise((done, fail) => {
+    socket.onopen = done;
+    socket.onerror = fail;
+  });
+  let id = 0;
+  const send = (method: string, params: object = {}, sessionId?: string) =>
+    new Promise<any>((done, fail) => {
+      id += 1;
+      pending.set(id, (reply) => (reply.error ? fail(new Error(`${method}: ${reply.error.message}`)) : done(reply.result)));
+      socket.send(JSON.stringify({ id, method, params, sessionId }));
+    });
+  return { send, errors, close: () => socket.close() };
+};
+
+const poll = async <T>(what: string, read: () => Promise<T | null>): Promise<T> => {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const value = await read();
+    if (value) return value;
+    await Bun.sleep(100);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+};
+
+const profile = await mkdtemp(join(tmpdir(), 'web-shots-'));
+const chrome = Bun.spawn(
+  [chromePath, '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--hide-scrollbars', 'about:blank'],
+  { stdout: 'ignore', stderr: 'ignore' },
+);
+
+const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (typeof shots)[number]) => {
+  const server = serve(scenarios[shot.scenario]());
+  const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
+  const page = (method: string, params: object = {}) => browser.send(method, params, sessionId);
+  try {
+    await page('Runtime.enable');
+    await page('Emulation.setDeviceMetricsOverride', VIEWPORT);
+    const load = (view: string) =>
+      poll(`${shot.name} to load`, async () => {
+        const { result } = await page('Runtime.evaluate', { expression: audit(view), returnByValue: true });
+        return result.value?.ready ? result.value : null;
+      });
+    await page('Page.addScriptToEvaluateOnNewDocument', { source: 'delete Navigator.prototype.serviceWorker' });
+    const open = async () => {
+      await page('Page.navigate', { url: server.url.href });
+      await load('list');
+    };
+    await open().catch((error) => {
+      console.error(`${error.message}, retrying once`);
+      return open();
+    });
+    await page('Runtime.evaluate', { expression: `location.hash = '${shot.hash}'` });
+    const view = shot.hash.startsWith('#agent=') ? 'detail' : 'list';
+    await load(view);
+    const tap = (shot.tap ?? []).map((id) => `document.getElementById('${id}')?.click();`).join('');
+    await page('Runtime.evaluate', { expression: tap });
+    const layout = await load(view);
+    if (shot.isOpen) await page('Runtime.evaluate', { expression: OPEN_FOLDS });
+    const { data } = await page('Page.captureScreenshot', { format: 'png' });
+    await Bun.write(join(outDir, `${shot.name}.png`), Buffer.from(data, 'base64'));
+    const problems = [
+      ...(layout.width > VIEWPORT.width ? [`overflows to ${layout.width}px`] : []),
+      ...layout.small.map((label: string) => `"${label}" is under 44px tall`),
+    ];
+    console.log(`${shot.name}: ${layout.height}px tall${problems.map((problem) => `, ${problem}`).join('')}`);
+    return problems.length;
+  } finally {
+    await browser.send('Target.closeTarget', { targetId });
+    await server.stop(true);
+  }
+};
+
+let failures = 0;
+try {
+  await mkdir(outDir, { recursive: true });
+  const [port, path] = await poll('Chrome', async () => {
+    const file = Bun.file(join(profile, 'DevToolsActivePort'));
+    return (await file.exists()) ? (await file.text()).split('\n') : null;
+  });
+  const browser = await connect(`ws://127.0.0.1:${port}${path}`);
+  for (const shot of shots) failures += await capture(browser, shot);
+  browser.errors.forEach((error) => console.error(error));
+  failures += browser.errors.length;
+  browser.close();
+} finally {
+  chrome.kill();
+  await chrome.exited;
+  await rm(profile, { recursive: true, force: true });
+}
+process.exit(failures ? 1 : 0);

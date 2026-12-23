@@ -1,6 +1,7 @@
 pub mod add;
 pub mod agent_scope;
 pub mod args;
+pub mod board;
 pub mod capture;
 pub mod changelog;
 pub mod clipboard_read;

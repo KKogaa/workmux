@@ -518,7 +518,7 @@ fn truncate_utf8(value: &str, max_bytes: usize) -> String {
     value[..end].to_string()
 }
 
-fn ends_mid_line(file: &mut File) -> std::io::Result<bool> {
+pub(crate) fn ends_mid_line(file: &mut File) -> std::io::Result<bool> {
     if file.metadata()?.len() == 0 {
         return Ok(false);
     }
