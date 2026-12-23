@@ -231,12 +231,13 @@ pub fn run(
         app.flush_broker_refreshes();
         app.clear_expired_status_message();
 
-        if !app.broker_connected {
-            if last_refresh.elapsed() >= refresh_interval {
-                app.refresh();
-                last_refresh = std::time::Instant::now();
-            }
-        } else if last_safety_net_refresh.elapsed() >= events::SAFETY_NET_REFRESH_INTERVAL {
+        let poll_due = last_refresh.elapsed() >= refresh_interval;
+        if poll_due && (!app.broker_connected || !crate::remote::cache::all().is_empty()) {
+            app.refresh();
+            last_refresh = std::time::Instant::now();
+        } else if app.broker_connected
+            && last_safety_net_refresh.elapsed() >= events::SAFETY_NET_REFRESH_INTERVAL
+        {
             app.refresh_safety_net();
             last_safety_net_refresh = std::time::Instant::now();
         }

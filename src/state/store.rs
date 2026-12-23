@@ -1568,7 +1568,8 @@ impl StateStore {
                         .current_command
                         .as_ref()
                         .is_some_and(|cmd| *cmd != state.command)
-                        && !awaits_launch(&state) =>
+                        && !awaits_launch(&state)
+                        && !awaits_remote_attach(&state) =>
                 {
                     if previous_server {
                         trace!(
@@ -1597,7 +1598,7 @@ impl StateStore {
                     }
                 }
                 Some(live) => {
-                    if awaits_launch(&state)
+                    if (awaits_launch(&state) || awaits_remote_attach(&state))
                         && let Some(command) = &live.current_command
                         && *command != state.command
                     {
@@ -1672,6 +1673,10 @@ pub(crate) fn launch_unconfirmed(state: &AgentState) -> bool {
 
 fn awaits_launch(state: &AgentState) -> bool {
     state.orchestrator.is_some() && is_shell_command(Some(&state.command))
+}
+
+fn awaits_remote_attach(state: &AgentState) -> bool {
+    state.remote.is_some() && (state.command == "tmux" || is_shell_command(Some(&state.command)))
 }
 
 pub(super) fn same_server_boot(backend: &str, stored: &str, current: &str) -> bool {
@@ -1785,6 +1790,25 @@ mod tests {
             remote: None,
             status_token: None,
         }
+    }
+
+    #[test]
+    fn remote_pane_registered_before_exec_is_not_pruned() {
+        let mut state = test_agent_state(tmux_pane_key("%1"));
+        state.command = "tmux".to_string();
+        assert!(!awaits_remote_attach(&state));
+
+        state.remote = Some(crate::multiplexer::RemoteRef {
+            remote: "box".into(),
+            ws_id: "workspace".into(),
+            ex_id: "x1".into(),
+            pane: 0,
+        });
+        assert!(awaits_remote_attach(&state));
+        state.command = "zsh".to_string();
+        assert!(awaits_remote_attach(&state));
+        state.command = "workmux".to_string();
+        assert!(!awaits_remote_attach(&state));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::time::Duration;
 
 use super::daemon;
@@ -33,11 +34,6 @@ fn require_broker_enabled() -> bool {
         .unwrap_or(true)
 }
 
-fn daemon_healthy(sidebar_sock: &Path, instance_id: &str, require_broker: bool) -> bool {
-    UnixStream::connect(sidebar_sock).is_ok()
-        && (!require_broker || crate::events::ping(instance_id))
-}
-
 fn ensure_hooks_on_tmux(host: &SidebarHost) -> Result<()> {
     if let SidebarHost::Tmux(tmux) = host {
         install_event_hooks(tmux)?;
@@ -45,46 +41,63 @@ fn ensure_hooks_on_tmux(host: &SidebarHost) -> Result<()> {
     Ok(())
 }
 
+fn daemon_listening(sidebar_sock: &Path) -> bool {
+    UnixStream::connect(sidebar_sock).is_ok()
+}
+
 pub(super) fn ensure_daemon_running(host: &SidebarHost) -> Result<PathBuf> {
     let instance_id = host.instance_id();
     let sock_path = daemon::socket_path(&instance_id);
-    let events_sock_path = crate::events::socket_path(&instance_id);
-    let require_broker = require_broker_enabled();
 
-    if daemon_healthy(&sock_path, &instance_id, require_broker) {
+    if daemon_listening(&sock_path) {
         ensure_hooks_on_tmux(host)?;
         return Ok(sock_path);
     }
 
     let _spawn = super::session_state::lock_spawn(&instance_id)?;
-    if daemon_healthy(&sock_path, &instance_id, require_broker) {
+    if daemon_listening(&sock_path) {
         ensure_hooks_on_tmux(host)?;
         return Ok(sock_path);
     }
 
+    let require_broker = require_broker_enabled();
     let Some(daemon_lock) = super::session_state::try_lock_daemon(&instance_id)? else {
-        return Err(anyhow!(
-            "Daemon is running but event broker socket is unreachable; run `workmux daemon off` then `workmux daemon on`"
-        ));
+        return Err(broker_unreachable());
     };
     drop(daemon_lock);
 
     let _ = std::fs::remove_file(&sock_path);
-    let _ = std::fs::remove_file(&events_sock_path);
-    spawn_daemon(host)?;
-    if !wait_for_daemon(
+    let _ = std::fs::remove_file(crate::events::socket_path(&instance_id));
+    let mut child = spawn_daemon(host)?;
+    wait_for_daemon(
         &sock_path,
         &instance_id,
         require_broker,
+        &mut child,
         DAEMON_START_TIMEOUT,
-    ) {
+    )?;
+    if !daemon_listening(&sock_path) {
         return Err(anyhow!("Sidebar daemon failed to start"));
     }
     ensure_hooks_on_tmux(host)?;
     Ok(sock_path)
 }
 
-fn spawn_daemon(host: &SidebarHost) -> Result<()> {
+pub(super) fn ensure_broker_reachable(host: &SidebarHost) -> Result<()> {
+    let instance_id = host.instance_id();
+    if require_broker_enabled() && !crate::events::ping(&instance_id) {
+        return Err(broker_unreachable());
+    }
+    Ok(())
+}
+
+fn broker_unreachable() -> anyhow::Error {
+    anyhow!(
+        "Daemon is running but event broker socket is unreachable; run `workmux daemon off` then `workmux daemon on`"
+    )
+}
+
+fn spawn_daemon(host: &SidebarHost) -> Result<Child> {
     let exe = std::env::current_exe()?;
     let mut command = std::process::Command::new(exe);
     command
@@ -93,8 +106,7 @@ fn spawn_daemon(host: &SidebarHost) -> Result<()> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     host.daemon_command(&mut command);
-    command.spawn()?;
-    Ok(())
+    Ok(command.spawn()?)
 }
 
 fn poll_until(timeout: Duration, mut check: impl FnMut() -> Result<bool>) -> Result<bool> {
@@ -114,12 +126,15 @@ fn wait_for_daemon(
     sidebar_sock: &Path,
     instance_id: &str,
     require_broker: bool,
+    child: &mut Child,
     timeout: Duration,
-) -> bool {
+) -> Result<()> {
     poll_until(timeout, || {
-        Ok(daemon_healthy(sidebar_sock, instance_id, require_broker))
-    })
-    .unwrap_or(false)
+        let ready =
+            daemon_listening(sidebar_sock) && (!require_broker || crate::events::ping(instance_id));
+        Ok(ready || child.try_wait()?.is_some())
+    })?;
+    Ok(())
 }
 
 fn process_alive(pid: &str) -> bool {

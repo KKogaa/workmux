@@ -280,7 +280,7 @@ pub(crate) use self::daemon_ctrl::{BrokerSocketState, DaemonStatus};
 pub(crate) fn daemon_on() -> Result<()> {
     let (_, host) = sidebar_mux()?;
     daemon_ctrl::ensure_daemon_running(&host)?;
-    Ok(())
+    daemon_ctrl::ensure_broker_reachable(&host)
 }
 
 pub(crate) fn daemon_off() -> Result<bool> {

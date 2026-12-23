@@ -194,19 +194,26 @@ fn lock_file(path: PathBuf) -> Result<File> {
         .context("failed to open sidebar lock file")
 }
 
+fn daemon_lock_path(instance_id: &str, kind: &str) -> Result<PathBuf> {
+    let dir = crate::xdg::state_dir()?.join("locks");
+    fs::create_dir_all(&dir).context("failed to create sidebar lock directory")?;
+    let key = instance_key(&socket_path(instance_id).to_string_lossy());
+    Ok(dir.join(format!("sidebar-{key:016x}.{kind}.lock")))
+}
+
 fn layout_lock_file(instance_id: &str) -> Result<File> {
     lock_file(path(instance_id).with_extension("layout.lock"))
 }
 
 pub(super) fn lock_spawn(instance_id: &str) -> Result<File> {
-    let file = lock_file(path(instance_id).with_extension("spawn.lock"))?;
+    let file = lock_file(daemon_lock_path(instance_id, "spawn")?)?;
     file.lock()
         .context("failed to lock sidebar daemon startup")?;
     Ok(file)
 }
 
 pub(super) fn try_lock_daemon(instance_id: &str) -> Result<Option<File>> {
-    let file = lock_file(path(instance_id).with_extension("daemon.lock"))?;
+    let file = lock_file(daemon_lock_path(instance_id, "daemon")?)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),
@@ -320,7 +327,7 @@ mod tests {
         assert!(try_lock_daemon(&instance).unwrap().is_none());
         drop(first);
         assert!(eventually(|| try_lock_daemon(&instance).unwrap()).is_some());
-        fs::remove_file(path(&instance).with_extension("daemon.lock")).unwrap();
+        fs::remove_file(daemon_lock_path(&instance, "daemon").unwrap()).unwrap();
     }
 
     #[test]
