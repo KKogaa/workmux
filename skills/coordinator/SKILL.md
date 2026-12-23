@@ -1,6 +1,7 @@
 ---
 name: coordinator
 description: Orchestrate multiple worktree agents. Spawn, monitor, communicate, and merge.
+disable-model-invocation: true
 allowed-tools: Bash, Write, Read, Task
 ---
 

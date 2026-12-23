@@ -496,6 +496,18 @@ fn install_agents(agents: &[&AgentCheck]) {
     }
 }
 
+fn skill_offers(
+    checks: &[AgentCheck],
+    declined: &BTreeSet<Agent>,
+    needs_install: impl Fn(Agent) -> bool,
+) -> Vec<Agent> {
+    checks
+        .iter()
+        .map(|c| c.agent)
+        .filter(|a| !declined.contains(a) && needs_install(*a))
+        .collect()
+}
+
 pub fn prompt_wizard() -> Result<()> {
     if !io::stdin().is_terminal() {
         return Ok(());
@@ -517,7 +529,14 @@ pub fn prompt_wizard() -> Result<()> {
         .filter(|c| !is_declined(c.agent))
         .collect();
 
-    if needs_hooks.is_empty() {
+    let state = load_setup_state();
+    let skill_agents = skill_offers(
+        &checks,
+        &state.declined_skills,
+        crate::skills::needs_install,
+    );
+
+    if needs_hooks.is_empty() && skill_agents.is_empty() {
         return Ok(());
     }
 
@@ -570,44 +589,40 @@ pub fn prompt_wizard() -> Result<()> {
         }
     }
 
-    {
-        let skill_agents: Vec<Agent> = checks
-            .iter()
-            .map(|c| c.agent)
-            .filter(|a| crate::skills::needs_install(*a))
-            .collect();
-
-        if !skill_agents.is_empty() {
+    if !skill_agents.is_empty() {
+        if needs_hooks.is_empty() {
+            println!();
+            println!("{} {}", corner_top, style("Skills").bold().cyan());
+        } else {
             println!("{}", dim);
             println!("{} {}", dim, style("Skills").bold().cyan());
-            println!("{}", dim);
+        }
+        println!("{}", dim);
 
-            let skill_names: Vec<_> = crate::skills::BUNDLED_SKILLS
-                .iter()
-                .map(|s| s.name)
-                .collect();
-            println!(
-                "{}  workmux includes skills: {}",
-                dim,
-                skill_names.join(", ")
-            );
-            println!(
-                "{}  Learn more: {}",
-                dim,
-                style("https://workmux.dev/guide/skills").dim()
-            );
-            println!("{}", dim);
+        let skill_names: Vec<_> = crate::skills::BUNDLED_SKILLS
+            .iter()
+            .map(|s| s.name)
+            .collect();
+        println!(
+            "{}  workmux includes skills: {}",
+            dim,
+            skill_names.join(", ")
+        );
+        println!(
+            "{}  Learn more: {}",
+            dim,
+            style("https://workmux.dev/guide/skills").dim()
+        );
+        println!("{}", dim);
 
-            if confirm::confirm("Install skills?", ConfirmDefault::Yes)? {
-                for agent in &skill_agents {
-                    match crate::skills::install_skills(*agent) {
-                        Ok(msg) => println!("  {}", msg),
-                        Err(e) => println!("  {} {}: {}", style("✗").red(), agent.name(), e),
-                    }
-                }
-            } else if let Err(e) = mark_skills_declined(&skill_agents) {
-                tracing::debug!(?e, "failed to save declined skills state");
+        if confirm::confirm("Install skills?", ConfirmDefault::Yes)? {
+            if let Err(e) =
+                crate::skills::install_skills(&skill_agents, crate::skills::OnEdited::Ask)
+            {
+                println!("  {} {e}", style("✗").red());
             }
+        } else if let Err(e) = mark_skills_declined(&skill_agents) {
+            tracing::debug!(?e, "failed to save declined skills state");
         }
     }
 
@@ -646,6 +661,23 @@ mod tests {
             Some(&extensions.join("workmux-status.ts")),
             Some(&alias.join("workmux-status.ts")),
         ));
+    }
+
+    #[test]
+    fn test_skills_offered_with_hooks_configured_unless_declined() {
+        let checks: Vec<_> = [Agent::Claude, Agent::Codex, Agent::Pi]
+            .into_iter()
+            .map(|agent| AgentCheck {
+                agent,
+                reason: "test",
+                status: StatusCheck::Installed,
+            })
+            .collect();
+        let declined = BTreeSet::from([Agent::Codex]);
+
+        let offers = skill_offers(&checks, &declined, |agent| agent != Agent::Pi);
+
+        assert_eq!(offers, [Agent::Claude]);
     }
 
     #[test]

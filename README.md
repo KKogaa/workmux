@@ -2364,6 +2364,21 @@ You can also run specific parts: `workmux setup --hooks` or
 `workmux setup --skills`. For Claude Code, `CLAUDE_CONFIG_DIR` is respected for
 both hook and skill installation.
 
+`workmux setup --skills --yes` installs the skills for every detected agent
+without a terminal. It updates the copies workmux installed, and skips files you
+edited or that something else put there. `just install`, `just install-ci`,
+`just install-release` and `scripts/install.sh` run it with the binary they just
+installed; set `WORKMUX_SKIP_SKILLS=1` to skip it. `cargo install` has no
+post-install step, so run it yourself or accept the first-run prompt.
+
+OpenCode also reads `~/.agents/skills` and `~/.claude/skills`, so it may log
+duplicate skill names when another agent installs there. It keeps one of them.
+
+Claude Code and OpenCode, Pi, Oh My Pi and Grok get skills in their own config
+directories. Antigravity CLI, Codex, Copilot CLI and Gemini CLI share
+`~/.agents/skills` (`$COPILOT_HOME/skills` for Copilot and
+`$GEMINI_CLI_HOME/.agents/skills` for Gemini when those are set).
+
 Workmux will also prompt you on first run if it detects an agent without status
 tracking or skills configured.
 
