@@ -210,17 +210,24 @@ impl Record {
             .with_context(|| format!("Failed to write {}", path.display()))
     }
 
-    fn hash(content: &str) -> String {
+    fn hash(content: impl AsRef<[u8]>) -> String {
         format!("{:x}", Sha256::digest(content))
     }
 
-    fn matches(&self, path: &Path, content: &str) -> bool {
+    fn matches(&self, path: &Path, content: &[u8]) -> bool {
         self.0.get(path) == Some(&Self::hash(content))
     }
 
     fn insert(&mut self, path: &Path, content: &str) {
         self.0.insert(path.to_path_buf(), Self::hash(content));
     }
+}
+
+const SHIPPED_BEFORE_RECORD: &str = include_str!("../skills/shipped-before-record.sha256");
+
+fn shipped_before_record(skill: &str, content: &[u8]) -> bool {
+    let line = format!("{}  {skill}", Record::hash(content));
+    SHIPPED_BEFORE_RECORD.lines().any(|shipped| shipped == line)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -295,19 +302,30 @@ fn install_at(
         let label = file.display().to_string();
         let path = base_dir.join(&file);
 
+        // Writing through a dangling link would create a file outside the skills directory.
+        if path.is_symlink() && !path.exists() {
+            skipped.push(label);
+            continue;
+        }
+
         let existing = match path.exists() {
             true => Some(
-                fs::read_to_string(&path)
-                    .with_context(|| format!("Failed to read {}", path.display()))?,
+                fs::read(&path).with_context(|| format!("Failed to read {}", path.display()))?,
             ),
             false => None,
         };
+        let bundled = skill.content.as_bytes();
 
         match &existing {
-            Some(content) if content == skill.content => up_to_date += 1,
-            Some(content) if record.matches(&path, content) => updated += 1,
+            Some(content) if content == bundled => up_to_date += 1,
+            Some(content)
+                if record.matches(&path, content) || shipped_before_record(skill.name, content) =>
+            {
+                updated += 1
+            }
             Some(content) => {
-                if !replace_edited(&label, content, skill.content, on_edited)? {
+                let old = String::from_utf8_lossy(content);
+                if !replace_edited(&label, &old, skill.content, on_edited)? {
                     skipped.push(label);
                     continue;
                 }
@@ -316,7 +334,7 @@ fn install_at(
             None => installed += 1,
         }
 
-        if existing.as_deref() != Some(skill.content) {
+        if existing.as_deref() != Some(bundled) {
             let dir = path.parent().unwrap_or(base_dir);
             fs::create_dir_all(dir)
                 .with_context(|| format!("Failed to create {}", dir.display()))?;
@@ -428,8 +446,12 @@ fn remove_at(
         if !path.exists() {
             continue;
         }
-        match fs::read_to_string(&path) {
-            Ok(content) if content == skill.content || record.matches(&path, &content) => {
+        match fs::read(&path) {
+            Ok(content)
+                if content == skill.content.as_bytes()
+                    || record.matches(&path, &content)
+                    || shipped_before_record(skill.name, &content) =>
+            {
                 fs::remove_file(&path)?;
                 if let (Layout::SkillDir, Some(dir)) = (layout, path.parent()) {
                     remove_dir_if_empty(dir);
@@ -663,6 +685,38 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&rebase).unwrap(), "my edit");
         assert_eq!(fs::read_to_string(&foreign).unwrap(), "someone else's");
+    }
+
+    #[test]
+    fn test_updates_copy_shipped_before_the_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let merge = tmp.path().join("merge/SKILL.md");
+        fs::create_dir_all(merge.parent().unwrap()).unwrap();
+        fs::write(&merge, include_str!("testdata/shipped-merge-skill.md")).unwrap();
+
+        let result = install_keeping_edits(tmp.path(), &mut Record::default());
+
+        assert!(result.contains("1 updated"), "{result}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_skips_non_utf8_file_and_dangling_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("skills");
+        let outside = tmp.path().join("outside.md");
+        let merge = base.join("merge/SKILL.md");
+        let rebase = base.join("rebase/SKILL.md");
+        fs::create_dir_all(merge.parent().unwrap()).unwrap();
+        fs::create_dir_all(rebase.parent().unwrap()).unwrap();
+        fs::write(&merge, [0xff, 0xfe]).unwrap();
+        std::os::unix::fs::symlink(&outside, &rebase).unwrap();
+
+        let result = install_keeping_edits(&base, &mut Record::default());
+
+        assert!(result.contains("4 installed"), "{result}");
+        assert!(result.contains("2 skipped"), "{result}");
+        assert!(!outside.exists());
     }
 
     #[test]

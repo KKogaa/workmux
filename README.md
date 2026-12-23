@@ -2371,6 +2371,9 @@ edited or that something else put there. `just install`, `just install-ci`,
 installed; set `WORKMUX_SKIP_SKILLS=1` to skip it. `cargo install` has no
 post-install step, so run it yourself or accept the first-run prompt.
 
+OpenCode also reads `~/.agents/skills` and `~/.claude/skills`, so it may log
+duplicate skill names when another agent installs there. It keeps one of them.
+
 Claude Code and OpenCode, Pi, Oh My Pi and Grok get skills in their own config
 directories. Antigravity CLI, Codex, Copilot CLI and Gemini CLI share
 `~/.agents/skills` (`$COPILOT_HOME/skills` for Copilot and

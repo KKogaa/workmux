@@ -1,6 +1,8 @@
 """Tests for `workmux setup` command."""
 
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -243,6 +245,30 @@ class TestSetupSkillsUnattended:
         assert "1 skipped" in second
         assert "6 up to date" in second
         assert claude_merge.read_text() == "my version"
+
+
+class TestInstallSkillsScript:
+    script = Path(__file__).parent.parent / "scripts/install-skills"
+
+    def run(self, binary: str, **env: str):
+        return subprocess.run(
+            [str(self.script), binary],
+            env={"PATH": os.environ["PATH"], **env},
+            capture_output=True,
+            text=True,
+        )
+
+    def test_failure_only_warns(self):
+        result = self.run("false")
+
+        assert result.returncode == 0
+        assert "agent skills were not installed" in result.stderr
+
+    def test_opt_out_skips_the_binary(self):
+        result = self.run("false", WORKMUX_SKIP_SKILLS="1")
+
+        assert result.returncode == 0
+        assert result.stderr == ""
 
 
 class TestSetupInstall:

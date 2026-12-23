@@ -263,6 +263,7 @@ workmux reap-agents           # list agent processes over 24h old; --force exits
 workmux web --detach          # mobile panel of running agents (web status, web stop)
 workmux orchestrator          # start or report an orchestrator here (kill to stop it)
 workmux foreman status        # supervisor loop: start, status, pause, resume, stop
+workmux repos list            # known repositories (scan, add, rm, focus, unfocus)
 ```
 
 Run `orchestrator`, `foreman`, `web`, `resurrect` without `--dry-run` and
