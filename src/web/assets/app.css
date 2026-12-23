@@ -160,9 +160,6 @@ h1 {
 .agent-name { flex: 1; min-width: 0; }
 .card .agent-name { display: flex; gap: 0.3rem; }
 .card .agent-name span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-name span:first-child { flex: 0 1 auto; max-width: 45%; }
-.card .apart { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.card .apart + .summary { -webkit-line-clamp: 1; }
 
 .card .summary {
   display: -webkit-box;

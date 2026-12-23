@@ -13,6 +13,7 @@ const agent = (pane_id: string, fields: object = {}) => ({
   role: 'worker',
   item: '#1',
   runtime: 'claude · opus',
+  agent_kind: 'claude',
   summary: 'Adding the coupon field.',
   codemaxxing: false,
   remote_name: null,
@@ -63,14 +64,14 @@ describe('groups', () => {
 
 describe('card text', () => {
   test('leaves role, item and runtime to the detail view', () => {
-    expect(text(agent('a'))).toEqual({ project: 'shop', worktree: 'feat-a', state: '3m', summary: 'Adding the coupon field.', apart: '' });
+    expect(text(agent('a'))).toEqual({ project: 'shop', worktree: 'feat-a', state: '3m', summary: 'Adding the coupon field.' });
   });
 
   test('names the status only when the group heading does not say it', () => {
     expect(text(agent('a', { status: 'waiting' })).state).toBe('3m');
-    expect(text(agent('a', { status: 'check' })).state).toBe('check 3m');
+    expect(text(agent('a', { status: 'check' })).state).toBe('check · 3m');
     expect(text(agent('a', { status: 'unknown', elapsed_secs: null })).state).toBe('unknown');
-    expect(text(agent('a', { stale: true })).state).toBe('working 3m');
+    expect(text(agent('a', { stale: true })).state).toBe('working · 3m');
   });
 
   test('marks codemaxxing agents', () => {
@@ -79,7 +80,7 @@ describe('card text', () => {
 
   test('tells apart agents that share a worktree', () => {
     const twin = agent('b', { worktree: 'feat-a' });
-    expect(text(agent('a', { remote_name: 'box' }), [twin]).apart).toBe('worker · @box');
-    expect(text(agent('a', { role: null }), [twin]).apart).toBe('claude · opus');
+    expect(text(agent('a', { remote_name: 'box' }), [twin]).state).toBe('worker · @box · 3m');
+    expect(text(agent('a', { role: null }), [twin]).state).toBe('claude · 3m');
   });
 });

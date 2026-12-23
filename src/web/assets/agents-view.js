@@ -30,13 +30,12 @@ export const cardText = (agent, { agents, group, listAt, now = Date.now() }) => 
     ? null
     : formatElapsed(agent.elapsed_secs + Math.floor((now - listAt) / 1000));
   const remote = agent.remote_name && `@${agent.remote_name}`;
-  const isShared = agents.some(isSamePlace(agent));
+  const apart = agents.some(isSamePlace(agent)) ? [agent.role ?? agent.agent_kind, remote] : [];
   return {
     project: agent.project,
     worktree: agent.worktree,
-    state: [agent.codemaxxing && "⚡", agent.status !== group.status && agent.status, age].filter(Boolean).join(" "),
+    state: (agent.codemaxxing ? "⚡ " : "") + [...apart, agent.status !== group.status && agent.status, age].filter(Boolean).join(" · "),
     summary: agent.summary,
-    apart: isShared ? [agent.role ?? agent.runtime, remote].filter(Boolean).join(" · ") : "",
   };
 };
 
@@ -49,7 +48,6 @@ const card = (group, ctx) => (agent) => {
   const button = line("button", `card agent ${agent.status}${agent.stale ? " stale" : ""}`, "");
   button.type = "button";
   button.append(head);
-  if (text.apart) button.append(line("span", "muted apart", text.apart));
   if (text.summary) button.append(line("span", "summary", text.summary));
   button.addEventListener("click", () => ctx.openAgent(agent));
   const item = document.createElement("li");
