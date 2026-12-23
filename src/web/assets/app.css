@@ -152,6 +152,18 @@ h1 {
 .card.done { border-left-color: var(--done); }
 .card.working { border-left-color: var(--working); }
 
+.card.agent { padding: 0.5rem 0.75rem; }
+.agent-group h2 { margin: 0 0 0.25rem; font-weight: 600; }
+.agent-group summary { min-height: 44px; line-height: 44px; font-weight: 600; cursor: pointer; }
+.card .agent-head { display: flex; align-items: baseline; gap: 0.75rem; }
+.agent-head .muted { flex: none; }
+.agent-name { flex: 1; min-width: 0; }
+.card .agent-name { display: flex; gap: 0.3rem; }
+.card .agent-name span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-name span:first-child { flex: 0 1 auto; max-width: 45%; }
+.card .apart { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card .apart + .summary { -webkit-line-clamp: 1; }
+
 .card .summary {
   display: -webkit-box;
   -webkit-line-clamp: 2;

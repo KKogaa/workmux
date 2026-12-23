@@ -205,6 +205,7 @@ export const scenarios: Record<string, () => Scenario> = {
     }),
   'agent-worker-compacted': () => scenario(),
   'agent-dialog': () => scenario({ output: output({ status: 'waiting', waiting_reason: 'permission', dialog }) }),
+  'shared-worktree': () => scenario({ agents: [...fourAgents, agent(5, { worktree: 'coupons', role: 'reviewer' }), agent(6, { status: 'done' })] }),
 };
 
 export const shots = [
@@ -222,4 +223,5 @@ export const shots = [
   { name: 'many-and-long-foremen', scenario: 'many-and-long', hash: '#tab=foremen' },
   { name: 'agent-worker-compacted', scenario: 'agent-worker-compacted', hash: '#agent=%251' },
   { name: 'agent-dialog', scenario: 'agent-dialog', hash: '#agent=%251' },
+  { name: 'shared-worktree-agents', scenario: 'shared-worktree', hash: '#tab=agents' },
 ];
