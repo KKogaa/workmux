@@ -41,7 +41,7 @@ const quota = (fields: { used?: number; age?: number; blocked?: boolean } = {}) 
     windows,
     skipped: blocked,
     skipped_until: blocked ? at(3 * HOUR) : null,
-    age_minutes: age,
+    age_minutes: age > 15 ? age : null,
   });
   return {
     harnesses: [
@@ -240,6 +240,7 @@ const scenario = (fields: object = {}) => ({
   rows: fourRows,
   output: output(),
   messages: compactedMessages,
+  foremanError: null as string | null,
   ...fields,
 });
 
@@ -261,6 +262,9 @@ export const scenarios: Record<string, () => Scenario> = {
   'agent-dialog': () => scenario({ output: output({ status: 'waiting', waiting_reason: 'permission', dialog }) }),
   'agent-question': () => scenario({ output: output({ status: 'waiting' }), messages: askingMessages }),
   'agent-approval': () => scenario({ output: output({ status: 'waiting' }), messages: approvalMessages }),
+  'quota-partly-blocked': () =>
+    scenario({ foremen: [foreman('shop', { quota: quota({ blocked: true }) }), foreman(LONG, { quota: quota({ blocked: true }) }), foreman('docs')], rows: [] }),
+  'quota-error': () => scenario({ foremanError: 'state file is unreadable' }),
   'foremen-states': () => scenario({ foremen: foremenInEveryState, rows: [] }),
 };
 
@@ -285,6 +289,9 @@ export const shots: Shot[] = [
   { name: 'agent-approval', scenario: 'agent-approval', hash: '#agent=%251' },
   { name: 'agent-expanded', scenario: 'agent-worker-compacted', hash: '#agent=%251', tap: ['details', 'tools', 'keys-toggle'] },
   { name: 'agent-long-names', scenario: 'many-and-long', hash: '#agent=%2513', tap: ['details'] },
+  { name: 'quota-partly-blocked-agents', scenario: 'quota-partly-blocked', hash: '#tab=agents' },
+  { name: 'quota-partly-blocked-quota', scenario: 'quota-partly-blocked', hash: '#tab=quota' },
+  { name: 'quota-error-quota', scenario: 'quota-error', hash: '#tab=quota' },
   { name: 'default-foremen-open', scenario: 'default', hash: '#tab=foremen', isOpen: true },
   { name: 'foremen-states', scenario: 'foremen-states', hash: '#tab=foremen' },
 ];
