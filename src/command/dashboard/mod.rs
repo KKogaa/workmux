@@ -231,15 +231,17 @@ pub fn run(
         app.flush_broker_refreshes();
         app.clear_expired_status_message();
 
-        let poll_due = last_refresh.elapsed() >= refresh_interval;
-        if poll_due
-            && (!app.broker_connected
-                || !app.sidebar_active
-                || !crate::remote::cache::all().is_empty())
-        {
-            app.refresh();
+        if last_refresh.elapsed() >= refresh_interval {
             last_refresh = std::time::Instant::now();
-        } else if app.broker_connected
+            app.sidebar_active = crate::command::sidebar::sidebar_active(app.mux.as_ref());
+            if !app.broker_connected
+                || !app.sidebar_active
+                || !crate::remote::cache::all().is_empty()
+            {
+                app.refresh();
+            }
+        }
+        if app.broker_connected
             && last_safety_net_refresh.elapsed() >= events::SAFETY_NET_REFRESH_INTERVAL
         {
             app.refresh_safety_net();

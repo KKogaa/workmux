@@ -2,8 +2,9 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -118,12 +119,32 @@ fn save(name: &str, observation: &Observation) -> Result<()> {
     crate::util::write_atomic(&path, &serde_json::to_vec(observation)?)
 }
 
-pub fn spawn(config: &Config, names: &[String]) {
-    static STARTED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    let mut started = STARTED
+static STARTED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+
+fn started() -> MutexGuard<'static, HashSet<String>> {
+    STARTED
         .get_or_init(Default::default)
         .lock()
-        .unwrap_or_else(|err| err.into_inner());
+        .unwrap_or_else(|err| err.into_inner())
+}
+
+/// Ends this process's observers, releasing their locks; `spawn` starts new ones.
+pub fn stop_all() {
+    let mut started = started();
+    if !started.is_empty() {
+        EPOCH.fetch_add(1, Ordering::Relaxed);
+        started.clear();
+    }
+}
+
+fn stopped(epoch: u64) -> bool {
+    EPOCH.load(Ordering::Relaxed) != epoch
+}
+
+pub fn spawn(config: &Config, names: &[String]) {
+    let mut started = started();
+    let epoch = EPOCH.load(Ordering::Relaxed);
     for name in names {
         if started.contains(name) {
             continue;
@@ -145,7 +166,7 @@ pub fn spawn(config: &Config, names: &[String]) {
         }
         let spawned = thread::Builder::new()
             .name(format!("observe-{name}"))
-            .spawn(move || observe(spec, lock));
+            .spawn(move || observe(spec, lock, epoch));
         if let Err(err) = spawned {
             tracing::warn!(remote = name, "failed to start observer: {err}");
         }
@@ -160,11 +181,14 @@ fn mark_stale(name: &str) {
     }
 }
 
-fn observe(spec: RemoteSpec, lock: Option<File>) {
+fn observe(spec: RemoteSpec, lock: Option<File>, epoch: u64) {
     let _lock = match lock {
         Some(lock) => lock,
         None => loop {
             thread::sleep(TAKEOVER_INTERVAL);
+            if stopped(epoch) {
+                return;
+            }
             match take_lock(&spec.name) {
                 Ok(Some(lock)) => {
                     mark_stale(&spec.name);
@@ -180,7 +204,7 @@ fn observe(spec: RemoteSpec, lock: Option<File>) {
     let mut attempt = 0;
     loop {
         let started = Instant::now();
-        let reason = match stream(&spec, &mut observation) {
+        let reason = match stream(&spec, &mut observation, epoch) {
             Ok(reason) => reason,
             Err(err) => format!("{err:#}"),
         };
@@ -189,10 +213,19 @@ fn observe(spec: RemoteSpec, lock: Option<File>) {
         if let Err(err) = save(&spec.name, &observation) {
             tracing::warn!(remote = %spec.name, "failed to save observation: {err:#}");
         }
+        if stopped(epoch) {
+            return;
+        }
         if started.elapsed() >= super::attach::STABLE {
             attempt = 0;
         }
-        thread::sleep(super::attach::backoff(attempt));
+        let retry_at = Instant::now() + super::attach::backoff(attempt);
+        while Instant::now() < retry_at {
+            if stopped(epoch) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
         attempt += 1;
     }
 }
@@ -215,7 +248,7 @@ impl Drop for Child {
     }
 }
 
-fn stream(spec: &RemoteSpec, observation: &mut Observation) -> Result<String> {
+fn stream(spec: &RemoteSpec, observation: &mut Observation, epoch: u64) -> Result<String> {
     let node = Node::connect_reader(spec, protocol::WATCH)?;
     let request = serde_json::to_vec(&WatchRequest { stream: true })?;
     let mut child = Child(
@@ -240,6 +273,9 @@ fn stream(spec: &RemoteSpec, observation: &mut Observation) -> Result<String> {
     });
     let mut deadline = now() + STALE_AFTER.as_secs();
     loop {
+        if stopped(epoch) {
+            return Ok("observer stopped".to_string());
+        }
         match receiver.recv_timeout(Duration::from_secs(1)) {
             Ok(line) => {
                 if let Ok(frame) = serde_json::from_str::<WatchFrame>(&line) {

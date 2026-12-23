@@ -590,6 +590,9 @@ pub fn run() -> Result<()> {
                 if client_count > 0 || broker.subscriber_count() > 0 {
                     last_client_seen = now;
                 }
+                if client_count == 0 {
+                    crate::remote::observe::stop_all();
+                }
                 if !mux.is_running().unwrap_or(false) {
                     tracing::info!("sidebar daemon exiting: mux server exited");
                     break;
