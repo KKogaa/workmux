@@ -527,6 +527,10 @@ pub fn run(
         config_override,
     )?;
 
+    if !dry_run && !headless {
+        crate::command::daemon::ensure_if_configured(&initial_config);
+    }
+
     let fork_source = if let Some(ref fork_arg) = fork {
         let agent_name = initial_config.agent.as_deref().unwrap_or("claude");
         let forker =

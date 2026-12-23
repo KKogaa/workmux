@@ -143,6 +143,10 @@ pub fn run(
         return Ok(());
     }
 
+    if let Ok(config) = crate::config::Config::load(None) {
+        crate::command::daemon::ensure_if_configured(&config);
+    }
+
     let mut terminal_session = TerminalSession::start()?;
     let stdout = io::stdout();
     let backend = CrosstermBackend::new(stdout);
@@ -227,12 +231,19 @@ pub fn run(
         app.flush_broker_refreshes();
         app.clear_expired_status_message();
 
-        if !app.broker_connected {
-            if last_refresh.elapsed() >= refresh_interval {
+        if last_refresh.elapsed() >= refresh_interval {
+            last_refresh = std::time::Instant::now();
+            app.sidebar_active = crate::command::sidebar::sidebar_active(app.mux.as_ref());
+            if !app.broker_connected
+                || !app.sidebar_active
+                || !crate::remote::cache::all().is_empty()
+            {
                 app.refresh();
-                last_refresh = std::time::Instant::now();
             }
-        } else if last_safety_net_refresh.elapsed() >= events::SAFETY_NET_REFRESH_INTERVAL {
+        }
+        if app.broker_connected
+            && last_safety_net_refresh.elapsed() >= events::SAFETY_NET_REFRESH_INTERVAL
+        {
             app.refresh_safety_net();
             last_safety_net_refresh = std::time::Instant::now();
         }

@@ -1703,11 +1703,20 @@ pub struct ProjectOverride {
     pub foreman: Option<ForemanConfig>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EventsDaemonMode {
+    #[default]
+    Always,
+    Manual,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EventsConfig {
     pub broker: bool,
     pub max_log_bytes: u64,
+    pub daemon: EventsDaemonMode,
 }
 
 impl Default for EventsConfig {
@@ -1715,6 +1724,7 @@ impl Default for EventsConfig {
         Self {
             broker: true,
             max_log_bytes: crate::events::DEFAULT_MAX_LOG_BYTES,
+            daemon: EventsDaemonMode::Always,
         }
     }
 }
@@ -4638,6 +4648,9 @@ impl Config {
             );
         }
         merged.repos = self.repos;
+        if project.events == EventsConfig::default() {
+            merged.events = self.events;
+        }
         merged.web = project.web.or(self.web);
         merged.foreman.cycle_interval_secs = project
             .foreman

@@ -327,6 +327,7 @@ pub fn run() -> Result<()> {
                         mux.as_ref(),
                         &tmux_state.live_panes,
                         tmux_state.server_boot_id.as_deref(),
+                        server.client_count() > 0,
                     ) {
                         Ok((agents, stats)) => {
                             let mut agents = agents;
@@ -347,7 +348,11 @@ pub fn run() -> Result<()> {
                                     .duration_since(UNIX_EPOCH)
                                     .unwrap_or_default()
                                     .as_secs();
-                                crate::remote::agents::for_views(&cfg, agents, now_ts)
+                                if server.client_count() > 0 {
+                                    crate::remote::agents::for_views(&cfg, agents, now_ts)
+                                } else {
+                                    crate::state::store::split_remote(agents).0
+                                }
                             };
                             tracing::trace!(
                                 listed = stats.listed,
@@ -584,6 +589,9 @@ pub fn run() -> Result<()> {
             } else if let Some(broker) = &event_broker {
                 if client_count > 0 || broker.subscriber_count() > 0 {
                     last_client_seen = now;
+                }
+                if client_count == 0 {
+                    crate::remote::observe::stop_all();
                 }
                 if !mux.is_running().unwrap_or(false) {
                     tracing::info!("sidebar daemon exiting: mux server exited");

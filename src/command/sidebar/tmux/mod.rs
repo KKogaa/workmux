@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow};
 
 use crate::config::{Config, SidebarHeight, SidebarPosition, SidebarWidth};
 
-use self::hooks::{install_hooks, remove_hooks};
+use self::hooks::{install_sidebar_hooks, remove_event_hooks, remove_sidebar_hooks};
 use self::panes::{
     create_sidebar_in_window, create_sidebars_in_all_windows, create_sidebars_in_session,
     find_sidebar_in_window, kill_all_sidebars_and_restore_layouts, kill_sidebars_in_session,
@@ -248,9 +248,15 @@ pub(super) fn reflow_all(tmux: &TmuxHost, exclude_window: Option<&str>) -> Resul
 
 pub(super) fn stop_all(tmux: &TmuxHost) {
     kill_all_sidebars_and_restore_layouts(tmux);
-    kill_daemon(&tmux.host());
-    remove_hooks(tmux);
+    remove_sidebar_hooks(tmux);
     clear_sidebar_globals(tmux);
+    let broker_enabled = Config::load(None)
+        .map(|cfg| cfg.events.broker)
+        .unwrap_or(true);
+    if !broker_enabled {
+        kill_daemon(&tmux.host());
+        remove_event_hooks(tmux);
+    }
 }
 
 fn enable(tmux: &TmuxHost) -> Result<()> {
@@ -289,7 +295,7 @@ pub(super) fn on(
     set_scope(tmux, &SidebarScope::Global);
     ensure_daemon_running(&host)?;
     create_sidebars_in_all_windows(tmux, &config)?;
-    install_hooks(tmux)?;
+    install_sidebar_hooks(tmux)?;
     Ok(())
 }
 
@@ -383,7 +389,7 @@ pub(super) fn on_session(
         }
         create_sidebars_in_session(tmux, &session_id, &config)?;
         ensure_daemon_running(&host)?;
-        install_hooks(tmux)?;
+        install_sidebar_hooks(tmux)?;
         return Ok(());
     }
 
@@ -401,7 +407,7 @@ pub(super) fn on_session(
     let _ = std::thread::spawn(crate::tips::mark_sidebar_used);
     ensure_daemon_running(&host)?;
     create_sidebars_in_session(tmux, &session_id, &config)?;
-    install_hooks(tmux)?;
+    install_sidebar_hooks(tmux)?;
     Ok(())
 }
 

@@ -194,19 +194,31 @@ fn lock_file(path: PathBuf) -> Result<File> {
         .context("failed to open sidebar lock file")
 }
 
+fn daemon_lock_path(state_dir: &Path, instance_id: &str, kind: &str) -> Result<PathBuf> {
+    let dir = state_dir.join("locks");
+    fs::create_dir_all(&dir).context("failed to create sidebar lock directory")?;
+    let key = instance_key(&socket_path(instance_id).to_string_lossy());
+    Ok(dir.join(format!("sidebar-{key:016x}.{kind}.lock")))
+}
+
 fn layout_lock_file(instance_id: &str) -> Result<File> {
     lock_file(path(instance_id).with_extension("layout.lock"))
 }
 
 pub(super) fn lock_spawn(instance_id: &str) -> Result<File> {
-    let file = lock_file(path(instance_id).with_extension("spawn.lock"))?;
+    let path = daemon_lock_path(&crate::xdg::state_dir()?, instance_id, "spawn")?;
+    let file = lock_file(path)?;
     file.lock()
         .context("failed to lock sidebar daemon startup")?;
     Ok(file)
 }
 
 pub(super) fn try_lock_daemon(instance_id: &str) -> Result<Option<File>> {
-    let file = lock_file(path(instance_id).with_extension("daemon.lock"))?;
+    try_lock_daemon_in(&crate::xdg::state_dir()?, instance_id)
+}
+
+fn try_lock_daemon_in(state_dir: &Path, instance_id: &str) -> Result<Option<File>> {
+    let file = lock_file(daemon_lock_path(state_dir, instance_id, "daemon")?)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),
@@ -314,13 +326,13 @@ mod tests {
 
     #[test]
     fn daemon_lock_admits_one_holder() {
-        let instance = format!("sidebar-daemon-test-{:016x}", getrandom::u64().unwrap());
-        let first = try_lock_daemon(&instance).unwrap();
+        let state_dir = tempfile::tempdir().unwrap();
+        let try_lock = || try_lock_daemon_in(state_dir.path(), "alpha").unwrap();
+        let first = try_lock();
         assert!(first.is_some());
-        assert!(try_lock_daemon(&instance).unwrap().is_none());
+        assert!(try_lock().is_none());
         drop(first);
-        assert!(eventually(|| try_lock_daemon(&instance).unwrap()).is_some());
-        fs::remove_file(path(&instance).with_extension("daemon.lock")).unwrap();
+        assert!(eventually(try_lock).is_some());
     }
 
     #[test]

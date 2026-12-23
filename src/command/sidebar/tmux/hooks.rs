@@ -7,10 +7,14 @@ use crate::shell::shell_quote;
 
 use super::super::host::TmuxHost;
 
-const HOOK_NAMES: &[&str] = &[
+const SIDEBAR_HOOK_NAMES: &[&str] = &[
     "after-new-window[99]",
     "after-new-session[99]",
     "window-resized[99]",
+    "after-kill-pane[99]",
+];
+
+const EVENT_HOOK_NAMES: &[&str] = &[
     "after-select-window[98]",
     "window-pane-changed[98]",
     "client-session-changed[98]",
@@ -20,6 +24,13 @@ const HOOK_NAMES: &[&str] = &[
     "window-unlinked[98]",
     "session-closed[98]",
 ];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HookStatus {
+    pub installed: usize,
+    pub total: usize,
+    pub missing: Vec<&'static str>,
+}
 
 const DIRTY_CMD_BODY: &str =
     "kill -USR1 $(tmux show-option -gqv @workmux_sidebar_daemon_pid) 2>/dev/null || true";
@@ -78,17 +89,33 @@ pub(crate) fn emit_event_to_store(instance_id: &str, state_base: &Path, args: Em
     }
 }
 
-pub(crate) fn install_hooks(tmux: &TmuxHost) -> Result<()> {
+fn current_exe_arg() -> Result<String> {
     let exe = std::env::current_exe()?;
     let exe_str = exe.to_str().ok_or_else(|| anyhow!("exe path not UTF-8"))?;
-    let exe_arg = shell_quote(exe_str);
+    Ok(shell_quote(exe_str))
+}
 
+pub(crate) fn install_sidebar_hooks(tmux: &TmuxHost) -> Result<()> {
+    let exe_arg = current_exe_arg()?;
     let sync_cmd = run_shell_hook(&format!("{exe_arg} _sidebar-sync --window #{{window_id}}"));
-
     let reflow_cmd = run_shell_hook(&format!(
         "{exe_arg} _sidebar-reflow --window #{{window_id}}"
     ));
 
+    let hooks: &[(&str, &str)] = &[
+        ("after-new-window[99]", &sync_cmd),
+        ("after-new-session[99]", &sync_cmd),
+        ("window-resized[99]", &reflow_cmd),
+        ("after-kill-pane[99]", &reflow_cmd),
+    ];
+
+    let args = hook_install_args(hooks);
+    tmux.cmd().args(&args).run()?;
+    Ok(())
+}
+
+pub(crate) fn install_event_hooks(tmux: &TmuxHost) -> Result<()> {
+    let exe_arg = current_exe_arg()?;
     let dirty_cmd = format!("run-shell -b '{DIRTY_CMD_BODY}'");
     let after_kill_pane_cmd = after_kill_pane_hook_command(&exe_arg);
     let pane_exited_cmd = pane_exited_hook_command(&exe_arg);
@@ -97,9 +124,6 @@ pub(crate) fn install_hooks(tmux: &TmuxHost) -> Result<()> {
     let session_closed_cmd = session_closed_hook_command(&exe_arg);
 
     let hooks: &[(&str, &str)] = &[
-        ("after-new-window[99]", &sync_cmd),
-        ("after-new-session[99]", &sync_cmd),
-        ("window-resized[99]", &reflow_cmd),
         ("after-select-window[98]", &dirty_cmd),
         ("window-pane-changed[98]", &dirty_cmd),
         ("client-session-changed[98]", &dirty_cmd),
@@ -112,8 +136,35 @@ pub(crate) fn install_hooks(tmux: &TmuxHost) -> Result<()> {
 
     let args = hook_install_args(hooks);
     tmux.cmd().args(&args).run()?;
-
     Ok(())
+}
+
+pub(crate) fn event_hooks_status(tmux: &TmuxHost) -> HookStatus {
+    let global = tmux
+        .cmd()
+        .args(&["show-hooks", "-g"])
+        .run_and_capture_stdout()
+        .unwrap_or_default();
+    let window = tmux
+        .cmd()
+        .args(&["show-hooks", "-gw"])
+        .run_and_capture_stdout()
+        .unwrap_or_default();
+    parse_event_hooks_status(&format!("{global}\n{window}"))
+}
+
+fn parse_event_hooks_status(output: &str) -> HookStatus {
+    let missing: Vec<&'static str> = EVENT_HOOK_NAMES
+        .iter()
+        .copied()
+        .filter(|hook| !output.lines().any(|line| line.starts_with(hook)))
+        .collect();
+    let total = EVENT_HOOK_NAMES.len();
+    HookStatus {
+        installed: total - missing.len(),
+        total,
+        missing,
+    }
 }
 
 fn hook_install_args<'a>(hooks: &[(&'a str, &'a str)]) -> Vec<&'a str> {
@@ -133,7 +184,7 @@ fn run_shell_hook(command: &str) -> String {
 
 fn after_kill_pane_hook_command(exe_arg: &str) -> String {
     run_shell_hook(&format!(
-        "{exe_arg} _sidebar-reflow --window #{{window_id}}; {emit}; {DIRTY_CMD_BODY}",
+        "{emit}; {DIRTY_CMD_BODY}",
         emit = format_emit_cmd(
             exe_arg,
             "pane-killed",
@@ -229,8 +280,14 @@ fn tmux_double_quote(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-pub(crate) fn remove_hooks(tmux: &TmuxHost) {
-    for hook in HOOK_NAMES {
+pub(crate) fn remove_sidebar_hooks(tmux: &TmuxHost) {
+    for hook in SIDEBAR_HOOK_NAMES {
+        let _ = tmux.cmd().args(&["set-hook", "-gu", hook]).run();
+    }
+}
+
+pub(crate) fn remove_event_hooks(tmux: &TmuxHost) {
+    for hook in EVENT_HOOK_NAMES {
         let _ = tmux.cmd().args(&["set-hook", "-gu", hook]).run();
     }
 }
@@ -261,17 +318,40 @@ mod tests {
     }
 
     #[test]
-    fn after_kill_pane_hook_reflows_affected_window() {
+    fn after_kill_pane_event_hook_emits_without_sidebar_reflow() {
         let exe_arg = shell_quote("/tmp/work mux/workmux");
         let command = after_kill_pane_hook_command(&exe_arg);
 
-        assert!(command.contains("_sidebar-reflow --window #{window_id}"));
+        assert!(!command.contains("_sidebar-reflow"));
         assert!(command.contains("_emit-event --kind pane-killed"));
         assert!(command.contains("kill -USR1"));
         assert!(!command.contains("_sidebar-reflow-all --exclude"));
         assert!(!command.contains("--pane-id '#{pane_id}'"));
         assert!(!command.contains("--pane-id #{?pane_id,#{q:pane_id},''}"));
         assert!(!command.contains("--pane-pid"));
+    }
+
+    #[test]
+    fn parse_event_hooks_status_reports_installed_and_missing() {
+        let output = "\
+after-select-window[98] run-shell -b 'kill -USR1'
+window-pane-changed[98] run-shell -b 'kill -USR1'
+after-kill-pane[98] run-shell -b 'emit'
+after-kill-pane[99] run-shell -b 'reflow'
+";
+        let status = parse_event_hooks_status(output);
+        assert_eq!(status.installed, 3);
+        assert_eq!(status.total, 8);
+        assert_eq!(
+            status.missing,
+            vec![
+                "client-session-changed[98]",
+                "pane-exited[98]",
+                "pane-died[98]",
+                "window-unlinked[98]",
+                "session-closed[98]",
+            ]
+        );
     }
 
     #[test]

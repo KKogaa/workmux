@@ -123,6 +123,7 @@ pub fn run(args: ForemanArgs) -> Result<()> {
             idle_after: config.foreman.idle_after(),
             codemaxxing_on,
         };
+        crate::command::daemon::ensure_if_configured(&config);
         let notifier = ForemanNotifier::new(
             config.notifications.ntfy,
             config.foreman.digest_at(),

@@ -928,6 +928,8 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         return Ok(());
     }
 
+    crate::command::daemon::ensure_if_configured(&config);
+
     apply_decision(
         mux.as_ref(),
         &config,

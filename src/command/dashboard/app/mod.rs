@@ -167,6 +167,7 @@ pub struct App {
     pub costs: costs::CostsState,
     pub event_tx: mpsc::Sender<AppEvent>,
     pub(in crate::command::dashboard) broker_connected: bool,
+    pub(in crate::command::dashboard) sidebar_active: bool,
     pending_broker_refreshes: super::events::RefreshBatch,
     pub(in crate::command::dashboard) main_roots: HashMap<PathBuf, PathBuf>,
     repo_keys: HashMap<PathBuf, PathBuf>,
@@ -347,6 +348,7 @@ impl App {
             costs: costs::CostsState::default(),
             event_tx,
             broker_connected: false,
+            sidebar_active: false,
             pending_broker_refreshes: super::events::RefreshBatch::default(),
             main_roots: HashMap::new(),
             repo_keys: HashMap::new(),
@@ -433,6 +435,7 @@ impl App {
     }
 
     pub fn refresh(&mut self) {
+        self.sidebar_active = crate::command::sidebar::sidebar_active(self.mux.as_ref());
         self.refresh_with_snapshot(None);
         self.spawn_resurrect_fetch(false);
     }
@@ -448,7 +451,7 @@ impl App {
         }
         if batch.needs_agents() {
             self.sleeping_pane_ids = load_sleeping_pane_ids(self.mux.as_ref());
-            self.refresh_agents_state(None);
+            self.refresh_agents_state(None, self.sidebar_active);
         } else if batch.needs_foreman() {
             self.refresh_foreman_row();
         }
@@ -489,7 +492,7 @@ impl App {
     ) {
         self.sleeping_pane_ids = load_sleeping_pane_ids(self.mux.as_ref());
         self.refresh_web_state();
-        self.refresh_agents_state(snapshot);
+        self.refresh_agents_state(snapshot, true);
 
         if self.last_git_fetch.elapsed() >= Duration::from_secs(5) {
             self.last_git_fetch = std::time::Instant::now();
@@ -517,6 +520,7 @@ impl App {
     fn refresh_agents_state(
         &mut self,
         snapshot: Option<(HashMap<String, LivePaneInfo>, Option<String>)>,
+        prune_stale: bool,
     ) {
         let now_ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -533,6 +537,7 @@ impl App {
                             self.mux.as_ref(),
                             &self.live_panes,
                             boot_id.as_deref(),
+                            prune_stale,
                         )
                     })
                     .map(|mut agents| {

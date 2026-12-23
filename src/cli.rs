@@ -794,6 +794,12 @@ enum Commands {
         action: Option<SidebarAction>,
     },
 
+    /// Manage the headless event broker and tmux hooks daemon
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonAction,
+    },
+
     /// Run the sidebar TUI (internal use)
     #[command(hide = true, name = "_sidebar-run")]
     SidebarRun,
@@ -1083,6 +1089,16 @@ pub enum OrchestratorAction {
         /// Window name (orchestrator-2) or --name value (default: the only one running)
         name: Option<String>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DaemonAction {
+    /// Start the headless event broker and install pane-lifecycle hooks
+    On,
+    /// Stop the event broker daemon and remove pane-lifecycle hooks
+    Off,
+    /// Show daemon PID, broker socket health, and hook installation status
+    Status,
 }
 
 #[derive(Subcommand, Debug)]
@@ -1553,6 +1569,11 @@ pub fn run() -> Result<()> {
         Commands::Docs => command::docs::run(),
         Commands::Changelog => command::changelog::run(),
         Commands::Update => command::update::run(),
+        Commands::Daemon { action } => match action {
+            DaemonAction::On => command::daemon::on(),
+            DaemonAction::Off => command::daemon::off(),
+            DaemonAction::Status => command::daemon::status(),
+        },
         Commands::Sidebar {
             session,
             appearance,
