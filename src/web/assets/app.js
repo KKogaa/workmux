@@ -768,6 +768,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();
 });
 
+if (!tabFromHash() && paneFromHash() === null) history.replaceState(null, "", `#tab=${state.tab}`);
 fitViewport();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
 openViewFresh();
