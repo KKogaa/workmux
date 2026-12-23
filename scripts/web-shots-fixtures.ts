@@ -1,0 +1,225 @@
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+const at = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
+
+const agent = (id: number, fields: object = {}) => ({
+  pane_id: `%${id}`,
+  project: 'shop',
+  worktree: `feat-${id}`,
+  session: 'work',
+  window_name: `wm-feat-${id}`,
+  agent_kind: 'claude',
+  status: 'working',
+  stale: false,
+  elapsed_secs: id * 95,
+  title: null,
+  role: 'worker',
+  item: `acme/shop#${id}`,
+  runtime: 'claude · opus · high',
+  summary: 'Adding the coupon field to the checkout form and its tests.',
+  waiting_reason: null,
+  codemaxxing: false,
+  remote_name: null,
+  can_send_keys: true,
+  ...fields,
+});
+
+const quotaWindow = (name: string, used_pct: number, resetsIn: number, fields: object = {}) => ({
+  name,
+  used_pct,
+  cap_pct: null,
+  resets_at: at(resetsIn),
+  over_cap: false,
+  ...fields,
+});
+
+const quota = (fields: { used?: number; age?: number; blocked?: boolean } = {}) => {
+  const { used = 42, age = 2, blocked = false } = fields;
+  const harness = (name: string, windows: object[]) => ({
+    name,
+    windows,
+    skipped: blocked,
+    skipped_until: blocked ? at(3 * HOUR) : null,
+    age_minutes: age,
+  });
+  return {
+    harnesses: [
+      harness('agy:gemini', [
+        quotaWindow('5h', blocked ? 97 : used, 3 * HOUR, blocked ? { cap_pct: 90, over_cap: true } : {}),
+        quotaWindow('weekly', used + 10, 90 * HOUR),
+      ]),
+      harness('claude-code', [quotaWindow('weekly', blocked ? 95 : used + 20, 50 * HOUR, blocked ? { cap_pct: 90, over_cap: true } : {})]),
+    ],
+    all_over_cap: blocked,
+    all_over_cap_until: blocked ? at(3 * HOUR) : null,
+  };
+};
+
+const decision = (cycle: number) => ({
+  time: at(-cycle * 7 * MINUTE),
+  cycle,
+  state: 'running',
+  action: 'dispatch',
+  item: 'acme/shop#1',
+  reason: 'ready and unblocked',
+  label: 'Started',
+  text: '#1 Coupon field',
+  until: null,
+  skipped: [],
+});
+
+const item = (issue: number, orchestrator: string | null, workers: string[], pr: object | null = null) => ({
+  item: `acme/shop#${issue}`,
+  url: `https://example.com/acme/shop/issues/${issue}`,
+  title: 'Accept a coupon code at checkout',
+  started_at: at(-40 * MINUTE),
+  orchestrator,
+  workers,
+  pr,
+});
+
+const pr = {
+  number: 31,
+  url: 'https://example.com/acme/shop/pull/31',
+  state: 'open',
+  is_draft: false,
+  review_decision: 'REVIEW_REQUIRED',
+  merged_at: null,
+  closed_at: null,
+  checks: { passing: 4, failing: 1, running: 0, first_failing: 'unit tests' },
+};
+
+const foreman = (name: string, fields: object = {}) => ({
+  loop_id: `loop-${name}`,
+  repo: `/src/${name}`,
+  objective: `Ship the ${name} backlog`,
+  state: 'running',
+  loop_alive: true,
+  sleeping: false,
+  cycle: 270,
+  window: { name: 'foreman', session: 'work', pane_id: `%9${name.length}` },
+  in_flight: [],
+  items: [],
+  parked: [],
+  decisions: [decision(1), decision(2)],
+  summary: { next: null, waiting_on: 'the next cycle to look for work', until: null },
+  quota: quota(),
+  ...fields,
+});
+
+const row = (name: string, state: string, fields: object = {}) => ({
+  repo: `/src/${name}`,
+  state,
+  window_live: state === 'running',
+  cycle: 270,
+  last_decision: { time: at(-9 * MINUTE), action: 'dispatch' },
+  orchestrator_without_foreman: false,
+  ...fields,
+});
+
+const fourAgents = [
+  agent(1, { status: 'waiting', role: 'orchestrator', worktree: 'coupons', summary: 'Which discount wins when two coupons apply?', waiting_reason: 'question' }),
+  agent(2, { status: 'waiting', project: 'blog', worktree: 'rss-feed', item: null, summary: 'Ready to push the branch. Go ahead?', waiting_reason: 'permission' }),
+  agent(3),
+  agent(4, { project: 'docs', worktree: 'search', agent_kind: 'opencode', runtime: null, codemaxxing: true, summary: null }),
+];
+
+const threeForemen = [
+  foreman('shop', { items: [item(1, '%1', ['%3'], pr)] }),
+  foreman('blog', { state: 'paused', parked: ['acme/blog#7'] }),
+  foreman('docs', { state: 'stopped', loop_alive: false, window: null, decisions: [] }),
+];
+
+const fourRows = [
+  row('shop', 'running'),
+  row('blog', 'paused'),
+  row('docs', 'stopped'),
+  row('site', 'never_started', { cycle: null, last_decision: null, orchestrator_without_foreman: true }),
+];
+
+const LONG = 'migrate-every-customer-notification-template-to-the-new-rendering-pipeline';
+
+const manyAgents = [
+  ...Array.from({ length: 11 }, (_, index) => agent(index + 1, { status: ['working', 'done', 'waiting', 'check'][index % 4] })),
+  agent(12, { stale: true }),
+  agent(13, { project: `platform-${LONG}`, worktree: `feat-${LONG}`, summary: `Reading src/${LONG}/${LONG}.ts` }),
+  agent(14, { stale: true, status: 'done' }),
+];
+
+const message = (id: number, role: string, kind: string, text: string, tool?: string) => ({ id: String(id), role, kind, text, ...(tool && { tool }) });
+
+const workerPrompt = [
+  'This session is a dotagents software-factory worker in its own workmux worktree, branch and tmux window.',
+  ...Array.from({ length: 24 }, (_, index) => `- Rule ${index + 1}: keep the change small and verify it before you report it.`),
+  '## Task',
+  'Add a coupon field to the checkout form.',
+].join('\n');
+
+const compactedMessages = [
+  message(0, 'user', 'text', workerPrompt),
+  message(1, 'assistant', 'text', 'I will start with the checkout form.'),
+  message(2, 'assistant', 'tool', 'rg -l coupon src', 'Bash'),
+  message(3, 'user', 'tool', 'src/checkout/form.ts', 'Bash'),
+  message(4, 'user', 'text', `This session is being continued from a previous conversation that ran out of context.\n${'The form reads its fields from the cart. '.repeat(30)}`),
+  message(5, 'assistant', 'tool', 'bun test checkout', 'REPL'),
+  message(6, 'user', 'tool', '(dispatched #12)', 'REPL'),
+  message(7, 'assistant', 'text', 'Poll'),
+  message(8, 'assistant', 'text', 'The coupon field works. **Two tests** cover a valid and an expired code.'),
+];
+
+const dialog = { question: 'Do you want to proceed?', detail: ['Bash command', 'touch probe-file.txt'], yes_key: '1' };
+
+const output = (fields: object = {}) => ({
+  pane_id: '%1',
+  status: 'working',
+  waiting_reason: null,
+  output: 'Checking the checkout form\n\n  touch probe-file.txt\n\nDo you want to proceed?',
+  dialog: null,
+  input: { refresh_after_ms: 300, timeout_ms: 5000 },
+  ...fields,
+});
+
+const scenario = (fields: object = {}) => ({
+  agents: fourAgents,
+  foremen: threeForemen,
+  rows: fourRows,
+  output: output(),
+  messages: compactedMessages,
+  ...fields,
+});
+
+export type Scenario = ReturnType<typeof scenario>;
+
+export const scenarios: Record<string, () => Scenario> = {
+  default: () => scenario(),
+  'quota-blocked': () => scenario({ foremen: threeForemen.map((entry) => ({ ...entry, quota: quota({ blocked: true }) })) }),
+  'quota-stale-divergent': () =>
+    scenario({ foremen: threeForemen.map((entry, index) => ({ ...entry, quota: quota({ used: 30 + index * 15, age: 45 * index }) })) }),
+  empty: () => scenario({ agents: [], foremen: [], rows: [] }),
+  'many-and-long': () =>
+    scenario({
+      agents: manyAgents,
+      foremen: [...threeForemen, foreman(LONG)],
+      rows: [...fourRows, row(LONG, 'running')],
+    }),
+  'agent-worker-compacted': () => scenario(),
+  'agent-dialog': () => scenario({ output: output({ status: 'waiting', waiting_reason: 'permission', dialog }) }),
+};
+
+export const shots = [
+  { name: 'default-agents', scenario: 'default', hash: '#tab=agents' },
+  { name: 'default-foremen', scenario: 'default', hash: '#tab=foremen' },
+  { name: 'default-quota', scenario: 'default', hash: '#tab=quota' },
+  { name: 'quota-blocked-agents', scenario: 'quota-blocked', hash: '#tab=agents' },
+  { name: 'quota-blocked-foremen', scenario: 'quota-blocked', hash: '#tab=foremen' },
+  { name: 'quota-blocked-quota', scenario: 'quota-blocked', hash: '#tab=quota' },
+  { name: 'quota-stale-divergent-quota', scenario: 'quota-stale-divergent', hash: '#tab=quota' },
+  { name: 'empty-agents', scenario: 'empty', hash: '#tab=agents' },
+  { name: 'empty-foremen', scenario: 'empty', hash: '#tab=foremen' },
+  { name: 'empty-quota', scenario: 'empty', hash: '#tab=quota' },
+  { name: 'many-and-long-agents', scenario: 'many-and-long', hash: '#tab=agents' },
+  { name: 'many-and-long-foremen', scenario: 'many-and-long', hash: '#tab=foremen' },
+  { name: 'agent-worker-compacted', scenario: 'agent-worker-compacted', hash: '#agent=%251' },
+  { name: 'agent-dialog', scenario: 'agent-dialog', hash: '#agent=%251' },
+];
