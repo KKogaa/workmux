@@ -237,9 +237,13 @@ button.nested.stale { opacity: 0.55; }
 #detail:not([hidden]) { display: flex; flex-direction: column; height: 100%; }
 #bar { display: flex; align-items: center; gap: 0.5rem; }
 #bar p { flex: 1; margin: 0; overflow-wrap: anywhere; }
-#raw.on { border-color: var(--working); color: var(--working); }
-#reason, #dialog { flex: none; max-height: 30vh; overflow-y: auto; margin: 0 0 0.5rem; }
-#stream { position: relative; flex: 1; min-height: 0; display: flex; }
+#bar button { padding: 0 0.75rem; }
+#detail [aria-pressed="true"] { border-color: var(--working); color: var(--working); }
+#facts { flex: none; display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 0.75rem; margin: 0.5rem 0; font-size: 0.85rem; }
+#facts dt { color: var(--muted); }
+#facts dd { margin: 0; overflow-wrap: anywhere; }
+#reason, #dialog { flex: none; max-height: 30vh; overflow-y: auto; margin: 0.5rem 0 0; }
+#stream { position: relative; flex: 1; min-height: 0; display: flex; margin-top: 0.5rem; }
 
 #output {
   flex: 1;
@@ -263,7 +267,7 @@ button.nested.stale { opacity: 0.55; }
   box-shadow: 0 2px 8px #0008;
 }
 
-#dialog pre { padding: 0; background: none; }
+#dialog pre { margin: 0.25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 #actions {
   flex: none;
@@ -277,10 +281,12 @@ button.nested.stale { opacity: 0.55; }
 #action-error:empty { display: none; }
 #keys, #composer { display: flex; gap: 0.5rem; }
 #keys { margin-bottom: 0.5rem; }
-#composer button { align-self: flex-end; }
+#composer button { align-self: flex-end; padding: 0 0.75rem; }
 #keys button { flex: 1; padding: 0 0.25rem; white-space: nowrap; }
 #composer textarea { flex: 1; min-width: 0; max-height: 30vh; padding: 0.6rem 0.75rem; font-size: 16px; resize: none; }
-.chat { display: flex; flex-direction: column; gap: 0.5rem; }
+#output:has(> .chat) { display: flex; flex-direction: column; }
+#output > .chat, #output > .chat-tail { flex: none; }
+.chat { display: flex; flex-direction: column; gap: 0.5rem; margin-top: auto; }
 
 .bubble {
   max-width: 88%;
@@ -295,11 +301,16 @@ button.nested.stale { opacity: 0.55; }
 .bubble p, .bubble ul, .bubble ol, .bubble h3, .bubble h4, .bubble h5, .bubble h6 { margin: 0 0 0.4rem; }
 .bubble > :last-child { margin-bottom: 0; }
 .bubble ul, .bubble ol { padding-left: 1.2rem; }
+.bubble ul { list-style: disc; }
 .bubble h3, .bubble h4, .bubble h5, .bubble h6 { font-size: 1rem; }
 .bubble code { font: 0.85em ui-monospace, monospace; padding: 0 0.25em; border-radius: 4px; background: #0a0b10; }
 .bubble pre.code { margin: 0 0 0.4rem; white-space: pre; }
 .bubble pre.code code, .bubble a { padding: 0; }
 .bubble a { color: var(--working); }
+.collapsed-msg { align-self: stretch; color: var(--muted); font-size: 0.85rem; }
+.collapsed-msg summary, .tool summary { line-height: 44px; }
+.chat:not(.show-tools) .tool { display: none; }
+.chat.unread-question > .tool.call:last-child { display: block; }
 .tool { align-self: stretch; font-size: 0.85rem; color: var(--muted); }
 .tool summary { cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool summary.flat { cursor: default; list-style: none; }
@@ -309,7 +320,7 @@ button.nested.stale { opacity: 0.55; }
 .typing { color: var(--working); letter-spacing: 0.2em; animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { .typing { animation: none; } }
-#note { margin: 0 0 0.25rem; }
+#note { margin: 0.5rem 0 0; }
 
 
 /* Dialogs */

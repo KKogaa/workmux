@@ -200,6 +200,28 @@ const compactedMessages = [
   message(8, 'assistant', 'text', 'The coupon field works. **Two tests** cover a valid and an expired code.'),
 ];
 
+const question = {
+  questions: [
+    {
+      question: 'Which coupons should the form accept?',
+      header: 'Coupons',
+      multiSelect: false,
+      options: [
+        { label: 'One per order', description: 'Simplest rule' },
+        { label: 'Several per order', description: 'Needs a stacking rule' },
+      ],
+    },
+  ],
+};
+
+const askingMessages = [...compactedMessages, message(9, 'assistant', 'tool', `\n${JSON.stringify(question, null, 2)}`, 'AskUserQuestion')];
+
+const approvalMessages = [
+  ...compactedMessages,
+  message(9, 'user', 'text', '<task-notification>\n<status>completed</status>\n<result>Coupon tests pass.</result>\n</task-notification>'),
+  message(10, 'assistant', 'tool', '\n{\n  "plan": "Add a stacking rule"\n}', 'ExitPlanMode'),
+];
+
 const dialog = { question: 'Do you want to proceed?', detail: ['Bash command', 'touch probe-file.txt'], yes_key: '1' };
 
 const output = (fields: object = {}) => ({
@@ -239,13 +261,17 @@ export const scenarios: Record<string, () => Scenario> = {
   'agent-worker-compacted': () => scenario(),
   'agent-dialog': () => scenario({ output: output({ status: 'waiting', waiting_reason: 'permission', dialog }) }),
   'shared-worktree': () => scenario({ agents: [...fourAgents, agent(5, { worktree: 'coupons', role: 'reviewer' }), agent(6, { status: 'done' })] }),
+  'agent-question': () => scenario({ output: output({ status: 'waiting' }), messages: askingMessages }),
+  'agent-approval': () => scenario({ output: output({ status: 'waiting' }), messages: approvalMessages }),
   'quota-partly-blocked': () =>
     scenario({ foremen: [foreman('shop', { quota: quota({ blocked: true }) }), foreman(LONG, { quota: quota({ blocked: true }) }), foreman('docs')], rows: [] }),
   'quota-error': () => scenario({ foremanError: 'state file is unreadable' }),
   'foremen-states': () => scenario({ foremen: foremenInEveryState, rows: [] }),
 };
 
-export const shots: { name: string; scenario: string; hash: string; isOpen?: boolean }[] = [
+type Shot = { name: string; scenario: string; hash: string; tap?: string[]; isOpen?: boolean };
+
+export const shots: Shot[] = [
   { name: 'default-agents', scenario: 'default', hash: '#tab=agents' },
   { name: 'default-foremen', scenario: 'default', hash: '#tab=foremen' },
   { name: 'default-quota', scenario: 'default', hash: '#tab=quota' },
@@ -261,6 +287,10 @@ export const shots: { name: string; scenario: string; hash: string; isOpen?: boo
   { name: 'agent-worker-compacted', scenario: 'agent-worker-compacted', hash: '#agent=%251' },
   { name: 'agent-dialog', scenario: 'agent-dialog', hash: '#agent=%251' },
   { name: 'shared-worktree-agents', scenario: 'shared-worktree', hash: '#tab=agents' },
+  { name: 'agent-question', scenario: 'agent-question', hash: '#agent=%251' },
+  { name: 'agent-approval', scenario: 'agent-approval', hash: '#agent=%251' },
+  { name: 'agent-expanded', scenario: 'agent-worker-compacted', hash: '#agent=%251', tap: ['details', 'tools', 'keys-toggle'] },
+  { name: 'agent-long-names', scenario: 'many-and-long', hash: '#agent=%2513', tap: ['details'] },
   { name: 'quota-partly-blocked-agents', scenario: 'quota-partly-blocked', hash: '#tab=agents' },
   { name: 'quota-partly-blocked-quota', scenario: 'quota-partly-blocked', hash: '#tab=quota' },
   { name: 'quota-error-quota', scenario: 'quota-error', hash: '#tab=quota' },
