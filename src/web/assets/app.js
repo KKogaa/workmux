@@ -456,7 +456,6 @@ const pressKey = (event) => {
   post(paneFromHash(), "key", { key, dialog });
 };
 $("keys").addEventListener("click", pressKey);
-$("output").addEventListener("click", pressKey);
 
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();

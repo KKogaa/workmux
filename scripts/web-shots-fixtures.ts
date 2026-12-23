@@ -168,6 +168,22 @@ const compactedMessages = [
   message(8, 'assistant', 'text', 'The coupon field works. **Two tests** cover a valid and an expired code.'),
 ];
 
+const question = {
+  questions: [
+    {
+      question: 'Which coupons should the form accept?',
+      header: 'Coupons',
+      multiSelect: false,
+      options: [
+        { label: 'One per order', description: 'Simplest rule' },
+        { label: 'Several per order', description: 'Needs a stacking rule' },
+      ],
+    },
+  ],
+};
+
+const askingMessages = [...compactedMessages, message(9, 'assistant', 'tool', `\n${JSON.stringify(question, null, 2)}`, 'AskUserQuestion')];
+
 const dialog = { question: 'Do you want to proceed?', detail: ['Bash command', 'touch probe-file.txt'], yes_key: '1' };
 
 const output = (fields: object = {}) => ({
@@ -205,9 +221,12 @@ export const scenarios: Record<string, () => Scenario> = {
     }),
   'agent-worker-compacted': () => scenario(),
   'agent-dialog': () => scenario({ output: output({ status: 'waiting', waiting_reason: 'permission', dialog }) }),
+  'agent-question': () => scenario({ output: output({ status: 'waiting' }), messages: askingMessages }),
 };
 
-export const shots = [
+type Shot = { name: string; scenario: string; hash: string; tap?: string[] };
+
+export const shots: Shot[] = [
   { name: 'default-agents', scenario: 'default', hash: '#tab=agents' },
   { name: 'default-foremen', scenario: 'default', hash: '#tab=foremen' },
   { name: 'default-quota', scenario: 'default', hash: '#tab=quota' },
@@ -222,4 +241,7 @@ export const shots = [
   { name: 'many-and-long-foremen', scenario: 'many-and-long', hash: '#tab=foremen' },
   { name: 'agent-worker-compacted', scenario: 'agent-worker-compacted', hash: '#agent=%251' },
   { name: 'agent-dialog', scenario: 'agent-dialog', hash: '#agent=%251' },
+  { name: 'agent-question', scenario: 'agent-question', hash: '#agent=%251' },
+  { name: 'agent-expanded', scenario: 'agent-worker-compacted', hash: '#agent=%251', tap: ['details', 'tools', 'keys-toggle'] },
+  { name: 'agent-long-names', scenario: 'many-and-long', hash: '#agent=%2513', tap: ['details'] },
 ];

@@ -115,7 +115,11 @@ const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (type
       return open();
     });
     await page('Runtime.evaluate', { expression: `location.hash = '${shot.hash}'` });
-    const layout = await load(shot.hash.startsWith('#agent=') ? 'detail' : 'list');
+    const view = shot.hash.startsWith('#agent=') ? 'detail' : 'list';
+    await load(view);
+    const tap = (shot.tap ?? []).map((id) => `document.getElementById('${id}')?.click();`).join('');
+    await page('Runtime.evaluate', { expression: tap });
+    const layout = await load(view);
     const { data } = await page('Page.captureScreenshot', { format: 'png' });
     await Bun.write(join(outDir, `${shot.name}.png`), Buffer.from(data, 'base64'));
     const problems = [
