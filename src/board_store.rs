@@ -46,10 +46,14 @@ pub struct Issue {
     pub open: bool,
     pub labels: Vec<String>,
     pub depends_on: Vec<u64>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub priority: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub size: Option<String>,
     pub boundaries: Vec<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub gh_status: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub gh_updated_at: Option<String>,
 }
 
@@ -293,6 +297,10 @@ impl Board {
                     to != ItemState::Claimed || claim.is_some(),
                     "a transition to claimed needs a claim (item {item})"
                 );
+                ensure!(
+                    to != ItemState::Todo || (claim.is_none() && pr.is_none()),
+                    "a transition to todo can't carry a claim or a pr (item {item})"
+                );
                 let Some(current) = self.items.get_mut(&item) else {
                     return Ok(Outcome::NotFound);
                 };
@@ -308,6 +316,7 @@ impl Board {
                 current.pr = pr.or(current.pr);
                 if to == ItemState::Todo {
                     current.claim = None;
+                    current.pr = None;
                 }
                 if let Some(claim) = claim {
                     current.claim = Some(Claim {

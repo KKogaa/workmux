@@ -29,7 +29,7 @@ and saves nothing.
 
 | `op` | Fields | Effect |
 |---|---|---|
-| `transition` | `item`, `from` (list), `to`, `by`, optional `claim` {`by`, `branch`, `run_id`}, `pr`, `queue` [{`op`, `value`}] | Changes the state only if the current one is in `from`, and queues the GitHub writes with it. `claimed` needs a `claim`; `todo` drops it |
+| `transition` | `item`, `from` (list), `to`, `by`, optional `claim` {`by`, `branch`, `run_id`}, `pr`, `queue` [{`op`, `value`}] | Changes the state only if the current one is in `from`, and queues the GitHub writes with it. `claimed` needs a `claim`; `todo` drops the claim and the PR, and accepts neither |
 | `import` | `items`, optional `project`, `etags` | Takes the GitHub fields of each item and keeps its local state; new items start as `todo`. Resets `sync.failures` |
 | `note` | `item`, optional `attempts`, `parked`, `conflict` | Sets the named fields; `null` clears `parked` and `conflict` |
 | `ack` | `id` | Removes a sent write; for `status`, also sets the item's `gh_status` |
@@ -40,7 +40,8 @@ and saves nothing.
 - `by` in a transition: `foreman`, `worker`, `merge`, `import`, `human`.
 - Queued writes: `status`, `assign`, `unassign`.
 - Imported item: `item`, `title`, `url`, `open`, `labels`, `depends_on`, `priority`, `size`, `boundaries`,
-  `gh_status`, `gh_updated_at`.
+  `gh_status`, `gh_updated_at`. All are required; `priority`, `size`, `gh_status` and `gh_updated_at`
+  can be `null`.
 
 ## Recovery
 

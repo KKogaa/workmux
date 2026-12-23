@@ -382,18 +382,23 @@ fn notes_set_and_clear_only_the_fields_they_name() {
 }
 
 #[test]
-fn releasing_an_item_drops_its_claim() {
+fn releasing_an_item_drops_its_claim_and_pr() {
     let (_state_dir, store) = seeded(1..=1);
-    apply(&store, json!([claim(1, "loop-a")]));
     apply(
         &store,
-        json!([{"op": "transition", "item": 1, "from": ["claimed"], "to": "todo", "by": "human"}]),
+        json!([
+            claim(1, "loop-a"),
+            {"op": "transition", "item": 1, "from": ["claimed"], "to": "in_review", "by": "worker", "pr": 130},
+            {"op": "transition", "item": 1, "from": ["in_review"], "to": "todo", "by": "human"},
+        ]),
     );
-    assert_eq!(store.show().unwrap().items[&1].claim, None);
+    let released = store.show().unwrap().items[&1].clone();
+    assert_eq!((released.claim, released.pr), (None, None));
     assert_eq!(
         apply(&store, json!([claim(1, "loop-b"), claim(9, "loop-b")])),
         json!([{"status": "ok"}, {"status": "not_found"}])
     );
+    assert_eq!(store.show().unwrap().items[&1].pr, None);
 }
 
 #[test]
@@ -402,15 +407,21 @@ fn a_bad_op_saves_nothing_from_its_request() {
     let before = store.show().unwrap();
     let mut unclaimed = claim(2, "loop-a");
     unclaimed["claim"] = Value::Null;
+    let mut claimed_todo = claim(2, "loop-a");
+    claimed_todo["to"] = json!("todo");
+    let mut misspelled = issue(1);
+    let status = misspelled["gh_status"].take();
+    misspelled.as_object_mut().unwrap().remove("gh_status");
+    misspelled["gh_statuss"] = status;
 
-    assert!(
-        store
-            .apply(request(json!([claim(1, "loop-a"), unclaimed])))
-            .is_err()
-    );
+    for bad in [unclaimed, claimed_todo] {
+        let ops = json!([claim(1, "loop-a"), bad]);
+        assert!(store.apply(request(ops)).is_err());
+    }
     assert_eq!(store.show().unwrap(), before);
     for malformed in [
         json!({"v": 1, "ops": [{"op": "note", "item": 1, "attempt": 2}]}),
+        json!({"v": 1, "ops": [{"op": "import", "items": [misspelled]}]}),
         json!({"v": 1, "ops": [{"op": "erase", "item": 1}]}),
         json!({"v": 1, "ops": [{"op": "import", "items": [{"item": 1, "title": "x"}]}]}),
     ] {
