@@ -170,14 +170,14 @@ fn instance_key(instance_id: &str) -> u64 {
 }
 
 pub(super) fn path(instance_id: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
+    crate::xdg::runtime_dir().join(format!(
         "workmux-sidebar-state-{:016x}.json",
         instance_key(instance_id)
     ))
 }
 
 pub(super) fn socket_path(instance_id: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
+    crate::xdg::runtime_dir().join(format!(
         "workmux-sidebar-{:016x}.sock",
         instance_key(instance_id)
     ))
@@ -202,6 +202,7 @@ fn daemon_lock_path(state_dir: &Path, instance_id: &str, kind: &str) -> Result<P
 }
 
 fn layout_lock_file(instance_id: &str) -> Result<File> {
+    crate::xdg::ensure_runtime_dir()?;
     lock_file(path(instance_id).with_extension("layout.lock"))
 }
 
@@ -242,6 +243,7 @@ pub(super) fn try_lock_layout(instance_id: &str) -> Result<Option<File>> {
 }
 
 fn lock_state(instance_id: &str) -> Result<File> {
+    crate::xdg::ensure_runtime_dir()?;
     let file = lock_file(path(instance_id).with_extension("lock"))?;
     file.lock()
         .context("failed to lock sidebar session state")?;
@@ -262,6 +264,7 @@ fn read_path(path: &Path) -> Result<SidebarSessionState> {
 }
 
 pub(super) fn read(instance_id: &str) -> Result<SidebarSessionState> {
+    crate::xdg::ensure_runtime_dir()?;
     read_path(&path(instance_id))
 }
 

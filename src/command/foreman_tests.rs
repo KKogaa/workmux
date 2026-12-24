@@ -2478,6 +2478,7 @@ fn event_waiter_handles_resync_and_disconnect_without_tight_spin() {
     let instance_id = unique_event_instance("resync-disconnect");
     let sock = crate::events::socket_path(&instance_id);
     let _ = fs::remove_file(&sock);
+    crate::xdg::ensure_runtime_dir().unwrap();
     let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
 
     let server = thread::spawn(move || {

@@ -43,6 +43,11 @@ impl Subscription {
     }
 }
 
+fn connect(instance_id: &str) -> io::Result<UnixStream> {
+    crate::xdg::ensure_runtime_dir().map_err(io::Error::other)?;
+    UnixStream::connect(socket_path(instance_id))
+}
+
 pub fn publish_best_effort(instance_id: &str, state_base: &Path, event: EventEnvelope) {
     if try_publish_socket(instance_id, &event).is_err() {
         append_unsequenced_best_effort(state_base, &event);
@@ -50,7 +55,7 @@ pub fn publish_best_effort(instance_id: &str, state_base: &Path, event: EventEnv
 }
 
 fn try_publish_socket(instance_id: &str, event: &EventEnvelope) -> io::Result<()> {
-    let mut stream = UnixStream::connect(socket_path(instance_id))?;
+    let mut stream = connect(instance_id)?;
     let _ = stream.set_write_timeout(Some(PUBLISH_TIMEOUT));
     let _ = stream.set_read_timeout(Some(PUBLISH_TIMEOUT));
     write_frame(
@@ -62,7 +67,7 @@ fn try_publish_socket(instance_id: &str, event: &EventEnvelope) -> io::Result<()
 }
 
 pub fn ping(instance_id: &str) -> bool {
-    let Ok(mut stream) = UnixStream::connect(socket_path(instance_id)) else {
+    let Ok(mut stream) = connect(instance_id) else {
         return false;
     };
     let _ = stream.set_write_timeout(Some(PING_TIMEOUT));
@@ -78,7 +83,7 @@ pub fn subscribe(
     topics: &[Topic],
     since: &HashMap<Topic, u64>,
 ) -> io::Result<Subscription> {
-    let mut stream = UnixStream::connect(socket_path(instance_id))?;
+    let mut stream = connect(instance_id)?;
     let _ = stream.set_write_timeout(Some(PUBLISH_TIMEOUT));
     write_frame(
         &mut stream,

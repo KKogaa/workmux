@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 import pytest
 
-from .conftest import RexEnvironment, poll_until
+from .conftest import RexEnvironment, poll_until, runtime_dir
 
 SIDEBAR_LABEL = "workmux-sidebar"
 
@@ -194,7 +194,11 @@ class RexSidebar:
         return all(not self.sidebars(w) for w in self.windows())
 
     def state_file(self) -> Path:
-        files = list(Path(self.env.env["TMPDIR"]).glob("workmux-sidebar-state-*.json"))
+        files = list(
+            runtime_dir(self.env.env["XDG_STATE_HOME"]).glob(
+                "workmux-sidebar-state-*.json"
+            )
+        )
         assert len(files) == 1, files
         return files[0]
 

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -20,6 +21,12 @@ from .support.executable import SCRIPT_RUNNER, install_script
 
 
 SHELL_NAMES = ["bash", "zsh", "fish", "nu"]
+
+
+def runtime_dir(state_home: Union[str, Path]) -> Path:
+    state_dir = os.fsencode(Path(state_home) / "workmux")
+    key = hashlib.sha256(state_dir).hexdigest()[:16]
+    return Path(f"/tmp/workmux-{os.getuid()}-{key}")
 
 
 @dataclass
@@ -1397,6 +1404,7 @@ def mux_server(request, tmp_path: Path) -> Generator[MuxEnvironment, None, None]
     test_env.start_server()
     yield test_env
     test_env.stop_server()
+    shutil.rmtree(runtime_dir(test_env.env["XDG_STATE_HOME"]), ignore_errors=True)
     if test_env._scripts_dir is not None and test_env._scripts_dir.exists():
         shutil.rmtree(test_env._scripts_dir, ignore_errors=True)
 
