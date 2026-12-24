@@ -2,27 +2,38 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
 import { scenarios, shots, type Scenario } from './web-shots-fixtures';
 
-const [outDir, assetsDir = join(import.meta.dir, '../src/web/assets')] = Bun.argv.slice(2);
+const usage = 'usage: bun scripts/web-shots.ts <out-dir> [assets-dir] [--only <part of a shot name>]';
+const { values, positionals } = parseArgs({ args: Bun.argv.slice(2), options: { only: { type: 'string' } }, allowPositionals: true });
+const [outDir, assetsDir = join(import.meta.dir, '../src/web/assets')] = positionals;
 if (!outDir) {
-  console.error('usage: bun scripts/web-shots.ts <out-dir> [assets-dir]');
+  console.error(usage);
+  process.exit(2);
+}
+const wanted = shots.filter((shot) => shot.name.includes(values.only ?? ''));
+if (!wanted.length) {
+  console.error(`no shot name contains "${values.only}". Shots: ${shots.map((shot) => shot.name).join(', ')}`);
   process.exit(2);
 }
 const assets = resolve(assetsDir);
 const chromePath = process.env.CHROME ?? Bun.which('google-chrome-stable') ?? Bun.which('google-chrome') ?? Bun.which('chromium');
 if (!chromePath) throw new Error('Chrome not found: set CHROME to its path');
 
-const VIEWPORT = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
+const SIZES = [
+  { size: 'phone', width: 390, height: 844, deviceScaleFactor: 2, mobile: true },
+  { size: 'desktop', width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+];
 
 const OPEN_FOLDS = "document.querySelectorAll('details').forEach((fold) => { fold.open = true; })";
 
-const audit = (view: string) => `(() => {
+const audit = (view: string, width: number) => `(() => {
   const shown = [...document.querySelectorAll('button')].filter((button) => button.checkVisibility());
   const main = document.querySelector('main');
   return {
     ready: document.getElementById('pill').textContent === 'live' && !document.getElementById('${view}').hidden,
-    width: Math.max(document.documentElement.scrollWidth, main.scrollWidth),
+    overflow: Math.max(document.documentElement.scrollWidth - ${width}, main.scrollWidth - main.clientWidth),
     height: main.scrollHeight,
     small: shown.filter((button) => button.getBoundingClientRect().height < 44).map((button) => button.textContent),
   };
@@ -92,20 +103,31 @@ const poll = async <T>(what: string, read: () => Promise<T | null>): Promise<T> 
 const profile = await mkdtemp(join(tmpdir(), 'web-shots-'));
 const chrome = Bun.spawn(
   [chromePath, '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--hide-scrollbars', 'about:blank'],
-  { stdout: 'ignore', stderr: 'ignore' },
+  { stdout: 'ignore', stderr: 'ignore', env: { ...process.env, TMPDIR: profile } },
 );
 
-const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (typeof shots)[number]) => {
+const removeChrome = async () => {
+  chrome.kill();
+  await chrome.exited;
+  await rm(profile, { recursive: true, force: true });
+};
+let stopped: Promise<void> | undefined;
+const stop = () => (stopped ??= removeChrome());
+['SIGINT', 'SIGTERM', 'SIGHUP'].forEach((signal) => process.on(signal, () => stop().then(() => process.exit(130))));
+
+const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (typeof shots)[number], viewport: (typeof SIZES)[number]) => {
+  const { size, ...metrics } = viewport;
+  const name = `${shot.name}-${size}`;
   const server = serve(scenarios[shot.scenario]());
   const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
   const page = (method: string, params: object = {}) => browser.send(method, params, sessionId);
   try {
     await page('Runtime.enable');
-    await page('Emulation.setDeviceMetricsOverride', VIEWPORT);
+    await page('Emulation.setDeviceMetricsOverride', metrics);
     const load = (view: string) =>
-      poll(`${shot.name} to load`, async () => {
-        const { result } = await page('Runtime.evaluate', { expression: audit(view), returnByValue: true });
+      poll(`${name} to load`, async () => {
+        const { result } = await page('Runtime.evaluate', { expression: audit(view, metrics.width), returnByValue: true });
         return result.value?.ready ? result.value : null;
       });
     await page('Page.addScriptToEvaluateOnNewDocument', { source: 'delete Navigator.prototype.serviceWorker' });
@@ -125,12 +147,12 @@ const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (type
     const layout = await load(view);
     if (shot.isOpen) await page('Runtime.evaluate', { expression: OPEN_FOLDS });
     const { data } = await page('Page.captureScreenshot', { format: 'png' });
-    await Bun.write(join(outDir, `${shot.name}.png`), Buffer.from(data, 'base64'));
+    await Bun.write(join(outDir, `${name}.png`), Buffer.from(data, 'base64'));
     const problems = [
-      ...(layout.width > VIEWPORT.width ? [`overflows to ${layout.width}px`] : []),
+      ...(layout.overflow > 0 ? [`overflows sideways by ${layout.overflow}px`] : []),
       ...layout.small.map((label: string) => `"${label}" is under 44px tall`),
     ];
-    console.log(`${shot.name}: ${layout.height}px tall${problems.map((problem) => `, ${problem}`).join('')}`);
+    console.log(`${name}: ${layout.height}px tall${problems.map((problem) => `, ${problem}`).join('')}`);
     return problems.length;
   } finally {
     await browser.send('Target.closeTarget', { targetId });
@@ -146,13 +168,14 @@ try {
     return (await file.exists()) ? (await file.text()).split('\n') : null;
   });
   const browser = await connect(`ws://127.0.0.1:${port}${path}`);
-  for (const shot of shots) failures += await capture(browser, shot);
+  for (const shot of wanted) {
+    const found = await Promise.all(SIZES.map((viewport) => capture(browser, shot, viewport)));
+    failures += found.reduce((sum, count) => sum + count, 0);
+  }
   browser.errors.forEach((error) => console.error(error));
   failures += browser.errors.length;
   browser.close();
 } finally {
-  chrome.kill();
-  await chrome.exited;
-  await rm(profile, { recursive: true, force: true });
+  await stop();
 }
 process.exit(failures ? 1 : 0);
