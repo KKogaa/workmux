@@ -545,6 +545,16 @@ const TMPDIR_ROLE_ENV: &str = "WORKMUX_EVENTS_TEST_ROLE";
 const TMPDIR_INSTANCE_ENV: &str = "WORKMUX_EVENTS_TEST_INSTANCE";
 const TMPDIR_PUBLISHER_ENV: &str = "WORKMUX_EVENTS_TEST_PUBLISHER_TMPDIR";
 
+fn assert_role_ran(command: &mut Command) {
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn role_process(role: &str, tmpdir: &std::path::Path) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
@@ -561,7 +571,7 @@ fn role_process(role: &str, tmpdir: &std::path::Path) -> Command {
 fn run_subscriber_role() {
     let instance_id = std::env::var(TMPDIR_INSTANCE_ENV).unwrap();
     let state_base = crate::xdg::state_dir().unwrap();
-    let _broker = EventBroker::bind(
+    let broker = EventBroker::bind(
         &socket_path(&instance_id),
         &state_base,
         DEFAULT_MAX_LOG_BYTES,
@@ -570,15 +580,14 @@ fn run_subscriber_role() {
     let mut sub = subscribe(&instance_id, &[Topic::AgentStatus], &HashMap::new()).unwrap();
 
     let publisher_tmpdir = std::env::var_os(TMPDIR_PUBLISHER_ENV).unwrap();
-    let status = role_process("publisher", publisher_tmpdir.as_ref())
-        .status()
-        .unwrap();
-    assert!(status.success());
+    assert_role_ran(&mut role_process("publisher", publisher_tmpdir.as_ref()));
 
     match sub.recv_timeout(Duration::from_secs(2)) {
         SubscriptionItem::Event(event) => assert!(event.seq > 0),
         other => panic!("expected a published agent status, got {other:?}"),
     }
+    drop(broker);
+    fs::remove_dir_all(crate::xdg::runtime_dir()).unwrap();
 }
 
 #[test]
@@ -598,12 +607,10 @@ fn status_reaches_a_subscriber_across_tmpdirs() {
     let broker_tmpdir = tempfile::tempdir_in("/tmp").unwrap();
     let publisher_tmpdir = tempfile::tempdir_in("/tmp").unwrap();
 
-    let status = role_process("subscriber", broker_tmpdir.path())
-        .env("XDG_STATE_HOME", state.path())
-        .env(TMPDIR_INSTANCE_ENV, unique_instance_id("tmpdir"))
-        .env(TMPDIR_PUBLISHER_ENV, publisher_tmpdir.path())
-        .status()
-        .unwrap();
-
-    assert!(status.success());
+    assert_role_ran(
+        role_process("subscriber", broker_tmpdir.path())
+            .env("XDG_STATE_HOME", state.path())
+            .env(TMPDIR_INSTANCE_ENV, unique_instance_id("tmpdir"))
+            .env(TMPDIR_PUBLISHER_ENV, publisher_tmpdir.path()),
+    );
 }
