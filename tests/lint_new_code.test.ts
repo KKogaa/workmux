@@ -16,6 +16,11 @@ const examples: [string, Rule, string, string, string][] = [
   ["rust duration", "hardcoded-limit", "src/a.rs", rust("wait(Duration::from_secs(5 * 60));"), rust("wait(Duration::from_secs(config.secs)); wait(Duration::from_millis(0));")],
   ["rust const", "hardcoded-limit", "src/a.rs", "const MAX_ROWS: usize = 500;", "const DEFAULT_MAX_ROWS: usize = 500;\nconst COLUMNS: usize = 3;"],
   ["rust default", "hardcoded-limit", "src/a.rs", "fn wait() -> Duration { Duration::from_secs(5) }", "fn default_wait() -> Duration { Duration::from_secs(5) }"],
+  ["js callback", "nested-loop", "src/web/assets/a.js", "for (const a of x) { if (a) { for (const b of a) c(b); } }", "for (const a of x) { a.on(() => { for (const b of y) c(b); }); }"],
+  ["js method", "nested-loop", "src/web/assets/a.js", "for (const a of x) { switch (a) { case 1: for (const b of a) c(b); } }", "for (const a of x) { add({ run(v) { for (const b of v) c(b); } }); }"],
+  ["camel case", "hardcoded-limit", "src/web/assets/a.js", "const timeoutMs = 500;", "const maximize = 2; let attempts = 0;"],
+  ["rust let", "hardcoded-limit", "src/a.rs", rust("let max_retries = 3;"), rust("let mut attempts = 1; let ms_per_second = 1000;")],
+  ["rust Default", "hardcoded-limit", "src/a.rs", "fn defaulted() -> Duration { Duration::from_secs(5) }", "impl Default for W { fn default() -> Self { W(Duration::from_secs(5)) } }"],
   ["js timer", "hardcoded-limit", "src/web/assets/a.js", "setTimeout(() => poll(1), 2000);", "setTimeout(poll, state.ms); setTimeout(() => f(1), 0);"],
   ["js abort", "hardcoded-limit", "src/web/assets/a.js", "fetch(u, { signal: AbortSignal.timeout(30000) });", "fetch(u, { signal: AbortSignal.timeout(limit) });"],
   ["js const", "hardcoded-limit", "src/web/assets/a.js", "const LIST_MS = 2_000;", "const columns = 3;"],
@@ -31,6 +36,7 @@ describe("rules", () => {
     const limit = "const MAX_ROWS: usize = 500;";
     expect(rules(`#[cfg(test)]\nmod tests { ${limit} }`)).toEqual([]);
     expect(rules(limit, "src/web/conversation_tests.rs")).toEqual([]);
+    expect(rules(limit, "src/multiplexer/test_support.rs")).toEqual([]);
     expect(rules(`#[cfg(not(test))]\n${limit}`)).toEqual(["hardcoded-limit"]);
   });
 

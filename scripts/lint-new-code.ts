@@ -134,13 +134,31 @@ function jsBody(tokens: Token[], ends: Map<number, number>, at: number): Range |
   return { start, end: stop < 0 ? tokens.length : (ends.get(stop) ?? stop) };
 }
 
-function functions(tokens: Token[], ends: Map<number, number>, keyword: string): (Range & { name: string })[] {
+type Body = Range & { name: string };
+
+function rustFunctions(tokens: Token[], ends: Map<number, number>): Body[] {
   return tokens.flatMap((token, at) => {
-    if (token.text !== keyword) return [];
+    if (token.text !== "fn") return [];
     const open = seek(tokens, ends, at + 1, ["{", ";"]);
     if (tokens[open]?.text !== "{") return [];
     const name = tokens[at + 1].kind === "word" ? tokens[at + 1].text : "";
     return [{ start: open, end: ends.get(open) ?? tokens.length, name }];
+  });
+}
+
+const CONTROL = /^(?:if|for|while|switch|catch|await)$/;
+
+/** Bodies of functions, methods and arrows: a `{` after `=>` or after a parameter list. */
+function jsFunctions(tokens: Token[], ends: Map<number, number>): Body[] {
+  const openers = new Map([...ends].map(([open, close]) => [close, open]));
+  return tokens.flatMap((token, at) => {
+    if (token.text !== "{") return [];
+    const before = tokens[at - 1]?.text;
+    const arrow = before === ">" && tokens[at - 2]?.text === "=";
+    const head = tokens[(openers.get(at - 1) ?? 0) - 1];
+    if (!arrow && (before !== ")" || CONTROL.test(head?.text ?? ""))) return [];
+    const name = !arrow && head?.kind === "word" && head.text !== "function" ? head.text : "";
+    return [{ start: at, end: ends.get(at) ?? tokens.length, name }];
   });
 }
 
@@ -157,7 +175,7 @@ function testRanges(tokens: Token[], ends: Map<number, number>): Range[] {
 }
 
 const DURATION = /^from_(?:nanos|micros|millis|secs|secs_f32|secs_f64|mins|hours|days)$/;
-const LIMIT_NAME = /(?:^|_)(?:TIMEOUT|LIMIT|MAX|INTERVAL|DELAY|RETRIES|ATTEMPTS|TTL|DEADLINE|POLL|MS|SECS)(?:_|$)/;
+const LIMIT_NAME = /(?:^|_)(?:TIMEOUT|LIMIT|MAX|INTERVAL|DELAY|RETRIES|ATTEMPTS|TTL|DEADLINE|POLL)(?:_|$)|_(?:MS|SECS)$/;
 
 /** A number, or numbers multiplied together, other than zero. */
 function isLiteral(tokens: Token[]): boolean {
@@ -183,7 +201,8 @@ function isHardcodedLimit(tokens: Token[], ends: Map<number, number>, at: number
   const { text } = tokens[at];
   if (/^(?:const|static|let|var)$/.test(text)) {
     const name = tokens[at + 1]?.text ?? "";
-    if (!LIMIT_NAME.test(name) || name.startsWith("DEFAULT_")) return false;
+    const words = name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase();
+    if (!LIMIT_NAME.test(words) || words.startsWith("DEFAULT_")) return false;
     const equals = seek(tokens, ends, at + 2, ["=", ";"]);
     const end = seek(tokens, ends, equals + 1, [";"]);
     return tokens[equals]?.text === "=" && isLiteral(tokens.slice(equals + 1, end < 0 ? undefined : end));
@@ -210,16 +229,16 @@ export function findViolations(path: string, source: string): Finding[] {
   const ends = pairs(tokens);
   const keywords = language === "rust" ? ["for", "while", "loop"] : ["for", "while", "do"];
   const body = language === "rust" ? rustBody : jsBody;
-  const fns = functions(tokens, ends, language === "rust" ? "fn" : "function");
+  const fns = (language === "rust" ? rustFunctions : jsFunctions)(tokens, ends);
   const tests = language === "rust" ? testRanges(tokens, ends) : [];
-  const testFile = /(?:^|\/)tests?(?:\/|\.rs$)|_tests?\.rs$/.test(path);
+  const testFile = /(?:^|\/)(?:tests?(?:\/|\.rs$)|test_support\.rs$)|_tests?\.rs$/.test(path);
   const loops: (Range & { at: number })[] = [];
   const found = new Map<string, Finding>();
 
   const report = (rule: Rule, at: number) => {
     const { line } = tokens[at];
     if (isAllowed(rule, line, lines, comments)) return;
-    const scope = fns.findLast((fn) => fn.start < at && at < fn.end)?.name ?? "";
+    const scope = fns.findLast((fn) => fn.name && fn.start < at && at < fn.end)?.name ?? "";
     found.set(`${rule}:${line}`, { path, line, rule, scope, text: lines[line - 1].trim().replace(/\s+/g, " ") });
   };
 
@@ -236,7 +255,7 @@ export function findViolations(path: string, source: string): Finding[] {
       loops.push({ ...range, at });
     }
     const inTest = testFile || tests.some((test) => test.start <= at && at <= test.end);
-    const inDefault = fns.some((fn) => fn.name.startsWith("default_") && fn.start < at && at < fn.end);
+    const inDefault = fns.some((fn) => /^default(?:_|$)/.test(fn.name) && fn.start < at && at < fn.end);
     if (!inTest && !inDefault && isHardcodedLimit(tokens, ends, at, language)) report("hardcoded-limit", at);
   });
   return [...found.values()];
