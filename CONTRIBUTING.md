@@ -39,12 +39,24 @@ just install-dev
 
 ## Running tests
 
-Tests are written in Python using pytest and run against an isolated multiplexer
-environment.
+Run only unit tests on your computer. Before pushing, run `just check` and
+nothing more. Cover new behavior with Rust unit tests, and don't add Python
+integration tests for fork features.
 
 ```bash
 # Run unit tests
 just test
+```
+
+### Integration tests
+
+The Python (pytest) integration tests come from upstream and run on GitHub
+Actions. They are slow and write a lot to disk, so `just itest` (and
+`just test <args>`) refuses to run elsewhere. To run them anyway, set
+`WORKMUX_ALLOW_ITEST=1`; the commands below assume it:
+
+```bash
+export WORKMUX_ALLOW_ITEST=1
 
 # Run integration tests (tmux backend, parallel)
 just itest
@@ -100,9 +112,6 @@ def test_tmux_specific_feature():
 # Run static checks, Rust lints, docs checks, and unit tests
 just check
 
-# Run integration tests
-just itest
-
 # Individual commands
 just format      # Format Rust and Python
 just clippy      # Lint Rust code
@@ -118,15 +127,11 @@ just pyright     # Type check Python tests
 2. **Keep PRs focused**: One feature or fix per PR. Smaller PRs are easier to
    review.
 
-3. **Run checks locally**: Before pushing, run `just check` and `just itest` to
-   catch issues early.
+3. **Run checks locally**: Before pushing, run `just check` only. GitHub
+   Actions runs the integration tests.
 
-4. **Test multiple backends**: If your change affects multiplexer interaction,
-   test with other backends:
-
-   ```bash
-   just itest --backend=tmux,wezterm
-   ```
+4. **Multiple backends**: If your change affects multiplexer interaction, say
+   in the PR which backends it touches. CI tests tmux only.
 
 5. **Update docs**: If adding features, update relevant documentation in `docs/`
    or `README.md`.
