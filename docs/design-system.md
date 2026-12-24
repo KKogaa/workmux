@@ -1,0 +1,185 @@
+# Design system
+
+How the terminal dashboard and the web panel look today, taken from the code. Use what is here
+before adding anything. A new color, component or layout needs a line in this file.
+
+Two surfaces, one product:
+
+| | Terminal dashboard | Web panel |
+|---|---|---|
+| Code | `src/command/dashboard/ui/` | `src/web/assets/` |
+| Colors | `ui/theme.rs`, 12 schemes, dark and light | `app.css` variables, dark only |
+| Background | The user's terminal | `--bg` |
+| Input | Keys, listed in the footer | Touch, targets of 44px or more |
+| Goal | See many agents at once | Answer one agent from a phone |
+
+They share words (Agents, Foreman, Codemaxxing, status names) and order, not colors: each keeps
+its own palette.
+
+## Terminal dashboard
+
+### Colors
+
+Always use a `ThemePalette` token, never a literal color: every scheme and `theme.custom` override
+the same tokens. `T` cycles the schemes.
+
+| Token | Use | Default dark | Default light |
+|---|---|---|---|
+| `text` | Body text, footer labels | 205,214,244 | 76,79,105 |
+| `dimmed` | Secondary text, footer keys, inactive tabs, empty states | 108,112,134 | 140,143,161 |
+| `header` | Active tab, panel and popup titles, table headers | 180,200,220 | 60,75,95 |
+| `border` | Panel borders, tab rule, ` │ ` separators | 58,74,94 | 160,160,175 |
+| `help_border` | Popup borders | 81,104,130 | 130,130,160 |
+| `help_muted` | Muted text in help | 112,126,144 | 140,143,161 |
+| `keycap` | Row jump numbers; the keys of a mode that captures typing | 249,226,175 | 223,142,29 |
+| `info` | Working | 120,225,213 | 23,146,153 |
+| `success` | Done, on, input mode | 166,218,149 | 64,160,43 |
+| `warning` | Needs a check, Codemaxxing on | 249,226,175 | 223,142,29 |
+| `danger` | Errors, blocked, what an action destroys | 237,135,150 | 210,15,57 |
+| `accent` | Waiting for the user, picker cursor | 203,166,247 | 136,57,239 |
+| `current_row_bg` | Row of the current worktree | 24,34,46 | 215,230,215 |
+| `highlight_row_bg` | Selected row | 40,48,62 | 200,200,210 |
+| `current_worktree_fg` | Name of the current worktree | 244,248,255 | 76,79,105 |
+
+Bold marks what is active or what to press. The `DIM` modifier covers everything behind a popup.
+
+### Layout
+
+- **Tab header**, 2 rows: two spaces, labels separated by ` │ `, then a full-width `─` rule. The
+  active tab is `header` bold, the others `dimmed`. Order: Agents, Worktrees, Usage, Costs. A tab
+  that is off or has no source is left out.
+- **Content**: the rest. Agents, Worktrees and Costs split it into a table and a preview, stacked or
+  side by side. Usage uses all of it.
+- **Footer**, 1 row.
+- Below 80 columns a table row takes two lines and columns are hidden. The header says how many.
+
+### Components
+
+| Component | Look |
+|---|---|
+| Panel (preview, diff, cost detail) | Square border in `border`, title ` Name ` in `header` on the top line; an optional second title right-aligned on the same line |
+| Panel in input mode | Border and bold title ` INPUT: <name> ` in `success` |
+| Popup | Centered, rounded border in `help_border`, optional title in `header` bold, screen dimmed behind |
+| Confirmation | A popup with the question, a blank line, consequences (`danger` for a loss, `dimmed` for the rest), a blank line and the action row |
+| Action row | ` y remove  n cancel`: key bold `text`, label `dimmed` (`render_modal_footer_row`) |
+| Picker | A popup with a `> ` cursor row in `accent` bold and an action row |
+| Footer | `key` in `dimmed` + label in `text` bold, separated by ` │ `; `? Help` fixed at the right |
+| Toggle in the footer | Label + `(on)` or `(off)`; the `on` is `success` for Web and `warning` for Codemaxxing |
+| Input mode footer | `INPUT MODE` in `success` bold, what typing does, exit key in `keycap` |
+| Spinner | `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` |
+
+Square corners mean part of the screen. Rounded corners mean on top of it.
+
+### Keys
+
+`Tab` goes to the next tab only. `i` or `Enter` starts input mode, `?` opens help, `:` the command
+palette, `q` quits. In input mode, typed text, `Enter`, `Backspace`, `Tab` and the arrows go to the
+agent. Shift+Tab, Page Up, Page Down, Home, End and Delete are dropped today.
+`dashboard.input_exit_key` leaves input mode. It is `Esc` by default, so `Esc` never reaches the
+agent, except in Chat (see [design.md](design.md)).
+
+### States
+
+| State | Look |
+|---|---|
+| Loading | One line in `text` ending in `...`, with a spinner when it can take long. Usage differs today, see [Inconsistencies](#inconsistencies) |
+| Empty | One `dimmed` line saying what is missing: `(no agent selected)`, `No quota data` |
+| Error | The reason in `danger`, where the content would be, and the key that helps |
+| Result of an action | A message in `text` that takes the footer's place for a moment |
+| Disconnected or stale | The same content, `dimmed` |
+
+## Web panel
+
+### Colors
+
+| Token | Value | Use | On `--bg` |
+|---|---|---|---|
+| `--bg` | `#11131a` | Page and dialogs | |
+| `--card` | `#1b1e29` | Cards, controls, agent bubbles, header rule | |
+| `--text` | `#e6e8ef` | Text | 15.2:1 |
+| `--muted` | `#9aa0b4` | Secondary text, idle | 7.1:1 |
+| `--waiting` | `#f5a524` | Needs the user, confirmations, badges | 9.1:1 |
+| `--done` | `#3dd68c` | Done, live | 9.9:1 |
+| `--working` | `#5b9dff` | Working, selected tab, pressed toggle, links | 6.8:1 |
+| `--error` | `#ff6b6b` | Errors, offline | 6.7:1 |
+
+Literals in use without a variable. Reuse these values, don't add near copies:
+
+| Value | Use |
+|---|---|
+| `#343949` | Border of controls, cards and dialogs; empty part of a bar |
+| `#0a0b10` | Conversation background, inline code |
+| `#151823` | Code block |
+| `#25407a` | The user's bubble |
+
+### Type, spacing and shape
+
+- `system-ui` 16px/1.4. Title 1.1rem, secondary text 0.85rem, pill 0.75rem. Terminal output and
+  code blocks are `ui-monospace` 12px/1.35. Text fields stay at 16px, so iOS doesn't zoom in.
+- Gap 0.5rem, page padding 0.75rem plus the safe area.
+- Radius: 8px controls, cards and dialogs; 14px bubbles; 999px pills; 6px code blocks; 4px inline
+  code and bars.
+- Controls are at least 44px high.
+
+### Components
+
+| Component | Look |
+|---|---|
+| Header | Title and a connection pill; Back appears inside an agent |
+| Tabs | Equal width, 2px `--working` line under the selected one, count badge in `--waiting` |
+| Card | `--card`, 4px left border in the status color |
+| Main action | Full-width button at the top of the tab ("New orchestrator", "Start foreman") |
+| Toggle | Button with `aria-pressed`; border and text in `--working` when on |
+| Notice (`.reason`) | 1px `--waiting` border: a question, a confirmation, or why sending is off |
+| Dialog | `--bg`, 1px border, title, notice, then a row of equal buttons with Cancel first |
+| Conversation | Bubbles up to 88% wide on `#0a0b10`, newest at the bottom; user at the right |
+| Tool call | Collapsed muted line, hidden until Tools is on |
+| Composer | Keys, a text field that grows to 30vh, Send |
+| New output | Pill over the conversation when the user has scrolled up |
+
+An agent's screen is always, top to bottom: status and toggles, notice or question, conversation,
+error, keys, composer.
+
+### States
+
+| State | Look |
+|---|---|
+| Working | Three pulsing dots in `--working`; still with reduced motion |
+| Waiting | The question in a notice, above the conversation |
+| Error | Text in `--error` next to the control that failed, with the server's reason |
+| Offline | Red pill, a notice with the reason, controls disabled |
+| Disabled | 50% opacity |
+
+## Status colors
+
+| Status | Terminal | Web |
+|---|---|---|
+| Working | `info` | `--working` |
+| Waiting | `accent` | `--waiting` |
+| Check | `warning` | `--waiting` |
+| Done | `success` | `--done` |
+| Idle | `dimmed` | `--muted` |
+
+Color never stands alone: the status is also written or has an icon.
+
+## Inconsistencies
+
+What new work follows where the code has two ways. Nothing here asks for a change to old screens.
+
+| Today | Follow |
+|---|---|
+| Confirmations end in `yes / no` (kill, approve) or in `y remove  n cancel` (remove, pickers) | `y remove  n cancel`: it names the action |
+| Loading text is in `text` and ends in `...` (web panel popup), or in `dimmed` and ends in `…` (``Running `cmd`…`` and `refreshing…` in Usage) | `text` and `...` |
+| Cut text ends in `…` or `...` | `…` |
+| The footer is cut mid-word when it doesn't fit (`Tab Worktre? Help` at 120 columns) | Most needed keys first, few enough to fit |
+| The header tip is drawn over the tabs in a narrow window | Tabs win: no tip on a tab that has to work narrow |
+| Default `dimmed` has about 3:1 contrast (3.4 on `#1e1e2e`, 3.2 on white) | `text` for anything the user must read |
+| Web `check` and `waiting` share a color; the terminal splits them | Each surface keeps its own |
+
+## Do and don't
+
+- Do say why something failed and give one key or button to go on.
+- Do show in both the panel and the footer when typing goes to an agent.
+- Do put the consequence in a confirmation, not only the question.
+- Don't redraw what an agent already draws in its own pane.
+- Don't use color as the only sign, or an animation without a still version.
