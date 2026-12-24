@@ -150,6 +150,39 @@ pub fn run_git_output(repo: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
+/// Re-runs `test_name` inside a fresh repository, away from the user's config and tmux.
+pub fn run_in_temp_repo(test_name: &str) {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    init_repo(&repo);
+    run_git(&repo, &["commit", "--allow-empty", "-m", "start"]);
+    run_isolated_test(
+        test_name,
+        &repo,
+        &[
+            ("HOME", temp.path()),
+            ("XDG_CONFIG_HOME", temp.path()),
+            ("XDG_STATE_HOME", temp.path()),
+            ("TMUX", Path::new("")),
+            ("TMUX_TMPDIR", temp.path()),
+        ],
+    );
+}
+
+pub fn add_headless_worktree(repo: &Path, branch: &str) -> std::path::PathBuf {
+    let worktree = repo.with_file_name(branch);
+    let path = worktree.to_str().unwrap();
+    run_git(repo, &["worktree", "add", "-b", branch, path]);
+    crate::git::set_worktree_attachment_in(
+        branch,
+        crate::git::WorktreeAttachment::Headless,
+        Some(repo),
+    )
+    .unwrap();
+    worktree
+}
+
 pub fn init_repo(dir: &Path) {
     let mut command = Command::new("git");
     clear_local_git_env(&mut command);

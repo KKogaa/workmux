@@ -266,3 +266,49 @@ pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_and_symlink_cannot_escape_the_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let worktree = temp.path().join("worktree");
+        let outside = temp.path().join("outside");
+        for dir in [&repo, &worktree, &outside] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(outside.join("secret"), "secret").unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join("linked")).unwrap();
+
+        // A symlink inside the repo may point outside it, but `..` through one may not.
+        fs::write(temp.path().join("secret"), "secret").unwrap();
+        let file_configs = ["../outside/secret", "linked/../secret"]
+            .into_iter()
+            .flat_map(|pattern| {
+                let patterns = Some(vec![pattern.to_string()]);
+                [
+                    config::FileConfig {
+                        copy: patterns.clone(),
+                        symlink: None,
+                    },
+                    config::FileConfig {
+                        copy: None,
+                        symlink: patterns,
+                    },
+                ]
+            });
+        for config in file_configs {
+            let error = handle_file_operations(&repo, &worktree, &config).unwrap_err();
+            assert!(error.to_string().contains("Path traversal detected"));
+        }
+
+        assert_eq!(fs::read_dir(&worktree).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_to_string(outside.join("secret")).unwrap(),
+            "secret"
+        );
+    }
+}

@@ -5,7 +5,6 @@ panes:
 files:
   symlink:
     - CLAUDE.md
-    - tests/venv
     - .ignore
     - history
 
