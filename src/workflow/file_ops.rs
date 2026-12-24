@@ -285,20 +285,24 @@ mod tests {
 
         // A symlink inside the repo may point outside it, but `..` through one may not.
         fs::write(temp.path().join("secret"), "secret").unwrap();
-        for pattern in ["../outside/secret", "linked/../secret"] {
-            let patterns = Some(vec![pattern.to_string()]);
-            for config in [
-                config::FileConfig {
-                    copy: patterns.clone(),
-                    symlink: None,
-                },
-                config::FileConfig {
-                    copy: None,
-                    symlink: patterns.clone(),
-                },
-            ] {
-                assert!(handle_file_operations(&repo, &worktree, &config).is_err());
-            }
+        let file_configs = ["../outside/secret", "linked/../secret"]
+            .into_iter()
+            .flat_map(|pattern| {
+                let patterns = Some(vec![pattern.to_string()]);
+                [
+                    config::FileConfig {
+                        copy: patterns.clone(),
+                        symlink: None,
+                    },
+                    config::FileConfig {
+                        copy: None,
+                        symlink: patterns,
+                    },
+                ]
+            });
+        for config in file_configs {
+            let error = handle_file_operations(&repo, &worktree, &config).unwrap_err();
+            assert!(error.to_string().contains("Path traversal detected"));
         }
 
         assert_eq!(fs::read_dir(&worktree).unwrap().count(), 0);

@@ -528,7 +528,7 @@ mod tests {
         assert!(refusal(None).contains("has uncommitted changes"));
         run_git(&repo, &["checkout", "shared"]);
 
-        assert!(refusal(Some("false")).contains("false"));
+        assert!(refusal(Some("false")).contains("Pre-merge hook failed"));
         assert_eq!(main_head(), before);
 
         commit_file(&repo, "ours");
