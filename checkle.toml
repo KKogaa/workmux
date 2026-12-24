@@ -25,6 +25,16 @@ name = "web-ui-tests"
 mode = "auto"
 command = ["bun", "test", "tests/web_"]
 
+[[check]]
+name = "new-code-rules"
+mode = "auto"
+command = ["bun", "scripts/lint-new-code.ts"]
+
+[[check]]
+name = "new-code-rules-tests"
+mode = "auto"
+command = ["bun", "test", "tests/lint_new_code.test.ts"]
+
 [[group]]
 name = "all"
-checks = ["format-rust-check", "clippy", "unit-tests", "status-plugin-tests", "opencode-v2-status-plugin-tests", "web-ui-tests"]
+checks = ["format-rust-check", "clippy", "unit-tests", "status-plugin-tests", "opencode-v2-status-plugin-tests", "web-ui-tests", "new-code-rules", "new-code-rules-tests"]

@@ -4,6 +4,9 @@ Single repo (fork of raine/workmux), base branch `main`. Pass `-R KKogaa/workmux
 ## Verification
 - Before pushing, run format, clippy and only the affected unit tests: `just format`,
   `just clippy`, then `cargo test --bin workmux <filter>`. CI runs the rest.
+- `checkle run new-code-rules` fails on loops, nested loops and hardcoded limits the branch adds
+  (`scripts/lint-new-code.ts`). A real exception takes a comment on the line or above it:
+  `// lint-allow(unbounded-loop): <reason>`.
 ## Upstream merges
 - This fork has no Python integration suite. When merging upstream, keep `tests/*.py`,
   `tests/test_workmux_add/`, `tests/test_workmux_remote/`, `tests/support/` and
