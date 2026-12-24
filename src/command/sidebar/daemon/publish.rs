@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -9,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::config::SidebarPosition;
+use crate::events::stream_is_connected;
 use crate::git::GitStatus;
 use crate::state::StateStore;
 
@@ -87,30 +87,6 @@ fn snapshots_equal(left: &SidebarSnapshot, right: &SidebarSnapshot) -> bool {
         && left.stale_threshold_secs == right.stale_threshold_secs
         && left.agents == right.agents
         && left.config_version == right.config_version
-}
-
-fn stream_is_connected(stream: &UnixStream) -> bool {
-    let mut byte = 0u8;
-    // SAFETY: recv receives a valid stream fd and a writable one-byte buffer.
-    let result = unsafe {
-        libc::recv(
-            stream.as_raw_fd(),
-            (&mut byte as *mut u8).cast(),
-            1,
-            libc::MSG_PEEK | libc::MSG_DONTWAIT,
-        )
-    };
-    if result >= 0 {
-        if result > 0 {
-            tracing::warn!("sidebar client sent unexpected data");
-        }
-        return false;
-    }
-
-    matches!(
-        std::io::Error::last_os_error().kind(),
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-    )
 }
 
 pub(super) struct SocketServer {

@@ -22,7 +22,7 @@ from typing import Any
 import pyte
 import pytest
 
-from .conftest import poll_until
+from .conftest import poll_until, runtime_dir
 
 
 class TerminalScreen(pyte.Screen):
@@ -139,9 +139,11 @@ def live_zellij(
         key = 0xCBF29CE484222325
         for byte in session.encode():
             key = ((key ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+        runtime = runtime_dir(root / "state")
+        runtime.mkdir(mode=0o700)
         with socket.socket(socket.AF_UNIX) as listener:
             if not real_daemon:
-                listener.bind(str(root / f"workmux-sidebar-{key:016x}.sock"))
+                listener.bind(str(runtime / f"workmux-sidebar-{key:016x}.sock"))
                 listener.listen(32)
             pid, master = pty.fork()
             if pid == 0:
@@ -204,6 +206,7 @@ def live_zellij(
                     os.waitpid(pid, 0)
                 reader.join(timeout=2)
                 os.close(master)
+                shutil.rmtree(runtime, ignore_errors=True)
 
 
 def ui_geometry(panes: list[dict[str, Any]]) -> dict[int, tuple[int, ...]]:

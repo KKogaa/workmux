@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -168,7 +170,31 @@ pub fn socket_path(instance_id: &str) -> PathBuf {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    std::env::temp_dir().join(format!("workmux-events-{hex}.sock"))
+    crate::xdg::runtime_dir().join(format!("workmux-events-{hex}.sock"))
+}
+
+pub fn stream_is_connected(stream: &UnixStream) -> bool {
+    let mut byte = 0u8;
+    // SAFETY: recv receives a valid stream fd and a writable one-byte buffer.
+    let result = unsafe {
+        libc::recv(
+            stream.as_raw_fd(),
+            (&mut byte as *mut u8).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    if result >= 0 {
+        if result > 0 {
+            tracing::warn!("socket client sent unexpected data");
+        }
+        return false;
+    }
+
+    matches!(
+        io::Error::last_os_error().kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
 }
 
 pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, msg: &T) -> io::Result<()> {

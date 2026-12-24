@@ -49,6 +49,7 @@ fn daemon_listening(sidebar_sock: &Path) -> bool {
 pub(super) fn ensure_daemon_running(host: &SidebarHost) -> Result<PathBuf> {
     let instance_id = host.instance_id();
     let sock_path = daemon::socket_path(&instance_id);
+    crate::xdg::ensure_runtime_dir()?;
 
     let require_broker = require_broker_enabled();
     let healthy =

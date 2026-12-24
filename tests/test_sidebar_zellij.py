@@ -2,10 +2,10 @@
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from .conftest import runtime_dir
 from .support.executable import install_script
 
 
@@ -160,7 +161,9 @@ path.write_text(json.dumps(model))
     key = 0xCBF29CE484222325
     for byte in b"sidebar-test":
         key = ((key ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
-    state_path = tmp_path / f"workmux-sidebar-state-{key:016x}.json"
+    runtime = runtime_dir(env["XDG_STATE_HOME"])
+    runtime.mkdir(mode=0o700)
+    state_path = runtime / f"workmux-sidebar-state-{key:016x}.json"
     harness = SidebarHarness(tmp_path, workmux_exe_path, env, state_path)
     harness.save_model(
         {
@@ -185,15 +188,11 @@ path.write_text(json.dumps(model))
             "closed": [],
         }
     )
-    with (
-        tempfile.TemporaryDirectory(prefix="wm-sidebar-", dir="/tmp") as runtime_dir,
-        socket.socket(socket.AF_UNIX) as listener,
-    ):
-        env["TMPDIR"] = runtime_dir
-        harness.state_path = Path(runtime_dir) / state_path.name
-        listener.bind(str(Path(runtime_dir) / f"workmux-sidebar-{key:016x}.sock"))
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(runtime / f"workmux-sidebar-{key:016x}.sock"))
         listener.listen()
         yield harness
+    shutil.rmtree(runtime)
     tmux_calls = tmp_path / "tmux-calls"
     assert not tmux_calls.exists(), (
         f"Zellij sidebar called tmux:\n{tmux_calls.read_text()}"

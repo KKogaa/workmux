@@ -2,6 +2,10 @@
 
 When the sidebar daemon event broker (`workmux-events-<16hex>.sock`) is running and healthy, `dashboard`, `foreman`, `wait`, `send --wait`, and `workmux web` react to broker events instead of running hot polling loops.
 
+## Where the sockets live
+
+The broker socket, the sidebar socket and the sidebar session state live in `/tmp/workmux-<uid>-<16hex>/`, where `<16hex>` is a hash of workmux's state directory (`$XDG_STATE_HOME/workmux`, by default `~/.local/state/workmux`). `TMPDIR` has no effect, so a publisher started with its own `TMPDIR` still reaches the broker. The directory is `0700`, the sockets are `0600`, and the path stays well under the Unix socket limit however long the state directory is. The `<16hex>` in a socket name is a hash of the multiplexer instance, so one tmux server never uses another's broker. `workmux daemon status` prints the broker socket path.
+
 Each consumer keeps an automatic fallback when the broker is unavailable, disconnects, or returns `ResyncRequired`.
 
 ## Event-driven consumers

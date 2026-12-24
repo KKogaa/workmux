@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -486,4 +487,130 @@ fn ping_returns_true_for_live_broker_and_false_for_missing_or_stale_socket() {
     assert!(stale_sock.exists());
     assert!(!ping(&stale_id));
     let _ = fs::remove_file(&stale_sock);
+}
+
+fn wait_for_subscribers(broker: &EventBroker, count: usize) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    (0..).take_while(|_| Instant::now() < deadline).any(|_| {
+        thread::sleep(Duration::from_millis(10));
+        broker.subscriber_count() == count
+    })
+}
+
+#[test]
+fn disconnected_subscriber_is_released_without_an_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance_id = unique_instance_id("closed-peer");
+    let broker = EventBroker::bind(
+        &socket_path(&instance_id),
+        dir.path(),
+        DEFAULT_MAX_LOG_BYTES,
+    )
+    .unwrap();
+    let sub = subscribe(&instance_id, &[Topic::AgentStatus], &HashMap::new()).unwrap();
+    assert!(wait_for_subscribers(&broker, 1));
+
+    drop(sub);
+
+    assert!(wait_for_subscribers(&broker, 0));
+}
+
+#[test]
+fn broker_binds_over_a_stale_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance_id = unique_instance_id("stale");
+    let sock_path = socket_path(&instance_id);
+    drop(EventBroker::bind(&sock_path, dir.path(), DEFAULT_MAX_LOG_BYTES).unwrap());
+    drop(std::os::unix::net::UnixListener::bind(&sock_path).unwrap());
+    assert!(sock_path.exists());
+
+    let _broker = EventBroker::bind(&sock_path, dir.path(), DEFAULT_MAX_LOG_BYTES).unwrap();
+
+    assert!(ping(&instance_id));
+}
+
+#[test]
+fn a_broker_does_not_serve_another_instance() {
+    let dir = tempfile::tempdir().unwrap();
+    let served = unique_instance_id("served");
+    let other = unique_instance_id("other");
+    let _broker =
+        EventBroker::bind(&socket_path(&served), dir.path(), DEFAULT_MAX_LOG_BYTES).unwrap();
+
+    assert!(ping(&served));
+    assert!(!ping(&other));
+}
+
+const TMPDIR_ROLE_ENV: &str = "WORKMUX_EVENTS_TEST_ROLE";
+const TMPDIR_INSTANCE_ENV: &str = "WORKMUX_EVENTS_TEST_INSTANCE";
+const TMPDIR_PUBLISHER_ENV: &str = "WORKMUX_EVENTS_TEST_PUBLISHER_TMPDIR";
+
+fn assert_role_ran(command: &mut Command) {
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn role_process(role: &str, tmpdir: &std::path::Path) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "events::tests::status_reaches_a_subscriber_across_tmpdirs",
+            "--exact",
+            "--nocapture",
+        ])
+        .env(TMPDIR_ROLE_ENV, role)
+        .env("TMPDIR", tmpdir);
+    command
+}
+
+fn run_subscriber_role() {
+    let instance_id = std::env::var(TMPDIR_INSTANCE_ENV).unwrap();
+    let state_base = crate::xdg::state_dir().unwrap();
+    let broker = EventBroker::bind(
+        &socket_path(&instance_id),
+        &state_base,
+        DEFAULT_MAX_LOG_BYTES,
+    )
+    .unwrap();
+    let mut sub = subscribe(&instance_id, &[Topic::AgentStatus], &HashMap::new()).unwrap();
+
+    let publisher_tmpdir = std::env::var_os(TMPDIR_PUBLISHER_ENV).unwrap();
+    assert_role_ran(&mut role_process("publisher", publisher_tmpdir.as_ref()));
+
+    match sub.recv_timeout(Duration::from_secs(2)) {
+        SubscriptionItem::Event(event) => assert!(event.seq > 0),
+        other => panic!("expected a published agent status, got {other:?}"),
+    }
+    drop(broker);
+    fs::remove_dir_all(crate::xdg::runtime_dir()).unwrap();
+}
+
+#[test]
+fn status_reaches_a_subscriber_across_tmpdirs() {
+    match std::env::var(TMPDIR_ROLE_ENV).as_deref() {
+        Ok("subscriber") => return run_subscriber_role(),
+        Ok("publisher") => {
+            return publish_best_effort(
+                &std::env::var(TMPDIR_INSTANCE_ENV).unwrap(),
+                &crate::xdg::state_dir().unwrap(),
+                sample_event(Topic::AgentStatus, "status-changed"),
+            );
+        }
+        _ => {}
+    }
+    let state = tempfile::tempdir().unwrap();
+    let broker_tmpdir = tempfile::tempdir_in("/tmp").unwrap();
+    let publisher_tmpdir = tempfile::tempdir_in("/tmp").unwrap();
+
+    assert_role_ran(
+        role_process("subscriber", broker_tmpdir.path())
+            .env("XDG_STATE_HOME", state.path())
+            .env(TMPDIR_INSTANCE_ENV, unique_instance_id("tmpdir"))
+            .env(TMPDIR_PUBLISHER_ENV, publisher_tmpdir.path()),
+    );
 }

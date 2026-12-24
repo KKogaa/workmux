@@ -138,6 +138,7 @@ pub fn run() -> Result<()> {
     let _wake_tx_keepalive = wake_tx.clone();
 
     let sock_path = socket_path(&instance_id);
+    crate::xdg::ensure_runtime_dir()?;
     let _ = std::fs::remove_file(&sock_path);
     let tmux_store = matches!(host, SidebarHost::Tmux(_)).then(|| host.store());
     let server = SocketServer::bind(&sock_path, move || {
@@ -650,7 +651,7 @@ mod tests {
         let long = socket_path("/private/tmp/tmux-501/sidebar-repro-socket");
         let unicode = socket_path("/private/tmp/tmux-501/サイドバー");
 
-        assert_eq!(default.parent(), Some(std::env::temp_dir().as_path()));
+        assert_eq!(default.parent(), Some(crate::xdg::runtime_dir().as_path()));
         assert_eq!(
             default.file_name().unwrap(),
             "workmux-sidebar-3d3d4a9387e30f49.sock"
@@ -674,6 +675,7 @@ mod tests {
             "long-unicode-name-サイドバー".repeat(8)
         );
         let path = socket_path(&instance_id);
+        crate::xdg::ensure_runtime_dir().unwrap();
 
         let listener = UnixListener::bind(&path).unwrap();
         drop(listener);

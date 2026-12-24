@@ -11,7 +11,9 @@ use std::time::Duration;
 use tracing::warn;
 
 use super::log::EventLog;
-use super::types::{ClientMsg, EventEnvelope, ServerMsg, Topic, read_frame, write_frame};
+use super::types::{
+    ClientMsg, EventEnvelope, ServerMsg, Topic, read_frame, stream_is_connected, write_frame,
+};
 
 const SUBSCRIBER_QUEUE_CAP: usize = 256;
 const REPLAY_LIMIT: usize = 1024;
@@ -47,6 +49,7 @@ pub struct EventBroker {
 
 impl EventBroker {
     pub fn bind(sock_path: &Path, state_base: &Path, max_log_bytes: u64) -> io::Result<Self> {
+        crate::xdg::ensure_runtime_dir().map_err(io::Error::other)?;
         let _ = std::fs::remove_file(sock_path);
         let listener = UnixListener::bind(sock_path)?;
         std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o600))?;
@@ -222,7 +225,7 @@ fn handle_subscribe(
     }
 
     loop {
-        if shutdown.load(Ordering::Relaxed) {
+        if shutdown.load(Ordering::Relaxed) || !stream_is_connected(&stream) {
             return;
         }
         match rx.recv_timeout(Duration::from_millis(500)) {
