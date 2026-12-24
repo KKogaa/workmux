@@ -619,16 +619,14 @@ fn serve(store: &Store, cycle: &Cycle<'_>, mut notifier: Option<ForemanNotifier>
         notifier
             .iter_mut()
             .for_each(|notifier| notifier.after_boundary(store));
-        match reached {
+        let timeout = match reached {
             Boundary::Stop => return Ok(true),
             Boundary::Closed { next_in } | Boundary::Ran { next_in } => {
-                next_due = Instant::now() + next_in
+                next_due = Instant::now() + next_in;
+                next_in
             }
-            Boundary::Waiting => {}
-        }
-        let timeout = match reached {
             Boundary::Waiting if due => cycle.poll,
-            _ => next_due.saturating_duration_since(Instant::now()),
+            Boundary::Waiting => next_due.saturating_duration_since(Instant::now()),
         };
         waiter.wait(timeout, cycle.poll);
         Ok(false)
