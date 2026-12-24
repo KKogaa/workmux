@@ -13,12 +13,11 @@ work_file="${tracking_file}.work"
 mv "$tracking_file" "$work_file" 2>/dev/null || exit 0
 trap 'rm -f "$work_file"' EXIT
 
-rust=() py=()
+rust=()
 while IFS= read -r f; do
     [ -n "$f" ] && [ -f "$f" ] || continue
     case "$f" in
         *.rs) rust+=("$f") ;;
-        *.py) py+=("$f") ;;
     esac
 done < <(sort -u "$work_file")
 
@@ -27,11 +26,6 @@ pids=() names=()
 if [ ${#rust[@]} -gt 0 ] && command -v cargo >/dev/null 2>&1; then
     cargo fmt 2>&1 &
     pids+=($!) names+=("cargo fmt")
-fi
-
-if [ ${#py[@]} -gt 0 ] && command -v ruff >/dev/null 2>&1; then
-    ruff format --quiet "${py[@]}" 2>&1 &
-    pids+=($!) names+=("ruff format")
 fi
 
 for i in "${!pids[@]}"; do

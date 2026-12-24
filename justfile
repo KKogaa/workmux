@@ -26,16 +26,12 @@ check-ci: check
 install-hooks:
     scripts/install-git-hook-shims
 
-# Check Rust and Python formatting through checkle
-format: format-rust format-python
+# Check Rust formatting through checkle
+format: format-rust
 
 # Check Rust formatting through checkle
 format-rust:
     checkle run format-rust-check
-
-# Check Python formatting through checkle
-format-python:
-    checkle run format-python-check
 
 # Check clippy through checkle
 clippy:
@@ -73,14 +69,6 @@ remote-dev-binary host handle="dev":
 unit-tests:
     checkle run unit-tests
 
-# Check Python tests with ruff through checkle
-ruff-check:
-    checkle run ruff-check
-
-# Check Python tests with pyright through checkle
-pyright:
-    checkle run pyright
-
 # Run the application
 run *ARGS:
     cargo run -- "$@"
@@ -89,35 +77,8 @@ run *ARGS:
 cua-dashboard session:
     scripts/cua-dashboard '{{session}}'
 
-# Run integration tests in parallel (GitHub Actions only; WORKMUX_ALLOW_ITEST=1 overrides)
-itest *ARGS:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [[ "${GITHUB_ACTIONS:-}" != "true" && "${WORKMUX_ALLOW_ITEST:-}" != "1" ]]; then
-        echo "Error: unit tests run here ('just check'); integration tests run on GitHub." >&2
-        echo "Set WORKMUX_ALLOW_ITEST=1 to run them anyway." >&2
-        exit 1
-    fi
-    cargo build --all
-    source tests/venv/bin/activate
-    export WORKMUX_TEST=1
-    quiet_flag=""
-    [[ -n "${CLAUDECODE:-}" ]] && quiet_flag="-q"
-    args=("$@")
-    if [ $# -eq 0 ]; then
-        args=(tests/ -n auto)
-    fi
-    pytest $quiet_flag "${args[@]}"
-
-# Run unit tests by default, pass args to integration tests (see itest)
-test *ARGS:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [ $# -eq 0 ]; then
-        checkle run unit-tests
-    else
-        just itest "$@"
-    fi
+# Run unit tests through checkle
+test: unit-tests
 
 # Release a new patch version
 release *ARGS:
