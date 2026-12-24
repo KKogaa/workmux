@@ -68,20 +68,40 @@ struct Entry {
 }
 
 pub fn messages(forker: &ClaudeForker, worktree: &Path, after: &str) -> MessagesResponse {
-    let Some(text) = find_transcript(forker, worktree).and_then(|path| read_capped(&path)) else {
+    respond(transcript_path(forker, worktree), after)
+}
+
+pub fn session_messages(
+    forker: &ClaudeForker,
+    worktree: &Path,
+    session_id: Option<&str>,
+    after: &str,
+) -> MessagesResponse {
+    let transcript = session_id.and_then(|id| session_transcript(forker, worktree, id));
+    respond(transcript, after)
+}
+
+fn respond(transcript: Option<PathBuf>, after: &str) -> MessagesResponse {
+    let Some(text) = transcript.and_then(|path| read_capped(&path)) else {
         return MessagesResponse::pane();
     };
     page(parse(&text), after)
 }
 
 pub fn transcript_path(forker: &ClaudeForker, worktree: &Path) -> Option<PathBuf> {
-    find_transcript(forker, worktree)
+    let session = forker.find_latest_conversation(worktree).ok().flatten()?;
+    within_projects(forker, &session.path)
 }
 
-fn find_transcript(forker: &ClaudeForker, worktree: &Path) -> Option<PathBuf> {
-    let session = forker.find_latest_conversation(worktree).ok().flatten()?;
+fn session_transcript(forker: &ClaudeForker, worktree: &Path, id: &str) -> Option<PathBuf> {
+    let found = forker.find_conversation(worktree, id).ok().flatten();
+    let session = found.filter(|session| session.id == id)?;
+    within_projects(forker, &session.path)
+}
+
+fn within_projects(forker: &ClaudeForker, path: &Path) -> Option<PathBuf> {
     let root = forker.projects_dir().canonicalize().ok()?;
-    let path = session.path.canonicalize().ok()?;
+    let path = path.canonicalize().ok()?;
     path.starts_with(root).then_some(path)
 }
 
