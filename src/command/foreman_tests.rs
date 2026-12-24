@@ -505,6 +505,65 @@ fn stop_ends_the_running_loop() {
     );
 }
 
+fn thread_cpu_time() -> Duration {
+    let mut spent = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut spent) };
+    assert_eq!(read, 0);
+    Duration::new(spent.tv_sec as u64, spent.tv_nsec as u32)
+}
+
+fn cpu_time_of_a_waiting_loop(store: &Store) -> Duration {
+    let loop_store = Store::at(store.dir().to_path_buf());
+    let handle = thread::spawn(move || {
+        let cycle = Cycle {
+            policy: policy(&answering(IDLE), 30),
+            breaker: Default::default(),
+            thrash: Default::default(),
+            host: &FakeHost::default(),
+            poll: FAST,
+            idle_after: IDLE_AFTER,
+            window: RunWindow::Always,
+            clock: &noon,
+            codemaxxing_on: false,
+        };
+        serve(&loop_store, &cycle, None).unwrap();
+        thread_cpu_time()
+    });
+    thread::sleep(Duration::from_millis(500));
+    request_stop(store).unwrap();
+    handle.join().unwrap()
+}
+
+#[test]
+fn a_paused_loop_sleeps_between_polls() {
+    let (_dir, store) = setup();
+    drop(start_fake(&store, Some("ship it")).unwrap());
+    pause(&store).unwrap();
+
+    let spent = cpu_time_of_a_waiting_loop(&store);
+
+    assert!(spent < Duration::from_millis(100), "{spent:?}");
+}
+
+#[test]
+fn a_loop_sleeping_on_quota_sleeps_between_polls() {
+    let (_dir, store) = setup();
+    drop(start_fake(&store, Some("ship it")).unwrap());
+    let mut limited = record(&store);
+    limited.paused_until = Some(PolicyPause {
+        until: "2999-01-01T00:00:00Z".to_string(),
+        reason: "quota".to_string(),
+    });
+    store.save(&limited).unwrap();
+
+    let spent = cpu_time_of_a_waiting_loop(&store);
+
+    assert!(spent < Duration::from_millis(100), "{spent:?}");
+}
+
 #[test]
 fn start_after_a_crash_carries_on_from_the_logged_cycle() {
     let (_dir, store) = setup();
