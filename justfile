@@ -89,10 +89,15 @@ run *ARGS:
 cua-dashboard session:
     scripts/cua-dashboard '{{session}}'
 
-# Run integration tests in parallel
+# Run integration tests in parallel (GitHub Actions only; WORKMUX_ALLOW_ITEST=1 overrides)
 itest *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
+    if [[ "${GITHUB_ACTIONS:-}" != "true" && "${WORKMUX_ALLOW_ITEST:-}" != "1" ]]; then
+        echo "Error: unit tests run here ('just check'); integration tests run on GitHub." >&2
+        echo "Set WORKMUX_ALLOW_ITEST=1 to run them anyway." >&2
+        exit 1
+    fi
     cargo build --all
     source tests/venv/bin/activate
     export WORKMUX_TEST=1
@@ -104,7 +109,7 @@ itest *ARGS:
     fi
     pytest $quiet_flag "${args[@]}"
 
-# Run unit tests by default, pass args to integration tests
+# Run unit tests by default, pass args to integration tests (see itest)
 test *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
