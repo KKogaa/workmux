@@ -48,8 +48,8 @@ Bold marks what is active or what to press. The `DIM` modifier covers everything
 - **Tab header**, 2 rows: two spaces, labels separated by ` │ `, then a full-width `─` rule. The
   active tab is `header` bold, the others `dimmed`. Order: Agents, Worktrees, Usage, Costs. A tab
   that is off or has no source is left out.
-- **Content**: the rest. Agents and Worktrees split it into a table and a preview, stacked or side
-  by side. Usage uses all of it.
+- **Content**: the rest. Agents, Worktrees and Costs split it into a table and a preview, stacked or
+  side by side. Usage uses all of it.
 - **Footer**, 1 row.
 - Below 80 columns a table row takes two lines and columns are hidden. The header says how many.
 
@@ -73,14 +73,16 @@ Square corners mean part of the screen. Rounded corners mean on top of it.
 ### Keys
 
 `Tab` goes to the next tab only. `i` or `Enter` starts input mode, `?` opens help, `:` the command
-palette, `q` quits. In input mode every key goes to the agent except `dashboard.input_exit_key`,
-which is `Esc` by default: with that default, `Esc` never reaches the agent.
+palette, `q` quits. In input mode, typed text, `Enter`, `Backspace`, `Tab` and the arrows go to the
+agent. Shift+Tab, Page Up, Page Down, Home, End and Delete are dropped today.
+`dashboard.input_exit_key` leaves input mode. It is `Esc` by default, so `Esc` never reaches the
+agent, except in Chat (see [design.md](design.md)).
 
 ### States
 
 | State | Look |
 |---|---|
-| Loading | One line in `text` ending in `...`, with a spinner when it can take long |
+| Loading | One line in `text` ending in `...`, with a spinner when it can take long. Usage differs today, see [Inconsistencies](#inconsistencies) |
 | Empty | One `dimmed` line saying what is missing: `(no agent selected)`, `No quota data` |
 | Error | The reason in `danger`, where the content would be, and the key that helps |
 | Result of an action | A message in `text` that takes the footer's place for a moment |
@@ -167,7 +169,8 @@ What new work follows where the code has two ways. Nothing here asks for a chang
 | Today | Follow |
 |---|---|
 | Confirmations end in `yes / no` (kill, approve) or in `y remove  n cancel` (remove, pickers) | `y remove  n cancel`: it names the action |
-| Loading text ends in `...`; cut text in `…` or `...` | `...` for loading, `…` for cut text |
+| Loading text is in `text` and ends in `...` (web panel popup), or in `dimmed` and ends in `…` (``Running `cmd`…`` and `refreshing…` in Usage) | `text` and `...` |
+| Cut text ends in `…` or `...` | `…` |
 | The footer is cut mid-word when it doesn't fit (`Tab Worktre? Help` at 120 columns) | Most needed keys first, few enough to fit |
 | The header tip is drawn over the tabs in a narrow window | Tabs win: no tip on a tab that has to work narrow |
 | Default `dimmed` has about 3:1 contrast (3.4 on `#1e1e2e`, 3.2 on white) | `text` for anything the user must read |
