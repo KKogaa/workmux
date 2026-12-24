@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shlex
 import signal
 import socket
@@ -151,6 +152,74 @@ def test_panel_types_prompts_and_keys_into_a_listed_agent(
     assert poll_until(
         lambda: received.read_text().splitlines() == expected, timeout=10
     ), received.read_text()
+
+
+def test_panel_shows_the_conversation_of_the_opened_agent(
+    mux_server: TmuxEnvironment,
+    workmux_exe_path: Path,
+    mux_repo_path: Path,
+    tmp_path: Path,
+):
+    env = mux_server
+    state = {"XDG_STATE_HOME": env.env["XDG_STATE_HOME"]}
+    agent = start_agent_behind(
+        env, workmux_exe_path, mux_repo_path, "feature-chat", "done"
+    )
+    script = tmp_path / "recording_agent.py"
+    script.write_text(RECORDING_AGENT)
+    received = tmp_path / "received"
+    agent_args = [str(script), str(workmux_exe_path), str(received), str(script)]
+    command = shlex.join(["exec", "python3", *agent_args])
+    env.send_keys(agent.window, make_env_script(env, command, state))
+    assert poll_until(received.exists, timeout=10), "agent did not start"
+    pane = env.tmux(
+        ["display-message", "-p", "-t", agent.window, "#{pane_id}"]
+    ).stdout.strip()
+
+    port = free_port()
+    output = tmp_path / "panel.log"
+    claude = tmp_path / "claude"
+    serve = shlex.join(
+        [str(workmux_exe_path), "web", "--no-tailscale", "--port", str(port)]
+    )
+    env.send_keys(
+        "test:0",
+        make_env_script(
+            env,
+            f"exec {serve} > {shlex.quote(str(output))}",
+            {**state, "CLAUDE_CONFIG_DIR": str(claude)},
+        ),
+    )
+    assert poll_until(
+        lambda: output.exists() and "Press Ctrl-C" in output.read_text(), timeout=10
+    ), "panel did not start"
+    token = output.read_text().split("/auth?token=")[1].split()[0]
+    url = f"http://127.0.0.1:{port}/api/agents/{quote(pane, safe='')}/messages"
+
+    def record(**fields: str) -> Path:
+        for state_file in list_agent_state_files(env):
+            recorded = read_agent_state(state_file)
+            if recorded["pane_key"]["pane_id"] == pane:
+                state_file.write_text(json.dumps({**recorded, **fields}))
+                return Path(recorded["workdir"])
+        raise AssertionError("the agent has no state file")
+
+    workdir = record(agent_kind="claude")
+    project = claude / "projects" / re.sub(r"[^A-Za-z0-9-]", "-", str(workdir))
+    project.mkdir(parents=True)
+    for age, session in enumerate(["theirs", "mine"]):
+        transcript = project / f"{session}.jsonl"
+        message = {"type": "user", "message": {"content": f"said by {session}"}}
+        transcript.write_text(json.dumps(message) + "\n")
+        modified = time.time() - age * 60
+        os.utime(transcript, (modified, modified))
+
+    assert get(url, token)["source"] == "pane"
+
+    record(agent_session_id="mine")
+    shown = get(url, token)
+    assert shown["source"] == "transcript"
+    assert [m["text"] for m in shown["messages"]] == ["said by mine"]
 
 
 def test_detached_server_starts_once_reports_and_stops(

@@ -122,10 +122,50 @@ fn the_transcript_of_the_agents_own_worktree_is_read() {
     fs::write(projects(&config, other).join("s2.jsonl"), "{}").unwrap();
     let forker = ClaudeForker::with_config_dir(config.path().to_path_buf());
 
-    let response = messages(&forker, worktree, "0");
+    let response = session_messages(&forker, worktree, Some("s1"), "0");
 
     assert_eq!(response.source, Source::Transcript);
     assert_eq!(response.messages.len(), 7);
+}
+
+fn two_sessions_in_one_folder(worktree: &Path) -> (TempDir, ClaudeForker) {
+    let config = TempDir::new().unwrap();
+    let dir = projects(&config, worktree);
+    fs::write(dir.join("mine.jsonl"), TRANSCRIPT).unwrap();
+    let theirs = serde_json::json!({"type": "user", "message": {"content": "theirs"}});
+    let newer = dir.join("theirs.jsonl");
+    fs::write(&newer, theirs.to_string()).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    fs::File::options()
+        .write(true)
+        .open(newer)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    let forker = ClaudeForker::with_config_dir(config.path().to_path_buf());
+    (config, forker)
+}
+
+#[test]
+fn the_agents_own_session_is_read_though_another_wrote_last() {
+    let worktree = Path::new("/code/app");
+    let (_config, forker) = two_sessions_in_one_folder(worktree);
+
+    let response = session_messages(&forker, worktree, Some("mine"), "0");
+
+    assert_eq!(response.messages.len(), 7);
+}
+
+#[test]
+fn an_agent_without_a_known_session_shows_the_pane() {
+    let worktree = Path::new("/code/app");
+    let (_config, forker) = two_sessions_in_one_folder(worktree);
+
+    for unknown in [None, Some(""), Some("min"), Some("gone")] {
+        let response = session_messages(&forker, worktree, unknown, "0");
+
+        assert_eq!(response, MessagesResponse::pane(), "{unknown:?}");
+    }
 }
 
 #[test]
@@ -133,7 +173,7 @@ fn a_missing_transcript_falls_back_to_the_pane() {
     let config = TempDir::new().unwrap();
     let forker = ClaudeForker::with_config_dir(config.path().to_path_buf());
 
-    let response = messages(&forker, Path::new("/code/none"), "0");
+    let response = session_messages(&forker, Path::new("/code/none"), Some("s1"), "0");
 
     assert_eq!(response, MessagesResponse::pane());
 }
@@ -149,7 +189,7 @@ fn a_symlink_out_of_the_projects_directory_is_not_followed() {
     std::os::unix::fs::symlink(&secret, projects(&config, worktree).join("s1.jsonl")).unwrap();
     let forker = ClaudeForker::with_config_dir(config.path().to_path_buf());
 
-    let response = messages(&forker, worktree, "0");
+    let response = session_messages(&forker, worktree, Some("s1"), "0");
 
     assert_eq!(response.source, Source::Pane);
 }
