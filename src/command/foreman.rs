@@ -614,7 +614,8 @@ fn serve(store: &Store, cycle: &Cycle<'_>, mut notifier: Option<ForemanNotifier>
     let mut waiter = EventWaiter::new(store.event_instance());
     let mut next_due = Instant::now();
     std::iter::repeat_with(|| -> Result<bool> {
-        let reached = boundary(store, Instant::now() >= next_due, cycle)?;
+        let due = Instant::now() >= next_due;
+        let reached = boundary(store, due, cycle)?;
         notifier
             .iter_mut()
             .for_each(|notifier| notifier.after_boundary(store));
@@ -625,10 +626,11 @@ fn serve(store: &Store, cycle: &Cycle<'_>, mut notifier: Option<ForemanNotifier>
             }
             Boundary::Waiting => {}
         }
-        waiter.wait(
-            next_due.saturating_duration_since(Instant::now()),
-            cycle.poll,
-        );
+        let timeout = match reached {
+            Boundary::Waiting if due => cycle.poll,
+            _ => next_due.saturating_duration_since(Instant::now()),
+        };
+        waiter.wait(timeout, cycle.poll);
         Ok(false)
     })
     .find(|stopped| !matches!(stopped, Ok(false)))
