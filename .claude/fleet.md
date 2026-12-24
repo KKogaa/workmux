@@ -7,6 +7,7 @@ Single repo (fork of raine/workmux), base branch `main`. Pass `-R KKogaa/workmux
 - `checkle run new-code-rules` fails on loops, nested loops and hardcoded limits the branch adds
   (`scripts/lint-new-code.ts`). A real exception takes a comment on the line or above it:
   `// lint-allow(unbounded-loop): <reason>`.
+
 ## Web panel screens
 For a change to the web panel (`src/web/assets`), before the reviewer:
 1. Run `bun scripts/web-shots.ts <out-dir> --only <part of a shot name>`, with `<out-dir>` outside the

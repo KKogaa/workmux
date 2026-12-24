@@ -28,12 +28,12 @@ const SIZES = [
 
 const OPEN_FOLDS = "document.querySelectorAll('details').forEach((fold) => { fold.open = true; })";
 
-const audit = (view: string) => `(() => {
+const audit = (view: string, width: number) => `(() => {
   const shown = [...document.querySelectorAll('button')].filter((button) => button.checkVisibility());
   const main = document.querySelector('main');
   return {
     ready: document.getElementById('pill').textContent === 'live' && !document.getElementById('${view}').hidden,
-    overflow: Math.max(document.documentElement.scrollWidth - innerWidth, main.scrollWidth - main.clientWidth),
+    overflow: Math.max(document.documentElement.scrollWidth - ${width}, main.scrollWidth - main.clientWidth),
     height: main.scrollHeight,
     small: shown.filter((button) => button.getBoundingClientRect().height < 44).map((button) => button.textContent),
   };
@@ -103,7 +103,7 @@ const poll = async <T>(what: string, read: () => Promise<T | null>): Promise<T> 
 const profile = await mkdtemp(join(tmpdir(), 'web-shots-'));
 const chrome = Bun.spawn(
   [chromePath, '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--hide-scrollbars', 'about:blank'],
-  { stdout: 'ignore', stderr: 'ignore' },
+  { stdout: 'ignore', stderr: 'ignore', env: { ...process.env, TMPDIR: profile } },
 );
 
 const removeChrome = async () => {
@@ -127,7 +127,7 @@ const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (type
     await page('Emulation.setDeviceMetricsOverride', metrics);
     const load = (view: string) =>
       poll(`${name} to load`, async () => {
-        const { result } = await page('Runtime.evaluate', { expression: audit(view), returnByValue: true });
+        const { result } = await page('Runtime.evaluate', { expression: audit(view, metrics.width), returnByValue: true });
         return result.value?.ready ? result.value : null;
       });
     await page('Page.addScriptToEvaluateOnNewDocument', { source: 'delete Navigator.prototype.serviceWorker' });
