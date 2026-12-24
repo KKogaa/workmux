@@ -471,3 +471,72 @@ fn run_pre_merge_hooks(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::multiplexer::{BackendType, create_backend};
+    use crate::test_support::{self, run_git, run_git_output};
+
+    fn refusal(pre_merge: Option<&str>) -> String {
+        let config = Config {
+            pre_merge: pre_merge.map(|command| vec![command.to_string()]),
+            ..Config::default()
+        };
+        let repo = std::env::current_dir().unwrap();
+        let ctx = WorkflowContext::new_in(&repo, config, create_backend(BackendType::Tmux), None)
+            .unwrap();
+        let result = merge(
+            "feature", None, false, false, false, false, false, false, false, &ctx,
+        );
+        format!("{:#}", result.err().unwrap())
+    }
+
+    fn commit_file(dir: &Path, content: &str) {
+        std::fs::write(dir.join("shared"), content).unwrap();
+        run_git(dir, &["add", "shared"]);
+        run_git(dir, &["commit", "-m", content]);
+    }
+
+    #[test]
+    fn refused_merges_leave_both_branches_untouched() {
+        const TEST_NAME: &str =
+            "workflow::merge::tests::refused_merges_leave_both_branches_untouched";
+        if !test_support::is_isolated_child(TEST_NAME) {
+            test_support::run_in_temp_repo(TEST_NAME);
+            return;
+        }
+
+        println!("{}", test_support::ISOLATED_TEST_CANARY);
+        let repo = std::env::current_dir().unwrap();
+        commit_file(&repo, "base");
+        let worktree = test_support::add_headless_worktree(&repo, "feature");
+        commit_file(&worktree, "theirs");
+        let main_head = || run_git_output(&repo, &["rev-parse", "main"]);
+        let before = main_head();
+
+        std::fs::write(worktree.join("unsaved"), "work").unwrap();
+        assert!(refusal(None).contains("untracked files"));
+        std::fs::remove_file(worktree.join("unsaved")).unwrap();
+
+        std::fs::write(worktree.join("shared"), "edited").unwrap();
+        assert!(refusal(None).contains("unstaged changes"));
+        run_git(&worktree, &["checkout", "shared"]);
+
+        std::fs::write(repo.join("shared"), "edited").unwrap();
+        assert!(refusal(None).contains("has uncommitted changes"));
+        run_git(&repo, &["checkout", "shared"]);
+
+        assert!(refusal(Some("false")).contains("false"));
+        assert_eq!(main_head(), before);
+
+        commit_file(&repo, "ours");
+        let before = main_head();
+        assert!(refusal(None).contains("Merge failed due to conflicts"));
+        assert_eq!(main_head(), before);
+        assert_eq!(run_git_output(&repo, &["status", "--porcelain"]), "");
+        assert!(worktree.exists());
+        assert!(git::branch_exists_in("feature", Some(&repo)).unwrap());
+    }
+}
