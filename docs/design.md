@@ -47,12 +47,16 @@ not a row in Agents.
 | Opening the tab | The first time, it starts the chat: a spinner and `Starting the chat...` inside the frame. Keys go to the chat as soon as it is ready |
 | Typing | A framed panel like the Agents preview, titled `INPUT: chat`, in `success` |
 | Leaving the chat | `dashboard.input_exit_key`. When that is `Esc` (the default), Chat uses `Ctrl+q`, so `Esc` still reaches the agent |
-| Dashboard keys | The title is `Chat`, in `border` and `header`. Footer: `i Input`, `n New chat`, `W Web`, `Tab`, `q Quit` |
+| Dashboard keys | The title is `Chat`, in `border` and `header`. Footer: `i Input`, `n New chat`, `W Web`, `Tab`, `q Quit`. A narrow window leaves out `W Web` so that `q Quit` fits |
 | Failed start | The reason in `danger`, what to do, and `r` to try again |
-| New chat | A popup with `y new chat  n cancel`. It says that the reply in progress will stop and that the chat stays in Claude's own history |
+| Chat ended | The same as a failed start: why it ended, and `r` to start again. Opening the tab does not restart it |
+| New chat | A popup with `y new chat  n cancel`. It says that the reply in progress will stop and that the chat stays in the agent's own history, by name: "Claude's own history" |
 | Last chat not resumed | A new chat, with a notice in `warning` at the right of the frame's title line |
+| Outside tmux | The tab is left out, like any tab with no source |
 
 What matters most: it behaves like the session itself, and it is always clear who gets the keys.
+Input mode today drops Shift+Tab, Page Up, Page Down, Home, End and Delete. Chat needs them:
+Shift+Tab changes Claude's permission mode.
 
 ### On the web (#189)
 
@@ -61,6 +65,7 @@ What matters most: it behaves like the session itself, and it is always clear wh
 | No chat running | A "Start chat" button. Opening the tab does not start it |
 | Chat running | A normal tab, so the other tabs and their badges stay visible. Status, Tools, Raw and New chat go above the conversation |
 | Permission prompt | The question card of the agent detail, with numbered buttons once #108 merges |
+| Last chat not resumed | A new chat, with a notice (`.reason`) above the conversation |
 | Unsent text in the dashboard | The phone's message is refused with the reason and stays in the text field |
 
 What matters most: it is the same conversation, and a message from the phone is never merged with
