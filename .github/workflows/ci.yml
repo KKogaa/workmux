@@ -30,20 +30,30 @@ jobs:
           cache-dependency-path: tests/requirements.txt
       - name: Install tools and Python dependencies
         run: |
-          cargo install checkle just --locked
+          sudo apt-get update
+          sudo apt-get install --yes just
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/checkle.tar.gz" https://github.com/raine/checkle/releases/download/v0.1.2/checkle-linux-amd64.tar.gz
+          echo "82be39e5337f6ee08c29c2b609ca8be9aaf8b936c4121037d985e2b647c8e6a5  $RUNNER_TEMP/checkle.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/checkle.tar.gz" -C "$HOME/.cargo/bin" checkle
           python -m venv tests/venv
           tests/venv/bin/pip install -r tests/requirements.txt pyright 'ruff==0.14.4'
           echo "$PWD/tests/venv/bin" >> "$GITHUB_PATH"
       - name: Run full checks
         run: just check-ci
 
-  python-tests:
-    name: Python tests
+  python-shards:
+    name: Python tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: python-tests
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
@@ -55,10 +65,35 @@ jobs:
       - name: Install shells, tmux, just, and Python dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes fish tmux zsh
+          sudo apt-get install --yes fish just tmux zsh
           zsh -f -c 'autoload -Uz compaudit; compaudit' | xargs -r sudo chmod go-w
-          cargo install just --locked
           python -m venv tests/venv
           tests/venv/bin/pip install -r tests/requirements.txt
       - name: Run Python test suite
-        run: just itest
+        run: >-
+          just itest tests/ -n auto
+          --splits 4 --group ${{ matrix.shard }}
+          --splitting-algorithm least_duration
+          --durations-path tests/test_durations.json
+          --store-durations --clean-durations
+          --junitxml=junit.xml
+      # To rebalance: download these from a green run and merge them with
+      # `jq -s 'add' */test_durations.json > tests/test_durations.json`.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: python-tests-${{ matrix.shard }}
+          path: |
+            junit.xml
+            tests/test_durations.json
+
+  python-tests:
+    name: Python tests
+    needs: python-shards
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every shard to succeed
+        env:
+          SHARDS_RESULT: ${{ needs.python-shards.result }}
+        run: test "$SHARDS_RESULT" = success

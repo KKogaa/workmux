@@ -1,4 +1,5 @@
 pytest
 pytest-xdist
+pytest-split==0.11.0
 pyyaml
 pyte
