@@ -234,12 +234,22 @@ const output = (fields: object = {}) => ({
   ...fields,
 });
 
+const place = (name: string, codemaxxing: boolean) => ({ id: name, session: 'work', dir: `/code/${name}`, label: `work · ${name}`, codemaxxing, orchestrators: [] });
+
+const startOptions = {
+  places: [place('shop', true), place('docs', false)],
+  harnesses: [{ name: 'claude', models: ['opus', 'sonnet'], efforts: ['low', 'medium', 'high'], default_model: 'opus' }],
+  default_harness: 'claude',
+  default_effort: 'high',
+};
+
 const scenario = (fields: object = {}) => ({
   agents: fourAgents,
   foremen: threeForemen,
   rows: fourRows,
   output: output(),
   messages: compactedMessages,
+  startOptions,
   foremanError: null as string | null,
   ...fields,
 });
@@ -289,11 +299,12 @@ export const shots: Shot[] = [
   { name: 'shared-worktree-agents', scenario: 'shared-worktree', hash: '#tab=agents' },
   { name: 'agent-question', scenario: 'agent-question', hash: '#agent=%251' },
   { name: 'agent-approval', scenario: 'agent-approval', hash: '#agent=%251' },
-  { name: 'agent-expanded', scenario: 'agent-worker-compacted', hash: '#agent=%251', tap: ['details', 'tools', 'keys-toggle'] },
-  { name: 'agent-long-names', scenario: 'many-and-long', hash: '#agent=%2513', tap: ['details'] },
+  { name: 'agent-expanded', scenario: 'agent-worker-compacted', hash: '#agent=%251', tap: ['#details', '#tools', '#keys-toggle'] },
+  { name: 'agent-long-names', scenario: 'many-and-long', hash: '#agent=%2513', tap: ['#details'] },
   { name: 'quota-partly-blocked-agents', scenario: 'quota-partly-blocked', hash: '#tab=agents' },
   { name: 'quota-partly-blocked-quota', scenario: 'quota-partly-blocked', hash: '#tab=quota' },
   { name: 'quota-error-quota', scenario: 'quota-error', hash: '#tab=quota' },
   { name: 'default-foremen-open', scenario: 'default', hash: '#tab=foremen', isOpen: true },
+  { name: 'start-project-codemaxxing', scenario: 'default', hash: '#tab=agents', tap: ['#new-orchestrator', '#start-places button'] },
   { name: 'foremen-states', scenario: 'foremen-states', hash: '#tab=foremen' },
 ];

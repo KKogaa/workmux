@@ -419,7 +419,7 @@ pub fn spans_to_line(spans: Vec<(String, Style)>) -> Line<'static> {
 pub fn calc_column_width(items: &[String], min: usize, max: usize, padding: usize) -> u16 {
     items
         .iter()
-        .map(|s| s.chars().count())
+        .map(|s| crate::util::display_width(s))
         .max()
         .unwrap_or(min)
         .clamp(min, max)

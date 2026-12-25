@@ -350,6 +350,7 @@ mod tests {
             session: "main".to_string(),
             dir: repo.clone(),
             label: "main · app".to_string(),
+            codemaxxing: false,
             orchestrators: Vec::new(),
         }];
         let state_dir = home.join("foreman-state");

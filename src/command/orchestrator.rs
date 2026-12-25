@@ -829,9 +829,32 @@ pub struct OrchestratorRunOptions {
     pub dir: Option<PathBuf>,
     pub new: bool,
     pub name: Option<String>,
-    pub codemaxxing: bool,
+    pub codemaxxing: Option<bool>,
     pub dry_run: bool,
     pub focus: bool,
+}
+
+fn codemaxxing_choice(
+    explicit: Option<bool>,
+    creating: bool,
+    project_default: impl FnOnce() -> bool,
+) -> Option<bool> {
+    explicit.or_else(|| creating.then(project_default))
+}
+
+fn codemaxxing_summary(
+    explicit: Option<bool>,
+    choice: Option<bool>,
+    supported: bool,
+) -> &'static str {
+    match (explicit, choice) {
+        (Some(true), _) => "on (--codemaxxing)",
+        (Some(false), _) => "off (--no-codemaxxing)",
+        (None, Some(true)) => "on (project setting)",
+        (None, Some(false)) if !supported => "off (needs tmux)",
+        (None, Some(false)) => "off (project setting)",
+        (None, None) => "unchanged (already running)",
+    }
 }
 
 pub fn kill_command(name: Option<&str>) -> Result<()> {
@@ -873,15 +896,6 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         model.as_deref(),
         effort.as_deref(),
     )?;
-    selection.codemaxxing = codemaxxing;
-    let command = build_command(
-        &harness_cfg,
-        &selection.harness,
-        &selection.model,
-        selection.effort.as_deref(),
-        selection.codemaxxing,
-        false,
-    )?;
     let base = config.orchestrator.window_name();
     let request = match name {
         Some(name) => OrchestratorRequest::Named(named_window(base, &name)?),
@@ -894,14 +908,6 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
     if !server_running && !dry_run {
         bail!("No {} server running.", mux.name());
     }
-    let command = if selection.codemaxxing {
-        let shell = mux
-            .get_default_shell()
-            .unwrap_or_else(|_| "/bin/sh".to_string());
-        crate::codemaxxing_env::wrap_command(&command, &config, &shell)?
-    } else {
-        command
-    };
 
     let mut session = None;
     let mut running = Vec::new();
@@ -910,6 +916,29 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         running = find_running_orchestrators(mux.as_ref(), base, session.as_deref())?;
     }
     let decision = decide_focus_or_create(&running, base, &request);
+    let creating = matches!(decision, OrchestratorDecision::CreateNew { .. });
+    let choice = codemaxxing_choice(codemaxxing, creating, || {
+        crate::codemaxxing::orchestrator_default(mux.as_ref(), &target_dir)
+    });
+    let supported = crate::codemaxxing::supported_on(mux.as_ref());
+    let codemaxxing_summary = codemaxxing_summary(codemaxxing, choice, supported);
+    selection.codemaxxing = choice.unwrap_or(false);
+    let command = build_command(
+        &harness_cfg,
+        &selection.harness,
+        &selection.model,
+        selection.effort.as_deref(),
+        selection.codemaxxing,
+        false,
+    )?;
+    let command = if selection.codemaxxing {
+        let shell = mux
+            .get_default_shell()
+            .unwrap_or_else(|_| "/bin/sh".to_string());
+        crate::codemaxxing_env::wrap_command(&command, &config, &shell)?
+    } else {
+        command
+    };
 
     if dry_run {
         let installed = is_command_on_path(&harness_cfg.command);
@@ -920,10 +949,7 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         println!("window: {window_name}");
         println!("dir: {}", target_dir.display());
         println!("harness: {} (installed: {installed})", selection.harness);
-        println!(
-            "codemaxxing: {}",
-            if selection.codemaxxing { "on" } else { "off" }
-        );
+        println!("codemaxxing: {codemaxxing_summary}");
         println!("command: {command}");
         return Ok(());
     }
@@ -936,9 +962,25 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         &selection,
         &harness_cfg,
         decision,
+        choice,
         &target_dir,
         session.as_deref(),
         focus,
+    )?;
+    if creating {
+        println!("Codemaxxing: {codemaxxing_summary}");
+    }
+    Ok(())
+}
+
+fn switched_message(window_name: &str, enabled: bool) -> String {
+    if enabled {
+        return format!(
+            "⚡ Codemaxxing enabled for orchestrator '{window_name}': only new agents it creates will skip permissions; the orchestrator and running agents are not restarted."
+        );
+    }
+    format!(
+        "Codemaxxing disabled for orchestrator '{window_name}': new agents it creates follow the project setting; the orchestrator and running agents are not restarted."
     )
 }
 
@@ -949,6 +991,7 @@ fn apply_decision(
     selection: &OrchestratorSelection,
     harness_cfg: &OrchestratorHarnessConfig,
     decision: OrchestratorDecision,
+    codemaxxing: Option<bool>,
     dir: &Path,
     session: Option<&str>,
     focus: bool,
@@ -967,11 +1010,9 @@ fn apply_decision(
                     "Orchestrator window '{window_name}' ({pane_id}) is already running; use --focus to go there"
                 );
             }
-            if selection.codemaxxing {
-                set_codemaxxing(mux, &pane_id, true)?;
-                println!(
-                    "⚡ Codemaxxing enabled for orchestrator '{window_name}': only new agents it creates will skip permissions; the orchestrator and running agents are not restarted."
-                );
+            if let Some(enabled) = codemaxxing {
+                set_codemaxxing(mux, &pane_id, enabled)?;
+                println!("{}", switched_message(&window_name, enabled));
             }
             if !others.is_empty() {
                 println!("Also running: {}", others.join(", "));
@@ -1061,7 +1102,16 @@ mod tests {
 
     fn apply_on_test_mux(
         decision: OrchestratorDecision,
-        codemaxxing: bool,
+        codemaxxing: Option<bool>,
+        focus: bool,
+    ) -> TestMux {
+        apply_on(TestMux::default(), decision, codemaxxing, focus)
+    }
+
+    fn apply_on(
+        mux: TestMux,
+        decision: OrchestratorDecision,
+        codemaxxing: Option<bool>,
         focus: bool,
     ) -> TestMux {
         let mut config = Config::default();
@@ -1079,14 +1129,14 @@ mod tests {
         );
         let (mut selection, harness_cfg) =
             resolve_selection(&config.orchestrator, None, None, None).unwrap();
-        selection.codemaxxing = codemaxxing;
-        let mux = TestMux::default();
+        selection.codemaxxing = codemaxxing.unwrap_or(false);
         apply_decision(
             &mux,
             &config,
             &selection,
             &harness_cfg,
             decision,
+            codemaxxing,
             Path::new("/tmp/repo"),
             Some("main"),
             focus,
@@ -1101,7 +1151,7 @@ mod tests {
             let decision = OrchestratorDecision::CreateNew {
                 window_name: "orchestrator".to_string(),
             };
-            let mux = apply_on_test_mux(decision, false, focus);
+            let mux = apply_on_test_mux(decision, Some(false), focus);
             assert_eq!(mux.focus_calls.load(Ordering::SeqCst), expected_focus_calls);
             assert_eq!(mux.orchestrator_ids.lock().unwrap().len(), 1);
         }
@@ -1115,11 +1165,62 @@ mod tests {
                 window_name: "orchestrator".to_string(),
                 others: Vec::new(),
             };
-            let mux = apply_on_test_mux(decision, true, focus);
+            let mux = apply_on_test_mux(decision, Some(true), focus);
             assert_eq!(mux.focus_calls.load(Ordering::SeqCst), expected_focus_calls);
             let id = mux.pane_orchestrator_id("%5").unwrap();
             assert!(mux.codemaxxing_orchestrator_ids().contains(&id));
         }
+    }
+
+    #[test]
+    fn a_running_orchestrator_changes_only_when_told_to() {
+        for (choice, expected) in [(None, true), (Some(true), true), (Some(false), false)] {
+            let mux = TestMux::default();
+            set_codemaxxing(&mux, "%5", true).unwrap();
+            let decision = OrchestratorDecision::FocusExisting {
+                pane_id: "%5".to_string(),
+                window_name: "orchestrator".to_string(),
+                others: Vec::new(),
+            };
+            let mux = apply_on(mux, decision, choice, false);
+            let id = mux.pane_orchestrator_id("%5").unwrap();
+            assert_eq!(
+                mux.codemaxxing_orchestrator_ids().contains(&id),
+                expected,
+                "{choice:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_orchestrator_follows_the_project_unless_told_otherwise() {
+        for project in [true, false] {
+            let choice = |explicit| codemaxxing_choice(explicit, true, || project);
+            assert_eq!(choice(None), Some(project));
+            assert_eq!(choice(Some(true)), Some(true));
+            assert_eq!(choice(Some(false)), Some(false));
+        }
+    }
+
+    #[test]
+    fn a_running_orchestrator_never_reads_the_project_setting() {
+        let project = || panic!("the project setting was read");
+        assert_eq!(codemaxxing_choice(None, false, project), None);
+        assert_eq!(codemaxxing_choice(Some(false), false, project), Some(false));
+    }
+
+    #[test]
+    fn the_codemaxxing_summary_names_where_the_value_came_from() {
+        let summary = |explicit, choice| codemaxxing_summary(explicit, choice, true);
+        assert_eq!(summary(Some(true), Some(true)), "on (--codemaxxing)");
+        assert_eq!(summary(Some(false), Some(false)), "off (--no-codemaxxing)");
+        assert_eq!(summary(None, Some(true)), "on (project setting)");
+        assert_eq!(summary(None, Some(false)), "off (project setting)");
+        assert_eq!(summary(None, None), "unchanged (already running)");
+        assert_eq!(
+            codemaxxing_summary(None, Some(false), false),
+            "off (needs tmux)"
+        );
     }
 
     #[test]

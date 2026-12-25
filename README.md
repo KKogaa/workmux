@@ -1884,7 +1884,7 @@ Useful for monitoring multiple parallel agents and talking to them.
 | `n`       | Start or select fleet orchestrator      |
 | `s`       | Cycle sort mode                         |
 | `/`       | Filter agents by name                   |
-| `C`       | Toggle codemaxxing (project or orchestrator) |
+| `C`       | Toggle codemaxxing: the orchestrator's on its row, the project's elsewhere |
 | `Ctrl+u`  | Scroll preview up                       |
 | `Ctrl+d`  | Scroll preview down                     |
 | `+`/`-`   | Resize preview pane                     |
@@ -2008,10 +2008,10 @@ case".
 Add to your `~/.tmux.conf` for quick access:
 
 ```bash
-bind C-s display-popup -h 30 -w 100 -E "workmux dashboard"
+bind C-s display-popup -h 90% -w 100 -E "workmux dashboard"
 
 # Open directly on Worktrees tab
-bind C-w display-popup -h 30 -w 100 -E "workmux dashboard --tab worktrees"
+bind C-w display-popup -h 90% -w 100 -E "workmux dashboard --tab worktrees"
 ```
 
 Then press `prefix + Ctrl-s` to open the dashboard as a tmux popup.
@@ -2044,6 +2044,7 @@ workmux orchestrator --focus                               # Switch to it, start
 workmux orchestrator --name docs                           # Start orchestrator-docs unless it is running
 workmux orchestrator --harness agy --model gemini-4-neon-high --effort medium
 workmux orchestrator --harness opencode --dir ~/src/app
+workmux orchestrator --no-codemaxxing                      # Attended run, even in a codemaxxing project
 workmux orchestrator --dry-run                             # Print resolved window, dir, and command without changing tmux
 workmux orchestrator kill                                  # Kill the only running orchestrator
 workmux orchestrator kill docs                             # Kill orchestrator-docs (or pass the window name)
@@ -2599,6 +2600,18 @@ globally (see [Enabling globally](#enabling-globally)). The project setting is
 shared by every worktree of the project, wherever you run the command or press
 `C`.
 
+There are two switches:
+
+| Switch       | What it does                                                                                | In the dashboard                                                 |
+| ------------ | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Project      | Agents of the project skip permission prompts                                               | `⚡` after the project name                                      |
+| Orchestrator | The orchestrator's run is unattended, and every agent it adds launches with codemaxxing     | `⚡ on` or `⚡ off` after its name, blank when both switches are off |
+
+A new orchestrator starts with its project's setting (see
+[Enabling per orchestrator](#enabling-per-orchestrator)). After that the two are
+independent: changing one never changes the other. A `⚡` in the Status column
+means that agent was started with codemaxxing.
+
 ### Enabling per project
 
 Toggle it from the CLI:
@@ -2778,11 +2791,17 @@ auto-pause behavior.
 
 Codemaxxing can also be enabled at the orchestrator level so it applies to the
 orchestrator itself and every agent it adds (regardless of each project's
-`.workmux.yaml`):
+`.workmux.yaml`).
+
+A new orchestrator starts with the setting of the project it runs in, global
+included. The dashboard picker and the web panel preselect that setting, and
+your own choice wins. The orchestrator switch needs tmux; on other terminals a
+new orchestrator starts with it off.
 
 ```bash
-# Start an orchestrator with codemaxxing enabled
-workmux orchestrator --codemaxxing
+workmux orchestrator                    # the project's setting
+workmux orchestrator --codemaxxing      # on
+workmux orchestrator --no-codemaxxing   # off
 
 # Toggle or check codemaxxing on a running orchestrator
 workmux codemaxxing on --orchestrator [NAME]
@@ -2790,9 +2809,18 @@ workmux codemaxxing off --orchestrator [NAME]
 workmux codemaxxing status --orchestrator [NAME]
 ```
 
+An orchestrator that is already running keeps its setting unless you pass one of
+the two flags or toggle it. The [environment scrubbing](#environment-scrubbing)
+below also applies to an orchestrator that is on because its project is: it
+starts without your `*_TOKEN`, `*_KEY` and similar variables.
+
+Off means the run is attended: the orchestrator is not told to go on by itself.
+It does not bring permission prompts back in a project whose own switch is on,
+where workmux still answers them for every Claude agent.
+
 You can also toggle codemaxxing in the dashboard's orchestrator launch picker
-(`n`) with `Tab`, or press `C` (or click `C Codemaxxing` in the footer) while
-an orchestrator's row is selected. Turning it on for a running Claude
+(`n`) with `Tab`, or press `C` (or click `C Orchestrator codemaxxing` in the
+footer) while an orchestrator's row is selected. Turning it on for a running Claude
 orchestrator applies to the orchestrator itself and the agents it added at once
 (through the hook); new agents inherit it too. Turning it off reverses that.
 
