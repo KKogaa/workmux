@@ -2008,10 +2008,10 @@ case".
 Add to your `~/.tmux.conf` for quick access:
 
 ```bash
-bind C-s display-popup -h 30 -w 100 -E "workmux dashboard"
+bind C-s display-popup -h 90% -w 100 -E "workmux dashboard"
 
 # Open directly on Worktrees tab
-bind C-w display-popup -h 30 -w 100 -E "workmux dashboard --tab worktrees"
+bind C-w display-popup -h 90% -w 100 -E "workmux dashboard --tab worktrees"
 ```
 
 Then press `prefix + Ctrl-s` to open the dashboard as a tmux popup.
@@ -2795,7 +2795,8 @@ orchestrator itself and every agent it adds (regardless of each project's
 
 A new orchestrator starts with the setting of the project it runs in, global
 included. The dashboard picker and the web panel preselect that setting, and
-your own choice wins:
+your own choice wins. The orchestrator switch needs tmux; on other terminals a
+new orchestrator starts with it off.
 
 ```bash
 workmux orchestrator                    # the project's setting

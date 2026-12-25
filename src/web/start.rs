@@ -148,7 +148,7 @@ pub fn collect_places(
             let place = Place {
                 id: place_id(&session, &dir),
                 label: label(&session, &dir),
-                codemaxxing: crate::codemaxxing::enabled_for_dir(&dir),
+                codemaxxing: crate::codemaxxing::orchestrator_default(mux, &dir),
                 session,
                 dir,
                 orchestrators,

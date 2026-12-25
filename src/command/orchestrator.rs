@@ -842,11 +842,16 @@ fn codemaxxing_choice(
     explicit.or_else(|| creating.then(project_default))
 }
 
-fn codemaxxing_summary(explicit: Option<bool>, choice: Option<bool>) -> &'static str {
+fn codemaxxing_summary(
+    explicit: Option<bool>,
+    choice: Option<bool>,
+    supported: bool,
+) -> &'static str {
     match (explicit, choice) {
         (Some(true), _) => "on (--codemaxxing)",
         (Some(false), _) => "off (--no-codemaxxing)",
         (None, Some(true)) => "on (project setting)",
+        (None, Some(false)) if !supported => "off (needs tmux)",
         (None, Some(false)) => "off (project setting)",
         (None, None) => "unchanged (already running)",
     }
@@ -913,9 +918,10 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
     let decision = decide_focus_or_create(&running, base, &request);
     let creating = matches!(decision, OrchestratorDecision::CreateNew { .. });
     let choice = codemaxxing_choice(codemaxxing, creating, || {
-        crate::codemaxxing::enabled_for_dir(&target_dir)
+        crate::codemaxxing::orchestrator_default(mux.as_ref(), &target_dir)
     });
-    let codemaxxing_summary = codemaxxing_summary(codemaxxing, choice);
+    let supported = crate::codemaxxing::supported_on(mux.as_ref());
+    let codemaxxing_summary = codemaxxing_summary(codemaxxing, choice, supported);
     selection.codemaxxing = choice.unwrap_or(false);
     let command = build_command(
         &harness_cfg,
@@ -1205,12 +1211,16 @@ mod tests {
 
     #[test]
     fn the_codemaxxing_summary_names_where_the_value_came_from() {
-        let summary = |explicit, choice| codemaxxing_summary(explicit, choice);
+        let summary = |explicit, choice| codemaxxing_summary(explicit, choice, true);
         assert_eq!(summary(Some(true), Some(true)), "on (--codemaxxing)");
         assert_eq!(summary(Some(false), Some(false)), "off (--no-codemaxxing)");
         assert_eq!(summary(None, Some(true)), "on (project setting)");
         assert_eq!(summary(None, Some(false)), "off (project setting)");
         assert_eq!(summary(None, None), "unchanged (already running)");
+        assert_eq!(
+            codemaxxing_summary(None, Some(false), false),
+            "off (needs tmux)"
+        );
     }
 
     #[test]

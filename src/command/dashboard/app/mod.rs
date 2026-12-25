@@ -171,7 +171,7 @@ pub struct App {
     pending_broker_refreshes: super::events::RefreshBatch,
     pub(in crate::command::dashboard) main_roots: HashMap<PathBuf, PathBuf>,
     repo_keys: HashMap<PathBuf, PathBuf>,
-    pub codemaxxing_projects: HashMap<PathBuf, bool>,
+    pub(in crate::command::dashboard) codemaxxing_projects: HashMap<PathBuf, bool>,
     codemaxxing_orchestrators: HashSet<String>,
     pub spinner_frame: u8,
     pub show_help: bool,

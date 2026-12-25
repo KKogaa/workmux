@@ -962,7 +962,7 @@ impl App {
     fn open_orchestrator_picker(&mut self) {
         let project_codemaxxing = self
             .orchestrator_dir()
-            .is_some_and(|dir| crate::codemaxxing::enabled_for_dir(&dir));
+            .is_some_and(|dir| crate::codemaxxing::orchestrator_default(self.mux.as_ref(), &dir));
         self.pending_orchestrator_picker = Some(
             super::super::orchestrator_picker::OrchestratorPicker::from_config(
                 &self.config.orchestrator,

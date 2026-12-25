@@ -117,12 +117,24 @@ pub fn enabled_for_dir(dir: &Path) -> bool {
     config::global_codemaxxing_enabled() || config::project_codemaxxing_enabled(dir)
 }
 
+pub fn supported_on(mux: &dyn Multiplexer) -> bool {
+    mux.name() == "tmux"
+}
+
+pub fn orchestrator_default(mux: &dyn Multiplexer, dir: &Path) -> bool {
+    orchestrator_gate(mux, || enabled_for_dir(dir))
+}
+
+fn orchestrator_gate(mux: &dyn Multiplexer, dir_enabled: impl FnOnce() -> bool) -> bool {
+    supported_on(mux) && dir_enabled()
+}
+
 pub fn enabled_for_pane(mux: &dyn Multiplexer, pane_id: &str, cwd: &Path) -> bool {
     pane_gate(mux, pane_id, || enabled_for_dir(cwd))
 }
 
 fn pane_gate(mux: &dyn Multiplexer, pane_id: &str, dir_enabled: impl FnOnce() -> bool) -> bool {
-    if mux.name() != "tmux" {
+    if !supported_on(mux) {
         return false;
     }
     let own_orchestrator = mux.pane_orchestrator_id(pane_id);
@@ -275,6 +287,19 @@ mod tests {
             "parent": parent.map(|id| serde_json::json!({"id": id, "name": "orch"})),
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_new_orchestrator_follows_the_project_only_where_the_switch_works() {
+        use crate::multiplexer::{BackendType, create_backend};
+
+        let tmux = TestMux::default();
+        assert!(orchestrator_gate(&tmux, || true));
+        assert!(!orchestrator_gate(&tmux, || false));
+        for backend in [BackendType::Kitty, BackendType::WezTerm, BackendType::Rex] {
+            let mux = create_backend(backend);
+            assert!(!orchestrator_gate(mux.as_ref(), || true), "{}", mux.name());
+        }
     }
 
     fn roots(path: &Path) -> Option<PathBuf> {
