@@ -64,7 +64,8 @@ Bold marks what is active or what to press. The `DIM` modifier covers everything
 | Action row | ` y remove  n cancel`: key bold `text`, label `dimmed` (`render_modal_footer_row`) |
 | Picker | A popup with a `> ` cursor row in `accent` bold and an action row |
 | Footer | `key` in `dimmed` + label in `text` bold, separated by ` │ `; `? Help` fixed at the right |
-| Toggle in the footer | Label + `(on)` or `(off)`; the `on` is `success` for Web and `warning` for Codemaxxing |
+| Toggle in the footer | Label + `(on)` or `(off)`; the `on` is `success` for Web and `warning` for codemaxxing. The codemaxxing label names the switch `C` changes on the selected row: `Project codemaxxing` or `Orchestrator codemaxxing` |
+| Codemaxxing mark | `⚡` after a project name: the project switch is on. After an orchestrator name: `⚡ on` in `warning`, or `⚡ off` in `dimmed` when only its project is on; nothing when both are off. The mark is never cut by a long name |
 | Input mode footer | `INPUT MODE` in `success` bold, what typing does, exit key in `keycap` |
 | Spinner | `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` |
 

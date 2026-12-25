@@ -206,7 +206,7 @@ impl AgentFooterHint {
 pub(super) struct AgentFooterState<'a> {
     pub can_approve: bool,
     pub can_merge: bool,
-    pub codemaxxing: bool,
+    pub codemaxxing: (&'static str, bool),
     pub web_running: bool,
     pub foreman: bool,
     pub filter_text: &'a str,
@@ -220,7 +220,7 @@ pub(super) fn agent_footer_hints(app: &App) -> Vec<AgentFooterHint> {
     agent_footer_hints_for(AgentFooterState {
         can_approve: app.selected_agent_can_approve(),
         can_merge: app.selected_agent_can_merge(),
-        codemaxxing: app.selection_codemaxxing(),
+        codemaxxing: app.selected_codemaxxing_switch(),
         web_running: app.web_running,
         foreman: true,
         filter_text: app.filter_text.as_str(),
@@ -279,6 +279,7 @@ fn live_footer_commands(
     state: &AgentFooterState<'_>,
     tail: Vec<AgentFooterHint>,
 ) -> Vec<AgentFooterHint> {
+    let (codemaxxing_label, codemaxxing_on) = state.codemaxxing;
     let mut items = vec![AgentFooterHint::cmd("i", "Input", Action::EnterInputMode)];
     if state.can_approve {
         items.push(AgentFooterHint::cmd(
@@ -296,8 +297,8 @@ fn live_footer_commands(
         AgentFooterHint::cmd("n", "Orchestrator", Action::LaunchOrchestrator),
         AgentFooterHint::toggle(
             "C",
-            "Codemaxxing",
-            state.codemaxxing,
+            codemaxxing_label,
+            codemaxxing_on,
             FooterToggleTone::Warning,
             Action::ToggleCodemaxxing,
         ),
@@ -344,7 +345,7 @@ mod tests {
         ("d Diff", 6),
         ("o PR", 4),
         ("n Orchestrator", 14),
-        ("C Codemaxxing (off)", 19),
+        ("C Project codemaxxing (off)", 27),
         ("W Web (off)", 11),
         ("X Kill", 6),
         ("Tab Worktrees", 13),
@@ -363,7 +364,7 @@ mod tests {
         agent_footer_hints_for(AgentFooterState {
             can_approve: false,
             can_merge: false,
-            codemaxxing: false,
+            codemaxxing: ("Project codemaxxing", false),
             web_running: false,
             foreman: false,
             filter_text: "",
@@ -404,7 +405,7 @@ mod tests {
             agent_footer_hints_for(AgentFooterState {
                 can_approve: false,
                 can_merge: false,
-                codemaxxing: false,
+                codemaxxing: ("Project codemaxxing", false),
                 web_running: false,
                 foreman,
                 filter_text: "",

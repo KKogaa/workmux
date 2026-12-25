@@ -6,6 +6,8 @@ use ratatui::{
     widgets::{Cell, Paragraph, Row, Table},
 };
 
+use unicode_width::UnicodeWidthStr;
+
 use super::super::app::{App, PendingKind, RowContextKind};
 use super::super::keymap::{Context, help_rows};
 use super::popup::{centered_rect, popup_block, render_popup};
@@ -295,6 +297,10 @@ pub fn render_resurrect_progress(f: &mut Frame, app: &App) {
     render_popup(f, area, paragraph);
 }
 
+const HELP_MIN_WIDTH: u16 = 44;
+const HELP_KEY_WIDTH: u16 = 10;
+const HELP_FRAME_WIDTH: u16 = 6;
+
 pub fn render_help(f: &mut Frame, app: &App) {
     let ctx = get_help_context(app);
     let title = context_title(ctx);
@@ -302,7 +308,9 @@ pub fn render_help(f: &mut Frame, app: &App) {
 
     let row_count = keybindings.len() as u16;
     let height = row_count + 5;
-    let width = 44;
+    let longest = keybindings.iter().map(|(_, desc)| desc.width()).max();
+    let width =
+        HELP_MIN_WIDTH.max(longest.unwrap_or_default() as u16 + HELP_KEY_WIDTH + HELP_FRAME_WIDTH);
 
     let palette = &app.palette;
 
@@ -331,9 +339,12 @@ pub fn render_help(f: &mut Frame, app: &App) {
         ])
     }));
 
-    let table = Table::new(rows, [Constraint::Length(10), Constraint::Min(25)])
-        .block(block)
-        .column_spacing(0);
+    let table = Table::new(
+        rows,
+        [Constraint::Length(HELP_KEY_WIDTH), Constraint::Min(25)],
+    )
+    .block(block)
+    .column_spacing(0);
 
     render_popup(f, centered_rect(f.area(), width, height), table);
 }

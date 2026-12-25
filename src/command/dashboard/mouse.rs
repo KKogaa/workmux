@@ -737,11 +737,8 @@ fn agent_footer_items_from(hints: Vec<AgentFooterHint>) -> Vec<FooterItem> {
 }
 
 fn worktree_footer_items(app: &App) -> Vec<FooterItem> {
-    let codemaxxing = if app.selection_codemaxxing() {
-        "on"
-    } else {
-        "off"
-    };
+    let (codemaxxing, on) = app.selected_codemaxxing_switch();
+    let state = if on { "on" } else { "off" };
     let mut items = vec![
         FooterItem::action("a Add", Action::AddWorktree),
         FooterItem::action("r Remove", Action::RemoveSelectedWorktree),
@@ -749,7 +746,7 @@ fn worktree_footer_items(app: &App) -> Vec<FooterItem> {
         FooterItem::action("c Close", Action::CloseSelectedWorktreeWindow),
         FooterItem::action("o PR", Action::OpenPr),
         FooterItem::action(
-            format!("C Codemaxxing ({codemaxxing})"),
+            format!("C {codemaxxing} ({state})"),
             Action::ToggleCodemaxxing,
         ),
         web_footer_item(app.web_running),
@@ -1327,7 +1324,7 @@ mod tests {
             FooterItem::action("d Diff", Action::LoadWipDiff),
             FooterItem::action("o PR", Action::OpenPr),
             FooterItem::action("n Orchestrator", Action::LaunchOrchestrator),
-            FooterItem::action("C Codemaxxing (off)", Action::ToggleCodemaxxing),
+            FooterItem::action("C Project codemaxxing (off)", Action::ToggleCodemaxxing),
             FooterItem::action("W Web (off)", Action::ToggleWebPanel),
             FooterItem::action("X Kill", Action::KillSelected),
             FooterItem::action("Tab Worktrees", Action::SwitchTab),
@@ -1384,7 +1381,7 @@ mod tests {
         assert_eq!(
             footer_target_at(
                 2,
-                codemaxxing_start + "C Codemaxxing (off)".len() as u16 - 1,
+                codemaxxing_start + "C Project codemaxxing (off)".len() as u16 - 1,
                 &items
             ),
             MouseTarget::Action(Action::ToggleCodemaxxing)
@@ -1396,7 +1393,7 @@ mod tests {
             FooterItem::action("R Sweep", Action::StartSweep),
             FooterItem::action("c Close", Action::CloseSelectedWorktreeWindow),
             FooterItem::action("o PR", Action::OpenPr),
-            FooterItem::action("C Codemaxxing (on)", Action::ToggleCodemaxxing),
+            FooterItem::action("C Project codemaxxing (on)", Action::ToggleCodemaxxing),
             FooterItem::action("p Project", Action::ShowProjectPicker),
             FooterItem::action("Tab Agents", Action::SwitchTab),
             FooterItem::action("q Quit", Action::Quit),
@@ -1522,7 +1519,7 @@ mod tests {
                     ("d Diff", Action::LoadWipDiff),
                     ("o PR", Action::OpenPr),
                     ("n Orchestrator", Action::LaunchOrchestrator),
-                    ("C Codemaxxing (off)", Action::ToggleCodemaxxing),
+                    ("C Project codemaxxing (off)", Action::ToggleCodemaxxing),
                     ("W Web (off)", Action::ToggleWebPanel),
                     ("X Kill", Action::KillSelected),
                     ("Tab Worktrees", Action::SwitchTab),
@@ -1538,7 +1535,7 @@ mod tests {
                     ("d Diff", Action::LoadWipDiff),
                     ("o PR", Action::OpenPr),
                     ("n Orchestrator", Action::LaunchOrchestrator),
-                    ("C Codemaxxing (off)", Action::ToggleCodemaxxing),
+                    ("C Project codemaxxing (off)", Action::ToggleCodemaxxing),
                     ("W Web (off)", Action::ToggleWebPanel),
                     ("X Kill", Action::KillSelected),
                     ("Tab Worktrees", Action::SwitchTab),
@@ -1554,7 +1551,7 @@ mod tests {
                     ("d Diff", Action::LoadWipDiff),
                     ("o PR", Action::OpenPr),
                     ("n Orchestrator", Action::LaunchOrchestrator),
-                    ("C Codemaxxing (off)", Action::ToggleCodemaxxing),
+                    ("C Project codemaxxing (off)", Action::ToggleCodemaxxing),
                     ("W Web (off)", Action::ToggleWebPanel),
                     ("X Kill", Action::KillSelected),
                     ("Tab Worktrees", Action::SwitchTab),
@@ -1567,7 +1564,7 @@ mod tests {
             let hints = agent_footer_hints_for(AgentFooterState {
                 can_approve,
                 can_merge,
-                codemaxxing: false,
+                codemaxxing: ("Project codemaxxing", false),
                 web_running: false,
                 foreman: false,
                 filter_text: "",
@@ -1611,7 +1608,7 @@ mod tests {
         let items = agent_footer_items_from(agent_footer_hints_for(AgentFooterState {
             can_approve: true,
             can_merge: true,
-            codemaxxing: false,
+            codemaxxing: ("Project codemaxxing", false),
             web_running: false,
             foreman: false,
             filter_text: "",
@@ -1645,7 +1642,7 @@ mod tests {
         let items = agent_footer_items_from(agent_footer_hints_for(AgentFooterState {
             can_approve: false,
             can_merge: false,
-            codemaxxing: false,
+            codemaxxing: ("Project codemaxxing", false),
             web_running: false,
             foreman: false,
             filter_text: "",
