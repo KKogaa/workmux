@@ -27,6 +27,7 @@ pub struct Place {
     pub session: String,
     pub dir: PathBuf,
     pub label: String,
+    pub codemaxxing: bool,
     pub orchestrators: Vec<RunningView>,
 }
 
@@ -53,7 +54,7 @@ pub struct StartRequest {
     pub model: String,
     pub effort: Option<String>,
     #[serde(default)]
-    pub codemaxxing: bool,
+    pub codemaxxing: Option<bool>,
     #[serde(default)]
     pub new: bool,
 }
@@ -147,6 +148,7 @@ pub fn collect_places(
             let place = Place {
                 id: place_id(&session, &dir),
                 label: label(&session, &dir),
+                codemaxxing: crate::codemaxxing::enabled_for_dir(&dir),
                 session,
                 dir,
                 orchestrators,
@@ -219,15 +221,14 @@ fn validate(config: &Config, request: &StartRequest) -> Result<OrchestratorSelec
             harness.name
         ));
     }
-    let (mut selection, _) = resolve_selection(
+    resolve_selection(
         &config.orchestrator,
         Some(&request.harness),
         Some(&request.model),
         request.effort.as_deref(),
     )
-    .map_err(StartError::Failed)?;
-    selection.codemaxxing = request.codemaxxing;
-    Ok(selection)
+    .map(|(selection, _)| selection)
+    .map_err(StartError::Failed)
 }
 
 pub fn start(
@@ -236,14 +237,14 @@ pub fn start(
     places: &[Place],
     request: &StartRequest,
 ) -> Result<Started, StartError> {
-    let selection = validate(config, request)?;
+    let mut selection = validate(config, request)?;
     let Some(place) = places.iter().find(|place| place.id == request.place) else {
         return invalid("unknown place");
     };
     if !request.new
         && let Some(running) = place.orchestrators.last()
     {
-        if request.codemaxxing {
+        if request.codemaxxing == Some(true) {
             return invalid("codemaxxing applies only to a new orchestrator");
         }
         return Ok(Started {
@@ -253,6 +254,7 @@ pub fn start(
         });
     }
 
+    selection.codemaxxing = request.codemaxxing.unwrap_or(place.codemaxxing);
     let base = config.orchestrator.window_name();
     let running =
         find_running_orchestrators(mux, base, Some(&place.session)).map_err(StartError::Failed)?;
@@ -317,7 +319,7 @@ mod tests {
             harness: harness.to_string(),
             model: model.to_string(),
             effort: effort.map(str::to_string),
-            codemaxxing: false,
+            codemaxxing: None,
             new: false,
         }
     }
@@ -473,7 +475,7 @@ mod tests {
 
         let mut ask = request("fake", "m1", Some("low"));
         ask.place = known[0].id.clone();
-        ask.codemaxxing = true;
+        ask.codemaxxing = Some(true);
         let first = start(&mux, &config, &known, &ask).ok().unwrap();
         assert!(first.started);
         assert_eq!(first.window_name, "orchestrator");
@@ -505,17 +507,17 @@ mod tests {
             .expect("the orchestrator's command is running");
         assert_eq!(now[0].orchestrators.len(), 1);
         ask.place = now[0].id.clone();
-        ask.codemaxxing = false;
+        ask.codemaxxing = None;
         let opened = start(&mux, &config, &now, &ask).ok().unwrap();
         assert!(!opened.started);
         assert_eq!(opened.pane_id, first.pane_id);
-        ask.codemaxxing = true;
+        ask.codemaxxing = Some(true);
         assert!(matches!(
             start(&mux, &config, &now, &ask),
             Err(StartError::Invalid(_))
         ));
 
-        ask.codemaxxing = false;
+        ask.codemaxxing = None;
         ask.new = true;
         let second = start(&mux, &config, &now, &ask).ok().unwrap();
         assert_eq!(
@@ -523,12 +525,38 @@ mod tests {
             (true, "orchestrator-2")
         );
 
+        let is_on = |pane: &str| {
+            let option = "@workmux_orchestrator_codemaxxing";
+            tmux(&socket, &["show-options", "-w", "-t", pane, option]).contains(option)
+        };
+        assert!(is_on(&first.pane_id));
+        assert!(!now[0].codemaxxing);
+        assert!(!is_on(&second.pane_id));
+
+        let global = home.join("config/workmux");
+        fs::create_dir_all(&global).unwrap();
+        fs::write(global.join("config.yaml"), "codemaxxing: true\n").unwrap();
+        let project_on = running();
+        assert!(project_on[0].codemaxxing);
+        let mut start_with = |codemaxxing| {
+            ask.codemaxxing = codemaxxing;
+            is_on(
+                &start(&mux, &config, &project_on, &ask)
+                    .ok()
+                    .unwrap()
+                    .pane_id,
+            )
+        };
+        assert!(start_with(None));
+        assert!(!start_with(Some(false)));
+
         let before = windows();
         let stale = Place {
             id: "gone".to_string(),
             session: "vanished".to_string(),
             dir: repo.clone(),
             label: String::new(),
+            codemaxxing: false,
             orchestrators: Vec::new(),
         };
         ask.place = stale.id.clone();

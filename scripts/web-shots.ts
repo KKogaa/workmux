@@ -40,6 +40,7 @@ const audit = (view: string, width: number) => `(() => {
 })()`;
 
 const api = (scenario: Scenario, path: string) => {
+  if (path === '/api/start-options') return scenario.startOptions;
   if (path === '/api/agents') return { generated_at: 0, agents: scenario.agents };
   if (path === '/api/foreman') return { foremen: scenario.foremen, rows: scenario.rows, warnings: [], timeout_ms: 5000 };
   if (path.endsWith('/output')) return scenario.output;
@@ -142,8 +143,13 @@ const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (type
     await page('Runtime.evaluate', { expression: `location.hash = '${shot.hash}'` });
     const view = shot.hash.startsWith('#agent=') ? 'detail' : 'list';
     await load(view);
-    const tap = (shot.tap ?? []).map((id) => `document.getElementById('${id}')?.click();`).join('');
-    await page('Runtime.evaluate', { expression: tap });
+    const click = (selector: string) =>
+      poll(`${name} to show ${selector}`, async () => {
+        const expression = `(() => { const target = document.querySelector('${selector}'); target?.click(); return Boolean(target); })()`;
+        const { result } = await page('Runtime.evaluate', { expression, returnByValue: true });
+        return result.value;
+      });
+    await (shot.tap ?? []).reduce((earlier, selector) => earlier.then(() => click(selector)), Promise.resolve(true));
     const layout = await load(view);
     if (shot.isOpen) await page('Runtime.evaluate', { expression: OPEN_FOLDS });
     const { data } = await page('Page.captureScreenshot', { format: 'png' });
