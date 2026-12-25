@@ -1189,13 +1189,10 @@ mod tests {
     #[test]
     fn a_new_orchestrator_follows_the_project_unless_told_otherwise() {
         for project in [true, false] {
-            assert_eq!(codemaxxing_choice(None, true, || project), Some(project));
-            for explicit in [true, false] {
-                assert_eq!(
-                    codemaxxing_choice(Some(explicit), true, || project),
-                    Some(explicit)
-                );
-            }
+            let choice = |explicit| codemaxxing_choice(explicit, true, || project);
+            assert_eq!(choice(None), Some(project));
+            assert_eq!(choice(Some(true)), Some(true));
+            assert_eq!(choice(Some(false)), Some(false));
         }
     }
 

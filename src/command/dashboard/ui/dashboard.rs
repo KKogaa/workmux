@@ -875,7 +875,6 @@ const MIN_FILL_WIDTH: u16 = 12;
 const MAX_SHORT_ROLE_WIDTH: usize = 6;
 const SHORT_ORIGIN_WIDTH: u16 = 6;
 const MIN_WORKTREE_WIDTH: u16 = 18;
-const MAX_WORKTREE_WIDTH: usize = 25;
 
 fn truncate_prompts(
     row_data: &mut [AgentRowData],
@@ -1069,7 +1068,7 @@ fn recoverable_row(
         },
         project: candidate.repo_name.clone(),
         worktree_display: candidate.handle.clone(),
-        worktree_base: truncate(&candidate.handle, MAX_WORKTREE_WIDTH),
+        worktree_base: truncate(&candidate.handle, 25),
         worktree_suffix: String::new(),
         codemaxxing_mark: None,
         origin_is_foreman: false,
@@ -1182,7 +1181,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             let worktree_display = format!("{worktree_name}{pane_suffix}{mark}");
             let worktree_base = truncate(
                 &worktree_name,
-                MAX_WORKTREE_WIDTH
+                25usize
                     .saturating_sub(pane_suffix.chars().count())
                     .saturating_sub(mark.width()),
             );
@@ -1286,7 +1285,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .map(|r| r.worktree_display.clone())
         .collect();
-    let max_worktree_width = format::calc_column_width(&worktree_names, 8, MAX_WORKTREE_WIDTH, 1);
+    let max_worktree_width = format::calc_column_width(&worktree_names, 8, 25, 1);
 
     let machines: Vec<String> = row_data.iter().map(|r| r.machine.clone()).collect();
     let max_machine_width = format::calc_column_width(&machines, 7, 20, 1);
@@ -3363,16 +3362,18 @@ mod tests {
 
     #[test]
     fn an_attended_orchestrator_in_a_codemaxxing_project_is_marked_off() {
-        for name in ["orchestrator", "orchestrator-with-a-very-long-window-name"] {
-            for width in [60, 80, 160] {
-                let mut app = codemaxxing_project_app();
-                app.agents[0].window_name = name.to_string();
-                let lines = table_lines(&mut app, width);
-                let row = agent_lines(&lines, width, 0);
-                assert!(row.contains("orch"), "{width}: {row:?}");
-                assert!(row.contains("⚡  off"), "{width}: {row:?}");
-                assert!(!agent_lines(&lines, width, 1).contains("off"), "{width}");
-            }
+        let assert_marked_off = |name: &str, width: u16| {
+            let mut app = codemaxxing_project_app();
+            app.agents[0].window_name = name.to_string();
+            let lines = table_lines(&mut app, width);
+            let row = agent_lines(&lines, width, 0);
+            assert!(row.contains("orch"), "{width}: {row:?}");
+            assert!(row.contains("⚡  off"), "{width}: {row:?}");
+            assert!(!agent_lines(&lines, width, 1).contains("off"), "{width}");
+        };
+        for width in [60, 80, 160] {
+            assert_marked_off("orchestrator", width);
+            assert_marked_off("orchestrator-with-a-very-long-window-name", width);
         }
     }
 

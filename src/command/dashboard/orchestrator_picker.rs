@@ -377,21 +377,23 @@ mod tests {
     #[test]
     fn codemaxxing_starts_at_the_project_setting_and_tab_flips_it() {
         let cfg = OrchestratorConfig::default();
+        let assert_default_then_flip = |picker: OrchestratorPicker, project: bool| {
+            assert!(picker.codemaxxing_from_project);
+            let mut flipped = picker.clone();
+            flipped.toggle_codemaxxing();
+            assert!(!flipped.codemaxxing_from_project);
+
+            assert_eq!(confirmed_codemaxxing(picker), project);
+            assert_eq!(confirmed_codemaxxing(flipped), !project);
+        };
         for project in [true, false] {
             let with_effort = OrchestratorPicker::from_config_with_probe(&cfg, project, |_| true);
             let mut without_effort = with_effort.clone();
             without_effort.move_up();
             assert!(!without_effort.selected_harness().unwrap().has_effort);
 
-            for picker in [with_effort, without_effort] {
-                assert!(picker.codemaxxing_from_project);
-                let mut flipped = picker.clone();
-                flipped.toggle_codemaxxing();
-                assert!(!flipped.codemaxxing_from_project);
-
-                assert_eq!(confirmed_codemaxxing(picker), project);
-                assert_eq!(confirmed_codemaxxing(flipped), !project);
-            }
+            assert_default_then_flip(with_effort, project);
+            assert_default_then_flip(without_effort, project);
         }
     }
 
