@@ -57,6 +57,20 @@ pub(crate) fn hook_response(
     })
 }
 
+pub fn check_command(cwd: &Path, command: &str) -> Option<String> {
+    if !cwd.is_dir() {
+        return Some(format!(
+            "invalid-config: cwd is not a directory: {}",
+            cwd.display()
+        ));
+    }
+    if command.trim().is_empty() {
+        return Some("unreadable-request".to_string());
+    }
+    let input = serde_json::json!({ "command": command });
+    refusal_reason_for_tool("Bash", &input, cwd, || deny::rules_for(cwd))
+}
+
 fn refusal_reason(
     hook: Option<&HookInput>,
     cwd: &Path,
@@ -65,6 +79,15 @@ fn refusal_reason(
     let Some((tool, input)) = hook.and_then(HookInput::tool_call) else {
         return Some("unreadable-request".to_string());
     };
+    refusal_reason_for_tool(tool, input, cwd, rules)
+}
+
+fn refusal_reason_for_tool(
+    tool: &str,
+    input: &serde_json::Value,
+    cwd: &Path,
+    rules: impl FnOnce() -> Result<Vec<DenyRule>>,
+) -> Option<String> {
     let verdict = rules().and_then(|rules| {
         if let Some(rule) = deny::matching_rule(&rules, tool, input)? {
             return Ok(Some(rule));
@@ -482,6 +505,87 @@ mod tests {
         assert_eq!(
             denial(broken),
             "workmux deny: invalid-config: deny rule 'x' has no pattern"
+        );
+    }
+
+    #[test]
+    fn check_command_allows_safe_commands_refuses_denied_and_never_runs_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+
+        let marker = dir.path().join("must-not-exist");
+        let touch = format!("touch {}", marker.display());
+        assert_eq!(check_command(dir.path(), &touch), None);
+        assert!(!marker.exists());
+
+        assert_eq!(
+            check_command(dir.path(), "git push --force origin feat/x").as_deref(),
+            Some("git-force-push")
+        );
+        assert_eq!(
+            check_command(dir.path(), "git push origin main").as_deref(),
+            Some("git-push-default-branch")
+        );
+        assert_eq!(
+            check_command(dir.path(), "git push").as_deref(),
+            Some("git-push-default-branch")
+        );
+        assert_eq!(check_command(dir.path(), "git push origin feat/x"), None);
+
+        git(&["checkout", "-q", "-b", "feat/x"]);
+        assert_eq!(check_command(dir.path(), "git push"), None);
+        assert_eq!(
+            check_command(dir.path(), "cd ../other && git push").as_deref(),
+            Some("git-push-default-branch")
+        );
+    }
+
+    #[test]
+    fn check_command_applies_repo_rules_and_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q", "-b", "feat/x"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(init.success());
+
+        let config = dir.path().join(".workmux.yaml");
+        std::fs::write(
+            &config,
+            "codemaxxing:\n  deny:\n    - name: no-deploy\n      pattern: deploy-it\n",
+        )
+        .unwrap();
+        assert_eq!(
+            check_command(dir.path(), "bash deploy-it").as_deref(),
+            Some("no-deploy")
+        );
+        assert_eq!(check_command(dir.path(), "echo ok"), None);
+
+        std::fs::write(&config, "codemaxxing:\n  deny:\n").unwrap();
+        assert!(
+            check_command(dir.path(), "echo ok")
+                .is_some_and(|reason| reason.starts_with("invalid-config:"))
+        );
+
+        assert_eq!(
+            check_command(dir.path(), "   ").as_deref(),
+            Some("unreadable-request")
+        );
+        let missing = dir.path().join("does-not-exist");
+        assert!(
+            check_command(&missing, "echo ok")
+                .is_some_and(|reason| reason.starts_with("invalid-config:"))
         );
     }
 
