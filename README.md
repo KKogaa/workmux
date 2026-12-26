@@ -2795,6 +2795,21 @@ workmux turn-end status --json   # {"command":"...","enabled":true}
 Turn it off by setting `enabled: false` (or removing `on_turn_end` / `command`)
 in `~/.config/workmux/config.yaml`.
 
+### Usage limit detection
+
+A finished turn whose last lines are a harness limit message is marked `check`.
+The built-in patterns match only at the start of a line (after the harness's
+symbols or an `error:` label), so a sentence that mentions a quota or a limit
+does not count. Fenced code blocks in the agent's final message are skipped, by
+your own patterns too. `limits.patterns` replaces the built-in list and is matched
+anywhere in a line:
+
+```yaml
+limits:
+  enabled: true
+  patterns: ['(?i)usage limit reached']
+```
+
 > [!NOTE]
 > The deny list is a guard rail, not a sandbox: a determined shell command can
 > get past string patterns. Keep production credentials out of the agent's

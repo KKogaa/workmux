@@ -346,7 +346,7 @@ fn limit_reason(
         return None;
     }
     let patterns = config.limits.patterns();
-    crate::turn_end::decide_turn_end(
+    crate::turn_end::decide_limit(
         &patterns,
         &config.turn_end,
         hook.and_then(|hook| hook.last_assistant_message.as_deref()),
