@@ -212,6 +212,7 @@ impl App {
                 .as_secs();
             tree.add_ended(self.runs_cache.history(), &self.orchestrator_windows, now);
         }
+        tree.date_ended_roots(self.runs_cache.history());
         self.graph.replace(tree);
     }
 

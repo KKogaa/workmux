@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::multiplexer::{AgentPane, AgentStatus};
+use crate::multiplexer::{AgentPane, AgentStatus, OrchestratorRef};
 
 use super::grouping::{self, OrchestratorWindow};
 use super::run_history::{EndedRun, RunHistory};
@@ -172,15 +172,18 @@ impl Tree {
             .ended
             .iter()
             .for_each(|run| self.add_run(run, windows, now));
-        self.roots
-            .iter_mut()
-            .filter(|root| root.kind == RootKind::Ended)
-            .for_each(|root| root.ended_at = history.ended_by_handle.get(&root.name).copied());
         self.roots.sort_by_cached_key(|root| match root.kind {
             RootKind::Live => (0, root.project.to_lowercase(), root.name.to_lowercase()),
             RootKind::Ended => (1, String::new(), root.name.to_lowercase()),
             RootKind::NoOrchestrator => (2, String::new(), String::new()),
         });
+    }
+
+    pub fn date_ended_roots(&mut self, history: &RunHistory) {
+        self.roots
+            .iter_mut()
+            .filter(|root| root.kind == RootKind::Ended)
+            .for_each(|root| root.ended_at = history.ended_by_handle.get(&root.name).copied());
     }
 
     fn add_run(&mut self, run: &EndedRun, windows: &[OrchestratorWindow], now: u64) {
@@ -194,44 +197,13 @@ impl Tree {
             return;
         }
         let name = spawner.map(|by| &by.name).or(run.parent_name.as_ref());
-        let position = self.roots.iter().position(|root| match spawner {
-            Some(by) => root.id == NodeId::Orchestrator(by.id.clone()),
-            None => match name {
-                Some(name) => root.kind != RootKind::NoOrchestrator && &root.name == name,
-                None => root.kind == RootKind::NoOrchestrator,
-            },
-        });
+        let position = self.roots.iter().position(|root| root.takes(spawner, name));
         let owned_by_another_session = live && position.is_none();
         let index = match position {
             Some(index) => index,
             None if owned_by_another_session => return,
             None => {
-                self.roots.push(match name {
-                    Some(name) => Root {
-                        id: NodeId::Orchestrator(
-                            spawner.map_or_else(|| format!("name:{name}"), |by| by.id.clone()),
-                        ),
-                        kind: RootKind::Ended,
-                        name: name.clone(),
-                        project: String::new(),
-                        window_id: spawner.map(|by| by.id.clone()),
-                        agent: None,
-                        children: Vec::new(),
-                        ended: Vec::new(),
-                        ended_at: None,
-                    },
-                    None => Root {
-                        id: NodeId::NoOrchestrator,
-                        kind: RootKind::NoOrchestrator,
-                        name: "No orchestrator".to_string(),
-                        project: String::new(),
-                        window_id: None,
-                        agent: None,
-                        children: Vec::new(),
-                        ended: Vec::new(),
-                        ended_at: None,
-                    },
-                });
+                self.roots.push(Root::for_ended_run(spawner, name));
                 self.roots.len() - 1
             }
         };
@@ -318,6 +290,44 @@ impl Tree {
 }
 
 impl Root {
+    fn takes(&self, spawner: Option<&OrchestratorRef>, name: Option<&String>) -> bool {
+        if let Some(by) = spawner {
+            return self.id == NodeId::Orchestrator(by.id.clone());
+        }
+        match name {
+            Some(name) => self.kind != RootKind::NoOrchestrator && &self.name == name,
+            None => self.kind == RootKind::NoOrchestrator,
+        }
+    }
+
+    fn for_ended_run(spawner: Option<&OrchestratorRef>, name: Option<&String>) -> Self {
+        let (id, kind, label) = match name {
+            Some(name) => (
+                NodeId::Orchestrator(
+                    spawner.map_or_else(|| format!("name:{name}"), |by| by.id.clone()),
+                ),
+                RootKind::Ended,
+                name.clone(),
+            ),
+            None => (
+                NodeId::NoOrchestrator,
+                RootKind::NoOrchestrator,
+                "No orchestrator".to_string(),
+            ),
+        };
+        Self {
+            id,
+            kind,
+            name: label,
+            project: String::new(),
+            window_id: spawner.map(|by| by.id.clone()),
+            agent: None,
+            children: Vec::new(),
+            ended: Vec::new(),
+            ended_at: None,
+        }
+    }
+
     pub fn child_count(&self) -> usize {
         self.children.len() + self.ended.len()
     }
@@ -379,7 +389,6 @@ pub fn first_task<'a>(candidates: impl IntoIterator<Item = Option<&'a str>>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::multiplexer::OrchestratorRef;
     use std::collections::HashMap;
 
     fn agent(pane_id: &str, name: &str, parent: Option<(&str, &str)>) -> AgentPane {
@@ -671,6 +680,7 @@ mod tests {
         };
 
         tree.add_ended(&history, &running_windows, now);
+        tree.date_ended_roots(&history);
 
         assert_eq!(
             drawn(&tree, &HashSet::new(), None),

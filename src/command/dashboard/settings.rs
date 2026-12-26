@@ -23,8 +23,8 @@ pub fn load_graph_show_ended() -> bool {
 }
 
 pub fn save_graph_show_ended(show: bool) {
-    if let Ok(store) = StateStore::new() {
-        set_graph_show_ended(&store, show);
+    if let Err(error) = StateStore::new().and_then(|store| set_graph_show_ended(&store, show)) {
+        tracing::warn!(%error, "failed to save whether ended agents are shown");
     }
 }
 
@@ -36,11 +36,10 @@ fn graph_show_ended(store: &StateStore) -> bool {
         .unwrap_or(true)
 }
 
-fn set_graph_show_ended(store: &StateStore, show: bool) {
-    if let Ok(mut settings) = store.load_settings() {
-        settings.graph_show_ended = Some(show);
-        let _ = store.save_settings(&settings);
-    }
+fn set_graph_show_ended(store: &StateStore, show: bool) -> anyhow::Result<()> {
+    let mut settings = store.load_settings()?;
+    settings.graph_show_ended = Some(show);
+    store.save_settings(&settings)
 }
 
 #[cfg(test)]
@@ -53,10 +52,10 @@ mod tests {
         let store = StateStore::open_read_only_at(dir.path().to_path_buf());
         assert!(graph_show_ended(&store));
 
-        set_graph_show_ended(&store, false);
+        set_graph_show_ended(&store, false).unwrap();
         assert!(!graph_show_ended(&store));
 
-        set_graph_show_ended(&store, true);
+        set_graph_show_ended(&store, true).unwrap();
         assert!(graph_show_ended(&store));
     }
 }

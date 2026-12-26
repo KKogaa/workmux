@@ -434,6 +434,18 @@ fn f_hides_ended_agents_and_moves_the_selection_beside_the_gone_row() {
 }
 
 #[test]
+fn an_ended_orchestrator_keeps_its_age_with_ended_agents_off() {
+    let mut orchestrator = record("r9", "mobile-orch", "@1", 2 * HOUR);
+    orchestrator.agent = Some("orchestrator".to_string());
+    let mut app = with_history(&[orchestrator], None);
+
+    app.graph_command(GraphCommand::ToggleFinished);
+
+    let lines = draw(&mut app, 80, 24);
+    assert!(line(&lines, "mobile-orch").contains("2h"));
+}
+
+#[test]
 fn a_selected_agent_stays_selected_when_its_run_ends() {
     let mut open = record("r2", "design", "@1", 0);
     open.ended_at = None;
