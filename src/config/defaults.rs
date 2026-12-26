@@ -258,4 +258,109 @@ mod tests {
             ])
         );
     }
+
+    #[cfg(unix)]
+    fn wait_until_dir_has_only(dir: &std::path::Path, expected_names: &[&str]) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // lint-allow(unbounded-loop): polls until background rm finishes, bounded by deadline
+        loop {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            if names == expected_names || std::time::Instant::now() >= deadline {
+                assert_eq!(names, expected_names);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    fn run_cleanup_script(worktree: &std::path::Path, tmpdir: &std::path::Path) {
+        let output = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(NODE_MODULES_CLEANUP_SCRIPT)
+            .current_dir(worktree)
+            .env("TMPDIR", tmpdir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "cleanup script failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_node_modules_moves_to_parent_and_removes_trash_dir() {
+        let parent = tempfile::tempdir().unwrap();
+        let tmpdir = tempfile::tempdir().unwrap();
+        let worktree = parent.path().join("wt");
+        let root_nm = worktree.join("node_modules/pkg");
+        let nested_nm = worktree.join("packages/app/node_modules/dep");
+        std::fs::create_dir_all(&root_nm).unwrap();
+        std::fs::create_dir_all(&nested_nm).unwrap();
+        std::fs::write(root_nm.join("index.js"), "ok").unwrap();
+        std::fs::write(nested_nm.join("index.js"), "ok").unwrap();
+
+        run_cleanup_script(&worktree, tmpdir.path());
+
+        assert!(!worktree.join("node_modules").exists());
+        assert!(!worktree.join("packages/app/node_modules").exists());
+        assert_eq!(std::fs::read_dir(tmpdir.path()).unwrap().count(), 0);
+        wait_until_dir_has_only(parent.path(), &["wt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_node_modules_leaves_no_trash_dir_when_empty() {
+        let parent = tempfile::tempdir().unwrap();
+        let tmpdir = tempfile::tempdir().unwrap();
+        let worktree = parent.path().join("wt");
+        std::fs::create_dir_all(worktree.join("src")).unwrap();
+
+        run_cleanup_script(&worktree, tmpdir.path());
+
+        wait_until_dir_has_only(parent.path(), &["wt"]);
+        assert_eq!(std::fs::read_dir(tmpdir.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_node_modules_falls_back_to_tmpdir_when_parent_readonly() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = tempfile::tempdir().unwrap();
+        let tmpdir = tempfile::tempdir().unwrap();
+        let worktree = parent.path().join("wt");
+        let nm = worktree.join("node_modules/pkg");
+        std::fs::create_dir_all(&nm).unwrap();
+        std::fs::write(nm.join("index.js"), "ok").unwrap();
+
+        let original_mode = std::fs::metadata(parent.path()).unwrap().permissions();
+        let mut readonly = original_mode.clone();
+        readonly.set_mode(0o555);
+        std::fs::set_permissions(parent.path(), readonly).unwrap();
+
+        let can_write = std::fs::File::create(parent.path().join(".probe")).is_ok();
+        let result = if can_write {
+            let _ = std::fs::remove_file(parent.path().join(".probe"));
+            Ok(())
+        } else {
+            std::panic::catch_unwind(|| run_cleanup_script(&worktree, tmpdir.path()))
+        };
+
+        std::fs::set_permissions(parent.path(), original_mode).unwrap();
+        if can_write {
+            return;
+        }
+        result.unwrap_or_else(|e| std::panic::resume_unwind(e));
+
+        assert!(!worktree.join("node_modules").exists());
+        wait_until_dir_has_only(parent.path(), &["wt"]);
+        wait_until_dir_has_only(tmpdir.path(), &[]);
+    }
 }
