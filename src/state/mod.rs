@@ -7,6 +7,7 @@ mod types;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use anyhow::Context;
 use tracing::warn;
 
 use crate::agent_identity::classify_agent_kind;
@@ -152,6 +153,14 @@ pub fn clear_agent_status(mux: &dyn Multiplexer, pane_id: &str, clear_prompt: bo
     }
 }
 
+struct ObservedPane {
+    snapshot: LivePaneSnapshot,
+    label: Option<String>,
+    parent: Option<OrchestratorRef>,
+    codemaxxing: bool,
+    orchestrator: Option<OrchestratorStateMeta>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn persist_agent_snapshot(
     mux: &dyn Multiplexer,
@@ -172,52 +181,42 @@ fn persist_agent_snapshot(
         instance: mux.instance_id(),
         pane_id: pane_id.to_string(),
     };
-    let result = (|| -> anyhow::Result<Option<StatusTransition>> {
-        const MAX_SNAPSHOT_ATTEMPTS: usize = 3;
-        for _ in 0..MAX_SNAPSHOT_ATTEMPTS {
-            let (expected_revision, expected_boot) = store.pane_revision(&pane_key)?;
-            let snapshot = match mux.get_live_pane_snapshot(pane_id) {
-                Ok(Some(snapshot)) => snapshot,
-                Ok(None) => {
-                    warn!(%pane_id, "pane not found, skipping state persist");
-                    return Ok(None);
-                }
-                Err(error) => {
-                    warn!(%error, "failed to get live pane snapshot, skipping state persist");
-                    return Ok(None);
-                }
-            };
-            if let Some(transition) = store.with_pane_revision(
-                &pane_key,
-                expected_revision.as_ref(),
-                expected_boot.as_deref(),
-                |store| {
-                    Ok(persist_agent_snapshot_locked(
-                        store,
-                        pane_key.clone(),
-                        snapshot,
-                        status,
-                        title_override.clone(),
-                        agent_session_id.clone(),
-                        prompt.clone(),
-                        preserve_existing,
-                        remote.clone(),
-                        mux.pane_label(pane_id),
-                        mux.pane_parent(pane_id),
-                        mux.pane_codemaxxing(pane_id),
-                        mux.pane_orchestrator_meta(pane_id),
-                        waiting_reason.clone(),
-                    ))
-                },
-            )? {
-                return Ok(transition);
-            }
-        }
-        warn!(%pane_id, "agent state changed during every snapshot attempt, skipping state persist");
-        Ok(None)
-    })();
-    result.unwrap_or_else(|error| {
-        warn!(%error, "failed to persist agent state");
+    let observe = || {
+        let Some(snapshot) = mux
+            .get_live_pane_snapshot(pane_id)
+            .context("failed to get live pane snapshot")?
+        else {
+            warn!(%pane_id, "pane not found, skipping state persist");
+            return Ok(None);
+        };
+        Ok(Some(ObservedPane {
+            snapshot,
+            label: mux.pane_label(pane_id),
+            parent: mux.pane_parent(pane_id),
+            codemaxxing: mux.pane_codemaxxing(pane_id),
+            orchestrator: mux.pane_orchestrator_meta(pane_id),
+        }))
+    };
+    let result = store.update_observed_pane(&pane_key, observe, |store, observed| {
+        Ok(persist_agent_snapshot_locked(
+            store,
+            pane_key.clone(),
+            observed.snapshot,
+            status,
+            title_override.clone(),
+            agent_session_id.clone(),
+            prompt.clone(),
+            preserve_existing,
+            remote.clone(),
+            observed.label,
+            observed.parent,
+            observed.codemaxxing,
+            observed.orchestrator,
+            waiting_reason.clone(),
+        ))
+    });
+    result.map(Option::flatten).unwrap_or_else(|error| {
+        warn!(error = %format!("{error:#}"), "failed to persist agent state");
         None
     })
 }
