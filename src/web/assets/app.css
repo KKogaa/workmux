@@ -242,7 +242,9 @@ button.nested.stale { opacity: 0.55; }
 #facts { flex: none; display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 0.75rem; margin: 0.5rem 0; font-size: 0.85rem; }
 #facts dt { color: var(--muted); }
 #facts dd { margin: 0; overflow-wrap: anywhere; }
-#reason, #dialog { flex: none; max-height: 30vh; overflow-y: auto; margin: 0.5rem 0 0; }
+#reason, #dialog { flex: none; overflow-y: auto; margin: 0.5rem 0 0; }
+#reason { max-height: 30vh; }
+#dialog { max-height: 60vh; }
 #stream { position: relative; flex: 1; min-height: 0; display: flex; margin-top: 0.5rem; }
 
 #output {
@@ -268,7 +270,6 @@ button.nested.stale { opacity: 0.55; }
 }
 
 #dialog pre { margin: 0.25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-#dialog { max-height: 60vh; }
 
 #actions {
   flex: none;

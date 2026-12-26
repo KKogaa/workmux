@@ -118,7 +118,11 @@ pub fn parse(pane: &str) -> Option<Dialog> {
                     wrapped: false,
                 });
             }
-            _ => options.last_mut()?.wrapped = true,
+            _ => {
+                let last = options.last_mut()?;
+                last.wrapped = true;
+                last.label = format!("{} {}", last.label, line.trim());
+            }
         }
     }
     let yes = options
@@ -332,6 +336,22 @@ esc to cancel                                                                   
             .replace("❯ 1. Yes\n", "❯ 1. Yes, and don't ask again\n")
             .replace("4. No", "4. Yes\n   5. No");
         assert_eq!(parse(&reordered).unwrap().yes_key, "4");
+    }
+
+    #[test]
+    fn keeps_the_whole_label_of_a_wrapped_option_and_names_it_in_the_id() {
+        let scope = "access to /tmp/scratch/dlg-claude from this project";
+        let wrapped = CLAUDE_DIALOG.replace(
+            scope,
+            "access to\n      /tmp/scratch/dlg-claude from this project",
+        );
+        let dialog = parse(&wrapped).unwrap();
+        assert_eq!(
+            dialog.options[1].label,
+            format!("Yes, and always allow {scope}")
+        );
+        let other = wrapped.replace("/tmp/scratch/dlg-claude from", "/etc from");
+        assert_ne!(dialog.id(), parse(&other).unwrap().id());
     }
 
     #[test]

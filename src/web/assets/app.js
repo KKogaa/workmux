@@ -189,7 +189,7 @@ const enableActions = () => {
   const agent = state.list?.agents.find((a) => a.pane_id === paneFromHash());
   const noKeys = agent?.can_send_keys === false;
   const busy = state.sending || !state.input || Boolean(state.offline);
-  for (const button of $("keys").querySelectorAll("[data-key]")) button.disabled = busy || noKeys;
+  for (const button of document.querySelectorAll("#keys [data-key], #choices button")) button.disabled = busy || noKeys;
   $("send").disabled = busy;
 };
 
