@@ -36,6 +36,14 @@ pub trait AgentProfile: Send + Sync {
         &[]
     }
 
+    fn approval_options(&self) -> &'static [(&'static str, bool)] {
+        &[]
+    }
+
+    fn session_id_flag(&self) -> Option<&'static str> {
+        None
+    }
+
     fn prompt_argument(&self, prompt_path: &str) -> String {
         format!("-- \"$(cat {})\"", prompt_path)
     }
@@ -110,6 +118,14 @@ impl AgentProfile for ClaudeProfile {
             "CLAUDE_CODE_OAUTH_TOKEN",
         ]
     }
+
+    fn approval_options(&self) -> &'static [(&'static str, bool)] {
+        &[("--permission-mode", true)]
+    }
+
+    fn session_id_flag(&self) -> Option<&'static str> {
+        Some("--session-id")
+    }
 }
 
 pub struct GeminiProfile;
@@ -142,6 +158,10 @@ impl AgentProfile for GeminiProfile {
     fn auth_env_vars(&self) -> &'static [&'static str] {
         &["GEMINI_API_KEY", "GOOGLE_API_KEY"]
     }
+
+    fn approval_options(&self) -> &'static [(&'static str, bool)] {
+        &[("--approval-mode", true), ("-y", false)]
+    }
 }
 
 pub struct CopilotProfile;
@@ -165,6 +185,14 @@ impl AgentProfile for CopilotProfile {
 
     fn auth_env_vars(&self) -> &'static [&'static str] {
         &["COPILOT_GITHUB_TOKEN"]
+    }
+
+    fn approval_options(&self) -> &'static [(&'static str, bool)] {
+        &[("--allow-all", false), ("--allow-all-tools", false)]
+    }
+
+    fn session_id_flag(&self) -> Option<&'static str> {
+        Some("--session-id")
     }
 }
 
@@ -276,6 +304,14 @@ impl AgentProfile for CodexProfile {
 
     fn auth_env_vars(&self) -> &'static [&'static str] {
         &["OPENAI_API_KEY", "CODEX_API_KEY"]
+    }
+
+    fn approval_options(&self) -> &'static [(&'static str, bool)] {
+        &[
+            ("--ask-for-approval", true),
+            ("-a", true),
+            ("--full-auto", false),
+        ]
     }
 }
 

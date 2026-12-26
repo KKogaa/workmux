@@ -1315,6 +1315,29 @@ pub struct WindowConfig {
 }
 
 #[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
+pub struct ChatConfig {
+    #[serde(default)]
+    pub harness: Option<String>,
+
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+impl ChatConfig {
+    pub fn harness(&self) -> &str {
+        non_blank(&self.harness).unwrap_or("claude")
+    }
+
+    pub fn model(&self) -> Option<&str> {
+        non_blank(&self.model).or((self.harness() == "claude").then_some("opus"))
+    }
+}
+
+fn non_blank(value: &Option<String>) -> Option<&str> {
+    value.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
 pub struct OrchestratorConfig {
     #[serde(default)]
     pub window_name: Option<String>,
@@ -1601,6 +1624,9 @@ pub struct Config {
 
     #[serde(default)]
     pub orchestrator: OrchestratorConfig,
+
+    #[serde(default)]
+    pub chat: ChatConfig,
 
     #[serde(default)]
     pub sidebar: SidebarConfig,
@@ -4633,6 +4659,14 @@ impl Config {
         }
         merged.orchestrator = self.orchestrator;
 
+        if project.chat != ChatConfig::default() {
+            tracing::warn!(
+                "chat in project config (.workmux.yaml) is ignored -- \
+                move it to your global config (~/.config/workmux/config.yaml)"
+            );
+        }
+        merged.chat = self.chat;
+
         if project.notifications != NotificationsConfig::default() {
             tracing::warn!(
                 "notifications in project config (.workmux.yaml) is ignored -- \
@@ -4936,6 +4970,12 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 # stays idle this long (seconds or 90m, 5h, 1d); "off" or 0 disables it.
 # orchestrator:
 #   prune_after: 1h
+
+# Chat session started by `workmux chat` (global only). The harness is a name
+# from orchestrator.harnesses. Default: claude with opus
+# chat:
+#   harness: claude
+#   model: opus
 
 # Desktop notifications when an agent needs input or finishes (global only).
 # The agent must stay in the state for delay_seconds first. Default delay: 1
@@ -9209,6 +9249,21 @@ theme:
             merged.theme.custom.unwrap().accent,
             Some("#111111".to_string())
         );
+    }
+
+    #[test]
+    fn chat_defaults_to_claude_with_opus_and_ignores_project_config() {
+        let chat = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
+        let defaults = Config::default()
+            .merge(chat("chat:\n  harness: agy\n"))
+            .chat;
+        assert_eq!(
+            (defaults.harness(), defaults.model()),
+            ("claude", Some("opus"))
+        );
+
+        let agy = chat("chat:\n  harness: agy\n").chat;
+        assert_eq!((agy.harness(), agy.model()), ("agy", None));
     }
 
     #[test]

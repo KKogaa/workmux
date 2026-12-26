@@ -2018,6 +2018,35 @@ Then press `prefix + Ctrl-s` to open the dashboard as a tmux popup.
 
 ---
 
+### `workmux chat`
+
+Starts one chat agent in your home folder, in its own detached tmux session
+(`workmux-chat`), or reports the one already running. Your current window and
+focus do not change, and it works from outside tmux.
+
+```bash
+workmux chat                                               # Start or find the chat
+tmux switch-client -t workmux-chat                         # Open it from inside tmux
+tmux attach -t workmux-chat                                # Open it from outside tmux
+```
+
+The chat always asks before it uses a tool: codemaxxing never applies to it, and
+flags that skip approval are dropped from the harness `extra_args`. Rules in the
+agent's own settings still apply. It is not listed with your agents, does not
+count toward the orchestrator cap, and is never pruned, cleaned up or offered by
+`workmux resurrect`. It closes when you exit the agent.
+
+Choose the harness and model in the global config (ignored in project
+`.workmux.yaml`). The harness is a name from `orchestrator.harnesses`:
+
+```yaml
+chat:
+  harness: claude # default
+  model: opus # default for claude; other harnesses use their default model
+```
+
+---
+
 ### `workmux orchestrator`
 
 Starts an interactive fleet orchestrator agent session in the current directory

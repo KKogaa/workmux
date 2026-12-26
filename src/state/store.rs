@@ -12,6 +12,7 @@ use tracing::{info, trace, warn};
 use super::sent::TurnFence;
 use super::types::{AgentState, GlobalSettings, PaneKey};
 use crate::agent_identity::AgentKind;
+use crate::command::chat::is_chat_window;
 use crate::command::orchestrator::{ORCHESTRATOR_LABEL, is_orchestrator_window, is_shell_command};
 use crate::config::SandboxRuntime;
 use crate::util::{write_atomic, write_atomic_durable};
@@ -1640,6 +1641,8 @@ impl StateStore {
             }
         }
 
+        valid_agents
+            .retain(|agent| !is_chat_window(Some(&agent.session), Some(&agent.window_name)));
         Ok(valid_agents)
     }
 }
@@ -2489,6 +2492,38 @@ mod tests {
         let other_after = store.get_agent(&other_key).unwrap().unwrap();
         assert_eq!(other_after.workdir, PathBuf::from("/repo/wt/unrelated"));
         assert_eq!(other_after.window_name.as_deref(), Some("wm-unrelated"));
+    }
+
+    #[test]
+    fn the_chat_is_not_an_agent_row() {
+        let (store, _dir) = test_store();
+        let mux = crate::workflow::create::tests::TestMux::default();
+        let rows = |session: &str| {
+            let live = LivePaneInfo {
+                pid: Some(12345),
+                current_command: Some("node".to_string()),
+                working_dir: PathBuf::from("/home/user"),
+                title: None,
+                session: Some(session.to_string()),
+                window: Some("chat".to_string()),
+                session_id: None,
+                window_id: None,
+                window_index: None,
+            };
+            store
+                .reconcile_agents_from_snapshot(
+                    vec![test_agent_state(tmux_pane_key("%1"))],
+                    &mux,
+                    "default",
+                    &HashMap::from([("%1".to_string(), live)]),
+                    None,
+                    true,
+                )
+                .unwrap()
+                .len()
+        };
+        assert_eq!(rows("main"), 1);
+        assert_eq!(rows("workmux-chat"), 0);
     }
 
     #[test]

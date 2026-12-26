@@ -7,6 +7,7 @@ use anyhow::Result;
 use tracing::{debug, info, warn};
 
 use crate::codemaxxing;
+use crate::command::chat::is_chat_window;
 use crate::command::orchestrator::{
     OrchestratorLaunchOutcome, OrchestratorSelection, RunningOrchestrator, is_orchestrator_window,
     is_shell_command, next_window_name, parse_orchestrator_label, resolve_selection,
@@ -413,6 +414,9 @@ impl Planner<'_> {
             source,
             represented_count,
         } = stored;
+        if is_chat_window(state.session_name.as_deref(), state.window_name.as_deref()) {
+            return;
+        }
         if let Some(at) = &state.remote {
             self.remotes
                 .entry((at.remote.clone(), at.ws_id.clone()))
@@ -1432,6 +1436,27 @@ mod tests {
             ResurrectTarget::Orchestrator { foreman_loop, .. }
                 if foreman_loop.as_deref() == Some("loop-1")
         ));
+    }
+
+    #[test]
+    fn the_chat_is_not_offered() {
+        let (store, _dir) = temp_store();
+        let mux = TestMux::default();
+        let dir = TempDir::new().unwrap();
+        seed(&store, &mux, 1, dir.path(), Some(("chat", "claude")));
+        let candidates = || {
+            plan(&store, &mux, &ResurrectScope::AllRepos)
+                .unwrap()
+                .candidates
+                .len()
+        };
+        assert_eq!(candidates(), 1);
+
+        let mut state = store.list_all_agents().unwrap().remove(0);
+        state.session_name = Some("workmux-chat".to_string());
+        store.upsert_agent(&state).unwrap();
+
+        assert_eq!(candidates(), 0);
     }
 
     #[test]

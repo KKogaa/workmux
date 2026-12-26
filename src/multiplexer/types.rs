@@ -304,6 +304,12 @@ pub struct LivePaneInfo {
     pub window_index: Option<u32>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatPane {
+    pub pane_id: String,
+    pub session_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OrchestratorRef {
     pub id: String,

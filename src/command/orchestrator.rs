@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::command::chat::is_chat_window;
 use crate::command::orchestrator_lifecycle;
 use crate::config::{Config, OrchestratorConfig, OrchestratorHarnessConfig};
 use crate::multiplexer::{
@@ -116,6 +117,7 @@ pub fn running_orchestrators(
             current_session.is_none_or(|session| info.session.as_deref() == Some(session))
         })
         .filter(|(_, info)| !is_shell_command(info.current_command.as_deref()))
+        .filter(|(_, info)| !is_chat_window(info.session.as_deref(), info.window.as_deref()))
         .collect();
     panes.sort_by_key(|(pane_id, _)| (pane_number(pane_id), pane_id.as_str()));
 
@@ -1368,6 +1370,16 @@ mod tests {
 
     fn window_names(running: &[RunningOrchestrator]) -> Vec<&str> {
         running.iter().map(|o| o.window_name.as_str()).collect()
+    }
+
+    #[test]
+    fn the_chat_is_not_counted_but_orchestrators_beside_it_are() {
+        let live = panes(&[
+            ("%1", "workmux-chat", "chat", "claude"),
+            ("%2", "workmux-chat", "chat-2", "claude"),
+        ]);
+        let found = running_orchestrators(&live, "chat", None);
+        assert_eq!(window_names(&found), ["chat-2"]);
     }
 
     fn focus(pane_id: &str, window_name: &str, others: &[&str]) -> OrchestratorDecision {

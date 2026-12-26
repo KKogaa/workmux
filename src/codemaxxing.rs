@@ -122,7 +122,7 @@ pub fn enabled_for_pane(mux: &dyn Multiplexer, pane_id: &str, cwd: &Path) -> boo
 }
 
 fn pane_gate(mux: &dyn Multiplexer, pane_id: &str, dir_enabled: impl FnOnce() -> bool) -> bool {
-    if mux.name() != "tmux" {
+    if mux.name() != "tmux" || mux.pane_is_chat(pane_id) {
         return false;
     }
     let own_orchestrator = mux.pane_orchestrator_id(pane_id);
@@ -458,6 +458,14 @@ mod tests {
             denial(broken),
             "workmux deny: invalid-config: deny rule 'x' has no pattern"
         );
+    }
+
+    #[test]
+    fn pane_gate_never_approves_for_the_chat() {
+        let mux = owned_mux();
+        assert!(pane_gate(&mux, "%1", || true));
+        mux.set_pane_chat("%1", None).unwrap();
+        assert!(!pane_gate(&mux, "%1", || true));
     }
 
     #[test]
