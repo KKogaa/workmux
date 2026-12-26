@@ -222,6 +222,9 @@ fn apply_status_update(
     prompt: Option<&str>,
     hook: Option<&HookInput>,
 ) -> Result<()> {
+    if ignores_status_update(cmd, hook) {
+        return Ok(());
+    }
     let change = match cmd {
         SetWindowStatusCommand::Working => Some(AgentStatus::Working),
         SetWindowStatusCommand::Waiting => Some(AgentStatus::Waiting),
@@ -505,6 +508,18 @@ pub(crate) struct HookInput {
         deserialize_with = "lenient_string"
     )]
     last_assistant_message: Option<String>,
+    #[serde(
+        default,
+        rename = "conversationId",
+        deserialize_with = "lenient_string"
+    )]
+    conversation_id: Option<String>,
+    #[serde(
+        default,
+        rename = "rootConversationId",
+        deserialize_with = "lenient_string"
+    )]
+    root_conversation_id: Option<String>,
     /// Sent by Antigravity on Stop hooks (`false` while non-daemon background
     /// tasks or subagents are still running).
     #[serde(default, rename = "fullyIdle")]
@@ -601,6 +616,20 @@ impl HookInput {
             .as_deref()
             .filter(|value| !value.is_empty())
             .map(Path::new)
+    }
+
+    fn is_agy_subagent(&self) -> bool {
+        let Some(conversation) = self.conversation_id.as_deref().filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        let Some(root) = self
+            .root_conversation_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+        else {
+            return false;
+        };
+        conversation != root
     }
 
     /// Whether the Stop hook payload reports active non-daemon background work
@@ -959,8 +988,15 @@ fn register_via_rpc() -> Result<()> {
     run_status_via_rpc("register", prompt)
 }
 
+fn ignores_status_update(cmd: &SetWindowStatusCommand, hook: Option<&HookInput>) -> bool {
+    matches!(cmd, SetWindowStatusCommand::Done) && hook.is_some_and(HookInput::is_agy_subagent)
+}
+
 fn run_via_rpc(cmd: SetWindowStatusCommand) -> Result<()> {
     let hook = read_hook_input();
+    if ignores_status_update(&cmd, hook.as_ref()) {
+        return Ok(());
+    }
     let status = match cmd {
         SetWindowStatusCommand::Working => "working",
         SetWindowStatusCommand::Waiting => "waiting",
@@ -1763,6 +1799,8 @@ mod tests {
             agent_id: None,
             subagent_type: None,
             initial_prompt: None,
+            conversation_id: None,
+            root_conversation_id: None,
             fully_idle: None,
             termination_reason: None,
             background_tasks: None,
@@ -1795,6 +1833,8 @@ mod tests {
             agent_id: None,
             subagent_type: None,
             initial_prompt: None,
+            conversation_id: None,
+            root_conversation_id: None,
             fully_idle: None,
             termination_reason: None,
             background_tasks: None,
@@ -1909,5 +1949,109 @@ mod tests {
         assert!(!cron_only.has_background_work());
 
         assert!(!hook(serde_json::json!({})).has_background_work());
+    }
+
+    #[test]
+    fn agy_subagent_stop_is_ignored_regardless_of_idle_state() {
+        let sub_idle = hook(serde_json::json!({
+            "conversationId": "sub-1",
+            "rootConversationId": "root-1",
+            "fullyIdle": true,
+            "terminationReason": "NO_TOOL_CALL"
+        }));
+        let sub_busy = hook(serde_json::json!({
+            "conversationId": "sub-1",
+            "rootConversationId": "root-1",
+            "fullyIdle": false,
+            "terminationReason": "NO_TOOL_CALL"
+        }));
+        assert!(ignores_status_update(
+            &SetWindowStatusCommand::Done,
+            Some(&sub_idle)
+        ));
+        assert!(ignores_status_update(
+            &SetWindowStatusCommand::Done,
+            Some(&sub_busy)
+        ));
+        assert!(!ignores_status_update(
+            &SetWindowStatusCommand::Working,
+            Some(&sub_idle)
+        ));
+        assert!(!ignores_status_update(
+            &SetWindowStatusCommand::Waiting,
+            Some(&sub_idle)
+        ));
+        assert!(!ignores_status_update(
+            &SetWindowStatusCommand::Clear,
+            Some(&sub_idle)
+        ));
+
+        let root_busy = hook(serde_json::json!({
+            "conversationId": "root-1",
+            "rootConversationId": "root-1",
+            "fullyIdle": false,
+            "terminationReason": "NO_TOOL_CALL"
+        }));
+        let root_idle = hook(serde_json::json!({
+            "conversationId": "root-1",
+            "rootConversationId": "root-1",
+            "fullyIdle": true,
+            "terminationReason": "NO_TOOL_CALL"
+        }));
+        assert!(!ignores_status_update(
+            &SetWindowStatusCommand::Done,
+            Some(&root_busy)
+        ));
+        assert!(root_busy.has_background_work());
+        assert!(!ignores_status_update(
+            &SetWindowStatusCommand::Done,
+            Some(&root_idle)
+        ));
+        assert!(!root_idle.has_background_work());
+
+        for payload in [
+            serde_json::json!({"conversationId": "sub-1"}),
+            serde_json::json!({"rootConversationId": "root-1"}),
+            serde_json::json!({"conversationId": "", "rootConversationId": "root-1"}),
+            serde_json::json!({"conversationId": "sub-1", "rootConversationId": ""}),
+            serde_json::json!({"conversationId": 1, "rootConversationId": 2}),
+            serde_json::json!({"session_id": "s1", "background_tasks": [{"status": "running"}]}),
+        ] {
+            let parsed = hook(payload);
+            assert!(!ignores_status_update(
+                &SetWindowStatusCommand::Done,
+                Some(&parsed)
+            ));
+        }
+        assert!(!ignores_status_update(&SetWindowStatusCommand::Done, None));
+    }
+
+    #[test]
+    fn apply_status_update_skips_turn_end_and_failover_for_agy_subagent_stop() {
+        spawned_turn_ends();
+        spawned_failovers();
+        let mux = crate::workflow::create::tests::TestMux::default();
+        let mut config = Config::default();
+        config.on_turn_end.command = Some("finish --hook".to_string());
+        let sub_stop = hook(serde_json::json!({
+            "conversationId": "sub-1",
+            "rootConversationId": "root-1",
+            "fullyIdle": true,
+            "terminationReason": "NO_TOOL_CALL"
+        }));
+
+        apply_status_update(
+            &SetWindowStatusCommand::Done,
+            &config,
+            &mux,
+            "%1",
+            None,
+            None,
+            Some(&sub_stop),
+        )
+        .unwrap();
+
+        assert!(spawned_turn_ends().is_empty());
+        assert!(spawned_failovers().is_empty());
     }
 }
