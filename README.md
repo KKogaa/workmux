@@ -2795,6 +2795,11 @@ workmux turn-end status --json   # {"command":"...","enabled":true}
 Turn it off by setting `enabled: false` (or removing `on_turn_end` / `command`)
 in `~/.config/workmux/config.yaml`.
 
+> [!NOTE]
+> The deny list is a guard rail, not a sandbox: a determined shell command can
+> get past string patterns. Keep production credentials out of the agent's
+> environment and keep Claude's own settings `deny` rules.
+
 ### Usage limit detection
 
 A finished turn whose last lines are a harness limit message is marked `check`.
@@ -2809,11 +2814,6 @@ limits:
   enabled: true
   patterns: ['(?i)usage limit reached']
 ```
-
-> [!NOTE]
-> The deny list is a guard rail, not a sandbox: a determined shell command can
-> get past string patterns. Keep production credentials out of the agent's
-> environment and keep Claude's own settings `deny` rules.
 
 ### Enabling globally
 

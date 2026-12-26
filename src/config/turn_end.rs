@@ -142,7 +142,7 @@ impl TurnEndConfig {
 /// What a harness puts before its own limit message. Quotes, backticks, list
 /// markers and ordinary words are left out, so prose that mentions a limit
 /// does not match.
-const LIMIT_PREFIX: &str = r"(?i)^[⎿■▪✕✖✗✘×⚠!●⏺✦│┃\[\s\x{fe0f}]*(?:(?:(?:api|stream) )?error:.*?|(?:http )?(?:status )?429:? |resource[_ ]exhausted(?: \(code 429\))?:? )?";
+const LIMIT_PREFIX: &str = r"(?i)^[⎿■▪✕✖✗✘×⚠!●⏺✦ℹ⚡│┃\[\s\x{fe0f}]*(?:(?:(?:api|stream) |\w+)?error:.*?|(?:http )?(?:status )?(?:402|429):? |resource[_ ]exhausted(?: \(code 429\))?:? )?";
 
 /// Punctuation or the line end, for phrases that also open ordinary sentences.
 const LIMIT_END: &str = r#"(?:$|\s*[.,:;!·∙|()\[\]{}—–-]|"[,}\]]| for\b)"#;
@@ -151,11 +151,15 @@ const LIMIT_END: &str = r#"(?:$|\s*[.,:;!·∙|()\[\]{}—–-]|"[,}\]]| for\b)"
 const DEFAULT_LIMIT_OPENINGS: &[&str] = &[
     r"usage limit reached for",
     r"rate limit reached for requests?",
-    r"you(?:(?:'|’)ve| have)? (?:hit|reached|exceeded|exhausted) your (?:[\w-]+ ){0,3}(?:limit|quota|allowance)",
-    r"(?:you(?:(?:'|’)re| are) )?out of (?:extra )?usage",
+    r"you(?:(?:'|’)ve| have)? (?:hit|reached|exceeded|exhausted) your (?:[\w.-]+ ){0,3}(?:limit|quota|allowance)",
+    r"exceeded retry limit, last status: 429",
+    r"(?:unexpected status|request failed:) 429 too many requests",
+    r"you have exhausted your capacity on this model",
+    r"(?:baseline )?model quota (?:limit )?(?:reached|exceeded)",
 ];
 
 const DEFAULT_LIMIT_PHRASES: &[&str] = &[
+    r"(?:you(?:(?:'|’)re| are) )?out of (?:extra )?usage",
     r"too many requests",
     r"HTTP\s*429",
     r"(?:(?:your|the|individual|daily|monthly|api) ){0,2}quota (?:limit )?(?:(?:is|was|has been) )?(?:exceeded|exhausted|reached)",

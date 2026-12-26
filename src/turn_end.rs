@@ -419,6 +419,7 @@ mod tests {
             "Rate limit exceeded handling was added to the client.",
             "HTTP 429 responses are now retried.",
             "The API can answer RESOURCE_EXHAUSTED when busy.",
+            "Out of usage data, the panel shows a dash.",
         ];
 
         for message in messages {
@@ -442,6 +443,17 @@ mod tests {
             "stream error: exceeded retry limit, last status: 429 Too Many Requests",
             "Quota exceeded for quota metric 'requests' and limit 'per minute'",
             "429 Too Many Requests",
+            r#"■ exceeded retry limit, last status: 429 Too Many Requests"#,
+            r#"■ unexpected status 429 Too Many Requests: {"error":{}}"#,
+            r#"Request failed: 429 Too Many Requests"#,
+            r#"AI_APICallError: Too Many Requests"#,
+            r#"APIError: Rate limit exceeded"#,
+            r#"You have exhausted your capacity on this model. Your quota will reset after 8h."#,
+            r#"⚡ You have reached your daily gemini-2.5-pro quota limit."#,
+            r#"ℹ You have reached your daily quota limit."#,
+            r#"⚠ Model quota limit exceeded."#,
+            r#"⚠ Baseline model quota reached"#,
+            r#"402 You have exceeded your monthly quota."#,
         ];
 
         for line in lines {
