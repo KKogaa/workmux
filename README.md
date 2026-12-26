@@ -1926,6 +1926,10 @@ orchestrator whose pane is gone is marked `ended`, and agents started without on
 are grouped under **No orchestrator**. In the Agents tab, `v` opens the selected
 agent's tree here. Open the dashboard on it with `workmux dashboard --tab graph`.
 
+Ended agents stay as dimmed rows: under a running orchestrator for as long as the
+run ledger holds them, elsewhere for 24 hours. `f` hides or shows them, and the
+dashboard remembers the choice.
+
 | Key       | Action                                |
 | --------- | ------------------------------------- |
 | `j`/`k`   | Navigate up/down                      |
@@ -1933,6 +1937,8 @@ agent's tree here. Open the dashboard on it with `workmux dashboard --tab graph`
 | `H`/`L`   | Fold or unfold every tree             |
 | `Enter`   | Open the agent in the Agents tab      |
 | `v`       | Show only the selected tree           |
+| `f`       | Show or hide ended agents             |
+| `r`       | Read the run ledger again             |
 | `Esc`     | Show all trees again                  |
 
 #### Chat tab

@@ -159,6 +159,9 @@ pub struct GlobalSettings {
     pub last_pane_id: Option<String>,
 
     #[serde(default)]
+    pub graph_show_ended: Option<bool>,
+
+    #[serde(default)]
     pub worktree_sort_mode: Option<String>,
 
     #[serde(default)]

@@ -6,7 +6,9 @@ use unicode_width::UnicodeWidthStr;
 use crate::command::dashboard::app::{App, DashboardTab, GraphCommand};
 use crate::command::dashboard::graph::NodeId;
 use crate::command::dashboard::grouping::OrchestratorWindow;
+use crate::command::dashboard::row_meta::CachedRunsIndex;
 use crate::command::dashboard::ui::render_dashboard;
+use crate::costs::RunRecord;
 use crate::multiplexer::{AgentPane, AgentStatus, OrchestratorRef};
 use crate::workflow::create::tests::TestMux;
 
@@ -62,6 +64,9 @@ fn empty_app() -> App {
     app.orchestrator_candidates.clear();
     app.orchestrator_windows.clear();
     app.git_statuses.clear();
+    app.runs_cache = CachedRunsIndex::fake(&[], None);
+    app.graph.hide_ended = false;
+    app.graph.save_show_ended = None;
     app.apply_filters();
     app.active_tab = DashboardTab::Graph;
     app
@@ -207,7 +212,18 @@ fn loading_and_empty_say_so() {
     assert!(
         draw(&mut app, 80, 24)
             .join("\n")
-            .contains("No agents are running.")
+            .contains("No agents are running and none ended in the last 24 hours.")
+    );
+    app.graph.hide_ended = true;
+    let lines = draw(&mut app, 80, 24);
+    assert!(
+        lines
+            .join("\n")
+            .contains("No agents are running. f shows ended ones.")
+    );
+    assert_eq!(
+        lines[23].trim_start().split("  ").next(),
+        Some("f Finished: off")
     );
     app.graph.tree = None;
     assert!(
@@ -335,4 +351,123 @@ fn enter_on_an_ended_orchestrator_says_there_is_nothing_to_open() {
     assert_eq!(app.active_tab, DashboardTab::Graph);
     let (message, _) = app.status_message.unwrap();
     assert_eq!(message, "mobile-orch ended. Nothing to open.");
+}
+
+const HOUR: u64 = 3600;
+
+fn record(id: &str, handle: &str, spawner: &str, ago: u64) -> RunRecord {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "project": "webapp",
+        "worktree_path": format!("/worktrees/{handle}"),
+        "branch": format!("feat/{handle}"),
+        "handle": handle,
+        "agent": "developer",
+        "model": "sonnet/medium",
+        "started_at": now() - ago - HOUR - 12 * 60,
+        "ended_at": now() - ago,
+        "last_status": "done",
+        "title": format!("Finish {handle}"),
+        "spawned_by": { "id": spawner, "name": "webapp-orch" },
+    }))
+    .unwrap()
+}
+
+fn with_history(records: &[RunRecord], error: Option<&str>) -> App {
+    let mut app = graph_app();
+    app.runs_cache = CachedRunsIndex::fake(records, error);
+    app.apply_filters();
+    app
+}
+
+fn ended_app() -> App {
+    with_history(&[record("r1", "split-config", "@1", 5 * HOUR)], None)
+}
+
+#[test]
+fn an_ended_agent_is_a_row_with_its_details_and_nothing_to_open() {
+    let mut app = ended_app();
+    app.graph.selected = Some(NodeId::Run("r1".to_string()));
+    let lines = draw(&mut app, 80, 24);
+    let row = line(&lines, "└─ split-config");
+    assert!(
+        row.contains("ended developer   5h  Finish split-config"),
+        "{row}"
+    );
+    for text in [
+        "ended 5h ago · last status done",
+        "Task  Finish split-config",
+        "developer · sonnet/medium · webapp · feat/split-config",
+        "Spawned by webapp-orch · ran 1h 12m",
+    ] {
+        line(&lines, text);
+    }
+    assert!(
+        lines[23].contains("v This tree │ f Finished: on"),
+        "{}",
+        lines[23]
+    );
+
+    app.graph_command(GraphCommand::Open);
+    let (message, _) = app.status_message.take().unwrap();
+    assert_eq!(message, "split-config ended 5h ago. Nothing to open.");
+
+    app.graph.selected = Some(NodeId::Orchestrator("@1".to_string()));
+    line(&draw(&mut app, 80, 24), "Spawned 2 running, 1 ended");
+    app.graph_command(GraphCommand::Fold);
+    line(&draw(&mut app, 80, 24), "webapp-orch +3");
+}
+
+#[test]
+fn f_hides_ended_agents_and_moves_the_selection_beside_the_gone_row() {
+    let mut app = ended_app();
+    app.graph.selected = Some(NodeId::Run("r1".to_string()));
+
+    app.graph_command(GraphCommand::ToggleFinished);
+    let lines = draw(&mut app, 80, 24);
+    assert!(!lines.join("\n").contains("split-config"));
+    assert!(lines[23].contains("f Finished: off"));
+    assert!(matches!(app.graph.selected, Some(NodeId::Agent(_))));
+
+    app.graph_command(GraphCommand::ToggleFinished);
+    line(&draw(&mut app, 80, 24), "split-config");
+}
+
+#[test]
+fn a_selected_agent_stays_selected_when_its_run_ends() {
+    let mut open = record("r2", "design", "@1", 0);
+    open.ended_at = None;
+    open.worktree_path = "/repo/design".into();
+    let mut app = with_history(std::slice::from_ref(&open), None);
+    let pane = "%2";
+    let path = app
+        .all_agents
+        .iter()
+        .find(|agent| agent.pane_id == pane)
+        .unwrap()
+        .path
+        .clone();
+    open.worktree_path = path;
+    app.runs_cache = CachedRunsIndex::fake(std::slice::from_ref(&open), None);
+    app.apply_filters();
+    app.graph.selected = Some(NodeId::Agent(pane.to_string()));
+
+    open.ended_at = Some(now());
+    app.runs_cache = CachedRunsIndex::fake(&[open], None);
+    app.all_agents.retain(|agent| agent.pane_id != pane);
+    app.apply_filters();
+
+    assert_eq!(app.graph.selected, Some(NodeId::Run("r2".to_string())));
+}
+
+#[test]
+fn an_unreadable_ledger_keeps_the_running_agents_and_offers_a_retry() {
+    let mut app = with_history(&[], Some("permission denied"));
+    let lines = draw(&mut app, 80, 24);
+    line(&lines, "├─ design");
+    line(
+        &lines,
+        "Ended agents not shown: cannot read runs.jsonl (permission denied). r retries",
+    );
+    assert!(lines[23].trim_start().starts_with("r Retry │ j/k Move"));
 }

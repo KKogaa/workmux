@@ -2435,6 +2435,7 @@ mod tests {
             sort_mode: "priority".to_string(),
             preview_size: Some(30),
             last_pane_id: Some("%5".to_string()),
+            graph_show_ended: Some(false),
             worktree_sort_mode: Some("age".to_string()),
             last_done_cycle: None,
             sidebar_layout: None,

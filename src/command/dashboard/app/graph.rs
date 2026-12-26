@@ -1,9 +1,10 @@
 use std::collections::HashSet;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::multiplexer::AgentPane;
+use crate::util::format_compact_age;
 
-use super::super::graph::{self, NodeId, RootKind, Row, Tree, first_task, keep_selection};
+use super::super::graph::{self, Child, NodeId, RootKind, Row, Tree, first_task, keep_selection};
 use super::super::ui::clean_pane_title;
 use super::{App, DashboardTab};
 
@@ -22,6 +23,8 @@ pub enum GraphCommand {
     Open,
     ToggleTree,
     ShowAll,
+    ToggleFinished,
+    Retry,
 }
 
 #[derive(Debug, Default)]
@@ -30,6 +33,8 @@ pub struct GraphState {
     pub selected: Option<NodeId>,
     pub folded: HashSet<NodeId>,
     pub only: Option<NodeId>,
+    pub hide_ended: bool,
+    pub save_show_ended: Option<fn(bool)>,
     pub offset: usize,
     pub page: usize,
 }
@@ -80,10 +85,17 @@ impl GraphState {
         {
             self.only = None;
         }
+        let ended_row = self
+            .tree
+            .as_ref()
+            .zip(self.selected.as_ref())
+            .and_then(|(old, selected)| tree.ended_row_for(old, selected));
         self.tree = Some(tree);
         let after = self.ids(&self.rows());
         self.selected = match &self.selected {
-            Some(selected) => keep_selection(&before, selected, &after),
+            Some(selected) => ended_row
+                .filter(|ended| !after.contains(selected) && after.contains(ended))
+                .or_else(|| keep_selection(&before, selected, &after)),
             None => after.first().cloned(),
         };
         if let (Some(was_at), Some(now_at)) = (was_at, self.selected_index()) {
@@ -112,7 +124,7 @@ impl GraphState {
     fn selected_node(&self) -> Option<(NodeId, usize, bool)> {
         let row = self.selected_row()?;
         let root = &self.tree.as_ref()?.roots[row.root];
-        Some((root.id.clone(), root.children.len(), row.child.is_some()))
+        Some((root.id.clone(), root.child_count(), row.child.is_some()))
     }
 
     fn fold(&mut self) {
@@ -140,7 +152,7 @@ impl GraphState {
         let Some(tree) = &self.tree else {
             return;
         };
-        let parents = tree.roots.iter().filter(|root| !root.children.is_empty());
+        let parents = tree.roots.iter().filter(|root| root.child_count() > 0);
         self.folded.extend(parents.map(|root| root.id.clone()));
         self.selected = root;
     }
@@ -176,7 +188,7 @@ impl GraphState {
 
 impl App {
     pub(super) fn rebuild_graph(&mut self) {
-        let tree = graph::build(
+        let mut tree = graph::build(
             self.all_agents.clone(),
             &self.orchestrator_candidates,
             &self.orchestrator_windows,
@@ -191,7 +203,29 @@ impl App {
                     || self.launch_session.as_deref() == Some(window.session.as_str())
             },
         );
+        let runs = self.runs_cache.index();
+        tree.set_open_runs(|agent| runs.open_run(&agent.path).map(str::to_string));
+        if !self.graph.hide_ended {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            tree.add_ended(self.runs_cache.history(), &self.orchestrator_windows, now);
+        }
         self.graph.replace(tree);
+    }
+
+    pub fn ledger_error(&self) -> Option<&str> {
+        self.runs_cache.error()
+    }
+
+    fn retry_ledger(&mut self) {
+        if self.ledger_error().is_none() {
+            return;
+        }
+        self.runs_cache.invalidate();
+        self.refresh_row_meta();
+        self.rebuild_graph();
     }
 
     pub fn orchestrator_codemaxxing(&self, window_id: &str) -> bool {
@@ -228,6 +262,14 @@ impl App {
             GraphCommand::ToggleTree => graph.toggle_tree(),
             GraphCommand::ShowAll => graph.only = None,
             GraphCommand::Open => self.open_from_graph(),
+            GraphCommand::ToggleFinished => {
+                graph.hide_ended = !graph.hide_ended;
+                if let Some(save) = graph.save_show_ended {
+                    save(!graph.hide_ended);
+                }
+                self.rebuild_graph();
+            }
+            GraphCommand::Retry => self.retry_ledger(),
         }
     }
 
@@ -241,11 +283,23 @@ impl App {
             return;
         }
         let Some(pane_id) = tree.agent(row).map(|agent| agent.pane_id.clone()) else {
-            let state = match root.kind {
-                RootKind::Ended => "ended",
-                _ => "is not reporting yet",
+            let (name, ended_at) = match row.child.map(|child| root.child(child)) {
+                Some(Child::Ended(run)) => (&run.name, Some(run.ended_at)),
+                _ => (&root.name, root.ended_at),
             };
-            let message = format!("{} {state}. Nothing to open.", root.name);
+            let state = match (ended_at, root.kind) {
+                (Some(ended_at), _) => {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    let age = format_compact_age(now.saturating_sub(ended_at));
+                    format!("ended {age} ago")
+                }
+                (None, RootKind::Ended) => "ended".to_string(),
+                _ => "is not reporting yet".to_string(),
+            };
+            let message = format!("{name} {state}. Nothing to open.");
             self.status_message = Some((message, Instant::now()));
             return;
         };

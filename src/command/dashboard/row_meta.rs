@@ -10,6 +10,8 @@ use crate::costs::parse::{
 use crate::multiplexer::AgentPane;
 use crate::state::OrchestratorStateMeta;
 
+use super::run_history::RunHistory;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Origin {
     Foreman {
@@ -164,7 +166,7 @@ pub struct RunsIndex {
     by_worktree: HashMap<PathBuf, (u64, RunRoleModel)>,
     by_repo_handle: HashMap<(PathBuf, String), (u64, RunRoleModel)>,
     by_handle: HashMap<String, (u64, RunRoleModel)>,
-    open_started: HashMap<PathBuf, u64>,
+    open_runs: HashMap<PathBuf, (u64, String)>,
 }
 
 pub type RunRoleModel = (Option<String>, Option<String>, Option<String>);
@@ -174,11 +176,13 @@ impl RunsIndex {
         let mut index = Self::default();
         for record in records {
             if record.ended_at.is_none() {
-                let started = index
-                    .open_started
+                let open = index
+                    .open_runs
                     .entry(canonical_or_raw(&record.worktree_path))
                     .or_default();
-                *started = (*started).max(record.started_at);
+                if record.started_at >= open.0 {
+                    *open = (record.started_at, record.id.clone());
+                }
             }
             let role = non_empty(record.agent.as_deref());
             let model = normalize_model_value(record.model.as_deref());
@@ -206,7 +210,12 @@ impl RunsIndex {
 
     pub fn started_at(&self, worktree_path: &Path) -> Option<u64> {
         let key = canonical_or_raw(worktree_path);
-        self.open_started.get(&key).copied()
+        self.open_runs.get(&key).map(|(started, _)| *started)
+    }
+
+    pub fn open_run(&self, worktree_path: &Path) -> Option<&str> {
+        let key = canonical_or_raw(worktree_path);
+        self.open_runs.get(&key).map(|(_, id)| id.as_str())
     }
 
     pub fn lookup(
@@ -253,25 +262,73 @@ fn canonical_or_raw(path: &Path) -> PathBuf {
 
 #[derive(Debug, Default)]
 pub struct CachedRunsIndex {
-    stamp: Option<(u64, Option<SystemTime>)>,
+    stamp: Option<Option<(u64, Option<SystemTime>)>>,
     index: RunsIndex,
+    history: RunHistory,
+    error: Option<String>,
+    #[cfg(test)]
+    pinned: bool,
 }
 
 impl CachedRunsIndex {
     pub fn refresh(&mut self, store: &crate::costs::RunLedger) -> &RunsIndex {
+        #[cfg(test)]
+        if self.pinned {
+            return &self.index;
+        }
         let path = store.runs_path();
-        let next_stamp = std::fs::metadata(&path)
-            .ok()
-            .map(|meta| (meta.len(), meta.modified().ok()));
+        let next_stamp = Some(
+            std::fs::metadata(&path)
+                .ok()
+                .map(|meta| (meta.len(), meta.modified().ok())),
+        );
         if next_stamp != self.stamp {
             self.stamp = next_stamp;
-            self.index = match store.load() {
-                Ok(records) => RunsIndex::from_records(&records),
-                Err(_) => RunsIndex::default(),
+            let (records, error) = match store.load() {
+                Ok(records) => (records, None),
+                Err(error) => (Vec::new(), Some(load_reason(&error))),
             };
+            self.index = RunsIndex::from_records(&records);
+            self.history = RunHistory::from_records(&records);
+            self.error = error;
         }
         &self.index
     }
+
+    pub fn index(&self) -> &RunsIndex {
+        &self.index
+    }
+
+    pub fn history(&self) -> &RunHistory {
+        &self.history
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn invalidate(&mut self) {
+        self.stamp = None;
+    }
+
+    #[cfg(test)]
+    pub fn fake(records: &[RunRecord], error: Option<&str>) -> Self {
+        Self {
+            stamp: None,
+            index: RunsIndex::from_records(records),
+            history: RunHistory::from_records(records),
+            error: error.map(str::to_string),
+            pinned: true,
+        }
+    }
+}
+
+fn load_reason(error: &anyhow::Error) -> String {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .map(|cause| cause.kind().to_string())
+        .unwrap_or_else(|| error.root_cause().to_string())
 }
 
 pub struct RoleModelInputs<'a> {
@@ -518,6 +575,39 @@ mod tests {
             index.resolve_orchestrator("%99", "orchestrator", None, "orchestrator"),
             Origin::Manual
         );
+    }
+
+    #[test]
+    fn the_newest_open_run_of_a_worktree_is_the_running_one() {
+        let mut ended = run_record("/wt/a", None, None, None, 30);
+        ended.ended_at = Some(40);
+        let index = RunsIndex::from_records(&[
+            run_record("/wt/a", None, None, None, 20),
+            run_record("/wt/a", None, None, None, 10),
+            ended,
+        ]);
+
+        assert_eq!(index.started_at(Path::new("/wt/a")), Some(20));
+        assert_eq!(index.open_run(Path::new("/wt/a")), Some("r-20"));
+        assert_eq!(index.started_at(Path::new("/wt/b")), None);
+    }
+
+    #[test]
+    fn a_ledger_that_cannot_be_read_is_an_error_until_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::costs::RunLedger::at(dir.path().to_path_buf());
+        let mut cache = CachedRunsIndex::default();
+        cache.refresh(&store);
+        assert_eq!(cache.error(), None);
+
+        std::fs::create_dir(store.runs_path()).unwrap();
+        cache.refresh(&store);
+        assert!(cache.error().is_some());
+
+        std::fs::remove_dir(store.runs_path()).unwrap();
+        cache.invalidate();
+        cache.refresh(&store);
+        assert_eq!(cache.error(), None);
     }
 
     #[test]
