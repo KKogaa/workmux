@@ -289,6 +289,11 @@ fn pinned(count: usize, room: usize, selected: Option<usize>, pins: &[usize]) ->
         .collect();
     let start = consecutive.first().copied().unwrap_or_default();
     let shown: BTreeSet<usize> = consecutive.iter().chain(pins).copied().collect();
+    counted(count, shown, start)
+}
+
+/// The `shown` agents, with the hidden ones before `start` and after it counted.
+fn counted(count: usize, shown: BTreeSet<usize>, start: usize) -> Vec<Place> {
     let hidden = (0..count).filter(|agent| !shown.contains(agent));
     let (earlier, later): (Vec<usize>, Vec<usize>) = hidden.partition(|agent| *agent < start);
     let earlier = (!earlier.is_empty()).then_some(Place::Earlier(earlier.len()));
@@ -315,6 +320,12 @@ pub(super) fn places(
         .rev()
         .map(|size| pinned(count, size, selected, pins))
         .find(|places| places.len() <= room)
+        // No space for consecutive ones too: the pins and the selected agent alone.
+        .or_else(|| {
+            let shown: BTreeSet<usize> = pins.iter().copied().chain(selected).collect();
+            let start = shown.first().copied().unwrap_or_default();
+            Some(counted(count, shown, start)).filter(|places| places.len() <= room)
+        })
         .unwrap_or_else(|| window(count, room, selected))
 }
 
@@ -375,6 +386,11 @@ mod tests {
         let older = places(16, 14, Some(3), &[1, 13]);
         assert!(older.contains(&Agent(13)) && older.contains(&Agent(1)));
         assert!(matches!(older.last(), Some(Later(_))));
+        // Nearly as many as places: no consecutive agents beside them.
+        let eight: Vec<usize> = (0..8).collect();
+        let full = places(16, 10, None, &eight);
+        assert_eq!(full.len(), 9);
+        assert!(eight.iter().all(|agent| full.contains(&Agent(*agent))));
         // More of them than places: the plain window.
         let all: Vec<usize> = (0..16).collect();
         assert_eq!(places(16, 10, None, &all), window(16, 10, None));

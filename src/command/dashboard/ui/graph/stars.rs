@@ -675,10 +675,12 @@ impl RingAgent {
         }
         let mut style = Style::default().fg(self.color);
         if self.selected {
-            if self.grey {
-                style = style.add_modifier(Modifier::DIM);
-            }
-            return (3, Edge::solid(style, true));
+            let dim = if self.grey {
+                Modifier::DIM
+            } else {
+                Modifier::empty()
+            };
+            return (3, Edge::solid(style.add_modifier(dim), true));
         }
         if self.grey {
             let dimmed = Style::default().fg(app.palette.dimmed);
@@ -883,15 +885,7 @@ impl Star {
         let border = Style::default().fg(app.palette.border);
         let center = dot(self.hub);
         let count = self.nodes.len();
-        let mut radius = match count {
-            0..4 => 3.2,
-            4 | 5 => 3.7,
-            6..=10 => 4.2,
-            _ => 5.0,
-        };
-        if self.focus && self.radii.1 >= 8 {
-            radius += 1.2;
-        }
+        let radius = hub_radius(count, self.focus, self.radii.1);
         let color = if self.faded {
             app.palette.border
         } else {
@@ -1123,6 +1117,18 @@ impl Star {
 
 /// Cuts a name to `width` cells, keeping its last word when enough is left
 /// before it.
+/// The hub's size in dots, by the nodes on its ring.
+fn hub_radius(nodes: usize, focus: bool, ry: u16) -> f64 {
+    let radius = match nodes {
+        0..4 => 3.2,
+        4 | 5 => 3.7,
+        6..=10 => 4.2,
+        _ => 5.0,
+    };
+    let grown = if focus && ry >= 8 { 1.2 } else { 0.0 };
+    radius + grown
+}
+
 fn cut_name(name: &str, width: usize) -> String {
     if name.width() <= width {
         return name.to_string();
@@ -1293,6 +1299,26 @@ mod tests {
         assert_eq!(cut_name("feat-204-invoice-pdf-totals", 13), "feat-204-inv…");
         assert_eq!(cut_name("averyveryverylongname", 10), "averyvery…");
         assert_eq!(cut_name("a-name-ending-in-dash-", 12), "a-name-endi…");
+    }
+
+    #[test]
+    fn the_hub_grows_with_its_ring_and_in_the_v_view() {
+        let sizes = [3, 4, 5, 6, 10, 11].map(|nodes| hub_radius(nodes, false, 9));
+        assert_eq!(sizes, [3.2, 3.7, 3.7, 4.2, 4.2, 5.0]);
+        assert_eq!(hub_radius(11, true, 8), 6.2);
+        assert_eq!(hub_radius(11, true, 7), 5.0);
+    }
+
+    #[test]
+    fn a_hollow_disc_is_a_ring_two_dots_thick() {
+        let lit = |hollow| {
+            let mut braille = Braille::new(Rect::new(0, 0, 20, 10));
+            braille.disc((20.0, 20.0), 5.0, hollow, Style::default());
+            let cells = braille.cells.values();
+            cells.map(|(bits, _)| bits.count_ones()).sum::<u32>()
+        };
+        // 81 dots lie within 5 of the center, 37 closer than 5 - 1.7.
+        assert_eq!((lit(false), lit(true)), (81, 44));
     }
 
     #[test]

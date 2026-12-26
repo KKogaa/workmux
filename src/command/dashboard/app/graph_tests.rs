@@ -980,12 +980,21 @@ fn the_v_view_of_a_team_of_seven_keeps_every_name_whole() {
 
 /// The color and dimness of the cell `skip` columns into `text`.
 fn style_at(app: &mut App, text: &str, skip: usize) -> (ratatui::style::Color, bool) {
-    let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
-    app.terminal_area = Rect::new(0, 0, 140, 40);
+    style_in(app, (140, 40), text, skip)
+}
+
+fn style_in(
+    app: &mut App,
+    (width, height): (u16, u16),
+    text: &str,
+    skip: usize,
+) -> (ratatui::style::Color, bool) {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    app.terminal_area = Rect::new(0, 0, width, height);
     terminal.draw(|f| render_dashboard(f, app)).unwrap();
     let buffer = terminal.backend().buffer();
-    let row = |y| -> String { (0..140).map(|x| buffer[(x, y)].symbol()).collect() };
-    let (at, y) = (0..40)
+    let row = |y| -> String { (0..width).map(|x| buffer[(x, y)].symbol()).collect() };
+    let (at, y) = (0..height)
         .find_map(|y| row(y).find(text).map(|at| (row(y)[..at].width(), y)))
         .unwrap_or_else(|| panic!("no {text:?}"));
     let cell = &buffer[((at + skip) as u16, y)];
@@ -1018,4 +1027,72 @@ fn the_selected_agents_number_is_text() {
     app.graph.selected = Some(pane_id("%102"));
     let text = app.palette.text;
     assert_eq!(style_at(&mut app, "2 task-1-2", 0).0, text);
+}
+
+/// The colors and dimness of the braille cells on a 140x40 frame.
+fn braille_styles(app: &mut App) -> Vec<(ratatui::style::Color, bool)> {
+    let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+    app.terminal_area = Rect::new(0, 0, 140, 40);
+    terminal.draw(|f| render_dashboard(f, app)).unwrap();
+    let cells = terminal.backend().buffer().content.iter();
+    cells
+        .filter(|cell| {
+            cell.symbol()
+                .starts_with(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
+        })
+        .map(|cell| (cell.fg, cell.modifier.contains(Modifier::DIM)))
+        .collect()
+}
+
+#[test]
+fn an_edge_to_an_ended_agent_says_how_it_ended() {
+    let unknown = RunRecord {
+        last_status: None,
+        ..record("r2", "lost-run", "@1", 4 * HOUR)
+    };
+    let mut app = crowd(2, 0);
+    app.runs_cache = CachedRunsIndex::fake(
+        &[record("r1", "split-config", "@1", 5 * HOUR), unknown],
+        None,
+    );
+    app.apply_filters();
+    let (success, dimmed) = (app.palette.success, app.palette.dimmed);
+    app.graph.selected = Some(root_id("@2"));
+    let styles = braille_styles(&mut app);
+    assert!(styles.contains(&(success, true)) && styles.contains(&(dimmed, false)));
+    assert!(!styles.contains(&(success, false)));
+    app.graph.selected = Some(root_id("@1"));
+    let styles = braille_styles(&mut app);
+    assert!(styles.contains(&(success, false)) && !styles.contains(&(success, true)));
+}
+
+/// One live orchestrator, one that ended, and an ended run that had none.
+fn quiet_app() -> App {
+    let loose = RunRecord {
+        spawned_by: None,
+        ..record("r2", "lost-run", "@9", 4 * HOUR)
+    };
+    let mut app = crowd(1, 1);
+    app.runs_cache =
+        CachedRunsIndex::fake(&[record("r1", "split-config", "@9", 5 * HOUR), loose], None);
+    app.apply_filters();
+    app.graph.selected = Some(root_id("@1"));
+    app
+}
+
+#[test]
+fn an_ended_orchestrator_is_quiet_on_its_star_and_its_chip() {
+    let mut app = quiet_app();
+    let text = app.palette.text;
+    assert_eq!(style_at(&mut app, "webapp-orch", 0), (text, true));
+    assert!(braille_styles(&mut app).contains(&(text, true)));
+    assert_eq!(style_in(&mut app, (80, 24), "webapp-orch", 0), (text, true));
+}
+
+#[test]
+fn an_ended_agent_in_the_strip_is_quiet_beside_its_mark() {
+    let mut app = quiet_app();
+    let (success, text) = (app.palette.success, app.palette.text);
+    assert_eq!(style_at(&mut app, "lost-run", 0), (text, true));
+    assert_eq!(style_at(&mut app, "○ lost-run", 0), (success, false));
 }
