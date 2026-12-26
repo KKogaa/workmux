@@ -540,7 +540,7 @@ fn cut_line(line: Line<'static>, width: usize) -> Line<'static> {
             Some(Span::styled(part, span.style))
         })
         .collect();
-    Line::from(spans)
+    Line::from(spans).style(line.style)
 }
 
 fn ordinal(number: usize) -> String {

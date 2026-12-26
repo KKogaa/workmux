@@ -772,6 +772,24 @@ fn text_drawn_over_an_edge_is_not_dimmed_with_it() {
 }
 
 #[test]
+fn the_details_status_line_keeps_its_status_color() {
+    let mut app = graph_app();
+    app.graph.selected = Some(pane_id("%2"));
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    app.terminal_area = Rect::new(0, 0, 80, 24);
+    terminal.draw(|f| render_dashboard(f, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let cell = (0..24)
+        .find(|y| {
+            let row: String = (2..9).map(|x| buffer[(x, *y)].symbol()).collect();
+            row == "waiting"
+        })
+        .map(|y| &buffer[(2, y)])
+        .expect("a status line");
+    assert_eq!(cell.fg, app.palette.accent);
+}
+
+#[test]
 fn an_ended_orchestrators_star_names_its_runs_project() {
     let mut app = with_history(&[record("r1", "split-config", "@9", HOUR)], None);
     app.graph.selected = Some(root_id("@9"));
