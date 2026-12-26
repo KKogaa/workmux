@@ -2738,6 +2738,17 @@ An unreadable or invalid config is reported by workmux commands, and the hook
 refuses every call until it is fixed. A file that is not valid YAML at all cannot
 turn codemaxxing on by itself, so Claude then asks you instead.
 
+To test a command against the same deny rules without running it:
+
+```bash
+workmux codemaxxing check --cwd <dir> -- <command>
+```
+
+It exits `0` when allowed and `2` when refused, printing the rule name (or
+`unreadable-request` / `invalid-config: ...`) to stderr. It fails closed on a
+missing `--cwd`, an empty command, or an unreadable config, and never executes
+the command. If `--cwd` is omitted, the current directory is checked.
+
 > [!NOTE]
 > The deny list is a guard rail, not a sandbox: a determined shell command can
 > get past string patterns. Keep production credentials out of the agent's

@@ -11,6 +11,8 @@ use crate::command::set_window_status::{HookInput, read_hook_input, run_for_stat
 use crate::config::{self, Config};
 use crate::multiplexer::{Multiplexer, create_backend, detect_backend};
 
+const EXIT_REFUSED: i32 = 2;
+
 #[derive(Args, Debug)]
 pub struct CodemaxxingArgs {
     #[command(subcommand)]
@@ -25,7 +27,7 @@ pub struct CodemaxxingArgs {
     pub global: bool,
 }
 
-#[derive(Subcommand, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum CodemaxxingAction {
     /// Enable codemaxxing for the current project (or an orchestrator with --orchestrator)
     On,
@@ -39,6 +41,17 @@ pub enum CodemaxxingAction {
         /// Output machine-readable JSON
         #[arg(long)]
         json: bool,
+    },
+    /// Check whether the deny rules allow a command without running it.
+    /// Exits 0 when allowed, 2 when refused with the rule name on stderr
+    Check {
+        /// Directory whose repo config and branch are checked (defaults to the current directory)
+        #[arg(long, value_name = "DIR")]
+        cwd: Option<PathBuf>,
+
+        /// Command to check (after `--`)
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
     },
     /// Claude PreToolUse and PermissionRequest hook: deny hard stops, approve the rest under codemaxxing
     #[command(hide = true)]
@@ -55,6 +68,12 @@ pub fn run(args: CodemaxxingArgs) -> Result<()> {
             bail!("audit takes neither --global nor --orchestrator");
         }
         return run_audit(json);
+    }
+    if let CodemaxxingAction::Check { cwd, command } = action {
+        if args.global || args.orchestrator.is_some() {
+            bail!("check takes neither --global nor --orchestrator");
+        }
+        return run_check(cwd, &command);
     }
     if args.global {
         return run_global(action);
@@ -99,6 +118,19 @@ fn audit_report_in(cwd: &Path) -> Result<(Report, Vec<String>)> {
     let guards = Guards::from_config(config, deny::rules_for(&system.cwd)?, hook_applies, probe);
     let report = system.audit(&guards, &accept)?;
     Ok((report, accept))
+}
+
+fn run_check(cwd: Option<PathBuf>, command: &[String]) -> Result<()> {
+    let cwd = match cwd {
+        Some(dir) => dir,
+        None => std::env::current_dir()?,
+    };
+    let joined = command.join(" ");
+    if let Some(reason) = codemaxxing::check_command(&cwd, &joined) {
+        eprintln!("{reason}");
+        std::process::exit(EXIT_REFUSED);
+    }
+    Ok(())
 }
 
 fn run_audit(json: bool) -> Result<()> {
@@ -368,6 +400,53 @@ mod tests {
             .unwrap()
             .args;
         assert_eq!(hook.action, Some(CodemaxxingAction::Hook));
+    }
+
+    #[test]
+    fn parses_check_and_rejects_missing_command_or_scope_flags() {
+        let check = Wrapper::try_parse_from([
+            "codemaxxing",
+            "check",
+            "--cwd",
+            "/repo",
+            "--",
+            "git",
+            "push",
+            "--force",
+        ])
+        .unwrap()
+        .args;
+        assert_eq!(
+            check.action,
+            Some(CodemaxxingAction::Check {
+                cwd: Some(PathBuf::from("/repo")),
+                command: vec!["git".into(), "push".into(), "--force".into()],
+            })
+        );
+
+        let default_cwd = Wrapper::try_parse_from(["codemaxxing", "check", "--", "git status"])
+            .unwrap()
+            .args;
+        assert_eq!(
+            default_cwd.action,
+            Some(CodemaxxingAction::Check {
+                cwd: None,
+                command: vec!["git status".into()],
+            })
+        );
+
+        assert!(Wrapper::try_parse_from(["codemaxxing", "check", "--cwd", "/repo"]).is_err());
+
+        let with_global = Wrapper::try_parse_from(["codemaxxing", "check", "--global", "--", "ls"])
+            .unwrap()
+            .args;
+        assert!(run(with_global).is_err());
+
+        let with_orch =
+            Wrapper::try_parse_from(["codemaxxing", "check", "--orchestrator", "--", "ls"])
+                .unwrap()
+                .args;
+        assert!(run(with_orch).is_err());
     }
 
     #[test]
