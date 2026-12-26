@@ -231,6 +231,7 @@ impl App {
             self.has_worktrees_tab(),
             self.has_usage_tab(),
             self.has_costs_tab(),
+            self.has_chat_tab(),
         )
     }
 
@@ -238,10 +239,12 @@ impl App {
         if (tab == DashboardTab::Worktrees && !self.has_worktrees_tab())
             || (tab == DashboardTab::Usage && !self.has_usage_tab())
             || (tab == DashboardTab::Costs && !self.has_costs_tab())
+            || (tab == DashboardTab::Chat && !self.has_chat_tab())
         {
             return;
         }
         self.active_tab = tab;
+        self.input_mode = false;
         match tab {
             DashboardTab::Worktrees => {
                 self.last_worktree_fetch = std::time::Instant::now();
@@ -254,6 +257,7 @@ impl App {
                 self.refresh_costs_live_statuses();
                 self.maybe_spawn_costs_fetch();
             }
+            DashboardTab::Chat => self.open_chat(),
             DashboardTab::Agents => {}
         }
     }
@@ -411,7 +415,7 @@ impl App {
                     .cloned()
             }
             DashboardTab::Usage => None,
-            DashboardTab::Costs => None,
+            DashboardTab::Costs | DashboardTab::Chat => None,
         };
 
         let Some(worktree) = worktree else {
@@ -813,7 +817,7 @@ impl App {
                 (path, branch, base)
             }
             DashboardTab::Usage => return,
-            DashboardTab::Costs => return,
+            DashboardTab::Costs | DashboardTab::Chat => return,
         };
 
         let Some(branches) = list_branches_for_status(self, &repo_path) else {

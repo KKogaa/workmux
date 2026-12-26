@@ -1,3 +1,4 @@
+mod chat;
 mod costs;
 mod dashboard;
 mod details;
@@ -62,7 +63,8 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         || app.pending_command_palette.is_some()
         || app.pending_row_context.is_some()
         || app.web_panel.is_some()
-        || app.foreman_panel.is_some();
+        || app.foreman_panel.is_some()
+        || app.chat.confirm_new;
 
     if has_modal {
         dim_buffer(f);
@@ -102,5 +104,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         render_sweep(f, app);
     } else if app.pending_add_worktree.is_some() {
         render_add_worktree(f, app);
+    } else if app.chat.confirm_new {
+        chat::render_confirm_new_chat(f, app);
     }
 }

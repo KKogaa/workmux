@@ -198,6 +198,7 @@ pub fn run(
 
     loop {
         terminal.draw(|f| ui(f, &mut app))?;
+        app.sync_chat();
 
         let current_preview_interval = app.mux.supports_preview().then_some(if app.input_mode {
             PREVIEW_REFRESH_INTERVAL_INPUT
@@ -322,7 +323,7 @@ fn handle_terminal_event(
 
     if let Event::Paste(text) = &event {
         if get_context(app) == Context::DashboardInput {
-            app.paste_text_to_selected(text);
+            app.paste_text_to_input(text);
             app.refresh_preview();
             *last_preview_refresh = std::time::Instant::now();
         }
@@ -372,6 +373,13 @@ fn handle_terminal_event(
             if apply_action(app, action) {
                 *last_preview_refresh = std::time::Instant::now();
             }
+        }
+        return;
+    }
+
+    if app.chat.confirm_new {
+        if app.chat.confirm_new_chat(key.code) {
+            app.start_chat(true);
         }
         return;
     }
@@ -643,12 +651,12 @@ fn handle_terminal_event(
         && let ViewMode::Diff(ref diff) = app.view_mode
         && diff.is_branch_diff
         && let Some(actions::Action::EnterPatchMode) =
-            action_for_key(ctx, key, app.config.dashboard.input_exit_key())
+            action_for_key(ctx, key, app.input_exit_key())
     {
         return;
     }
 
-    if let Some(action) = action_for_key(ctx, key, app.config.dashboard.input_exit_key()) {
+    if let Some(action) = action_for_key(ctx, key, app.input_exit_key()) {
         let refreshed_preview = apply_action(app, action);
         if refreshed_preview {
             *last_preview_refresh = std::time::Instant::now();

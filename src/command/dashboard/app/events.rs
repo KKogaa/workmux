@@ -22,6 +22,7 @@ impl App {
             AppEvent::ReposDiscovered(_paths) => self.reload_known_repos(),
             AppEvent::UsageQuota(result) => self.usage.apply_quota(result),
             AppEvent::CostsData(result) => self.apply_costs_event(result),
+            AppEvent::ChatStarted(result) => self.chat_started(result),
             AppEvent::RemotePreview(pane_id, capture) => {
                 if let Some((_, running)) = &mut self.remote_preview_fetch {
                     *running = false;

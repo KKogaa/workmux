@@ -94,6 +94,8 @@ pub enum Action {
     ResurrectAll,
 
     ShowCommandPalette,
+    NewChat,
+    RetryChat,
 }
 
 pub fn apply_action(app: &mut App, action: Action) -> bool {
@@ -173,10 +175,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                         app.should_quit = true;
                     }
                 }
-                DashboardTab::Usage => {
-                    app.should_quit = true;
-                }
-                DashboardTab::Costs => {
+                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {
                     app.should_quit = true;
                 }
             }
@@ -217,7 +216,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
         Action::EnterInputMode => {
-            if app.table_state.selected().is_some() && !app.agents.is_empty() {
+            if app.active_tab == DashboardTab::Chat {
+                app.input_mode = app.chat.pane_id().is_some();
+                app.chat.scroll = None;
+            } else if app.table_state.selected().is_some() && !app.agents.is_empty() {
                 app.input_mode = true;
             }
             false
@@ -362,8 +364,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             match app.active_tab {
                 DashboardTab::Agents => app.filter_active = true,
                 DashboardTab::Worktrees => app.worktree_filter_active = true,
-                DashboardTab::Usage => {}
-                DashboardTab::Costs => {}
+                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
             }
             false
         }
@@ -371,8 +372,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             match app.active_tab {
                 DashboardTab::Agents => app.filter_active = false,
                 DashboardTab::Worktrees => app.worktree_filter_active = false,
-                DashboardTab::Usage => {}
-                DashboardTab::Costs => {}
+                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
             }
             false
         }
@@ -388,8 +388,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.worktree_filter_text.clear();
                     app.trigger_worktree_refetch();
                 }
-                DashboardTab::Usage => {}
-                DashboardTab::Costs => {}
+                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
             }
             false
         }
@@ -403,8 +402,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.worktree_filter_text.push(c);
                     app.trigger_worktree_refetch();
                 }
-                DashboardTab::Usage => {}
-                DashboardTab::Costs => {}
+                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
             }
             false
         }
@@ -418,16 +416,26 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.worktree_filter_text.pop();
                     app.trigger_worktree_refetch();
                 }
-                DashboardTab::Usage => {}
-                DashboardTab::Costs => {}
+                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
             }
             false
         }
 
         Action::SendKey(key) => {
-            app.send_key_to_selected(&key);
+            app.send_key_to_input(&key);
             app.refresh_preview();
             true
+        }
+
+        Action::NewChat => {
+            app.chat.confirm_new = app.chat.pane_id().is_some();
+            false
+        }
+        Action::RetryChat => {
+            if app.chat.can_retry() {
+                app.start_chat(false);
+            }
+            false
         }
 
         Action::CloseDiff => {
@@ -570,6 +578,15 @@ fn scroll_active_view(app: &mut App, direction: ScrollDirection) {
         ViewMode::Dashboard if app.active_tab == DashboardTab::Costs => {
             scroll_costs_view(&mut app.costs, direction);
         }
+        ViewMode::Dashboard if app.active_tab == DashboardTab::Chat => {
+            let page = (app.chat.frame.1 / 2).max(1) as isize;
+            app.scroll_preview_lines(match direction {
+                ScrollDirection::Up => -1,
+                ScrollDirection::Down => 1,
+                ScrollDirection::PageUp => -page,
+                ScrollDirection::PageDown => page,
+            });
+        }
         ViewMode::Dashboard => {}
     }
 }
@@ -610,8 +627,45 @@ pub(super) fn kill_label(is_orchestrator: bool) -> &'static str {
     }
 }
 
+fn switch_label(next: DashboardTab) -> &'static str {
+    match next {
+        DashboardTab::Agents => "Switch to agents",
+        DashboardTab::Worktrees => "Switch to worktrees",
+        DashboardTab::Usage => "Switch to usage",
+        DashboardTab::Costs => "Switch to costs",
+        DashboardTab::Chat => "Switch to chat",
+    }
+}
+
 fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
     match ctx {
+        Context::ChatNormal => {
+            let mut cmds = Vec::new();
+            let mut add = |label, key_hint, action| {
+                cmds.push(PaletteCommand {
+                    label,
+                    key_hint,
+                    action,
+                })
+            };
+            add("Show help", "?", Action::ShowHelp);
+            if app.chat.pane_id().is_some() {
+                add("Type to the chat", "i", Action::EnterInputMode);
+                add("New chat", "n", Action::NewChat);
+            }
+            if app.chat.can_retry() {
+                add("Try the chat again", "r", Action::RetryChat);
+            }
+            add(
+                switch_label(app.next_tab_from(DashboardTab::Chat)),
+                "Tab",
+                Action::SwitchTab,
+            );
+            add("Cycle theme", "T", Action::CycleColorScheme);
+            add("Toggle web panel", "W", Action::ToggleWebPanel);
+            add("Quit", "q", Action::Quit);
+            cmds
+        }
         Context::DashboardNormal => {
             let mut cmds = vec![
                 PaletteCommand {
@@ -755,13 +809,7 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 action: Action::Quit,
             },
             PaletteCommand {
-                label: if app.has_usage_tab() {
-                    "Switch to usage"
-                } else if app.has_costs_tab() {
-                    "Switch to costs"
-                } else {
-                    "Switch to agents"
-                },
+                label: switch_label(app.next_tab_from(DashboardTab::Worktrees)),
                 key_hint: "Tab",
                 action: Action::SwitchTab,
             },
@@ -848,11 +896,7 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 action: Action::Quit,
             },
             PaletteCommand {
-                label: if app.has_costs_tab() {
-                    "Switch to costs"
-                } else {
-                    "Switch to agents"
-                },
+                label: switch_label(app.next_tab_from(DashboardTab::Usage)),
                 key_hint: "Tab",
                 action: Action::SwitchTab,
             },

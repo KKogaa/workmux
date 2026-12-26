@@ -12,8 +12,8 @@ use super::app::{
 use super::layout::{
     AgentFooterHint, FOOTER_HELP_WIDTH, REMOTE_TIP_GUIDE_COLUMNS, REMOTE_TIP_HIDE_COLUMNS,
     RemoteTipFooter, RowLines, TABLE_HEADER_HEIGHT, agent_footer_command_count, agent_footer_hints,
-    agent_row_height, dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
-    split_foreman_row,
+    agent_row_height, chat_footer_hints, dashboard_content_areas, dashboard_outer_areas,
+    remote_tip_footer, split_foreman_row,
 };
 use super::ui::foreman_stack_height;
 use crate::config::DashboardLayout;
@@ -146,7 +146,7 @@ fn open_row_context(app: &mut App, target: MouseTarget, column: u16, row: u16) -
             app.select_worktree(index);
             (RowContextKind::Worktree, worktree_context_commands())
         }
-        DashboardTab::Usage | DashboardTab::Costs => return false,
+        DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => return false,
     };
     app.last_mouse_row_click = None;
     app.pending_row_context = Some(RowContextMenu {
@@ -261,6 +261,7 @@ fn has_modal(app: &App) -> bool {
         || app.pending_command_palette.is_some()
         || app.web_panel.is_some()
         || app.foreman_panel.is_some()
+        || app.chat.confirm_new
 }
 
 fn activate_target(app: &mut App, target: MouseTarget) -> bool {
@@ -284,7 +285,7 @@ fn activate_target(app: &mut App, target: MouseTarget) -> bool {
                 }
                 DashboardTab::Worktrees => app.select_worktree(index),
                 DashboardTab::Costs => app.select_costs_row(index),
-                DashboardTab::Usage => {}
+                DashboardTab::Usage | DashboardTab::Chat => {}
             }
             false
         }
@@ -328,7 +329,7 @@ fn row_id(app: &App, index: usize) -> Option<MouseRowId> {
             .worktrees
             .get(index)
             .map(|worktree| MouseRowId::Worktree(worktree.path.clone())),
-        DashboardTab::Usage => None,
+        DashboardTab::Usage | DashboardTab::Chat => None,
         DashboardTab::Costs => (index < app.costs.row_count()).then_some(MouseRowId::Cost(index)),
     }
 }
@@ -398,6 +399,7 @@ fn scroll_target(app: &mut App, target: MouseTarget, down: bool) -> bool {
                     }
                 }
                 DashboardTab::Usage => app.usage.scroll_by(down, SCROLL_LINES),
+                DashboardTab::Chat => {}
                 DashboardTab::Costs => {
                     if let Some(index) = scrolled_index(
                         app.costs.table_state.selected(),
@@ -448,13 +450,13 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
     let offset = match app.active_tab {
         DashboardTab::Agents => app.table_state.offset(),
         DashboardTab::Worktrees => app.worktree_table_state.offset(),
-        DashboardTab::Usage => 0,
+        DashboardTab::Usage | DashboardTab::Chat => 0,
         DashboardTab::Costs => app.costs.table_state.offset(),
     };
     let count = match app.active_tab {
         DashboardTab::Agents => app.layout.display_len(app.total_agent_rows()),
         DashboardTab::Worktrees => app.worktrees.len(),
-        DashboardTab::Usage => 0,
+        DashboardTab::Usage | DashboardTab::Chat => 0,
         DashboardTab::Costs => app.costs.row_count(),
     };
     let target = dashboard_surface_target(
@@ -464,6 +466,7 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
             has_worktrees_tab: app.has_worktrees_tab(),
             has_usage_tab: app.has_usage_tab(),
             has_costs_tab: app.has_costs_tab(),
+            has_chat_tab: app.has_chat_tab(),
             supports_preview: app.mux.supports_preview(),
             preview_size: app.preview_size,
             layout: app.config.dashboard.layout.unwrap_or_default(),
@@ -491,6 +494,7 @@ struct SurfaceLayout {
     has_worktrees_tab: bool,
     has_usage_tab: bool,
     has_costs_tab: bool,
+    has_chat_tab: bool,
     supports_preview: bool,
     preview_size: u8,
     layout: DashboardLayout,
@@ -523,10 +527,23 @@ fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> Mo
             }
             next_start += 8;
         }
-        let costs_start = next_start;
-        if surface.has_costs_tab && (costs_start..costs_start + 5).contains(&column) {
-            return MouseTarget::Tab(DashboardTab::Costs);
+        if surface.has_costs_tab {
+            if (next_start..next_start + 5).contains(&column) {
+                return MouseTarget::Tab(DashboardTab::Costs);
+            }
+            next_start += 8;
         }
+        if surface.has_chat_tab && (next_start..next_start + 4).contains(&column) {
+            return MouseTarget::Tab(DashboardTab::Chat);
+        }
+    }
+
+    if surface.active_tab == DashboardTab::Chat {
+        return if contains(outer[1], column, row) {
+            MouseTarget::Preview
+        } else {
+            MouseTarget::None
+        };
     }
 
     if surface.active_tab == DashboardTab::Usage {
@@ -607,11 +624,11 @@ fn dashboard_footer_target(app: &App, column: u16) -> MouseTarget {
                 UnicodeWidthStr::width(app.filter_text.as_str()),
             );
         }
-        DashboardTab::Agents if app.input_mode => {
+        DashboardTab::Agents | DashboardTab::Chat if app.input_mode => {
             return input_footer_target(
                 app.terminal_area.x,
                 column,
-                &app.config.dashboard.input_exit_key().to_string(),
+                &app.input_exit_key().to_string(),
             );
         }
         DashboardTab::Worktrees if app.worktree_filter_active => {
@@ -643,6 +660,9 @@ fn dashboard_footer_target(app: &App, column: u16) -> MouseTarget {
             ),
         ),
         DashboardTab::Costs => footer_target_at(footer.x + 2, column, &costs_footer_items(app)),
+        DashboardTab::Chat => {
+            footer_target_at(footer.x + 2, column, &chat_footer_items(app, footer))
+        }
     }
 }
 
@@ -780,6 +800,14 @@ fn usage_footer_items(next_tab: &str, web_running: bool) -> Vec<FooterItem> {
         FooterItem::action(format!("Tab {next_tab}"), Action::SwitchTab),
         FooterItem::action("q Quit", Action::Quit),
     ]
+}
+
+fn chat_footer_items(app: &App, footer: Rect) -> Vec<FooterItem> {
+    let next_tab = app.next_tab_from(DashboardTab::Chat).label();
+    chat_footer_hints(&app.chat.view, next_tab, app.web_running, footer.width)
+        .into_iter()
+        .map(|hint| FooterItem::action(hint.text(), hint.action))
+        .collect()
 }
 
 fn costs_footer_items(app: &App) -> Vec<FooterItem> {
@@ -1017,6 +1045,7 @@ mod tests {
             has_worktrees_tab: false,
             has_usage_tab: true,
             has_costs_tab: true,
+            has_chat_tab: false,
             supports_preview: true,
             preview_size: 40,
             layout: DashboardLayout::Stacked,
@@ -1053,6 +1082,7 @@ mod tests {
             has_worktrees_tab: false,
             has_usage_tab: false,
             has_costs_tab: false,
+            has_chat_tab: false,
             supports_preview: true,
             preview_size: 40,
             layout: DashboardLayout::Stacked,
@@ -1090,6 +1120,7 @@ mod tests {
             has_worktrees_tab: false,
             has_usage_tab: false,
             has_costs_tab: false,
+            has_chat_tab: false,
             supports_preview: true,
             preview_size: 40,
             layout: DashboardLayout::Stacked,
@@ -1123,6 +1154,7 @@ mod tests {
             has_worktrees_tab: true,
             has_usage_tab: false,
             has_costs_tab: false,
+            has_chat_tab: false,
             supports_preview: true,
             preview_size: 40,
             layout: DashboardLayout::Stacked,
@@ -1171,6 +1203,7 @@ mod tests {
         );
         let with_costs = SurfaceLayout {
             has_costs_tab: true,
+            has_chat_tab: false,
             heading_rows: Vec::new(),
             ..surface
         };
@@ -1182,6 +1215,7 @@ mod tests {
             has_worktrees_tab: true,
             has_usage_tab: true,
             has_costs_tab: true,
+            has_chat_tab: false,
             heading_rows: Vec::new(),
             ..surface
         };
@@ -1197,6 +1231,7 @@ mod tests {
         let on_costs = SurfaceLayout {
             active_tab: DashboardTab::Costs,
             has_costs_tab: true,
+            has_chat_tab: false,
             heading_rows: Vec::new(),
             ..surface
         };
@@ -1227,6 +1262,7 @@ mod tests {
             has_worktrees_tab: true,
             has_usage_tab: false,
             has_costs_tab: false,
+            has_chat_tab: false,
             supports_preview: true,
             preview_size: 50,
             layout: DashboardLayout::Stacked,
@@ -1252,6 +1288,7 @@ mod tests {
             has_worktrees_tab: true,
             has_usage_tab: false,
             has_costs_tab: false,
+            has_chat_tab: false,
             supports_preview: true,
             preview_size: 60,
             layout: DashboardLayout::SideBySide,

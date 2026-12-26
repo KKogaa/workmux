@@ -1864,7 +1864,7 @@ Useful for monitoring multiple parallel agents and talking to them.
   persisted; the dashboard shows all sessions by default). Useful for
   session-per-project workflows where each session maps to a different
   repository.
-- `-t, --tab <agents|worktrees>`: Open directly on the specified tab.
+- `-t, --tab <agents|worktrees|chat>`: Open directly on the specified tab.
 
 <!-- prettier-ignore -->
 > [!IMPORTANT]
@@ -1916,6 +1916,25 @@ The bottom half shows a live preview of the selected agent's terminal output.
 The preview auto-scrolls to show the latest output, but you can scroll through
 history with `Ctrl+u`/`Ctrl+d`. Press `Enter` or `i` to enter input mode and type directly
 to the agent without leaving the dashboard.
+
+#### Chat tab
+
+The **Chat** tab shows the [`workmux chat`](#workmux-chat) session at the width
+of the dashboard. Opening it for the first time starts or resumes the chat, and
+keys go to the chat as soon as it is ready. With a chat already running, keys
+stay with the dashboard until you press `i`. Closing the dashboard leaves the
+chat running. The tab is there with tmux only, and it resizes the chat window to
+fit itself.
+
+Input mode leaves through `dashboard.input_exit_key`. When that is `Esc`, the
+Chat tab uses `Ctrl+q` instead, so `Esc` still reaches the agent.
+
+| Key         | Action                                        |
+| ----------- | --------------------------------------------- |
+| `Enter`/`i` | Type to the chat                              |
+| `n`         | Start a new chat (asks first)                 |
+| `r`         | Try again after a failed start or an ended chat |
+| `j`/`k`     | Scroll                                        |
 
 #### Columns
 
@@ -2029,6 +2048,8 @@ workmux chat                                               # Start or find the c
 tmux switch-client -t workmux-chat                         # Open it from inside tmux
 tmux attach -t workmux-chat                                # Open it from outside tmux
 ```
+
+The [dashboard's Chat tab](#chat-tab) shows the same session.
 
 The chat asks before it uses a tool: codemaxxing never applies to it, and the
 known skip-permissions flags are dropped from the harness `extra_args`. Allow

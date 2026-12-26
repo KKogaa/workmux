@@ -2,6 +2,7 @@ mod agents;
 pub use agents::{PendingApprove, PendingKind, PendingOrchestrator};
 mod appearance;
 mod background;
+mod chat;
 pub(super) mod costs;
 mod events;
 mod preview;
@@ -11,6 +12,7 @@ mod types;
 pub(super) mod usage;
 mod worktrees;
 
+pub use chat::{ChatTab, ChatView};
 pub use types::*;
 
 use anyhow::Result;
@@ -150,6 +152,7 @@ pub struct App {
     pub diff_layout: Option<DiffLayout>,
     pub preview: Option<String>,
     preview_pane_id: Option<String>,
+    pub chat: ChatTab,
     remote_previews: HashMap<String, String>,
     remote_preview_fetch: Option<(std::time::Instant, bool)>,
     pub input_mode: bool,
@@ -331,6 +334,7 @@ impl App {
             diff_layout: None,
             preview: None,
             preview_pane_id: None,
+            chat: ChatTab::default(),
             remote_previews: HashMap::new(),
             remote_preview_fetch: None,
             input_mode: false,
@@ -1044,7 +1048,10 @@ impl App {
     }
 
     pub fn toggle_codemaxxing(&mut self) {
-        if matches!(self.active_tab, DashboardTab::Usage | DashboardTab::Costs) {
+        if matches!(
+            self.active_tab,
+            DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat
+        ) {
             return;
         }
         let target = match self.codemaxxing_target() {
@@ -1142,6 +1149,13 @@ impl App {
                 }
                 DashboardTab::Usage => Context::UsageNormal,
                 DashboardTab::Costs => Context::CostsNormal,
+                DashboardTab::Chat => {
+                    if self.input_mode {
+                        Context::DashboardInput
+                    } else {
+                        Context::ChatNormal
+                    }
+                }
             },
             ViewMode::Diff(diff) => {
                 if diff.patch_mode {
@@ -1240,7 +1254,7 @@ fn resolve_codemaxxing_target(
             is_orchestrator_on,
             is_project_on,
         ),
-        DashboardTab::Usage | DashboardTab::Costs => Err(""),
+        DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => Err(""),
     }
 }
 
