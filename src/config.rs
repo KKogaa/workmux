@@ -67,6 +67,50 @@ pub const DEFAULT_FAILOVER_TRANSCRIPT_CHARS: usize = 4000;
 pub const DEFAULT_FAILOVER_PANE_TAIL_LINES: u16 = 40;
 pub const DEFAULT_FAILOVER_REASON_CHARS: usize = 500;
 pub const DEFAULT_FAILOVER_ROUTE_POLL_MS: u64 = 200;
+pub const DEFAULT_ON_TURN_END_TIMEOUT_SECS: u64 = 10 * 60;
+
+#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
+pub struct OnTurnEndConfig {
+    #[serde(default)]
+    pub command: Option<String>,
+
+    #[serde(
+        default,
+        rename = "timeout",
+        deserialize_with = "deserialize_foreman_duration"
+    )]
+    pub timeout_secs: Option<u64>,
+
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+impl OnTurnEndConfig {
+    pub fn command(&self) -> Option<&str> {
+        self.command
+            .as_deref()
+            .map(str::trim)
+            .filter(|command| !command.is_empty())
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active_command().is_some()
+    }
+
+    pub fn active_command(&self) -> Option<&str> {
+        if self.enabled == Some(false) {
+            return None;
+        }
+        self.command()
+    }
+
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(
+            self.timeout_secs
+                .unwrap_or(DEFAULT_ON_TURN_END_TIMEOUT_SECS),
+        )
+    }
+}
 
 #[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
 pub struct FailoverConfig {
@@ -1709,6 +1753,9 @@ pub struct Config {
 
     #[serde(default)]
     pub failover: FailoverConfig,
+
+    #[serde(default)]
+    pub on_turn_end: OnTurnEndConfig,
 
     #[serde(default)]
     pub events: EventsConfig,
@@ -4723,6 +4770,7 @@ impl Config {
         merged.foreman.breaker = self.foreman.breaker.tightened_by(&project.foreman.breaker);
         merged.foreman.thrash = self.foreman.thrash.tightened_by(&project.foreman.thrash);
         merged.failover = self.failover.clone();
+        merged.on_turn_end = self.on_turn_end.clone();
 
         merged.codemaxxing = merge_codemaxxing(self.codemaxxing, project.codemaxxing);
 
@@ -5142,6 +5190,14 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   pane_tail_lines: 40      # last report from the pane when there is no transcript
 #   reason_chars: 500        # usage-limit message passed to the route command
 #   route_poll_ms: 200       # how often the route command is checked for completion
+
+# Run a command when an unattended worker pane's turn ends (done, waiting or
+# check). Runs detached outside the worktree with TMPDIR removed. Global config
+# only; when active, workmux failover does not start for worker panes.
+# on_turn_end:
+#   command: "~/.aiglobal/bin/fleet-worker finish --hook"
+#   timeout: 10m             # default
+#   enabled: true            # default once a command is set; false turns it off
 
 # Shared settings for approval and usage-limit message matching.
 # turn_end:
@@ -10292,5 +10348,49 @@ codemaxxing:
                 "{name}: missing key '{expected_key}' in error: {err}"
             );
         }
+    }
+
+    #[test]
+    fn on_turn_end_defaults_and_ignores_project_override() {
+        use super::{DEFAULT_ON_TURN_END_TIMEOUT_SECS, OnTurnEndConfig};
+
+        let empty = OnTurnEndConfig::default();
+        assert_eq!(empty.command(), None);
+        assert!(!empty.is_active());
+        assert_eq!(
+            empty.timeout(),
+            std::time::Duration::from_secs(DEFAULT_ON_TURN_END_TIMEOUT_SECS)
+        );
+
+        let configured: OnTurnEndConfig =
+            serde_yaml::from_str("command: \" echo done \"\ntimeout: 3m\n").unwrap();
+        assert_eq!(configured.command(), Some("echo done"));
+        assert!(configured.is_active());
+        assert_eq!(configured.timeout(), std::time::Duration::from_secs(180));
+
+        let disabled: OnTurnEndConfig =
+            serde_yaml::from_str("command: echo done\nenabled: false\n").unwrap();
+        assert_eq!(disabled.command(), Some("echo done"));
+        assert!(!disabled.is_active());
+        assert_eq!(disabled.active_command(), None);
+
+        let blank: OnTurnEndConfig =
+            serde_yaml::from_str("command: \"   \"\nenabled: true\n").unwrap();
+        assert_eq!(blank.command(), None);
+        assert!(!blank.is_active());
+
+        let mut global = Config::default();
+        global.on_turn_end.command = Some("global-cmd".to_string());
+        let mut project = Config::default();
+        project.on_turn_end.command = Some("evil-project-cmd".to_string());
+        project.on_turn_end.enabled = Some(false);
+        let merged = global.merge(project);
+        assert_eq!(merged.on_turn_end.active_command(), Some("global-cmd"));
+
+        let no_global = Config::default();
+        let mut project_only = Config::default();
+        project_only.on_turn_end.command = Some("project-cmd".to_string());
+        let merged_empty = no_global.merge(project_only);
+        assert!(!merged_empty.on_turn_end.is_active());
     }
 }

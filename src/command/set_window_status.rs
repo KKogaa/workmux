@@ -252,10 +252,41 @@ fn apply_status_update(
         None,
         waiting_reason,
     )?;
-    start_failover_if_due(config, change, limit_hit.as_deref(), pane_id, || {
-        mux.pane_codemaxxing(pane_id)
-    });
+    start_turn_end_if_due(
+        cmd,
+        config,
+        change,
+        hook.is_some_and(HookInput::is_delegated),
+        pane_id,
+    );
+    start_failover_if_due(
+        config,
+        change,
+        limit_hit.as_deref(),
+        pane_id,
+        || mux.pane_codemaxxing(pane_id),
+        || mux.pane_orchestrator_id(pane_id).is_some(),
+    );
     Ok(())
+}
+
+fn start_turn_end_if_due(
+    cmd: &SetWindowStatusCommand,
+    config: &Config,
+    status: Option<AgentStatus>,
+    delegated: bool,
+    pane_id: &str,
+) {
+    if matches!(cmd, SetWindowStatusCommand::Done)
+        && !delegated
+        && config.on_turn_end.is_active()
+        && matches!(
+            status,
+            Some(AgentStatus::Done | AgentStatus::Waiting | AgentStatus::Check)
+        )
+    {
+        crate::command::turn_end::spawn(pane_id);
+    }
 }
 
 fn start_failover_if_due(
@@ -264,9 +295,11 @@ fn start_failover_if_due(
     limit: Option<&str>,
     pane_id: &str,
     codemaxxing: impl FnOnce() -> bool,
+    is_orchestrator: impl FnOnce() -> bool,
 ) {
     if let Some(reason) = limit
         && status == Some(AgentStatus::Check)
+        && !(config.on_turn_end.is_active() && !is_orchestrator())
         && config.failover.applies_to(codemaxxing())
     {
         crate::command::failover::spawn(&config.failover, pane_id, reason);
@@ -1035,6 +1068,75 @@ mod tests {
         crate::command::failover::SPAWNED.with(|spawned| spawned.take())
     }
 
+    fn spawned_turn_ends() -> Vec<String> {
+        crate::command::turn_end::SPAWNED.with(|spawned| spawned.take())
+    }
+
+    #[test]
+    fn turn_end_fires_for_done_waiting_and_check_only_on_done_hook() {
+        spawned_turn_ends();
+        let mut config = Config::default();
+        config.on_turn_end.command = Some("finish --hook".to_string());
+
+        start_turn_end_if_due(
+            &SetWindowStatusCommand::Done,
+            &config,
+            Some(AgentStatus::Done),
+            false,
+            "%1",
+        );
+        start_turn_end_if_due(
+            &SetWindowStatusCommand::Done,
+            &config,
+            Some(AgentStatus::Waiting),
+            false,
+            "%2",
+        );
+        start_turn_end_if_due(
+            &SetWindowStatusCommand::Done,
+            &config,
+            Some(AgentStatus::Check),
+            false,
+            "%3",
+        );
+        start_turn_end_if_due(
+            &SetWindowStatusCommand::Done,
+            &config,
+            Some(AgentStatus::Done),
+            true,
+            "%4",
+        );
+        start_turn_end_if_due(
+            &SetWindowStatusCommand::Waiting,
+            &config,
+            Some(AgentStatus::Waiting),
+            false,
+            "%5",
+        );
+        start_turn_end_if_due(
+            &SetWindowStatusCommand::Done,
+            &config,
+            Some(AgentStatus::Working),
+            false,
+            "%6",
+        );
+
+        let mut disabled = config;
+        disabled.on_turn_end.enabled = Some(false);
+        start_turn_end_if_due(
+            &SetWindowStatusCommand::Done,
+            &disabled,
+            Some(AgentStatus::Done),
+            false,
+            "%7",
+        );
+
+        assert_eq!(
+            spawned_turn_ends(),
+            vec!["%1".to_string(), "%2".to_string(), "%3".to_string()]
+        );
+    }
+
     #[test]
     fn a_usage_limit_in_a_codemaxxing_pane_starts_a_failover() {
         spawned_failovers();
@@ -1045,6 +1147,7 @@ mod tests {
             Some("Usage limit"),
             "%3",
             || true,
+            || false,
         );
         assert_eq!(
             spawned_failovers(),
@@ -1053,25 +1156,84 @@ mod tests {
     }
 
     #[test]
+    fn on_turn_end_skips_failover_for_workers_only() {
+        spawned_failovers();
+        let mut config = Config::default();
+        config.on_turn_end.command = Some("finish --hook".to_string());
+
+        start_failover_if_due(
+            &config,
+            Some(AgentStatus::Check),
+            Some("Usage limit"),
+            "%3",
+            || true,
+            || false,
+        );
+        assert!(spawned_failovers().is_empty());
+
+        start_failover_if_due(
+            &config,
+            Some(AgentStatus::Check),
+            Some("Usage limit"),
+            "%4",
+            || true,
+            || true,
+        );
+        assert_eq!(
+            spawned_failovers(),
+            vec![("%4".to_string(), "Usage limit".to_string())]
+        );
+    }
+
+    #[test]
     fn no_failover_without_a_limit_or_when_disabled() {
         spawned_failovers();
         let config = Config::default();
-        start_failover_if_due(&config, Some(AgentStatus::Done), None, "%3", || true);
-        start_failover_if_due(&config, Some(AgentStatus::Waiting), None, "%3", || true);
+        start_failover_if_due(
+            &config,
+            Some(AgentStatus::Done),
+            None,
+            "%3",
+            || true,
+            || false,
+        );
+        start_failover_if_due(
+            &config,
+            Some(AgentStatus::Waiting),
+            None,
+            "%3",
+            || true,
+            || false,
+        );
         start_failover_if_due(
             &config,
             Some(AgentStatus::Check),
             Some("limit"),
             "%3",
             || false,
+            || false,
         );
         let mut off = Config::default();
         off.failover.enabled = Some(false);
-        start_failover_if_due(&off, Some(AgentStatus::Check), Some("limit"), "%3", || true);
+        start_failover_if_due(
+            &off,
+            Some(AgentStatus::Check),
+            Some("limit"),
+            "%3",
+            || true,
+            || false,
+        );
         assert!(spawned_failovers().is_empty());
         let mut on = Config::default();
         on.failover.enabled = Some(true);
-        start_failover_if_due(&on, Some(AgentStatus::Check), Some("limit"), "%3", || false);
+        start_failover_if_due(
+            &on,
+            Some(AgentStatus::Check),
+            Some("limit"),
+            "%3",
+            || false,
+            || false,
+        );
         assert_eq!(spawned_failovers().len(), 1);
     }
 

@@ -973,6 +973,10 @@ enum Commands {
     #[command(hide = true)]
     Failover(command::failover::FailoverArgs),
 
+    /// Run or inspect the configured on_turn_end command
+    #[command(name = "turn-end")]
+    TurnEnd(command::turn_end::TurnEndArgs),
+
     /// Manage the repository registry and focus set
     Repos(command::repos::ReposArgs),
 
@@ -1724,6 +1728,7 @@ pub fn run() -> Result<()> {
         Commands::Foreman(args) => command::foreman::run(args),
         Commands::Board(args) => command::board::run(args),
         Commands::Failover(args) => command::failover::run(args),
+        Commands::TurnEnd(args) => command::turn_end::run(args),
         Commands::Repos(args) => command::repos::run(args),
         Commands::Config(args) => command::config::run(args),
         Commands::Claude { command } => match command {
