@@ -255,7 +255,27 @@ const startOptions = {
   default_effort: 'high',
 };
 
+const chatCard = (fields: object = {}) =>
+  agent(20, { project: 'home', worktree: 'chat', session: 'wm-chat', window_name: 'chat', role: null, item: null, summary: null, elapsed_secs: 6, ...fields });
+
+const chatStatus = (chat: object | null = chatCard()) => ({ supported: true, harness: 'Claude', chat });
+
+type Reply = { status: number; body: object } | 'never';
+
+const started = (notResumed: string | null = null): Reply => ({ status: 200, body: { pane_id: '%20', not_resumed: notResumed } });
+
+const chatMessages = [
+  message(0, 'user', 'text', 'What is ready to merge?'),
+  message(1, 'assistant', 'text', 'Two pull requests passed review: shop #41 and blog #12.'),
+];
+
+const chatScenario = (fields: object = {}) =>
+  scenario({ messages: chatMessages, output: output({ status: 'done', waiting_reason: null }), ...fields });
+
 const scenario = (fields: object = {}) => ({
+  chat: chatStatus(null),
+  chatStart: started(),
+  sendReply: null as Reply | null,
   agents: fourAgents,
   foremen: threeForemen,
   rows: fourRows,
@@ -289,10 +309,34 @@ export const scenarios: Record<string, () => Scenario> = {
   'quota-partly-blocked': () =>
     scenario({ foremen: [foreman('shop', { quota: quota({ blocked: true }) }), foreman(LONG, { quota: quota({ blocked: true }) }), foreman('docs')], rows: [] }),
   'quota-error': () => scenario({ foremanError: 'state file is unreadable' }),
+  'chat-none': () => chatScenario(),
+  'chat-starting': () => chatScenario({ chatStart: 'never' }),
+  'chat-failed': () => chatScenario({ chatStart: { status: 409, body: { error: 'The chat could not start: claude: command not found' } } }),
+  'chat-running': () => chatScenario({ chat: chatStatus(chatCard({ status: 'working' })), output: output({ status: 'working', waiting_reason: null }) }),
+  'chat-permission': () =>
+    chatScenario({ chat: chatStatus(chatCard({ status: 'waiting', elapsed_secs: 20 })), output: output({ status: 'waiting', waiting_reason: 'permission', dialog }) }),
+  'chat-refused': () =>
+    chatScenario({
+      chat: chatStatus(chatCard({ status: 'done', elapsed_secs: 120 })),
+      sendReply: {
+        status: 409,
+        body: { error: 'Not sent. The dashboard has unsent text in this chat. Send or clear it there, then try again.' },
+      },
+    }),
+  'chat-not-resumed': () => chatScenario({ chat: chatStatus(), messages: [], chatStart: started('The last chat could not be resumed, so this is a new one.') }),
   'foremen-states': () => scenario({ foremen: foremenInEveryState, rows: [] }),
 };
 
-type Shot = { name: string; scenario: string; hash: string; tap?: string[]; isOpen?: boolean };
+type Shot = {
+  name: string;
+  scenario: string;
+  hash: string;
+  view?: 'list' | 'detail';
+  fill?: [string, string];
+  tap?: string[];
+  until?: string;
+  isOpen?: boolean;
+};
 
 export const shots: Shot[] = [
   { name: 'default-agents', scenario: 'default', hash: '#tab=agents' },
@@ -322,4 +366,12 @@ export const shots: Shot[] = [
   { name: 'default-foremen-open', scenario: 'default', hash: '#tab=foremen', isOpen: true },
   { name: 'start-project-codemaxxing', scenario: 'default', hash: '#tab=agents', tap: ['#new-orchestrator', '#start-places button'] },
   { name: 'foremen-states', scenario: 'foremen-states', hash: '#tab=foremen' },
+  { name: 'chat-0-not-running', scenario: 'chat-none', hash: '#tab=chat', until: '#chat-start' },
+  { name: 'chat-1-starting', scenario: 'chat-starting', hash: '#tab=chat', tap: ['#chat-start'], until: '#chat-start:disabled' },
+  { name: 'chat-2-running', scenario: 'chat-running', hash: '#tab=chat', view: 'detail', until: '.bubble' },
+  { name: 'chat-3-permission', scenario: 'chat-permission', hash: '#tab=chat', view: 'detail', until: '#choices button' },
+  { name: 'chat-4-failed', scenario: 'chat-failed', hash: '#tab=chat', tap: ['#chat-start'], until: '#panel-chat .error' },
+  { name: 'chat-5-new-chat', scenario: 'chat-running', hash: '#tab=chat', view: 'detail', tap: ['#chat-new'], until: '#chat-confirm[open]' },
+  { name: 'chat-6-refused', scenario: 'chat-refused', hash: '#tab=chat', view: 'detail', fill: ['#prompt', 'Merge shop #41'], tap: ['#send'], until: '#action-error:not(:empty)' },
+  { name: 'chat-8-not-resumed', scenario: 'chat-not-resumed', hash: '#tab=chat', view: 'detail', tap: ['#chat-new', '#chat-confirm button[value="start"]'], until: '#chat-notice:not([hidden])' },
 ];

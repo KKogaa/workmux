@@ -1,5 +1,6 @@
 import { createAgentDetail } from "./agent-detail.js";
 import { renderAgentsTab } from "./agents-view.js";
+import { chatMeta, newChatWarning, renderStartPanel } from "./chat-view.js";
 import { foremenBadge, renderForemenTab } from "./foremen-view.js";
 import { line, paneFromHash, TABS, tabFromHash } from "./format.js";
 import { quotaBadge, quotaBanner, renderQuotaTab } from "./quota-view.js";
@@ -13,6 +14,8 @@ const SSE_RETRY_MAX_MS = 30000;
 const SSE_COALESCE_MS = 50;
 
 const KEYBOARD_PX = 120;
+// lint-allow(hardcoded-limit): a start waits for tmux and the harness, past any poll timeout
+const CHAT_START_MS = 60000;
 const START_KEY = "workmux.start";
 
 const $ = (id) => document.getElementById(id);
@@ -43,6 +46,12 @@ const state = {
   detail: null,
   offline: "",
   tab: TABS[0],
+  chat: null,
+  chatAt: 0,
+  chatPane: null,
+  chatStarting: false,
+  chatFailure: "",
+  chatNotice: "",
 };
 
 const detailView = createAgentDetail(() => poll());
@@ -52,11 +61,23 @@ const setPill = (text, kind) => {
   $("pill").className = `pill ${kind}`;
 };
 
+const onChatTab = () => paneFromHash() === null && state.tab === "chat";
+
+const currentPane = () =>
+  paneFromHash() ?? (onChatTab() && !state.chatStarting ? state.chat?.chat?.pane_id ?? null : null);
+
+const findAgent = (pane) =>
+  state.chat?.chat?.pane_id === pane ? state.chat.chat : state.list?.agents.find((a) => a.pane_id === pane);
+
 const show = (view) => {
+  const chatting = view === "detail" && onChatTab();
   for (const id of ["pair", "list", "detail"]) $(id).hidden = id !== view;
-  $("back").hidden = view !== "detail";
-  $("tabs").hidden = view !== "list";
-  if (view !== "detail") $("title").textContent = "workmux";
+  $("back").hidden = view !== "detail" || chatting;
+  $("tabs").hidden = view !== "list" && !chatting;
+  $("chat-new").hidden = !chatting;
+  $("chat-notice").hidden = !chatting || !state.chatNotice;
+  $("chat-notice").textContent = state.chatNotice;
+  if (view !== "detail" || chatting) $("title").textContent = "workmux";
 };
 
 const tabButton = (tab) => $(`tab-${tab}`);
@@ -71,7 +92,7 @@ const showTab = () => {
     tabButton(name).setAttribute("aria-selected", String(selected));
     tabButton(name).tabIndex = selected ? 0 : -1;
   }
-  $("quota-banner").hidden = tab === "quota";
+  $("quota-banner").hidden = tab === "quota" || tab === "chat";
 };
 
 const openTab = (tab) => {
@@ -185,8 +206,91 @@ async function refreshList() {
   renderList();
 }
 
+async function refreshChatStatus() {
+  const body = await fetchChanged("/api/chat");
+  if (body) {
+    state.chat = body;
+    state.chatAt = Date.now();
+  }
+  $("tab-chat").hidden = !state.chat?.supported;
+}
+
+const renderChatStart = () =>
+  renderStartPanel($("panel-chat"), {
+    isKnown: Boolean(state.chat),
+    starting: state.chatStarting,
+    failure: state.chatFailure,
+    onStart: () => startChat(false),
+  });
+
+const switchChatPane = (pane) => {
+  if (pane === state.chatPane) return;
+  state.chatPane = pane;
+  state.detail = null;
+  state.etags.clear();
+  detailView.reset();
+  if (pane && pane !== state.draftPane) {
+    $("prompt").value = "";
+    state.draftPane = pane;
+  }
+};
+
+const chatEnded = () => {
+  state.chatFailure = "The chat ended.";
+  state.chatNotice = "";
+  switchChatPane(null);
+};
+
+async function refreshChat() {
+  await Promise.all([refreshChatStatus(), refreshList(), refreshForeman()]);
+  if (!onChatTab()) return;
+  const pane = currentPane();
+  if (!pane) {
+    if (state.chatPane && !state.chatStarting) chatEnded();
+    return renderChatStart();
+  }
+  state.chatFailure = "";
+  switchChatPane(pane);
+  try {
+    await refreshDetail(pane);
+  } catch (error) {
+    if (!(error instanceof Gone)) throw error;
+    state.chat = { ...state.chat, chat: null };
+    chatEnded();
+    renderChatStart();
+  }
+}
+
+async function startChat(isNew) {
+  if (state.chatStarting) return;
+  state.chatStarting = true;
+  state.chatFailure = "";
+  state.chatNotice = "";
+  switchChatPane(null);
+  show("list");
+  renderChatStart();
+  try {
+    const response = await fetch("/api/chat/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ new: isNew }),
+      signal: AbortSignal.timeout(CHAT_START_MS),
+    });
+    if (response.status === 401) return unpair();
+    const reply = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(reply.error ?? response.statusText);
+    state.chatNotice = reply.not_resumed ?? "";
+  } catch (error) {
+    state.chatFailure = error.message;
+    state.chatNotice = error.message;
+  } finally {
+    state.chatStarting = false;
+  }
+  if (state.paired) poll();
+}
+
 const enableActions = () => {
-  const agent = state.list?.agents.find((a) => a.pane_id === paneFromHash());
+  const agent = findAgent(currentPane());
   const noKeys = agent?.can_send_keys === false;
   const busy = state.sending || !state.input || Boolean(state.offline);
   for (const button of document.querySelectorAll("#keys [data-key], #choices button")) button.disabled = busy || noKeys;
@@ -222,7 +326,7 @@ async function post(pane, action, payload) {
     refreshSoon();
     return true;
   } catch (error) {
-    if (pane === paneFromHash()) $("action-error").textContent = error.message;
+    if (pane === currentPane()) $("action-error").textContent = error.message;
     return false;
   } finally {
     state.sending = false;
@@ -244,14 +348,16 @@ async function fetchMessages(pane) {
 async function refreshDetail(pane) {
   const body = await fetchChanged(`/api/agents/${encodeURIComponent(pane)}/output`);
   if (body) state.detail = body;
-  if (pane !== paneFromHash() || !state.detail) return;
-  const agent = state.list?.agents.find((a) => a.pane_id === pane);
+  if (pane !== currentPane() || !state.detail) return;
+  const agent = findAgent(pane);
   const conversation = detailView.wantsChat(agent) ? await fetchMessages(pane) : null;
-  if (pane !== paneFromHash()) return;
+  if (pane !== currentPane()) return;
   const detail = state.detail;
   show("detail");
-  $("title").textContent = agent ? `${agent.project} / ${agent.worktree}` : pane;
-  detailView.render({ pane, agent, detail, conversation });
+  const chatting = onChatTab();
+  if (!chatting) $("title").textContent = agent ? `${agent.project} / ${agent.worktree}` : pane;
+  const meta = chatting ? chatMeta(detail.status, agent, state.chatAt) : undefined;
+  detailView.render({ pane, agent, detail, conversation, meta, facts: !chatting });
   state.input = detail.input;
 }
 
@@ -275,13 +381,14 @@ const fitViewport = () => {
 const pollInterval = (pane) => {
   if (document.hidden) return state.sseConnected ? RECONCILE_MS : HIDDEN_MS;
   if (pane) return DETAIL_MS;
+  if (onChatTab()) return LIST_MS;
   return state.sseConnected ? RECONCILE_MS : LIST_MS;
 };
 
 const schedulePoll = () => {
   clearTimeout(state.timer);
   if (!state.paired) return;
-  state.timer = setTimeout(poll, pollInterval(paneFromHash()));
+  state.timer = setTimeout(poll, pollInterval(currentPane()));
 };
 
 const clearEventTimers = () => {
@@ -321,7 +428,7 @@ async function flushEventTopics() {
   const generation = state.generation;
   const topics = new Set(state.sseTopics);
   state.sseTopics.clear();
-  if (topics.has("resync")) return poll();
+  if (topics.has("resync") || onChatTab()) return poll();
   const pane = paneFromHash();
   try {
     if (pane) {
@@ -336,7 +443,7 @@ async function flushEventTopics() {
     }
     const tasks = [];
     if (topics.has("agent-status") || topics.has("pane-lifecycle") || topics.has("git-pr")) {
-      tasks.push(refreshList());
+      tasks.push(refreshList(), refreshChatStatus());
     }
     if (topics.has("foreman") || topics.has("git-pr")) {
       tasks.push(refreshForeman());
@@ -395,14 +502,24 @@ const unpair = () => {
   setPill("unpaired", "offline");
 };
 
+const refreshView = () => {
+  const pane = paneFromHash();
+  if (pane) return refreshDetail(pane);
+  if (onChatTab()) return refreshChat();
+  const chat = refreshChatStatus().catch((error) => {
+    if (error instanceof Unpaired) throw error;
+  });
+  return Promise.all([refreshList(), refreshForeman(), chat]);
+};
+
 async function poll() {
   const generation = ++state.generation;
   clearTimeout(state.timer);
   if (!state.paired) return;
-  const pane = paneFromHash();
   try {
-    await (pane ? refreshDetail(pane) : Promise.all([refreshList(), refreshForeman()]));
+    await refreshView();
     if (generation !== state.generation) return;
+    const pane = currentPane();
     show(pane ? "detail" : "list");
     if (pane) setOffline("");
     setPill("live", "live");
@@ -411,15 +528,17 @@ async function poll() {
     if (error instanceof Unpaired) return unpair();
     const link = error instanceof Gone ? "live" : "offline";
     setPill(link, link);
+    const pane = currentPane();
     show(pane ? "detail" : "list");
     if (pane) setOffline(error instanceof Gone ? error.message : `Server unreachable: ${error.message}`);
   }
-  state.timer = setTimeout(poll, pollInterval(pane));
+  state.timer = setTimeout(poll, pollInterval(currentPane()));
 }
 
 const openViewFresh = () => {
   state.etags.clear();
   state.detail = null;
+  state.chatPane = null;
   showTab();
   detailView.reset();
   setOffline("");
@@ -454,7 +573,7 @@ const pressKey = (event) => {
   const { key } = event.target.dataset;
   if (!key) return;
   const dialog = key === "yes" || key === "no" ? detailView.shownDialog() : null;
-  post(paneFromHash(), "key", { key, dialog });
+  post(currentPane(), "key", { key, dialog });
 };
 $("keys").addEventListener("click", pressKey);
 
@@ -462,12 +581,12 @@ $("choices").addEventListener("click", (event) => {
   const { choice } = event.target.dataset;
   const dialog = detailView.shownDialog();
   if (!choice || !dialog) return;
-  post(paneFromHash(), "key", { key: choice, dialog });
+  post(currentPane(), "key", { key: choice, dialog });
 });
 
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const pane = paneFromHash();
+  const pane = currentPane();
   const text = $("prompt").value;
   if (!text.trim()) return;
   const sent = await post(pane, "send", { text });
@@ -754,6 +873,15 @@ $("start-form").addEventListener("submit", (event) => {
   startOrchestrator();
 });
 
+$("chat-new").addEventListener("click", () => {
+  const { chat, harness } = state.chat;
+  $("chat-confirm-text").textContent = newChatWarning(chat?.status === "working", harness);
+  $("chat-confirm").returnValue = "";
+  $("chat-confirm").showModal();
+});
+$("chat-confirm").addEventListener("close", () => {
+  if ($("chat-confirm").returnValue === "start") startChat(true);
+});
 $("back").addEventListener("click", () => openTab(state.tab));
 $("tabs").addEventListener("click", (event) => {
   const { tab } = event.target.closest("[role=tab]")?.dataset ?? {};
@@ -762,14 +890,16 @@ $("tabs").addEventListener("click", (event) => {
 $("tabs").addEventListener("keydown", (event) => {
   const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
   if (!step) return;
-  const next = TABS.at((TABS.indexOf(state.tab) + step) % TABS.length);
+  const shown = TABS.filter((name) => !tabButton(name).hidden);
+  const next = shown.at((shown.indexOf(state.tab) + step) % shown.length);
   openTab(next);
   tabButton(next).focus();
 });
 window.visualViewport?.addEventListener("resize", fitViewport);
 window.addEventListener("hashchange", (event) => {
   const wasTab = paneFromHash(new URL(event.oldURL).hash) === null;
-  if (wasTab && paneFromHash() === null) return showTab();
+  const touchesChat = state.tab === "chat" || tabFromHash() === "chat";
+  if (wasTab && paneFromHash() === null && !touchesChat) return showTab();
   openViewFresh();
 });
 document.addEventListener("visibilitychange", () => {

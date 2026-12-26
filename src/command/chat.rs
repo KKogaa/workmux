@@ -1,6 +1,8 @@
 use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use nix::fcntl::{Flock, FlockArg};
@@ -15,11 +17,16 @@ use crate::multiplexer::{
     AgentStatus, ChatPane, CreateSessionParams, CreateWindowInSessionParams, Multiplexer,
     create_backend, detect_backend,
 };
-use crate::state::{PaneKey, StateStore};
+use crate::state::{AgentState, PaneKey, StateStore};
 
 pub const CHAT_SESSION: &str = "workmux-chat";
-const CHAT_WINDOW: &str = "chat";
+pub const CHAT_WINDOW: &str = "chat";
 const CHAT_STATE_FILE: &str = "chat.json";
+// lint-allow(hardcoded-limit): how long a first message waits for the harness to come up
+const READY_TIMEOUT: Duration = Duration::from_secs(5);
+// lint-allow(hardcoded-limit): how often the starting pane is looked at
+const READY_POLL: Duration = Duration::from_millis(100);
+const SHELLS: [&str; 8] = ["sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "env"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatOutcome {
@@ -114,6 +121,72 @@ pub fn start_new(mux: &dyn Multiplexer, config: &Config) -> Result<Chat> {
     check_tmux(mux)?;
     let home = home::home_dir().context("Could not determine home directory")?;
     start_new_in(mux, config, &StateStore::new()?, &home)
+}
+
+pub struct Running {
+    pub pane_id: String,
+    pub session_id: Option<String>,
+    pub state: Option<AgentState>,
+}
+
+pub fn running(mux: &dyn Multiplexer, store: &StateStore) -> Result<Option<Running>> {
+    if mux.name() != "tmux" || !mux.is_running()? {
+        return Ok(None);
+    }
+    let Some(pane) = mux.chat_pane()? else {
+        return Ok(None);
+    };
+    let boot_id = mux.server_boot_id()?;
+    let state = store
+        .get_agent(&pane_key(mux, &pane.pane_id))?
+        .filter(|state| state.boot_id == boot_id);
+    let session_id = state
+        .as_ref()
+        .and_then(|state| state.agent_session_id.clone())
+        .or(pane.session_id);
+    Ok(Some(Running {
+        pane_id: pane.pane_id,
+        session_id,
+        state,
+    }))
+}
+
+pub fn wait_until_harness_drawn(
+    mux: &dyn Multiplexer,
+    config: &Config,
+    pane_id: &str,
+) -> Result<()> {
+    let deadline = Instant::now() + READY_TIMEOUT;
+    // lint-allow(unbounded-loop): ends at the deadline
+    loop {
+        let Some(info) = mux.get_live_pane_info(pane_id)? else {
+            bail!(
+                "{} exited while starting.",
+                harness_display_name(config.chat.harness())
+            );
+        };
+        let drawn = !is_shell(info.current_command.as_deref())
+            && mux
+                .capture_pane_joined(pane_id, 0)
+                .is_some_and(|screen| harness_has_drawn(&screen));
+        if drawn || Instant::now() >= deadline {
+            return Ok(());
+        }
+        thread::sleep(READY_POLL);
+    }
+}
+
+fn is_shell(command: Option<&str>) -> bool {
+    command.is_none_or(|command| SHELLS.contains(&command))
+}
+
+fn harness_has_drawn(screen: &str) -> bool {
+    let plain = console::strip_ansi_codes(screen);
+    plain
+        .lines()
+        .rev()
+        .take_while(|line| !line.contains("exec env "))
+        .any(|line| !line.trim().is_empty())
 }
 
 pub fn is_working(mux: &dyn Multiplexer) -> Result<bool> {
@@ -542,8 +615,6 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::atomic::Ordering;
     use std::sync::mpsc;
-    use std::thread;
-    use std::time::Duration;
 
     fn config_with(command: &str, extra_args: &[&str]) -> Config {
         let mut config = Config::default();
@@ -639,6 +710,50 @@ mod tests {
             remote: None,
         };
         store.upsert_agent(&state).unwrap();
+    }
+
+    #[test]
+    fn waiting_for_a_chat_whose_pane_is_gone_says_it_exited() {
+        let error =
+            wait_until_harness_drawn(&TestMux::default(), &Config::default(), "%1").unwrap_err();
+
+        assert!(
+            error.to_string().ends_with("exited while starting."),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn looking_for_a_running_chat_never_starts_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::with_path(dir.path().to_path_buf()).unwrap();
+        let mux = TestMux::default();
+
+        assert!(running(&mux, &store).unwrap().is_none());
+        assert!(mux.sent_keys.lock().unwrap().is_empty());
+
+        let chat = ensure_in(&mux, &config_with("sh", &[]), &store, dir.path()).unwrap();
+        write_agent_state(
+            &mux,
+            &store,
+            &chat.pane_id,
+            Some(AgentStatus::Working),
+            Some("s1"),
+        );
+        let found = running(&mux, &store).unwrap().unwrap();
+
+        assert_eq!(found.pane_id, chat.pane_id);
+        assert_eq!(found.session_id.as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn a_harness_has_drawn_once_text_follows_the_launch_command() {
+        assert!(!harness_has_drawn("$ exec env claude --model opus\n\n"));
+        assert!(harness_has_drawn(
+            "$ exec env claude\n\x1b[2mWelcome\x1b[0m"
+        ));
+        assert!(is_shell(Some("zsh")) && is_shell(None));
+        assert!(!is_shell(Some("claude")));
     }
 
     #[test]

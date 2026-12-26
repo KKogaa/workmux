@@ -41,12 +41,16 @@ const audit = (view: string, width: number) => `(() => {
 
 const api = (scenario: Scenario, path: string) => {
   if (path === '/api/start-options') return scenario.startOptions;
+  if (path === '/api/chat') return scenario.chat;
   if (path === '/api/agents') return { generated_at: 0, agents: scenario.agents };
   if (path === '/api/foreman') return { foremen: scenario.foremen, rows: scenario.rows, warnings: [], timeout_ms: 5000 };
   if (path.endsWith('/output')) return scenario.output;
   if (path.endsWith('/messages')) return { messages: scenario.messages, cursor: String(scenario.messages.length), source: 'transcript' };
   return null;
 };
+
+const reply = (answer: NonNullable<Scenario['sendReply']>) =>
+  answer === 'never' ? new Promise<Response>(() => {}) : Response.json(answer.body, { status: answer.status });
 
 const serve = (scenario: Scenario) =>
   Bun.serve({
@@ -61,6 +65,8 @@ const serve = (scenario: Scenario) =>
         });
       }
       if (pathname === '/api/foreman' && scenario.foremanError) return Response.json({ error: scenario.foremanError }, { status: 500 });
+      if (pathname === '/api/chat/start') return reply(scenario.chatStart);
+      if (pathname.endsWith('/send') && scenario.sendReply) return reply(scenario.sendReply);
       const body = api(scenario, pathname);
       if (body) return Response.json(body);
       const asset = Bun.file(join(assets, pathname === '/' ? 'index.html' : pathname));
@@ -141,7 +147,7 @@ const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (type
       return open();
     });
     await page('Runtime.evaluate', { expression: `location.hash = '${shot.hash}'` });
-    const view = shot.hash.startsWith('#agent=') ? 'detail' : 'list';
+    const view = shot.view ?? (shot.hash.startsWith('#agent=') ? 'detail' : 'list');
     await load(view);
     const click = (selector: string) =>
       poll(`${name} to show ${selector}`, async () => {
@@ -149,8 +155,19 @@ const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (type
         const { result } = await page('Runtime.evaluate', { expression, returnByValue: true });
         return result.value;
       });
+    if (shot.fill) {
+      const [selector, text] = shot.fill;
+      await page('Runtime.evaluate', { expression: `document.querySelector('${selector}').value = ${JSON.stringify(text)}` });
+    }
     await (shot.tap ?? []).reduce((earlier, selector) => earlier.then(() => click(selector)), Promise.resolve(true));
-    const layout = await load(view);
+    if (shot.until) {
+      await poll(`${name} to show ${shot.until}`, async () => {
+        const expression = `Boolean(document.querySelector('${shot.until}')?.checkVisibility())`;
+        const { result } = await page('Runtime.evaluate', { expression, returnByValue: true });
+        return result.value;
+      });
+    }
+    const layout = await load(shot.tap?.includes('#chat-start') ? 'list' : view);
     if (shot.isOpen) await page('Runtime.evaluate', { expression: OPEN_FOLDS });
     const { data } = await page('Page.captureScreenshot', { format: 'png' });
     await Bun.write(join(outDir, `${name}.png`), Buffer.from(data, 'base64'));
