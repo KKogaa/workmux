@@ -2749,6 +2749,51 @@ It exits `0` when allowed and `2` when refused, printing the rule name (or
 missing `--cwd`, an empty command, or an unreadable config, and never executes
 the command. If `--cwd` is omitted, the current directory is checked.
 
+### Running a command when a turn ends
+
+To run a command automatically after an unattended worker pane finishes a turn
+(status `done`, `waiting` or `check`), install workmux and its hooks on the
+machine, then configure `on_turn_end` in `~/.config/workmux/config.yaml`:
+
+```bash
+just install
+workmux setup --hooks
+```
+
+```yaml
+on_turn_end:
+  command: "~/.aiglobal/bin/fleet-worker finish --hook"
+  timeout: 10m   # default
+  enabled: true  # default once a command is set; false turns it off
+```
+
+- **Global config only:** project `.workmux.yaml` files cannot set or override
+  `on_turn_end`.
+- **Live gate:** the status hook spawns `workmux turn-end run --pane <id>`
+  detached (`setsid`, working directory `/`, `TMPDIR` removed) without blocking
+  the hook. The child skips orchestrator panes and delegated turns, checks
+  `codemaxxing::enabled_for_pane` at that moment (not the worker's prompt), and
+  claims `(pane_key, status_ts)` under a file lock in
+  `<state>/turn-end/` so each turn runs at most once.
+- **Environment passed to the command:** `WORKMUX_PANE_ID`, `WORKMUX_WORKTREE`,
+  `WORKMUX_STATUS` (`done`, `waiting` or `check`), and `WORKMUX_TURN`.
+- **Failover interaction:** while `on_turn_end` is active, workmux failover
+  does not start for worker panes (orchestrator panes keep their existing
+  failover behavior).
+- **Failures and timeouts:** output and errors are appended to
+  `<state>/turn-end/turn-end.log`; a hanging command's process group is killed
+  at `timeout` without affecting pane statuses or other workers.
+
+Check the active setting (machine-readable output is used by health checks):
+
+```bash
+workmux turn-end status
+workmux turn-end status --json   # {"command":"...","enabled":true}
+```
+
+Turn it off by setting `enabled: false` (or removing `on_turn_end` / `command`)
+in `~/.config/workmux/config.yaml`.
+
 > [!NOTE]
 > The deny list is a guard rail, not a sandbox: a determined shell command can
 > get past string patterns. Keep production credentials out of the agent's
