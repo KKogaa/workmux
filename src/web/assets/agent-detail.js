@@ -379,16 +379,16 @@ export const createAgentDetail = (onRawChange) => {
       showKeys();
       renderDialog(null);
     },
-    render({ pane, agent, detail, conversation }) {
+    render({ pane, agent, detail, conversation, meta = detail.status, facts = true }) {
       const isChat = conversation?.source === "transcript";
-      $("meta").textContent = detail.status;
+      $("meta").textContent = meta;
       $("reason").hidden = !detail.waiting_reason || Boolean(detail.dialog);
       $("reason").textContent = detail.waiting_reason ?? "";
       $("note").hidden = !wantsChat(agent) || isChat;
       if (isChat) renderChat(pane, conversation, detail);
       else renderOutput(detail.output);
       renderDialog(detail.dialog);
-      renderFacts(agent);
+      renderFacts(facts ? agent : null);
       view.asking = shouldShowYesNo(detail, isChat ? view.chat.lastKind : null);
       view.chat.list?.classList.toggle("unread-question", view.asking && !detail.dialog);
       showKeys();

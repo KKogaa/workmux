@@ -232,11 +232,13 @@ fn route(app: &App, request: &Request) -> Reply {
         ("GET", _) if path.starts_with("/api/agents/") => agent_output(app, request, path, query),
         ("GET", "/api/foreman") => foreman_status(app, request),
         ("GET", "/api/start-options") => start_options(app),
+        ("GET", "/api/chat") => chat_status(app),
         ("GET", _) => asset(path),
         ("POST", _) if path.starts_with("/api/agents/") => agent_input(app, request, path),
         ("POST", "/api/foreman/start") => start_foreman(app, request),
         ("POST", _) if path.starts_with("/api/foreman/") => foreman_control(app, request, path),
         ("POST", "/api/orchestrators") => start_orchestrator(app, request),
+        ("POST", "/api/chat/start") => start_chat(app, request),
         _ => failure(404, "not found"),
     }
 }
@@ -392,6 +394,12 @@ struct SendPromptRequest {
 }
 
 #[derive(serde::Deserialize)]
+struct StartChatRequest {
+    #[serde(default)]
+    new: bool,
+}
+
+#[derive(serde::Deserialize)]
 struct SendKeyRequest {
     key: WebKey,
     dialog: Option<String>,
@@ -427,6 +435,26 @@ fn send_key(app: &App, pane_id: &str, body: &[u8]) -> Reply {
         Ok(KeyOutcome::NoAgent) => failure(404, "no such agent"),
         Ok(KeyOutcome::Detached) => failure(422, "this remote agent has no local pane"),
         Err(error) => refused(error),
+    }
+}
+
+fn chat_status(app: &App) -> Reply {
+    match app.agents.chat_status() {
+        Ok(status) => json(200, &status),
+        Err(error) => unavailable(error),
+    }
+}
+
+fn start_chat(app: &App, request: &Request) -> Reply {
+    let Ok(start) = serde_json::from_slice::<StartChatRequest>(&request.body) else {
+        return failure(400, "expected {\"new\": true or false}");
+    };
+    match app.agents.start_chat(start.new) {
+        Ok(started) => json(200, &started),
+        Err(error) => {
+            tracing::warn!(error = %format!("{error:#}"), "web: failed to start the chat");
+            failure(409, &format!("The chat could not start: {error:#}"))
+        }
     }
 }
 
@@ -576,6 +604,7 @@ mod tests {
         Action, ConfigSnapshot, InFlight, PolicyPause, Record, State, Store, Window,
     };
     use crate::web::agents::{AgentListResponse, AgentOutputResponse, InputTiming};
+    use crate::web::chat::{ChatStarted, ChatStatus};
     use crate::web::conversation::MessagesResponse;
     use crate::web::start::{Place, StartOptions, Started};
 
@@ -659,6 +688,26 @@ mod tests {
                 "%42" => KeyOutcome::Sent(vec!["C-c".to_string()]),
                 "%9" => KeyOutcome::Detached,
                 _ => KeyOutcome::NoAgent,
+            })
+        }
+
+        fn chat_status(&self) -> Result<ChatStatus> {
+            self.record("chat status".to_string());
+            Ok(ChatStatus {
+                supported: true,
+                harness: "Claude".to_string(),
+                chat: None,
+            })
+        }
+
+        fn start_chat(&self, new: bool) -> Result<ChatStarted> {
+            self.record(format!("chat start new={new}"));
+            if new {
+                anyhow::bail!("claude: command not found");
+            }
+            Ok(ChatStarted {
+                pane_id: "%3".to_string(),
+                not_resumed: None,
             })
         }
 
@@ -875,6 +924,7 @@ mod tests {
             ("/foremen-view.js", "text/javascript"),
             ("/quota-view.js", "text/javascript"),
             ("/agent-detail.js", "text/javascript"),
+            ("/chat-view.js", "text/javascript"),
             ("/manifest.webmanifest", "application/manifest+json"),
             ("/markdown.js", "text/javascript"),
             ("/sw.js", "text/javascript"),
@@ -902,6 +952,7 @@ mod tests {
             "/api/agents",
             "/api/agents/%2542/output",
             "/api/events",
+            "/api/chat",
             "/api/other",
         ] {
             let reply = server.send("GET", path, "Authorization: Bearer wrong\r\n", "");
@@ -909,6 +960,44 @@ mod tests {
             assert_eq!(status(&reply), "401", "{path}");
         }
         assert_eq!(status(&server.send("POST", "/api/agents", "", "")), "401");
+    }
+
+    #[test]
+    fn the_chat_routes_refuse_a_missing_or_wrong_token() {
+        let server = Running::start();
+        for headers in ["", "Authorization: Bearer wrong\r\n"] {
+            let status_reply = server.send("GET", "/api/chat", headers, "");
+            let start_reply = server.send("POST", "/api/chat/start", headers, "{}");
+
+            assert_eq!(status(&status_reply), "401", "{headers:?}");
+            assert_eq!(status(&start_reply), "401", "{headers:?}");
+        }
+        assert!(server.inputs.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn reading_the_chat_status_does_not_start_it() {
+        let server = Running::start();
+
+        let reply = server.get("/api/chat");
+
+        assert_eq!(status(&reply), "200");
+        assert!(reply.contains(r#""chat":null"#));
+        assert_eq!(*server.inputs.lock().unwrap(), ["chat status"]);
+    }
+
+    #[test]
+    fn starting_the_chat_answers_with_its_pane_or_the_reason() {
+        let server = Running::start();
+
+        let started = server.post("/api/chat/start", r#"{"new":false}"#);
+        let failed = server.post("/api/chat/start", r#"{"new":true}"#);
+
+        assert_eq!(status(&started), "200");
+        assert!(started.contains(r#""pane_id":"%3""#));
+        assert_eq!(status(&failed), "409");
+        assert!(failed.contains("The chat could not start: claude: command not found"));
+        assert_eq!(status(&server.post("/api/chat/start", "junk")), "400");
     }
 
     #[test]

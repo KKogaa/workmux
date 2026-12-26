@@ -3,7 +3,7 @@
 What each screen is for and what matters most on it. How they look (colors, components, keys and
 states) is in [design-system.md](design-system.md).
 
-**Chat is designed and approved, but not built yet.** Everything else is in the code today.
+Everything here is in the code today.
 
 ## Terminal dashboard
 
@@ -15,15 +15,14 @@ For seeing many agents at once. The tabs, in order:
 | Worktrees | A row per worktree with its git, PR and agent status, plus details and the git log of the selected one | What is unfinished and what can be removed. A removal says what is lost |
 | Usage | Quota left in each pool, or the output of the configured command | Which pools are free, which are blocked and when the next one opens |
 | Costs | Total for the chosen period, a table by run, task, project and more, and the detail of the selected row | What was spent, and on what |
-| Chat (not built) | One ongoing chat with an agent in the home folder | Asking right away, with nothing to choose first |
+| Chat | One ongoing chat with an agent in the home folder | Asking right away, with nothing to choose first |
 
 Agents is always there. Worktrees can be turned off, Usage needs a source and Costs needs a
 command. The diff opens over the whole screen from Agents.
 
 ## Web panel
 
-For answering one agent from a phone. Three tabs today, then Chat; an agent opens from Agents or
-from Foremen.
+For answering one agent from a phone. Four tabs; an agent opens from Agents or from Foremen.
 
 | Screen | What it shows | What matters most |
 |---|---|---|
@@ -31,7 +30,7 @@ from Foremen.
 | Foremen | A card per repository: state, why it waits, its items with their PR, and Pause, Resume, Stop or Start | Whether each foreman is moving, and if not, why |
 | Quota | Used, cap and reset time of each harness | Whether quota blocks new work, and until when |
 | Agent detail | Status, the question if there is one, the conversation or terminal output, keys and a text field | Reading the question and answering the right agent |
-| Chat (not built) | The same chat as the dashboard, with the parts of the agent detail | Carrying on the same conversation from anywhere |
+| Chat | The same chat as the dashboard, with the parts of the agent detail | Carrying on the same conversation from anywhere |
 
 A device that is not paired sees only the pairing form.
 

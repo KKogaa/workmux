@@ -2049,7 +2049,8 @@ tmux switch-client -t workmux-chat                         # Open it from inside
 tmux attach -t workmux-chat                                # Open it from outside tmux
 ```
 
-The [dashboard's Chat tab](#chat-tab) shows the same session.
+The [dashboard's Chat tab](#chat-tab) and the Chat tab of
+[`workmux web`](docs/web-panel.md#chat-tab) show the same session.
 
 The chat asks before it uses a tool: codemaxxing never applies to it, and the
 known skip-permissions flags are dropped from the harness `extra_args`. Allow

@@ -3,10 +3,11 @@ use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use crossterm::event::KeyModifiers;
 use serde::{Deserialize, Serialize};
 
+use super::chat::{self as web_chat, ChatStarted, ChatStatus};
 use super::conversation::{self, MessagesResponse};
 use super::nesting::issue_of_branch;
 use super::reflow::join_wrapped;
@@ -15,6 +16,7 @@ use crate::agent_error::{AgentError, AgentErrorKind};
 use crate::agent_staleness::is_stale;
 use crate::command::agent_scope::retain_workmux_agents;
 use crate::command::capture::capture_output_joined;
+use crate::command::chat::{self, ChatOutcome};
 use crate::command::dashboard::keymap::modified_char;
 use crate::command::foreman_overview as overview;
 use crate::command::foreman_watchdog;
@@ -179,12 +181,21 @@ pub trait AgentSource: Send + Sync {
     fn messages(&self, _pane_id: &str, _after: &str) -> Result<Option<MessagesResponse>> {
         Ok(None)
     }
+
+    fn chat_status(&self) -> Result<ChatStatus> {
+        Ok(ChatStatus::default())
+    }
+
+    fn start_chat(&self, _new: bool) -> Result<ChatStarted> {
+        anyhow::bail!("this panel cannot start a chat")
+    }
 }
 
 pub struct LiveAgents {
     config: Config,
     state_dir: PathBuf,
     main_roots: Mutex<HashMap<PathBuf, PathBuf>>,
+    chat_typing: Mutex<()>,
 }
 
 impl LiveAgents {
@@ -193,7 +204,40 @@ impl LiveAgents {
             config,
             state_dir,
             main_roots: Mutex::default(),
+            chat_typing: Mutex::default(),
         }
+    }
+
+    fn chat_agent(&self, mux: &dyn Multiplexer) -> Result<Option<(AgentPane, Option<String>)>> {
+        let store = StateStore::open_read_only()?;
+        let home = home::home_dir().context("Could not determine home directory")?;
+        let found = web_chat::running_agent(mux, &store, &self.config, &home)?;
+        Ok(found.map(|(mut agent, session_id)| {
+            dialog::overlay(std::slice::from_mut(&mut agent), mux);
+            (agent, session_id)
+        }))
+    }
+
+    fn find(&self, mux: &dyn Multiplexer, pane_id: &str) -> Result<Option<AgentPane>> {
+        if let Some((chat, _)) = self.chat_agent(mux)?
+            && chat.pane_id == pane_id
+        {
+            return Ok(Some(chat));
+        }
+        let agents = self.load(mux)?;
+        Ok(listed(&agents, pane_id).cloned())
+    }
+
+    fn type_into_chat(&self, mux: &dyn Multiplexer, agent: &AgentPane, text: &str) -> Result<()> {
+        let _typing = self
+            .chat_typing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if is_blocked(agent) || dialog::read(mux, agent).is_some() {
+            return Err(waiting_on_dialog(&agent.pane_id));
+        }
+        web_chat::check_input_box(mux.capture_pane(&agent.pane_id, 0).as_deref())?;
+        mux.send_prompt_to_agent(&agent.pane_id, text, agent.agent_kind.as_deref())
     }
 
     fn places(&self, mux: &dyn Multiplexer) -> Result<Vec<start::Place>> {
@@ -249,8 +293,7 @@ impl AgentSource for LiveAgents {
 
     fn output(&self, pane_id: &str, lines: u16) -> Result<Option<AgentOutputResponse>> {
         let mux = create_backend(detect_backend_strict()?);
-        let agents = self.load(mux.as_ref())?;
-        let Some(agent) = listed(&agents, pane_id) else {
+        let Some(agent) = self.find(mux.as_ref(), pane_id)? else {
             return Ok(None);
         };
         let output = capture_output_joined(mux.as_ref(), pane_id, lines)?;
@@ -259,22 +302,31 @@ impl AgentSource for LiveAgents {
             status: status_name(agent.status),
             waiting_reason: agent.waiting_reason.clone(),
             output: collapse_blank_runs(&join_wrapped(&output), self.config.web.max_blank_lines()),
-            dialog: dialog::read(mux.as_ref(), agent).map(DialogInfo::from),
+            dialog: dialog::read(mux.as_ref(), &agent).map(DialogInfo::from),
             input: InputTiming::from(&self.config.web),
         }))
     }
 
     fn messages(&self, pane_id: &str, after: &str) -> Result<Option<MessagesResponse>> {
         let mux = create_backend(detect_backend_strict()?);
-        let agents = self.load(mux.as_ref())?;
-        let Some(agent) = listed(&agents, pane_id) else {
-            return Ok(None);
+        let chat = self
+            .chat_agent(mux.as_ref())?
+            .filter(|(agent, _)| agent.pane_id == pane_id);
+        let (agent, chat_session) = match chat {
+            Some((agent, session_id)) => (agent, Some(session_id)),
+            None => match listed(&self.load(mux.as_ref())?, pane_id) {
+                Some(agent) => (agent.clone(), None),
+                None => return Ok(None),
+            },
         };
         let local_claude = agent.agent_kind.as_deref() == Some("claude") && agent.remote.is_none();
         if !local_claude {
             return Ok(Some(MessagesResponse::pane()));
         }
-        let session_id = recorded_session_id(mux.as_ref(), pane_id)?;
+        let session_id = match chat_session {
+            Some(session_id) => session_id,
+            None => recorded_session_id(mux.as_ref(), pane_id)?,
+        };
         Ok(Some(conversation::session_messages(
             &ClaudeForker::new(),
             &agent.path,
@@ -285,38 +337,70 @@ impl AgentSource for LiveAgents {
 
     fn send_prompt(&self, pane_id: &str, text: &str) -> Result<bool> {
         let mux = create_backend(detect_backend_strict()?);
+        let chat = self
+            .chat_agent(mux.as_ref())?
+            .filter(|(agent, _)| agent.pane_id == pane_id);
+        if let Some((agent, _)) = chat {
+            self.type_into_chat(mux.as_ref(), &agent, text)?;
+            return Ok(true);
+        }
         let agents = self.load(mux.as_ref())?;
         let Some(agent) = listed(&agents, pane_id) else {
             return Ok(false);
         };
         if dialog::read(mux.as_ref(), agent).is_some() {
-            return Err(AgentError::error(
-                AgentErrorKind::Waiting,
-                format!("the agent in pane {pane_id} is waiting on a dialog; nothing sent"),
-            ));
+            return Err(waiting_on_dialog(pane_id));
         }
         send_text_now(&self.config, mux.as_ref(), agent.clone(), text)?;
         Ok(true)
     }
 
+    fn chat_status(&self) -> Result<ChatStatus> {
+        let mux = create_backend(detect_backend_strict()?);
+        let now = now_secs();
+        let found = self.chat_agent(mux.as_ref())?;
+        Ok(ChatStatus {
+            supported: mux.name() == "tmux",
+            harness: chat::harness_display_name(self.config.chat.harness()),
+            chat: found.map(|(agent, _)| card(&agent, &self.config, false, now)),
+        })
+    }
+
+    fn start_chat(&self, new: bool) -> Result<ChatStarted> {
+        let mux = create_backend(detect_backend_strict()?);
+        let started = if new {
+            chat::start_new(mux.as_ref(), &self.config)?
+        } else {
+            chat::ensure(mux.as_ref(), &self.config)?
+        };
+        if started.outcome != ChatOutcome::Found {
+            chat::wait_until_harness_drawn(mux.as_ref(), &self.config, &started.pane_id)?;
+        }
+        Ok(ChatStarted {
+            pane_id: started.pane_id,
+            not_resumed: started.not_resumed.map(|reason| reason.message()),
+        })
+    }
+
     fn send_key(&self, pane_id: &str, key: WebKey, seen: Option<&str>) -> Result<KeyOutcome> {
         let mux = create_backend(detect_backend_strict()?);
-        let agents = self.load(mux.as_ref())?;
-        let Some(agent) = listed(&agents, pane_id) else {
+        let Some(agent) = self.find(mux.as_ref(), pane_id)? else {
             return Ok(KeyOutcome::NoAgent);
         };
-        if remote::agents::is_detached(agent) {
+        if remote::agents::is_detached(&agent) {
             return Ok(KeyOutcome::Detached);
         }
         let checked = answers_dialog(key);
-        let dialog = checked.then(|| dialog::read(mux.as_ref(), agent)).flatten();
+        let dialog = checked
+            .then(|| dialog::read(mux.as_ref(), &agent))
+            .flatten();
         if checked && !may_press(key, dialog.as_ref(), seen) {
             return Err(AgentError::error(
                 AgentErrorKind::Waiting,
                 format!("the dialog in pane {pane_id} changed; check it and answer again"),
             ));
         }
-        let keys = key_sequence(key, dialog.as_ref(), is_blocked(agent));
+        let keys = key_sequence(key, dialog.as_ref(), is_blocked(&agent));
         if mux.requires_focus_for_input() {
             mux.switch_to_pane(&agent.pane_id, Some(&agent.window_name))?;
         }
@@ -351,6 +435,13 @@ fn recorded_session_id(mux: &dyn Multiplexer, pane_id: &str) -> Result<Option<St
     };
     let state = StateStore::open_read_only()?.get_agent(&key)?;
     Ok(state.and_then(|state| state.agent_session_id))
+}
+
+fn waiting_on_dialog(pane_id: &str) -> anyhow::Error {
+    AgentError::error(
+        AgentErrorKind::Waiting,
+        format!("the agent in pane {pane_id} is waiting on a dialog; nothing sent"),
+    )
 }
 
 fn is_blocked(agent: &AgentPane) -> bool {

@@ -21,6 +21,7 @@
     <button id="tab-agents" type="button" role="tab" data-tab="agents" aria-controls="panel-agents">Agents</button>
     <button id="tab-foremen" type="button" role="tab" data-tab="foremen" aria-controls="panel-foremen">Foremen<span id="badge-foremen" class="badge" hidden></span></button>
     <button id="tab-quota" type="button" role="tab" data-tab="quota" aria-controls="panel-quota">Quota<span id="badge-quota" class="badge" hidden></span></button>
+    <button id="tab-chat" type="button" role="tab" data-tab="chat" aria-controls="panel-chat" hidden>Chat</button>
   </div>
 
   <main id="main">
@@ -48,13 +49,16 @@
       <div id="panel-quota" role="tabpanel" aria-labelledby="tab-quota" hidden>
         <div id="quota"></div>
       </div>
+      <div id="panel-chat" role="tabpanel" aria-labelledby="tab-chat" hidden></div>
     </section>
 
     <section id="detail" hidden>
       <div id="bar">
         <p id="meta" class="muted"></p>
         <button id="raw" type="button" aria-pressed="false">Raw</button>
+        <button id="chat-new" type="button" hidden>New chat</button>
       </div>
+      <p id="chat-notice" class="reason" hidden></p>
       <p id="note" class="muted" hidden>Showing terminal output</p>
       <p id="reason" class="reason" hidden></p>
       <div id="dialog" class="reason" hidden>
@@ -138,6 +142,20 @@
         <button id="fs-cancel" type="button">Cancel</button>
         <button id="fs-back" type="button" hidden>Back</button>
         <button id="fs-go" type="submit" hidden>Continue</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="chat-confirm">
+    <form method="dialog">
+      <h2>New chat</h2>
+      <div class="reason">
+        <strong>Start a new chat?</strong>
+        <p id="chat-confirm-text"></p>
+      </div>
+      <div class="controls">
+        <button value="cancel">Cancel</button>
+        <button value="start">Start</button>
       </div>
     </form>
   </dialog>

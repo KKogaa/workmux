@@ -87,7 +87,7 @@ pre {
 
 .code.raw { white-space: pre-wrap; overflow-wrap: anywhere; background: none; padding: 0; }
 button:disabled { opacity: 0.5; }
-#new-orchestrator, #new-foreman { width: 100%; min-height: 44px; margin-bottom: 0.75rem; }
+#new-orchestrator, #new-foreman, #chat-start { width: 100%; min-height: 44px; margin-bottom: 0.75rem; }
 
 
 /* Header */
@@ -327,15 +327,17 @@ button.nested.stale { opacity: 0.55; }
 @keyframes pulse { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { .typing { animation: none; } }
 #note { margin: 0.5rem 0 0; }
+#chat-notice { flex: none; margin: 0.5rem 0 0; }
 
 
 /* Dialogs */
 
 #fs-objective { width: 100%; font-size: 16px; }
-#start, #foreman-start { width: min(32rem, calc(100% - 2rem)); max-height: 90vh; overflow-y: auto; color: var(--text); background: var(--bg); border: 1px solid #343949; border-radius: 8px; }
-#start::backdrop, #foreman-start::backdrop { background: rgba(0, 0, 0, 0.6); }
+#start, #foreman-start, #chat-confirm { width: min(32rem, calc(100% - 2rem)); max-height: 90vh; overflow-y: auto; color: var(--text); background: var(--bg); border: 1px solid #343949; border-radius: 8px; }
+#start::backdrop, #foreman-start::backdrop, #chat-confirm::backdrop { background: rgba(0, 0, 0, 0.6); }
 #start label, #foreman-start label { display: block; margin: 0.5rem 0; }
 #start select { display: block; width: 100%; min-height: 44px; margin-top: 0.25rem; }
 #start-places, #start-running, #fs-places { display: grid; gap: 0.5rem; }
 #start-places button, #start-running button, #fs-places button { min-height: 44px; text-align: left; }
+#chat-confirm p { margin: 0.25rem 0 0; }
 #start .controls, #foreman-start .controls { display: flex; gap: 0.5rem; margin-top: 0.75rem; }

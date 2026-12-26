@@ -15,3 +15,14 @@ no transcript yet, and for remote or non-Claude agents.
 A dialog's numbered choices show as buttons, each pressing only its own key. `Yes`, `No` and the
 numbered choices answer only the dialog the page showed (the request carries its `dialog` id). If it
 has changed since, the server replies 409 and nothing is sent.
+
+## Chat tab
+
+The **Chat** tab shows the same session as `workmux chat` and the dashboard's Chat
+tab. Opening it starts nothing: **Start chat** does, and **New chat** replaces the
+running one after a confirmation. The tab is there with tmux only.
+
+A message sent from the panel never joins text left unsent in the chat's input
+box. It is refused and stays in the panel's text field until that box is empty.
+The panel reads the box from the screen, so a harness whose input box it cannot
+read refuses messages from the phone.
