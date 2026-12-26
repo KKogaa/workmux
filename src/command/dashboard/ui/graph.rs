@@ -1,6 +1,6 @@
 mod stars;
 
-pub use stars::Shape as StarShape;
+pub use stars::legend as star_legend;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

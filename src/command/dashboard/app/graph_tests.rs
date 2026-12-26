@@ -727,7 +727,7 @@ fn a_large_frame_draws_a_star_for_every_orchestrator() {
     line(&lines, "3 orchestrators · 5 agents · 1 waiting · 1 check");
     line(
         &lines,
-        "● working  ◆ waiting  ▲ check  ✓ done  ◌ idle  ○ ended",
+        "● working  ◆ waiting  ▲ check  ✓ done  ◌ idle  ○ ended, done  ○ ended",
     );
     for text in ["webapp · working", "◆", "▲", "No orchestrator   ● solo"] {
         assert!(screen.contains(text), "{text}");
@@ -828,20 +828,20 @@ fn a_60_column_frame_is_still_a_star_and_a_40x10_one_is_a_tree() {
 fn a_large_frame_shows_as_many_stars_as_it_has_slots() {
     let mut app = crowd(6, 3);
     let screen = draw(&mut app, 140, 40).join("\n");
-    assert_eq!(screen.matches("· working").count(), 4);
-    assert!(screen.contains("◉ orch-5 +3"));
+    assert_eq!(screen.matches("· working").count(), 6);
+    assert!(!screen.contains("◉ orch-"));
 }
 
 #[test]
 fn a_full_ring_shows_the_newest_and_counts_the_rest() {
     let mut app = crowd(1, 12);
-    let screen = draw(&mut app, 140, 40).join("\n");
+    let screen = draw(&mut app, 80, 24).join("\n");
     assert!(screen.contains("+3 earlier"), "{screen}");
     assert!(screen.contains("12 task-1-12"));
     assert!(!screen.contains("task-1-2 "));
 
     app.graph.selected = Some(pane_id("%102"));
-    let screen = draw(&mut app, 140, 40).join("\n");
+    let screen = draw(&mut app, 80, 24).join("\n");
     assert!(screen.contains("task-1-2 2"), "{screen}");
     assert!(screen.contains("later"));
 }
@@ -918,4 +918,104 @@ fn an_unnumbered_agent_keeps_its_name_without_a_number() {
     let lines = draw(&mut app, 80, 24);
     line(&lines, "design");
     assert!(!lines.join("\n").contains("1 design"));
+}
+
+/// One team of 16 where agent 2 waits and agent 14 needs a check.
+fn team_of_16() -> App {
+    let mut app = crowd(1, 16);
+    app.all_agents
+        .iter_mut()
+        .for_each(|agent| match agent.pane_id.as_str() {
+            "%102" => agent.status = Some(AgentStatus::Waiting),
+            "%114" => agent.status = Some(AgentStatus::Check),
+            _ => {}
+        });
+    app.orchestrator_candidates = app.all_agents.clone();
+    app.apply_filters();
+    app
+}
+
+#[test]
+fn a_waiting_agent_stays_on_the_ring_beside_the_earlier_count() {
+    let mut app = team_of_16();
+    for (width, height, earlier) in [(206, 55, "+3 earlier"), (80, 24, "+7 earlier")] {
+        let screen = draw(&mut app, width, height).join("\n");
+        assert!(screen.contains(earlier), "{screen}");
+        assert!(screen.contains("task-1-2 2"), "{screen}");
+        assert!(screen.contains("14 task-1-14"), "{screen}");
+    }
+    let screen = draw(&mut app, 140, 40).join("\n");
+    assert!(screen.contains("task-1-2 2"), "{screen}");
+
+    app.graph.selected = Some(pane_id("%104"));
+    let screen = draw(&mut app, 206, 55).join("\n");
+    assert!(screen.contains("14 task-1-14"), "{screen}");
+    assert!(screen.contains("later"), "{screen}");
+}
+
+#[test]
+fn a_ring_too_small_for_every_need_counts_what_it_hides() {
+    let mut app = crowd(1, 16);
+    app.all_agents
+        .iter_mut()
+        .filter(|agent| agent.parent.is_some())
+        .for_each(|agent| agent.status = Some(AgentStatus::Waiting));
+    app.orchestrator_candidates = app.all_agents.clone();
+    app.apply_filters();
+    let lines = draw(&mut app, 80, 24);
+    line(&lines, "+7 earlier ◆7");
+}
+
+#[test]
+fn the_v_view_of_a_team_of_seven_keeps_every_name_whole() {
+    let mut app = crowd(1, 7);
+    app.graph.selected = Some(root_id("@1"));
+    app.graph_command(GraphCommand::ToggleTree);
+    let screen = draw(&mut app, 206, 55).join("\n");
+    (1..=7).for_each(|agent| {
+        assert!(screen.contains(&format!("task-1-{agent}")), "{screen}");
+    });
+    assert!(!screen.contains('…'), "{screen}");
+}
+
+/// The color and dimness of the cell `skip` columns into `text`.
+fn style_at(app: &mut App, text: &str, skip: usize) -> (ratatui::style::Color, bool) {
+    let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+    app.terminal_area = Rect::new(0, 0, 140, 40);
+    terminal.draw(|f| render_dashboard(f, app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let row = |y| -> String { (0..140).map(|x| buffer[(x, y)].symbol()).collect() };
+    let (at, y) = (0..40)
+        .find_map(|y| row(y).find(text).map(|at| (row(y)[..at].width(), y)))
+        .unwrap_or_else(|| panic!("no {text:?}"));
+    let cell = &buffer[((at + skip) as u16, y)];
+    (cell.fg, cell.modifier.contains(Modifier::DIM))
+}
+
+#[test]
+fn an_ended_agent_is_green_only_when_it_was_done() {
+    let unknown = RunRecord {
+        last_status: None,
+        ..record("r2", "lost-run", "@1", 4 * HOUR)
+    };
+    let mut app = with_history(
+        &[record("r1", "split-config", "@1", 5 * HOUR), unknown],
+        None,
+    );
+    let (success, text, dimmed) = (app.palette.success, app.palette.text, app.palette.dimmed);
+    // A done one has a green mark, any other ending a quiet text one.
+    assert_eq!(style_at(&mut app, "split-config 1 ○", 15), (success, false));
+    assert_eq!(style_at(&mut app, "lost-run 2⠐○", 11), (text, true));
+    // Names are quiet text either way, and numbers stay dimmed.
+    assert_eq!(style_at(&mut app, "split-config 1", 0), (text, true));
+    assert_eq!(style_at(&mut app, "lost-run", 0), (text, true));
+    assert_eq!(style_at(&mut app, "split-config 1", 13), (dimmed, false));
+}
+
+#[test]
+fn the_selected_agents_number_is_text() {
+    let mut app = crowd(1, 3);
+    app.graph.selected = Some(pane_id("%102"));
+    let text = app.palette.text;
+    assert_eq!(style_at(&mut app, "2 task-1-2", 0).0, text);
 }

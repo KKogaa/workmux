@@ -1,6 +1,8 @@
 //! The Constellation view: one star per orchestrator, its agents on a ring in
 //! the order they started, clockwise from the lower left.
 
+mod ring;
+
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -17,15 +19,12 @@ use crate::multiplexer::{AgentPane, AgentStatus};
 use super::super::super::app::App;
 use super::super::super::graph::{Child, NodeId, Root, RootKind, Row, Tree};
 use super::{DETAILS_HEIGHT, cut};
+use ring::Place;
 
 const MIN_COLUMNS: u16 = 60;
 const MIN_ROWS: u16 = 10;
-const SLOT_COLUMNS: u16 = 64;
-const SLOT_ROWS: u16 = 12;
-/// A name on a ring is cut past this.
-const NAME_WIDTH: usize = 18;
-/// A ring draws this many agents at most, and fewer when it is small.
-const RING_PLACES: usize = 10;
+/// A cut name keeps at least this many cells before its last word.
+const MIN_HEAD: usize = 7;
 const CHIP_GAP: usize = 3;
 /// Room kept at the right of the chips and the strip for `+N`.
 const MORE_WIDTH: usize = 5;
@@ -88,10 +87,38 @@ impl Shape {
             Shape::Waiting | Shape::Check => Style::default()
                 .fg(self.color(app))
                 .add_modifier(Modifier::BOLD),
-            Shape::Idle | Shape::Ended => Style::default().fg(app.palette.dimmed),
+            Shape::Idle | Shape::Ended => Style::default()
+                .fg(app.palette.text)
+                .add_modifier(Modifier::DIM),
             Shape::Working | Shape::Done => Style::default().fg(app.palette.text),
         }
     }
+}
+
+/// The color of an ended agent's mark: green only when it was done at the end.
+fn ended_style(app: &App, done: bool) -> Style {
+    if done {
+        return Style::default().fg(app.palette.success);
+    }
+    Style::default()
+        .fg(app.palette.text)
+        .add_modifier(Modifier::DIM)
+}
+
+/// The entries of the shape legend, in order.
+pub fn legend(app: &App) -> impl Iterator<Item = (&'static str, &'static str, Style)> {
+    let live = Shape::ALL
+        .into_iter()
+        .filter(|shape| *shape != Shape::Ended)
+        .map(|shape| {
+            let style = Style::default().fg(shape.color(app));
+            (shape.mark(), shape.word(), style)
+        });
+    let mark = Shape::Ended.mark();
+    live.chain([
+        (mark, "ended, done", ended_style(app, true)),
+        (mark, Shape::Ended.word(), ended_style(app, false)),
+    ])
 }
 
 /// A live agent's shape and color. One that stopped reporting is dimmed.
@@ -190,54 +217,27 @@ pub fn layout(app: &App, area: Rect) -> Option<Layout> {
     })
 }
 
-/// The stars that fit, out of all that are not folded away.
-struct Grid {
-    columns: usize,
-    slot: (u16, u16),
-    roots: Vec<usize>,
-}
-
-fn grid(app: &mut App, area: Rect) -> Grid {
-    let (columns, rows) = if app.graph.only.is_some() {
-        (1, 1)
-    } else {
-        (
-            (area.width / SLOT_COLUMNS).max(1),
-            (area.height / SLOT_ROWS).max(1),
-        )
-    };
-    let slot = (area.width / columns, area.height / rows);
-    let (columns, rows) = (usize::from(columns), usize::from(rows));
+/// The slot of each star that fits, out of all that are not folded away.
+fn grid(app: &mut App, area: Rect) -> Vec<(usize, Rect)> {
     let selected = app.graph.selected_row().map(|row| row.root);
     let Some(tree) = &app.graph.tree else {
-        return Grid {
-            columns,
-            slot,
-            roots: Vec::new(),
-        };
+        return Vec::new();
     };
-    let open: Vec<usize> = orchestrators(app, tree)
+    let open: Vec<ring::Team> = orchestrators(app, tree)
         .into_iter()
         .filter(|(_, root)| app.graph.matched.is_some() || !app.graph.folded.contains(&root.id))
-        .map(|(index, _)| index)
+        .map(|(root, node)| ring::Team {
+            root,
+            agents: node.child_count(),
+        })
         .collect();
+    if app.graph.only.is_some() {
+        return open.iter().map(|team| (team.root, area)).collect();
+    }
     let mut first = app.graph.star_row;
-    if let Some(place) = open.iter().position(|index| Some(*index) == selected) {
-        let row = place / columns;
-        first = first.min(row).max((row + 1).saturating_sub(rows));
-    }
-    first = first.min(open.len().div_ceil(columns).saturating_sub(rows));
+    let slots = ring::slots(area, &open, selected, &mut first);
     app.graph.star_row = first;
-    let roots = open
-        .into_iter()
-        .skip(first * columns)
-        .take(columns * rows)
-        .collect();
-    Grid {
-        columns,
-        slot,
-        roots,
-    }
+    slots
 }
 
 pub fn render(f: &mut Frame, app: &mut App, layout: &Layout) {
@@ -252,19 +252,8 @@ pub fn render(f: &mut Frame, app: &mut App, layout: &Layout) {
 
     let mut braille = Braille::new(layout.stars);
     let stars: Vec<Star> = grid
-        .roots
         .iter()
-        .zip(0u16..)
-        .map(|(&root, place)| {
-            let columns = grid.columns as u16;
-            let slot = Rect {
-                x: layout.stars.x + place % columns * grid.slot.0,
-                y: layout.stars.y + place / columns * grid.slot.1,
-                width: grid.slot.0,
-                height: grid.slot.1,
-            };
-            Star::new(app, tree, root, slot, selected)
-        })
+        .map(|&(root, slot)| Star::new(app, tree, root, slot, selected))
         .collect();
     stars.iter().for_each(|star| star.lines(app, &mut braille));
     braille.draw(buf);
@@ -275,10 +264,10 @@ pub fn render(f: &mut Frame, app: &mut App, layout: &Layout) {
         .iter()
         .filter(|root| root.kind != RootKind::NoOrchestrator)
         .count();
-    if grid.roots.len() == every {
+    if grid.len() == every {
         info_row(app, tree, buf, layout.header);
     } else {
-        let drawn: HashSet<usize> = grid.roots.iter().copied().collect();
+        let drawn: HashSet<usize> = grid.iter().map(|(root, _)| *root).collect();
         chips(app, tree, buf, layout.header, &drawn);
     }
     if let (Some(area), Some(reason)) = (layout.error, app.ledger_error()) {
@@ -303,7 +292,10 @@ fn put(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, style: Style) -
         return x;
     }
     // Text takes a cell from an edge, so it must not inherit that edge's dimness.
-    let style = style.remove_modifier(Modifier::DIM);
+    let style = match style.add_modifier.contains(Modifier::DIM) {
+        true => style,
+        false => style.remove_modifier(Modifier::DIM),
+    };
     buf.set_stringn(x, y, text, usize::from(area.right() - x), style)
         .0
 }
@@ -386,11 +378,7 @@ fn info_row(app: &App, tree: &Tree, buf: &mut Buffer, area: Rect) {
     } else {
         SPAWN_ORDER
     };
-    let entries: Vec<(&str, &str, Color)> = Shape::ALL
-        .into_iter()
-        .map(|shape| (shape.mark(), shape.word(), shape.color(app)))
-        .chain([(last.0, last.1, app.palette.dimmed)])
-        .collect();
+    let entries: Vec<(&str, &str, Style)> = legend(app).chain([(last.0, last.1, dimmed)]).collect();
     let widths: Vec<usize> = entries
         .iter()
         .map(|(mark, word, _)| mark.width() + 1 + word.width())
@@ -424,9 +412,9 @@ fn info_row(app: &App, tree: &Tree, buf: &mut Buffer, area: Rect) {
         .take(kept.len())
         .zip(&kept)
         .zip(&widths)
-        .for_each(|(((mark, word, color), end), width)| {
+        .for_each(|(((mark, word, style), end), width)| {
             let at = start + (end - width) as u16;
-            let at = put(buf, area, at, area.y, mark, Style::default().fg(*color));
+            let at = put(buf, area, at, area.y, mark, *style);
             put(buf, area, at + 1, area.y, word, dimmed);
         });
 }
@@ -552,11 +540,10 @@ fn chips(app: &App, tree: &Tree, buf: &mut Buffer, area: Rect, drawn: &HashSet<u
                 "◉"
             };
             put(buf, area, x, area.y, mark, paint(color));
-            let mut name = paint(if root.kind == RootKind::Ended {
-                app.palette.dimmed
-            } else {
-                app.palette.text
-            });
+            let mut name = paint(app.palette.text);
+            if root.kind == RootKind::Ended && !faded {
+                name = name.add_modifier(Modifier::DIM);
+            }
             if current {
                 name = name.add_modifier(Modifier::BOLD);
             }
@@ -621,10 +608,7 @@ fn strip(app: &App, tree: &Tree, buf: &mut Buffer, area: Rect) {
             );
             return;
         }
-        let mark = Style::default()
-            .fg(agent.color)
-            .add_modifier(Modifier::BOLD);
-        put(buf, area, x, area.y, agent.shape.mark(), mark);
+        put(buf, area, x, area.y, agent.shape.mark(), agent.mark_style());
         let name = agent.name_style(app);
         put(buf, area, x + 2, area.y, &agent.name, name);
     });
@@ -637,6 +621,8 @@ struct RingAgent {
     name: String,
     shape: Shape,
     color: Color,
+    /// Ended without having reported done.
+    grey: bool,
     matched: bool,
     filtered: bool,
     selected: bool,
@@ -646,21 +632,64 @@ impl RingAgent {
     fn new(app: &App, tree: &Tree, row: Row, selected: Option<Row>) -> Self {
         let root = &tree.roots[row.root];
         let child = row.child.unwrap_or_default();
-        let (name, shape, color) = match root.child(child) {
+        let (name, shape, style) = match root.child(child) {
             Child::Running(agent) => {
                 let (shape, color) = live(app, &agent.agent);
-                (agent.name.clone(), shape, color)
+                (agent.name.clone(), shape, Style::default().fg(color))
             }
-            Child::Ended(run) => (run.name.clone(), Shape::Ended, app.palette.dimmed),
+            Child::Ended(run) => {
+                let done = run.last_status.as_deref() == Some("done");
+                (run.name.clone(), Shape::Ended, ended_style(app, done))
+            }
         };
         Self {
             number: root.number(child),
             name,
             shape,
-            color,
+            color: style.fg.unwrap_or(app.palette.dimmed),
+            grey: style.add_modifier.contains(Modifier::DIM),
             matched: matched(app, &tree.id(row)),
             filtered: app.graph.matched.is_some(),
             selected: selected == Some(row),
+        }
+    }
+
+    fn mark_style(&self) -> Style {
+        let style = Style::default().fg(self.color);
+        // Bold would cancel the dimness in a terminal.
+        match self.grey {
+            true => style.add_modifier(Modifier::DIM),
+            false => style.add_modifier(Modifier::BOLD),
+        }
+    }
+
+    fn needs_attention(&self) -> bool {
+        matches!(self.shape, Shape::Waiting | Shape::Check)
+    }
+
+    /// The edge to this agent, and how late it is drawn: a later one wins a cell.
+    fn edge(&self, app: &App, hub_selected: bool) -> (u8, Edge) {
+        if !self.matched {
+            let border = Style::default().fg(app.palette.border);
+            return (0, Edge::dashed(border, (1.0, 3.0)));
+        }
+        let mut style = Style::default().fg(self.color);
+        if self.selected {
+            if self.grey {
+                style = style.add_modifier(Modifier::DIM);
+            }
+            return (3, Edge::solid(style, true));
+        }
+        if self.grey {
+            let dimmed = Style::default().fg(app.palette.dimmed);
+            return (1, Edge::dashed(dimmed, (3.0, 2.0)));
+        }
+        if !hub_selected {
+            style = style.add_modifier(Modifier::DIM);
+        }
+        match self.shape {
+            Shape::Ended => (1, Edge::dashed(style, (3.0, 2.0))),
+            _ => (2, Edge::solid(style, false)),
         }
     }
 
@@ -671,7 +700,7 @@ impl RingAgent {
         }
         if self.selected {
             if matches!(self.shape, Shape::Idle | Shape::Ended) {
-                style = style.fg(app.palette.text);
+                style = style.remove_modifier(Modifier::DIM);
             }
             style = style
                 .bg(app.palette.highlight_row_bg)
@@ -681,80 +710,42 @@ impl RingAgent {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Place {
-    Agent(usize),
-    Earlier(usize),
-    Later(usize),
-}
-
-/// What a ring of `room` places shows of `count` agents: the newest, unless the
-/// selected one is older.
-fn ring_places(count: usize, room: usize, selected: Option<usize>) -> Vec<Place> {
-    if count <= room {
-        return (0..count).map(Place::Agent).collect();
-    }
-    let newest = count + 1 - room;
-    let Some(selected) = selected.filter(|selected| *selected < newest) else {
-        return std::iter::once(Place::Earlier(newest))
-            .chain((newest..count).map(Place::Agent))
-            .collect();
-    };
-    if selected + 1 < room {
-        return (0..room - 1)
-            .map(Place::Agent)
-            .chain([Place::Later(newest)])
-            .collect();
-    }
-    let shown = selected..selected + room - 2;
-    let later = count - shown.end;
-    std::iter::once(Place::Earlier(selected))
-        .chain(shown.map(Place::Agent))
-        .chain([Place::Later(later)])
-        .collect()
-}
-
-/// The degrees a ring of `count` places spans.
-fn sweep(count: usize) -> f64 {
-    match count {
-        0 | 1 => 0.0,
-        2 => 80.0,
-        3 => 120.0,
-        4 => 180.0,
-        5 => 220.0,
-        _ => 250.0,
-    }
-}
-
-/// The cell of each of `count` places around a hub, as an offset from it and the
-/// cosine of its angle, on an arc centered straight up that opens with the count.
-fn ring(count: usize, rx: u16, ry: u16) -> Vec<(i32, i32, f64)> {
-    let sweep = sweep(count);
-    (0..count)
-        .map(|index| {
-            let along = if count > 1 {
-                index as f64 / (count - 1) as f64
-            } else {
-                0.0
-            };
-            let angle = (270.0 - sweep / 2.0 + sweep * along).to_radians();
-            // The two rows under the hub are its label.
-            let dy = match (f64::from(ry) * angle.sin()).round() as i32 {
-                2 => 1,
-                3 => 4,
-                dy => dy,
-            };
-            let dx = (f64::from(rx) * angle.cos()).round() as i32;
-            (dx, dy, angle.cos())
-        })
-        .collect()
-}
-
 struct Node {
     at: (u16, u16),
     side: f64,
     agent: Option<RingAgent>,
-    more: Option<String>,
+    more: Option<More>,
+}
+
+/// A place that counts agents left off the ring.
+struct More {
+    text: String,
+    /// The hidden ones that need the person, drawn after the text.
+    needs: Vec<(String, Color)>,
+}
+
+impl More {
+    fn new(app: &App, text: String, hidden: &[&RingAgent]) -> Self {
+        let needs = [
+            (Shape::Waiting, app.palette.accent),
+            (Shape::Check, app.palette.warning),
+        ]
+        .into_iter()
+        .filter_map(|(shape, color)| {
+            let number = hidden.iter().filter(|agent| agent.shape == shape).count();
+            (number > 0).then(|| (format!("{}{number}", shape.mark()), color))
+        })
+        .collect();
+        Self { text, needs }
+    }
+
+    fn label(&self) -> String {
+        self.needs
+            .iter()
+            .fold(self.text.clone(), |label, (need, _)| {
+                format!("{label} {need}")
+            })
+    }
 }
 
 struct Star {
@@ -769,6 +760,8 @@ struct Star {
     ended: bool,
     faded: bool,
     selected: bool,
+    /// The only star on screen.
+    focus: bool,
     nodes: Vec<Node>,
 }
 
@@ -785,42 +778,70 @@ impl Star {
             })
             .collect();
         let count = agents.len();
-        let (cap_x, cap_y): (u16, u16) = match count {
-            6.. => (16, 7),
-            5 => (14, 6),
-            4 => (13, 5),
-            _ => (11, 4),
-        };
-        let below: u16 = if count >= 6 { 4 } else { 3 };
+        let focus = app.graph.only.is_some();
+        let size = ring::size(count, slot.width, slot.height, focus);
         let label = agents
             .iter()
-            .map(|agent| agent.name.width().min(NAME_WIDTH) + 1 + digits(agent.number))
+            .map(|agent| agent.name.width().min(size.name) + 1 + digits(agent.number))
             .max()
             .unwrap_or_default() as u16;
-        let ry = cap_y.min(slot.height.saturating_sub(below + 3)).max(3);
-        let rx = cap_x.min((slot.width / 2).saturating_sub(label + 2)).max(8);
-        let tall = ry + below + 2;
+        let rx = size
+            .rx
+            .min((slot.width / 2).saturating_sub(label + 2))
+            .max(8);
+        let ry = size.ry;
+        let tall = ry + size.below + 2;
         let hub = (
             slot.x + slot.width / 2,
             slot.y + 1 + slot.height.saturating_sub(1 + tall) / 2 + ry + 1,
         );
 
-        let room = RING_PLACES.min(usize::from(ry) * 2);
         let chosen = selected
             .filter(|row| row.root == index)
             .and_then(|row| row.child);
-        let places = ring_places(count, room, chosen);
-        let cells = ring(places.len(), rx, ry);
+        let pins: Vec<usize> = (0..count)
+            .filter(|child| agents[*child].needs_attention())
+            .collect();
+        let places = ring::places(count, size.places, chosen, &pins);
+        let on_ring: Vec<usize> = places
+            .iter()
+            .filter_map(|place| match place {
+                Place::Agent(child) => Some(*child),
+                _ => None,
+            })
+            .collect();
+        let start = on_ring.first().copied().unwrap_or_default();
+        let off = |earlier: bool| -> Vec<&RingAgent> {
+            (0..count)
+                .filter(|child| !on_ring.contains(child) && (*child < start) == earlier)
+                .map(|child| &agents[child])
+                .collect()
+        };
+        let mores: Vec<Option<More>> = places
+            .iter()
+            .map(|place| match place {
+                Place::Agent(_) => None,
+                Place::Earlier(number) => {
+                    let text = format!("+{number} earlier");
+                    Some(More::new(app, text, &off(true)))
+                }
+                Place::Later(number) => {
+                    let text = format!("+{number} later");
+                    Some(More::new(app, text, &off(false)))
+                }
+            })
+            .collect();
+        let cells = ring::cells(places.len(), rx, ry);
         let mut agents: Vec<Option<RingAgent>> = agents.into_iter().map(Some).collect();
         let nodes = places
             .into_iter()
+            .zip(mores)
             .zip(&cells)
-            .map(|(place, &(dx, dy, side))| {
+            .map(|((place, more), &(dx, dy, side))| {
                 let at = (offset(hub.0, dx), offset(hub.1, dy));
-                let (agent, more) = match place {
-                    Place::Agent(child) => (agents[child].take(), None),
-                    Place::Earlier(number) => (None, Some(format!("+{number} earlier"))),
-                    Place::Later(number) => (None, Some(format!("+{number} later"))),
+                let agent = match place {
+                    Place::Agent(child) => agents[child].take(),
+                    _ => None,
                 };
                 Node {
                     at,
@@ -830,7 +851,7 @@ impl Star {
                 }
             })
             .collect();
-        let half = sweep(cells.len()) / 2.0;
+        let half = ring::sweep(cells.len()) / 2.0;
         let (shape, color) = hub_state(app, root);
         Self {
             slot,
@@ -853,6 +874,7 @@ impl Star {
                     root: index,
                     child: None,
                 }),
+            focus,
             nodes,
         }
     }
@@ -861,11 +883,15 @@ impl Star {
         let border = Style::default().fg(app.palette.border);
         let center = dot(self.hub);
         let count = self.nodes.len();
-        let radius = match count {
+        let mut radius = match count {
             0..4 => 3.2,
             4 | 5 => 3.7,
-            _ => 4.2,
+            6..=10 => 4.2,
+            _ => 5.0,
         };
+        if self.focus && self.radii.1 >= 8 {
+            radius += 1.2;
+        }
         let color = if self.faded {
             app.palette.border
         } else {
@@ -891,22 +917,8 @@ impl Star {
             .nodes
             .iter()
             .filter_map(|node| {
-                let agent = node.agent.as_ref()?;
-                let edge = if !agent.matched {
-                    (0, Edge::dashed(border, (1.0, 3.0)))
-                } else if agent.selected {
-                    let style = Style::default().fg(agent.color);
-                    (3, Edge::solid(style, true))
-                } else if agent.shape == Shape::Ended {
-                    (1, Edge::dashed(border, (3.0, 2.0)))
-                } else {
-                    let mut style = Style::default().fg(agent.color);
-                    if !self.selected {
-                        style = style.add_modifier(Modifier::DIM);
-                    }
-                    (2, Edge::solid(style, false))
-                };
-                Some((edge.0, node, edge.1))
+                let (rank, edge) = node.agent.as_ref()?.edge(app, self.selected);
+                Some((rank, node, edge))
             })
             .collect();
         edges.sort_by_key(|(rank, _, _)| *rank);
@@ -914,9 +926,25 @@ impl Star {
             braille.line(center, dot(node.at), (radius + 2.5, 3.2), edge);
         });
 
-        // An ended orchestrator's color is already `dimmed`; the filter still fades it.
-        let style = Style::default().fg(color);
+        let mut style = Style::default().fg(color);
+        if self.ended && !self.faded {
+            style = Style::default()
+                .fg(app.palette.text)
+                .add_modifier(Modifier::DIM);
+        }
         braille.disc(center, radius, self.ended, style);
+    }
+
+    /// An ended orchestrator's name is quieter than a live one's.
+    fn title_style(&self, app: &App) -> Style {
+        if self.faded {
+            return Style::default().fg(app.palette.dimmed);
+        }
+        let style = Style::default().fg(app.palette.text);
+        match self.ended {
+            true => style.add_modifier(Modifier::DIM),
+            false => style.add_modifier(Modifier::BOLD),
+        }
     }
 
     fn text(&self, app: &App, buf: &mut Buffer) {
@@ -926,13 +954,7 @@ impl Star {
         let mut taken: HashSet<(u16, u16)> = HashSet::new();
 
         let name = cut(&self.name, room);
-        let mut name_style = if self.ended || self.faded {
-            dimmed
-        } else {
-            Style::default()
-                .fg(app.palette.text)
-                .add_modifier(Modifier::BOLD)
-        };
+        let mut name_style = self.title_style(app);
         let word = match self.shape {
             Some(shape) => shape.word(),
             None => "not reporting yet",
@@ -991,10 +1013,7 @@ impl Star {
         let mark = node.agent.as_ref().filter(|agent| agent.matched);
         match mark {
             Some(agent) => {
-                let style = Style::default()
-                    .fg(agent.color)
-                    .add_modifier(Modifier::BOLD);
-                put(buf, self.slot, x, y, agent.shape.mark(), style);
+                put(buf, self.slot, x, y, agent.shape.mark(), agent.mark_style());
             }
             None => {
                 put(buf, self.slot, x, y, "·", dimmed);
@@ -1007,8 +1026,8 @@ impl Star {
         let number = mark.and_then(|agent| agent.number);
         let number = number.map(|number| number.to_string()).unwrap_or_default();
         let name = match (mark, &node.more) {
-            (Some(agent), _) => cut(&agent.name, NAME_WIDTH),
-            (None, more) => more.clone().unwrap_or_default(),
+            (Some(agent), _) => agent.name.clone(),
+            (None, more) => more.as_ref().map(More::label).unwrap_or_default(),
         };
         let prefix = if number.is_empty() {
             0
@@ -1034,8 +1053,9 @@ impl Star {
         let free = |width: usize| {
             let from = start(width);
             let end = from + width as i32;
-            from >= i32::from(self.slot.x)
-                && end <= i32::from(self.slot.right())
+            // A cell stays free at each edge, so two stars' labels never touch.
+            from > i32::from(self.slot.x)
+                && end < i32::from(self.slot.right())
                 && (from - 1..=end)
                     .filter_map(|column| u16::try_from(column).ok())
                     .all(|column| !taken.contains(&(column, row)))
@@ -1044,7 +1064,11 @@ impl Star {
             return;
         };
         let (name, number) = if room >= prefix + name.width().min(2) {
-            (cut(&name, room - prefix), number)
+            let cut_to = match mark {
+                Some(_) => cut_name(&name, room - prefix),
+                None => cut(&name, room - prefix),
+            };
+            (cut_to, number)
         } else if room >= number.width() && !number.is_empty() {
             (String::new(), number)
         } else {
@@ -1058,7 +1082,9 @@ impl Star {
         let name_style = mark.map_or(dimmed, |agent| agent.name_style(app));
         let mut number_style = dimmed;
         if mark.is_some_and(|agent| agent.selected) {
-            number_style = number_style.bg(app.palette.highlight_row_bg);
+            number_style = number_style
+                .fg(app.palette.text)
+                .bg(app.palette.highlight_row_bg);
             let fill = " ".repeat(width + 2);
             put(
                 buf,
@@ -1082,6 +1108,32 @@ impl Star {
                 at + text.width() as u16 + 1
             });
         taken.extend((from..from + width as u16).map(|column| (column, row)));
+        // A count of the hidden takes each need's own color.
+        let more = node.more.as_ref().filter(|more| name == more.label());
+        more.into_iter().for_each(|more| {
+            more.needs
+                .iter()
+                .fold(from + more.text.width() as u16 + 1, |at, (need, color)| {
+                    let style = Style::default().fg(*color);
+                    put(buf, self.slot, at, row, need, style) + 1
+                });
+        });
+    }
+}
+
+/// Cuts a name to `width` cells, keeping its last word when enough is left
+/// before it.
+fn cut_name(name: &str, width: usize) -> String {
+    if name.width() <= width {
+        return name.to_string();
+    }
+    let last = name
+        .rfind(['-', '_', '/', '.'])
+        .map(|at| &name[at + 1..])
+        .filter(|last| !last.is_empty() && width > last.width() + MIN_HEAD);
+    match last {
+        Some(last) => format!("{}{last}", cut(name, width - last.width())),
+        None => cut(name, width),
     }
 }
 
@@ -1157,9 +1209,11 @@ impl Braille {
 
     /// A line that stops `skip.0` dots after `from` and `skip.1` before `to`.
     fn line(&mut self, from: (f64, f64), to: (f64, f64), skip: (f64, f64), edge: Edge) {
-        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let from = (from.0.round(), from.1.round());
+        let (dx, dy) = (to.0.round() - from.0, to.1.round() - from.1);
         let length = dx.hypot(dy);
-        if length <= 0.0 {
+        let steps = dx.abs().max(dy.abs()) as usize;
+        if steps == 0 {
             return;
         }
         let beside = if dx.abs() > dy.abs() {
@@ -1167,15 +1221,19 @@ impl Braille {
         } else {
             (1.0, 0.0)
         };
-        (0..=(length * 2.0) as usize)
-            .map(|step| step as f64 / 2.0)
-            .filter(|at| *at >= skip.0 && *at <= length - skip.1)
-            .filter(|at| {
-                edge.dash
-                    .is_none_or(|(on, off)| (at - skip.0) % (on + off) < on)
+        (0..=steps)
+            .map(|step| step as f64 / steps as f64)
+            .filter(|along| {
+                let at = along * length;
+                at >= skip.0 && at <= length - skip.1
             })
-            .for_each(|at| {
-                let (x, y) = (from.0 + dx * at / length, from.1 + dy * at / length);
+            .filter(|along| {
+                edge.dash
+                    .is_none_or(|(on, off)| (along * length - skip.0) % (on + off) < on)
+            })
+            .for_each(|along| {
+                let (x, y) = (from.0 + dx * along, from.1 + dy * along);
+                let (x, y) = (x.round(), y.round());
                 self.set(x, y, edge.style);
                 if edge.thick {
                     self.set(x + beside.0, y + beside.1, edge.style);
@@ -1183,7 +1241,7 @@ impl Braille {
             });
     }
 
-    /// A filled disc, or only its rim.
+    /// A filled disc, or a ring two dots thick.
     fn disc(&mut self, center: (f64, f64), radius: f64, hollow: bool, style: Style) {
         let reach = radius.ceil() as i32;
         (-reach..=reach)
@@ -1191,7 +1249,7 @@ impl Braille {
             .filter(|(dx, dy)| {
                 let distance = dx.hypot(*dy);
                 if hollow {
-                    (distance - radius + 0.4).abs() < 0.6
+                    distance <= radius && distance >= radius - 1.7
                 } else {
                     distance <= radius
                 }
@@ -1206,5 +1264,48 @@ impl Braille {
                 target.set_char(symbol).set_style(style);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_that_does_not_fit_keeps_its_last_word() {
+        assert_eq!(
+            cut_name("feat-204-invoice-pdf-totals", 27),
+            "feat-204-invoice-pdf-totals"
+        );
+        assert_eq!(
+            cut_name("feat-204-invoice-pdf-totals", 18),
+            "feat-204-in…totals"
+        );
+        assert_eq!(
+            cut_name("feat-204-invoice-pdf-header", 18),
+            "feat-204-in…header"
+        );
+        assert_eq!(
+            cut_name("fix/209_proration.second", 17),
+            "fix/209_pr…second"
+        );
+        // Under seven cells of the start, or no separator, the end is cut.
+        assert_eq!(cut_name("feat-204-invoice-pdf-totals", 13), "feat-204-inv…");
+        assert_eq!(cut_name("averyveryverylongname", 10), "averyvery…");
+        assert_eq!(cut_name("a-name-ending-in-dash-", 12), "a-name-endi…");
+    }
+
+    #[test]
+    fn an_edge_sets_one_dot_for_each_step_along_its_longer_axis() {
+        let dots = |to: (f64, f64)| {
+            let mut braille = Braille::new(Rect::new(0, 0, 20, 10));
+            let edge = Edge::solid(Style::default(), false);
+            braille.line((0.0, 0.0), to, (0.0, 0.0), edge);
+            let cells = braille.cells.values();
+            cells.map(|(bits, _)| bits.count_ones()).sum::<u32>()
+        };
+        assert_eq!(dots((12.0, 12.0)), 13);
+        assert_eq!(dots((30.0, 7.0)), 31);
+        assert_eq!(dots((5.0, 25.0)), 26);
     }
 }

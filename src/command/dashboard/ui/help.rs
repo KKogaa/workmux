@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::super::app::{App, PendingKind, RowContextKind};
 use super::super::keymap::{Context, help_rows};
-use super::graph::StarShape;
+use super::graph::star_legend;
 use super::popup::{centered_rect, popup_block, render_popup};
 use super::theme::ThemePalette;
 
@@ -310,18 +310,13 @@ pub fn render_help(f: &mut Frame, app: &App) {
     let keybindings = help_rows(ctx, app.config.dashboard.input_exit_key());
 
     let shapes: Vec<(&str, &str, Style)> = if ctx == Context::GraphNormal {
-        let style = |shape: StarShape| Style::default().fg(shape.color(app));
         let spawn = (
             "1 2 3",
             "spawn order",
             Style::default().fg(app.palette.dimmed),
         );
         std::iter::once(("", "", Style::default()))
-            .chain(
-                StarShape::ALL
-                    .into_iter()
-                    .map(|shape| (shape.mark(), shape.word(), style(shape))),
-            )
+            .chain(star_legend(app))
             .chain(std::iter::once(spawn))
             .collect()
     } else {

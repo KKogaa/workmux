@@ -1930,16 +1930,20 @@ opens the selected agent's star here. Open the dashboard on it with
 Agents sit on the ring in the order they started, the oldest at the lower left,
 clockwise to the newest, each with its spawn number. A node's shape and color are
 its status: `●` working, `◆` waiting, `▲` check, `✓` done, `◌` idle, `○` ended.
+An ended agent is green when its last status was `done` and grey otherwise. A
+name that does not fit keeps its last word, as in `feat-204-in…totals`.
 The details panel says an agent's place in that order, when it started, and for an
 ended one how long it ran and the order it ended in.
 
-A star that does not fit on screen, or is folded, is a chip in the row above the
-stars. A ring with more agents than it can hold shows the newest ones and the
-selected one, and counts the rest as `+N earlier` and `+N later`. Under 60
+A team of more than 8 agents gets a double-width star when there is room. A star
+that does not fit on screen, or is folded, is a chip in the row above the stars.
+A ring with more agents than it can hold shows the newest ones and the selected
+one, keeps the agents that are waiting or need a check, and counts the rest as
+`+N earlier` and `+N later`. Under 60
 columns, or with too few rows for a star, the tab is a tree with one row per node
 in the same order.
 
-Ended agents stay, dimmed: under a running orchestrator for as long as the
+Ended agents stay, quieter: under a running orchestrator for as long as the
 run ledger holds them, elsewhere for 24 hours. `f` hides or shows them, and the
 dashboard remembers the choice.
 
