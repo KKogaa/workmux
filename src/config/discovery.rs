@@ -122,8 +122,21 @@ pub(crate) fn discover_project_config(start_dir: &Path) -> anyhow::Result<Projec
 #[cfg(test)]
 mod tests {
     use crate::config::find_project_config;
-    use crate::config::testing::git_tempdir;
+    use crate::test_support;
     use std::fs;
+    use tempfile::TempDir;
+
+    fn git_tempdir() -> TempDir {
+        let temp = TempDir::new().unwrap();
+        let mut command = std::process::Command::new("git");
+        test_support::clear_local_git_env(&mut command);
+        command
+            .args(["init"])
+            .current_dir(temp.path())
+            .output()
+            .unwrap();
+        temp
+    }
 
     #[test]
     fn project_discovery_repository_fallback_is_isolated() {

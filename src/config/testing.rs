@@ -8,8 +8,6 @@ use crate::config::NetworkPolicy;
 use crate::config::PaneConfig;
 use crate::config::SandboxConfig;
 use crate::config::SplitDirection;
-use crate::test_support;
-use tempfile::TempDir;
 
 pub(super) fn cfg(edit: impl FnOnce(&mut Config)) -> Config {
     let mut config = Config::default();
@@ -80,18 +78,6 @@ pub(super) fn split_pane(command: &str) -> PaneConfig {
         split: Some(SplitDirection::Horizontal),
         ..Default::default()
     }
-}
-
-pub(super) fn git_tempdir() -> TempDir {
-    let temp = TempDir::new().unwrap();
-    let mut command = std::process::Command::new("git");
-    test_support::clear_local_git_env(&mut command);
-    command
-        .args(["init"])
-        .current_dir(temp.path())
-        .output()
-        .unwrap();
-    temp
 }
 
 pub(super) fn git_in(dir: &std::path::Path, args: &[&str]) {
