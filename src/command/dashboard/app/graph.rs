@@ -145,6 +145,13 @@ impl GraphState {
         self.selected = root;
     }
 
+    fn toggle_fold(&mut self, id: NodeId) {
+        if self.folded.remove(&id) {
+            return;
+        }
+        self.folded.insert(id);
+    }
+
     fn toggle_tree(&mut self) {
         self.only = match &self.only {
             Some(_) => None,
@@ -230,9 +237,7 @@ impl App {
         };
         let root = &tree.roots[row.root];
         if root.kind == RootKind::NoOrchestrator && row.child.is_none() {
-            if !self.graph.folded.remove(&NodeId::NoOrchestrator) {
-                self.graph.folded.insert(NodeId::NoOrchestrator);
-            }
+            self.graph.toggle_fold(NodeId::NoOrchestrator);
             return;
         }
         let Some(pane_id) = tree.agent(row).map(|agent| agent.pane_id.clone()) else {

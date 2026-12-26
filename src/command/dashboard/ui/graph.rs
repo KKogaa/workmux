@@ -169,23 +169,27 @@ fn render_tree(f: &mut Frame, app: &mut App, area: Rect) {
         drawn += 1;
     }
 
-    if let Some((agents, trees)) = others {
-        let y = area.y + drawn + 1;
-        if y < area.bottom() {
-            let agents = count(agents, "agent");
-            let trees = count(trees, "other tree");
-            let note = format!("{agents} in {trees}. Esc shows all.");
-            let dimmed = Style::default().fg(app.palette.dimmed);
-            f.render_widget(
-                Paragraph::new(Line::styled(note, dimmed)),
-                Rect {
-                    y,
-                    height: 1,
-                    ..area
-                },
-            );
-        }
+    if let Some(others) = others {
+        render_others_note(f, app, area, area.y + drawn + 1, others);
     }
+}
+
+fn render_others_note(f: &mut Frame, app: &App, area: Rect, y: u16, others: (usize, usize)) {
+    if y >= area.bottom() {
+        return;
+    }
+    let agents = count(others.0, "agent");
+    let trees = count(others.1, "other tree");
+    let note = format!("{agents} in {trees}. Esc shows all.");
+    let dimmed = Style::default().fg(app.palette.dimmed);
+    f.render_widget(
+        Paragraph::new(Line::styled(note, dimmed)),
+        Rect {
+            y,
+            height: 1,
+            ..area
+        },
+    );
 }
 
 fn count(number: usize, noun: &str) -> String {
@@ -538,13 +542,14 @@ fn status_line(app: &App, agent: &AgentPane) -> Line<'static> {
     };
     let now = now_secs();
     let age = |since: Option<u64>| since.map(|ts| format_compact_age(now.saturating_sub(ts)));
+    let (since, joiner) = if app.is_stale(agent) {
+        (agent.activity_ts(), " · no update for ")
+    } else {
+        (agent.status_ts, " ")
+    };
     let mut line = word.to_string();
-    if app.is_stale(agent) {
-        if let Some(age) = age(agent.activity_ts()) {
-            line = format!("{word} · no update for {age}");
-        }
-    } else if let Some(age) = age(agent.status_ts) {
-        line = format!("{word} {age}");
+    if let Some(age) = age(since) {
+        line = format!("{word}{joiner}{age}");
     }
     if matches!(
         agent.status,

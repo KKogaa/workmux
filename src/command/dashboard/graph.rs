@@ -82,7 +82,7 @@ pub fn build(
     let mut ended = Vec::new();
     for (window, group) in windows.iter().zip(split.by_window) {
         let listed_empty = window.running && lists_empty(window);
-        if group.members.is_empty() && group.header.is_none() && !listed_empty {
+        if group.members.is_empty() && !listed_empty {
             continue;
         }
         let key = window
@@ -387,6 +387,21 @@ mod tests {
         let after = drawn(&tree(agents, &windows), &HashSet::new(), None);
 
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn an_empty_orchestrator_out_of_scope_is_left_out_though_its_pane_is_live() {
+        let windows = [window("o1", "fleet-main", "%1", true)];
+        let agents = vec![agent("%1", "fleet-main", None)];
+        let tree = build(
+            Vec::new(),
+            &agents,
+            &windows,
+            |agent| (agent.window_name.clone(), String::new()),
+            |_| false,
+        );
+
+        assert!(tree.roots.is_empty());
     }
 
     #[test]

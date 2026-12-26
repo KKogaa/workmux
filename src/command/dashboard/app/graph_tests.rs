@@ -264,6 +264,70 @@ fn enter_opens_the_agent_in_the_agents_tab_and_v_comes_back() {
 }
 
 #[test]
+fn h_and_l_walk_the_tree_and_the_capitals_fold_every_one() {
+    let mut app = graph_app();
+    let root = NodeId::Orchestrator("@1".to_string());
+    let child = NodeId::Agent("%2".to_string());
+    app.graph.selected = Some(child.clone());
+
+    app.graph_command(GraphCommand::Fold);
+    assert_eq!(app.graph.selected, Some(root.clone()));
+    app.graph_command(GraphCommand::Unfold);
+    assert_eq!(app.graph.selected, Some(child));
+
+    app.graph_command(GraphCommand::FoldAll);
+    assert!(app.graph.rows().iter().all(|row| row.child.is_none()));
+    app.graph_command(GraphCommand::UnfoldAll);
+    assert!(app.graph.folded.is_empty());
+}
+
+#[test]
+fn movement_stops_at_both_ends() {
+    let mut app = graph_app();
+    let at = |app: &App| app.graph.selected_index().unwrap();
+    let last = app.graph.rows().len() - 1;
+    app.graph.page = 3;
+
+    app.graph_command(GraphCommand::First);
+    app.graph_command(GraphCommand::Previous);
+    assert_eq!(at(&app), 0);
+    app.graph_command(GraphCommand::Next);
+    assert_eq!(at(&app), 1);
+    app.graph_command(GraphCommand::PageDown);
+    assert_eq!(at(&app), 4);
+    app.graph_command(GraphCommand::PageUp);
+    assert_eq!(at(&app), 1);
+    app.graph_command(GraphCommand::Last);
+    app.graph_command(GraphCommand::Next);
+    assert_eq!(at(&app), last);
+}
+
+#[test]
+fn enter_on_no_orchestrator_folds_and_unfolds_it() {
+    let mut app = graph_app();
+    app.graph.selected = Some(NodeId::NoOrchestrator);
+
+    app.graph_command(GraphCommand::Open);
+    assert!(app.graph.folded.contains(&NodeId::NoOrchestrator));
+    app.graph_command(GraphCommand::Open);
+    assert!(app.graph.folded.is_empty());
+}
+
+#[test]
+fn enter_on_a_silent_orchestrator_says_it_is_not_reporting() {
+    let mut app = graph_app();
+    app.orchestrator_windows
+        .push(window("@8", "quiet-orch", "%8", true));
+    app.apply_filters();
+    app.graph.selected = Some(NodeId::Orchestrator("@8".to_string()));
+
+    app.graph_command(GraphCommand::Open);
+
+    let (message, _) = app.status_message.unwrap();
+    assert_eq!(message, "quiet-orch is not reporting yet. Nothing to open.");
+}
+
+#[test]
 fn enter_on_an_ended_orchestrator_says_there_is_nothing_to_open() {
     let mut app = graph_app();
     app.graph.selected = Some(NodeId::Orchestrator("@9".to_string()));

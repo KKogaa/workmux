@@ -164,6 +164,7 @@ pub struct RunsIndex {
     by_worktree: HashMap<PathBuf, (u64, RunRoleModel)>,
     by_repo_handle: HashMap<(PathBuf, String), (u64, RunRoleModel)>,
     by_handle: HashMap<String, (u64, RunRoleModel)>,
+    open_started: HashMap<PathBuf, u64>,
 }
 
 pub type RunRoleModel = (Option<String>, Option<String>, Option<String>);
@@ -172,6 +173,13 @@ impl RunsIndex {
     pub fn from_records(records: &[RunRecord]) -> Self {
         let mut index = Self::default();
         for record in records {
+            if record.ended_at.is_none() {
+                let started = index
+                    .open_started
+                    .entry(canonical_or_raw(&record.worktree_path))
+                    .or_default();
+                *started = (*started).max(record.started_at);
+            }
             let role = non_empty(record.agent.as_deref());
             let model = normalize_model_value(record.model.as_deref());
             if role.is_none() && model.is_none() {
@@ -198,7 +206,7 @@ impl RunsIndex {
 
     pub fn started_at(&self, worktree_path: &Path) -> Option<u64> {
         let key = canonical_or_raw(worktree_path);
-        self.by_worktree.get(&key).map(|(started, _)| *started)
+        self.open_started.get(&key).copied()
     }
 
     pub fn lookup(
