@@ -326,8 +326,14 @@ impl App {
 
     pub fn graph_filter(&mut self, edit: FilterEdit) {
         match edit {
-            FilterEdit::Start => self.graph.filter_active = true,
-            FilterEdit::Accept => self.graph.filter_active = false,
+            FilterEdit::Start => {
+                self.graph.filter_active = true;
+                return;
+            }
+            FilterEdit::Accept => {
+                self.graph.filter_active = false;
+                return;
+            }
             FilterEdit::Push(c) => self.graph.filter.push(c),
             FilterEdit::Pop => {
                 self.graph.filter.pop();

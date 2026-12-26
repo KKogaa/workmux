@@ -635,3 +635,53 @@ fn command_keys_type_while_filtering_and_enter_gives_them_back() {
     press(&mut app, KeyCode::Char('v'));
     assert_eq!(app.graph.filter, "hvq");
 }
+
+#[test]
+fn a_kept_filter_shows_in_the_footer_at_80_columns() {
+    let mut app = graph_app();
+    draw(&mut app, 80, 24);
+    type_filter(&mut app, "review");
+    app.graph_filter(FilterEdit::Accept);
+
+    let lines = draw(&mut app, 80, 24);
+
+    assert!(lines[23].contains("Esc Clear │ / review"), "{}", lines[23]);
+}
+
+#[test]
+fn opening_or_keeping_the_filter_leaves_the_selection() {
+    let mut app = graph_app();
+    type_filter(&mut app, "review");
+    app.graph_filter(FilterEdit::Accept);
+    app.graph_command(GraphCommand::Previous);
+    assert_eq!(app.graph.selected, Some(root_id("@1")));
+
+    press(&mut app, KeyCode::Char('/'));
+    press(&mut app, KeyCode::Enter);
+
+    assert_eq!(app.graph.selected, Some(root_id("@1")));
+}
+
+#[test]
+fn backspace_widens_the_filter() {
+    let mut app = graph_app();
+    type_filter(&mut app, "designz");
+    assert!(shown(&app).is_empty());
+
+    press(&mut app, KeyCode::Backspace);
+
+    assert_eq!(shown(&app), [root_id("@1"), pane_id("%2")]);
+}
+
+#[test]
+fn v_in_agents_clears_a_kept_graph_filter() {
+    let mut app = graph_app();
+    app.graph.selected = Some(pane_id("%3"));
+    app.graph_command(GraphCommand::Open);
+    app.graph_filter(FilterEdit::Push('z'));
+
+    app.view_in_graph();
+
+    assert!(app.graph.filter.is_empty());
+    assert_eq!(app.graph.selected, Some(pane_id("%3")));
+}

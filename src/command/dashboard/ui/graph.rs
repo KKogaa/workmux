@@ -799,7 +799,12 @@ pub fn footer_hints(app: &App, width: u16) -> Vec<FooterHint> {
     };
     let filter =
         (filtered || !no_agents).then(|| item("/", filter_label, Some(Action::EnterFilterMode)));
-    let hints = [clear, retry]
+    let (kept, filter) = if filtered {
+        (filter, None)
+    } else {
+        (None, filter)
+    };
+    let hints = [clear, kept, retry]
         .into_iter()
         .chain(on_tree.into_iter().filter(|_| !empty))
         .chain([Some(finished), filter]);
