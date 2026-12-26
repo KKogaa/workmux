@@ -589,6 +589,7 @@ mod tests {
                 label: None,
                 agent_command: None,
                 overrides: Default::default(),
+                spawned_by: None,
                 started_at: 100,
             })
             .unwrap();

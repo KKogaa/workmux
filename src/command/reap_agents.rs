@@ -49,6 +49,7 @@ pub fn run(older_than_secs: u64, force: bool) -> Result<()> {
                                 &agent.path,
                                 now,
                                 agent.status.map(AgentStatus::name),
+                                agent.pane_title.as_deref(),
                             );
                             println!(
                                 "Exited {} in {} ({}, {}, {})",
