@@ -305,6 +305,7 @@ mod tests {
             .collect();
         assert_eq!(left, ["%2"]);
         let runs = ledger.load().unwrap();
+        assert_eq!(runs[0].title.as_deref(), Some("Running the fleet"));
         assert!(runs[0].ended_at.is_some(), "{runs:?}");
         assert_eq!(mux.focus_calls.load(Ordering::SeqCst), 0);
     }

@@ -355,10 +355,13 @@ fn persist_agent_snapshot_locked(
     let existing_workdir = existing.as_ref().map(|state| state.workdir.clone());
 
     let remote_title = remote.as_ref().and_then(|update| update.title.clone());
-    let pane_title = title_override
-        .or(remote_title)
-        .or_else(|| existing.as_ref().and_then(|state| state.pane_title.clone()))
-        .or(live_info.title);
+    let stored_title = existing.as_ref().and_then(|state| state.pane_title.clone());
+    let remote_pane = remote.is_some() || existing_remote.is_some();
+    let pane_title = title_override.or(remote_title).or(if remote_pane {
+        stored_title.or(live_info.title)
+    } else {
+        live_info.title.or(stored_title)
+    });
 
     let agent_kind = match &remote {
         Some(update) => update.agent_kind.clone().or(existing_agent_kind),
@@ -570,6 +573,45 @@ mod tests {
             None,
             None,
         )
+    }
+
+    fn stored_title_after(store: &StateStore, live_title: Option<&str>) -> Option<String> {
+        let mut live = snapshot(7);
+        live.pane.title = live_title.map(str::to_string);
+        persist_agent_snapshot_locked(
+            store,
+            default_pane_key(),
+            live,
+            Some(AgentStatus::Working),
+            None,
+            None,
+            PromptUpdate::Keep,
+            true,
+            None,
+            None,
+            None,
+            false,
+            None,
+            None,
+        );
+        store
+            .get_agent(&default_pane_key())
+            .unwrap()
+            .unwrap()
+            .pane_title
+    }
+
+    #[test]
+    fn a_local_pane_stores_its_latest_title() {
+        let (store, _dir) = temp_store();
+
+        for (live, stored) in [
+            (Some("Claude Code"), "Claude Code"),
+            (Some("Fix the cache"), "Fix the cache"),
+            (None, "Fix the cache"),
+        ] {
+            assert_eq!(stored_title_after(&store, live).as_deref(), Some(stored));
+        }
     }
 
     fn stored_label(store: &StateStore) -> Option<String> {
