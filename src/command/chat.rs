@@ -256,9 +256,6 @@ fn plan_resume(config: &Config, home: &Path, record: Option<&ChatRecord>) -> Res
     )
     .context("Cannot start the chat; check chat.harness and chat.model in the global config")?;
     let profile = resolve_profile_with_type(Some(&harness.command), Some(&selection.harness));
-    if profile.name() != "claude" {
-        return Ok(ResumePlan::Fresh(Some(NotResumed::UnsupportedHarness)));
-    }
     if record
         .harness
         .as_deref()
@@ -266,8 +263,11 @@ fn plan_resume(config: &Config, home: &Path, record: Option<&ChatRecord>) -> Res
     {
         return Ok(ResumePlan::Fresh(Some(NotResumed::HarnessChanged)));
     }
-    let Some(session_id) = record.session_id.as_deref() else {
+    if profile.name() != "claude" {
         return Ok(ResumePlan::Fresh(Some(NotResumed::UnsupportedHarness)));
+    }
+    let Some(session_id) = record.session_id.as_deref() else {
+        return Ok(ResumePlan::Fresh(Some(NotResumed::ConversationMissing)));
     };
     let forker = claude_forker(&harness, home);
     match forker.find_conversation(home, session_id)? {
@@ -438,20 +438,18 @@ fn prepare_launch(config: &Config, home: &Path, resume_id: Option<&str>) -> Resu
     }
     let profile = resolve_profile_with_type(Some(&harness.command), Some(&selection.harness));
     let mut extra_args = asking_args(profile, &harness.extra_args);
-    let session_id = match resume_id {
-        Some(id) => {
+    let session_id = match (resume_id, profile.session_id_flag()) {
+        (Some(id), _) => {
             let forker = claude_forker(&harness, home);
             extra_args.extend(forker.resume_args(id, home));
             Some(id.to_string())
         }
-        None => match profile.session_id_flag() {
-            Some(flag) => {
-                let id = new_session_id()?;
-                extra_args.extend([flag.to_string(), id.clone()]);
-                Some(id)
-            }
-            None => None,
-        },
+        (None, Some(flag)) => {
+            let id = new_session_id()?;
+            extra_args.extend([flag.to_string(), id.clone()]);
+            Some(id)
+        }
+        (None, None) => None,
     };
     let command = build_command(
         &OrchestratorHarnessConfig {
@@ -747,6 +745,29 @@ mod tests {
         let chat = ensure_in(&TestMux::default(), &claude, &store, home.path()).unwrap();
         assert_eq!(chat.outcome, ChatOutcome::Started);
         assert_eq!(chat.not_resumed, Some(NotResumed::HarnessChanged));
+
+        let non_claude = config_with("sh", &[]);
+        save_record(
+            store.base_path(),
+            &ChatRecord {
+                session_id: Some("old-id".to_string()),
+                harness: Some("claude".to_string()),
+            },
+        )
+        .unwrap();
+        let switched = ensure_in(&TestMux::default(), &non_claude, &store, home.path()).unwrap();
+        assert_eq!(switched.not_resumed, Some(NotResumed::HarnessChanged));
+
+        save_record(
+            store.base_path(),
+            &ChatRecord {
+                session_id: None,
+                harness: Some("claude".to_string()),
+            },
+        )
+        .unwrap();
+        let no_id = ensure_in(&TestMux::default(), &claude, &store, home.path()).unwrap();
+        assert_eq!(no_id.not_resumed, Some(NotResumed::ConversationMissing));
     }
 
     #[test]
