@@ -378,7 +378,15 @@ fn is_execution_session(name: &str) -> bool {
 fn worktree_dirs(root: &NodeRoot) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for project in read_dir(&root.path.join("projects")) {
-        dirs.extend(read_dir(&project.join("worktrees")));
+        dirs.extend(
+            read_dir(&project.join("worktrees"))
+                .into_iter()
+                .filter(|p| {
+                    !p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with(".workmux_trash_nm."))
+                }),
+        );
     }
     dirs
 }
@@ -658,5 +666,18 @@ mod tests {
         assert!(!is_execution_session("x0123456789ab-"));
         assert!(!is_execution_session("w0123456789ab-0"));
         assert!(!is_execution_session("login-claude"));
+    }
+
+    #[test]
+    fn worktree_dirs_skips_node_modules_trash_dirs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = NodeRoot::at(temp.path().to_path_buf()).unwrap();
+        let worktrees = root.path.join("projects/p1/worktrees");
+        let real = worktrees.join("w1");
+        let trash = worktrees.join(".workmux_trash_nm.abc123");
+        fs::create_dir_all(&real).unwrap();
+        fs::create_dir_all(&trash).unwrap();
+
+        assert_eq!(worktree_dirs(&root), vec![real]);
     }
 }
