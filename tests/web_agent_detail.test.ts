@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { agentFacts, classifyMessage, questionText, shouldShowYesNo } from '../src/web/assets/agent-detail.js';
+import { agentFacts, classifyMessage, collapseDetail, questionText, shouldShowYesNo } from '../src/web/assets/agent-detail.js';
 
 const message = (role: string, kind: string, text: string, tool?: string) => ({ id: '0', role, kind, text, tool });
 const user = (text: string) => message('user', 'text', text);
@@ -58,4 +58,11 @@ test('yes and no show only while the agent is asking', () => {
 test('details leave out empty facts and name the harness once', () => {
   const agent = { role: 'worker', item: null, runtime: 'claude · opus', agent_kind: 'claude', session: 'work', window_name: 'wm-a', remote_name: null };
   expect(agentFacts(agent)).toEqual([['Role', 'worker'], ['Runs', 'claude · opus'], ['Session', 'work'], ['Window', 'wm-a']]);
+});
+
+test('a dialog detail longer than six lines is collapsed until expanded', () => {
+  const lines = ['1', '2', '3', '4', '5', '6', '7', '8'];
+  expect(collapseDetail(lines.slice(0, 6), false)).toEqual({ text: '1\n2\n3\n4\n5\n6', more: null });
+  expect(collapseDetail(lines, false)).toEqual({ text: '1\n2\n3\n4\n5\n6', more: 'Show more (2 more lines)' });
+  expect(collapseDetail(lines, true)).toEqual({ text: lines.join('\n'), more: 'Show less' });
 });

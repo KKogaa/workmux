@@ -2,6 +2,7 @@ import { line } from "./format.js";
 import { renderMarkdown } from "./markdown.js";
 
 const NEAR_BOTTOM_PX = 24;
+const DETAIL_LINES = 6;
 const RAW_KEY = "workmux.raw";
 
 const $ = (id) => document.getElementById(id);
@@ -117,6 +118,14 @@ export const classifyMessage = (message, isFirst = false) => {
 export const shouldShowYesNo = (detail, lastKind = null) =>
   Boolean(detail.dialog) || (lastKind !== "question" && (detail.status === "waiting" || detail.status === "check"));
 
+export const collapseDetail = (lines, expanded) => {
+  const hidden = lines.length - DETAIL_LINES;
+  if (hidden <= 0) return { text: lines.join("\n"), more: null };
+  return expanded
+    ? { text: lines.join("\n"), more: "Show less" }
+    : { text: lines.slice(0, DETAIL_LINES).join("\n"), more: `Show more (${hidden} more lines)` };
+};
+
 const QUESTION = /"question": ("(?:[^"\\]|\\.)*")/g;
 
 const parseQuestions = (json) => {
@@ -220,11 +229,12 @@ export const createAgentDetail = (onRawChange) => {
   $("bar").after(facts);
 
   const showKeys = () => {
+    const yesNo = view.asking && !view.dialog?.options?.length;
     for (const button of $("keys").querySelectorAll("[data-key]")) {
       const answers = button.dataset.key === "yes" || button.dataset.key === "no";
-      button.hidden = answers ? !view.asking : !view.showKeys;
+      button.hidden = answers ? !yesNo : !view.showKeys;
     }
-    $("keys").hidden = !view.asking && !view.showKeys;
+    $("keys").hidden = !yesNo && !view.showKeys;
     stream.keepBottom();
   };
 
@@ -267,11 +277,29 @@ export const createAgentDetail = (onRawChange) => {
     $("raw").setAttribute("aria-pressed", String(view.raw));
   };
 
+  const renderDetail = (lines, expanded) => {
+    const { text, more } = collapseDetail(lines, expanded);
+    const toggle = $("dialog-more");
+    $("dialog-detail").textContent = text;
+    toggle.hidden = !more;
+    toggle.textContent = more ?? "";
+    toggle.onclick = () => renderDetail(lines, !expanded);
+  };
+
+  const choiceButton = ({ key, label }) => {
+    const button = line("button", "", `${key}. ${label}`);
+    button.type = "button";
+    button.dataset.choice = key;
+    return button;
+  };
+
   const renderDialog = (dialog) => {
+    if (dialog && dialog.id === view.dialog?.id) return;
     view.dialog = dialog;
     $("dialog").hidden = !dialog;
     $("question").textContent = dialog?.question ?? "";
-    $("dialog-detail").textContent = dialog?.detail.join("\n") ?? "";
+    renderDetail(dialog?.detail ?? [], false);
+    $("choices").replaceChildren(...(dialog?.options ?? []).map(choiceButton));
   };
 
   const startChat = (pane) => {
@@ -336,7 +364,7 @@ export const createAgentDetail = (onRawChange) => {
 
   return {
     keepBottom: stream.keepBottom,
-    shownDialog: () => view.dialog,
+    shownDialog: () => view.dialog?.id ?? null,
     wantsChat,
     messagesAfter: (pane) => (view.kind === "chat" && view.chat.pane === pane ? view.chat.count : 0),
     reset() {
