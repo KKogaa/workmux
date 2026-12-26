@@ -1,12 +1,3 @@
-//! Desktop notifications (merge results and agent status changes) and ntfy
-//! pushes for status changes.
-//!
-//! A status notification is scheduled when a status hook commits a
-//! transition, and delivered by a detached `_notify-status` worker once the
-//! configured delay has passed and the agent still holds the same
-//! transition. Status hooks never wait for the delay or the notification
-//! backend.
-
 pub mod foreman;
 mod ntfy;
 
@@ -75,8 +66,6 @@ fn ntfy_for(config: &NotificationsConfig, event: DesktopEvent) -> Option<&NtfyCo
         .filter(|ntfy| ntfy.events.contains(&event.into()))
 }
 
-/// Schedule a notification for `transition` if the configuration asks for
-/// its event. Never fails the status update that produced it.
 pub fn schedule_status(config: &NotificationsConfig, transition: &StatusTransition) {
     let Some(event) = event_for(transition.previous, transition.status) else {
         return;
@@ -113,14 +102,12 @@ fn spawn_worker(
         .args(["--token", token])
         .args(["--event", event])
         .args(["--delay-ms", &delay.as_millis().to_string()])
-        // Agents wait for a hook until its output streams close.
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // The worker must outlive the hook and its process group.
         unsafe {
             command.pre_exec(|| {
                 if libc::setsid() == -1 {
@@ -133,16 +120,12 @@ fn spawn_worker(
     let mut child = command
         .spawn()
         .context("failed to start notification worker")?;
-    // Long-lived callers (the sandbox supervisor) must not collect zombies.
     std::thread::spawn(move || {
         let _ = child.wait();
     });
     Ok(())
 }
 
-/// Body of the `_notify-status` worker: wait out `delay`, then notify if
-/// the agent in `pane_key` still holds the transition `token` with the
-/// event's status.
 pub fn run_status_worker(
     pane_key: PaneKey,
     token: &str,
@@ -191,19 +174,15 @@ fn pane_is_live(state: &AgentState) -> bool {
         Ok(Some(live)) => live
             .pid
             .is_none_or(|pid| state.pane_pid == 0 || pid == state.pane_pid),
-        // An unreachable backend says nothing about the pane.
         Err(_) => true,
         Ok(None) => false,
     }
 }
 
-/// Nerd Font icons, such as the workmux window prefix, live in the Unicode
-/// private use areas. Notification fonts lack them and show a placeholder.
 fn is_private_use(c: char) -> bool {
     matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{10FFFF}')
 }
 
-/// Longest agent label shown, in characters, including the ellipsis.
 const MAX_LABEL_CHARS: usize = 60;
 
 fn status_message(window_name: Option<&str>, event: DesktopEvent) -> String {
@@ -211,13 +190,10 @@ fn status_message(window_name: Option<&str>, event: DesktopEvent) -> String {
     format!("{label} {}", event.describe())
 }
 
-/// The agent's tmux session, which usually names its project.
 fn status_title(session_name: Option<&str>) -> String {
     display_label(session_name).unwrap_or_else(|| "workmux".to_string())
 }
 
-/// Plain, bounded text for a multiplexer name, or `None` when nothing
-/// displayable remains.
 fn display_label(raw: Option<&str>) -> Option<String> {
     let label: String = raw
         .unwrap_or_default()
@@ -236,11 +212,8 @@ fn display_label(raw: Option<&str>) -> Option<String> {
     }
 }
 
-/// Environment variable naming a file that receives notifications instead
-/// of the desktop and of ntfy, one line each. Used by integration tests.
 const TEST_LOG_ENV: &str = "WORKMUX_TEST_NOTIFICATION_LOG";
 
-/// Append `line` to the test log, if one is set, in place of delivering it.
 fn record_for_test(line: &str) -> bool {
     let Some(path) = std::env::var_os(TEST_LOG_ENV).map(PathBuf::from) else {
         return false;
@@ -257,7 +230,6 @@ fn record_for_test(line: &str) -> bool {
     true
 }
 
-/// Show a desktop notification. Failures are logged only.
 pub fn show_notification(title: &str, message: &str) {
     if record_for_test(&format!("{title}: {message}")) {
         return;
@@ -266,7 +238,6 @@ pub fn show_notification(title: &str, message: &str) {
     #[cfg(target_os = "macos")]
     {
         use mac_notification_sys::{Notification, set_application};
-        // Set application to Terminal to use its icon
         if let Err(e) = set_application("com.apple.Terminal") {
             debug!("Failed to set notification application: {:?}", e);
         }
@@ -277,7 +248,6 @@ pub fn show_notification(title: &str, message: &str) {
 
     #[cfg(not(target_os = "macos"))]
     {
-        // Notification servers may interpret body markup.
         let body = message
             .replace('&', "&amp;")
             .replace('<', "&lt;")

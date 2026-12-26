@@ -1,5 +1,3 @@
-//! Shared JSON config read, merge, and write helpers for hook installation.
-
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::fs;
@@ -7,14 +5,12 @@ use std::path::Path;
 
 use crate::agent_setup::hooks;
 
-/// Root value seeded when a hook config file does not exist yet.
 #[derive(Clone, Copy)]
 pub enum EmptyJsonRoot {
     Object,
     HooksObject,
 }
 
-/// Context strings for JSON hook file installation.
 pub struct JsonHookInstallSpec<'a> {
     pub read_context: &'a str,
     pub parse_context: &'a str,
@@ -23,7 +19,6 @@ pub struct JsonHookInstallSpec<'a> {
     pub empty_root: EmptyJsonRoot,
 }
 
-/// Caller-facing messages for JSON hook file uninstall.
 pub struct JsonHookUninstallMessages<'a> {
     pub file_missing: &'a str,
     pub not_found: &'a str,
@@ -31,7 +26,6 @@ pub struct JsonHookUninstallMessages<'a> {
     pub soft_parse_error: Option<&'a str>,
 }
 
-/// Uninstall behavior for JSON hook files.
 pub struct JsonHookUninstallSpec<'a> {
     pub messages: JsonHookUninstallMessages<'a>,
     pub delete_if_no_hooks_remain: bool,
@@ -39,7 +33,6 @@ pub struct JsonHookUninstallSpec<'a> {
     pub soft_errors: bool,
 }
 
-/// Extract the hooks object from embedded JSON config source.
 pub fn hooks_from_embedded(source: &str, missing_hooks_message: &str) -> Result<Value> {
     let config: Value = serde_json::from_str(source).expect("embedded config is valid JSON");
     config
@@ -55,7 +48,6 @@ fn empty_root_value(empty_root: EmptyJsonRoot) -> Value {
     }
 }
 
-/// Read or seed a JSON config file, merge hooks, and write pretty JSON.
 pub fn json_hook_install(
     path: &Path,
     hooks_to_add: &Value,
@@ -64,7 +56,6 @@ pub fn json_hook_install(
     json_hook_install_with(path, hooks_to_add, spec, hooks::merge_hook_groups)
 }
 
-/// Install JSON hooks using the caller's merge semantics.
 pub fn json_hook_install_with(
     path: &Path,
     hooks_to_add: &Value,
@@ -94,7 +85,6 @@ fn write_pretty(path: &Path, config: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Remove workmux hooks from a JSON config file.
 pub fn json_hook_uninstall(path: &Path, spec: &JsonHookUninstallSpec<'_>) -> Result<String> {
     if !path.exists() {
         return Ok(spec.messages.file_missing.to_string());

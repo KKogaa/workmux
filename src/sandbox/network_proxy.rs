@@ -1,14 +1,3 @@
-//! HTTP CONNECT proxy for domain-based network restrictions.
-//!
-//! Runs as a host-resident proxy alongside the RPC server. Containers set
-//! `HTTPS_PROXY` / `HTTP_PROXY` env vars to route all outbound HTTPS through
-//! this proxy. The proxy verifies auth, checks domain allowlist, resolves DNS
-//! on the host side (rejecting private IPs), and tunnels traffic.
-//!
-//! Combined with iptables inside the container (default-deny egress, only
-//! allow proxy and RPC ports), this prevents the sandbox from accessing
-//! unapproved destinations even if it ignores the proxy env vars.
-
 use anyhow::{Context, Result};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -23,27 +12,18 @@ use crate::sandbox::accept::AcceptErrors;
 use crate::sandbox::constant_time::constant_time_eq;
 use crate::sandbox::rpc::generate_token;
 
-/// Maximum size of the CONNECT request (line + headers).
-/// Prevents memory exhaustion from oversized requests.
 const MAX_REQUEST_SIZE: usize = 8 * 1024;
 
-/// Deadline for reading the initial CONNECT request.
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Time allowed for an overloaded client to receive the proxy error.
 const REJECT_LINGER_TIMEOUT: Duration = Duration::from_millis(100);
 
-/// Timeout for connecting to the upstream target.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The only destination port allowed via CONNECT.
 const ALLOWED_PORT: u16 = 443;
 
-/// Soft `RLIMIT_NOFILE` requested for the proxy process. Each tunnelled
-/// connection holds four descriptors.
 const OPEN_FILES_TARGET: libc::rlim_t = 10240;
 
-/// HTTP CONNECT proxy server with domain allowlist and private IP rejection.
 pub struct NetworkProxy {
     listener: TcpListener,
     port: u16,
@@ -52,7 +32,6 @@ pub struct NetworkProxy {
     max_connections: usize,
 }
 
-/// Handle to a running proxy server thread.
 pub struct ProxyHandle {
     _handle: thread::JoinHandle<()>,
     _limit: Arc<ConnectionLimit>,
@@ -110,7 +89,6 @@ impl Drop for ConnectionPermit {
 }
 
 impl NetworkProxy {
-    /// Bind to a random port on all interfaces (same as RPC server).
     pub fn bind(allowed_domains: &[AllowedDomainRule], max_connections: usize) -> Result<Self> {
         Self::bind_to(
             std::net::Ipv4Addr::UNSPECIFIED.into(),
@@ -119,7 +97,6 @@ impl NetworkProxy {
         )
     }
 
-    /// Listen on an ephemeral port of `ip` only.
     pub fn bind_to(
         ip: std::net::IpAddr,
         allowed_domains: &[AllowedDomainRule],
@@ -139,8 +116,6 @@ impl NetworkProxy {
         })
     }
 
-    /// Raise the process soft open file limit to `OPEN_FILES_TARGET`, or to
-    /// the hard limit if that is lower.
     pub fn raise_open_file_limit() {
         let mut limit = libc::rlimit {
             rlim_cur: 0,
@@ -162,17 +137,14 @@ impl NetworkProxy {
         }
     }
 
-    /// Get the port the proxy is listening on.
     pub fn port(&self) -> u16 {
         self.port
     }
 
-    /// Get the auth token for this proxy session.
     pub fn token(&self) -> &str {
         &self.token
     }
 
-    /// Spawn the proxy accept loop in a background thread.
     pub fn spawn(self) -> ProxyHandle {
         let ctx = Arc::new(ProxyContext {
             token: self.token,
@@ -225,21 +197,15 @@ impl ProxyHandle {
     }
 }
 
-/// Shared context for proxy connection handlers.
 struct ProxyContext {
     token: String,
     allowed_domains: Vec<AllowedDomainRule>,
 }
 
-/// Check if a domain matches a pattern (case-insensitive).
-///
-/// Supports exact match and wildcard prefix (`*.example.com` matches
-/// `foo.example.com` but not `example.com` itself).
 fn domain_matches(domain: &str, pattern: &str) -> bool {
     let domain = domain.to_ascii_lowercase();
     let pattern = pattern.to_ascii_lowercase();
     if let Some(suffix) = pattern.strip_prefix('*') {
-        // suffix is ".example.com"
         domain.ends_with(&suffix)
     } else {
         domain == pattern
@@ -276,10 +242,7 @@ fn classify_ip(addr: &IpAddr) -> AddressClass {
                 || ip.is_multicast()
             {
                 AddressClass::AlwaysBlocked
-            } else if ip.is_private()
-                // CGNAT range 100.64.0.0/10
-                || (ip.octets()[0] == 100 && (ip.octets()[1] & 0xC0) == 64)
-            {
+            } else if ip.is_private() || (ip.octets()[0] == 100 && (ip.octets()[1] & 0xC0) == 64) {
                 AddressClass::PrivateRoutable
             } else {
                 AddressClass::Public
@@ -292,12 +255,10 @@ fn classify_ip(addr: &IpAddr) -> AddressClass {
             if ip.is_loopback()
                 || ip.is_unspecified()
                 || ip.is_multicast()
-                // Link-local fe80::/10
                 || (ip.segments()[0] & 0xffc0) == 0xfe80
             {
                 AddressClass::AlwaysBlocked
             } else if (ip.segments()[0] & 0xfe00) == 0xfc00 {
-                // ULA fc00::/7
                 AddressClass::PrivateRoutable
             } else {
                 AddressClass::Public
@@ -306,7 +267,6 @@ fn classify_ip(addr: &IpAddr) -> AddressClass {
     }
 }
 
-/// Check if an IP address is private/reserved and should be blocked.
 #[cfg(test)]
 fn is_private_ip(addr: &IpAddr) -> bool {
     classify_ip(addr) != AddressClass::Public
@@ -409,7 +369,6 @@ fn reject_over_capacity(mut stream: TcpStream) {
     }
 }
 
-/// Parse and handle a single proxy connection.
 fn handle_proxy_connection(stream: TcpStream, ctx: &ProxyContext) -> Result<()> {
     let peer = stream.peer_addr().ok();
     debug!(?peer, "proxy connection accepted");
@@ -455,7 +414,6 @@ fn handle_proxy_connection(stream: TcpStream, ctx: &ProxyContext) -> Result<()> 
             break;
         }
 
-        // Parse Proxy-Authorization header (case-insensitive per HTTP spec)
         if let Some((name, value)) = trimmed.split_once(':')
             && name.trim().eq_ignore_ascii_case("Proxy-Authorization")
         {
@@ -463,7 +421,6 @@ fn handle_proxy_connection(stream: TcpStream, ctx: &ProxyContext) -> Result<()> 
         }
     }
 
-    // Parse CONNECT request line: "CONNECT host:port HTTP/1.1\r\n"
     let request_line = request_line.trim();
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 || parts[0] != "CONNECT" {
@@ -476,7 +433,6 @@ fn handle_proxy_connection(stream: TcpStream, ctx: &ProxyContext) -> Result<()> 
 
     debug!(hostname, port, "CONNECT request");
 
-    // Verify auth token
     let expected = format!("Basic {}", base64_encode(&format!("workmux:{}", ctx.token)));
     match proxy_auth {
         None => {
@@ -492,35 +448,29 @@ fn handle_proxy_connection(stream: TcpStream, ctx: &ProxyContext) -> Result<()> 
         _ => {}
     }
 
-    // Clear read timeout for authenticated tunneling
     stream.set_read_timeout(None)?;
 
-    // Reject non-443 ports
     if port != ALLOWED_PORT {
         warn!(hostname, port, "rejected: non-443 port");
         write_error(&mut writer, 403, "Only port 443 is allowed")?;
         return Ok(());
     }
 
-    // Normalize hostname
     let hostname = hostname.to_ascii_lowercase();
     let hostname = hostname.strip_suffix('.').unwrap_or(&hostname);
 
-    // Reject IP literal hostnames
     if hostname.parse::<IpAddr>().is_ok() {
         warn!(hostname, "rejected: IP literal hostname");
         write_error(&mut writer, 403, "IP literal hostnames not allowed")?;
         return Ok(());
     }
 
-    // Check domain allowlist
     let Some(rule) = matching_rule(hostname, &ctx.allowed_domains) else {
         warn!(hostname, "rejected: domain not in allowlist");
         write_error(&mut writer, 403, "Domain not allowed")?;
         return Ok(());
     };
 
-    // Resolve DNS on host side
     let addrs: Vec<SocketAddr> = match format!("{}:{}", hostname, port).to_socket_addrs() {
         Ok(addrs) => addrs.collect(),
         Err(e) => {
@@ -530,7 +480,6 @@ fn handle_proxy_connection(stream: TcpStream, ctx: &ProxyContext) -> Result<()> 
         }
     };
 
-    // Filter out disallowed IPs
     let allowed_addrs = allowed_target_addrs(&addrs, rule.allow_private_ips);
 
     if allowed_addrs.is_empty() {
@@ -539,7 +488,6 @@ fn handle_proxy_connection(stream: TcpStream, ctx: &ProxyContext) -> Result<()> 
         return Ok(());
     }
 
-    // Connect to first allowed IP (TOCTOU-safe: use validated SocketAddr directly)
     let target_addr = *allowed_addrs[0];
     let mut target_stream = match TcpStream::connect_timeout(&target_addr, CONNECT_TIMEOUT) {
         Ok(s) => s,
@@ -552,12 +500,9 @@ fn handle_proxy_connection(stream: TcpStream, ctx: &ProxyContext) -> Result<()> 
 
     debug!(hostname, addr = %target_addr, "tunnel established");
 
-    // Send 200 Connection Established
     writer.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
     writer.flush()?;
 
-    // Drain any bytes the BufReader consumed from the socket but hasn't yielded
-    // (e.g. a TLS ClientHello pipelined in the same TCP segment as the CONNECT).
     let buffered = reader.buffer();
     if !buffered.is_empty() {
         target_stream
@@ -566,15 +511,12 @@ fn handle_proxy_connection(stream: TcpStream, ctx: &ProxyContext) -> Result<()> 
     }
     drop(reader);
 
-    // Bidirectional tunnel
     tunnel(stream, target_stream)?;
 
     Ok(())
 }
 
-/// Parse "host:port" from CONNECT target.
 fn parse_host_port(target: &str) -> Result<(&str, u16)> {
-    // Handle IPv6 literals like [::1]:443
     if let Some(bracket_end) = target.find(']') {
         let host = &target[..=bracket_end];
         let port_str = target[bracket_end + 1..].strip_prefix(':').unwrap_or("443");
@@ -591,7 +533,6 @@ fn parse_host_port(target: &str) -> Result<(&str, u16)> {
     }
 }
 
-/// Write an HTTP error response.
 fn write_error(writer: &mut impl Write, code: u16, message: &str) -> Result<()> {
     let status = match code {
         400 => "Bad Request",
@@ -614,7 +555,6 @@ fn write_error(writer: &mut impl Write, code: u16, message: &str) -> Result<()> 
     Ok(())
 }
 
-/// Simple base64 encoding (avoids adding a dependency for this one use).
 fn base64_encode(input: &str) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bytes = input.as_bytes();
@@ -643,7 +583,6 @@ fn base64_encode(input: &str) -> String {
     result
 }
 
-/// Bidirectional byte tunnel between two TCP streams.
 fn tunnel(mut client: TcpStream, mut target: TcpStream) -> Result<()> {
     let mut target_read = target.try_clone()?;
     let mut client_write = client.try_clone()?;
@@ -719,8 +658,6 @@ mod tests {
         response
     }
 
-    // ── domain_matches tests ────────────────────────────────────────────
-
     #[test]
     fn domain_exact_match() {
         assert!(domain_matches("example.com", "example.com"));
@@ -741,7 +678,6 @@ mod tests {
 
     #[test]
     fn domain_wildcard_does_not_match_base() {
-        // *.example.com should NOT match example.com itself (standard behavior)
         assert!(!domain_matches("example.com", "*.example.com"));
     }
 
@@ -773,8 +709,6 @@ mod tests {
         assert_eq!(matched.host, "*.internal.example.com");
         assert!(matched.allow_private_ips);
     }
-
-    // ── is_private_ip tests ─────────────────────────────────────────────
 
     #[test]
     fn private_ip_rfc1918() {
@@ -818,11 +752,8 @@ mod tests {
 
     #[test]
     fn private_ip_v4_mapped_v6() {
-        // ::ffff:127.0.0.1 is IPv4-mapped IPv6 for loopback
         assert!(is_private_ip(&"::ffff:127.0.0.1".parse().unwrap()));
-        // ::ffff:10.0.0.1 is IPv4-mapped IPv6 for RFC1918
         assert!(is_private_ip(&"::ffff:10.0.0.1".parse().unwrap()));
-        // ::ffff:8.8.8.8 is IPv4-mapped IPv6 for public IP
         assert!(!is_private_ip(&"::ffff:8.8.8.8".parse().unwrap()));
     }
 
@@ -835,7 +766,6 @@ mod tests {
 
     #[test]
     fn not_private_ip_100_non_cgnat() {
-        // 100.0.0.1 is NOT in CGNAT range (100.64.0.0/10)
         assert!(!is_private_ip(&"100.0.0.1".parse().unwrap()));
     }
 
@@ -884,8 +814,6 @@ mod tests {
         assert_eq!(with_private, vec![&addrs[0], &addrs[1]]);
     }
 
-    // ── parse_host_port tests ───────────────────────────────────────────
-
     #[test]
     fn parse_host_port_standard() {
         let (host, port) = parse_host_port("example.com:443").unwrap();
@@ -907,8 +835,6 @@ mod tests {
         assert_eq!(port, 443);
     }
 
-    // ── base64 encoding test ────────────────────────────────────────────
-
     #[test]
     fn base64_encode_basic_auth() {
         assert_eq!(base64_encode("workmux:mytoken"), "d29ya211eDpteXRva2Vu");
@@ -917,8 +843,6 @@ mod tests {
         assert_eq!(base64_encode("ab"), "YWI=");
         assert_eq!(base64_encode("abc"), "YWJj");
     }
-
-    // ── proxy server lifecycle tests ────────────────────────────────────
 
     #[test]
     fn proxy_binds_to_random_port() {
@@ -1137,7 +1061,6 @@ mod tests {
             &proxy_auth(&proxy.token),
         );
         let response = proxy_request_status_line(proxy.port, &request);
-        // Should NOT be 407 -- lowercase header must be accepted
         assert!(
             !response.contains("407"),
             "lowercase proxy-authorization should be accepted, got: {}",
@@ -1169,18 +1092,13 @@ mod tests {
         assert!(response.contains("403"));
     }
 
-    /// Verify that bytes pipelined after CONNECT headers (e.g. a TLS
-    /// ClientHello in the same TCP segment) are forwarded to the target
-    /// rather than silently dropped by BufReader::into_inner().
     #[test]
     fn pipelined_data_forwarded_through_tunnel() {
         use std::io::Read;
 
-        // "Target" server that will receive forwarded data
         let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let target_addr = target_listener.local_addr().unwrap();
 
-        // Accept target connection in background and read the forwarded bytes
         let target_handle = thread::spawn(move || {
             let (mut conn, _) = target_listener.accept().unwrap();
             conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -1189,29 +1107,23 @@ mod tests {
             buf
         });
 
-        // Simulated proxy listener
         let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let proxy_addr = proxy_listener.local_addr().unwrap();
 
-        // Build pipelined payload: CONNECT headers + extra data in one write
         let extra_data = b"SIMULATED_TLS_CLIENT_HELLO";
         let mut pipelined = Vec::new();
         pipelined
             .extend_from_slice(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n");
         pipelined.extend_from_slice(extra_data);
 
-        // Client sends everything at once (simulates pipelining)
         let mut client = TcpStream::connect(proxy_addr).unwrap();
         client.write_all(&pipelined).unwrap();
         client.flush().unwrap();
 
-        // Proxy accepts and reads with BufReader (mirrors handle_proxy_connection)
         let (proxy_stream, _) = proxy_listener.accept().unwrap();
-        // Ensure all data is in kernel buffer before BufReader reads
         thread::sleep(Duration::from_millis(50));
         let mut reader = BufReader::new(&proxy_stream);
 
-        // Parse headers
         loop {
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
@@ -1220,7 +1132,6 @@ mod tests {
             }
         }
 
-        // Connect to target and drain buffered bytes (the fix under test)
         let mut target_stream = TcpStream::connect(target_addr).unwrap();
         let buffer = reader.buffer();
         assert!(
@@ -1231,7 +1142,6 @@ mod tests {
         target_stream.flush().unwrap();
         drop(target_stream);
 
-        // Verify target received exactly the pipelined data
         let received = target_handle.join().unwrap();
         assert_eq!(received, extra_data);
     }

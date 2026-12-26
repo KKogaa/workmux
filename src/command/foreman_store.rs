@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use nix::errno::Errno;
@@ -12,9 +13,11 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use crate::events::{EventEnvelope, ForemanPayload, Topic, publish_best_effort};
 use crate::util::write_atomic_durable;
 
 pub const SCHEMA_VERSION: u32 = 1;
+const MAX_EVENT_REASON_BYTES: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -71,6 +74,10 @@ pub enum Action {
     Paused,
     #[serde(rename = "stopped")]
     Stopped,
+    #[serde(rename = "watchdog")]
+    Watchdog,
+    #[serde(rename = "failover")]
+    Failover,
 }
 
 impl std::fmt::Display for Action {
@@ -116,7 +123,6 @@ impl std::fmt::Display for Window {
     }
 }
 
-/// An item with an orchestrator working on it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InFlight {
     pub item: String,
@@ -129,10 +135,24 @@ pub struct InFlight {
     pub prompt_file: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub death_counted: bool,
     #[serde(default)]
     pub launched_cycle: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_output: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub same_output_count: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +167,10 @@ pub struct Breaker {
     pub failures: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub failure_streak: u32,
+    #[serde(default)]
+    pub cycles_without_merge: u32,
+    #[serde(default)]
+    pub dispatched_since_merge: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -177,9 +201,38 @@ pub struct Record {
     pub paused_until: Option<PolicyPause>,
     #[serde(default)]
     pub logged_window_opening: Option<String>,
-    /// Policy errors in a row.
     #[serde(default)]
     pub policy_errors: u32,
+}
+
+const HASH_LEN: usize = 12;
+
+fn is_slug(name: &str) -> bool {
+    name.rsplit_once('-').is_some_and(|(repo, hash)| {
+        !repo.is_empty()
+            && hash.len() == HASH_LEN
+            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+fn log_skip_once(dir: &Path, reason: &str) {
+    static LOGGED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    let first = LOGGED
+        .lock()
+        .is_ok_and(|mut logged| logged.insert(dir.to_path_buf()));
+    if first {
+        tracing::debug!(dir = %dir.display(), reason, "skipping foreman state directory");
+    }
+}
+
+fn skip_reason(dir: &Path) -> Option<&'static str> {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    if !is_slug(&name) {
+        return Some("not a foreman slug");
+    }
+    File::open(dir.join("record.json"))
+        .err()
+        .map(|_| "no readable record.json")
 }
 
 pub fn now() -> Result<String> {
@@ -196,11 +249,48 @@ pub struct Lock {
 #[derive(Clone)]
 pub struct Store {
     dir: PathBuf,
+    event_instance: Option<String>,
 }
 
 impl Store {
     pub fn at(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            event_instance: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_event_instance(mut self, instance_id: impl Into<String>) -> Self {
+        self.event_instance = Some(instance_id.into());
+        self
+    }
+
+    pub(crate) fn event_instance(&self) -> Option<String> {
+        if let Some(instance) = &self.event_instance {
+            return Some(instance.clone());
+        }
+        #[cfg(not(test))]
+        {
+            Some(
+                crate::multiplexer::create_backend(crate::multiplexer::detect_backend())
+                    .instance_id(),
+            )
+        }
+        #[cfg(test)]
+        {
+            None
+        }
+    }
+
+    fn state_base(&self) -> &Path {
+        if let Some(foreman_dir) = self.dir.parent()
+            && foreman_dir.file_name().is_some_and(|n| n == "foreman")
+            && let Some(base) = foreman_dir.parent()
+        {
+            return base;
+        }
+        &self.dir
     }
 
     pub fn for_repo(state_dir: &Path, repo: &Path) -> Self {
@@ -224,7 +314,17 @@ impl Store {
             .with_context(|| format!("Failed to list {}", root.display()))?;
         dirs.retain(|path| path.is_dir());
         dirs.sort();
-        Ok(dirs.into_iter().map(Self::at).collect())
+        Ok(dirs
+            .into_iter()
+            .filter(|path| match skip_reason(path) {
+                Some(reason) => {
+                    log_skip_once(path, reason);
+                    false
+                }
+                None => true,
+            })
+            .map(Self::at)
+            .collect())
     }
 
     pub fn dir(&self) -> &Path {
@@ -334,7 +434,48 @@ impl Store {
         self.append(&decision)?;
         record.updated_at = decision.time.clone();
         record.last_decision = Some(decision);
-        self.save(record)
+        self.save(record)?;
+        let item = record.last_decision.as_ref().and_then(|d| d.item.clone());
+        self.publish_foreman_event(record, "decision", Some(action), item, reason);
+        Ok(())
+    }
+
+    pub(crate) fn publish_state_event(
+        &self,
+        record: &Record,
+        kind: &str,
+        item: Option<String>,
+        reason: &str,
+    ) {
+        self.publish_foreman_event(record, kind, None, item, reason);
+    }
+
+    fn publish_foreman_event(
+        &self,
+        record: &Record,
+        kind: &str,
+        action: Option<Action>,
+        item: Option<String>,
+        reason: &str,
+    ) {
+        let Some(instance_id) = self.event_instance() else {
+            return;
+        };
+        let Ok(payload) = serde_json::to_value(ForemanPayload {
+            repo: record.repo.to_string_lossy().into_owned(),
+            state: record.state.to_string(),
+            cycle: record.cycle,
+            action: action.map(|a| a.to_string()),
+            item,
+            reason: truncate_utf8(reason, MAX_EVENT_REASON_BYTES),
+        }) else {
+            return;
+        };
+        publish_best_effort(
+            &instance_id,
+            self.state_base(),
+            EventEnvelope::new(Topic::Foreman, kind, None, payload),
+        );
     }
 
     fn append(&self, decision: &Decision) -> Result<()> {
@@ -366,7 +507,18 @@ impl Store {
     }
 }
 
-fn ends_mid_line(file: &mut File) -> std::io::Result<bool> {
+fn truncate_utf8(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_string();
+    }
+    let end = (0..=max_bytes)
+        .rev()
+        .find(|&idx| value.is_char_boundary(idx))
+        .unwrap_or(0);
+    value[..end].to_string()
+}
+
+pub(crate) fn ends_mid_line(file: &mut File) -> std::io::Result<bool> {
     if file.metadata()?.len() == 0 {
         return Ok(false);
     }

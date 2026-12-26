@@ -1,11 +1,3 @@
-//! `node start-execution` and the node's tmux server.
-//!
-//! Each configured pane of a workspace runs in its own session of a tmux
-//! server the node owns, so the laptop can relay every pane into a pane of
-//! its own window. The server's config makes it transparent: no prefix or
-//! status line, and mouse, clipboard, titles and focus pass through to the
-//! laptop's terminal.
-
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,7 +16,6 @@ use crate::multiplexer::{Multiplexer, PaneSetupOptions, tmux::TmuxBackend};
 use crate::remote::protocol::{Secrets, StartRequest, StartResponse, code, session_name};
 use crate::shell::shell_quote;
 
-/// Longest socket path tmux can bind on Linux and macOS, with a margin.
 const MAX_SOCKET_PATH: usize = 100;
 
 const TMUX_CONF: &str = "\
@@ -48,8 +39,6 @@ set -s extended-keys on
 set -sa terminal-features '*:clipboard:title:focus:RGB'
 ";
 
-/// Socket of the node tmux server: `run/tmux.sock` under the root, or a
-/// private per-user directory in `/tmp` when that path is too long to bind.
 pub fn tmux_socket(root: &NodeRoot) -> Result<PathBuf> {
     let uid = unsafe { libc::getuid() };
     let preferred_dir = root.path.join("run");
@@ -65,7 +54,6 @@ pub fn tmux_socket(root: &NodeRoot) -> Result<PathBuf> {
     Ok(dir.join(format!("{hash}.sock")))
 }
 
-/// `tmux.conf` under the root, written when it differs from [`TMUX_CONF`].
 pub fn tmux_conf(root: &NodeRoot) -> Result<PathBuf> {
     let conf = root.path.join("tmux.conf");
     if fs::read_to_string(&conf).ok().as_deref() != Some(TMUX_CONF) {
@@ -87,7 +75,6 @@ pub fn session_alive(socket: &Path, name: &str) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
-/// Sessions on the node tmux server; none when no server runs.
 pub fn sessions(socket: &Path) -> HashSet<String> {
     tmux(socket)
         .args(["list-sessions", "-F", "#{session_name}"])
@@ -103,7 +90,6 @@ pub fn sessions(socket: &Path) -> HashSet<String> {
         .unwrap_or_default()
 }
 
-/// Kill the sessions of execution `ex_id`, live or not.
 pub fn kill_execution(root: &NodeRoot, socket: &Path, ex_id: &str) {
     let prefix = format!("{ex_id}-");
     for name in sessions(socket) {
@@ -116,9 +102,6 @@ pub fn kill_execution(root: &NodeRoot, socket: &Path, ex_id: &str) {
     AgentMarker::sweep(root, socket);
 }
 
-/// The panes of a workspace that get a session, with their configured
-/// index: the agent is placed as `setup_panes` would, a pane without a split
-/// direction after the first is skipped, and no panes means one shell.
 pub fn pane_plan(config: &Config, agent: Option<&str>) -> Vec<(usize, PaneConfig)> {
     let configured = config.panes.clone().unwrap_or_default();
     let resolved = crate::workflow::resolve_pane_configuration(&configured, config, agent);
@@ -132,9 +115,6 @@ pub fn pane_plan(config: &Config, agent: Option<&str>) -> Vec<(usize, PaneConfig
         .collect()
 }
 
-/// `run/agents/<pane>` under a node root: present, holding the time it was
-/// written, while a supervisor's container runtime runs in that pane of the
-/// node tmux server and reads its input. Removed when the runtime exits.
 pub struct AgentMarker(Option<PathBuf>);
 
 impl AgentMarker {
@@ -146,7 +126,6 @@ impl AgentMarker {
             .then(|| root.path.join("run").join("agents").join(number))
     }
 
-    /// Write the marker of `pane_id`; failures only lose the marker.
     pub fn write(root: &NodeRoot, pane_id: &str) -> Self {
         let Some(path) = Self::path(root, pane_id) else {
             return Self(None);
@@ -167,7 +146,6 @@ impl AgentMarker {
         }
     }
 
-    /// When the marker of `pane_id` was written (node clock), if it exists.
     pub fn read(root: &NodeRoot, pane_id: &str) -> Option<u64> {
         fs::read_to_string(Self::path(root, pane_id)?)
             .ok()?
@@ -176,12 +154,8 @@ impl AgentMarker {
             .ok()
     }
 
-    /// Remove the markers of panes gone from the node tmux server: a
-    /// supervisor killed with its session leaves its marker behind.
     pub fn sweep(root: &NodeRoot, socket: &Path) {
         let dir = root.path.join("run").join("agents");
-        // Listed before the panes, so a marker written meanwhile is for a
-        // pane the listing has.
         let Ok(entries) = fs::read_dir(&dir) else {
             return;
         };
@@ -215,7 +189,6 @@ impl Drop for AgentMarker {
     }
 }
 
-/// Index of the first pane of [`pane_plan`] that runs the agent.
 pub fn agent_pane(config: &Config, agent: Option<&str>, working_dir: &Path) -> Option<usize> {
     pane_plan(config, agent)
         .into_iter()
@@ -234,7 +207,6 @@ pub fn agent_pane(config: &Config, agent: Option<&str>, working_dir: &Path) -> O
         })
 }
 
-/// [`pane_plan`] as the laptop records it to lay out the window.
 pub fn layout(config: &Config, agent: Option<&str>) -> Vec<crate::remote::cache::LayoutPane> {
     pane_plan(config, agent)
         .into_iter()
@@ -305,7 +277,6 @@ pub fn start(root: &NodeRoot, request: StartRequest) -> Result<StartResponse> {
         });
         root.save(&workspace)?;
     }
-    // An agent the host rebooted under picks up its conversation again.
     let resume_mode = match &workspace.execution {
         Some(execution) if execution.continues => ResumeMode::Continue,
         _ => ResumeMode::None,
@@ -330,8 +301,6 @@ pub fn start(root: &NodeRoot, request: StartRequest) -> Result<StartResponse> {
         shell_quote(&root.path.to_string_lossy()),
         request.ws_id
     );
-    // Without a container, agent hooks and commands typed in any pane run
-    // the node's `workmux`, which must use the node store.
     let status_bin = match workspace.isolation {
         RemoteIsolation::None => Some(write_status_wrapper(root, &pin)?),
         RemoteIsolation::Container => None,
@@ -343,8 +312,6 @@ pub fn start(root: &NodeRoot, request: StartRequest) -> Result<StartResponse> {
     let working_dir = workspace.working_dir().to_path_buf();
     let worktree = workspace.worktree_path.clone();
     let backend = TmuxBackend::for_socket(&socket.to_string_lossy());
-    // Containers get the workspace's secrets from their supervisor; panes
-    // without one get them in their session's environment.
     let session_secrets = match workspace.isolation {
         RemoteIsolation::None => secrets::for_execution(root, &request.ws_id, agent_kind)?,
         RemoteIsolation::Container => Default::default(),
@@ -399,6 +366,7 @@ pub fn start(root: &NodeRoot, request: StartRequest) -> Result<StartResponse> {
                     path_prefix: status_bin.as_deref(),
                     agent_env: Vec::new(),
                     codemaxxing: config.is_codemaxxing(),
+                    initial_title: None,
                 },
                 &config,
                 workspace.agent.as_deref(),
@@ -427,8 +395,6 @@ pub fn start(root: &NodeRoot, request: StartRequest) -> Result<StartResponse> {
     Ok(response)
 }
 
-/// Write `run/bin/workmux`, which runs `pin` against the node store, and
-/// return its directory.
 pub(super) fn write_status_wrapper(root: &NodeRoot, pin: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let dir = root.path.join("run").join("bin");
@@ -447,11 +413,6 @@ pub(super) fn write_status_wrapper(root: &NodeRoot, pin: &Path) -> Result<PathBu
     Ok(dir)
 }
 
-/// Create a detached session and return its pane. The variables that steer
-/// node verbs are kept out of the server's global environment; the session
-/// gets its workspace config explicitly, and with `spawn_env` the node root
-/// and workspace its agent spawns siblings from. The session runs `command`,
-/// or the default shell without one, and ends when it exits.
 pub(super) fn new_session(
     socket: &Path,
     conf: &Path,
@@ -464,14 +425,9 @@ pub(super) fn new_session(
     let mut cmd = tmux(socket);
     cmd.arg("-f")
         .arg(conf)
-        // Use tmux's default size until a viewer attaches. An oversized
-        // initial screen can push startup output into history when reflowed
-        // to the viewer's narrower terminal.
         .args(["new-session", "-d", "-P", "-F", "#{pane_id}"])
         .args(["-s", name, "-c"])
         .arg(cwd)
-        // The node terminal advertises RGB. Set the application hint per
-        // session, including when the tmux server predates this session.
         .args(["-e", "COLORTERM=truecolor"])
         .arg("-e")
         .arg(format!(
@@ -508,8 +464,6 @@ pub(super) fn new_session(
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Set `secrets` in a session's environment through a private file, so no
-/// value appears in argv; panes spawned afterwards inherit them.
 pub(super) fn set_session_env(
     root: &NodeRoot,
     socket: &Path,
@@ -605,10 +559,8 @@ mod tests {
         assert_eq!(AgentMarker::read(&root, "%13"), None);
         drop(marker);
         assert_eq!(AgentMarker::read(&root, "%12"), None);
-        // Only tmux pane ids name a file.
         drop(AgentMarker::write(&root, "../x"));
         assert!(!dir.path().join("run/x").exists());
-        // Without a tmux server no pane is live.
         std::mem::forget(AgentMarker::write(&root, "%14"));
         AgentMarker::sweep(&root, &dir.path().join("no-server.sock"));
         assert_eq!(AgentMarker::read(&root, "%14"), None);

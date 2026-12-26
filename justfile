@@ -26,16 +26,12 @@ check-ci: check
 install-hooks:
     scripts/install-git-hook-shims
 
-# Check Rust and Python formatting through checkle
-format: format-rust format-python
+# Check Rust formatting through checkle
+format: format-rust
 
 # Check Rust formatting through checkle
 format-rust:
     checkle run format-rust-check
-
-# Check Python formatting through checkle
-format-python:
-    checkle run format-python-check
 
 # Check clippy through checkle
 clippy:
@@ -48,6 +44,7 @@ build:
 # Install release binary globally from local source
 install:
     cargo install --offline --path . --locked
+    scripts/install-skills "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/workmux"
 
 # Install release binary globally from GitHub Actions
 install-ci:
@@ -72,18 +69,6 @@ remote-dev-binary host handle="dev":
 unit-tests:
     checkle run unit-tests
 
-# Check Python tests with ruff through checkle
-ruff-check:
-    checkle run ruff-check
-
-# Check Python tests with pyright through checkle
-pyright:
-    checkle run pyright
-
-# Check docs pages through checkle
-docs-check:
-    checkle run docs-check
-
 # Run the application
 run *ARGS:
     cargo run -- "$@"
@@ -92,42 +77,8 @@ run *ARGS:
 cua-dashboard session:
     scripts/cua-dashboard '{{session}}'
 
-# Run integration tests in parallel
-itest *ARGS:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cargo build --all
-    source tests/venv/bin/activate
-    export WORKMUX_TEST=1
-    quiet_flag=""
-    [[ -n "${CLAUDECODE:-}" ]] && quiet_flag="-q"
-    args=("$@")
-    if [ $# -eq 0 ]; then
-        args=(tests/ -n auto)
-    fi
-    pytest $quiet_flag "${args[@]}"
-
-# Run unit tests by default, pass args to integration tests
-test *ARGS:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [ $# -eq 0 ]; then
-        checkle run unit-tests
-    else
-        just itest "$@"
-    fi
-
-# Run docs dev server
-docs:
-    cd docs && bun install && bun run dev -- --open
-
-# Build documentation
-docs-build:
-    cd docs && bun install --frozen-lockfile && bun run build
-
-# Format documentation files
-format-docs:
-    cd docs && bun run format
+# Run unit tests through checkle
+test: unit-tests
 
 # Release a new patch version
 release *ARGS:

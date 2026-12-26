@@ -1,5 +1,3 @@
-//! Test-only helpers shared across modules.
-
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -34,7 +32,6 @@ pub(crate) fn set_soft_open_file_limit(soft: libc::rlim_t) {
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
 }
 
-/// Exercise a listener while the isolated test process has no free descriptors.
 pub(crate) fn exercise_accept_at_fd_limit(port: u16) {
     let mut files = Vec::new();
     loop {
@@ -72,7 +69,6 @@ fn run_isolated_test_inner(
     command
         .arg(test_name)
         .arg("--exact")
-        // The parent may be an explicitly selected ignored stress test.
         .arg("--include-ignored")
         .arg("--nocapture")
         .current_dir(cwd)
@@ -83,7 +79,6 @@ fn run_isolated_test_inner(
         command.env(key, value);
     }
 
-    // File-backed output cannot fill a pipe while the parent waits for exit.
     let mut stdout = tempfile::tempfile().unwrap();
     let mut stderr = tempfile::tempfile().unwrap();
     let mut child = command
@@ -138,7 +133,6 @@ pub fn run_git(repo: &Path, args: &[&str]) {
     );
 }
 
-/// Run a git command and return its trimmed stdout.
 pub fn run_git_output(repo: &Path, args: &[&str]) -> String {
     let mut command = Command::new("git");
     clear_local_git_env(&mut command);
@@ -154,6 +148,39 @@ pub fn run_git_output(repo: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// Re-runs `test_name` inside a fresh repository, away from the user's config and tmux.
+pub fn run_in_temp_repo(test_name: &str) {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    init_repo(&repo);
+    run_git(&repo, &["commit", "--allow-empty", "-m", "start"]);
+    run_isolated_test(
+        test_name,
+        &repo,
+        &[
+            ("HOME", temp.path()),
+            ("XDG_CONFIG_HOME", temp.path()),
+            ("XDG_STATE_HOME", temp.path()),
+            ("TMUX", Path::new("")),
+            ("TMUX_TMPDIR", temp.path()),
+        ],
+    );
+}
+
+pub fn add_headless_worktree(repo: &Path, branch: &str) -> std::path::PathBuf {
+    let worktree = repo.with_file_name(branch);
+    let path = worktree.to_str().unwrap();
+    run_git(repo, &["worktree", "add", "-b", branch, path]);
+    crate::git::set_worktree_attachment_in(
+        branch,
+        crate::git::WorktreeAttachment::Headless,
+        Some(repo),
+    )
+    .unwrap();
+    worktree
 }
 
 pub fn init_repo(dir: &Path) {

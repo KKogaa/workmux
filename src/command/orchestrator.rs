@@ -30,7 +30,6 @@ pub struct RunningOrchestrator {
     pub dir: PathBuf,
 }
 
-/// Which orchestrator the caller asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OrchestratorRequest {
     Any,
@@ -101,7 +100,6 @@ pub fn pane_number(pane_id: &str) -> Option<u64> {
     pane_id.trim_start_matches('%').parse().ok()
 }
 
-/// One entry per orchestrator window with a running agent, oldest first.
 pub fn running_orchestrators(
     live_panes: &HashMap<String, LivePaneInfo>,
     base: &str,
@@ -136,7 +134,6 @@ pub fn running_orchestrators(
         .collect()
 }
 
-/// The base name if free, otherwise the lowest free `<base>-<n>`.
 pub fn next_window_name(running: &[RunningOrchestrator], base: &str) -> String {
     let taken: HashSet<&str> = running.iter().map(|o| o.window_name.as_str()).collect();
     std::iter::once(base.to_string())
@@ -145,7 +142,6 @@ pub fn next_window_name(running: &[RunningOrchestrator], base: &str) -> String {
         .unwrap_or_else(|| base.to_string())
 }
 
-/// The window name for `--name`. Tmux reads `:` and `.` as target separators.
 pub fn named_window(base: &str, name: &str) -> Result<String> {
     let valid = !name.is_empty()
         && name
@@ -203,20 +199,16 @@ fn orchestrator_label(base: &str, window_name: &str, selection: &OrchestratorSel
     )
 }
 
-/// The `harness/model` part of a label written by [`start_orchestrator`].
 pub fn label_selection(label: &str) -> Option<&str> {
     label
         .split_once(LABEL_SEPARATOR)
         .map(|(_, selection)| selection)
 }
 
-/// Harness and model of a label written by [`start_orchestrator`]. Models may
-/// contain `/` themselves.
 pub fn parse_orchestrator_label(label: &str) -> Option<(&str, &str)> {
     label_selection(label)?.split_once('/')
 }
 
-/// Unique across windows that reuse a name, and ordered by creation time.
 fn new_orchestrator_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -225,9 +217,6 @@ fn new_orchestrator_id() -> String {
     format!("{nanos:032x}-{}", std::process::id())
 }
 
-/// The orchestrator owning whatever is created from a window, and whether that
-/// window still needs the id written to it. A window that is an orchestrator
-/// wins over the parent it was spawned by.
 fn resolve_parent(
     own_id: Option<String>,
     inherited: Option<OrchestratorRef>,
@@ -248,8 +237,6 @@ fn resolve_parent(
     is_orchestrator_window(window, base).then(|| (own(new_id()), true))
 }
 
-/// The parent to record on an agent created from the caller's pane. An
-/// orchestrator started before ids existed gets one here.
 pub fn caller_orchestrator(mux: &dyn Multiplexer, config: &Config) -> Option<OrchestratorRef> {
     let pane_id = mux.current_pane_id()?;
     let window = mux.get_live_pane_info(&pane_id).ok().flatten()?.window?;
@@ -282,7 +269,6 @@ pub fn tag_foreman_loop(mux: &dyn Multiplexer, pane_id: &str, loop_id: &str) -> 
     Ok(())
 }
 
-/// Set the flag on the orchestrator window of `pane_id`, giving it an id first if it has none.
 pub fn set_codemaxxing(mux: &dyn Multiplexer, pane_id: &str, enabled: bool) -> Result<()> {
     if mux.pane_orchestrator_id(pane_id).is_none() {
         mux.set_window_orchestrator_id(pane_id, &new_orchestrator_id())
@@ -292,7 +278,6 @@ pub fn set_codemaxxing(mux: &dyn Multiplexer, pane_id: &str, enabled: bool) -> R
     let Some(meta) = mux.pane_orchestrator_meta(pane_id) else {
         return Ok(());
     };
-    // Restore reads the setting from here, so it must follow the toggle.
     let meta = OrchestratorStateMeta {
         codemaxxing: enabled,
         ..meta
@@ -302,18 +287,14 @@ pub fn set_codemaxxing(mux: &dyn Multiplexer, pane_id: &str, enabled: bool) -> R
     Ok(())
 }
 
-/// Whether an agent created under `parent` starts with codemaxxing.
 pub fn inherits_codemaxxing(mux: &dyn Multiplexer, parent: Option<&OrchestratorRef>) -> bool {
     parent.is_some_and(|parent| mux.codemaxxing_orchestrator_ids().contains(&parent.id))
 }
 
-/// The skip-permissions flag of the harness's agent profile, if it has one.
 pub fn harness_skip_flag(harness: &OrchestratorHarnessConfig) -> Option<&'static str> {
     crate::multiplexer::agent::resolve_profile(Some(&harness.command)).skip_permissions_flag()
 }
 
-/// The running orchestrator a CLI call names: NAME is a window name or a `--name` suffix;
-/// without one, the caller's own orchestrator window, else the newest in the session.
 pub fn resolve_running<'a>(
     running: &'a [RunningOrchestrator],
     base: &str,
@@ -440,7 +421,7 @@ pub fn build_command(
     Ok(parts.join(" "))
 }
 
-fn with_prompt(command: String, harness: &str, prompt_file: &Path) -> Result<String> {
+pub(crate) fn with_prompt(command: String, harness: &str, prompt_file: &Path) -> Result<String> {
     let file = prompt_file
         .to_str()
         .context("Prompt file path contains non-UTF8 characters")?;
@@ -587,8 +568,6 @@ pub fn start_orchestrator(
     )
 }
 
-/// [`start_orchestrator`], with the harness starting on the prompt in `prompt_file`
-/// and `run_id` exported to it as its cost ledger run.
 #[allow(clippy::too_many_arguments)]
 pub fn start_orchestrator_with_prompt(
     mux: &dyn Multiplexer,
@@ -719,25 +698,46 @@ fn launch(
         Some(id) => format!("{RUN_ID_ENV}={} {command}", quote_arg(id)?),
         None => command,
     };
+    let gh_token = crate::github_identity::resolve_gh_token(config, place.dir);
+    let keep_env: &[&str] = if gh_token.is_some() {
+        &[crate::github_identity::GH_TOKEN_ENV]
+    } else {
+        &[]
+    };
+    let shell = mux
+        .get_default_shell()
+        .unwrap_or_else(|_| "/bin/sh".to_string());
     let command = if selection.codemaxxing {
-        let shell = mux
-            .get_default_shell()
-            .unwrap_or_else(|_| "/bin/sh".to_string());
-        crate::codemaxxing_env::wrap_command(&command, config, &shell)
+        crate::codemaxxing_env::wrap_command_keeping(&command, config, &shell, keep_env)?
     } else {
         command
     };
     let pane_id = create_pane(mux, window_name, &place)?;
+    let start_result = (|| -> Result<()> {
+        if let Some(token) = gh_token.as_deref() {
+            let handshake = mux.create_handshake()?;
+            let script = handshake.script_content(&shell);
+            mux.respawn_pane_with_env(
+                &pane_id,
+                place.dir,
+                Some(&script),
+                &[(crate::github_identity::GH_TOKEN_ENV, token)],
+            )?;
+            handshake.wait()?;
+        }
 
-    if let Err(err) = configure_and_send(
-        mux,
-        config,
-        selection,
-        &harness_cfg,
-        window_name,
-        &pane_id,
-        &command,
-    ) {
+        configure_and_send(
+            mux,
+            config,
+            selection,
+            &harness_cfg,
+            window_name,
+            &pane_id,
+            &command,
+        )
+    })();
+
+    if let Err(err) = start_result {
         if let Err(kill) = mux.kill_pane(&pane_id) {
             tracing::warn!(pane_id, %kill, "failed to remove the orchestrator window after a failed start");
         }
@@ -772,6 +772,14 @@ fn configure_and_send(
     let label = orchestrator_label(config.orchestrator.window_name(), window_name, selection);
     mux.set_window_label(pane_id, &label)
         .context("Failed to label orchestrator window")?;
+    if let Err(err) = mux.set_window_role(pane_id, "orchestrator") {
+        tracing::warn!(pane_id, %err, "failed to set orchestrator role");
+    }
+    if !selection.model.trim().is_empty()
+        && let Err(err) = mux.set_window_model(pane_id, &selection.model)
+    {
+        tracing::warn!(pane_id, %err, "failed to set orchestrator model");
+    }
 
     mux.set_window_orchestrator_id(pane_id, &new_orchestrator_id())
         .context("Failed to mark orchestrator window")?;
@@ -801,6 +809,15 @@ fn configure_and_send(
 
     mux.send_keys(pane_id, command)
         .context("Failed to launch orchestrator command")?;
+    let title = crate::agent_display::format_pane_title(
+        Some("orchestrator"),
+        window_name,
+        window_name,
+        true,
+    );
+    if let Err(err) = mux.set_pane_title(pane_id, &title) {
+        tracing::warn!(pane_id, %err, "failed to set orchestrator pane title");
+    }
     crate::state::persist_orchestrator_registration(mux, pane_id);
     Ok(())
 }
@@ -812,11 +829,34 @@ pub struct OrchestratorRunOptions {
     pub dir: Option<PathBuf>,
     pub new: bool,
     pub name: Option<String>,
-    pub codemaxxing: bool,
+    pub codemaxxing: Option<bool>,
     pub dry_run: bool,
+    pub focus: bool,
 }
 
-/// `workmux orchestrator kill [NAME]`.
+fn codemaxxing_choice(
+    explicit: Option<bool>,
+    creating: bool,
+    project_default: impl FnOnce() -> bool,
+) -> Option<bool> {
+    explicit.or_else(|| creating.then(project_default))
+}
+
+fn codemaxxing_summary(
+    explicit: Option<bool>,
+    choice: Option<bool>,
+    supported: bool,
+) -> &'static str {
+    match (explicit, choice) {
+        (Some(true), _) => "on (--codemaxxing)",
+        (Some(false), _) => "off (--no-codemaxxing)",
+        (None, Some(true)) => "on (project setting)",
+        (None, Some(false)) if !supported => "off (needs tmux)",
+        (None, Some(false)) => "off (project setting)",
+        (None, None) => "unchanged (already running)",
+    }
+}
+
 pub fn kill_command(name: Option<&str>) -> Result<()> {
     let config = Config::load(None)?;
     let base = config.orchestrator.window_name();
@@ -842,6 +882,7 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         name,
         codemaxxing,
         dry_run,
+        focus,
     } = opts;
     let config = Config::load(None)?;
     let target_dir = match dir {
@@ -855,15 +896,6 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         model.as_deref(),
         effort.as_deref(),
     )?;
-    selection.codemaxxing = codemaxxing;
-    let command = build_command(
-        &harness_cfg,
-        &selection.harness,
-        &selection.model,
-        selection.effort.as_deref(),
-        selection.codemaxxing,
-        false,
-    )?;
     let base = config.orchestrator.window_name();
     let request = match name {
         Some(name) => OrchestratorRequest::Named(named_window(base, &name)?),
@@ -876,14 +908,6 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
     if !server_running && !dry_run {
         bail!("No {} server running.", mux.name());
     }
-    let command = if selection.codemaxxing {
-        let shell = mux
-            .get_default_shell()
-            .unwrap_or_else(|_| "/bin/sh".to_string());
-        crate::codemaxxing_env::wrap_command(&command, &config, &shell)
-    } else {
-        command
-    };
 
     let mut session = None;
     let mut running = Vec::new();
@@ -892,6 +916,29 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         running = find_running_orchestrators(mux.as_ref(), base, session.as_deref())?;
     }
     let decision = decide_focus_or_create(&running, base, &request);
+    let creating = matches!(decision, OrchestratorDecision::CreateNew { .. });
+    let choice = codemaxxing_choice(codemaxxing, creating, || {
+        crate::codemaxxing::orchestrator_default(mux.as_ref(), &target_dir)
+    });
+    let supported = crate::codemaxxing::supported_on(mux.as_ref());
+    let codemaxxing_summary = codemaxxing_summary(codemaxxing, choice, supported);
+    selection.codemaxxing = choice.unwrap_or(false);
+    let command = build_command(
+        &harness_cfg,
+        &selection.harness,
+        &selection.model,
+        selection.effort.as_deref(),
+        selection.codemaxxing,
+        false,
+    )?;
+    let command = if selection.codemaxxing {
+        let shell = mux
+            .get_default_shell()
+            .unwrap_or_else(|_| "/bin/sh".to_string());
+        crate::codemaxxing_env::wrap_command(&command, &config, &shell)?
+    } else {
+        command
+    };
 
     if dry_run {
         let installed = is_command_on_path(&harness_cfg.command);
@@ -902,27 +949,70 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         println!("window: {window_name}");
         println!("dir: {}", target_dir.display());
         println!("harness: {} (installed: {installed})", selection.harness);
-        println!(
-            "codemaxxing: {}",
-            if selection.codemaxxing { "on" } else { "off" }
-        );
+        println!("codemaxxing: {codemaxxing_summary}");
         println!("command: {command}");
         return Ok(());
     }
 
+    crate::command::daemon::ensure_if_configured(&config);
+
+    apply_decision(
+        mux.as_ref(),
+        &config,
+        &selection,
+        &harness_cfg,
+        decision,
+        choice,
+        &target_dir,
+        session.as_deref(),
+        focus,
+    )?;
+    if creating {
+        println!("Codemaxxing: {codemaxxing_summary}");
+    }
+    Ok(())
+}
+
+fn switched_message(window_name: &str, enabled: bool) -> String {
+    if enabled {
+        return format!(
+            "⚡ Codemaxxing enabled for orchestrator '{window_name}': only new agents it creates will skip permissions; the orchestrator and running agents are not restarted."
+        );
+    }
+    format!(
+        "Codemaxxing disabled for orchestrator '{window_name}': new agents it creates follow the project setting; the orchestrator and running agents are not restarted."
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_decision(
+    mux: &dyn Multiplexer,
+    config: &Config,
+    selection: &OrchestratorSelection,
+    harness_cfg: &OrchestratorHarnessConfig,
+    decision: OrchestratorDecision,
+    codemaxxing: Option<bool>,
+    dir: &Path,
+    session: Option<&str>,
+    focus: bool,
+) -> Result<()> {
     match decision {
         OrchestratorDecision::FocusExisting {
             pane_id,
             window_name,
             others,
         } => {
-            focus_orchestrator_pane(mux.as_ref(), &pane_id, &window_name)?;
-            println!("Focused running orchestrator window '{window_name}' ({pane_id})");
-            if codemaxxing {
-                set_codemaxxing(mux.as_ref(), &pane_id, true)?;
+            if focus {
+                focus_orchestrator_pane(mux, &pane_id, &window_name)?;
+                println!("Focused running orchestrator window '{window_name}' ({pane_id})");
+            } else {
                 println!(
-                    "⚡ Codemaxxing enabled for orchestrator '{window_name}': only new agents it creates will skip permissions; the orchestrator and running agents are not restarted."
+                    "Orchestrator window '{window_name}' ({pane_id}) is already running; use --focus to go there"
                 );
+            }
+            if let Some(enabled) = codemaxxing {
+                set_codemaxxing(mux, &pane_id, enabled)?;
+                println!("{}", switched_message(&window_name, enabled));
             }
             if !others.is_empty() {
                 println!("Also running: {}", others.join(", "));
@@ -930,20 +1020,20 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
             Ok(())
         }
         OrchestratorDecision::CreateNew { window_name } => {
-            if selection.codemaxxing && harness_skip_flag(&harness_cfg).is_none() {
+            if selection.codemaxxing && harness_skip_flag(harness_cfg).is_none() {
                 eprintln!(
                     "Warning: codemaxxing is enabled, but agent '{}' has no skip-permissions flag; launching unchanged (agents it creates will still inherit codemaxxing)",
                     selection.harness
                 );
             }
             let OrchestratorLaunchOutcome::Started { pane_id, .. } = start_orchestrator(
-                mux.as_ref(),
-                &config,
-                &selection,
+                mux,
+                config,
+                selection,
                 &window_name,
-                &target_dir,
-                session.as_deref(),
-                true,
+                dir,
+                session,
+                focus,
                 false,
             )?;
             println!(
@@ -1008,6 +1098,129 @@ mod tests {
             .unwrap();
             assert_eq!(mux.focus_calls.load(Ordering::SeqCst), expected_focus_calls);
         }
+    }
+
+    fn apply_on_test_mux(
+        decision: OrchestratorDecision,
+        codemaxxing: Option<bool>,
+        focus: bool,
+    ) -> TestMux {
+        apply_on(TestMux::default(), decision, codemaxxing, focus)
+    }
+
+    fn apply_on(
+        mux: TestMux,
+        decision: OrchestratorDecision,
+        codemaxxing: Option<bool>,
+        focus: bool,
+    ) -> TestMux {
+        let mut config = Config::default();
+        config.orchestrator.default.harness = Some("shell".to_string());
+        config.orchestrator.harnesses.insert(
+            "shell".to_string(),
+            OrchestratorHarnessConfig {
+                command: "sh".to_string(),
+                model_flag: "--model".to_string(),
+                effort_flag: None,
+                extra_args: Vec::new(),
+                env: BTreeMap::new(),
+                models: vec!["m1".to_string()],
+            },
+        );
+        let (mut selection, harness_cfg) =
+            resolve_selection(&config.orchestrator, None, None, None).unwrap();
+        selection.codemaxxing = codemaxxing.unwrap_or(false);
+        apply_decision(
+            &mux,
+            &config,
+            &selection,
+            &harness_cfg,
+            decision,
+            codemaxxing,
+            Path::new("/tmp/repo"),
+            Some("main"),
+            focus,
+        )
+        .unwrap();
+        mux
+    }
+
+    #[test]
+    fn new_orchestrator_takes_focus_only_with_the_focus_flag() {
+        for (focus, expected_focus_calls) in [(false, 0), (true, 1)] {
+            let decision = OrchestratorDecision::CreateNew {
+                window_name: "orchestrator".to_string(),
+            };
+            let mux = apply_on_test_mux(decision, Some(false), focus);
+            assert_eq!(mux.focus_calls.load(Ordering::SeqCst), expected_focus_calls);
+            assert_eq!(mux.orchestrator_ids.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn running_orchestrator_takes_focus_only_with_the_focus_flag() {
+        for (focus, expected_focus_calls) in [(false, 0), (true, 1)] {
+            let decision = OrchestratorDecision::FocusExisting {
+                pane_id: "%5".to_string(),
+                window_name: "orchestrator".to_string(),
+                others: Vec::new(),
+            };
+            let mux = apply_on_test_mux(decision, Some(true), focus);
+            assert_eq!(mux.focus_calls.load(Ordering::SeqCst), expected_focus_calls);
+            let id = mux.pane_orchestrator_id("%5").unwrap();
+            assert!(mux.codemaxxing_orchestrator_ids().contains(&id));
+        }
+    }
+
+    #[test]
+    fn a_running_orchestrator_changes_only_when_told_to() {
+        for (choice, expected) in [(None, true), (Some(true), true), (Some(false), false)] {
+            let mux = TestMux::default();
+            set_codemaxxing(&mux, "%5", true).unwrap();
+            let decision = OrchestratorDecision::FocusExisting {
+                pane_id: "%5".to_string(),
+                window_name: "orchestrator".to_string(),
+                others: Vec::new(),
+            };
+            let mux = apply_on(mux, decision, choice, false);
+            let id = mux.pane_orchestrator_id("%5").unwrap();
+            assert_eq!(
+                mux.codemaxxing_orchestrator_ids().contains(&id),
+                expected,
+                "{choice:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_orchestrator_follows_the_project_unless_told_otherwise() {
+        for project in [true, false] {
+            let choice = |explicit| codemaxxing_choice(explicit, true, || project);
+            assert_eq!(choice(None), Some(project));
+            assert_eq!(choice(Some(true)), Some(true));
+            assert_eq!(choice(Some(false)), Some(false));
+        }
+    }
+
+    #[test]
+    fn a_running_orchestrator_never_reads_the_project_setting() {
+        let project = || panic!("the project setting was read");
+        assert_eq!(codemaxxing_choice(None, false, project), None);
+        assert_eq!(codemaxxing_choice(Some(false), false, project), Some(false));
+    }
+
+    #[test]
+    fn the_codemaxxing_summary_names_where_the_value_came_from() {
+        let summary = |explicit, choice| codemaxxing_summary(explicit, choice, true);
+        assert_eq!(summary(Some(true), Some(true)), "on (--codemaxxing)");
+        assert_eq!(summary(Some(false), Some(false)), "off (--no-codemaxxing)");
+        assert_eq!(summary(None, Some(true)), "on (project setting)");
+        assert_eq!(summary(None, Some(false)), "off (project setting)");
+        assert_eq!(summary(None, None), "unchanged (already running)");
+        assert_eq!(
+            codemaxxing_summary(None, Some(false), false),
+            "off (needs tmux)"
+        );
     }
 
     #[test]
@@ -1527,7 +1740,6 @@ mod tests {
         .unwrap();
         let orch_id = mux_on.pane_orchestrator_id("pane-1").unwrap();
         assert!(mux_on.codemaxxing_orchestrator_ids().contains(&orch_id));
-        // `sh` has no skip-permissions flag, so pane_codemaxxing stays false.
         assert!(!mux_on.pane_codemaxxing("pane-1"));
     }
 

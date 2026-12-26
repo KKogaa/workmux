@@ -38,12 +38,16 @@ pub fn record_status_event_at_best_effort(
     workdir: &Path,
     from: Option<AgentStatus>,
     to: AgentStatus,
-) {
-    if let Err(error) = append_status_event(state_base, workdir, from, to) {
-        warn!(
-            error = format!("{error:#}"),
-            "failed to record run status event"
-        );
+) -> Option<String> {
+    match append_status_event(state_base, workdir, from, to) {
+        Ok(run_id) => run_id,
+        Err(error) => {
+            warn!(
+                error = format!("{error:#}"),
+                "failed to record run status event"
+            );
+            None
+        }
     }
 }
 
@@ -52,9 +56,9 @@ fn append_status_event(
     workdir: &Path,
     from: Option<AgentStatus>,
     to: AgentStatus,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let Some(run_id) = open_run_id(state_base, workdir)? else {
-        return Ok(());
+        return Ok(None);
     };
     let at = OffsetDateTime::now_utc()
         .replace_nanosecond(0)?
@@ -69,7 +73,8 @@ fn append_status_event(
     };
     let mut line = serde_json::to_vec(&event).context("Failed to serialize status event")?;
     line.push(b'\n');
-    append_row(&state_base.join(EVENTS_FILE), &line)
+    append_row(&state_base.join(EVENTS_FILE), &line)?;
+    Ok(Some(run_id))
 }
 
 fn open_run_id(state_base: &Path, workdir: &Path) -> Result<Option<String>> {
@@ -82,7 +87,6 @@ fn open_run_id(state_base: &Path, workdir: &Path) -> Result<Option<String>> {
         .map(|run| run.id))
 }
 
-/// One `write` on an append-mode file keeps concurrent rows from interleaving.
 fn append_row(path: &Path, line: &[u8]) -> Result<()> {
     ensure!(
         line.len() <= MAX_ROW_BYTES,

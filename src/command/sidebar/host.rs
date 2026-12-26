@@ -1,10 +1,3 @@
-//! The multiplexer hosting a process's sidebars.
-//!
-//! Backend-specific sidebar behaviour goes through `SidebarHost`. Code that
-//! only works on tmux takes a `TmuxHost`, and code that only works on Rex a
-//! `RexHost`. Only `SidebarHost::resolve` creates them, so shared code paths
-//! cannot call either under another backend.
-
 use anyhow::{Result, anyhow};
 
 use crate::cmd::Cmd;
@@ -16,7 +9,6 @@ use super::store::SidebarStore;
 use super::tmux::panes;
 use super::{placed, rex_panes, zellij_panes};
 
-/// A tmux server hosting sidebars.
 #[derive(Clone)]
 pub(crate) struct TmuxHost(TmuxBackend);
 
@@ -25,17 +17,14 @@ impl TmuxHost {
         &self.0
     }
 
-    /// A tmux command addressed to this server.
     pub(super) fn cmd(&self) -> Cmd<'_> {
         self.0.tmux_command()
     }
 
-    /// A global option's value, or `None` when it is unset or blank.
     pub(super) fn option(&self, name: &str) -> Option<String> {
         self.0.global_option(name).ok().flatten()
     }
 
-    /// Set a global option, or unset it when `value` is `None`.
     pub(super) fn set_option(&self, name: &str, value: Option<&str>) -> Result<()> {
         match value {
             Some(value) => self.0.set_global_option(name, value),
@@ -48,7 +37,6 @@ impl TmuxHost {
     }
 }
 
-/// A Rex server hosting sidebars.
 #[derive(Clone)]
 pub(crate) struct RexHost {
     instance_id: String,
@@ -56,8 +44,6 @@ pub(crate) struct RexHost {
 }
 
 impl RexHost {
-    /// The backend for this server. Rex instances are named by
-    /// `$REX_SERVER`, which the backend addresses.
     pub(super) fn backend(&self) -> &RexBackend {
         &self.backend
     }
@@ -71,7 +57,6 @@ impl RexHost {
     }
 }
 
-/// The multiplexer hosting this process's sidebars.
 #[derive(Clone)]
 pub(crate) enum SidebarHost {
     Tmux(TmuxHost),
@@ -98,8 +83,6 @@ impl SidebarHost {
         }
     }
 
-    /// The host for a hook or helper process. Never fails: a backend
-    /// without sidebars has no host.
     pub(super) fn detect() -> Option<Self> {
         Self::resolve(create_backend(detect_backend()).as_ref()).ok()
     }
@@ -112,8 +95,6 @@ impl SidebarHost {
         }
     }
 
-    /// A tmux host on the default server, for tests that need a host but run
-    /// no commands.
     #[cfg(test)]
     pub(super) fn test_tmux() -> Self {
         Self::Tmux(TmuxHost(TmuxBackend::new()))
@@ -136,17 +117,13 @@ impl SidebarHost {
     }
 }
 
-/// What focusing an agent pane did.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum FocusOutcome {
     Focused,
-    /// The host brought the pane forward but could not switch the app's
-    /// window to it (Rex with Remote Control off).
     WindowNotSwitched,
 }
 
 impl SidebarHost {
-    /// The sidebar pane this process runs in.
     pub(super) fn identity(&self, mux: &dyn Multiplexer) -> Option<HostIdentity> {
         match self {
             Self::Tmux(tmux) => panes::host_identity(tmux),
@@ -164,7 +141,6 @@ impl SidebarHost {
         }
     }
 
-    /// Bring an agent pane forward.
     pub(super) fn focus(&self, mux: &dyn Multiplexer, pane_id: &str) -> Result<FocusOutcome> {
         match self {
             Self::Rex(rex) => {
@@ -181,7 +157,6 @@ impl SidebarHost {
         }
     }
 
-    /// Show an error to the user outside the sidebar, where the host can.
     pub(super) fn notify_error(&self, message: &str) {
         match self {
             Self::Tmux(tmux) => {
@@ -191,8 +166,6 @@ impl SidebarHost {
         }
     }
 
-    /// Hand a selected agent to the sidebar in the agent's window, then
-    /// switch to that sidebar. Returns whether it switched.
     pub(super) fn hand_off_selection(
         &self,
         mux: &dyn Multiplexer,
@@ -221,7 +194,6 @@ impl SidebarHost {
         false
     }
 
-    /// The agent pane another sidebar handed to this one, if any.
     pub(super) fn take_handed_off_selection(&self, identity: &HostIdentity) -> Option<String> {
         match self {
             Self::Tmux(tmux) => panes::take_pending_selection(tmux, &identity.pane_id),
@@ -229,19 +201,15 @@ impl SidebarHost {
         }
     }
 
-    /// Clean up after a sidebar client exits. A silent exit closes only this
-    /// sidebar's pane; otherwise the user quit, which stops every sidebar.
     pub(super) fn finish_sidebar_exit(&self, identity: &HostIdentity, silent: bool) {
         match (self, silent) {
             (Self::Tmux(tmux), true) => panes::close_pane_after_exit(tmux, &identity.pane_id),
-            // Zellij and Rex close the pane when its process exits.
             (Self::Zellij { .. } | Self::Rex(_), true) => {}
             (Self::Tmux(tmux), false) => panes::shutdown_all_sidebars(tmux, identity),
             (Self::Zellij { .. } | Self::Rex(_), false) => placed::stop_after_quit(self, identity),
         }
     }
 
-    /// Whether the sidebar pane is the only pane left in its window.
     pub(super) fn is_last_pane(&self, window_id: &str, pane_id: &str) -> bool {
         match self {
             Self::Tmux(tmux) => panes::sidebar_is_only_pane(tmux, window_id, pane_id),
@@ -252,14 +220,10 @@ impl SidebarHost {
         }
     }
 
-    /// Prepare the command that starts this host's sidebar daemon.
     pub(super) fn daemon_command(&self, command: &mut std::process::Command) {
         match self {
             Self::Rex(_) => {
                 use std::os::unix::process::CommandExt;
-                // The daemon serves the whole server, not the block that
-                // started it: it must outlive that block's terminal and act
-                // on no session of its own.
                 command
                     .env("WORKMUX_BACKEND", "rex")
                     .env_remove("REX_SESSION")
@@ -279,14 +243,6 @@ impl SidebarHost {
 }
 
 impl SidebarHost {
-    /// Take what a daemon observation pass must hold so it never races a
-    /// command placing sidebars. `None` means such a command is running and
-    /// the pass should wait for the next one.
-    ///
-    /// Rex windows are observed and reconciled under one hold of the layout
-    /// lock. A Zellij sidebar holds the lock while it starts, so the daemon
-    /// only waits for it to be free. tmux places sidebars through hooks and
-    /// needs no lock.
     pub(super) fn observation_lock(&self) -> Result<Option<Option<std::fs::File>>> {
         match self {
             Self::Tmux(_) => Ok(Some(None)),
@@ -301,8 +257,6 @@ impl SidebarHost {
 }
 
 impl SidebarHost {
-    /// The session a pane belongs to, in the form the session filter
-    /// compares. Rex session labels need not be unique, so Rex compares IDs.
     pub(super) fn session_key<'a>(&self, info: &'a LivePaneInfo) -> Option<&'a str> {
         match self {
             Self::Rex(_) => info.session_id.as_deref(),
@@ -310,8 +264,6 @@ impl SidebarHost {
         }
     }
 
-    /// The caller's session, in `session_key` form. A Zellij server is one
-    /// session.
     pub(super) fn current_session(&self) -> Option<String> {
         match self {
             Self::Tmux(tmux) => {

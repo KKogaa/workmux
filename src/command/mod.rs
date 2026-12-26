@@ -1,6 +1,7 @@
 pub mod add;
 pub mod agent_scope;
 pub mod args;
+pub mod board;
 pub mod capture;
 pub mod changelog;
 pub mod clipboard_read;
@@ -8,14 +9,19 @@ pub mod close;
 pub mod codemaxxing;
 pub mod config;
 pub mod costs;
+pub mod daemon;
 pub mod dashboard;
 pub mod docs;
 pub mod exec;
+pub mod failover;
 pub mod foreman;
 pub mod foreman_breaker;
+pub mod foreman_overview;
 pub mod foreman_policy;
 pub mod foreman_store;
 pub mod foreman_tend;
+pub mod foreman_watchdog;
+pub mod foreman_watchdog_timer;
 pub mod foreman_window;
 pub mod host_exec;
 pub mod last_agent;
@@ -33,6 +39,7 @@ pub mod rebase;
 pub mod remote;
 pub mod remove;
 pub mod rename;
+pub mod repos;
 pub mod resurrect;
 pub mod run;
 pub mod sandbox;
@@ -54,15 +61,12 @@ use anyhow::{Context, Result, anyhow};
 
 use crate::{config::Config, workflow::SetupOptions};
 
-/// Represents the different phases where hooks can be executed
 pub enum HookPhase {
     PostCreate,
     PreMerge,
     PreRemove,
 }
 
-/// Announce that hooks are about to run, if applicable.
-/// Returns true if the announcement was printed (hooks will run).
 pub fn announce_hooks(config: &Config, options: Option<&SetupOptions>, phase: HookPhase) -> bool {
     match phase {
         HookPhase::PostCreate => {
@@ -93,10 +97,6 @@ pub fn announce_hooks(config: &Config, options: Option<&SetupOptions>, phase: Ho
     }
 }
 
-/// Resolve name from argument or current worktree directory.
-///
-/// When no argument is provided, extracts the worktree name from the current directory.
-/// If the user is in a subdirectory of a worktree, provides a helpful error message.
 pub fn resolve_name(arg: Option<&str>) -> Result<String> {
     match arg {
         Some(name) => Ok(name.to_string()),
@@ -107,14 +107,6 @@ pub fn resolve_name(arg: Option<&str>) -> Result<String> {
     }
 }
 
-/// Internal function to resolve worktree name from a path.
-/// Separated for testability.
-///
-/// Uses `Path::components()` for cross-platform compatibility.
-/// If the path is inside a worktree (even a subdirectory), extracts the worktree name.
-///
-/// Iterates in reverse to find the *closest* `__worktrees` parent, handling nested
-/// structures correctly (e.g., `/backup__worktrees/project__worktrees/feature/src/`).
 fn resolve_name_from_path(path: &std::path::Path) -> Result<String> {
     let mut iter = path.components().rev();
     let mut child_name: Option<String> = iter
@@ -125,17 +117,14 @@ fn resolve_name_from_path(path: &std::path::Path) -> Result<String> {
     for component in iter {
         let name = component.as_os_str().to_str().unwrap_or("");
 
-        // Found the container? Return the child we just visited.
         if name.ends_with("__worktrees") {
             return child_name
                 .ok_or_else(|| anyhow!("Found worktree container but no child directory"));
         }
 
-        // Track this component as the potential worktree name
         child_name = Some(name.to_string());
     }
 
-    // Fallback to original behavior: use current directory name
     path.file_name()
         .and_then(|n| n.to_str())
         .map(|s| s.to_string())
@@ -162,7 +151,6 @@ mod tests {
 
     #[test]
     fn test_resolve_name_from_subdirectory() {
-        // Should extract worktree name even from a subdirectory
         let path: PathBuf = [
             "/",
             "home",
@@ -185,7 +173,6 @@ mod tests {
 
     #[test]
     fn test_resolve_name_from_deeply_nested_subdirectory() {
-        // Should extract worktree name even from deeply nested subdirectory
         let path: PathBuf = [
             "/",
             "home",
@@ -204,8 +191,6 @@ mod tests {
 
     #[test]
     fn test_resolve_name_with_nested_worktrees_dirs() {
-        // Edge case: nested __worktrees directories (e.g., backup scenario)
-        // Should use the *closest* __worktrees parent, not the first one found
         let path: PathBuf = [
             "/",
             "backup__worktrees",

@@ -1,9 +1,5 @@
-//! What the daemon publishes: one tick turns an observation into a snapshot,
-//! and the socket server sends each changed snapshot to every sidebar.
-
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -12,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::config::SidebarPosition;
+use crate::events::stream_is_connected;
 use crate::git::GitStatus;
 use crate::state::StateStore;
 
@@ -92,31 +89,6 @@ fn snapshots_equal(left: &SidebarSnapshot, right: &SidebarSnapshot) -> bool {
         && left.config_version == right.config_version
 }
 
-fn stream_is_connected(stream: &UnixStream) -> bool {
-    let mut byte = 0u8;
-    // SAFETY: recv receives a valid stream fd and a writable one-byte buffer.
-    let result = unsafe {
-        libc::recv(
-            stream.as_raw_fd(),
-            (&mut byte as *mut u8).cast(),
-            1,
-            libc::MSG_PEEK | libc::MSG_DONTWAIT,
-        )
-    };
-    if result >= 0 {
-        if result > 0 {
-            tracing::warn!("sidebar client sent unexpected data");
-        }
-        return false;
-    }
-
-    matches!(
-        std::io::Error::last_os_error().kind(),
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-    )
-}
-
-/// Unix socket server for broadcasting snapshots to clients.
 pub(super) struct SocketServer {
     state: Arc<Mutex<SocketState>>,
 }
@@ -127,7 +99,6 @@ impl SocketServer {
         on_connect: impl Fn() + Send + 'static,
     ) -> std::io::Result<Self> {
         let listener = UnixListener::bind(path)?;
-        // Restrict socket to owner only (prevent other local users from reading snapshots)
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         let state = Arc::new(Mutex::new(SocketState {
             clients: Vec::new(),
@@ -174,7 +145,6 @@ impl SocketServer {
         Ok(Self { state })
     }
 
-    /// Publish a snapshot when its sidebar-visible contents change.
     pub(super) fn broadcast(&self, snapshot: &SidebarSnapshot) -> bool {
         let mut state = self.state.lock().unwrap();
         if state
@@ -234,7 +204,6 @@ impl SocketServer {
     }
 }
 
-/// Inputs gathered from the environment for one daemon tick.
 pub(super) struct TickInput {
     pub(super) agents: Vec<crate::multiplexer::AgentPane>,
     pub(super) tmux_state: MuxState,
@@ -255,28 +224,18 @@ pub(super) struct TickInput {
     pub(super) sleeping_pane_ids: HashSet<String>,
 }
 
-/// A state-file write to apply after computing the tick.
 pub(super) struct AgentWrite {
     pane_id: String,
     resumed_ts: u64,
 }
 
-/// Output of a single tick computation.
 pub(super) struct TickOutput {
     pub(super) snapshot: SidebarSnapshot,
     agent_writes: Vec<AgentWrite>,
     runtime_write: Option<crate::state::RuntimeState>,
-    /// The new interrupted set. Caller should commit to `last_interrupted`
-    /// only after side effects are applied successfully.
     pub(super) next_interrupted: HashSet<String>,
 }
 
-/// Compute one daemon tick from in-memory inputs.
-///
-/// 1. Runs inactivity detection
-/// 2. Mutates agents in memory (status and activity timestamps reset for resumed agents)
-/// 3. Builds the snapshot from the already-mutated agents
-/// 4. Returns side effects (state file writes, runtime file write)
 pub(super) fn compute_tick(
     input: TickInput,
     tracker: &mut InactivityTracker,
@@ -304,7 +263,6 @@ pub(super) fn compute_tick(
         sleeping_pane_ids,
     } = input;
 
-    // Phase 1: Inactivity detection
     let observable: Vec<_> = agents
         .iter()
         .filter(|agent| shows_live_output(agent))
@@ -314,7 +272,6 @@ pub(super) fn compute_tick(
         captured_panes.get(pane_id).cloned()
     });
 
-    // Phase 2: Mutate agents in memory for resumed agents
     let mut agent_writes = Vec::new();
     if !last_interrupted.is_empty() {
         for agent in &mut agents {
@@ -329,8 +286,6 @@ pub(super) fn compute_tick(
         }
     }
 
-    // Phase 3: Build snapshot from already-mutated agents. Interruption is
-    // known from phase 1, so priority ordering sees the same state clients do.
     let snapshot = build_snapshot(SnapshotInputs {
         agents,
         tmux_statuses: tmux_state.window_statuses,
@@ -355,7 +310,6 @@ pub(super) fn compute_tick(
         interrupted_pane_ids: interrupted.clone(),
     });
 
-    // Phase 4: Determine runtime write side effect
     let runtime_write = if interrupted != *last_interrupted || heartbeat_due {
         Some(crate::state::RuntimeState {
             interrupted_pane_ids: interrupted.clone(),
@@ -373,8 +327,6 @@ pub(super) fn compute_tick(
     }
 }
 
-/// Apply side effects computed by `compute_tick`.
-/// Returns true if runtime state was written.
 pub(super) fn apply_tick_effects(
     output: &TickOutput,
     store: &StateStore,
@@ -796,7 +748,6 @@ mod tests {
                 &StatusIcons::default(),
                 false,
             );
-            // Commit state like the daemon loop does after apply_tick_effects
             *last = output.next_interrupted.clone();
             output
         }
@@ -821,7 +772,6 @@ mod tests {
             let mut last = HashSet::new();
             let t0 = Instant::now();
 
-            // Tick 1: start observing
             do_tick(
                 &mut tracker,
                 &mut last,
@@ -831,7 +781,6 @@ mod tests {
                 1000,
             );
 
-            // Tick 2: interrupted
             let output = do_tick(
                 &mut tracker,
                 &mut last,
@@ -842,7 +791,6 @@ mod tests {
             );
             assert!(output.snapshot.interrupted_pane_ids.contains("%1"));
 
-            // Tick 3: agent resumes (updated_ts 1 -> 2)
             let output = do_tick(
                 &mut tracker,
                 &mut last,
@@ -853,7 +801,6 @@ mod tests {
             );
             assert!(output.snapshot.interrupted_pane_ids.is_empty());
 
-            // Snapshot has corrected status_ts (no stale one-tick race)
             let agent = output
                 .snapshot
                 .agents
@@ -863,11 +810,9 @@ mod tests {
             assert_eq!(agent.status_ts, Some(1012));
             assert_eq!(agent.activity_ts, Some(1012));
 
-            // Side effect says to write it to disk
             assert_eq!(output.agent_writes.len(), 1);
             assert_eq!(output.agent_writes[0].resumed_ts, 1012);
 
-            // Apply effects and verify store
             apply_tick_effects(&output, &store, BACKEND, INSTANCE);
             let persisted = store.get_agent(&pane_key("%1")).unwrap().unwrap();
             assert_eq!(persisted.status_ts, Some(1012));
@@ -886,7 +831,6 @@ mod tests {
                 .unwrap()
                 .as_secs();
 
-            // Status and activity are hours old, but changing output is live work.
             for (elapsed, content) in [(0, "first output"), (8, "more output")] {
                 let output = do_tick(
                     &mut tracker,
@@ -900,7 +844,6 @@ mod tests {
                 assert!(output.snapshot.stale_pane_ids.is_empty());
             }
 
-            // A quiet pane can still be classified as interrupted and stale.
             let output = do_tick(
                 &mut tracker,
                 &mut last,
@@ -912,7 +855,6 @@ mod tests {
             assert!(output.snapshot.interrupted_pane_ids.contains("%1"));
             assert!(output.snapshot.stale_pane_ids.contains("%1"));
 
-            // New output clears both classifications without another status hook.
             let output = do_tick(
                 &mut tracker,
                 &mut last,
@@ -946,7 +888,6 @@ mod tests {
 
             let agents = vec![working_agent("%1", 1), working_agent("%2", 1)];
 
-            // Tick 1 + 2: both interrupted
             do_tick(
                 &mut tracker,
                 &mut last,
@@ -964,7 +905,6 @@ mod tests {
                 1011,
             );
 
-            // Tick 3: only %1 resumes
             let mixed = vec![working_agent("%1", 2), working_agent("%2", 1)];
             let output = do_tick(
                 &mut tracker,
@@ -975,11 +915,9 @@ mod tests {
                 1012,
             );
 
-            // Only %1 in agent_writes
             assert_eq!(output.agent_writes.len(), 1);
             assert_eq!(output.agent_writes[0].pane_id, "%1");
 
-            // Apply and verify
             apply_tick_effects(&output, &store, BACKEND, INSTANCE);
             let resumed = store.get_agent(&pane_key("%1")).unwrap().unwrap();
             assert_eq!(resumed.status_ts, Some(1012));
@@ -997,7 +935,6 @@ mod tests {
             let mut last = HashSet::new();
             let t0 = Instant::now();
 
-            // Tick 1: not interrupted yet
             let output = do_tick(
                 &mut tracker,
                 &mut last,
@@ -1008,7 +945,6 @@ mod tests {
             );
             apply_tick_effects(&output, &store, BACKEND, INSTANCE);
 
-            // Tick 2: interrupted
             let output = do_tick(
                 &mut tracker,
                 &mut last,
@@ -1025,7 +961,6 @@ mod tests {
                     .contains("%1")
             );
 
-            // Tick 3: resumes
             let output = do_tick(
                 &mut tracker,
                 &mut last,
@@ -1051,7 +986,6 @@ mod tests {
             let mut last = HashSet::new();
             let t0 = Instant::now();
 
-            // Tick 1 + 2: become interrupted
             do_tick(
                 &mut tracker,
                 &mut last,
@@ -1069,7 +1003,6 @@ mod tests {
                 1011,
             );
 
-            // Tick 3: resume with no agent file - should not panic
             let output = do_tick(
                 &mut tracker,
                 &mut last,
@@ -1084,8 +1017,6 @@ mod tests {
 
         #[test]
         fn snapshot_has_correct_status_ts_on_resume_tick() {
-            // Proves the one-tick race is structurally impossible: agents
-            // are mutated before build_snapshot, not patched after.
             let mut tracker = InactivityTracker::new(Duration::from_secs(10));
             let mut last = HashSet::new();
             let t0 = Instant::now();
@@ -1107,7 +1038,6 @@ mod tests {
                 1011,
             );
 
-            // Resume tick: snapshot must have the fresh status_ts, not the stale 100
             let output = do_tick(
                 &mut tracker,
                 &mut last,

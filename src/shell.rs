@@ -1,18 +1,7 @@
-//! Shell escaping utilities.
-
-/// Escape single quotes within a string for use inside a single-quoted shell argument.
-///
-/// The caller is responsible for wrapping the result in single quotes.
-/// Example: `format!("'{}'", shell_escape(s))`
 pub fn shell_escape(s: &str) -> String {
     s.replace('\'', "'\\''")
 }
 
-/// Quote a string for safe use as a shell argument.
-///
-/// Returns the string unchanged if it contains only safe characters
-/// (alphanumeric, `-`, `_`, `.`, `/`). Otherwise wraps it in single quotes
-/// with internal single quotes escaped. Empty strings return `''`.
 pub fn shell_quote(s: &str) -> String {
     if s.is_empty() {
         return "''".to_string();

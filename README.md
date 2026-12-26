@@ -310,6 +310,56 @@ panes:
 For a real-world example, see
 [workmux's own `.workmux.yaml`](https://github.com/raine/workmux/blob/main/.workmux.yaml).
 
+### Per-project user overrides (`projects:`)
+
+To keep machine-specific overrides out of a repository's tracked `.workmux.yaml`,
+add a `projects:` map to `~/.config/workmux/config.yaml`. `projects:` is
+user-only; if placed in a repo's `.workmux.yaml`, it is ignored with a warning.
+
+Keys may be:
+
+- An origin slug (`owner/repo`, case-insensitive) — matches every clone and
+  linked worktree of that repository.
+- A path starting with `/`, `~`, or `./` (relative to the directory
+  containing `config.yaml`) — matched against the canonical main worktree root
+  (covers all linked worktrees of that checkout) and takes precedence over a
+  slug key when both match.
+
+```yaml
+projects:
+  acme/widget:
+    codemaxxing:
+      enabled: true
+      accept:
+        - my-tool
+      deny:
+        - name: dangerous-cmd
+          pattern: dangerous-cmd
+    foreman:
+      policy_command: ~/bin/my-policy
+      max_orchestrators: 4
+      cycle_interval: 30s
+  ~/src/widget-special:
+    foreman:
+      max_orchestrators: 1
+```
+
+Each matching entry supports `codemaxxing` (`enabled`, `accept`, `deny`, `env`,
+`guards`) and `foreman` (`policy_command`, `max_orchestrators`,
+`cycle_interval`, `boundary_poll`, `handover_timeout`, `idle_after`,
+`digest_at`, `window`, `watchdog_interval`, `policy_timeout`, `breaker`,
+`thrash`):
+
+- User `projects.<key>` values win over the repo's `.workmux.yaml` and top-level
+  global defaults.
+- `codemaxxing.accept` and `codemaxxing.deny` are additive
+  (`global + repo + projects.<key>`).
+- Global `codemaxxing: true` cannot be opted out by `projects.<key>.codemaxxing.enabled: false`.
+- The runtime toggle (`workmux codemaxxing on/off`) continues to override config files.
+- `foreman.policy_command` remains user-only: ignored with a warning in
+  `.workmux.yaml`, and honored from `~/.config/workmux/config.yaml` (top-level
+  or under `projects.<key>`).
+
 ### Configuration options
 
 Most options have sensible defaults. You only need to configure what you want to
@@ -1834,7 +1884,7 @@ Useful for monitoring multiple parallel agents and talking to them.
 | `n`       | Start or select fleet orchestrator      |
 | `s`       | Cycle sort mode                         |
 | `/`       | Filter agents by name                   |
-| `C`       | Toggle codemaxxing (project or orchestrator) |
+| `C`       | Toggle codemaxxing: the orchestrator's on its row, the project's elsewhere |
 | `Ctrl+u`  | Scroll preview up                       |
 | `Ctrl+d`  | Scroll preview down                     |
 | `+`/`-`   | Resize preview pane                     |
@@ -1958,10 +2008,10 @@ case".
 Add to your `~/.tmux.conf` for quick access:
 
 ```bash
-bind C-s display-popup -h 30 -w 100 -E "workmux dashboard"
+bind C-s display-popup -h 90% -w 100 -E "workmux dashboard"
 
 # Open directly on Worktrees tab
-bind C-w display-popup -h 30 -w 100 -E "workmux dashboard --tab worktrees"
+bind C-w display-popup -h 90% -w 100 -E "workmux dashboard --tab worktrees"
 ```
 
 Then press `prefix + Ctrl-s` to open the dashboard as a tmux popup.
@@ -1971,14 +2021,17 @@ Then press `prefix + Ctrl-s` to open the dashboard as a tmux popup.
 ### `workmux orchestrator`
 
 Starts an interactive fleet orchestrator agent session in the current directory
-with no worktree or branch, or focuses an orchestrator whose agent is still
-running. If the agent has exited back to a shell, a new orchestrator window is
-started.
+with no worktree or branch, or reports the orchestrator whose agent is still
+running, with its window name and pane id. If the agent has exited back to a
+shell, a new orchestrator window is started.
 
 You can run several at once, for example one per feature. `--new` starts another
-in `orchestrator-2`, `orchestrator-3`, and so on, and `--name <name>` focuses or
+in `orchestrator-2`, `orchestrator-3`, and so on, and `--name <name>` reports or
 starts `orchestrator-<name>`. With several running, `workmux orchestrator`
-focuses the newest and lists the others.
+reports the newest and lists the others.
+
+Your tmux session, window and pane stay where they are. Pass `--focus` to switch
+to the orchestrator window, whether it was just started or already running.
 
 The new tmux window is marked with `@workmux_token` (so
 `track_agents: workmux-only` shows it) and labeled
@@ -1987,9 +2040,11 @@ The new tmux window is marked with `@workmux_token` (so
 ```bash
 workmux orchestrator                                       # Launch with global defaults (claude / sonnet / high)
 workmux orchestrator --new                                 # Start another one
-workmux orchestrator --name docs                           # Focus or start orchestrator-docs
+workmux orchestrator --focus                               # Switch to it, starting it if needed
+workmux orchestrator --name docs                           # Start orchestrator-docs unless it is running
 workmux orchestrator --harness agy --model gemini-4-neon-high --effort medium
 workmux orchestrator --harness opencode --dir ~/src/app
+workmux orchestrator --no-codemaxxing                      # Attended run, even in a codemaxxing project
 workmux orchestrator --dry-run                             # Print resolved window, dir, and command without changing tmux
 workmux orchestrator kill                                  # Kill the only running orchestrator
 workmux orchestrator kill docs                             # Kill orchestrator-docs (or pass the window name)
@@ -2058,6 +2113,41 @@ orchestrator:
       model_flag: --model
       models: ["zai-coding-plan/glm-5.4", "zai-coding-plan/glm-5.3-flash"]
 ```
+
+---
+
+### `workmux daemon`
+
+Runs the multi-topic event broker and tmux pane-lifecycle hooks headless,
+independent of the sidebar UI. This lets `dashboard`, `foreman`, `wait`,
+`send --wait`, and `web` wake immediately on broker events without keeping
+sidebar panes open.
+
+```bash
+workmux daemon on      # Start the event broker and install pane-lifecycle hooks
+workmux daemon off     # Stop the daemon and remove pane-lifecycle hooks
+workmux daemon status  # Report daemon PID, broker socket state, and hooks (read-only)
+```
+
+`workmux daemon off` refuses to stop while the sidebar UI is visible; run
+`workmux sidebar off` first. When `events.broker` is enabled (the default),
+`workmux sidebar off` and pressing `q` in the sidebar hide the sidebar UI and
+remove its layout hooks (`[99]`) while keeping the event broker and
+pane-lifecycle hooks (`[98]`) running.
+
+Configure auto-start behavior in `config.yaml`:
+
+```yaml
+events:
+  broker: true
+  daemon: always  # always (default) | manual
+```
+
+When `events.daemon` is `always` (default) and `events.broker` is `true`,
+`dashboard`, `foreman run`, `orchestrator`, and `add` best-effort auto-start
+the daemon when the multiplexer server is running (skipped on `--dry-run`,
+`--headless`, and remote/sandbox RPC). On non-tmux backends, `status` reports
+`hooks: n/a`.
 
 ---
 
@@ -2310,6 +2400,21 @@ You can also run specific parts: `workmux setup --hooks` or
 `workmux setup --skills`. For Claude Code, `CLAUDE_CONFIG_DIR` is respected for
 both hook and skill installation.
 
+`workmux setup --skills --yes` installs the skills for every detected agent
+without a terminal. It updates the copies workmux installed, and skips files you
+edited or that something else put there. `just install`, `just install-ci`,
+`just install-release` and `scripts/install.sh` run it with the binary they just
+installed; set `WORKMUX_SKIP_SKILLS=1` to skip it. `cargo install` has no
+post-install step, so run it yourself or accept the first-run prompt.
+
+OpenCode also reads `~/.agents/skills` and `~/.claude/skills`, so it may log
+duplicate skill names when another agent installs there. It keeps one of them.
+
+Claude Code and OpenCode, Pi, Oh My Pi and Grok get skills in their own config
+directories. Antigravity CLI, Codex, Copilot CLI and Gemini CLI share
+`~/.agents/skills` (`$COPILOT_HOME/skills` for Copilot and
+`$GEMINI_CLI_HOME/.agents/skills` for Gemini when those are set).
+
 Workmux will also prompt you on first run if it detects an agent without status
 tracking or skills configured.
 
@@ -2495,6 +2600,18 @@ globally (see [Enabling globally](#enabling-globally)). The project setting is
 shared by every worktree of the project, wherever you run the command or press
 `C`.
 
+There are two switches:
+
+| Switch       | What it does                                                                                | In the dashboard                                                 |
+| ------------ | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Project      | Agents of the project skip permission prompts                                               | `⚡` after the project name                                      |
+| Orchestrator | The orchestrator's run is unattended, and every agent it adds launches with codemaxxing     | `⚡ on` or `⚡ off` after its name, blank when both switches are off |
+
+A new orchestrator starts with its project's setting (see
+[Enabling per orchestrator](#enabling-per-orchestrator)). After that the two are
+independent: changing one never changes the other. A `⚡` in the Status column
+means that agent was started with codemaxxing.
+
 ### Enabling per project
 
 Toggle it from the CLI:
@@ -2621,7 +2738,30 @@ A CLI that isn't installed is skipped. The only check that uses the network is
   rules block single actions such as `npm publish` and leave the access
   `exposed`. This needs tmux, the hook installed and a Claude default agent.
   Rules match command text, so a script or wrapper can get past them
+- `guarded`: a per-pane guard covers it, shown with its mechanism (`env`,
+  `shim` or `gh config`). Guards are set in the pane's own environment and
+  `PATH`, so they apply to every harness and need no `accept` entry
 - `exposed`: everything else
+
+Turn the guards on in the **global** config (project config ignores them):
+
+```yaml
+codemaxxing:
+  guards:
+    work_cloud_cli: true      # KUBECONFIG=/dev/null; DOCKER_CONFIG and
+                              # AZURE_CONFIG_DIR -> empty dir; vercel is shimmed
+    work_gh_account: my-work  # GH_CONFIG_DIR -> generated dir with only this account
+```
+
+Generated directories live under workmux's state directory. A codemaxxed pane
+doesn't start when a guard can't be set up (for example the account isn't
+signed in to gh), and the error names the guard. The audit runs each guard
+inside a launch with every harness's own environment and reports `exposed` if
+a harness overrides it. The gh token of the allowed account is written (mode 0600) into that generated
+directory. A harness binary that resets its own environment after it starts
+can't be seen from outside; the probe covers the pane launch path and the
+environment each harness is configured with. Your own shell and non-codemaxxed
+panes are untouched.
 
 Accept the exposed ones you mean to leave in place, by name or `kind:name`:
 
@@ -2637,15 +2777,31 @@ codemaxxing:
 `.workmux.yaml`. `exposed` in the JSON counts the exposed items that are not
 accepted, and the command exits non-zero while it is above zero.
 
+When codemaxxing is enabled, `workmux foreman start` still runs the audit, logs
+any unaccepted exposed items as a warning (and records them in the `start`
+decision reason), and proceeds instead of refusing to start. Under codemaxxing,
+foreman also does not auto-pause or park items on `gated` outcomes, stall or
+`quota_per_merge` thrash checks, circuit-breaker trips, or repeated policy
+errors; it records each auto-decision in the decision log and keeps running.
+Manual `workmux foreman pause` and automatic `pause_until` quota sleeps still
+work as before. When codemaxxing is off, foreman keeps its refusal and
+auto-pause behavior.
+
 ### Enabling per orchestrator
 
 Codemaxxing can also be enabled at the orchestrator level so it applies to the
 orchestrator itself and every agent it adds (regardless of each project's
-`.workmux.yaml`):
+`.workmux.yaml`).
+
+A new orchestrator starts with the setting of the project it runs in, global
+included. The dashboard picker and the web panel preselect that setting, and
+your own choice wins. The orchestrator switch needs tmux; on other terminals a
+new orchestrator starts with it off.
 
 ```bash
-# Start an orchestrator with codemaxxing enabled
-workmux orchestrator --codemaxxing
+workmux orchestrator                    # the project's setting
+workmux orchestrator --codemaxxing      # on
+workmux orchestrator --no-codemaxxing   # off
 
 # Toggle or check codemaxxing on a running orchestrator
 workmux codemaxxing on --orchestrator [NAME]
@@ -2653,9 +2809,18 @@ workmux codemaxxing off --orchestrator [NAME]
 workmux codemaxxing status --orchestrator [NAME]
 ```
 
+An orchestrator that is already running keeps its setting unless you pass one of
+the two flags or toggle it. The [environment scrubbing](#environment-scrubbing)
+below also applies to an orchestrator that is on because its project is: it
+starts without your `*_TOKEN`, `*_KEY` and similar variables.
+
+Off means the run is attended: the orchestrator is not told to go on by itself.
+It does not bring permission prompts back in a project whose own switch is on,
+where workmux still answers them for every Claude agent.
+
 You can also toggle codemaxxing in the dashboard's orchestrator launch picker
-(`n`) with `Tab`, or press `C` (or click `C Codemaxxing` in the footer) while
-an orchestrator's row is selected. Turning it on for a running Claude
+(`n`) with `Tab`, or press `C` (or click `C Orchestrator codemaxxing` in the
+footer) while an orchestrator's row is selected. Turning it on for a running Claude
 orchestrator applies to the orchestrator itself and the agents it added at once
 (through the hook); new agents inherit it too. Turning it off reverses that.
 

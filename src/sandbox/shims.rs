@@ -1,20 +1,10 @@
-//! Host-exec shim creation for sandbox guests (Lima VMs and containers).
-//!
-//! Creates a directory of symlinks that intercept configured command names
-//! and route them to `workmux host-exec`.
-
 use anyhow::{Context, Result};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-/// Commands that are always available as shims, regardless of
-/// user `host_commands` config. Includes both host-exec commands (e.g., `afplay`)
-/// and clipboard shims (`wl-paste`, `xclip`).
 pub const BUILTIN_HOST_COMMANDS: &[&str] = &["afplay", "wl-paste", "xclip"];
 
-/// Clipboard shim scripts: these translate Linux clipboard tool CLIs
-/// into `workmux clipboard-read` calls.
 const CLIPBOARD_SHIMS: &[(&str, &str)] = &[
     (
         "wl-paste",
@@ -58,7 +48,6 @@ exec workmux clipboard-read "$mime"
     ),
 ];
 
-/// Check if a command name has a custom clipboard shim script.
 fn clipboard_shim_script(cmd: &str) -> Option<&'static str> {
     CLIPBOARD_SHIMS
         .iter()
@@ -66,20 +55,10 @@ fn clipboard_shim_script(cmd: &str) -> Option<&'static str> {
         .map(|(_, script)| *script)
 }
 
-/// Check if a command name is a clipboard shim (uses ClipboardRead RPC, not Exec).
 pub fn is_clipboard_shim(cmd: &str) -> bool {
     CLIPBOARD_SHIMS.iter().any(|(name, _)| *name == cmd)
 }
 
-/// Validate a command name for use in host-exec.
-///
-/// Rejects names that could cause security issues:
-/// - empty or whitespace-only
-/// - longer than 64 characters
-/// - doesn't start with an ASCII alphanumeric character
-/// - contains characters outside `[A-Za-z0-9._-]`
-/// - is `.` or `..` (directory traversal)
-/// - is `_shim` (reserved dispatcher name)
 pub fn validate_command_name(cmd: &str) -> bool {
     if cmd.is_empty() || cmd.len() > 64 {
         return false;
@@ -99,7 +78,6 @@ pub fn validate_command_name(cmd: &str) -> bool {
     true
 }
 
-/// Merge built-in host commands with user-configured ones, deduplicating.
 pub fn effective_host_commands(user_commands: &[String]) -> Vec<String> {
     let mut commands: Vec<String> = BUILTIN_HOST_COMMANDS
         .iter()
@@ -113,22 +91,11 @@ pub fn effective_host_commands(user_commands: &[String]) -> Vec<String> {
     commands
 }
 
-/// Create a shim directory with a dispatcher script and command symlinks.
-///
-/// The directory is created under the VM's state dir (which is mounted
-/// into the guest at ~/.workmux-state/). Returns the guest-visible path
-/// to prepend to PATH.
-///
-/// Layout:
-///   <state_dir>/shims/bin/_shim    (dispatcher script)
-///   <state_dir>/shims/bin/just     -> _shim
-///   <state_dir>/shims/bin/cargo    -> _shim
 pub fn create_shim_directory(state_dir: &Path, commands: &[String]) -> Result<PathBuf> {
     let shim_bin = state_dir.join("shims/bin");
     fs::create_dir_all(&shim_bin)
         .with_context(|| format!("Failed to create shim dir: {}", shim_bin.display()))?;
 
-    // Write dispatcher script
     let dispatcher = shim_bin.join("_shim");
     fs::write(
         &dispatcher,
@@ -136,14 +103,12 @@ pub fn create_shim_directory(state_dir: &Path, commands: &[String]) -> Result<Pa
     )
     .context("Failed to write shim dispatcher")?;
 
-    // Make executable
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&dispatcher, fs::Permissions::from_mode(0o755))?;
     }
 
-    // Create shims for each command
     for cmd in commands {
         if !validate_command_name(cmd) {
             tracing::warn!(command = cmd, "skipping invalid host_command name");
@@ -151,13 +116,10 @@ pub fn create_shim_directory(state_dir: &Path, commands: &[String]) -> Result<Pa
         }
 
         let link = shim_bin.join(cmd);
-        // Atomic: create temp file/symlink and rename into place.
-        // Safe under concurrent supervisors sharing the same VM.
         let tmp = shim_bin.join(format!(".{}.tmp", cmd));
         let _ = fs::remove_file(&tmp);
 
         if let Some(script) = clipboard_shim_script(cmd) {
-            // Custom clipboard shim: write script file
             fs::write(&tmp, script)
                 .with_context(|| format!("Failed to write clipboard shim for: {}", cmd))?;
             #[cfg(unix)]
@@ -166,7 +128,6 @@ pub fn create_shim_directory(state_dir: &Path, commands: &[String]) -> Result<Pa
                 fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
             }
         } else {
-            // Standard host-exec symlink
             symlink("_shim", &tmp)
                 .with_context(|| format!("Failed to create temp shim symlink for: {}", cmd))?;
         }
@@ -188,13 +149,11 @@ mod tests {
 
         let shim_bin = create_shim_directory(tmp.path(), &commands).unwrap();
 
-        // Dispatcher exists and is executable
         let dispatcher = shim_bin.join("_shim");
         assert!(dispatcher.exists());
         let content = std::fs::read_to_string(&dispatcher).unwrap();
         assert!(content.contains("workmux host-exec"));
 
-        // Symlinks exist
         for cmd in &commands {
             let link = shim_bin.join(cmd);
             assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
@@ -244,7 +203,6 @@ mod tests {
         let commands = vec!["just".to_string()];
 
         create_shim_directory(tmp.path(), &commands).unwrap();
-        // Running again should not error
         create_shim_directory(tmp.path(), &commands).unwrap();
 
         assert!(tmp.path().join("shims/bin/just").exists());
@@ -320,7 +278,6 @@ mod tests {
 
         let shim_bin = create_shim_directory(tmp.path(), &commands).unwrap();
 
-        // wl-paste and xclip should be regular files, not symlinks
         for cmd in &["wl-paste", "xclip"] {
             let path = shim_bin.join(cmd);
             let meta = path.symlink_metadata().unwrap();
@@ -337,7 +294,6 @@ mod tests {
             );
         }
 
-        // just should still be a symlink
         let just_meta = shim_bin.join("just").symlink_metadata().unwrap();
         assert!(just_meta.file_type().is_symlink());
     }

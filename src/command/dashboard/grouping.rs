@@ -1,8 +1,3 @@
-//! Orders the agents view into orchestrator groups.
-//!
-//! `Layout` keeps the agent list flat: headings are extra display rows placed
-//! before an agent index, so selection and navigation only ever see agents.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::command::orchestrator::{is_orchestrator_window, is_shell_command, pane_number};
@@ -38,11 +33,8 @@ impl Heading {
 
 #[derive(Debug, Default)]
 pub struct Layout {
-    /// Each heading is drawn before the agent at its index, in order.
     pub headings: Vec<(usize, Heading)>,
-    /// Panes of the agent rows that head a group.
     pub headers: HashSet<String>,
-    /// Panes of the agent rows drawn below their orchestrator.
     pub members: HashSet<String>,
 }
 
@@ -56,7 +48,6 @@ impl Layout {
                 .count()
     }
 
-    /// The agent drawn on a display row, or `None` for a heading.
     pub fn agent_at(&self, display: usize, agents: usize) -> Option<usize> {
         (0..agents).find(|agent| self.display_index(*agent) == display)
     }
@@ -64,10 +55,16 @@ impl Layout {
     pub fn display_len(&self, agents: usize) -> usize {
         agents + self.headings.len()
     }
+
+    pub fn heading_rows(&self) -> Vec<usize> {
+        self.headings
+            .iter()
+            .enumerate()
+            .map(|(position, (before, _))| before + position)
+            .collect()
+    }
 }
 
-/// Windows that are orchestrators: marked with an id, or named like one and
-/// running an agent. Oldest first.
 pub fn orchestrator_windows(
     live_panes: &HashMap<String, LivePaneInfo>,
     ids_by_window: &HashMap<String, String>,
@@ -114,8 +111,6 @@ struct Group {
 }
 
 impl Group {
-    /// A pane of the orchestrator window itself: the header row, whose visible
-    /// copy replaces the unfiltered one, or a split pane listed below it.
     fn add_own_pane(&mut self, agent: AgentPane) {
         if self
             .header
@@ -176,11 +171,9 @@ impl Grouped {
     }
 }
 
-/// The visible agents, split by the orchestrator that lists them.
 #[derive(Default)]
 struct Split {
     groups: Vec<Group>,
-    /// Agents of parents that are gone, keyed by id to keep their start order.
     orphans: BTreeMap<String, (String, Vec<AgentPane>)>,
     unowned: Vec<AgentPane>,
 }
@@ -245,10 +238,6 @@ fn split(
     split
 }
 
-/// Reorder `visible` (already sorted and filtered) into groups, keeping the
-/// sort order inside each one. `candidates` are the unfiltered rows a group
-/// header can come from, so a header outlives the filters while its group has
-/// agents. `keeps_empty` decides whether a group without agents is listed.
 pub fn group(
     visible: Vec<AgentPane>,
     candidates: &[AgentPane],

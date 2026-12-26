@@ -1,9 +1,3 @@
-//! TCP RPC protocol for guest-host communication in sandboxed environments.
-//!
-//! The host-side supervisor runs an RPC server on a random port. The guest
-//! workmux binary connects via a host-internal address and sends JSON-lines
-//! requests.
-
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
@@ -19,16 +13,11 @@ use crate::multiplexer::{AgentStatus, Multiplexer};
 use crate::sandbox::accept::AcceptErrors;
 use crate::sandbox::constant_time::constant_time_eq;
 
-// ── Protocol types ──────────────────────────────────────────────────────
-
-/// RPC request sent from guest to host.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RpcRequest {
     SetStatus {
         status: String,
-        /// Latest user prompt from the hook payload, already filtered for
-        /// delegated turns. The host decides whether to store it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
     },
@@ -71,7 +60,6 @@ pub enum RpcRequest {
 }
 
 impl RpcRequest {
-    /// Request type name, safe to log: payloads can carry user prompts.
     fn kind(&self) -> &'static str {
         match self {
             RpcRequest::SetStatus { .. } => "SetStatus",
@@ -87,10 +75,6 @@ impl RpcRequest {
     }
 }
 
-/// How a node supervisor answers `request`, or `None` when it serves it
-/// as the laptop does. Requests that act on the laptop's worktrees, windows
-/// or clipboard cannot be served on a node; the refusal says what works
-/// instead. The node names a workspace's worktree after its handle.
 fn on_node(request: &RpcRequest, node: &NodeWorkspace, worktree: &Path) -> Option<RpcResponse> {
     let handle = worktree
         .file_name()
@@ -124,7 +108,6 @@ fn on_node(request: &RpcRequest, node: &NodeWorkspace, worktree: &Path) -> Optio
     Some(RpcResponse::Error { message: refusal })
 }
 
-/// The laptop operation a node supervisor requests for `request`, if any.
 fn laptop_operation(request: &RpcRequest) -> Option<crate::remote::node::operation::Operation> {
     use crate::remote::node::operation::Operation;
     match request {
@@ -155,10 +138,6 @@ fn laptop_operation(request: &RpcRequest) -> Option<crate::remote::node::operati
     }
 }
 
-/// Ask the laptop to perform `operation` on the guest's own workspace, as
-/// a pane on the node would, streaming the laptop's progress. The request
-/// is marked sandboxed, so the laptop runs no hooks for it. The guest
-/// cannot name another workspace: its worktree's name is its handle.
 fn handle_node_operation(
     node: &NodeWorkspace,
     worktree: &Path,
@@ -212,14 +191,11 @@ fn handle_node_operation(
     write_response(writer, &response)
 }
 
-/// The node workspace a node supervisor serves, from its own arguments;
-/// the guest never names it.
 pub struct NodeWorkspace {
     pub root: PathBuf,
     pub ws_id: String,
 }
 
-/// RPC response sent from host to guest.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RpcResponse {
@@ -232,50 +208,29 @@ pub enum RpcResponse {
     ClipboardData { path: String },
 }
 
-// ── Server ──────────────────────────────────────────────────────────────
-
-/// Context available to RPC request handlers.
 pub struct RpcContext {
-    /// The tmux/wezterm pane ID of the supervisor pane.
     pub pane_id: String,
-    /// Path to the worktree being supervised.
     pub worktree_path: PathBuf,
-    /// Multiplexer backend (resolved once at startup).
     pub mux: Arc<dyn Multiplexer>,
-    /// Effective configuration captured before the guest starts.
     pub config: Arc<Config>,
-    /// Host-only snapshot used by Workmux child commands.
     pub frozen_config_path: PathBuf,
-    /// Shared secret for authenticating RPC requests.
     pub token: String,
-    /// Commands allowed for host-exec.
     pub allowed_commands: std::collections::HashSet<String>,
-    /// Resolved toolchain for host-exec command wrapping.
     pub detected_toolchain: crate::sandbox::toolchain::DetectedToolchain,
-    /// Whether to allow host-exec without bwrap on Linux.
     pub allow_unsandboxed_host_exec: bool,
-    /// Set when the supervisor runs on a remote node; [`on_node`] decides
-    /// how it answers each request.
     pub node: Option<NodeWorkspace>,
 }
 
-/// TCP RPC server that accepts guest connections.
 pub struct RpcServer {
     listener: TcpListener,
     port: u16,
 }
 
 impl RpcServer {
-    /// Bind to a random port on all interfaces.
-    ///
-    /// Must bind to `0.0.0.0` (not `127.0.0.1`) because the Lima VM connects
-    /// via `host.lima.internal`, which resolves to the host's gateway IP on
-    /// the shared network interface, not the loopback address.
     pub fn bind() -> Result<Self> {
         Self::bind_to(std::net::Ipv4Addr::UNSPECIFIED.into())
     }
 
-    /// Listen on an ephemeral port of `ip` only.
     pub fn bind_to(ip: std::net::IpAddr) -> Result<Self> {
         let listener = TcpListener::bind((ip, 0))
             .with_context(|| format!("Failed to bind RPC listener on {ip}"))?;
@@ -284,16 +239,11 @@ impl RpcServer {
         Ok(Self { listener, port })
     }
 
-    /// Get the port the server is listening on.
     pub fn port(&self) -> u16 {
         self.port
     }
 
-    /// Spawn a background thread that accepts connections and dispatches handlers.
     pub fn spawn(self, ctx: Arc<RpcContext>) -> thread::JoinHandle<()> {
-        /// Max concurrent RPC connections. One sandbox session typically uses a
-        /// single connection, so 16 is generous while still preventing thread
-        /// exhaustion from malicious connection floods.
         const MAX_CONNECTIONS: usize = 16;
 
         let active = Arc::new(AtomicUsize::new(0));
@@ -329,31 +279,19 @@ impl RpcServer {
     }
 }
 
-/// Generate a random token for RPC authentication.
 pub fn generate_token() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("failed to get random bytes");
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-// ── Connection handler ──────────────────────────────────────────────────
-
-/// Maximum size of a single RPC request line (1 MB).
-/// Prevents memory exhaustion from a malicious guest sending unbounded data.
 const MAX_REQUEST_LINE: usize = 1024 * 1024;
 
-/// Header line sent by client before requests. Contains the auth token.
 #[derive(Debug, Serialize, Deserialize)]
 struct AuthHeader {
     token: String,
 }
 
-/// Read a single line from a buffered reader, enforcing a size limit.
-/// Returns `Ok(None)` on EOF, `Err` if the line exceeds the limit.
-///
-/// Accumulates raw bytes first, then validates UTF-8 once the line is
-/// complete. This avoids false rejections when multi-byte UTF-8 characters
-/// are split across buffer boundaries.
 fn read_bounded_line(reader: &mut impl BufRead, buf: &mut String) -> Result<Option<()>> {
     buf.clear();
     let mut bytes = Vec::new();
@@ -395,13 +333,11 @@ fn handle_connection(stream: TcpStream, ctx: &RpcContext) -> Result<()> {
     let peer = stream.peer_addr().ok();
     debug!(?peer, "RPC connection accepted");
 
-    // Require auth header within 5 seconds to prevent slowloris-style DoS.
     stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
 
     let mut reader = BufReader::new(&stream);
     let mut writer = stream.try_clone().context("Failed to clone TCP stream")?;
 
-    // First line must be auth header (bounded read)
     let mut auth_line = String::new();
     match read_bounded_line(&mut reader, &mut auth_line)? {
         Some(()) => {}
@@ -418,11 +354,8 @@ fn handle_connection(stream: TcpStream, ctx: &RpcContext) -> Result<()> {
         return Ok(());
     }
 
-    // Clear timeout for authenticated connections so long-running requests
-    // (e.g., Exec streaming) are not interrupted.
     stream.set_read_timeout(None)?;
 
-    // Process request lines (bounded reads)
     let mut line = String::new();
     loop {
         match read_bounded_line(&mut reader, &mut line)? {
@@ -455,7 +388,6 @@ fn handle_connection(stream: TcpStream, ctx: &RpcContext) -> Result<()> {
             continue;
         }
 
-        // Exec and Merge require streaming multiple responses, handle separately
         if let RpcRequest::Exec {
             ref command,
             ref args,
@@ -478,11 +410,6 @@ fn handle_connection(stream: TcpStream, ctx: &RpcContext) -> Result<()> {
             notification,
         } = request
         {
-            // SECURITY: Force --no-verify --no-hooks regardless of guest request.
-            // Workmux hooks are user-configured shell commands that run unsandboxed
-            // on the host. Git native hooks are also disabled in handle_merge via
-            // core.hooksPath=/dev/null to prevent a compromised guest from planting
-            // hooks in the bind-mounted .git/hooks/ directory.
             handle_merge(
                 name,
                 into.as_deref(),
@@ -590,8 +517,6 @@ where
     child.wait().context("failed to wait on child")
 }
 
-// ── Request dispatch ────────────────────────────────────────────────────
-
 fn dispatch_request(request: &RpcRequest, ctx: &RpcContext) -> RpcResponse {
     match request {
         RpcRequest::Heartbeat => RpcResponse::Ok,
@@ -606,25 +531,19 @@ fn dispatch_request(request: &RpcRequest, ctx: &RpcContext) -> RpcResponse {
         } => handle_spawn_agent(prompt, branch_name.as_deref(), *background, ctx),
         RpcRequest::ClipboardRead { mime } => handle_clipboard_read(mime, &ctx.worktree_path),
         RpcRequest::Exec { .. } => {
-            // Handled in handle_connection before dispatch
             unreachable!("Exec is handled directly in handle_connection")
         }
         RpcRequest::Merge { .. } => {
-            // Handled in handle_connection before dispatch (needs streaming)
             unreachable!("Merge is handled directly in handle_connection")
         }
         RpcRequest::Remove { name, .. } => RpcResponse::Error {
-            // pre_remove hooks run on the host, and `remove` cannot skip them.
             message: format!("removing runs hooks on the host: run `workmux rm {name}` there"),
         },
         RpcRequest::Close { .. } => {
-            // Handled in handle_connection before dispatch
             unreachable!("Close is handled directly in handle_connection")
         }
     }
 }
-
-// ── Handlers ────────────────────────────────────────────────────────────
 
 fn handle_set_status(status: &str, prompt: Option<&str>, ctx: &RpcContext) -> RpcResponse {
     let config = &ctx.config;
@@ -687,7 +606,6 @@ fn handle_set_status(status: &str, prompt: Option<&str>, ctx: &RpcContext) -> Rp
 
     match ctx.mux.set_status(&ctx.pane_id, &icon, auto_clear) {
         Ok(()) => {
-            // Persist agent state to StateStore so the dashboard sees this agent
             if let Some(agent_status) = agent_status
                 && let Some(transition) = crate::state::persist_agent_update(
                     &*ctx.mux,
@@ -713,7 +631,6 @@ fn handle_set_status(status: &str, prompt: Option<&str>, ctx: &RpcContext) -> Rp
 fn handle_set_title(title: &str, ctx: &RpcContext) -> RpcResponse {
     match ctx.mux.rename_window_at_pane(&ctx.pane_id, title) {
         Ok(_) => {
-            // Persist title to StateStore so the dashboard sees it
             let _ = crate::state::persist_agent_update(
                 &*ctx.mux,
                 &ctx.pane_id,
@@ -732,17 +649,6 @@ fn handle_set_title(title: &str, ctx: &RpcContext) -> RpcResponse {
     }
 }
 
-/// Disable git native hooks for a spawned command and all its children.
-///
-/// Sets `core.hooksPath=/dev/null` via git's `GIT_CONFIG_*` environment
-/// variables. This prevents git from executing hooks (post-merge, post-rewrite,
-/// post-checkout, etc.) that a sandboxed guest could have planted in the
-/// bind-mounted `.git/hooks/` directory.
-///
-/// Intentionally hard-sets `GIT_CONFIG_COUNT=1` rather than appending to any
-/// existing value. RPC-spawned commands should run in a minimal, known-safe
-/// configuration -- inheriting arbitrary env-injected git config from the host
-/// is not needed and could weaken the security boundary.
 pub(crate) fn disable_git_hooks(cmd: &mut std::process::Command) {
     cmd.env_remove("GIT_CONFIG_PARAMETERS")
         .env("GIT_CONFIG_COUNT", "1")
@@ -792,8 +698,6 @@ fn spawn_agent_command(
     ctx: &RpcContext,
 ) -> std::process::Command {
     let mut cmd = host_workmux_command(ctx);
-    // The guest runs on this host, so its siblings do too, whatever the
-    // configured placement.
     cmd.args(["add", "--local"]);
 
     if branch_name.is_none() {
@@ -806,8 +710,6 @@ fn spawn_agent_command(
         cmd.arg("--background");
     }
 
-    // Workmux hooks can execute host commands. Git hook suppression keeps RPC
-    // children independent of repository Git policy across sandbox backends.
     cmd.arg("--no-hooks");
     disable_git_hooks(&mut cmd);
 
@@ -840,9 +742,6 @@ fn handle_spawn_agent(
     }
 }
 
-/// `node spawn` for the guest's workspace: the sibling is created and
-/// started on this node, and the laptop opens its window when it next
-/// looks at the node.
 fn node_spawn_command(root: &Path) -> std::process::Command {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("workmux"));
     let mut cmd = std::process::Command::new(exe);
@@ -933,8 +832,6 @@ fn merge_command(
         cmd.arg("--notification");
     }
 
-    // Workmux hooks can execute host commands. Git hook suppression keeps RPC
-    // children independent of repository Git policy across sandbox backends.
     cmd.args(["--no-verify", "--no-hooks"]);
     disable_git_hooks(&mut cmd);
     cmd.arg("--").arg(name);
@@ -1007,8 +904,6 @@ fn handle_merge(
     Ok(())
 }
 
-/// Environment variables allowed to pass through to host-exec child processes.
-/// Everything else is cleared to prevent leaking host secrets.
 const EXEC_ENV_ALLOWLIST: &[&str] = &[
     "PATH",
     "HOME",
@@ -1024,16 +919,11 @@ const EXEC_ENV_ALLOWLIST: &[&str] = &[
     "XDG_STATE_HOME",
 ];
 
-/// Build a sanitized environment map from the current process environment.
-/// Only variables in the allowlist are included. PATH is normalized to
-/// contain only absolute entries (prevents relative-path hijacking from
-/// the worktree's current directory).
 fn sanitized_env() -> std::collections::HashMap<String, String> {
     let mut envs = std::collections::HashMap::new();
     for key in EXEC_ENV_ALLOWLIST {
         if let Ok(val) = std::env::var(key) {
             if *key == "PATH" {
-                // Strip relative/empty PATH entries to prevent hijacking
                 let normalized: String = val
                     .split(':')
                     .filter(|p| p.starts_with('/'))
@@ -1125,22 +1015,18 @@ fn handle_exec(
 ) -> Result<()> {
     info!(command, ?args, "host-exec request");
 
-    // Validate command name format (strict alphanumeric + dash/underscore/dot)
     if !crate::sandbox::shims::validate_command_name(command) {
         let resp = RpcResponse::ExecExit { code: 127 };
         write_response(writer, &resp)?;
         return Ok(());
     }
 
-    // Validate command is in allowlist
     if !ctx.allowed_commands.contains(command) {
         let resp = RpcResponse::ExecExit { code: 127 };
         write_response(writer, &resp)?;
         return Ok(());
     }
 
-    // Skip toolchain wrapping for built-in host commands (e.g., afplay) since they
-    // exist outside the project's devbox/nix environment
     let is_builtin = crate::sandbox::shims::BUILTIN_HOST_COMMANDS.contains(&command);
     let wrapper_script = if !is_builtin {
         crate::sandbox::toolchain::toolchain_wrapper_script(&ctx.detected_toolchain)
@@ -1148,11 +1034,7 @@ fn handle_exec(
         None
     };
 
-    // Build the logical command (program + args), then delegate to sandbox
     let (program, final_args) = if let Some(script) = wrapper_script {
-        // Safe toolchain wrapping: command and args are passed as positional
-        // parameters to bash, never interpolated into the shell string.
-        // bash -c '<script>' -- <command> <arg1> <arg2> ...
         let mut script_args = vec![
             "-c".to_string(),
             script,
@@ -1162,7 +1044,6 @@ fn handle_exec(
         script_args.extend_from_slice(args);
         ("bash".to_string(), script_args)
     } else {
-        // Direct execution: no shell involved, args passed as argv
         (command.to_string(), args.to_vec())
     };
 
@@ -1203,20 +1084,12 @@ fn handle_exec(
     Ok(())
 }
 
-// ── Client ──────────────────────────────────────────────────────────────
-
-/// RPC client for guest-side use. Connects to the host supervisor.
-///
-/// Used by the guest workmux binary to send requests to the host supervisor
-/// when `WM_SANDBOX_GUEST=1` is set. Commands like `set-window-status` route
-/// through RPC instead of calling tmux directly.
 pub struct RpcClient {
     reader: BufReader<TcpStream>,
     writer: TcpStream,
 }
 
 impl RpcClient {
-    /// Connect using WM_RPC_HOST, WM_RPC_PORT, and WM_RPC_TOKEN env vars.
     pub fn from_env() -> Result<Self> {
         let host = std::env::var("WM_RPC_HOST").context("WM_RPC_HOST not set")?;
         let port: u16 = std::env::var("WM_RPC_PORT")
@@ -1228,7 +1101,6 @@ impl RpcClient {
         Self::connect(&host, port, &token)
     }
 
-    /// Connect to a specific host, port, and authenticate with token.
     pub fn connect(host: &str, port: u16, token: &str) -> Result<Self> {
         let stream = TcpStream::connect(format!("{}:{}", host, port))
             .with_context(|| format!("Failed to connect to RPC server at {}:{}", host, port))?;
@@ -1236,7 +1108,6 @@ impl RpcClient {
         let writer = stream.try_clone().context("Failed to clone TCP stream")?;
         let reader = BufReader::new(stream);
 
-        // Send auth header
         let auth = AuthHeader {
             token: token.to_string(),
         };
@@ -1249,13 +1120,11 @@ impl RpcClient {
         Ok(Self { reader, writer })
     }
 
-    /// Send a request and receive a response.
     pub fn call(&mut self, request: &RpcRequest) -> Result<RpcResponse> {
         self.send(request)?;
         self.recv()
     }
 
-    /// Send a request without waiting for a response.
     pub fn send(&mut self, request: &RpcRequest) -> Result<()> {
         let mut req_json = serde_json::to_string(request)?;
         req_json.push('\n');
@@ -1264,7 +1133,6 @@ impl RpcClient {
         Ok(())
     }
 
-    /// Receive a single response line.
     pub fn recv(&mut self) -> Result<RpcResponse> {
         let mut line = String::new();
         self.reader.read_line(&mut line)?;
@@ -1441,7 +1309,6 @@ mod tests {
         ];
         for json in cases {
             let req: RpcRequest = serde_json::from_str(json).unwrap();
-            // Verify it round-trips
             let re_json = serde_json::to_string(&req).unwrap();
             let _: RpcRequest = serde_json::from_str(&re_json).unwrap();
         }
@@ -1569,8 +1436,6 @@ mod tests {
 
     #[test]
     fn test_sanitized_env_normalizes_path() {
-        // Test the normalization logic directly without modifying env
-        // (set_var is unsafe in Rust 2024 edition due to thread safety)
         let envs = sanitized_env();
         if let Some(path) = envs.get("PATH") {
             for entry in path.split(':') {
@@ -1586,11 +1451,9 @@ mod tests {
     #[test]
     fn test_sanitized_env_excludes_secrets() {
         let envs = sanitized_env();
-        // Common secret env vars should never appear
         assert!(!envs.contains_key("AWS_SECRET_ACCESS_KEY"));
         assert!(!envs.contains_key("GITHUB_TOKEN"));
         assert!(!envs.contains_key("WM_RPC_TOKEN"));
-        // Only allowlisted keys should be present
         for key in envs.keys() {
             assert!(
                 EXEC_ENV_ALLOWLIST.contains(&key.as_str()),
@@ -1602,7 +1465,6 @@ mod tests {
 
     #[test]
     fn test_read_bounded_line_rejects_oversized() {
-        // Create a line that exceeds MAX_REQUEST_LINE
         let huge = "x".repeat(MAX_REQUEST_LINE + 1);
         let data = format!("{}\n", huge);
         let mut reader = std::io::BufReader::new(data.as_bytes());
@@ -1624,15 +1486,6 @@ mod tests {
         }
     }
 
-    // ── Host-exec integration tests ─────────────────────────────────────
-
-    /// Start an RPC server with the given allowed commands and return a
-    /// connected client. Uses a temp dir as the worktree path.
-    ///
-    /// When `allow_unsandboxed` is true, commands run without OS sandbox
-    /// (no bwrap/sandbox-exec). Use this for tests that verify RPC pipeline
-    /// behavior (streaming, exit codes, env sanitization) rather than
-    /// sandbox enforcement.
     fn start_exec_server(
         allowed: &[&str],
         allow_unsandboxed: bool,
@@ -1663,8 +1516,6 @@ mod tests {
         (client, tmp, handle)
     }
 
-    /// Send an exec request and collect all streaming responses into
-    /// (stdout, stderr, exit_code).
     fn exec_collect(client: &mut RpcClient, command: &str, args: &[&str]) -> (String, String, i32) {
         client
             .send(&RpcRequest::Exec {
@@ -1704,11 +1555,9 @@ mod tests {
     fn test_exec_invalid_command_name() {
         let (mut client, _tmp, _handle) = start_exec_server(&["echo"], true);
 
-        // Shell metacharacters in command name
         let (_stdout, _stderr, code) = exec_collect(&mut client, "echo;whoami", &[]);
         assert_eq!(code, 127);
 
-        // Path traversal
         let (_stdout, _stderr, code) = exec_collect(&mut client, "/bin/echo", &[]);
         assert_eq!(code, 127);
     }
@@ -1717,17 +1566,14 @@ mod tests {
     fn test_exec_shell_metacharacters_in_args_not_interpreted() {
         let (mut client, _tmp, _handle) = start_exec_server(&["echo"], true);
 
-        // $(whoami) should be printed literally, not expanded
         let (stdout, _stderr, code) = exec_collect(&mut client, "echo", &["$(whoami)"]);
         assert_eq!(code, 0);
         assert_eq!(stdout.trim(), "$(whoami)");
 
-        // Backtick substitution should be literal
         let (stdout, _stderr, code) = exec_collect(&mut client, "echo", &["`whoami`"]);
         assert_eq!(code, 0);
         assert_eq!(stdout.trim(), "`whoami`");
 
-        // Semicolons should be literal
         let (stdout, _stderr, code) = exec_collect(&mut client, "echo", &["hello; whoami"]);
         assert_eq!(code, 0);
         assert_eq!(stdout.trim(), "hello; whoami");
@@ -1739,20 +1585,17 @@ mod tests {
         let (stdout, _stderr, code) = exec_collect(&mut client, "env", &[]);
         assert_eq!(code, 0);
 
-        // The RPC token is in our process env but should NOT leak to child
         let env_lines: Vec<&str> = stdout.lines().collect();
         assert!(
             !env_lines.iter().any(|l| l.starts_with("WM_RPC_TOKEN=")),
             "WM_RPC_TOKEN should not be in child environment"
         );
 
-        // PATH should still be present (it's in the allowlist)
         assert!(
             env_lines.iter().any(|l| l.starts_with("PATH=")),
             "PATH should be in child environment"
         );
 
-        // PATH should contain only absolute entries (normalized)
         let path_line = env_lines.iter().find(|l| l.starts_with("PATH=")).unwrap();
         let path_val = &path_line["PATH=".len()..];
         for entry in path_val.split(':') {
@@ -1768,15 +1611,12 @@ mod tests {
     fn test_exec_sandbox_blocks_ssh_read() {
         #[cfg(target_os = "linux")]
         {
-            // Probe bwrap usability, not just existence. bwrap requires user
-            // namespaces which are unavailable inside nested sandboxes (Nix
-            // build sandbox, Docker without --privileged, etc.).
             let probe = std::process::Command::new("bwrap")
                 .args(["--ro-bind", "/", "/", "--", "true"])
                 .status();
             match probe {
                 Ok(s) if s.success() => {}
-                _ => return, // bwrap not usable in this environment
+                _ => return,
             }
         }
 
@@ -1784,7 +1624,6 @@ mod tests {
         let home = std::env::var("HOME").unwrap();
         let ssh_dir = format!("{}/.ssh", home);
 
-        // If ~/.ssh doesn't exist, skip (CI environments)
         if !std::path::Path::new(&ssh_dir).exists() {
             return;
         }
@@ -1793,7 +1632,6 @@ mod tests {
 
         #[cfg(target_os = "macos")]
         {
-            // macOS sandbox-exec denies the read entirely
             assert_ne!(
                 code,
                 0,
@@ -1804,7 +1642,6 @@ mod tests {
 
         #[cfg(target_os = "linux")]
         {
-            // bwrap masks ~/.ssh with tmpfs so ls succeeds but sees nothing
             assert_eq!(code, 0);
             assert!(
                 _stdout.trim().is_empty(),
@@ -1823,7 +1660,6 @@ mod tests {
             "this-command-definitely-does-not-exist-xyz",
             &[],
         );
-        // Should fail to spawn, not hang
         assert_ne!(code, 0);
     }
 
@@ -1878,7 +1714,6 @@ mod tests {
         assert!(json.contains("\"no_hooks\":true"));
         assert!(json.contains("\"notification\":true"));
 
-        // Roundtrip
         let parsed: RpcRequest = serde_json::from_str(&json).unwrap();
         match parsed {
             RpcRequest::Merge {
@@ -2022,7 +1857,6 @@ mod tests {
 
     #[test]
     fn test_spawn_agent_request_serialization_with_background() {
-        // Verify the SpawnAgent request serializes background correctly
         let req = RpcRequest::SpawnAgent {
             prompt: "test".to_string(),
             branch_name: None,
@@ -2037,7 +1871,6 @@ mod tests {
             _ => panic!("Wrong variant"),
         }
 
-        // Test with None background
         let req = RpcRequest::SpawnAgent {
             prompt: "test".to_string(),
             branch_name: Some("branch".to_string()),
@@ -2052,8 +1885,6 @@ mod tests {
             _ => panic!("Wrong variant"),
         }
     }
-
-    // ── Git hook suppression tests ──────────────────────────────────────
 
     #[test]
     fn test_host_workmux_command_sets_host_only_environment() {
@@ -2116,8 +1947,6 @@ mod tests {
             Some(&Some(OsStr::new("/dev/null"))),
             "GIT_CONFIG_VALUE_0 should be /dev/null"
         );
-        // GIT_CONFIG_PARAMETERS must be removed to prevent it from overriding
-        // the GIT_CONFIG_COUNT-based settings
         assert_eq!(
             envs.get(OsStr::new("GIT_CONFIG_PARAMETERS")),
             Some(&None),
@@ -2217,8 +2046,6 @@ mod tests {
         }
     }
 
-    /// Bind an RPC server, spawn it with a default RpcContext, and return
-    /// a connected client, the port, and the generated token.
     fn setup_test_server() -> (RpcClient, u16, String) {
         let server = RpcServer::bind().unwrap();
         let port = server.port();
@@ -2239,7 +2066,6 @@ mod tests {
         });
 
         let _handle = server.spawn(ctx);
-        // Give server thread a moment to start
         std::thread::sleep(std::time::Duration::from_millis(50));
 
         let client = RpcClient::connect("127.0.0.1", port, &token).unwrap();

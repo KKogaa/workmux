@@ -5,12 +5,6 @@ mode = "rustfmt"
 command = ["cargo", "fmt", "--all", "--", "--check"]
 
 [[check]]
-name = "format-python-check"
-label = "format-python"
-mode = "auto"
-command = ["ruff", "format", "tests", "--check", "--quiet"]
-
-[[check]]
 name = "unit-tests"
 mode = "cargo"
 command = ["cargo", "test", "--bin", "workmux", "--message-format=json"]
@@ -27,20 +21,20 @@ mode = "auto"
 command = ["bun", "test", "tests/opencode_status_plugin_v2.test.ts", "tests/opencode_status_tracker_v2.test.ts"]
 
 [[check]]
-name = "ruff-check"
+name = "web-ui-tests"
 mode = "auto"
-command = ["ruff", "check", "tests", "--quiet"]
+command = ["bun", "test", "tests/web_"]
 
 [[check]]
-name = "pyright"
+name = "new-code-rules"
 mode = "auto"
-command = ["bash", "-lc", "source tests/venv/bin/activate && pyright tests"]
+command = ["bun", "scripts/lint-new-code.ts"]
 
 [[check]]
-name = "docs-check"
+name = "new-code-rules-tests"
 mode = "auto"
-command = ["bash", "-lc", "cd docs && bun run format:check && node scripts/check-content.mjs"]
+command = ["bun", "test", "tests/lint_new_code.test.ts"]
 
 [[group]]
 name = "all"
-checks = ["format-rust-check", "format-python-check", "clippy", "unit-tests", "status-plugin-tests", "opencode-v2-status-plugin-tests", "ruff-check", "pyright", "docs-check"]
+checks = ["format-rust-check", "clippy", "unit-tests", "status-plugin-tests", "opencode-v2-status-plugin-tests", "web-ui-tests", "new-code-rules", "new-code-rules-tests"]

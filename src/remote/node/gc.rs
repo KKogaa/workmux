@@ -1,12 +1,3 @@
-//! `node gc`: what the node holds that no workspace accounts for, and its
-//! removal.
-//!
-//! Every call recomputes the findings. A call with `apply` removes only the
-//! listed findings that are still findings, so nothing that started or
-//! changed after the laptop listed is touched. Runtime state (sessions,
-//! containers, processes) is read before the records: whatever starts in
-//! between has saved its record by the time the records are read.
-
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,44 +10,32 @@ use super::execution::{sessions, tmux, tmux_socket};
 use super::{NodeRoot, Workspace, git};
 use crate::remote::protocol::{RemoveRequest, session_name};
 
-/// Files younger than this may belong to a call in progress.
 const GRACE: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GcRequest {
-    /// Workspaces the laptop has records of.
     pub known: Vec<String>,
-    /// Node binaries the laptop may still run.
     #[serde(default)]
     pub keep_pins: Vec<String>,
-    /// Ids of findings to remove; without them nothing is removed.
     #[serde(default)]
     pub apply: Vec<String>,
-    /// Also remove workspaces whose work exists only on the node.
     #[serde(default)]
     pub force: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GcResponse {
-    /// Every workspace the node has.
     pub workspaces: Vec<String>,
     pub findings: Vec<Finding>,
-    /// What looked unused but stays, and why.
     pub kept: Vec<String>,
-    /// Applied ids that were removed.
     pub removed: Vec<String>,
-    /// Applied ids that could not be removed.
     pub failed: Vec<Failure>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
-    /// `<kind>:<name>`, stable across calls.
     pub id: String,
     pub detail: String,
-    /// Removing it discards work that exists only on the node; applied only
-    /// with `force`.
     #[serde(default)]
     pub unsaved: bool,
 }
@@ -368,7 +347,6 @@ fn remove(root: &NodeRoot, id: &str) -> Result<()> {
         "file" => {
             let path = root.path.join(name);
             if path.extension().is_some_and(|ext| ext == "lock") {
-                // Held means a call is using it after all.
                 let file = fs::File::open(&path)?;
                 file.try_lock().context("in use")?;
             }
@@ -389,7 +367,6 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
 }
 
-/// `<ex-id>-<pane>`, as [`session_name`] names them.
 fn is_execution_session(name: &str) -> bool {
     name.rsplit_once('-').is_some_and(|(ex_id, pane)| {
         super::validate_id(ex_id, 'x', "execution id").is_ok()
@@ -398,7 +375,6 @@ fn is_execution_session(name: &str) -> bool {
     })
 }
 
-/// `projects/*/worktrees/*`.
 fn worktree_dirs(root: &NodeRoot) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for project in read_dir(&root.path.join("projects")) {
@@ -407,8 +383,6 @@ fn worktree_dirs(root: &NodeRoot) -> Vec<PathBuf> {
     dirs
 }
 
-/// Output of git in checkout `dir`, run without the hooks or config a guest
-/// could have planted in it.
 fn checkout_git(dir: &Path, args: &[&str]) -> Result<String> {
     let output = crate::git::pinned_git(dir)?.args(args).output()?;
     anyhow::ensure!(
@@ -421,8 +395,6 @@ fn checkout_git(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// What removing `workspace` would discard that exists only on the node:
-/// uncommitted changes or commits past its base.
 fn unsaved_work(workspace: &Workspace) -> Result<Option<String>> {
     let worktree = &workspace.worktree_path;
     if !worktree.join(".git").exists() {
@@ -447,8 +419,6 @@ fn unsaved_work(workspace: &Workspace) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// Whether all work in checkout `dir` is in the repository: no uncommitted
-/// changes, and no commits that only its (detached) HEAD reaches.
 fn saved_checkout(dir: &Path) -> bool {
     let run = |args: &[&str]| checkout_git(dir, args).ok();
     run(&["status", "--porcelain"]).is_some_and(|out| out.trim().is_empty())
@@ -470,8 +440,6 @@ struct Container {
     mounts: Vec<PathBuf>,
 }
 
-/// Docker containers, running or not, that mount something under this
-/// root's `projects/`.
 fn containers(root: &NodeRoot) -> Result<Vec<Container>> {
     if which::which("docker").is_err() {
         return Ok(Vec::new());
@@ -505,8 +473,6 @@ fn containers(root: &NodeRoot) -> Result<Vec<Container>> {
         "{{.Id}}\t{{.Name}}{{range .Mounts}}\t{{.Source}}{{end}}",
     ];
     args.extend(ids.iter().map(String::as_str));
-    // A container that went away in between fails the whole inspect; it
-    // is gone either way.
     let inspected = docker(&args).unwrap_or_default();
     Ok(inspected
         .lines()
@@ -527,7 +493,6 @@ fn containers(root: &NodeRoot) -> Result<Vec<Container>> {
         .collect())
 }
 
-/// Sandbox supervisors of this root's workspaces, by pid; Linux only.
 fn supervisors(root: &NodeRoot) -> Vec<(i32, String)> {
     let root_arg = root.path.to_string_lossy();
     let mut found = Vec::new();
@@ -564,7 +529,6 @@ fn supervisors(root: &NodeRoot) -> Vec<(i32, String)> {
     found
 }
 
-/// Workspace-owned `refs/workmux/**` of every project repository.
 fn workmux_refs(root: &NodeRoot) -> Vec<(PathBuf, String)> {
     let mut refs = Vec::new();
     for project in read_dir(&root.path.join("projects")) {
@@ -587,9 +551,6 @@ fn workmux_refs(root: &NodeRoot) -> Vec<(PathBuf, String)> {
     refs
 }
 
-/// Per-workspace files of workspaces the node has no record of, and the
-/// secret files supervisors and sessions remove once read, when they are
-/// older than [`GRACE`].
 fn stale_files(root: &NodeRoot, ids: &HashSet<&str>) -> Vec<PathBuf> {
     let old = |path: &Path| {
         fs::symlink_metadata(path)
@@ -628,9 +589,6 @@ fn stale_files(root: &NodeRoot, ids: &HashSet<&str>) -> Vec<PathBuf> {
     files
 }
 
-/// Binaries under `bin/` nothing uses: not this one, not one the laptop
-/// keeps, not an execution's, not the one agents without a sandbox report
-/// through, and not one a process runs. Errs when that cannot be told.
 fn unused_pins(
     root: &NodeRoot,
     request: &GcRequest,

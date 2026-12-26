@@ -1,22 +1,13 @@
-//! Template parser: converts a format string into a sequence of tokens.
-
 use std::fmt;
 
-/// A single token in a parsed template line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Token {
-    /// Literal text (including escaped braces).
     Literal(String),
-    /// A named field token.
     Field(TokenId),
-    /// Layout fill marker.
     Fill,
-    /// Tmux-style directive (`#[fg=red,bold]`). Carries the raw directive
-    /// content (without the surrounding `#[` and `]`).
     Style(String),
 }
 
-/// Identifiers for every supported template token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TokenId {
     StatusIcon,
@@ -54,7 +45,6 @@ pub enum TokenId {
 }
 
 impl TokenId {
-    /// Whether this token can absorb slack width on its line.
     pub fn is_flex(self) -> bool {
         matches!(
             self,
@@ -111,7 +101,6 @@ impl fmt::Display for TokenId {
     }
 }
 
-/// Parse error with a human-friendly message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
     pub message: String,
@@ -125,15 +114,6 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Parse a single template line into tokens.
-///
-/// Supports:
-/// - `{{` → literal `{`
-/// - `}}` → literal `}`
-/// - `{name}` → field token
-/// - `{fill}` → fill marker
-/// - `#[fg=red,bold]` → tmux-style directive token (zero-width). Unclosed
-///   `#[...` falls back to literal text.
 pub fn parse_line(input: &str) -> Result<Vec<Token>, ParseError> {
     let mut tokens = Vec::new();
     let mut chars = input.char_indices().peekable();
@@ -145,11 +125,8 @@ pub fn parse_line(input: &str) -> Result<Vec<Token>, ParseError> {
         if c == '#'
             && let Some(&(_, '[')) = chars.peek()
         {
-            // Consume the `[`
             chars.next();
 
-            // Look for closing `]`. The directive body cannot contain `]`,
-            // matching `tmux_style::parse_tmux_styles`.
             let mut directive = String::new();
             let mut found_close = false;
             for (_, inner_c) in chars.by_ref() {
@@ -161,14 +138,11 @@ pub fn parse_line(input: &str) -> Result<Vec<Token>, ParseError> {
             }
 
             if found_close {
-                // Flush pending literal, then emit the style token.
                 if !literal.is_empty() {
                     tokens.push(Token::Literal(std::mem::take(&mut literal)));
                 }
                 tokens.push(Token::Style(directive));
             } else {
-                // Unclosed `#[`: render the prefix and the consumed body
-                // literally (matches `tmux_style::parse_tmux_styles`).
                 literal.push_str("#[");
                 literal.push_str(&directive);
                 saw_unclosed_style = true;
@@ -180,13 +154,11 @@ pub fn parse_line(input: &str) -> Result<Vec<Token>, ParseError> {
             if let Some(&(_, next_c)) = chars.peek()
                 && next_c == '{'
             {
-                // Escaped brace
                 literal.push('{');
                 chars.next();
                 continue;
             }
 
-            // Look for closing brace
             let start = i;
             let mut name = String::new();
             let mut found_close = false;
@@ -215,7 +187,6 @@ pub fn parse_line(input: &str) -> Result<Vec<Token>, ParseError> {
                 });
             }
 
-            // Flush pending literal
             if !literal.is_empty() {
                 tokens.push(Token::Literal(std::mem::take(&mut literal)));
             }
@@ -273,14 +244,12 @@ pub fn parse_line(input: &str) -> Result<Vec<Token>, ParseError> {
                 chars.next();
                 continue;
             }
-            // Lone closing brace - treat as literal
             literal.push('}');
         } else {
             literal.push(c);
         }
     }
 
-    // Flush trailing literal
     if !literal.is_empty() {
         tokens.push(Token::Literal(literal));
     }

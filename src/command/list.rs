@@ -63,12 +63,11 @@ fn format_pr_status(pr_info: Option<crate::github::PrSummary>) -> String {
     pr_info
         .map(|pr| {
             let icons = nerdfont::pr_icons();
-            // GitHub-style colors: green for open, gray for draft, purple for merged, red for closed
             let (icon, color) = match pr.state.as_str() {
-                "OPEN" if pr.is_draft => (icons.draft, "\x1b[90m"), // gray
-                "OPEN" => (icons.open, "\x1b[32m"),                 // green
-                "MERGED" => (icons.merged, "\x1b[35m"),             // purple/magenta
-                "CLOSED" => (icons.closed, "\x1b[31m"),             // red
+                "OPEN" if pr.is_draft => (icons.draft, "\x1b[90m"),
+                "OPEN" => (icons.open, "\x1b[32m"),
+                "MERGED" => (icons.merged, "\x1b[35m"),
+                "CLOSED" => (icons.closed, "\x1b[31m"),
                 _ => (icons.open, "\x1b[32m"),
             };
             format!("#{} {}{}\x1b[0m", pr.number, color, icon)
@@ -76,7 +75,6 @@ fn format_pr_status(pr_info: Option<crate::github::PrSummary>) -> String {
         .unwrap_or_else(|| "-".to_string())
 }
 
-/// Format a single agent status as either an icon (TTY) or text label (piped).
 fn format_status_label(status: AgentStatus, config: &config::Config, use_icons: bool) -> String {
     if use_icons {
         match status {
@@ -120,7 +118,6 @@ fn format_agent_status(
     let label = if total == 1 {
         format_status_label(summary.statuses[0], config, use_icons)
     } else {
-        // Multiple agents: show breakdown
         let working = summary
             .statuses
             .iter()
@@ -188,14 +185,17 @@ struct JsonWorktree {
     codemaxxing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handed_off_to: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    needs_human: bool,
     created_at: Option<u64>,
-    /// The remote a remote workspace lives on.
     #[serde(skip_serializing_if = "Option::is_none")]
     remote: Option<String>,
 }
 
-/// What `list` shows of a remote workspace beyond its record, from the
-/// last observation of its node.
 #[derive(Default)]
 struct RemoteRow {
     statuses: Vec<AgentStatus>,
@@ -206,9 +206,6 @@ struct RemoteRow {
     connected: bool,
 }
 
-/// Remote workspaces of `project_root` (all without one), after asking
-/// their nodes for the workspaces their agents spawned, each with what its
-/// node last reported.
 fn remote_records(
     config: &config::Config,
     project_root: Option<&Path>,
@@ -223,7 +220,6 @@ fn remote_records(
     let row = |record: &WorkspaceRecord| {
         let observation = observations.get(&record.remote)?;
         let observed = observation.of(record)?;
-        // Work brought home is not the node's to report any more.
         let git = observed
             .git
             .as_ref()
@@ -351,10 +347,14 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
     }
 
     if json {
+        let (ledger, boot) = crate::failover::ledger_for_display(mux.as_ref());
         let entries: Vec<JsonWorktree> = worktrees
             .into_iter()
             .map(|entry| {
                 let wt = entry.worktree;
+                let link = ledger.handed_off_path(&wt.path, boot.as_deref());
+                let needs_human =
+                    link.is_none() && ledger.needs_human_at(&wt.path, boot.as_deref());
                 JsonWorktree {
                     project: entry.project,
                     project_path: entry.project_path.to_string_lossy().into_owned(),
@@ -375,6 +375,9 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
                         .unwrap_or_default(),
                     codemaxxing: wt.agent_status.as_ref().is_some_and(|s| s.codemaxxing),
                     detail: wt.agent_status.as_ref().and_then(check_details),
+                    status: link.map(|_| crate::failover::HANDED_OFF),
+                    handed_off_to: link.map(|link| link.to_handle.clone()),
+                    needs_human,
                     created_at: wt.created_at,
                     remote: None,
                 }
@@ -396,6 +399,9 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
                     details: row.details.clone(),
                     codemaxxing: false,
                 }),
+                status: None,
+                handed_off_to: None,
+                needs_human: false,
                 created_at: Some(record.created_at),
                 remote: Some(record.remote.clone()),
             }))
@@ -404,7 +410,6 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
         return Ok(());
     }
 
-    // Use icons when outputting to a terminal, text labels when piped (for agents)
     let use_icons = std::io::stdout().is_terminal();
     let current_dir = std::env::current_dir()?;
     let now = std::time::SystemTime::now()
@@ -549,6 +554,9 @@ mod tests {
             agent_statuses: vec![status],
             codemaxxing: false,
             detail,
+            status: None,
+            handed_off_to: None,
+            needs_human: false,
             created_at: None,
             remote: None,
         };

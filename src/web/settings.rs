@@ -1,5 +1,3 @@
-//! The `web:` config section.
-
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +21,8 @@ pub struct WebConfig {
     pub output_lines: Option<u16>,
     pub max_output_lines: Option<u16>,
     pub max_blank_lines: Option<usize>,
+    pub sse_max_clients: Option<usize>,
+    pub sse_heartbeat_secs: Option<u64>,
 }
 
 impl WebConfig {
@@ -46,6 +46,8 @@ impl WebConfig {
             output_lines: self.output_lines.or(fallback.output_lines),
             max_output_lines: self.max_output_lines.or(fallback.max_output_lines),
             max_blank_lines: self.max_blank_lines.or(fallback.max_blank_lines),
+            sse_max_clients: self.sse_max_clients.or(fallback.sse_max_clients),
+            sse_heartbeat_secs: self.sse_heartbeat_secs.or(fallback.sse_heartbeat_secs),
         }
     }
 
@@ -111,5 +113,13 @@ impl WebConfig {
 
     pub fn max_blank_lines(&self) -> usize {
         self.max_blank_lines.unwrap_or(2)
+    }
+
+    pub fn sse_max_clients(&self) -> usize {
+        self.sse_max_clients.unwrap_or(8).max(1)
+    }
+
+    pub fn sse_heartbeat(&self) -> Duration {
+        Duration::from_secs(self.sse_heartbeat_secs.unwrap_or(15).max(1))
     }
 }

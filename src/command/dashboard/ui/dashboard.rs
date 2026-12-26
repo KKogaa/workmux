@@ -1,5 +1,3 @@
-//! Dashboard view rendering (table, preview, footer).
-
 use crate::workflow::resurrect::{ResurrectCandidate, ResurrectTarget};
 use ansi_to_tui::IntoText;
 use ratatui::{
@@ -23,13 +21,14 @@ use super::super::app::usage::{TOKTOP_LABEL, UsageSource, UsageState, format_ela
 use super::super::app::{App, DashboardTab};
 use super::super::grouping;
 use super::super::layout::{
-    AgentFooterHint, FOOTER_HELP_WIDTH, FooterToggleTone, TABLE_HEADER_HEIGHT,
-    agent_footer_command_count, agent_footer_hints, dashboard_content_areas, dashboard_outer_areas,
-    remote_tip_footer, split_foreman_row,
+    AgentFooterHint, FOOTER_HELP_WIDTH, FooterToggleTone, RowLines, TABLE_HEADER_HEIGHT,
+    agent_footer_command_count, agent_footer_hints, agent_row_height, dashboard_content_areas,
+    dashboard_outer_areas, remote_tip_footer, split_foreman_row,
 };
 use super::super::spinner::SPINNER_FRAMES;
 use super::costs::{render_costs_preview, render_costs_table};
-use super::foreman::{foreman_lines, render_foreman_row};
+use super::details::render_details;
+use super::foreman::{foreman_stack_height, render_foreman_stack};
 use super::format;
 use super::format::{format_git_status, format_pr_status, truncate};
 use super::quota::quota_lines;
@@ -275,26 +274,22 @@ fn render_usage_view(
     }
 }
 
-/// Render the dashboard view (table + preview + footer).
 pub fn render_dashboard(f: &mut Frame, app: &mut App) {
     let area = f.area();
 
-    // Check if backend supports preview
     let supports_preview = app.mux.supports_preview();
 
     let outer = dashboard_outer_areas(area);
     let tab_area = outer[0];
     let footer_area = outer[2];
-    let foreman = app
-        .foreman_row
-        .as_ref()
-        .filter(|_| app.active_tab == DashboardTab::Agents);
-    let lines = foreman.map_or(0, |row| {
-        foreman_lines(row, &app.palette, outer[1].width).len() as u16
-    });
+    let lines = if app.active_tab == DashboardTab::Agents {
+        foreman_stack_height(app, outer[1])
+    } else {
+        0
+    };
     let (foreman_area, content) = split_foreman_row(outer[1], lines);
-    if let Some(row) = foreman {
-        render_foreman_row(f, row, &app.palette, foreman_area);
+    if lines > 0 {
+        render_foreman_stack(f, app, foreman_area);
     }
     let (table_area, preview_area) = dashboard_content_areas(
         content,
@@ -303,7 +298,6 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
         app.config.dashboard.layout.unwrap_or_default(),
     );
 
-    // Tab header
     render_tab_header(f, app, tab_area);
 
     match app.active_tab {
@@ -328,7 +322,6 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
         }
     }
 
-    // Footer - show status message if active, otherwise mode-specific help
     let mut remote_tip_drawn = false;
     if let Some((msg, _)) = &app.status_message {
         let p = &app.palette;
@@ -366,114 +359,497 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
     }
 }
 
-/// Per-agent cell content, assembled before the configured column order is
-/// applied so every column reads from the same row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TableColumn {
+    Number,
+    Project,
+    Worktree,
+    Origin,
+    Machine,
+    Git,
+    Pr,
+    PrTitle,
+    PrIssues,
+    Window,
+    Role,
+    Model,
+    Status,
+    Time,
+    Title,
+    Prompt,
+}
+
+type CodemaxxingMark = (&'static str, bool);
+
+fn orchestrator_mark(own: bool, project: bool) -> Option<CodemaxxingMark> {
+    match (own, project) {
+        (true, _) => Some((" ⚡ on", true)),
+        (false, true) => Some((" ⚡ off", false)),
+        (false, false) => None,
+    }
+}
+
+fn mark_text(mark: Option<CodemaxxingMark>) -> &'static str {
+    mark.map_or("", |(text, _)| text)
+}
+
 struct AgentRowData {
     jump_key: String,
     project: String,
     worktree_display: String,
     worktree_base: String,
     worktree_suffix: String,
+    codemaxxing_mark: Option<CodemaxxingMark>,
+    origin_is_foreman: bool,
+    origin_repo: Option<String>,
+    main_checkout: bool,
     is_main: bool,
     is_current: bool,
     machine: String,
     git_spans: Vec<(String, Style)>,
     pr_spans: Option<Vec<(String, Style)>>,
+    pr_number: Option<u32>,
     pr_title: String,
     pr_issues: String,
     window_index_label: String,
-    label: String,
+    role: Option<String>,
+    model: Option<String>,
+    model_guess: bool,
     status_spans: Vec<(String, Style)>,
+    elapsed: Option<u64>,
     duration_line: Line<'static>,
     title: String,
     prompt: String,
 }
 
-/// Auto-sized widths of the agents table columns that size to their content.
 struct AgentColumnWidths {
     project: u16,
     worktree: u16,
+    origin: u16,
+    origin_compact: u16,
     machine: u16,
     git: u16,
+    git_compact: u16,
     pr: u16,
     pr_title: u16,
     pr_issues: u16,
-    label: u16,
+    role: u16,
+    role_compact: u16,
+    model: u16,
+    time: u16,
     title: u16,
     prompt: u16,
     status: u16,
 }
 
-/// Columns to render, given the configured order. The PR column carries content
-/// only once an agent has GitHub status, the Machine column only while an
-/// agent is remote, and the Label column only while an agent has a label, so
-/// each drops out until then, unless dropping them would
-/// blank the table.
-fn visible_columns(
+fn expand_columns(
     configured: &[AgentColumn],
     show_pr_column: bool,
     show_machine_column: bool,
-    show_label_column: bool,
-) -> Vec<AgentColumn> {
-    let visible: Vec<AgentColumn> = configured
-        .iter()
-        .copied()
-        .filter(|column| match column {
-            AgentColumn::Pr => show_pr_column,
-            AgentColumn::Machine => show_machine_column,
-            AgentColumn::Label => show_label_column,
-            _ => true,
-        })
-        .collect();
-
-    if visible.is_empty() {
-        configured.to_vec()
+) -> Vec<TableColumn> {
+    let mut expanded = Vec::new();
+    let mut inserted_origin = false;
+    for column in configured {
+        match column {
+            AgentColumn::Number => expanded.push(TableColumn::Number),
+            AgentColumn::Project => expanded.push(TableColumn::Project),
+            AgentColumn::Worktree => {
+                expanded.push(TableColumn::Worktree);
+                expanded.push(TableColumn::Origin);
+                inserted_origin = true;
+            }
+            AgentColumn::Machine if show_machine_column => expanded.push(TableColumn::Machine),
+            AgentColumn::Machine => {}
+            AgentColumn::Git => expanded.push(TableColumn::Git),
+            AgentColumn::Pr if show_pr_column => expanded.push(TableColumn::Pr),
+            AgentColumn::Pr => {}
+            AgentColumn::PrTitle => expanded.push(TableColumn::PrTitle),
+            AgentColumn::PrIssues => expanded.push(TableColumn::PrIssues),
+            AgentColumn::Window => expanded.push(TableColumn::Window),
+            AgentColumn::Label => {
+                expanded.push(TableColumn::Role);
+                expanded.push(TableColumn::Model);
+            }
+            AgentColumn::Status => expanded.push(TableColumn::Status),
+            AgentColumn::Time => expanded.push(TableColumn::Time),
+            AgentColumn::Title => expanded.push(TableColumn::Title),
+            AgentColumn::Prompt => expanded.push(TableColumn::Prompt),
+        }
+    }
+    if !inserted_origin {
+        expanded.insert(0, TableColumn::Origin);
+    }
+    if expanded.is_empty() {
+        vec![
+            TableColumn::Worktree,
+            TableColumn::Origin,
+            TableColumn::Status,
+        ]
     } else {
-        visible
+        expanded
     }
 }
 
-/// Build the cell of one configured column for one agent row.
-fn agent_cell(column: AgentColumn, row: &AgentRowData, palette: &ThemePalette) -> Cell<'static> {
+fn column_fixed_width(column: TableColumn, widths: &AgentColumnWidths) -> u16 {
     match column {
-        AgentColumn::Number => {
+        TableColumn::Number => NUMBER_WIDTH,
+        TableColumn::Project => widths.project,
+        TableColumn::Worktree => widths.worktree,
+        TableColumn::Origin => widths.origin,
+        TableColumn::Machine => widths.machine,
+        TableColumn::Git => widths.git,
+        TableColumn::Pr => widths.pr,
+        TableColumn::PrTitle => widths.pr_title,
+        TableColumn::PrIssues => widths.pr_issues,
+        TableColumn::Window => 4,
+        TableColumn::Role => widths.role,
+        TableColumn::Model => widths.model,
+        TableColumn::Status => widths.status,
+        TableColumn::Time => widths.time,
+        TableColumn::Title => widths.title,
+        TableColumn::Prompt => widths.prompt,
+    }
+}
+
+fn required_table_width(columns: &[TableColumn], widths: &AgentColumnWidths) -> u16 {
+    let last_column = columns.len().saturating_sub(1);
+    let sum: u16 = columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            let width = column_fixed_width(*column, widths);
+            let fills = index == last_column
+                && matches!(
+                    column,
+                    TableColumn::Title
+                        | TableColumn::Prompt
+                        | TableColumn::PrTitle
+                        | TableColumn::PrIssues
+                );
+            if fills {
+                width.min(MIN_FILL_WIDTH)
+            } else {
+                width
+            }
+        })
+        .sum();
+    let spacing = columns.len().saturating_sub(1) as u16;
+    sum.saturating_add(spacing)
+        .saturating_add(HIGHLIGHT_SYMBOL_WIDTH)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ColumnFit {
+    short_origin: bool,
+    short_role: bool,
+    short_time: bool,
+    short_checkout: bool,
+    two_lines: bool,
+    hidden: usize,
+}
+
+type Shortening = fn(&mut ColumnFit, &mut AgentColumnWidths);
+
+const SHORTENINGS: [Shortening; 4] = [
+    |fit, widths| {
+        fit.short_origin = true;
+        widths.origin = widths.origin_compact;
+    },
+    |fit, widths| {
+        fit.short_role = true;
+        widths.role = widths.role_compact;
+    },
+    |fit, widths| {
+        fit.short_time = true;
+        widths.time = SHORT_TIME_WIDTH;
+    },
+    |fit, widths| {
+        fit.short_checkout = true;
+        widths.git = widths.git_compact;
+    },
+];
+
+const HIDE_ORDER: [TableColumn; 12] = [
+    TableColumn::Title,
+    TableColumn::Prompt,
+    TableColumn::PrTitle,
+    TableColumn::PrIssues,
+    TableColumn::Window,
+    TableColumn::Machine,
+    TableColumn::Origin,
+    TableColumn::Pr,
+    TableColumn::Git,
+    TableColumn::Project,
+    TableColumn::Time,
+    TableColumn::Number,
+];
+
+fn fit_columns_to_width(
+    columns: &mut Vec<TableColumn>,
+    widths: &mut AgentColumnWidths,
+    table_width: u16,
+) -> ColumnFit {
+    let mut fit = shorten_to_fit(columns, widths, table_width);
+    if required_table_width(columns, widths) <= table_width {
+        return fit;
+    }
+
+    let full_worktree = widths.worktree;
+    let overflow = required_table_width(columns, widths).saturating_sub(table_width);
+    widths.worktree = full_worktree
+        .saturating_sub(overflow)
+        .max(MIN_WORKTREE_WIDTH.min(full_worktree));
+
+    fit.hidden = hide_to_fit(columns, widths, table_width);
+
+    let spare = table_width.saturating_sub(required_table_width(columns, widths));
+    widths.worktree = widths
+        .worktree
+        .saturating_add(spare)
+        .min(full_worktree.max(widths.worktree));
+    fit
+}
+
+const FIRST_LINE: [TableColumn; 4] = [
+    TableColumn::Number,
+    TableColumn::Status,
+    TableColumn::Worktree,
+    TableColumn::Time,
+];
+
+const SECOND_LINE: [TableColumn; 5] = [
+    TableColumn::Role,
+    TableColumn::Model,
+    TableColumn::Origin,
+    TableColumn::Project,
+    TableColumn::Pr,
+];
+
+fn fit_two_line_columns(
+    columns: &mut Vec<TableColumn>,
+    widths: &mut AgentColumnWidths,
+    table_width: u16,
+) -> ColumnFit {
+    let hidden = columns
+        .iter()
+        .filter(|column| !FIRST_LINE.contains(column) && !SECOND_LINE.contains(column))
+        .count();
+    *columns = FIRST_LINE
+        .into_iter()
+        .filter(|column| columns.contains(column))
+        .collect();
+    if hidden > 0 {
+        widths.worktree = widths.worktree.max(MIN_WORKTREE_WIDTH);
+    }
+    let mut fit = fit_columns_to_width(columns, widths, table_width);
+    fit.two_lines = true;
+    fit.hidden += hidden;
+    fit
+}
+
+fn second_line(
+    row: &AgentRowData,
+    configured: &[TableColumn],
+    palette: &ThemePalette,
+) -> Line<'static> {
+    let dimmed = Style::default().fg(palette.dimmed);
+    let model_style = if row.model_guess {
+        dimmed
+    } else {
+        Style::default().fg(palette.text)
+    };
+    let origin = if row.origin_is_foreman { "fm" } else { "me" };
+    let fields = SECOND_LINE
+        .into_iter()
+        .filter(|column| configured.contains(column))
+        .filter_map(|column| match column {
+            TableColumn::Role => row
+                .role
+                .as_deref()
+                .map(|role| Span::styled(short_role(role), dimmed)),
+            TableColumn::Model => row
+                .model
+                .clone()
+                .map(|model| Span::styled(model, model_style)),
+            TableColumn::Origin => Some(Span::styled(origin, dimmed)),
+            TableColumn::Project => Some(Span::styled(row.project.clone(), dimmed)),
+            TableColumn::Pr => row
+                .pr_number
+                .map(|number| Span::styled(format!("PR #{number}"), dimmed)),
+            _ => None,
+        });
+    let mut line = Line::default();
+    for field in fields {
+        if !line.spans.is_empty() {
+            line.push_span(Span::styled(" · ", dimmed));
+        }
+        line.push_span(field);
+    }
+    line
+}
+
+fn shorten_to_fit(
+    columns: &[TableColumn],
+    widths: &mut AgentColumnWidths,
+    table_width: u16,
+) -> ColumnFit {
+    let mut fit = ColumnFit::default();
+    for shorten in SHORTENINGS {
+        if required_table_width(columns, widths) <= table_width {
+            break;
+        }
+        shorten(&mut fit, widths);
+    }
+    fit
+}
+
+fn hide_to_fit(
+    columns: &mut Vec<TableColumn>,
+    widths: &mut AgentColumnWidths,
+    table_width: u16,
+) -> usize {
+    let mut hidden = 0;
+    for column in HIDE_ORDER {
+        if required_table_width(columns, widths) <= table_width {
+            break;
+        }
+        if drop_column(columns, column) {
+            hidden += 1;
+            widths.worktree = widths.worktree.max(MIN_WORKTREE_WIDTH);
+        }
+    }
+    hidden
+}
+
+fn drop_column(columns: &mut Vec<TableColumn>, target: TableColumn) -> bool {
+    if let Some(pos) = columns.iter().position(|col| *col == target) {
+        columns.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+fn short_role(role: &str) -> String {
+    match role {
+        "developer" => "dev".to_string(),
+        "orchestrator" => "orch".to_string(),
+        "reviewer" => "rev".to_string(),
+        "planner" => "plan".to_string(),
+        "product-owner" => "po".to_string(),
+        "tech-lead" => "lead".to_string(),
+        other => truncate(other, MAX_SHORT_ROLE_WIDTH),
+    }
+}
+
+fn truncate_worktrees(row_data: &mut [AgentRowData], width: u16) {
+    for row in row_data {
+        let mark_width = mark_text(row.codemaxxing_mark).width();
+        let room = usize::from(width)
+            .saturating_sub(row.worktree_suffix.chars().count())
+            .saturating_sub(mark_width);
+        row.worktree_base = truncate(&row.worktree_base, room.max(1));
+    }
+}
+
+fn agent_cell(
+    column: TableColumn,
+    row: &AgentRowData,
+    palette: &ThemePalette,
+    fit: ColumnFit,
+) -> Cell<'static> {
+    match column {
+        TableColumn::Number => {
             Cell::from(row.jump_key.clone()).style(Style::default().fg(palette.keycap))
         }
-        AgentColumn::Project => Cell::from(row.project.clone()),
-        AgentColumn::Worktree => {
+        TableColumn::Project => Cell::from(row.project.clone()),
+        TableColumn::Worktree => {
             let worktree_style = format::make_row_style(row.is_current, row.is_main, palette);
-            // Worktree name with dimmed pane suffix
-            let worktree_line = if row.worktree_suffix.is_empty() {
-                Line::from(Span::styled(row.worktree_base.clone(), worktree_style))
-            } else {
-                Line::from(vec![
-                    Span::styled(row.worktree_base.clone(), worktree_style),
-                    Span::styled(
-                        row.worktree_suffix.clone(),
-                        Style::default().fg(palette.dimmed),
-                    ),
-                ])
-            };
-            Cell::from(worktree_line)
+            let dimmed = Style::default().fg(palette.dimmed);
+            let mut spans = vec![
+                Span::styled(row.worktree_base.clone(), worktree_style),
+                Span::styled(row.worktree_suffix.clone(), dimmed),
+            ];
+            spans.extend(row.codemaxxing_mark.map(|(text, on)| {
+                let style = if on {
+                    dimmed.fg(palette.warning)
+                } else {
+                    dimmed
+                };
+                Span::styled(text, style)
+            }));
+            Cell::from(Line::from(spans))
         }
-        AgentColumn::Machine => Cell::from(row.machine.clone()),
-        AgentColumn::Git => Cell::from(format::spans_to_line(row.git_spans.clone())),
-        AgentColumn::Pr => Cell::from(format::spans_to_line(
+        TableColumn::Origin => origin_cell(row, palette, fit),
+        TableColumn::Machine => Cell::from(row.machine.clone()),
+        TableColumn::Git if fit.short_checkout && row.main_checkout => {
+            Cell::from("main").style(Style::default().fg(palette.dimmed))
+        }
+        TableColumn::Git => Cell::from(format::spans_to_line(row.git_spans.clone())),
+        TableColumn::Pr => Cell::from(format::spans_to_line(
             row.pr_spans.clone().unwrap_or_default(),
         )),
-        AgentColumn::PrTitle => Cell::from(row.pr_title.clone()),
-        AgentColumn::PrIssues => Cell::from(row.pr_issues.clone()),
-        AgentColumn::Window => {
+        TableColumn::PrTitle => Cell::from(row.pr_title.clone()),
+        TableColumn::PrIssues => Cell::from(row.pr_issues.clone()),
+        TableColumn::Window => {
             Cell::from(row.window_index_label.clone()).style(Style::default().fg(palette.dimmed))
         }
-        AgentColumn::Label => Cell::from(row.label.clone()),
-        AgentColumn::Status => Cell::from(format::spans_to_line(row.status_spans.clone())),
-        AgentColumn::Time => Cell::from(row.duration_line.clone()),
-        AgentColumn::Title => Cell::from(row.title.clone()),
-        AgentColumn::Prompt => {
+        TableColumn::Role => match row.role.as_deref() {
+            Some(role) if fit.short_role => Cell::from(short_role(role)),
+            Some(role) => Cell::from(role.to_string()),
+            None => Cell::from("-").style(Style::default().fg(palette.dimmed)),
+        },
+        TableColumn::Model => match row.model.as_deref() {
+            Some(model) if row.model_guess => {
+                Cell::from(model.to_string()).style(Style::default().fg(palette.dimmed))
+            }
+            Some(model) => Cell::from(model.to_string()),
+            None => Cell::from("-").style(Style::default().fg(palette.dimmed)),
+        },
+        TableColumn::Status => Cell::from(format::spans_to_line(row.status_spans.clone())),
+        TableColumn::Time => Cell::from(time_line(row, palette, fit)),
+        TableColumn::Title => Cell::from(row.title.clone()),
+        TableColumn::Prompt => {
             Cell::from(row.prompt.clone()).style(Style::default().fg(palette.dimmed))
         }
     }
+}
+
+fn origin_cell(row: &AgentRowData, palette: &ThemePalette, fit: ColumnFit) -> Cell<'static> {
+    let dimmed = Style::default().fg(palette.dimmed);
+    if !row.origin_is_foreman {
+        let label = if fit.short_origin { "me" } else { "manual" };
+        return Cell::from(label).style(dimmed);
+    }
+    if fit.short_origin {
+        return Cell::from("fm");
+    }
+    let Some(repo) = row.origin_repo.as_deref().filter(|repo| !repo.is_empty()) else {
+        return Cell::from("foreman");
+    };
+    Cell::from(Line::from(vec![
+        Span::raw("foreman"),
+        Span::styled(format!(" · {repo}"), dimmed),
+    ]))
+}
+
+fn time_line(row: &AgentRowData, palette: &ThemePalette, fit: ColumnFit) -> Line<'static> {
+    let Some(secs) = row.elapsed.filter(|_| fit.short_time) else {
+        return row.duration_line.clone();
+    };
+    Line::styled(
+        crate::util::format_compact_age(secs),
+        format::elapsed_time_style(Some(secs), palette),
+    )
+}
+
+fn clean_pane_title(raw: Option<&str>) -> String {
+    raw.filter(|t| !crate::agent_display::is_injected_pane_title(t, &[]))
+        .map(|t| {
+            let t = strip_oc_title_prefix(t);
+            t.strip_prefix("... ").unwrap_or(t).to_string()
+        })
+        .unwrap_or_default()
 }
 
 fn title_or_detail(title: String, agent: &AgentPane) -> String {
@@ -483,29 +859,32 @@ fn title_or_detail(title: String, agent: &AgentPane) -> String {
     }
 }
 
-/// Status column width: icons for live agents, a word for recoverable ones.
 const STATUS_WIDTH: u16 = 8;
 const RECOVERABLE_STATUS_WIDTH: u16 = 9;
 
-/// Longest label the agents table shows before cutting it with an ellipsis.
-const MAX_LABEL_WIDTH: usize = 32;
+const MAX_ROLE_WIDTH: usize = 16;
+const MAX_MODEL_WIDTH: usize = 24;
+const MAX_ORIGIN_REPO_WIDTH: usize = 18;
 
-/// Width of the highlight symbol the agents table reserves before its columns.
 const HIGHLIGHT_SYMBOL_WIDTH: u16 = 2;
+const NUMBER_WIDTH: u16 = 2;
 
-/// Cut prompts to the width their column receives. Prompts are long, and the
-/// table clips cell text without marking the cut.
+const TIME_WIDTH: u16 = 10;
+const SHORT_TIME_WIDTH: u16 = 4;
+const MIN_FILL_WIDTH: u16 = 12;
+const MAX_SHORT_ROLE_WIDTH: usize = 6;
+const SHORT_ORIGIN_WIDTH: u16 = 6;
+const MIN_WORKTREE_WIDTH: u16 = 18;
+
 fn truncate_prompts(
     row_data: &mut [AgentRowData],
-    columns: &[AgentColumn],
+    columns: &[TableColumn],
     widths: &AgentColumnWidths,
     table_width: u16,
 ) {
-    let Some(index) = columns.iter().position(|c| *c == AgentColumn::Prompt) else {
+    let Some(index) = columns.iter().position(|c| *c == TableColumn::Prompt) else {
         return;
     };
-    // Mirror the table's own column layout: a selection gutter, then the
-    // constraints laid out from the start with one cell of spacing.
     let column_area = Rect::new(0, 0, table_width.saturating_sub(HIGHLIGHT_SYMBOL_WIDTH), 1);
     let width = Layout::horizontal(agent_column_constraints(columns, widths))
         .flex(Flex::Start)
@@ -517,9 +896,8 @@ fn truncate_prompts(
     }
 }
 
-/// Width constraints of the configured agent columns, in order.
 fn agent_column_constraints(
-    columns: &[AgentColumn],
+    columns: &[TableColumn],
     widths: &AgentColumnWidths,
 ) -> Vec<Constraint> {
     let last_column = columns.len().saturating_sub(1);
@@ -527,74 +905,76 @@ fn agent_column_constraints(
         .iter()
         .enumerate()
         .map(|(index, column)| match column {
-            AgentColumn::Number => Constraint::Length(2), // jump key
-            AgentColumn::Project => Constraint::Length(widths.project), // auto-sized
-            AgentColumn::Worktree => Constraint::Length(widths.worktree), // auto-sized
-            AgentColumn::Machine => Constraint::Length(widths.machine), // auto-sized
-            AgentColumn::Git => Constraint::Length(widths.git), // auto-sized
-            AgentColumn::Pr => Constraint::Length(widths.pr), // auto-sized
-            AgentColumn::PrTitle if index == last_column => Constraint::Fill(1),
-            AgentColumn::PrTitle => Constraint::Length(widths.pr_title),
-            AgentColumn::PrIssues if index == last_column => Constraint::Fill(1),
-            AgentColumn::PrIssues => Constraint::Length(widths.pr_issues),
-            AgentColumn::Window => Constraint::Length(4), // window index
-            AgentColumn::Label => Constraint::Length(widths.label), // auto-sized
-            AgentColumn::Status => Constraint::Length(widths.status),
-            AgentColumn::Time => Constraint::Length(10), // HH:MM:SS + padding
-            // A Fill column absorbs slack at its own position, which would
-            // strand every column after it against the right edge. Only the
-            // trailing title takes the remaining width; elsewhere it sizes to
-            // its content like any other column, leaving the slack at the end.
-            AgentColumn::Title if index == last_column => Constraint::Fill(1),
-            AgentColumn::Title => Constraint::Length(widths.title),
-            AgentColumn::Prompt if index == last_column => Constraint::Fill(1),
-            AgentColumn::Prompt => Constraint::Length(widths.prompt),
+            TableColumn::Number => Constraint::Length(NUMBER_WIDTH),
+            TableColumn::Project => Constraint::Length(widths.project),
+            TableColumn::Worktree => Constraint::Length(widths.worktree),
+            TableColumn::Origin => Constraint::Length(widths.origin),
+            TableColumn::Machine => Constraint::Length(widths.machine),
+            TableColumn::Git => Constraint::Length(widths.git),
+            TableColumn::Pr => Constraint::Length(widths.pr),
+            TableColumn::PrTitle if index == last_column => Constraint::Fill(1),
+            TableColumn::PrTitle => Constraint::Length(widths.pr_title),
+            TableColumn::PrIssues if index == last_column => Constraint::Fill(1),
+            TableColumn::PrIssues => Constraint::Length(widths.pr_issues),
+            TableColumn::Window => Constraint::Length(4),
+            TableColumn::Role => Constraint::Length(widths.role),
+            TableColumn::Model => Constraint::Length(widths.model),
+            TableColumn::Status => Constraint::Length(widths.status),
+            TableColumn::Time => Constraint::Length(widths.time),
+            TableColumn::Title if index == last_column => Constraint::Fill(1),
+            TableColumn::Title => Constraint::Length(widths.title),
+            TableColumn::Prompt if index == last_column => Constraint::Fill(1),
+            TableColumn::Prompt => Constraint::Length(widths.prompt),
         })
         .collect()
 }
 
-/// Assemble the agents table. Header cells, row cells and width constraints are
-/// all derived from `columns`, so a reordered config can never desynchronise
-/// them.
 fn build_agent_table(
-    columns: &[AgentColumn],
+    columns: &[TableColumn],
     row_data: Vec<AgentRowData>,
     widths: AgentColumnWidths,
     header_state: format::ResourceHeaderState<'_>,
     headings: &[(usize, grouping::Heading)],
+    fit: ColumnFit,
 ) -> Table<'static> {
     let palette = header_state.palette;
 
+    let worktree_header = match fit.hidden {
+        0 => "Worktree".to_string(),
+        hidden => format!("Worktree +{hidden} hidden"),
+    };
     let header_cells: Vec<format::ResourceHeaderCell> = columns
         .iter()
         .map(|column| match column {
-            AgentColumn::Number => format::ResourceHeaderCell::Plain("#"),
-            AgentColumn::Project => format::ResourceHeaderCell::Plain("Project"),
-            AgentColumn::Worktree => format::ResourceHeaderCell::Plain("Worktree"),
-            AgentColumn::Machine => format::ResourceHeaderCell::Plain("Machine"),
-            AgentColumn::Git => format::ResourceHeaderCell::Git,
-            AgentColumn::Pr => format::ResourceHeaderCell::Pr,
-            AgentColumn::PrTitle => format::ResourceHeaderCell::Plain("PR Title"),
-            AgentColumn::PrIssues => format::ResourceHeaderCell::Plain("PR Issues"),
-            AgentColumn::Window => format::ResourceHeaderCell::Plain("Win"),
-            AgentColumn::Label => format::ResourceHeaderCell::Plain("Label"),
-            AgentColumn::Status => format::ResourceHeaderCell::Plain("Status"),
-            AgentColumn::Time => format::ResourceHeaderCell::Plain("Time"),
-            AgentColumn::Title => format::ResourceHeaderCell::Plain("Title"),
-            AgentColumn::Prompt => format::ResourceHeaderCell::Plain("Prompt"),
+            TableColumn::Number => format::ResourceHeaderCell::Plain("#"),
+            TableColumn::Project => format::ResourceHeaderCell::Plain("Project"),
+            TableColumn::Worktree => format::ResourceHeaderCell::Text(worktree_header.clone()),
+            TableColumn::Origin => format::ResourceHeaderCell::Plain("Origin"),
+            TableColumn::Machine => format::ResourceHeaderCell::Plain("Machine"),
+            TableColumn::Git => format::ResourceHeaderCell::Git,
+            TableColumn::Pr => format::ResourceHeaderCell::Pr,
+            TableColumn::PrTitle => format::ResourceHeaderCell::Plain("PR Title"),
+            TableColumn::PrIssues => format::ResourceHeaderCell::Plain("PR Issues"),
+            TableColumn::Window => format::ResourceHeaderCell::Plain("Win"),
+            TableColumn::Role => format::ResourceHeaderCell::Plain("Role"),
+            TableColumn::Model => format::ResourceHeaderCell::Plain("Model"),
+            TableColumn::Status => format::ResourceHeaderCell::Plain("Status"),
+            TableColumn::Time => format::ResourceHeaderCell::Plain("Time"),
+            TableColumn::Title => format::ResourceHeaderCell::Plain("Title"),
+            TableColumn::Prompt => format::ResourceHeaderCell::Plain("Prompt"),
         })
         .collect();
 
+    let row_height = if fit.two_lines { 2 } else { 1 };
     let mut rows: Vec<Row> = row_data
         .into_iter()
         .map(|row_data| {
             let cells: Vec<Cell> = columns
                 .iter()
-                .map(|column| agent_cell(*column, &row_data, palette))
+                .map(|column| agent_cell(*column, &row_data, palette, fit))
                 .collect();
 
-            let row = Row::new(cells);
-            // Subtle background for the active worktree row
+            let row = Row::new(cells).height(row_height);
             if row_data.is_current {
                 row.style(Style::default().bg(palette.current_row_bg))
             } else {
@@ -609,10 +989,8 @@ fn build_agent_table(
 
     let constraints = agent_column_constraints(columns, &widths);
 
-    let highlight_symbol = Text::from(Line::from(Span::styled(
-        "▌ ",
-        Style::default().fg(palette.info),
-    )));
+    let marker = Line::from(Span::styled("▌ ", Style::default().fg(palette.info)));
+    let highlight_symbol = Text::from(vec![marker; row_height.into()]);
     let row_highlight_style = Style::default().bg(palette.highlight_row_bg);
 
     Table::new(rows, constraints)
@@ -620,6 +998,41 @@ fn build_agent_table(
         .block(Block::default())
         .row_highlight_style(row_highlight_style)
         .highlight_symbol(highlight_symbol)
+}
+
+pub(super) fn is_orchestrator_row(app: &App, agent: &AgentPane) -> bool {
+    app.layout.headers.contains(&agent.pane_id) || app.is_orchestrator_pane(&agent.pane_id)
+}
+
+pub(super) fn agent_title(agent: &AgentPane, now: u64) -> String {
+    let title = clean_pane_title(agent.pane_title.as_deref());
+    let title = agent
+        .remote
+        .as_ref()
+        .and_then(|remote| crate::remote::agents::row_title(remote, now, Some(&title)))
+        .unwrap_or(title);
+    title_or_detail(title, agent)
+}
+
+pub(super) fn agent_git_spans(
+    app: &App,
+    agent: &AgentPane,
+    main_checkout: bool,
+) -> Vec<(String, Style)> {
+    if main_checkout {
+        return vec![(
+            "main checkout".to_string(),
+            Style::default().fg(app.palette.dimmed),
+        )];
+    }
+    match &agent.remote {
+        Some(remote) if remote.git.is_none() => Vec::new(),
+        Some(remote) => format_git_status(remote.git.as_ref(), app.spinner_frame, &app.palette),
+        None => {
+            let git_status = app.git_statuses.get(&agent.path);
+            format_git_status(git_status, app.spinner_frame, &app.palette)
+        }
+    }
 }
 
 fn recoverable_row(
@@ -637,16 +1050,16 @@ fn recoverable_row(
     } else {
         ("↺ crashed", app.palette.warning)
     };
-    let title = [
-        Some(&candidate.agent_display),
-        candidate.pane_title.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|part| !part.is_empty())
-    .map(String::as_str)
-    .collect::<Vec<_>>()
-    .join(" · ");
+    let filtered_pane_title = candidate
+        .pane_title
+        .as_deref()
+        .filter(|t| !crate::agent_display::is_injected_pane_title(t, &[]));
+    let title = [Some(candidate.agent_display.as_str()), filtered_pane_title]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
     AgentRowData {
         jump_key: if row < 9 {
             format!("{}", row + 1)
@@ -657,6 +1070,10 @@ fn recoverable_row(
         worktree_display: candidate.handle.clone(),
         worktree_base: truncate(&candidate.handle, 25),
         worktree_suffix: String::new(),
+        codemaxxing_mark: None,
+        origin_is_foreman: false,
+        origin_repo: None,
+        main_checkout: false,
         is_main: false,
         is_current: false,
         machine: match &candidate.target {
@@ -665,11 +1082,15 @@ fn recoverable_row(
         },
         git_spans: Vec::new(),
         pr_spans: None,
+        pr_number: None,
         pr_title: String::new(),
         pr_issues: String::new(),
         window_index_label: String::new(),
-        label: String::new(),
+        role: None,
+        model: None,
+        model_guess: false,
         status_spans: vec![(status.0.to_string(), Style::default().fg(status.1))],
+        elapsed,
         duration_line: format::elapsed_time_line(duration, elapsed, &app.palette),
         title,
         prompt: String::new(),
@@ -677,41 +1098,33 @@ fn recoverable_row(
 }
 
 fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
-    // Show the GitHub column when at least one agent has a PR or checks.
     let show_pr_column = app.has_any_github_status();
     let show_check_counts = app.config.dashboard.show_check_counts();
-    // Show the machine column when at least one listed agent is remote.
     let show_machine_column = app.agents.iter().any(|agent| agent.remote.is_some());
-    let show_label_column = app.agents.iter().any(|agent| agent.label.is_some());
-    let columns = visible_columns(
+    let mut columns = expand_columns(
         &app.config.dashboard.agent_columns(),
         show_pr_column,
         show_machine_column,
-        show_label_column,
     );
 
-    // Group agents by (session, window_name) to detect multi-pane windows
     let mut window_groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
     for (idx, agent) in app.agents.iter().enumerate() {
         let key = (agent.session.clone(), agent.window_name.clone());
         window_groups.entry(key).or_default().push(idx);
     }
 
-    // Build a set of windows with multiple panes
     let multi_pane_windows: HashSet<(String, String)> = window_groups
         .iter()
         .filter(|(_, indices)| indices.len() > 1)
         .map(|(key, _)| key.clone())
         .collect();
 
-    // Track position within each window group for pane numbering
     let mut window_positions: BTreeMap<(String, String), usize> = BTreeMap::new();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
 
-    // Pre-compute row data to calculate max widths
     let mut row_data: Vec<_> = app
         .agents
         .iter()
@@ -735,58 +1148,45 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             };
 
             let project_name = App::extract_project_name(agent);
-            let project = if app.is_project_codemaxxing(&agent.path) {
+            let project_codemaxxing = app.is_project_codemaxxing(&agent.path);
+            let project = if project_codemaxxing {
                 format!("{project_name} ⚡")
             } else {
                 project_name
             };
-            let (worktree_name, is_main) = app.extract_worktree_name(agent);
-            // An orchestrator row is named after its window, its agents sit below it.
-            let (worktree_name, is_main) = if app.layout.headers.contains(&agent.pane_id) {
-                let name = if app.is_orchestrator_codemaxxing(&agent.pane_id) {
-                    format!("{} ⚡", agent.window_name)
-                } else {
-                    agent.window_name.clone()
-                };
-                (name, false)
+            let (worktree_name, raw_is_main) = app.extract_worktree_name(agent);
+            let is_orch = is_orchestrator_row(app, agent);
+            let is_main_checkout = app.is_main_checkout(&agent.path) || raw_is_main;
+            let is_header = app.layout.headers.contains(&agent.pane_id);
+            let codemaxxing_mark = is_header
+                .then(|| app.is_orchestrator_codemaxxing(&agent.pane_id))
+                .and_then(|own| orchestrator_mark(own, project_codemaxxing));
+            let (worktree_name, is_main) = if is_header {
+                (agent.window_name.clone(), false)
             } else if app.layout.members.contains(&agent.pane_id) {
-                (format!("└ {worktree_name}"), is_main)
+                (format!("└ {worktree_name}"), raw_is_main)
             } else {
-                (worktree_name, is_main)
+                (worktree_name, raw_is_main)
             };
-            // Check if this agent corresponds to the current working directory.
-            // Try canonicalized comparison first (handles symlinks), fall back to direct comparison.
             let is_current = app.current_worktree.as_ref().is_some_and(|cwd| {
-                // Try canonical comparison first (resolves symlinks like /var -> /private/var on macOS)
                 if let (Ok(cwd_canonical), Ok(agent_canonical)) =
                     (cwd.canonicalize(), agent.path.canonicalize())
                 {
                     cwd_canonical == agent_canonical
                 } else {
-                    // Fall back to direct comparison
                     agent.path == *cwd
                 }
             });
-            let worktree_display = format!("{}{}", worktree_name, pane_suffix);
+            let mark = mark_text(codemaxxing_mark);
+            let worktree_display = format!("{worktree_name}{pane_suffix}{mark}");
             let worktree_base = truncate(
                 &worktree_name,
-                25usize.saturating_sub(pane_suffix.chars().count()),
+                25usize
+                    .saturating_sub(pane_suffix.chars().count())
+                    .saturating_sub(mark.width()),
             );
             let worktree_suffix = pane_suffix;
-            let title = agent
-                .pane_title
-                .as_ref()
-                .map(|t| {
-                    let t = strip_oc_title_prefix(t);
-                    t.strip_prefix("... ").unwrap_or(t).to_string()
-                })
-                .unwrap_or_default();
-            let title = agent
-                .remote
-                .as_ref()
-                .and_then(|remote| crate::remote::agents::row_title(remote, now, Some(&title)))
-                .unwrap_or(title);
-            let title = title_or_detail(title, agent);
+            let title = agent_title(agent, now);
             let mut status_spans = app.get_status_display(agent);
             if agent.codemaxxing {
                 status_spans.push((
@@ -800,24 +1200,13 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 .unwrap_or_else(|| "-".to_string());
             let duration_line = format::elapsed_time_line(duration, elapsed, &app.palette);
 
-            // Get git status for this worktree (may be None if not yet fetched).
-            // A remote worktree's comes from the node with its agents.
-            let git_spans = match &agent.remote {
-                Some(remote) if remote.git.is_none() => Vec::new(),
-                Some(remote) => {
-                    format_git_status(remote.git.as_ref(), app.spinner_frame, &app.palette)
-                }
-                None => {
-                    let git_status = app.git_statuses.get(&agent.path);
-                    format_git_status(git_status, app.spinner_frame, &app.palette)
-                }
-            };
+            let main_checkout = is_orch && is_main_checkout;
+            let git_spans = agent_git_spans(app, agent, main_checkout);
 
             let pr = app.get_pr_for_agent(agent);
             let pr_title = pr.map(|pr| pr.title.clone()).unwrap_or_default();
             let pr_issues = format::format_pr_issues(pr);
 
-            // Get PR status for this agent (only if column is shown)
             let pr_spans = if show_pr_column {
                 let checks = app.get_checks_for_agent(agent);
                 Some(format_pr_status(
@@ -831,12 +1220,29 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 None
             };
 
+            let row_meta = app.row_meta.get(&agent.pane_id);
+            let origin_is_foreman = row_meta.is_some_and(|meta| meta.origin.is_foreman());
+            let origin_repo = row_meta
+                .and_then(|meta| meta.origin.repo())
+                .map(|repo| truncate(repo, MAX_ORIGIN_REPO_WIDTH));
+            let role = row_meta
+                .and_then(|meta| meta.role.as_deref())
+                .map(|r| truncate(r, MAX_ROLE_WIDTH));
+            let model_label = app.model_label(agent);
+            let model_guess = model_label.as_ref().is_some_and(|label| label.guess);
+            let model = model_label
+                .map(|label| crate::util::truncate_with_ellipsis(&label.name, MAX_MODEL_WIDTH));
+
             AgentRowData {
                 jump_key,
                 project,
                 worktree_display,
                 worktree_base,
                 worktree_suffix,
+                codemaxxing_mark,
+                origin_is_foreman,
+                origin_repo,
+                main_checkout,
                 is_main,
                 is_current,
                 machine: agent.remote.as_ref().map_or_else(
@@ -845,14 +1251,18 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 ),
                 git_spans,
                 pr_spans,
+                pr_number: pr.map(|pr| pr.number),
                 pr_title,
                 pr_issues,
                 window_index_label: agent
                     .window_index
                     .map(|index| index.to_string())
                     .unwrap_or_default(),
-                label: truncate(agent.label.as_deref().unwrap_or_default(), MAX_LABEL_WIDTH),
+                role,
+                model,
+                model_guess,
                 status_spans,
+                elapsed,
                 duration_line,
                 title,
                 prompt: agent.prompt.clone().unwrap_or_default(),
@@ -868,12 +1278,9 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             }),
     );
 
-    // Calculate max project name width (with padding, capped)
     let project_names: Vec<String> = row_data.iter().map(|r| r.project.clone()).collect();
     let max_project_width = format::calc_column_width(&project_names, 5, 20, 2);
 
-    // Calculate max worktree name width (with padding, capped)
-    // Use at least 8 to fit the "Worktree" header, at most 25 to keep layout compact
     let worktree_names: Vec<String> = row_data
         .iter()
         .map(|r| r.worktree_display.clone())
@@ -883,8 +1290,6 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     let machines: Vec<String> = row_data.iter().map(|r| r.machine.clone()).collect();
     let max_machine_width = format::calc_column_width(&machines, 7, 20, 1);
 
-    // Calculate max git status width (sum of all span character counts)
-    // Use chars().count() instead of len() because Nerd Font icons are multi-byte
     let max_git_width = row_data
         .iter()
         .map(|r| {
@@ -895,10 +1300,26 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         })
         .max()
         .unwrap_or(4)
-        .clamp(4, 30) // min 4, max 30 (increased for base branch)
-        + 1; // padding
+        .clamp(4, 30)
+        + 1;
 
-    // Calculate max PR status width (only if showing PR column)
+    let git_compact_width = row_data
+        .iter()
+        .map(|r| {
+            if r.main_checkout {
+                "main".len()
+            } else {
+                r.git_spans
+                    .iter()
+                    .map(|(text, _)| text.chars().count())
+                    .sum::<usize>()
+            }
+        })
+        .max()
+        .unwrap_or(4)
+        .clamp(4, 30)
+        + 1;
+
     let max_pr_width = row_data
         .iter()
         .filter_map(|r| r.pr_spans.as_ref())
@@ -910,7 +1331,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         })
         .max()
         .unwrap_or(4)
-        .clamp(4, 20) // Accommodate check icons + counts + inline timer
+        .clamp(4, 20)
         + 1;
 
     let pr_titles: Vec<String> = row_data.iter().map(|r| r.pr_title.clone()).collect();
@@ -918,24 +1339,52 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     let pr_issues: Vec<String> = row_data.iter().map(|r| r.pr_issues.clone()).collect();
     let max_pr_issues_width = format::calc_column_width(&pr_issues, 9, 40, 1);
 
-    // Title width, used when the title is not the trailing column and so has to
-    // size to its content. Capped to leave room for the columns after it.
+    let origin_labels: Vec<String> = row_data
+        .iter()
+        .map(|r| {
+            if r.origin_is_foreman {
+                match r.origin_repo.as_deref() {
+                    Some(repo) if !repo.is_empty() => format!("foreman · {repo}"),
+                    _ => "foreman".to_string(),
+                }
+            } else {
+                "manual".to_string()
+            }
+        })
+        .collect();
+    let max_origin_width = format::calc_column_width(&origin_labels, 6, 28, 1);
     let titles: Vec<String> = row_data.iter().map(|r| r.title.clone()).collect();
     let max_title_width = format::calc_column_width(&titles, 5, 60, 1);
-    let labels: Vec<String> = row_data.iter().map(|r| r.label.clone()).collect();
-    let max_label_width = format::calc_column_width(&labels, 5, MAX_LABEL_WIDTH, 1);
+    let roles: Vec<String> = row_data
+        .iter()
+        .map(|r| r.role.clone().unwrap_or_else(|| "-".to_string()))
+        .collect();
+    let max_role_width = format::calc_column_width(&roles, 4, MAX_ROLE_WIDTH, 1);
+    let short_roles: Vec<String> = roles.iter().map(|role| short_role(role)).collect();
+    let short_role_width = format::calc_column_width(&short_roles, 4, MAX_SHORT_ROLE_WIDTH, 1);
+    let models: Vec<String> = row_data
+        .iter()
+        .map(|r| r.model.clone().unwrap_or_else(|| "-".to_string()))
+        .collect();
+    let max_model_width = format::calc_column_width(&models, 5, MAX_MODEL_WIDTH, 1);
     let prompts: Vec<String> = row_data.iter().map(|r| r.prompt.clone()).collect();
     let max_prompt_width = format::calc_column_width(&prompts, 6, 60, 1);
 
-    let widths = AgentColumnWidths {
+    let mut widths = AgentColumnWidths {
         project: max_project_width,
         worktree: max_worktree_width,
+        origin: max_origin_width,
+        origin_compact: SHORT_ORIGIN_WIDTH.min(max_origin_width),
         machine: max_machine_width,
         git: max_git_width as u16,
+        git_compact: git_compact_width as u16,
         pr: max_pr_width as u16,
         pr_title: max_pr_title_width,
         pr_issues: max_pr_issues_width,
-        label: max_label_width,
+        role: max_role_width,
+        role_compact: short_role_width.min(max_role_width),
+        model: max_model_width,
+        time: TIME_WIDTH,
         title: max_title_width,
         prompt: max_prompt_width,
         status: if app.recoverable.is_empty() {
@@ -944,6 +1393,18 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             RECOVERABLE_STATUS_WIDTH
         },
     };
+    let row_height = agent_row_height(area.width);
+    let mut second_lines = Vec::new();
+    let fit = if row_height == 1 {
+        fit_columns_to_width(&mut columns, &mut widths, area.width)
+    } else {
+        second_lines = row_data
+            .iter()
+            .map(|row| second_line(row, &columns, &app.palette))
+            .collect();
+        fit_two_line_columns(&mut columns, &mut widths, area.width)
+    };
+    truncate_worktrees(&mut row_data, widths.worktree);
     truncate_prompts(&mut row_data, &columns, &widths, area.width);
 
     let table = build_agent_table(
@@ -959,6 +1420,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             pr_fetching: app.is_pr_fetching(),
         },
         &app.layout.headings,
+        fit,
     );
 
     let selected = app
@@ -966,7 +1428,6 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         .selected()
         .map(|agent| app.layout.display_index(agent));
     let mut offset = app.table_state.offset();
-    // Scrolling up to the first agent of a group brings its heading with it.
     if let Some(row) = selected
         && row > 0
         && offset >= row
@@ -982,29 +1443,77 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         .with_selected(selected);
     f.render_stateful_widget(table, area, &mut view);
     *app.table_state.offset_mut() = view.offset();
-    render_group_headings(f, app, area, view.offset());
+    let heading_rows = app.layout.heading_rows();
+    let lines = RowLines {
+        offset: view.offset(),
+        row_height,
+        headings: &heading_rows,
+    };
+    render_group_headings(f, app, area, &lines);
+    let indent = if columns.contains(&TableColumn::Number) {
+        HIGHLIGHT_SYMBOL_WIDTH + NUMBER_WIDTH + 1
+    } else {
+        HIGHLIGHT_SYMBOL_WIDTH
+    };
+    render_second_lines(f, app, area, &lines, indent, second_lines);
 }
 
-/// Draw each group heading over the blank row reserved for it, so its text is
-/// not cut to one column's width.
-fn render_group_headings(f: &mut Frame, app: &App, area: Rect, offset: usize) {
-    for (position, (before, heading)) in app.layout.headings.iter().enumerate() {
-        let Some(line) = (before + position).checked_sub(offset) else {
+fn render_second_lines(
+    f: &mut Frame,
+    app: &App,
+    area: Rect,
+    lines: &RowLines,
+    indent: u16,
+    second_lines: Vec<Line<'static>>,
+) {
+    for (agent, second_line) in second_lines.into_iter().enumerate() {
+        let below = lines.line_of(app.layout.display_index(agent));
+        let Some(row) = below.and_then(|top| table_line(area, top + 1, indent)) else {
             continue;
         };
-        let y = usize::from(area.y + TABLE_HEADER_HEIGHT) + line;
-        if y >= usize::from(area.bottom()) {
+        let clipped = clip_line(second_line, usize::from(row.width));
+        f.render_widget(Paragraph::new(clipped), row);
+    }
+}
+
+fn clip_line(line: Line<'static>, width: usize) -> Line<'static> {
+    if line.width() <= width {
+        return line;
+    }
+    let mut room = width.max(1);
+    let mut clipped = Line::default();
+    for span in line.spans {
+        let length = span.content.chars().count();
+        if length >= room {
+            let cut = format::truncate(&format!("{}…", span.content), room);
+            clipped.push_span(Span::styled(cut, span.style));
             break;
         }
-        let row = Rect {
-            x: area.x + 2,
-            y: y as u16,
-            width: area.width.saturating_sub(2),
-            height: 1,
+        room -= length;
+        clipped.push_span(span);
+    }
+    clipped
+}
+
+fn render_group_headings(f: &mut Frame, app: &App, area: Rect, lines: &RowLines) {
+    for (display, (_, heading)) in lines.headings.iter().zip(&app.layout.headings) {
+        let line = lines.line_of(*display);
+        let Some(row) = line.and_then(|line| table_line(area, line, HIGHLIGHT_SYMBOL_WIDTH)) else {
+            continue;
         };
         let style = Style::default().fg(app.palette.dimmed);
         f.render_widget(Paragraph::new(heading.text()).style(style), row);
     }
+}
+
+fn table_line(area: Rect, line: usize, indent: u16) -> Option<Rect> {
+    let y = usize::from(area.y + TABLE_HEADER_HEIGHT) + line;
+    (y < usize::from(area.bottom())).then(|| Rect {
+        x: area.x + indent,
+        y: y as u16,
+        width: area.width.saturating_sub(indent),
+        height: 1,
+    })
 }
 
 fn recoverable_preview(app: &App, candidate: &ResurrectCandidate) -> Text<'static> {
@@ -1013,7 +1522,11 @@ fn recoverable_preview(app: &App, candidate: &ResurrectCandidate) -> Text<'stati
         agent => agent,
     };
     let mut lines = vec![Line::from(format!("Agent: {agent}"))];
-    if let Some(title) = &candidate.pane_title {
+    if let Some(title) = candidate
+        .pane_title
+        .as_deref()
+        .filter(|t| !crate::agent_display::is_injected_pane_title(t, &[]))
+    {
         lines.push(Line::from(format!("Last title: {title}")));
     }
     if let Some(error) = app.resurrect_errors.get(&candidate.key) {
@@ -1031,7 +1544,7 @@ fn recoverable_preview(app: &App, candidate: &ResurrectCandidate) -> Text<'stati
 }
 
 fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
-    // Get info about the selected agent for the title
+    let area = render_details(f, app, area);
     let selected_agent = app
         .table_state
         .selected()
@@ -1089,7 +1602,6 @@ fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
         .title_style(title_style)
         .border_style(border_style);
 
-    // Add right-aligned PR check detail to the preview border
     if let Some(agent) = selected_agent
         && let Some(pr) = app.get_pr_for_agent(agent)
     {
@@ -1102,22 +1614,16 @@ fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
         }
     }
 
-    // Calculate the inner area to determine scroll offset
     let inner_area = block.inner(area);
 
-    // Update preview height for scroll calculations
     app.preview_height = inner_area.height;
 
-    // Get preview content or show placeholder
     let text = match (&app.preview, selected_agent) {
         (Some(preview), Some(_)) => {
             let trimmed = preview.trim_end();
             if trimmed.is_empty() {
                 Text::raw("(empty output)")
             } else {
-                // Parse ANSI escape sequences to get colored text
-                // Fallback: strip ANSI escapes to prevent raw control
-                // sequences from corrupting the terminal display
                 trimmed
                     .into_text()
                     .unwrap_or_else(|_| Text::raw(super::super::ansi::strip_ansi_escapes(trimmed)))
@@ -1130,11 +1636,9 @@ fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
         ),
     };
 
-    // Update line count for scroll calculations
     app.preview_line_count = render_preview_text(f, area, block, text, &mut app.preview_scroll);
 }
 
-/// Draws the preview text and returns its number of rows.
 fn render_preview_text(
     f: &mut Frame,
     area: Rect,
@@ -1148,12 +1652,9 @@ fn render_preview_text(
         .iter()
         .flat_map(|line| wrap_line(line, inner.width.into()))
         .collect();
-    // Scroll offsets are u16: keep the newest rows
     rows.drain(..rows.len().saturating_sub(u16::MAX.into()));
     let line_count = rows.len() as u16;
 
-    // Use manual scroll if set, otherwise auto-scroll to bottom. A position at
-    // or past the last page means following the output again.
     let max_scroll = line_count.saturating_sub(inner.height);
     *manual_scroll = manual_scroll.filter(|&scroll| scroll < max_scroll);
     let scroll_offset = manual_scroll.unwrap_or(max_scroll);
@@ -1164,8 +1665,7 @@ fn render_preview_text(
     line_count
 }
 
-/// Fits a captured row into `width` columns while keeping the agent's layout.
-fn wrap_line(line: &Line, width: usize) -> Vec<Line<'static>> {
+pub(super) fn wrap_line(line: &Line, width: usize) -> Vec<Line<'static>> {
     let mut cells: Vec<StyledGrapheme> = line.styled_graphemes(Style::default()).collect();
     let content = cells
         .iter()
@@ -1189,7 +1689,6 @@ fn columns(cells: &[StyledGrapheme]) -> usize {
     cells.iter().map(|cell| cell.symbol.width()).sum()
 }
 
-/// Number of leading cells that fit in `width` columns.
 fn fitting(cells: &[StyledGrapheme], width: usize) -> usize {
     cells
         .iter()
@@ -1201,7 +1700,6 @@ fn fitting(cells: &[StyledGrapheme], width: usize) -> usize {
         .count()
 }
 
-/// Shortest run of `symbol` that is layout filler rather than text.
 fn filler_run(symbol: &str) -> Option<usize> {
     match symbol {
         " " => Some(4),
@@ -1210,7 +1708,6 @@ fn filler_run(symbol: &str) -> Option<usize> {
     }
 }
 
-/// Removes `overflow` columns from padding and rules, longest run first, all or nothing.
 fn shrink_runs(cells: &mut Vec<StyledGrapheme>, width: usize, overflow: usize) -> bool {
     let mut runs: Vec<Range<usize>> = cells
         .chunk_by(|a, b| a.symbol == b.symbol)
@@ -1242,12 +1739,10 @@ fn shrink_runs(cells: &mut Vec<StyledGrapheme>, width: usize, overflow: usize) -
     true
 }
 
-/// Longer leading padding than half the row only right-aligns the text.
 fn is_indentation(cells: &[StyledGrapheme], run: &Range<usize>, width: usize) -> bool {
     run.start == 0 && cells[run.start].symbol == " " && run.len() <= width / 2
 }
 
-/// Whether a cell is blank or part of a box or rule.
 fn is_drawing(cell: &StyledGrapheme) -> bool {
     cell.symbol == " "
         || cell
@@ -1255,14 +1750,12 @@ fn is_drawing(cell: &StyledGrapheme) -> bool {
             .starts_with(|c| ('\u{2500}'..='\u{259f}').contains(&c))
 }
 
-/// Cuts a row of pure box drawing to `width`, keeping its closing character.
 fn cut_drawing(cells: &[StyledGrapheme], width: usize) -> Line<'static> {
     let mut row = cells[..width.saturating_sub(1).min(cells.len())].to_vec();
     row.extend(cells.last().cloned());
     to_line(&row)
 }
 
-/// Wraps at word boundaries, indenting continuation rows like the first one.
 fn word_wrap(cells: &[StyledGrapheme], width: usize) -> Vec<Line<'static>> {
     let leading = cells.iter().take_while(|cell| cell.symbol == " ").count();
     let indent = &cells[..leading.min(width / 2)];
@@ -1282,7 +1775,6 @@ fn word_wrap(cells: &[StyledGrapheme], width: usize) -> Vec<Line<'static>> {
     .collect()
 }
 
-/// Ends a row at the last space that fits, or mid-word if one word is wider than the row.
 fn row_end(cells: &[StyledGrapheme], width: usize) -> usize {
     let fit = fitting(cells, width).max(1);
     if fit >= cells.len() {
@@ -1312,9 +1804,6 @@ fn to_line(cells: &[StyledGrapheme]) -> Line<'static> {
     line
 }
 
-// ── Footer rendering ────────────────────────────────────────────
-
-/// Filter mode footer
 fn render_footer_filter_mode<'a>(app: &'a App, filter_text: &'a str) -> Paragraph<'a> {
     Paragraph::new(Line::from(vec![
         Span::styled(
@@ -1337,7 +1826,6 @@ fn render_footer_filter<'a>(app: &'a App) -> Paragraph<'a> {
     render_footer_filter_mode(app, app.filter_text.as_str())
 }
 
-/// Input mode footer
 fn render_footer_input<'a>(app: &'a App) -> Paragraph<'a> {
     Paragraph::new(Line::from(vec![
         Span::styled(
@@ -1354,8 +1842,6 @@ fn render_footer_input<'a>(app: &'a App) -> Paragraph<'a> {
         Span::raw(" exit"),
     ]))
 }
-
-// ── Shared footer helpers ───────────────────────────────────────
 
 fn footer_cmd(k: &str, l: &str, dimmed: Style, bold_text: Style) -> Vec<Span<'static>> {
     vec![
@@ -1408,7 +1894,6 @@ fn render_right_help(f: &mut Frame, area: Rect, dimmed: Style, bold_text: Style)
     f.render_widget(Paragraph::new(right), cols[1]);
 }
 
-/// The remote servers tip shown left of `? Help`.
 fn remote_tip_line(p: &ThemePalette) -> Line<'static> {
     let dimmed = Style::default().fg(p.dimmed);
     let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
@@ -1446,9 +1931,6 @@ fn render_pinned_footer(
     render_right_help(f, area, dimmed, bold_text);
 }
 
-/// Render the agents footer hints. With `with_tip`, the remote servers tip
-/// takes the place of lower-priority hints when the footer has room for it.
-/// Returns whether the tip was drawn.
 fn render_agent_footer(
     f: &mut Frame,
     area: Rect,
@@ -1510,8 +1992,6 @@ fn agent_footer_spans(hints: Vec<AgentFooterHint>, p: &ThemePalette) -> Vec<Vec<
         .collect()
 }
 
-/// Normal mode footer with right-pinned help. Returns whether the remote
-/// servers tip was drawn.
 fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
     let hints = agent_footer_hints(app);
     let commands = agent_footer_command_count(&hints);
@@ -1520,12 +2000,10 @@ fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
     render_agent_footer(f, area, items, tip, commands, &app.palette)
 }
 
-/// Worktree filter mode footer
 fn render_worktree_footer_filter<'a>(app: &'a App) -> Paragraph<'a> {
     render_footer_filter_mode(app, app.worktree_filter_text.as_str())
 }
 
-/// Worktree normal mode footer
 fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
     let p = &app.palette;
 
@@ -1533,8 +2011,8 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
     let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
     let pipe_style = Style::default().fg(p.border);
 
-    let codemaxxing_on = app.selection_codemaxxing();
-    let codemaxxing = if codemaxxing_on { "on" } else { "off" };
+    let (codemaxxing, codemaxxing_on) = app.selected_codemaxxing_switch();
+    let codemaxxing_state = if codemaxxing_on { "on" } else { "off" };
     let codemaxxing_style = Style::default().fg(p.warning);
 
     let mut items: Vec<Vec<Span<'static>>> = vec![
@@ -1545,8 +2023,8 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
         footer_cmd("o", "PR", dimmed, bold_text),
         footer_toggle(
             "C",
-            "Codemaxxing",
             codemaxxing,
+            codemaxxing_state,
             codemaxxing_on,
             dimmed,
             bold_text,
@@ -1612,11 +2090,13 @@ fn render_costs_footer_normal(f: &mut Frame, app: &App, area: Rect) {
 }
 #[cfg(test)]
 mod tests {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::widgets::TableState;
 
     use super::*;
+    use crate::command::dashboard::mouse::handle_mouse_event;
     use crate::config::{ThemeConfig, ThemeMode};
 
     fn pane(status: Option<AgentStatus>, reason: Option<&str>) -> AgentPane {
@@ -1799,20 +2279,28 @@ mod tests {
 
     fn row(palette: &ThemePalette) -> AgentRowData {
         AgentRowData {
-            label: "developer".to_string(),
             jump_key: "1".to_string(),
             project: "proj".to_string(),
             worktree_display: "wt".to_string(),
             worktree_base: "wt".to_string(),
             worktree_suffix: String::new(),
+            codemaxxing_mark: None,
+            origin_is_foreman: true,
+            main_checkout: false,
+            model_guess: false,
+            elapsed: Some(42),
+            origin_repo: Some("workmux".to_string()),
             is_main: false,
             is_current: false,
             machine: "devbox".to_string(),
             git_spans: vec![("+1".to_string(), Style::default())],
+            pr_number: Some(7),
             pr_spans: Some(vec![("#7".to_string(), Style::default())]),
             pr_title: "fix the dashboard".to_string(),
             pr_issues: "#308 #270".to_string(),
             window_index_label: "3".to_string(),
+            role: Some("developer".to_string()),
+            model: Some("sonnet".to_string()),
             status_spans: vec![("work".to_string(), Style::default())],
             duration_line: format::elapsed_time_line("00:42".to_string(), Some(42), palette),
             title: "the title".to_string(),
@@ -1930,21 +2418,26 @@ mod tests {
         assert!(usage.scroll > 0 && usage.scroll == usage.max_scroll());
     }
 
-    /// Render the agents table and return one line of the output buffer.
-    fn render_line(columns: &[AgentColumn], line: u16) -> String {
+    fn render_line(columns: &[TableColumn], line: u16) -> String {
         let palette = palette();
         let table = build_agent_table(
             columns,
             vec![row(&palette)],
             AgentColumnWidths {
-                label: 10,
                 project: 8,
                 worktree: 9,
+                origin: 18,
+                origin_compact: 8,
                 machine: 8,
                 git: 6,
+                git_compact: 5,
                 pr: 5,
                 pr_title: 20,
                 pr_issues: 12,
+                role: 10,
+                role_compact: 5,
+                model: 8,
+                time: TIME_WIDTH,
                 title: 12,
                 prompt: 6,
                 status: STATUS_WIDTH,
@@ -1956,9 +2449,10 @@ mod tests {
                 pr_fetching: false,
             },
             &[],
+            ColumnFit::default(),
         );
 
-        let width = 80u16;
+        let width = 120u16;
         let mut terminal = Terminal::new(TestBackend::new(width, 4)).unwrap();
         terminal
             .draw(|f| f.render_stateful_widget(table, f.area(), &mut TableState::default()))
@@ -1972,8 +2466,6 @@ mod tests {
             .to_string()
     }
 
-    /// Render the agents footer, offering the remote servers tip when `tip`
-    /// is set, and return its text and whether the tip was drawn.
     fn render_agents_footer(width: u16, tip: bool) -> (String, bool) {
         render_agents_footer_with_codemaxxing(width, tip, false)
     }
@@ -2036,7 +2528,7 @@ mod tests {
         let hints = agent_footer_hints_for(AgentFooterState {
             can_approve: true,
             can_merge: true,
-            codemaxxing: true,
+            codemaxxing: ("Project codemaxxing", true),
             web_running: true,
             foreman: true,
             filter_text: "auth",
@@ -2123,23 +2615,27 @@ mod tests {
 
     fn widths() -> AgentColumnWidths {
         AgentColumnWidths {
-            label: 8,
             project: 8,
             worktree: 9,
+            origin: 18,
+            origin_compact: 8,
             machine: 8,
             git: 6,
+            git_compact: 5,
             pr: 5,
             pr_title: 20,
             pr_issues: 12,
+            role: 10,
+            role_compact: 5,
+            model: 8,
+            time: TIME_WIDTH,
             title: 12,
             prompt: 60,
             status: STATUS_WIDTH,
         }
     }
 
-    /// Render the agents table with the first row selected, after cutting
-    /// prompts to their column, and return the first row's line.
-    fn render_prompt_row(columns: &[AgentColumn], prompt: &str, width: u16) -> String {
+    fn render_prompt_row(columns: &[TableColumn], prompt: &str, width: u16) -> String {
         let palette = palette();
         let mut data = row(&palette);
         data.prompt = prompt.to_string();
@@ -2156,6 +2652,7 @@ mod tests {
                 pr_fetching: false,
             },
             &[],
+            ColumnFit::default(),
         );
 
         let mut state = TableState::default();
@@ -2174,11 +2671,8 @@ mod tests {
 
     #[test]
     fn trailing_prompt_is_cut_to_the_remaining_width_with_an_ellipsis() {
-        let columns = [AgentColumn::Worktree, AgentColumn::Prompt];
+        let columns = [TableColumn::Worktree, TableColumn::Prompt];
         let line = render_prompt_row(&columns, "修正してください the dashboard layout bug", 30);
-        // A visible ellipsis proves the cut text fit: the table clips
-        // overflowing cells silently. Wide characters read back from the
-        // buffer with a blank continuation cell.
         assert!(line.ends_with('…'), "{line:?}");
         assert!(line.contains("修 正"), "{line:?}");
 
@@ -2188,30 +2682,28 @@ mod tests {
 
     #[test]
     fn inner_prompt_is_cut_to_its_content_width() {
-        let columns = [AgentColumn::Prompt, AgentColumn::Status];
+        let columns = [TableColumn::Prompt, TableColumn::Status];
         let line = render_prompt_row(&columns, &"word ".repeat(30), 100);
         assert!(line.contains("…"), "{line:?}");
         assert!(line.trim_end().ends_with("work"), "{line:?}");
     }
 
-    /// Reordered list, including the `#` jump key away from its usual place.
-    const REORDERED: [AgentColumn; 4] = [
-        AgentColumn::Title,
-        AgentColumn::Status,
-        AgentColumn::Number,
-        AgentColumn::Project,
+    const REORDERED: [TableColumn; 4] = [
+        TableColumn::Title,
+        TableColumn::Status,
+        TableColumn::Number,
+        TableColumn::Project,
     ];
 
-    /// Default columns while every agent is local and has GitHub status.
-    fn local_default_columns() -> Vec<AgentColumn> {
-        visible_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false, false)
+    fn local_default_columns() -> Vec<TableColumn> {
+        expand_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false)
     }
 
     #[test]
     fn agents_table_header_follows_column_order() {
         assert_eq!(
             render_line(&local_default_columns(), 0),
-            "#  Project  Worktree  Git    PR    Status   Time       Title"
+            "#  Project  Worktree  Origin             Git    PR    Status   Role       Model    Time       Title"
         );
         assert_eq!(
             render_line(&REORDERED, 0),
@@ -2223,7 +2715,7 @@ mod tests {
     fn agents_table_rows_follow_column_order() {
         assert_eq!(
             render_line(&local_default_columns(), 1),
-            "1  proj     wt        +1     #7    work     00:42      the title"
+            "1  proj     wt        foreman · workmux  +1     #7    work     developer  sonnet   00:42      the title"
         );
         assert_eq!(render_line(&REORDERED, 1), "the title    work     1  proj");
     }
@@ -2231,11 +2723,11 @@ mod tests {
     #[test]
     fn agents_table_omits_unlisted_columns() {
         assert_eq!(
-            render_line(&[AgentColumn::Worktree, AgentColumn::Title], 0),
+            render_line(&[TableColumn::Worktree, TableColumn::Title], 0),
             "Worktree  Title"
         );
         assert_eq!(
-            render_line(&[AgentColumn::Worktree, AgentColumn::Title], 1),
+            render_line(&[TableColumn::Worktree, TableColumn::Title], 1),
             "wt        the title"
         );
     }
@@ -2243,11 +2735,11 @@ mod tests {
     #[test]
     fn agents_table_renders_opt_in_pr_metadata_without_pr_status() {
         assert_eq!(
-            render_line(&[AgentColumn::PrTitle, AgentColumn::PrIssues], 0),
+            render_line(&[TableColumn::PrTitle, TableColumn::PrIssues], 0),
             "PR Title             PR Issues"
         );
         assert_eq!(
-            render_line(&[AgentColumn::PrTitle, AgentColumn::PrIssues], 1),
+            render_line(&[TableColumn::PrTitle, TableColumn::PrIssues], 1),
             "fix the dashboard    #308 #270"
         );
     }
@@ -2255,75 +2747,284 @@ mod tests {
     #[test]
     fn agents_table_renders_window_index_column() {
         assert_eq!(
-            render_line(&[AgentColumn::Window, AgentColumn::Worktree], 0),
+            render_line(&[TableColumn::Window, TableColumn::Worktree], 0),
             "Win  Worktree"
         );
         assert_eq!(
-            render_line(&[AgentColumn::Window, AgentColumn::Worktree], 1),
+            render_line(&[TableColumn::Window, TableColumn::Worktree], 1),
             "3    wt"
         );
     }
 
     #[test]
     fn agents_table_keeps_columns_after_a_title_contiguous() {
-        // A Fill title would push Status and Project to the right edge
         assert_eq!(
-            render_line(&[AgentColumn::Title, AgentColumn::Status], 0),
+            render_line(&[TableColumn::Title, TableColumn::Status], 0),
             "Title        Status"
         );
         assert_eq!(
-            render_line(&[AgentColumn::Title, AgentColumn::Status], 1),
+            render_line(&[TableColumn::Title, TableColumn::Status], 1),
             "the title    work"
         );
     }
 
     #[test]
-    fn label_column_hidden_until_an_agent_has_a_label() {
-        let configured = crate::config::DEFAULT_AGENT_COLUMNS;
-        assert!(!visible_columns(&configured, true, false, false).contains(&AgentColumn::Label));
-        assert!(visible_columns(&configured, true, false, true).contains(&AgentColumn::Label));
+    fn label_expands_to_role_and_model_with_origin_after_worktree() {
+        let columns = expand_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false);
+        let wt_idx = columns
+            .iter()
+            .position(|c| *c == TableColumn::Worktree)
+            .unwrap();
+        assert_eq!(columns[wt_idx + 1], TableColumn::Origin);
+        assert!(columns.contains(&TableColumn::Role));
+        assert!(columns.contains(&TableColumn::Model));
     }
 
     #[test]
-    fn agents_table_shows_label_after_status() {
-        let columns = visible_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false, true);
-        assert_eq!(
-            render_line(&columns, 0),
-            "#  Project  Worktree  Git    PR    Status   Label      Time       Title"
+    fn missing_role_and_model_render_placeholder() {
+        let palette = palette();
+        let mut r = row(&palette);
+        r.origin_is_foreman = false;
+        r.origin_repo = None;
+        r.role = None;
+        r.model = None;
+        let table = build_agent_table(
+            &[TableColumn::Origin, TableColumn::Role, TableColumn::Model],
+            vec![r],
+            AgentColumnWidths {
+                role: 6,
+                model: 6,
+                ..widths()
+            },
+            format::ResourceHeaderState {
+                palette: &palette,
+                spinner_frame: 0,
+                git_fetching: false,
+                pr_fetching: false,
+            },
+            &[],
+            ColumnFit::default(),
         );
+        let mut terminal = Terminal::new(TestBackend::new(40, 3)).unwrap();
+        terminal
+            .draw(|f| f.render_stateful_widget(table, f.area(), &mut TableState::default()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let line: String = (0..40)
+            .map(|x| buffer[(x, 1)].symbol())
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+        assert_eq!(line, "manual             -      -");
+    }
+
+    #[test]
+    fn fit_columns_shortens_before_hiding_and_never_hides_role_or_model() {
+        let fit_at = |width: u16| {
+            let mut columns = expand_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false);
+            let mut w = widths();
+            let fit = fit_columns_to_width(&mut columns, &mut w, width);
+            (columns, fit)
+        };
+
+        let (columns, fit) = fit_at(200);
+        assert!(!fit.short_origin && !fit.short_role && fit.hidden == 0);
+
+        let (columns_at_90, fit) = fit_at(90);
+        assert!(fit.short_origin && fit.short_role);
+        assert_eq!(fit.hidden, 0);
+        assert_eq!(columns_at_90, columns);
+
+        let (columns, fit) = fit_at(40);
+        assert!(fit.hidden > 0);
+        for kept in [
+            TableColumn::Status,
+            TableColumn::Worktree,
+            TableColumn::Role,
+            TableColumn::Model,
+        ] {
+            assert!(columns.contains(&kept), "{kept:?}");
+        }
+    }
+
+    #[test]
+    fn columns_are_hidden_title_first_then_origin_git_project() {
+        let all = expand_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, false);
+        let order: Vec<TableColumn> = (30..=120)
+            .rev()
+            .scan(all.clone(), |shown, width| {
+                let mut columns = all.clone();
+                fit_columns_to_width(&mut columns, &mut widths(), width);
+                let gone: Vec<TableColumn> = shown
+                    .iter()
+                    .filter(|column| !columns.contains(column))
+                    .copied()
+                    .collect();
+                *shown = columns;
+                Some(gone)
+            })
+            .flatten()
+            .collect();
         assert_eq!(
-            render_line(&columns, 1),
-            "1  proj     wt        +1     #7    work     developer  00:42      the title"
+            &order[..5],
+            [
+                TableColumn::Title,
+                TableColumn::Origin,
+                TableColumn::Pr,
+                TableColumn::Git,
+                TableColumn::Project
+            ]
         );
+    }
+
+    #[test]
+    fn clean_pane_title_filters_wm_v_wrapper() {
+        assert_eq!(clean_pane_title(Some("for _wm_v in ; do; case $_wm_v")), "");
+        assert_eq!(
+            clean_pane_title(Some("OC | ... working on #168")),
+            "working on #168"
+        );
+    }
+
+    #[test]
+    fn orchestrator_row_in_main_checkout_shows_main_checkout_marker() {
+        use std::path::PathBuf;
+        use std::sync::{Arc, mpsc};
+
+        use crate::command::dashboard::row_meta::{AgentRowMeta, Origin};
+        use crate::git::GitStatus;
+        use crate::multiplexer::AgentPane;
+        use crate::workflow::create::tests::TestMux;
+
+        let main_path = PathBuf::from("/tmp/repo-main");
+        let wt_path = PathBuf::from("/tmp/repo-main__worktrees/feat-1");
+        let (tx, _rx) = mpsc::channel();
+        let mut app = App::new(Arc::new(TestMux::default()), false, tx).unwrap();
+        app.main_roots.insert(main_path.clone(), main_path.clone());
+        app.main_roots.insert(wt_path.clone(), main_path.clone());
+        let dirty = GitStatus {
+            is_dirty: true,
+            lines_added: 3,
+            lines_removed: 1,
+            uncommitted_added: 3,
+            uncommitted_removed: 1,
+            branch: Some("main".to_string()),
+            ..GitStatus::default()
+        };
+        app.git_statuses.insert(main_path.clone(), dirty.clone());
+        app.git_statuses.insert(wt_path.clone(), dirty);
+        app.agents = vec![
+            AgentPane {
+                session: "repo".to_string(),
+                window_name: "orchestrator-foreman-1".to_string(),
+                pane_id: "%1".to_string(),
+                window_id: "@1".to_string(),
+                window_index: Some(1),
+                path: main_path,
+                pane_title: Some("for _wm_v in ; do".to_string()),
+                status: Some(AgentStatus::Working),
+                status_ts: None,
+                activity_ts: None,
+                updated_ts: None,
+                window_cmd: None,
+                agent_command: None,
+                agent_kind: None,
+                label: None,
+                codemaxxing: false,
+                prompt: None,
+                waiting_reason: None,
+                parent: None,
+                remote: None,
+            },
+            AgentPane {
+                session: "repo".to_string(),
+                window_name: "wm-feat-1".to_string(),
+                pane_id: "%2".to_string(),
+                window_id: "@2".to_string(),
+                window_index: Some(2),
+                path: wt_path,
+                pane_title: Some("developer · #1".to_string()),
+                status: Some(AgentStatus::Working),
+                status_ts: None,
+                activity_ts: None,
+                updated_ts: None,
+                window_cmd: None,
+                agent_command: None,
+                agent_kind: None,
+                label: None,
+                codemaxxing: false,
+                prompt: None,
+                waiting_reason: None,
+                parent: None,
+                remote: None,
+            },
+        ];
+        app.row_meta.insert(
+            "%1".to_string(),
+            AgentRowMeta {
+                origin: Origin::Foreman {
+                    repo: Some("workmux".to_string()),
+                },
+                role: Some("orchestrator".to_string()),
+                model: Some("gemini-helium-high".to_string()),
+                effort: None,
+                is_orchestrator: true,
+            },
+        );
+        app.row_meta.insert(
+            "%2".to_string(),
+            AgentRowMeta {
+                origin: Origin::Foreman {
+                    repo: Some("workmux".to_string()),
+                },
+                role: Some("developer".to_string()),
+                model: Some("sonnet".to_string()),
+                effort: None,
+                is_orchestrator: false,
+            },
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(160, 6)).unwrap();
+        terminal
+            .draw(|f| render_table(f, &mut app, f.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let lines: Vec<String> = (0..6)
+            .map(|y| {
+                (0..160)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+        assert!(lines[1].contains("main checkout"), "{:?}", lines[1]);
+        assert!(!lines[1].contains("_wm_v"), "{:?}", lines[1]);
+        assert!(!lines[2].contains("main checkout"), "{:?}", lines[2]);
     }
 
     #[test]
     fn agents_table_shows_machine_beside_worktree_by_default() {
-        let columns = visible_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, true, false);
+        let columns = expand_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, true);
         assert_eq!(
             render_line(&columns, 0),
-            "#  Project  Worktree  Machine  Git    PR    Status   Time       Title"
+            "#  Project  Worktree  Origin             Machine  Git    PR    Status   Role       Model    Time       Title"
         );
         assert_eq!(
             render_line(&columns, 1),
-            "1  proj     wt        devbox   +1     #7    work     00:42      the title"
+            "1  proj     wt        foreman · workmux  devbox   +1     #7    work     developer  sonnet   00:42      the title"
         );
     }
 
     #[test]
     fn pr_column_hidden_until_an_agent_has_github_status() {
         assert_eq!(
-            visible_columns(
-                &[AgentColumn::Worktree, AgentColumn::Pr],
-                false,
-                true,
-                false
-            ),
-            vec![AgentColumn::Worktree]
+            expand_columns(&[AgentColumn::Worktree, AgentColumn::Pr], false, true),
+            vec![TableColumn::Worktree, TableColumn::Origin]
         );
         assert_eq!(
-            visible_columns(&[AgentColumn::Worktree, AgentColumn::Pr], true, true, false),
-            vec![AgentColumn::Worktree, AgentColumn::Pr]
+            expand_columns(&[AgentColumn::Worktree, AgentColumn::Pr], true, true),
+            vec![TableColumn::Worktree, TableColumn::Origin, TableColumn::Pr]
         );
     }
 
@@ -2331,29 +3032,484 @@ mod tests {
     fn machine_column_hidden_until_an_agent_is_remote() {
         let configured = [AgentColumn::Worktree, AgentColumn::Machine];
         assert_eq!(
-            visible_columns(&configured, true, false, false),
-            vec![AgentColumn::Worktree]
+            expand_columns(&configured, true, false),
+            vec![TableColumn::Worktree, TableColumn::Origin]
         );
         assert_eq!(
-            visible_columns(&configured, true, true, false),
-            vec![AgentColumn::Worktree, AgentColumn::Machine]
+            expand_columns(&configured, true, true),
+            vec![
+                TableColumn::Worktree,
+                TableColumn::Origin,
+                TableColumn::Machine
+            ]
         );
-        // Leaving machine out of the configured list keeps it hidden.
         assert_eq!(
-            visible_columns(&[AgentColumn::Worktree], true, true, false),
-            vec![AgentColumn::Worktree]
+            expand_columns(&[AgentColumn::Worktree], true, true),
+            vec![TableColumn::Worktree, TableColumn::Origin]
         );
     }
 
     #[test]
     fn hiding_conditional_columns_never_empties_the_table() {
         assert_eq!(
-            visible_columns(&[AgentColumn::Pr], false, false, false),
-            vec![AgentColumn::Pr]
+            expand_columns(&[AgentColumn::Pr], false, false),
+            vec![TableColumn::Origin]
         );
         assert_eq!(
-            visible_columns(&[AgentColumn::Machine], false, false, false),
-            vec![AgentColumn::Machine]
+            expand_columns(&[AgentColumn::Machine], false, false),
+            vec![TableColumn::Origin]
         );
+    }
+    fn dashboard_app() -> App {
+        use crate::command::dashboard::row_meta::{AgentRowMeta, Origin};
+        use crate::workflow::create::tests::TestMux;
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut app = App::new(std::sync::Arc::new(TestMux::default()), false, tx).unwrap();
+        let main = std::path::PathBuf::from("/tmp/acme");
+        app.main_roots.insert(main.clone(), main.clone());
+        app.agents.clear();
+        app.git_statuses.clear();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let rows = [
+            ("%1", "", "orchestrator", "opus", "high"),
+            (
+                "%2",
+                "feat-billing-export-retries",
+                "developer",
+                "sonnet",
+                "medium",
+            ),
+            ("%3", "fix-login", "reviewer", "opus", "high"),
+        ];
+        for (pane_id, handle, role, model, effort) in rows {
+            let is_orchestrator = handle.is_empty();
+            let path = if is_orchestrator {
+                main.clone()
+            } else {
+                std::path::PathBuf::from(format!("/tmp/acme__worktrees/{handle}"))
+            };
+            app.main_roots.insert(path.clone(), main.clone());
+            let branch = if is_orchestrator { "main" } else { handle };
+            app.git_statuses.insert(
+                path.clone(),
+                crate::git::GitStatus {
+                    is_dirty: !is_orchestrator,
+                    lines_added: 42,
+                    lines_removed: 7,
+                    uncommitted_added: 42,
+                    uncommitted_removed: 7,
+                    branch: Some(branch.to_string()),
+                    ..Default::default()
+                },
+            );
+            if pane_id == "%2" {
+                app.set_pr(
+                    &path,
+                    branch,
+                    crate::github::PrSummary {
+                        number: 171,
+                        title: "feat: retry billing exports".to_string(),
+                        state: "OPEN".to_string(),
+                        is_draft: false,
+                        checks: None,
+                        check_meta: None,
+                        url: None,
+                        closing_issues: Vec::new(),
+                    },
+                );
+            }
+            app.agents.push(AgentPane {
+                session: "acme".to_string(),
+                window_name: if is_orchestrator {
+                    "orchestrator".to_string()
+                } else {
+                    format!("wm-{handle}")
+                },
+                pane_id: pane_id.to_string(),
+                window_id: pane_id.replace('%', "@"),
+                window_index: Some(1),
+                path,
+                pane_title: Some("Add retries to the nightly billing export job".to_string()),
+                status: Some(AgentStatus::Working),
+                status_ts: Some(now - 312),
+                activity_ts: Some(now),
+                updated_ts: Some(now),
+                window_cmd: None,
+                agent_command: None,
+                agent_kind: Some("claude".to_string()),
+                label: None,
+                codemaxxing: false,
+                prompt: None,
+                waiting_reason: None,
+                parent: None,
+                remote: None,
+            });
+            app.row_meta.insert(
+                pane_id.to_string(),
+                AgentRowMeta {
+                    origin: Origin::Foreman {
+                        repo: Some("acme".to_string()),
+                    },
+                    role: Some(role.to_string()),
+                    model: Some(model.to_string()),
+                    effort: Some(effort.to_string()),
+                    is_orchestrator,
+                },
+            );
+        }
+        app.table_state.select(Some(1));
+        answer_in_sessions(
+            &mut app,
+            &[("%1", "claude-opus-5-6"), ("%2", "claude-sonnet-5-6")],
+        );
+        app
+    }
+
+    fn answer_in_sessions(app: &mut App, replies: &[(&str, &str)]) {
+        use crate::command::dashboard::session_model::{SessionModels, SessionRef};
+        use crate::multiplexer::conversation::ClaudeForker;
+
+        let config = tempfile::tempdir().unwrap();
+        let project = config.path().join("projects").join("-tmp-acme");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut panes = std::collections::HashMap::new();
+        for (index, (pane_id, model)) in replies.iter().enumerate() {
+            let session_id = format!("session-{index}");
+            let reply =
+                format!("{{\"type\":\"assistant\",\"message\":{{\"model\":\"{model}\"}}}}\n");
+            std::fs::write(project.join(format!("{session_id}.jsonl")), reply).unwrap();
+            let session = SessionRef {
+                session_id,
+                cwd: "/tmp/acme".into(),
+            };
+            panes.insert(pane_id.to_string(), session);
+        }
+        app.session_models =
+            SessionModels::new(ClaudeForker::with_config_dir(config.path().to_path_buf()));
+        app.session_models.track(panes);
+        app.session_models.scan_blocking();
+    }
+
+    const TABLE_ROWS: u16 = 7;
+
+    fn buffer_lines(terminal: &Terminal<TestBackend>) -> Vec<String> {
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    fn screen(width: u16) -> Vec<String> {
+        let mut app = dashboard_app();
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        terminal
+            .draw(|f| {
+                let [table, preview] =
+                    Layout::vertical([Constraint::Length(TABLE_ROWS), Constraint::Min(0)])
+                        .areas(f.area());
+                render_table(f, &mut app, table);
+                render_preview(f, &mut app, preview);
+            })
+            .unwrap();
+        buffer_lines(&terminal)
+    }
+
+    fn agent_lines(lines: &[String], width: u16, agent: usize) -> String {
+        let height = usize::from(agent_row_height(width));
+        lines[1 + agent * height..1 + (agent + 1) * height].join("\n")
+    }
+
+    fn assert_headings(width: u16, header: &str) {
+        let narrow = ["Worktree", "Status", "Time"];
+        let wide = ["Worktree", "Status", "Role", "Model"];
+        let headings: &[&str] = if width < 80 { &narrow } else { &wide };
+        for heading in headings {
+            assert!(header.contains(heading), "{width}: {header:?}");
+        }
+    }
+
+    #[test]
+    fn unanswered_panes_show_a_guess_only_for_claude_and_sort_by_shown_model() {
+        let mut app = dashboard_app();
+        let label = |app: &App, index: usize| {
+            let label = app.model_label(&app.agents[index]).unwrap();
+            (label.name, label.guess)
+        };
+        assert_eq!(label(&app, 1), ("sonnet 5.6".to_string(), false));
+        assert_eq!(label(&app, 2), ("opus".to_string(), true));
+        app.agents[2].agent_kind = Some("opencode".to_string());
+        assert_eq!(label(&app, 2), ("opus".to_string(), false));
+
+        app.sort_mode = crate::command::dashboard::sort::SortMode::Model;
+        app.sort_agents();
+        let order: Vec<&str> = app.agents.iter().map(|a| a.pane_id.as_str()).collect();
+        assert_eq!(order, ["%3", "%1", "%2"]);
+    }
+
+    #[test]
+    fn key_columns_survive_every_width() {
+        for width in [60, 79, 80, 108, 140, 232] {
+            let lines = screen(width);
+            println!("--- {width} columns\n{}", lines[..8].join("\n"));
+            assert_headings(width, &lines[0]);
+            assert!(
+                agent_lines(&lines, width, 0).contains("opus 5.6"),
+                "{width}"
+            );
+            assert!(
+                agent_lines(&lines, width, 1).contains("sonnet 5.6"),
+                "{width}"
+            );
+            let unanswered = agent_lines(&lines, width, 2);
+            assert!(unanswered.contains("opus"), "{width}: {unanswered}");
+            assert!(!unanswered.contains("opus 5.6"), "{width}: {unanswered}");
+        }
+    }
+
+    #[test]
+    fn tables_under_80_columns_show_each_agent_on_two_lines() {
+        for width in [60, 79] {
+            let lines = screen(width);
+            let first: Vec<&str> = lines[3].split_whitespace().collect();
+            assert_eq!(first.len(), 6, "{width}: {first:?}");
+            assert_eq!(first[..2], ["▌", "2"], "{width}");
+            assert!(first[4].starts_with("feat-billing"), "{width}: {first:?}");
+            assert_eq!(
+                lines[4], "▌    dev · sonnet 5.6 · fm · acme · PR #171",
+                "{width}"
+            );
+            assert_eq!(lines[6], "     rev · opus · fm · acme", "{width}");
+        }
+    }
+
+    #[test]
+    fn tables_of_80_columns_and_more_keep_one_line_per_agent() {
+        for width in [80, 108, 140, 232] {
+            let lines = screen(width);
+            assert!(lines[2].contains("sonnet 5.6"), "{width}: {:?}", lines[2]);
+            assert!(lines[2].contains("feat-billing"), "{width}: {:?}", lines[2]);
+        }
+    }
+
+    #[test]
+    fn a_second_line_too_long_for_the_table_ends_in_an_ellipsis() {
+        let lines = screen(40);
+        assert!(lines[4].ends_with("PR …"), "{:?}", lines[4]);
+        assert_eq!(lines[4].chars().count(), 40);
+    }
+
+    #[test]
+    fn second_line_dims_an_unconfirmed_model_and_keeps_the_selection_background() {
+        let mut app = dashboard_app();
+        let mut terminal = Terminal::new(TestBackend::new(60, TABLE_ROWS)).unwrap();
+        terminal
+            .draw(|f| render_table(f, &mut app, f.area()))
+            .unwrap();
+        let lines = buffer_lines(&terminal);
+        let buffer = terminal.backend().buffer();
+        let style_of = |line: usize, text: &str| {
+            let column = lines[line][..lines[line].find(text).unwrap()]
+                .chars()
+                .count();
+            buffer[(column as u16, line as u16)].style()
+        };
+        assert_eq!(style_of(4, "sonnet").fg, Some(app.palette.text));
+        assert_eq!(style_of(4, "dev").fg, Some(app.palette.dimmed));
+        assert_eq!(style_of(6, "opus").fg, Some(app.palette.dimmed));
+        assert_eq!(style_of(4, "dev").bg, Some(app.palette.highlight_row_bg));
+    }
+
+    const FRAME_WIDTH: u16 = 60;
+
+    fn draw_dashboard(app: &mut App, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(FRAME_WIDTH, height)).unwrap();
+        app.terminal_area = Rect::new(0, 0, FRAME_WIDTH, height);
+        terminal.draw(|f| render_dashboard(f, app)).unwrap();
+        buffer_lines(&terminal)
+    }
+
+    fn codemaxxing_project_app() -> App {
+        let mut app = dashboard_app();
+        app.layout.headers.insert("%1".to_string());
+        let paths: Vec<_> = app.agents.iter().map(|agent| agent.path.clone()).collect();
+        app.codemaxxing_projects = paths.into_iter().map(|path| (path, true)).collect();
+        app
+    }
+
+    fn table_lines(app: &mut App, width: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, TABLE_ROWS)).unwrap();
+        terminal.draw(|f| render_table(f, app, f.area())).unwrap();
+        buffer_lines(&terminal)
+    }
+
+    #[test]
+    fn orchestrator_mark_shows_its_own_switch_when_either_is_on() {
+        assert_eq!(orchestrator_mark(true, true), Some((" ⚡ on", true)));
+        assert_eq!(orchestrator_mark(true, false), Some((" ⚡ on", true)));
+        assert_eq!(orchestrator_mark(false, true), Some((" ⚡ off", false)));
+        assert_eq!(orchestrator_mark(false, false), None);
+    }
+
+    #[test]
+    fn an_attended_orchestrator_in_a_codemaxxing_project_is_marked_off() {
+        let assert_marked_off = |name: &str, width: u16| {
+            let mut app = codemaxxing_project_app();
+            app.agents[0].window_name = name.to_string();
+            let lines = table_lines(&mut app, width);
+            let row = agent_lines(&lines, width, 0);
+            assert!(row.contains("orch"), "{width}: {row:?}");
+            assert!(row.contains("⚡  off"), "{width}: {row:?}");
+            assert!(!agent_lines(&lines, width, 1).contains("off"), "{width}");
+        };
+        for width in [60, 80, 160] {
+            assert_marked_off("orchestrator", width);
+            assert_marked_off("orchestrator-with-a-very-long-window-name", width);
+        }
+    }
+
+    #[test]
+    fn the_footer_names_the_switch_that_c_changes() {
+        let label = |app: &App| {
+            let hints = agent_footer_hints(app);
+            hints.iter().find(|hint| hint.key == "C").unwrap().text()
+        };
+        let mut app = codemaxxing_project_app();
+        app.table_state.select(Some(0));
+        assert_eq!(label(&app), "C Orchestrator codemaxxing (off)");
+        app.table_state.select(Some(1));
+        assert_eq!(label(&app), "C Project codemaxxing (on)");
+
+        app.active_tab = DashboardTab::Worktrees;
+        app.current_worktree = Some("/tmp/acme".into());
+        let mut terminal = Terminal::new(TestBackend::new(200, 1)).unwrap();
+        terminal
+            .draw(|f| render_worktree_footer_normal(f, &app, f.area()))
+            .unwrap();
+        let footer = &buffer_lines(&terminal)[0];
+        assert!(footer.contains("C Project codemaxxing (on)"), "{footer:?}");
+    }
+
+    fn grouped_app(agents: usize) -> App {
+        let mut app = dashboard_app();
+        for number in app.agents.len() + 1..=agents {
+            let mut agent = app.agents[2].clone();
+            agent.pane_id = format!("%{number}");
+            agent.path = format!("/tmp/acme__worktrees/task-{number}").into();
+            agent.window_name = format!("wm-task-{number}");
+            app.agents.push(agent);
+        }
+        app.layout.headings = vec![(1, grouping::Heading::NoOrchestrator)];
+        app
+    }
+
+    fn line_with(lines: &[String], text: &str) -> u16 {
+        let found = lines.iter().position(|line| line.contains(text));
+        found.unwrap_or_else(|| panic!("{text} not in {lines:#?}")) as u16
+    }
+
+    fn mouse(app: &mut App, kind: MouseEventKind, row: u16) {
+        let event = MouseEvent {
+            kind,
+            column: 10,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse_event(app, event);
+    }
+
+    fn scroll(app: &mut App, kind: MouseEventKind) {
+        for _ in 0..6 {
+            mouse(app, kind, 4);
+            draw_dashboard(app, 20);
+        }
+    }
+
+    #[test]
+    fn clicks_on_either_line_select_the_agent_below_a_heading() {
+        let mut app = grouped_app(3);
+        let lines = draw_dashboard(&mut app, 40);
+        let heading = line_with(&lines, "No orchestrator");
+        let billing = line_with(&lines, "feat-billing");
+        let login = line_with(&lines, "fix-login");
+        assert_eq!((billing, login), (heading + 1, heading + 3), "{lines:#?}");
+        assert!(lines[usize::from(billing) + 1].contains("sonnet 5.6"));
+
+        let click = MouseEventKind::Down(MouseButton::Left);
+        for (row, agent) in [(login + 1, 2), (billing, 1), (heading - 1, 0), (login, 2)] {
+            mouse(&mut app, click, row);
+            assert_eq!(app.table_state.selected(), Some(agent), "row {row}");
+        }
+        mouse(&mut app, click, heading);
+        assert_eq!(app.table_state.selected(), Some(2));
+    }
+
+    #[test]
+    fn scrolled_two_line_rows_stay_aligned_with_headings_and_clicks() {
+        let mut app = grouped_app(8);
+        draw_dashboard(&mut app, 20);
+        scroll(&mut app, MouseEventKind::ScrollDown);
+        assert_eq!(app.table_state.selected(), Some(7));
+        assert!(app.table_state.offset() > 0);
+
+        let lines = draw_dashboard(&mut app, 20);
+        let last = line_with(&lines, "task-8");
+        assert!(
+            lines[usize::from(last) + 1].contains("me · acme"),
+            "{lines:#?}"
+        );
+        let previous = line_with(&lines, "task-7");
+        assert_eq!(previous + 2, last);
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            previous + 1,
+        );
+        assert_eq!(app.table_state.selected(), Some(6));
+
+        scroll(&mut app, MouseEventKind::ScrollUp);
+        let lines = draw_dashboard(&mut app, 20);
+        assert_eq!(app.table_state.selected(), Some(0));
+        let billing = line_with(&lines, "feat-billing");
+        assert!(lines[usize::from(billing) - 1].contains("No orchestrator"));
+    }
+
+    #[test]
+    fn narrow_table_uses_short_labels_and_counts_hidden_columns() {
+        let narrow = screen(80);
+        assert!(narrow[0].contains("hidden"), "{:?}", narrow[0]);
+        assert!(narrow[1].contains("orch"), "{:?}", narrow[1]);
+        assert!(!narrow[1].contains("orchestrator "), "{:?}", narrow[1]);
+        assert!(narrow[2].contains("…"), "{:?}", narrow[2]);
+
+        let wide = screen(232);
+        assert!(!wide[0].contains("hidden"), "{:?}", wide[0]);
+        assert!(wide[1].contains("orchestrator"), "{:?}", wide[1]);
+        assert!(wide[1].contains("main checkout"), "{:?}", wide[1]);
+        assert!(wide[2].contains("foreman · acme"), "{:?}", wide[2]);
+    }
+
+    #[test]
+    fn details_of_the_selected_row_wrap_instead_of_cutting() {
+        let details = screen(60)[usize::from(TABLE_ROWS)..11].join(" ");
+        for text in [
+            "feat-billing-export-retries",
+            "developer",
+            "sonnet 5.6 (medium)",
+            "foreman · acme",
+            "Add retries to the nightly billing export job",
+        ] {
+            let words = text.split(' ').all(|word| details.contains(word));
+            assert!(words, "{text}: {details:?}");
+        }
     }
 }

@@ -1,5 +1,3 @@
-//! Application state and business logic for the dashboard TUI.
-
 mod agents;
 pub use agents::{PendingApprove, PendingKind, PendingOrchestrator};
 mod appearance;
@@ -24,13 +22,14 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::foreman_panel::{ForemanPanel, ForemanPerform, ForemanTarget, perform};
+use super::foreman_panel::{ForemanEntry, ForemanPanel, ForemanPerform, ForemanTarget, perform};
 use crate::codemaxxing::Scope;
 use crate::command::foreman_store::Store;
 use crate::config::Config;
 use crate::git::{self, GitStatus};
 use crate::github::{CheckSummary, PrSummary};
 use crate::multiplexer::{AgentPane, LivePaneInfo, Multiplexer};
+use crate::repos::{self, KnownRepo, RepoSource};
 use crate::state::StateStore;
 use crate::workflow::resurrect::{RecoverableKey, ResurrectCandidate};
 use crate::workflow::types::WorktreeInfo;
@@ -40,203 +39,195 @@ use super::foreman_row::{self, ForemanRow, RunningWindow};
 use super::grouping;
 use super::keymap::Context;
 use super::ui::theme::ThemePalette;
-
-const PR_FETCH_INTERVAL: Duration = Duration::from_secs(30);
+use crate::command::foreman_overview;
 
 use super::settings::load_preview_size;
 use super::sort::{SortMode, WorktreeSortMode};
 
-fn foreman_target(worktree: &std::path::Path) -> Option<ForemanTarget> {
-    let repo = git::get_main_worktree_root_in(Some(worktree)).ok()?;
-    let state_dir = crate::xdg::state_dir().ok()?;
-    let store = Store::for_repo(&state_dir, &repo);
-    Some(ForemanTarget { repo, store })
+fn repo_display_name(repo: &std::path::Path) -> String {
+    repo.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| repo.to_string_lossy().into_owned())
 }
 
-/// App state for the TUI
+pub(in crate::command::dashboard) fn foreman_target_for(
+    repo: &std::path::Path,
+) -> Option<ForemanTarget> {
+    let state_dir = crate::xdg::state_dir().ok()?;
+    let store = Store::for_repo(&state_dir, repo);
+    Some(ForemanTarget {
+        name: repo_display_name(repo),
+        repo: repo.to_path_buf(),
+        store,
+    })
+}
+
+fn build_foreman_entries(
+    state_dir: &std::path::Path,
+    repos_config: &crate::config::ReposConfig,
+    default_repo: Option<&std::path::Path>,
+) -> Vec<ForemanEntry> {
+    if !repos_config.focus.is_empty() {
+        return repos::resolve_focus_repos(state_dir, repos_config)
+            .into_iter()
+            .map(|known| ForemanEntry {
+                target: ForemanTarget {
+                    name: known.name,
+                    store: Store::for_repo(state_dir, &known.path),
+                    repo: known.path,
+                },
+                row: None,
+            })
+            .collect();
+    }
+    default_repo
+        .map(|repo| ForemanEntry {
+            target: ForemanTarget {
+                name: repo_display_name(repo),
+                store: Store::for_repo(state_dir, repo),
+                repo: repo.to_path_buf(),
+            },
+            row: None,
+        })
+        .into_iter()
+        .collect()
+}
+
+fn own_claude_sessions(
+    states: &[crate::state::AgentState],
+    agents: &[AgentPane],
+) -> HashMap<String, super::session_model::SessionRef> {
+    let session_ids: HashMap<&str, &str> = states
+        .iter()
+        .filter_map(|state| {
+            let id = state.agent_session_id.as_deref()?;
+            Some((state.pane_key.pane_id.as_str(), id))
+        })
+        .collect();
+    agents
+        .iter()
+        .filter(|agent| agent.remote.is_none() && agent.agent_kind.as_deref() == Some("claude"))
+        .filter_map(|agent| {
+            let session = super::session_model::SessionRef {
+                session_id: session_ids.get(agent.pane_id.as_str())?.to_string(),
+                cwd: agent.path.clone(),
+            };
+            Some((agent.pane_id.clone(), session))
+        })
+        .collect()
+}
+
 pub struct App {
-    /// Terminal area used to route mouse coordinates against the rendered frame.
     pub terminal_area: Rect,
-    /// The multiplexer backend
     pub mux: Arc<dyn Multiplexer>,
     pub agents: Vec<AgentPane>,
-    /// Full agent list before name filtering (populated by refresh())
     all_agents: Vec<AgentPane>,
-    /// Orchestrator windows, and their agent rows from before any filtering.
     orchestrator_windows: Vec<grouping::OrchestratorWindow>,
     orchestrator_candidates: Vec<AgentPane>,
-    /// Where the orchestrator groups and headings fall in `agents`.
+    pub row_meta: HashMap<String, super::row_meta::AgentRowMeta>,
+    runs_cache: super::row_meta::CachedRunsIndex,
+    pub session_models: super::session_model::SessionModels,
     pub layout: grouping::Layout,
-    /// Latest live pane snapshot from refresh(), used for backend-direct captures
     live_panes: HashMap<String, LivePaneInfo>,
-    pub foreman_target: Option<ForemanTarget>,
+    pub default_foreman_repo: Option<PathBuf>,
+    pub active_foreman_repo: Option<PathBuf>,
+    pub foreman_entries: Vec<ForemanEntry>,
+    pub known_repos: Vec<KnownRepo>,
+    pub known_repo_rows: HashMap<PathBuf, ForemanRow>,
+    repo_roots: HashMap<PathBuf, PathBuf>,
     pub foreman_panel: Option<ForemanPanel>,
-    /// What the foreman popup runs; tests swap it to avoid tmux and config.
     pub foreman_perform: ForemanPerform,
-    pub foreman_row: Option<ForemanRow>,
     pub table_state: TableState,
-    /// Track the selected item by pane_id to preserve selection across reorders
     selected_pane_id: Option<String>,
-    /// The directory from which the dashboard was launched (used to indicate the active worktree).
     pub current_worktree: Option<PathBuf>,
     pub stale_threshold_secs: u64,
-    /// Pane IDs manually marked as sleeping in the current tmux server.
     pub sleeping_pane_ids: HashSet<String>,
     pub config: Config,
     pub should_quit: bool,
     pub sort_mode: SortMode,
-    /// Current view mode (Dashboard or Diff modal)
     pub view_mode: ViewMode,
     pub diff_layout: Option<DiffLayout>,
-    /// Cached preview of the currently selected agent's terminal output
     pub preview: Option<String>,
-    /// Track which pane_id the preview was captured from (to detect selection changes)
     preview_pane_id: Option<String>,
-    /// Last capture of each remote agent no local pane relays, fetched from
-    /// its node in the background.
     remote_previews: HashMap<String, String>,
-    /// When the last remote preview fetch started, and whether it is still
-    /// running.
     remote_preview_fetch: Option<(std::time::Instant, bool)>,
-    /// Input mode: keystrokes are sent directly to the selected agent's pane
     pub input_mode: bool,
-    /// Manual scroll offset for the preview (None = auto-scroll to bottom)
     pub preview_scroll: Option<u16>,
-    /// Number of lines in the current preview content
     pub preview_line_count: u16,
-    /// Height of the preview area (updated during rendering)
     pub preview_height: u16,
-    /// Git status for each worktree path
     pub git_statuses: HashMap<PathBuf, GitStatus>,
-    /// Last time git status was fetched (to throttle background fetches)
     last_git_fetch: std::time::Instant,
-    /// Flag to track if a git fetch is in progress (prevents thread pile-up)
     pub is_git_fetching: Arc<AtomicBool>,
-    /// PR info indexed by canonical common Git directory, then branch name
     pr_statuses: HashMap<PathBuf, HashMap<String, PrSummary>>,
-    /// GitHub check info indexed by canonical common Git directory, then branch name
     check_statuses: HashMap<PathBuf, HashMap<String, CheckSummary>>,
-    /// Last PR fetch time
-    last_pr_fetch: std::time::Instant,
-    /// Flag to prevent concurrent PR fetches
+    last_pr_fetch: Option<std::time::Instant>,
     is_pr_fetching: Arc<AtomicBool>,
     pub usage: usage::UsageState,
     pub costs: costs::CostsState,
-    /// Unified event sender (cloned by all background threads)
     pub event_tx: mpsc::Sender<AppEvent>,
-    /// Cache of repo roots for agent paths
-    repo_roots: HashMap<PathBuf, PathBuf>,
-    /// Common Git directory keys for agent paths, separate from checkout roots.
+    pub(in crate::command::dashboard) broker_connected: bool,
+    pub(in crate::command::dashboard) sidebar_active: bool,
+    pending_broker_refreshes: super::events::RefreshBatch,
+    pub(in crate::command::dashboard) main_roots: HashMap<PathBuf, PathBuf>,
     repo_keys: HashMap<PathBuf, PathBuf>,
-    /// Cached per-project codemaxxing status keyed by project/worktree path.
-    codemaxxing_projects: HashMap<PathBuf, bool>,
-    /// Orchestrator window ids that currently have codemaxxing enabled.
+    pub(in crate::command::dashboard) codemaxxing_projects: HashMap<PathBuf, bool>,
     codemaxxing_orchestrators: HashSet<String>,
-    /// Frame counter for spinner animation (increments each tick)
     pub spinner_frame: u8,
-    /// Whether to show the help overlay
     pub show_help: bool,
-    /// Preview pane size as percentage (1-90). Higher = larger preview.
     pub preview_size: u8,
-    /// Color palette based on the configured theme
     pub palette: ThemePalette,
-    /// Current color scheme
     pub scheme: crate::config::ThemeScheme,
-    /// Current theme mode (dark/light)
     pub theme_mode: crate::config::ThemeMode,
-    /// Path to the project config file (for persisting theme changes)
-    config_path: Option<PathBuf>,
-    /// Show only agents from the launch session (`dashboard --session`)
+    pub(in crate::command::dashboard) config_path: Option<PathBuf>,
     pub session_only: bool,
-    /// Session name at launch time (for session scope filtering)
     launch_session: Option<String>,
-    /// Whether the filter input is active (accepting keystrokes)
     pub filter_active: bool,
-    /// Text filter for filtering agents by name. Empty string means no filter.
     pub filter_text: String,
-    /// Pane ID awaiting kill confirmation (set when pressing x on a working agent)
     pub pending_kill_pane_id: Option<String>,
     pub pending_approve: Option<PendingApprove>,
     dialog_panes: Vec<String>,
-    /// Which tab is active (Agents or Worktrees)
     pub active_tab: DashboardTab,
-    /// Full worktree list from background fetch (baseline for filtering/sorting)
     all_worktrees: Vec<WorktreeInfo>,
-    /// Filtered and sorted worktree list for display
     pub worktrees: Vec<WorktreeInfo>,
-    /// Table state for the worktree view
     pub worktree_table_state: TableState,
-    /// Track selected worktree by path for stable selection
     selected_worktree_path: Option<PathBuf>,
-    /// Filter text for worktree view (separate from agent filter)
     pub worktree_filter_text: String,
-    /// Whether worktree filter input is active
     pub worktree_filter_active: bool,
-    /// Current sort mode for the worktree list
     pub worktree_sort_mode: WorktreeSortMode,
-    /// Pending worktree removal (shown in confirmation modal)
     pub pending_remove: Option<RemovePlan>,
     pub removals: WorktreeRemovals,
-    /// Pending bulk sweep state (shown in sweep modal)
     pub pending_sweep: Option<SweepState>,
-    /// Pending project picker state (shown in project picker modal)
     pub pending_project_picker: Option<ProjectPicker>,
-    /// Pending base branch picker state (shown in base picker modal)
     pub pending_base_picker: Option<BaseBranchPicker>,
-    /// Pending orchestrator picker state (shown in orchestrator modal)
     pub pending_orchestrator_picker: Option<super::orchestrator_picker::OrchestratorPicker>,
-    /// Running orchestrators offered by `n`
     pub pending_orchestrator_list: Option<super::orchestrator_list::OrchestratorList>,
-    /// Orchestrator to select once it shows up as an agent; any input drops it
     pub pending_orchestrator: Option<PendingOrchestrator>,
-    /// Pending add-worktree modal state
     pub pending_add_worktree: Option<AddWorktreeState>,
-    /// Active sweep progress overlay (blocks input while removing worktrees)
     pub sweep_progress: Option<SweepProgress>,
-    /// Override which repo's worktrees are shown (name, git root path)
     pub worktree_project_override: Option<(String, PathBuf)>,
-    /// Flag to prevent concurrent worktree fetches
     is_worktree_fetching: Arc<AtomicBool>,
-    /// Last time worktree list was fetched
     last_worktree_fetch: std::time::Instant,
-    /// Cached git log preview for selected worktree
     pub worktree_preview: Option<String>,
-    /// Path of the worktree whose preview is cached
     worktree_preview_path: Option<PathBuf>,
-    /// Temporary status message shown in the footer (auto-clears after timeout)
     pub status_message: Option<(String, std::time::Instant)>,
-    /// Whether to show the "New: workmux sidebar" tip in the tab header
     pub show_sidebar_tip: bool,
-    /// Whether the agents footer may show the remote servers tip; it is
-    /// drawn only when the footer has room for it.
     pub show_remote_tip: bool,
-    /// Whether this session has counted a drawn remote servers tip.
     remote_tip_counted: bool,
-    /// Every agent that can be restored, before name filtering.
     all_recoverable: Vec<ResurrectCandidate>,
-    /// Restorable agents shown below the live ones.
     pub recoverable: Vec<ResurrectCandidate>,
     selected_recoverable_key: Option<RecoverableKey>,
     is_resurrect_fetching: Arc<AtomicBool>,
     last_resurrect_fetch: Option<std::time::Instant>,
-    /// Bumped after each restore so older plans are dropped.
     resurrect_generation: u64,
-    /// Batch awaiting confirmation (shown in the resurrect-all modal)
     pub pending_resurrect_all: Option<Vec<ResurrectCandidate>>,
-    /// Active restore overlay (blocks input while restoring)
     pub resurrect_progress: Option<ResurrectProgress>,
-    /// Why the last restore of an item failed.
     pub resurrect_errors: HashMap<RecoverableKey, String>,
-    /// Pane IDs of agents detected as interrupted by the sidebar daemon.
     pub interrupted_pane_ids: std::collections::HashSet<String>,
-    /// Pending command palette state (shown in command palette modal)
     pub pending_command_palette: Option<CommandPaletteState>,
     pub web_panel: Option<super::web_panel::WebPanelModal>,
-    /// Whether the detached web server runs, for the footer
     pub web_running: bool,
-    /// Context actions opened for an agent or worktree row.
     pub pending_row_context: Option<RowContextMenu>,
-    /// Last selected row click used to recognize double-click activation.
     pub last_mouse_row_click: Option<MouseRowClick>,
 }
 
@@ -248,13 +239,8 @@ impl App {
     ) -> Result<Self> {
         let config = Config::load(None)?;
 
-        // Fetch one live pane snapshot up front so backends that derive the
-        // active pane, launch session, and reconciled agents from the same
-        // query avoid repeating it during startup.
         let initial_snapshot = mux.get_all_live_pane_info_with_boot_id(false).ok();
 
-        // Get the active pane's directory to indicate the active worktree.
-        // Try multiplexer first (handles popup case), fall back to current_dir.
         let current_worktree = match &initial_snapshot {
             Some((live_panes, _)) => mux.client_active_pane_path_from(live_panes),
             None => mux.get_client_active_pane_path(),
@@ -262,13 +248,10 @@ impl App {
         .or_else(|_| std::env::current_dir())
         .ok();
 
-        // Preview size: CLI override > tmux saved > config default
-        // Clamp to 10-90 to handle manually corrupted tmux variables
         let preview_size = load_preview_size()
             .unwrap_or_else(|| config.dashboard.preview_size())
             .clamp(10, 90);
 
-        // Determine theme mode: config override or auto-detect from terminal
         let theme_mode = config
             .theme
             .mode
@@ -279,7 +262,6 @@ impl App {
         let scheme = config.theme.scheme;
         let palette = ThemePalette::from_config(&config.theme, theme_mode);
         let config_path = crate::config::global_config_path();
-        // Sort mode: persisted preference > config.yaml default > priority
         let sort_mode = SortMode::load_with_default(
             config
                 .dashboard
@@ -295,9 +277,27 @@ impl App {
         let git_statuses = git::load_status_cache();
         let pr_statuses = crate::github::load_pr_cache();
         let check_statuses = crate::github::load_check_cache();
-        // One feature tip at a time: the remote tip waits for the sidebar tip.
         let show_sidebar_tip = crate::tips::should_show_sidebar_tip();
         let show_remote_tip = !show_sidebar_tip && should_show_remote_tip(mux.as_ref(), &config);
+
+        let default_foreman_repo = current_worktree
+            .as_deref()
+            .and_then(|wt| git::get_main_worktree_root_in(Some(wt)).ok());
+        let state_dir_opt = crate::xdg::state_dir().ok();
+        if let (Some(state_dir), Some(repo)) = (&state_dir_opt, &default_foreman_repo) {
+            repos::remember(state_dir, repo, RepoSource::Remembered);
+        }
+        let known_repos = state_dir_opt
+            .as_deref()
+            .and_then(|sd| repos::list_known(sd, &config.repos, false).ok())
+            .unwrap_or_default();
+        let foreman_entries = state_dir_opt
+            .as_deref()
+            .map(|sd| build_foreman_entries(sd, &config.repos, default_foreman_repo.as_deref()))
+            .unwrap_or_default();
+        let active_foreman_repo = default_foreman_repo.clone();
+        let discovery_tx = (!config.repos.roots.is_empty()).then(|| event_tx.clone());
+        let discovery_cfg = config.repos.clone();
 
         let mut app = Self {
             terminal_area: Rect::default(),
@@ -306,14 +306,21 @@ impl App {
             all_agents: Vec::new(),
             orchestrator_windows: Vec::new(),
             orchestrator_candidates: Vec::new(),
+            row_meta: HashMap::new(),
+            runs_cache: super::row_meta::CachedRunsIndex::default(),
+            session_models: super::session_model::SessionModels::default(),
             layout: grouping::Layout::default(),
             live_panes: HashMap::new(),
             table_state: TableState::default(),
             selected_pane_id: None,
-            foreman_target: current_worktree.as_deref().and_then(foreman_target),
+            default_foreman_repo,
+            active_foreman_repo,
+            foreman_entries,
+            known_repos,
+            known_repo_rows: HashMap::new(),
+            repo_roots: HashMap::new(),
             foreman_panel: None,
             foreman_perform: perform,
-            foreman_row: None,
             current_worktree,
             stale_threshold_secs: config.stale_after_secs(),
             sleeping_pane_ids: HashSet::new(),
@@ -331,18 +338,19 @@ impl App {
             preview_line_count: 0,
             preview_height: 0,
             git_statuses,
-            // Set to past to trigger immediate fetch on first refresh
             last_git_fetch: std::time::Instant::now() - Duration::from_secs(60),
             is_git_fetching: Arc::new(AtomicBool::new(false)),
             pr_statuses,
             check_statuses,
-            // Set to past to trigger immediate fetch on first refresh
-            last_pr_fetch: std::time::Instant::now() - PR_FETCH_INTERVAL,
+            last_pr_fetch: None,
             is_pr_fetching: Arc::new(AtomicBool::new(false)),
             usage: usage::UsageState::detect(),
             costs: costs::CostsState::default(),
             event_tx,
-            repo_roots: HashMap::new(),
+            broker_connected: false,
+            sidebar_active: false,
+            pending_broker_refreshes: super::events::RefreshBatch::default(),
+            main_roots: HashMap::new(),
             repo_keys: HashMap::new(),
             codemaxxing_projects: HashMap::new(),
             codemaxxing_orchestrators: HashSet::new(),
@@ -379,7 +387,6 @@ impl App {
             pending_add_worktree: None,
             worktree_project_override: None,
             is_worktree_fetching: Arc::new(AtomicBool::new(false)),
-            // Set to past so first switch triggers immediate fetch
             last_worktree_fetch: std::time::Instant::now() - Duration::from_secs(60),
             worktree_preview: None,
             worktree_preview_path: None,
@@ -407,15 +414,20 @@ impl App {
 
         app.refresh_with_snapshot(initial_snapshot);
 
-        // Select first item if available
+        if let (Some(tx), Some(state_dir)) = (discovery_tx, state_dir_opt) {
+            std::thread::spawn(move || {
+                if let Ok(found) = repos::sync_discovered(&state_dir, &discovery_cfg) {
+                    let _ = tx.send(AppEvent::ReposDiscovered(found));
+                }
+            });
+        }
+
         if !app.agents.is_empty() {
             app.set_selection(Some(0));
         }
 
-        // Initial preview fetch
         app.update_preview();
 
-        // Fetch worktree list early so PR fetching can include worktree repo roots
         app.spawn_worktree_fetch();
         app.spawn_resurrect_fetch(true);
 
@@ -423,8 +435,55 @@ impl App {
     }
 
     pub fn refresh(&mut self) {
+        self.sidebar_active = crate::command::sidebar::sidebar_active(self.mux.as_ref());
         self.refresh_with_snapshot(None);
         self.spawn_resurrect_fetch(false);
+    }
+
+    pub(in crate::command::dashboard) fn flush_broker_refreshes(&mut self) {
+        let batch = self.pending_broker_refreshes.take();
+        if batch.is_empty() {
+            return;
+        }
+        if batch.resync {
+            self.refresh();
+            return;
+        }
+        if batch.needs_agents() {
+            self.sleeping_pane_ids = load_sleeping_pane_ids(self.mux.as_ref());
+            self.refresh_agents_state(None, self.sidebar_active);
+        } else if batch.needs_foreman() {
+            self.refresh_foreman_row();
+        }
+        if batch.needs_git_pr() {
+            self.last_git_fetch = std::time::Instant::now();
+            self.spawn_git_status_fetch();
+            self.maybe_spawn_pr_status_fetch();
+        }
+        if batch.needs_worktrees() && self.active_tab == DashboardTab::Worktrees {
+            self.last_worktree_fetch = std::time::Instant::now();
+            self.spawn_worktree_fetch();
+        }
+    }
+
+    pub(in crate::command::dashboard) fn refresh_safety_net(&mut self) {
+        self.refresh_web_state();
+        self.session_models.scan();
+        self.maybe_spawn_usage_command();
+        if self.active_tab == DashboardTab::Costs {
+            self.refresh_costs_live_statuses();
+            self.maybe_spawn_costs_fetch();
+        }
+        self.maybe_spawn_pr_status_fetch();
+        self.spawn_resurrect_fetch(false);
+    }
+
+    pub(in crate::command::dashboard) fn clear_expired_status_message(&mut self) {
+        if let Some((_, created)) = &self.status_message
+            && created.elapsed() >= Duration::from_millis(1500)
+        {
+            self.status_message = None;
+        }
     }
 
     fn refresh_with_snapshot(
@@ -433,8 +492,36 @@ impl App {
     ) {
         self.sleeping_pane_ids = load_sleeping_pane_ids(self.mux.as_ref());
         self.refresh_web_state();
+        self.refresh_agents_state(snapshot, true);
 
-        // Load agents from StateStore with reconciliation against live pane state
+        if self.last_git_fetch.elapsed() >= Duration::from_secs(5) {
+            self.last_git_fetch = std::time::Instant::now();
+            self.spawn_git_status_fetch();
+        }
+
+        self.maybe_spawn_usage_command();
+        if self.active_tab == DashboardTab::Costs {
+            self.refresh_costs_live_statuses();
+            self.maybe_spawn_costs_fetch();
+        }
+
+        self.maybe_spawn_pr_status_fetch();
+
+        if self.active_tab == DashboardTab::Worktrees
+            && self.last_worktree_fetch.elapsed() >= Duration::from_secs(5)
+        {
+            self.last_worktree_fetch = std::time::Instant::now();
+            self.spawn_worktree_fetch();
+        }
+
+        self.clear_expired_status_message();
+    }
+
+    fn refresh_agents_state(
+        &mut self,
+        snapshot: Option<(HashMap<String, LivePaneInfo>, Option<String>)>,
+        prune_stale: bool,
+    ) {
         let now_ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -450,6 +537,7 @@ impl App {
                             self.mux.as_ref(),
                             &self.live_panes,
                             boot_id.as_deref(),
+                            prune_stale,
                         )
                     })
                     .map(|mut agents| {
@@ -470,7 +558,6 @@ impl App {
 
         self.dialog_panes = crate::dialog::overlay(&mut self.all_agents, self.mux.as_ref());
 
-        // Load interrupted pane IDs from daemon runtime state
         if let Ok(store) = StateStore::new() {
             let backend = self.mux.name();
             let instance = self.mux.instance_id();
@@ -479,7 +566,6 @@ impl App {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
-            // Ignore stale runtime state (daemon not running for >15s)
             if now.saturating_sub(runtime.updated_ts) <= 15 {
                 self.interrupted_pane_ids = runtime.interrupted_pane_ids;
             } else {
@@ -487,8 +573,6 @@ impl App {
             }
         }
 
-        // Cache repo roots for ALL agents before filtering (project picker needs all projects).
-        // A remote agent's path is not a local checkout.
         for agent in &self.all_agents {
             if let Some(remote) = &agent.remote {
                 self.repo_roots
@@ -506,7 +590,6 @@ impl App {
             .collect();
 
         if !paths_to_resolve.is_empty() {
-            // Resolve repo roots in parallel using threads
             let results: Vec<_> = paths_to_resolve
                 .into_iter()
                 .map(|path| {
@@ -533,53 +616,18 @@ impl App {
         self.refresh_codemaxxing_projects();
 
         self.refresh_orchestrators();
+        self.refresh_row_meta();
         self.prune_idle_orchestrators(now_ts);
         self.refresh_foreman_row();
 
-        // Apply session scope filter after caching repo roots
         if self.session_only {
             agents::retain_session(&mut self.all_agents, self.launch_session.as_deref());
         }
 
-        // Trigger background git status fetch every 5 seconds
-        if self.last_git_fetch.elapsed() >= Duration::from_secs(5) {
-            self.last_git_fetch = std::time::Instant::now();
-            self.spawn_git_status_fetch();
-        }
-
-        self.maybe_spawn_usage_command();
-        if self.active_tab == DashboardTab::Costs {
-            self.refresh_costs_live_statuses();
-            self.maybe_spawn_costs_fetch();
-        }
-
-        // Trigger PR fetch every 30 seconds (only update timer if fetch actually started)
-        if self.last_pr_fetch.elapsed() >= PR_FETCH_INTERVAL && self.spawn_pr_status_fetch() {
-            self.last_pr_fetch = std::time::Instant::now();
-        }
-
-        // Trigger background worktree fetch every 5 seconds
-        if self.active_tab == DashboardTab::Worktrees
-            && self.last_worktree_fetch.elapsed() >= Duration::from_secs(5)
-        {
-            self.last_worktree_fetch = std::time::Instant::now();
-            self.spawn_worktree_fetch();
-        }
-
-        // Clear expired status messages
-        if let Some((_, created)) = &self.status_message
-            && created.elapsed() >= Duration::from_millis(1500)
-        {
-            self.status_message = None;
-        }
-
-        // Apply name filter, sort, and restore selection
         self.apply_filters();
         self.resolve_pending_orchestrator();
     }
 
-    /// Find the orchestrator windows and keep their rows from `all_agents`, so
-    /// call this before anything narrows that list.
     fn refresh_orchestrators(&mut self) {
         self.orchestrator_windows = grouping::orchestrator_windows(
             &self.live_panes,
@@ -599,7 +647,215 @@ impl App {
         self.codemaxxing_orchestrators = self.mux.codemaxxing_orchestrator_ids();
     }
 
+    pub fn is_orchestrator_pane(&self, pane_id: &str) -> bool {
+        self.row_meta
+            .get(pane_id)
+            .is_some_and(|meta| meta.is_orchestrator)
+            || self
+                .orchestrator_windows
+                .iter()
+                .any(|window| window.panes.iter().any(|p| p == pane_id))
+    }
+
+    pub fn is_main_checkout(&self, path: &std::path::Path) -> bool {
+        self.main_roots.get(path).is_some_and(|root| root == path)
+    }
+
+    #[cfg(test)]
+    pub(in crate::command::dashboard) fn set_pr(
+        &mut self,
+        path: &std::path::Path,
+        branch: &str,
+        pr: PrSummary,
+    ) {
+        self.repo_keys
+            .insert(path.to_path_buf(), path.to_path_buf());
+        let branches = self.pr_statuses.entry(path.to_path_buf()).or_default();
+        branches.insert(branch.to_string(), pr);
+    }
+
+    fn refresh_row_meta(&mut self) {
+        use super::row_meta::{AgentRowMeta, ForemanIndex, RoleModelInputs, is_foreman_window};
+
+        let orch_base = self.config.orchestrator.window_name();
+        let foreman_index = crate::xdg::state_dir()
+            .map(|dir| ForemanIndex::load(&dir))
+            .unwrap_or_default();
+        let runs_index = match crate::costs::RunLedger::open_default() {
+            Ok(store) => Some(self.runs_cache.refresh(&store)),
+            Err(_) => None,
+        };
+        let backend = self.mux.name();
+        let instance = self.mux.instance_id();
+        let states: Vec<crate::state::AgentState> = StateStore::new()
+            .and_then(|store| store.list_all_agents())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|state| {
+                state.pane_key.backend == backend && state.pane_key.instance == instance
+            })
+            .collect();
+        let sessions = own_claude_sessions(&states, &self.all_agents);
+        self.session_models.track(sessions);
+        self.session_models.scan();
+        let state_orch_meta: HashMap<String, crate::state::OrchestratorStateMeta> = states
+            .into_iter()
+            .filter_map(|state| Some((state.pane_key.pane_id, state.orchestrator?)))
+            .collect();
+
+        let orch_window_by_pane: HashMap<&str, &grouping::OrchestratorWindow> = self
+            .orchestrator_windows
+            .iter()
+            .flat_map(|window| window.panes.iter().map(move |pane| (pane.as_str(), window)))
+            .collect();
+
+        let mut parent_origins: HashMap<String, super::row_meta::Origin> = HashMap::new();
+        let mut next_meta: HashMap<String, AgentRowMeta> = HashMap::new();
+
+        for agent in &self.all_agents {
+            let orch_window = orch_window_by_pane.get(agent.pane_id.as_str()).copied();
+            let is_orch = orch_window.is_some() || is_foreman_window(&agent.window_name, orch_base);
+            if !is_orch {
+                continue;
+            }
+            let orch_meta = state_orch_meta
+                .get(&agent.pane_id)
+                .cloned()
+                .or_else(|| self.mux.pane_orchestrator_meta(&agent.pane_id));
+            let foreman_loop = self
+                .mux
+                .pane_foreman_loop(&agent.pane_id)
+                .or_else(|| orch_meta.as_ref().and_then(|m| m.foreman_loop.clone()));
+            let origin = foreman_index.resolve_orchestrator(
+                &agent.pane_id,
+                &agent.window_name,
+                foreman_loop.as_deref(),
+                orch_base,
+            );
+            if let Some(id) = orch_window.and_then(|w| w.id.as_deref()) {
+                parent_origins.insert(id.to_string(), origin.clone());
+            }
+            let explicit_role = self.mux.pane_role(&agent.pane_id);
+            let explicit_model = self.mux.pane_model(&agent.pane_id);
+            let repo_path = self.main_roots.get(&agent.path).map(|p| p.as_path());
+            let run_meta = runs_index
+                .and_then(|idx| idx.lookup(&agent.path, repo_path, &agent.window_name, true));
+            let inputs = RoleModelInputs {
+                is_orchestrator: true,
+                explicit_role: explicit_role.as_deref(),
+                explicit_model: explicit_model.as_deref(),
+                orchestrator_meta: orch_meta.as_ref(),
+                run_meta,
+                label: agent.label.as_deref(),
+                agent_command: None,
+            };
+            let effort = super::row_meta::resolve_effort(&inputs);
+            let (role, model) = super::row_meta::resolve_role_model(inputs);
+            next_meta.insert(
+                agent.pane_id.clone(),
+                AgentRowMeta {
+                    origin,
+                    role,
+                    model,
+                    effort,
+                    is_orchestrator: true,
+                },
+            );
+        }
+
+        for agent in &self.all_agents {
+            if next_meta.contains_key(&agent.pane_id) {
+                continue;
+            }
+            let origin = foreman_index.resolve_worker(agent, &parent_origins, orch_base);
+            let explicit_role = self.mux.pane_role(&agent.pane_id);
+            let explicit_model = self.mux.pane_model(&agent.pane_id);
+            let handle = agent.window_name.as_str();
+            let run_meta = runs_index.and_then(|idx| idx.lookup(&agent.path, None, handle, false));
+            let inputs = RoleModelInputs {
+                is_orchestrator: false,
+                explicit_role: explicit_role.as_deref(),
+                explicit_model: explicit_model.as_deref(),
+                orchestrator_meta: None,
+                run_meta,
+                label: agent.label.as_deref(),
+                agent_command: None,
+            };
+            let effort = super::row_meta::resolve_effort(&inputs);
+            let (role, model) = super::row_meta::resolve_role_model(inputs);
+            next_meta.insert(
+                agent.pane_id.clone(),
+                AgentRowMeta {
+                    origin,
+                    role,
+                    model,
+                    effort,
+                    is_orchestrator: false,
+                },
+            );
+        }
+
+        self.row_meta = next_meta;
+    }
+
+    pub(in crate::command::dashboard) fn reload_known_repos(&mut self) {
+        let Ok(state_dir) = crate::xdg::state_dir() else {
+            return;
+        };
+        if let Ok(known) = repos::list_known(&state_dir, &self.config.repos, false) {
+            self.known_repos = known;
+        }
+        self.foreman_entries = build_foreman_entries(
+            &state_dir,
+            &self.config.repos,
+            self.default_foreman_repo.as_deref(),
+        );
+        self.refresh_foreman_row();
+    }
+
+    pub(in crate::command::dashboard) fn active_foreman_target(&self) -> Option<ForemanTarget> {
+        let repo = self.active_foreman_repo.as_deref()?;
+        if let Some(entry) = self.foreman_entries.iter().find(|e| e.target.repo == repo) {
+            return Some(entry.target.clone());
+        }
+        foreman_target_for(repo)
+    }
+
+    pub(in crate::command::dashboard) fn active_foreman_row(&self) -> Option<&ForemanRow> {
+        let repo = self.active_foreman_repo.as_deref()?;
+        if let Some(entry) = self.foreman_entries.iter().find(|e| e.target.repo == repo) {
+            return entry.row.as_ref();
+        }
+        self.known_repo_rows.get(repo)
+    }
+
+    pub(in crate::command::dashboard) fn visible_foreman_entries(&self) -> Vec<&ForemanEntry> {
+        self.foreman_entries
+            .iter()
+            .filter(|entry| entry.row.is_some())
+            .collect()
+    }
+
+    pub(in crate::command::dashboard) fn is_single_default_foreman_view(&self) -> bool {
+        self.config.repos.focus.is_empty() && self.visible_foreman_entries().len() == 1
+    }
+
+    fn agent_repos(&mut self) -> HashSet<PathBuf> {
+        let roots = &mut self.main_roots;
+        self.all_agents
+            .iter()
+            .filter(|agent| agent.remote.is_none())
+            .map(|agent| {
+                roots
+                    .entry(agent.path.clone())
+                    .or_insert_with(|| foreman_overview::main_root(&agent.path))
+                    .clone()
+            })
+            .collect()
+    }
+
     pub(in crate::command::dashboard) fn refresh_foreman_row(&mut self) {
+        let agent_repos = self.agent_repos();
         let running: Vec<RunningWindow> = self
             .orchestrator_windows
             .iter()
@@ -611,11 +867,70 @@ impl App {
                 })
             })
             .collect();
-        self.foreman_row = self.foreman_target.as_ref().and_then(|target| {
-            foreman_row::read(&target.store, &running, |pane| {
-                self.mux.pane_foreman_loop(pane)
-            })
+        let unmanaged = |repo: &std::path::Path, row: Option<ForemanRow>| {
+            row.or_else(|| agent_repos.contains(repo).then_some(ForemanRow::Unmanaged))
+        };
+        for entry in &mut self.foreman_entries {
+            entry.row = unmanaged(
+                &entry.target.repo,
+                foreman_row::read(&entry.target.store, &running, |pane| {
+                    self.mux.pane_foreman_loop(pane)
+                }),
+            );
+            if let Some(row) = &entry.row {
+                self.known_repo_rows
+                    .insert(entry.target.repo.clone(), row.clone());
+            } else {
+                self.known_repo_rows.remove(&entry.target.repo);
+            }
+        }
+        let picker_open = matches!(self.foreman_panel, Some(ForemanPanel::PickRepo { .. }));
+        let active_outside_entries = self.active_foreman_repo.as_deref().is_some_and(|active| {
+            !self
+                .foreman_entries
+                .iter()
+                .any(|entry| entry.target.repo == active)
         });
+        if !picker_open && !active_outside_entries {
+            return;
+        }
+        let Ok(state_dir) = crate::xdg::state_dir() else {
+            return;
+        };
+        let entry_repos: HashSet<PathBuf> = self
+            .foreman_entries
+            .iter()
+            .map(|e| e.target.repo.clone())
+            .collect();
+        if picker_open {
+            for known in &self.known_repos {
+                if entry_repos.contains(&known.path) {
+                    continue;
+                }
+                let store = Store::for_repo(&state_dir, &known.path);
+                let read =
+                    foreman_row::read(&store, &running, |pane| self.mux.pane_foreman_loop(pane));
+                match unmanaged(&known.path, read) {
+                    Some(row) => {
+                        self.known_repo_rows.insert(known.path.clone(), row);
+                    }
+                    None => {
+                        self.known_repo_rows.remove(&known.path);
+                    }
+                }
+            }
+        } else if let Some(active) = self.active_foreman_repo.clone() {
+            let store = Store::for_repo(&state_dir, &active);
+            let read = foreman_row::read(&store, &running, |pane| self.mux.pane_foreman_loop(pane));
+            match unmanaged(&active, read) {
+                Some(row) => {
+                    self.known_repo_rows.insert(active, row);
+                }
+                None => {
+                    self.known_repo_rows.remove(&active);
+                }
+            }
+        }
     }
 
     pub fn is_orchestrator_codemaxxing(&self, pane_id: &str) -> bool {
@@ -679,13 +994,17 @@ impl App {
                 .or_insert_with(|| self.repo_keys.get(cwd).cloned());
         }
         self.codemaxxing_projects.clear();
-        let global = crate::config::global_codemaxxing_enabled();
+        let global_config = crate::config::Config::load_global().ok().flatten();
+        let global = global_config
+            .as_ref()
+            .is_some_and(crate::config::Config::is_codemaxxing);
         let overrides = crate::state::StateStore::open_read_only()
             .and_then(|store| store.codemaxxing_overrides());
         for (path, common_dir) in paths {
             let enabled = global
                 || overrides.as_ref().is_ok_and(|overrides| {
                     crate::config::project_codemaxxing_cached(
+                        global_config.as_ref(),
                         overrides,
                         &path,
                         common_dir.as_deref(),
@@ -719,12 +1038,9 @@ impl App {
         )
     }
 
-    pub fn selection_codemaxxing(&self) -> bool {
-        match self.codemaxxing_target() {
-            Ok(CodemaxxingTarget::Orchestrator { enabled, .. })
-            | Ok(CodemaxxingTarget::Project { enabled, .. }) => enabled,
-            Err(_) => false,
-        }
+    pub fn selected_codemaxxing_switch(&self) -> (&'static str, bool) {
+        self.codemaxxing_target()
+            .map_or(("Codemaxxing", false), |target| target.switch())
     }
 
     pub fn toggle_codemaxxing(&mut self) {
@@ -772,9 +1088,9 @@ impl App {
             .map(|report| report.summary());
         Ok(with_apply_summary(
             if next {
-                format!("⚡ Codemaxxing ON for {window}")
+                format!("⚡ Orchestrator codemaxxing ON for {window}")
             } else {
-                format!("Codemaxxing OFF for {window}")
+                format!("Orchestrator codemaxxing OFF for {window}")
             },
             summary,
             next,
@@ -796,9 +1112,9 @@ impl App {
             .map(|report| report.summary());
         Ok(with_apply_summary(
             if next {
-                format!("⚡ Codemaxxing ON for {project}")
+                format!("⚡ Project codemaxxing ON for {project}")
             } else {
-                format!("Codemaxxing OFF for {project}")
+                format!("Project codemaxxing OFF for {project}")
             },
             summary,
             next,
@@ -842,8 +1158,6 @@ impl App {
     }
 }
 
-/// Remote agents run in tmux windows on the local machine, so the tip only
-/// shows in a local tmux dashboard.
 fn should_show_remote_tip(mux: &dyn Multiplexer, config: &Config) -> bool {
     mux.name() == "tmux"
         && !crate::remote::node::operation::in_session()
@@ -875,6 +1189,15 @@ enum CodemaxxingTarget {
         path: PathBuf,
         enabled: bool,
     },
+}
+
+impl CodemaxxingTarget {
+    fn switch(&self) -> (&'static str, bool) {
+        match self {
+            Self::Orchestrator { enabled, .. } => ("Orchestrator codemaxxing", *enabled),
+            Self::Project { enabled, .. } => ("Project codemaxxing", *enabled),
+        }
+    }
 }
 
 fn with_apply_summary(head: String, summary: Option<String>, enabled: bool) -> String {

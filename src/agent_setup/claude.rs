@@ -1,8 +1,3 @@
-//! Claude Code status tracking setup.
-//!
-//! Detects Claude Code via the Claude config directory.
-//! Installs hooks by merging into Claude Code settings.json.
-
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -13,7 +8,6 @@ use crate::agent_setup::json_config::{
     self, EmptyJsonRoot, JsonHookInstallSpec, JsonHookUninstallSpec,
 };
 
-/// Hooks extracted from `.claude-plugin/plugin.json` at compile time.
 const PLUGIN_JSON: &str = include_str!("../../.claude-plugin/plugin.json");
 
 fn claude_dir_from_config(home: PathBuf, config_dir: Option<std::ffi::OsString>) -> PathBuf {
@@ -30,8 +24,6 @@ fn settings_path() -> Option<PathBuf> {
     claude_dir().map(|d| d.join("settings.json"))
 }
 
-/// Detect if Claude Code is present via filesystem.
-/// Returns the reason string if detected, None otherwise.
 pub fn detect() -> Option<&'static str> {
     if claude_dir().is_some_and(|d| d.is_dir()) {
         return Some("found Claude config directory");
@@ -40,11 +32,6 @@ pub fn detect() -> Option<&'static str> {
     None
 }
 
-/// Check if workmux hooks are installed in Claude Code settings.
-///
-/// Checks two paths:
-/// 1. Plugin: `enabledPlugins` has an enabled key starting with `workmux-status@`
-/// 2. Manual hooks: `hooks` contains the complete workmux integration
 pub fn check() -> Result<StatusCheck> {
     let Some(dir) = claude_dir() else {
         return Ok(StatusCheck::NotInstalled);
@@ -52,7 +39,6 @@ pub fn check() -> Result<StatusCheck> {
     check_dir(&dir)
 }
 
-/// [`check`] for the Claude config directory `dir`.
 pub(crate) fn check_dir(dir: &Path) -> Result<StatusCheck> {
     let path = dir.join("settings.json");
     if !path.exists() {
@@ -68,9 +54,7 @@ pub(crate) fn check_dir(dir: &Path) -> Result<StatusCheck> {
     Ok(check_settings(&settings))
 }
 
-/// Check a parsed settings.json value for workmux status tracking configuration.
 fn check_settings(settings: &Value) -> StatusCheck {
-    // Check for plugin installation
     if let Some(plugins) = settings.get("enabledPlugins").and_then(|v| v.as_object())
         && plugins
             .iter()
@@ -79,7 +63,6 @@ fn check_settings(settings: &Value) -> StatusCheck {
         return StatusCheck::Installed;
     }
 
-    // Manual installations must contain every bundled command in its event and matcher scope.
     let required_hooks = load_hooks_from_plugin().expect("embedded Claude hooks are valid");
     if hooks::has_required_hook_commands(settings, &required_hooks) {
         return StatusCheck::Installed;
@@ -91,11 +74,6 @@ fn check_settings(settings: &Value) -> StatusCheck {
     StatusCheck::NotInstalled
 }
 
-/// Remove workmux hooks from Claude Code settings.json.
-///
-/// Uses shared JSON helpers to surgically remove only workmux entries,
-/// preserving any user-configured hooks. Returns a description of what
-/// was done.
 pub fn uninstall() -> Result<String> {
     let Some(path) = settings_path() else {
         return Ok("Claude Code config dir not found, nothing to uninstall".to_string());
@@ -142,16 +120,11 @@ pub(crate) fn update_preview() -> Result<Option<UpdatePreview>> {
     }))
 }
 
-/// Install workmux hooks into `~/.claude/settings.json`.
-///
-/// Merges hook groups into existing hooks without clobbering or creating
-/// duplicates. Returns a description of what was done.
 pub fn install() -> Result<String> {
     let dir = claude_dir().ok_or_else(|| anyhow::anyhow!("Could not determine home directory"))?;
     install_dir(&dir)
 }
 
-/// [`install`] into the Claude config directory `dir`.
 pub(crate) fn install_dir(dir: &Path) -> Result<String> {
     let path = dir.join("settings.json");
     json_config::json_hook_install_with(
@@ -386,7 +359,6 @@ mod tests {
         .unwrap();
         let result = uninstall_at(settings_path.clone()).unwrap();
         assert!(result.contains("Removed workmux hooks"), "result: {result}");
-        // Verify the user hook is preserved
         let content = std::fs::read_to_string(&settings_path).unwrap();
         let settings: Value = serde_json::from_str(&content).unwrap();
         let stop = settings["hooks"]["Stop"].as_array().unwrap();
@@ -408,10 +380,8 @@ mod tests {
             r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"workmux set-window-status done"}]}]}}"#,
         )
         .unwrap();
-        // First run
         let result1 = uninstall_at(settings_path.clone()).unwrap();
         assert!(result1.contains("Removed workmux hooks"));
-        // Second run -- noop
         let result2 = uninstall_at(settings_path).unwrap();
         assert!(result2.contains("No workmux hooks found"));
     }

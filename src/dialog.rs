@@ -70,7 +70,6 @@ pub fn read(mux: &dyn Multiplexer, agent: &AgentPane) -> Option<Dialog> {
     parse(&mux.capture_pane(&agent.pane_id, CAPTURE_LINES)?)
 }
 
-/// agy reports nothing while its permission dialog is open.
 pub fn overlay(agents: &mut [AgentPane], mux: &dyn Multiplexer) -> Vec<String> {
     let mut panes = Vec::new();
     for agent in agents {

@@ -1,5 +1,3 @@
-//! Event dispatching for background events.
-
 use super::App;
 use super::preview::collapse_blank_runs;
 use super::types::{AppEvent, PrListState, SweepOutcome};
@@ -15,14 +13,13 @@ fn sweep_complete_message(outcome: SweepOutcome) -> String {
 }
 
 impl App {
-    /// Apply a background event to app state.
-    /// Called from the main loop when an AppEvent arrives on the unified channel.
     pub fn apply_event(&mut self, event: AppEvent) {
         match event {
-            AppEvent::Terminal(_) => {} // handled separately in main loop
+            AppEvent::Terminal(_) => {}
             AppEvent::UsageOutput(result) => self.usage.apply_result(result),
             AppEvent::WebPanel(result) => self.apply_web_panel_result(result),
-            AppEvent::Foreman(result) => self.apply_foreman_result(result),
+            AppEvent::Foreman(repo, result) => self.apply_foreman_result(repo, result),
+            AppEvent::ReposDiscovered(_paths) => self.reload_known_repos(),
             AppEvent::UsageQuota(result) => self.usage.apply_quota(result),
             AppEvent::CostsData(result) => self.apply_costs_event(result),
             AppEvent::RemotePreview(pane_id, capture) => {
@@ -44,25 +41,16 @@ impl App {
             AppEvent::GitStatus(path, status) => {
                 self.git_statuses.insert(path, status);
             }
-            AppEvent::GithubStatus(repo_root, summaries) => {
-                let mut prs = std::collections::HashMap::new();
-                let mut checks = std::collections::HashMap::new();
-                for (branch, summary) in summaries {
-                    if let Some(pr) = summary.pr {
-                        prs.insert(branch.clone(), pr);
-                    }
-                    if let Some(check_summary) = summary.checks {
-                        checks.insert(branch, check_summary);
-                    }
-                }
-                if prs.is_empty() {
-                    self.pr_statuses.remove(&repo_root);
-                } else {
+            AppEvent::GithubStatus(repo_root, outcome) => {
+                let (prs, checks) = crate::github::merge_branch_outcome(
+                    self.pr_statuses.remove(&repo_root).unwrap_or_default(),
+                    self.check_statuses.remove(&repo_root).unwrap_or_default(),
+                    outcome,
+                );
+                if !prs.is_empty() {
                     self.pr_statuses.insert(repo_root.clone(), prs);
                 }
-                if checks.is_empty() {
-                    self.check_statuses.remove(&repo_root);
-                } else {
+                if !checks.is_empty() {
                     self.check_statuses.insert(repo_root, checks);
                 }
                 if !self.all_worktrees.is_empty() {
@@ -76,10 +64,9 @@ impl App {
                 self.refresh_codemaxxing_projects();
                 self.apply_worktree_filters();
 
-                // Force a PR re-fetch on initial load or after project switch
-                // (confirm_project_picker clears all_worktrees, so this fires)
                 if needs_pr_fetch {
-                    self.last_pr_fetch = std::time::Instant::now() - super::PR_FETCH_INTERVAL;
+                    self.last_pr_fetch = None;
+                    self.maybe_spawn_pr_status_fetch();
                 }
             }
             AppEvent::WorktreeLog(path, log) => {
@@ -134,6 +121,18 @@ impl App {
                     }
                 }
                 self.trigger_worktree_refetch();
+            }
+            AppEvent::BrokerConnected => {
+                self.broker_connected = true;
+            }
+            AppEvent::BrokerDisconnected => {
+                self.broker_connected = false;
+            }
+            AppEvent::BrokerEvent(event) => {
+                self.pending_broker_refreshes.record_event(event.topic);
+            }
+            AppEvent::BrokerResyncRequired => {
+                self.pending_broker_refreshes.record_resync();
             }
         }
     }

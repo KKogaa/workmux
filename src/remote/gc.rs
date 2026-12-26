@@ -1,7 +1,3 @@
-//! `workmux remote gc <name>`: list what a remote holds that no workspace
-//! accounts for, plus laptop records of workspaces the remote no longer
-//! has, and remove them once confirmed.
-
 use std::collections::HashSet;
 use std::io::IsTerminal;
 
@@ -17,7 +13,6 @@ use crate::config::Config;
 use crate::multiplexer::{create_backend, detect_backend};
 use crate::ui::confirm::{ConfirmDefault, confirm};
 
-/// Records younger than this may belong to an `add --remote` in progress.
 const GRACE_SECS: u64 = 10 * 60;
 
 pub fn run(config: &Config, name: &str, dry_run: bool, force: bool) -> Result<()> {
@@ -44,7 +39,6 @@ pub fn run(config: &Config, name: &str, dry_run: bool, force: bool) -> Result<()
     let listed: GcResponse = node.call(protocol::GC, &request, false)?;
     let on_node: HashSet<&str> = listed.workspaces.iter().map(String::as_str).collect();
     let now = cache::now();
-    // A record bringing work home is finished by `homecoming`, not here.
     let stale: Vec<&WorkspaceRecord> = records
         .iter()
         .filter(|record| {
@@ -102,8 +96,6 @@ pub fn run(config: &Config, name: &str, dry_run: bool, force: bool) -> Result<()
         .iter()
         .map(|failure| format!("{}: {}", failure.id, failure.message))
         .collect();
-    // A record whose workspace reached the node meanwhile (a resumed
-    // `add --remote`) is kept.
     let on_node: HashSet<&str> = applied.workspaces.iter().map(String::as_str).collect();
     let mux = create_backend(detect_backend());
     for record in cache::all().iter().filter(|current| {

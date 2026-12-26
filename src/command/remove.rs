@@ -46,7 +46,6 @@ pub fn run(
     run_specified(names, force, keep_branch, confirm_unmerged, config)
 }
 
-/// Ask the sandbox supervisor to remove this workspace, printing its output.
 fn run_via_rpc(name: &str, force: bool) -> Result<()> {
     use crate::sandbox::rpc::{RpcClient, RpcRequest, RpcResponse};
 
@@ -68,7 +67,6 @@ fn run_via_rpc(name: &str, force: bool) -> Result<()> {
     }
 }
 
-/// Remove specific worktrees provided by user (or current if empty)
 fn run_specified(
     names: Vec<String>,
     force: bool,
@@ -76,7 +74,6 @@ fn run_specified(
     confirm_unmerged: bool,
     config: config::Config,
 ) -> Result<()> {
-    // Normalize all inputs (handles "." and other special cases)
     let resolved_names: Vec<String> = if names.is_empty() {
         vec![super::resolve_name(None)?]
     } else {
@@ -91,8 +88,6 @@ fn run_specified(
     let mux = create_backend(detect_backend());
     let current_window = mux.current_window_name()?;
     let mut removed = Vec::new();
-    // Reaching a node can finish other pending cleanups. Resolve all targets
-    // first so those records are not subsequently mistaken for local worktrees.
     let targets: Vec<_> = resolved_names
         .into_iter()
         .map(|name| {
@@ -138,8 +133,6 @@ fn run_specified(
             Ok(())
         }
     });
-    // Closing the invoking window can terminate this process. Finish every
-    // target and report failures before closing it, after all other windows.
     if removed
         .iter()
         .any(|record| current_window.as_deref() == Some(&record.window_name))
@@ -164,7 +157,6 @@ fn remove_local(
     let mux = create_backend(detect_backend());
     let context = WorkflowContext::new(config, mux, None)?;
 
-    // 2. Resolve all targets and validate they exist
     let mut candidates: Vec<(String, PathBuf, String)> = Vec::new();
     for name in resolved_names {
         let (worktree_path, branch_name) = match git::find_worktree(&name) {
@@ -196,7 +188,6 @@ fn remove_local(
         candidates.push((handle, worktree_path, branch_name));
     }
 
-    // 3. If forced, skip all checks and remove
     if force {
         let mut failed: Vec<(String, String)> = Vec::new();
 
@@ -217,9 +208,8 @@ fn remove_local(
         return Ok(());
     }
 
-    // 4. Safety checks: categorize candidates
     let mut uncommitted: Vec<String> = Vec::new();
-    let mut unmerged: Vec<(String, String, String)> = Vec::new(); // (handle, branch, base)
+    let mut unmerged: Vec<(String, String, String)> = Vec::new();
     let mut safe = Vec::new();
 
     for (handle, path, branch) in candidates {
@@ -235,7 +225,6 @@ fn remove_local(
             safe.push((handle, false));
             continue;
         }
-        // Check uncommitted (blocking)
         if path.exists()
             && !git::has_missing_admin_dir(&path)
             && git::has_uncommitted_changes(&path)?
@@ -252,7 +241,6 @@ fn remove_local(
             ));
         }
 
-        // Check unmerged (promptable), only if configured and we're deleting the branch
         if confirm_unmerged
             && !keep_branch
             && git::worktree_branch_in(&path, &context.execution_dir)?.is_some()
@@ -265,7 +253,6 @@ fn remove_local(
         safe.push((handle, true));
     }
 
-    // 5. Handle blocking issues (uncommitted changes)
     if !uncommitted.is_empty() {
         eprintln!("The following worktrees have uncommitted changes:");
         for handle in &uncommitted {
@@ -276,7 +263,6 @@ fn remove_local(
         ));
     }
 
-    // 6. Handle warnings (unmerged branches)
     if !unmerged.is_empty() {
         println!("The following branches have commits not merged into their base:");
         for (_, branch, base) in &unmerged {
@@ -296,13 +282,11 @@ fn remove_local(
             return Ok(());
         }
 
-        // Add unmerged candidates to safe list for processing
         for (handle, _, _) in unmerged {
             safe.push((handle, true));
         }
     }
 
-    // 7. Execute removal
     for (handle, approved_git_deletion) in safe {
         remove_worktree(&handle, approved_git_deletion, keep_branch)?;
     }
@@ -310,7 +294,6 @@ fn remove_local(
     Ok(())
 }
 
-/// Check if a branch has unmerged commits. Returns Some(base) if unmerged, None otherwise.
 fn is_unmerged(branch: &str) -> Result<Option<String>> {
     let main_branch = git::get_default_branch().unwrap_or_else(|_| "main".to_string());
 
@@ -320,15 +303,12 @@ fn is_unmerged(branch: &str) -> Result<Option<String>> {
 
     let base_commit = match git::get_merge_base(&base) {
         Ok(b) => b,
-        Err(_) => {
-            // If we can't determine base, try falling back to main
-            match git::get_merge_base(&main_branch) {
-                Ok(b) => b,
-                Err(error) => {
-                    return Err(error.context("Cannot establish whether the branch is merged"));
-                }
+        Err(_) => match git::get_merge_base(&main_branch) {
+            Ok(b) => b,
+            Err(error) => {
+                return Err(error.context("Cannot establish whether the branch is merged"));
             }
-        }
+        },
     };
 
     let unmerged_branches = git::get_unmerged_branches(&base_commit)?;
@@ -362,8 +342,6 @@ fn print_skipped_summary(label: &str, uncommitted: &[String], unmerged: &[String
     }
 }
 
-/// Print the list of worktrees to remove and optionally prompt for confirmation.
-/// Returns `Ok(true)` if removal should proceed, `Ok(false)` if aborted.
 fn prompt_removal_confirmation(
     to_remove: &[BulkRemovableWorktree],
     skipped_uncommitted: &[String],
@@ -402,7 +380,6 @@ fn prompt_removal_confirmation(
     Ok(true)
 }
 
-/// Report removal results: successful and failed removals.
 fn report_removal_results(summary: &BulkRemovalSummary) {
     if summary.removed > 0 {
         println!("\n✓ Successfully removed {} worktree(s)", summary.removed);
@@ -529,8 +506,6 @@ fn collect_bulk_removal_plan(
             .to_string();
         let jj = git::get_worktree_meta(&handle, crate::jj::BOOKMARK_META_KEY).is_some();
         if jj {
-            // The execution path checks the workspace against its target. Git's
-            // porcelain and branch heuristics can reject a clean jj workspace.
             plan.to_remove
                 .push(BulkRemovableWorktree { branch, handle, jj });
             continue;
@@ -637,14 +612,11 @@ fn run_bulk_removal(
     Ok(())
 }
 
-/// Remove all managed worktrees (except main)
 fn run_all(force: bool, keep_branch: bool, confirm_unmerged: bool) -> Result<()> {
     run_bulk_removal(BulkRemovalMode::All, force, keep_branch, confirm_unmerged)
 }
 
-/// Remove worktrees whose upstream remote branch has been deleted
 fn run_gone(force: bool, keep_branch: bool, confirm_unmerged: bool) -> Result<()> {
-    // Fetch with prune to update remote-tracking refs
     spinner::with_spinner("Fetching from remote", git::fetch_prune)?;
     let gone_branches = git::get_gone_branches().unwrap_or_default();
     run_bulk_removal(
@@ -655,7 +627,6 @@ fn run_gone(force: bool, keep_branch: bool, confirm_unmerged: bool) -> Result<()
     )
 }
 
-/// Execute the actual worktree removal
 fn remove_worktree(
     handle: &str,
     force: bool,
@@ -687,4 +658,43 @@ fn remove_worktree(
     super::sidebar::request_refresh_for(context.mux.as_ref());
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{self, run_git};
+
+    #[test]
+    fn unmerged_and_dirty_worktrees_are_not_removed_silently() {
+        const TEST_NAME: &str =
+            "command::remove::tests::unmerged_and_dirty_worktrees_are_not_removed_silently";
+        if !test_support::is_isolated_child(TEST_NAME) {
+            test_support::run_in_temp_repo(TEST_NAME);
+            return;
+        }
+
+        println!("{}", test_support::ISOLATED_TEST_CANARY);
+        let repo = std::env::current_dir().unwrap();
+        test_support::add_headless_worktree(&repo, "merged");
+        let dirty = test_support::add_headless_worktree(&repo, "dirty");
+        let unmerged = test_support::add_headless_worktree(&repo, "unmerged");
+        std::fs::write(dirty.join("unsaved"), "work").unwrap();
+        run_git(&unmerged, &["commit", "--allow-empty", "-m", "ahead"]);
+
+        assert_eq!(is_unmerged("unmerged").unwrap().as_deref(), Some("main"));
+        assert_eq!(is_unmerged("merged").unwrap(), None);
+
+        let plan = collect_bulk_removal_plan(&BulkRemovalMode::All, false, false, true).unwrap();
+        let removable: Vec<&str> = plan.to_remove.iter().map(|w| w.branch.as_str()).collect();
+        assert_eq!(removable, ["merged"]);
+        assert_eq!(
+            split_skipped_worktrees(&plan.skipped, BulkSkipReason::Uncommitted),
+            ["dirty"]
+        );
+        assert_eq!(
+            split_skipped_worktrees(&plan.skipped, BulkSkipReason::Unmerged),
+            ["unmerged"]
+        );
+    }
 }

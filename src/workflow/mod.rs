@@ -1,4 +1,3 @@
-// Module declarations
 mod agent_resolve;
 pub mod cleanup;
 mod cleanup_diagnostics;
@@ -18,7 +17,6 @@ pub mod resurrect;
 mod setup;
 pub mod types;
 
-// Public API re-exports
 pub use agent_resolve::{
     AgentProject, AgentTarget, ambiguous, find_worktree_root, match_agents_to_worktree,
     resolve_agent_target, resolve_worktree_agent, resolve_worktree_agents,
@@ -36,6 +34,5 @@ pub use setup::{
     validate_prompt_consumption, write_prompt_file,
 };
 
-// Re-export commonly used types for convenience
 pub use context::{WorkflowContext, resolve_configured_base_branch};
 pub use types::{ChangeTransfer, CreateArgs, SetupOptions};

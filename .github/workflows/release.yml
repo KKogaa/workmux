@@ -16,7 +16,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macOS builds (use cargo directly)
           - os: macos-15
             target: aarch64-apple-darwin
             artifact: workmux-darwin-arm64
@@ -25,7 +24,6 @@ jobs:
             target: x86_64-apple-darwin
             artifact: workmux-darwin-amd64
             use_cross: false
-          # Linux builds (use cross with musl for static linking)
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             artifact: workmux-linux-amd64
@@ -56,7 +54,6 @@ jobs:
       - name: Package
         run: |
           bin="target/${{ matrix.target }}/release/${BIN_NAME}"
-          # Binary is already stripped via Cargo.toml profile.release.strip
           tar -C "$(dirname "$bin")" -czf ${{ matrix.artifact }}.tar.gz ${BIN_NAME}
           shasum -a 256 ${{ matrix.artifact }}.tar.gz > ${{ matrix.artifact }}.sha256
       - uses: actions/upload-artifact@v4

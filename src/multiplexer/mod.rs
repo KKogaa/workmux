@@ -1,8 +1,3 @@
-//! Multiplexer abstraction layer for terminal multiplexer backends.
-//!
-//! This module provides a trait-based abstraction that allows workmux to work
-//! with different terminal multiplexers (tmux, WezTerm) interchangeably.
-
 pub mod agent;
 pub mod conversation;
 pub mod handle;
@@ -48,7 +43,6 @@ fn command_with_agent_env(command: &str, vars: &[(&str, String)]) -> String {
     }
 }
 
-/// A shell statement that puts `dir` first on the pane shell's `PATH`.
 fn export_path_prefix(dir: &Path) -> String {
     format!(
         "export PATH={}:\"$PATH\"",
@@ -140,16 +134,9 @@ fn adoption_targets(
     candidates
 }
 
-/// Main trait for terminal multiplexer backends.
-///
-/// Implementations must be Send + Sync to allow sharing via Arc<dyn Multiplexer>.
 pub trait Multiplexer: Send + Sync {
-    /// Returns the name of this backend (e.g., "tmux", "wezterm")
     fn name(&self) -> &'static str;
 
-    // === Server/Session ===
-
-    /// Check if the multiplexer server is running
     fn is_running(&self) -> Result<bool>;
 
     fn current_window_id(&self) -> Result<Option<String>> {
@@ -194,19 +181,12 @@ pub trait Multiplexer: Send + Sync {
         ))
     }
 
-    /// Get the current pane ID from environment (TMUX_PANE or WEZTERM_PANE)
     fn current_pane_id(&self) -> Option<String>;
 
-    /// Query the active pane ID directly from the multiplexer.
-    /// More reliable than current_pane_id() in run-shell contexts (keybindings)
-    /// where the env var may be stale or missing.
     fn active_pane_id(&self) -> Option<String>;
 
-    /// Get the working directory of the active pane in the current client's session
     fn get_client_active_pane_path(&self) -> Result<PathBuf>;
 
-    /// Like [`Self::get_client_active_pane_path`], reusing an existing live pane
-    /// snapshot when the backend can resolve the active pane from it.
     fn client_active_pane_path_from(
         &self,
         _live_panes: &std::collections::HashMap<String, LivePaneInfo>,
@@ -214,20 +194,10 @@ pub trait Multiplexer: Send + Sync {
         self.get_client_active_pane_path()
     }
 
-    // === Window/Tab Management ===
-
-    /// Create a new window/tab with the given parameters.
-    /// Returns: Window identifier (pane ID for tmux/WezTerm, tab name for Zellij)
     fn create_window(&self, params: CreateWindowParams) -> Result<String>;
 
-    /// Create a new session with the given parameters.
-    /// Returns the initial pane ID of the new session.
-    /// For backends that don't support sessions (e.g., WezTerm), this may create a workspace.
     fn create_session(&self, params: CreateSessionParams) -> Result<String>;
 
-    /// Create a new window within an existing session.
-    /// Returns the pane ID of the new window's initial pane.
-    /// Only supported by backends with session support (tmux).
     fn create_window_in_session(&self, params: CreateWindowInSessionParams) -> Result<String> {
         let _ = params;
         Err(anyhow!(
@@ -245,33 +215,51 @@ pub trait Multiplexer: Send + Sync {
         Ok(())
     }
 
-    /// Attach a caller-supplied label to the window holding `pane_id`, so
-    /// every pane in it (and the agent state written for them) can read it back.
-    /// Backends without per-window user options ignore it.
     fn set_window_label(&self, pane_id: &str, label: &str) -> Result<()> {
         let _ = (pane_id, label);
         Ok(())
     }
 
-    /// The label set by [`Multiplexer::set_window_label`] for the window of `pane_id`.
     fn pane_label(&self, pane_id: &str) -> Option<String> {
         let _ = pane_id;
         None
     }
 
-    /// Mark the window holding `pane_id` as the orchestrator `id`.
+    fn set_pane_title(&self, pane_id: &str, title: &str) -> Result<()> {
+        let _ = (pane_id, title);
+        Ok(())
+    }
+
+    fn set_window_role(&self, pane_id: &str, role: &str) -> Result<()> {
+        let _ = (pane_id, role);
+        Ok(())
+    }
+
+    fn pane_role(&self, pane_id: &str) -> Option<String> {
+        let _ = pane_id;
+        None
+    }
+
+    fn set_window_model(&self, pane_id: &str, model: &str) -> Result<()> {
+        let _ = (pane_id, model);
+        Ok(())
+    }
+
+    fn pane_model(&self, pane_id: &str) -> Option<String> {
+        let _ = pane_id;
+        None
+    }
+
     fn set_window_orchestrator_id(&self, pane_id: &str, id: &str) -> Result<()> {
         let _ = (pane_id, id);
         Ok(())
     }
 
-    /// The orchestrator id of the window of `pane_id`.
     fn pane_orchestrator_id(&self, pane_id: &str) -> Option<String> {
         let _ = pane_id;
         None
     }
 
-    /// Record how the orchestrator window of `pane_id` was launched.
     fn set_window_orchestrator_meta(
         &self,
         pane_id: &str,
@@ -281,7 +269,6 @@ pub trait Multiplexer: Send + Sync {
         Ok(())
     }
 
-    /// The settings set by [`Multiplexer::set_window_orchestrator_meta`].
     fn pane_orchestrator_meta(&self, pane_id: &str) -> Option<OrchestratorStateMeta> {
         let _ = pane_id;
         None
@@ -297,37 +284,30 @@ pub trait Multiplexer: Send + Sync {
         None
     }
 
-    /// Orchestrator ids of all marked windows, keyed by window id.
     fn orchestrator_window_ids(&self) -> HashMap<String, String> {
         HashMap::new()
     }
 
-    /// Record which orchestrator created the window of `pane_id`.
     fn set_window_parent(&self, pane_id: &str, parent: &OrchestratorRef) -> Result<()> {
         let _ = (pane_id, parent);
         Ok(())
     }
 
-    /// The parent set by [`Multiplexer::set_window_parent`].
     fn pane_parent(&self, pane_id: &str) -> Option<OrchestratorRef> {
         let _ = pane_id;
         None
     }
 
-    /// Record whether `pane_id` was launched with codemaxxing (skip-permissions flag).
-    /// Backends without per-pane user options ignore it.
     fn set_pane_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
         let _ = (pane_id, enabled);
         Ok(())
     }
 
-    /// Whether `pane_id` was recorded as launched with codemaxxing.
     fn pane_codemaxxing(&self, pane_id: &str) -> bool {
         let _ = pane_id;
         false
     }
 
-    /// Turn codemaxxing on or off for the orchestrator window of `pane_id`.
     fn set_orchestrator_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
         let _ = (pane_id, enabled);
         anyhow::bail!(
@@ -336,20 +316,15 @@ pub trait Multiplexer: Send + Sync {
         )
     }
 
-    /// Ids of the orchestrator windows with codemaxxing on.
     fn codemaxxing_orchestrator_ids(&self) -> HashSet<String> {
         HashSet::new()
     }
 
-    /// Strict ownership check: true only when the token query succeeds and
-    /// is non-empty. Backends without window ownership report false.
     fn pane_has_workmux_token(&self, pane_id: &str) -> bool {
         let _ = pane_id;
         false
     }
 
-    /// Whether the window holding `pane_id` was created by workmux (carries an
-    /// ownership token). Backends without window ownership report true.
     fn pane_window_owned(&self, pane_id: &str) -> bool {
         let _ = pane_id;
         true
@@ -397,38 +372,27 @@ pub trait Multiplexer: Send + Sync {
         Ok(adopted)
     }
 
-    /// Switch to a session by prefix and name.
-    /// For tmux, this switches the client to the session.
-    /// For WezTerm, this may switch to a workspace.
     fn switch_to_session(&self, prefix: &str, name: &str) -> Result<()>;
 
-    /// Check if a session exists by its full name.
     fn session_exists(&self, _full_name: &str) -> Result<bool> {
         Ok(false)
     }
 
-    /// Kill a session by its full name (including prefix).
     fn kill_session(&self, _full_name: &str) -> Result<()> {
         Ok(())
     }
 
-    /// Kill a session, preferring a destination for clients being relocated.
     fn kill_session_to(&self, full_name: &str, destination: Option<&str>) -> Result<()> {
         let _ = destination;
         self.kill_session(full_name)
     }
 
-    /// Kill a window by its full name (including prefix)
     fn kill_window(&self, full_name: &str) -> Result<()>;
 
     fn kill_window_target(&self, target: &WindowTarget) -> Result<()> {
         self.kill_window(&target.full_name)
     }
 
-    /// Rename a window from its full name to a new full name.
-    ///
-    /// Default implementation returns an error. Backends that support
-    /// rename (tmux) override this.
     fn rename_window(&self, old_full_name: &str, new_full_name: &str) -> Result<()> {
         let _ = (old_full_name, new_full_name);
         Err(anyhow!(
@@ -445,10 +409,6 @@ pub trait Multiplexer: Send + Sync {
         ))
     }
 
-    /// Rename a session from its full name to a new full name.
-    ///
-    /// Default implementation returns an error. Backends that support
-    /// rename (tmux) override this.
     fn rename_session(&self, old_full_name: &str, new_full_name: &str) -> Result<()> {
         let _ = (old_full_name, new_full_name);
         Err(anyhow!(
@@ -457,30 +417,22 @@ pub trait Multiplexer: Send + Sync {
         ))
     }
 
-    /// Schedule a window to close after a delay
     fn schedule_window_close(&self, full_name: &str, delay: Duration) -> Result<()>;
 
     fn schedule_window_target_close(&self, target: &WindowTarget, delay: Duration) -> Result<()> {
         self.schedule_window_close(&target.full_name, delay)
     }
 
-    /// Whether the backend supports session mode (`--mode session`), where
-    /// each worktree gets its own session.
     fn supports_session_mode(&self) -> bool {
         false
     }
 
-    /// Whether the backend handles client navigation as part of session closure.
     fn session_close_handles_navigation(&self) -> bool {
         false
     }
 
-    /// Schedule a session to close after a delay
     fn schedule_session_close(&self, full_name: &str, delay: Duration) -> Result<()>;
 
-    /// Schedule a session to close after a delay, preferring `destination` for
-    /// clients that must be relocated. Backends whose session closure does not
-    /// move clients ignore the preference.
     fn schedule_session_close_to(
         &self,
         full_name: &str,
@@ -491,33 +443,20 @@ pub trait Multiplexer: Send + Sync {
         self.schedule_session_close(full_name, delay)
     }
 
-    /// Run a deferred script in the background (for cleanup operations).
-    /// For tmux, this uses `run-shell`. For other backends, may use different mechanisms.
     fn run_deferred_script(&self, script: &str) -> Result<()>;
 
-    /// Generate a shell command string to select/focus a window by full name.
-    /// Used in deferred scripts that run asynchronously via `run_deferred_script`.
     fn shell_select_window_cmd(&self, full_name: &str) -> Result<String>;
 
-    /// Generate a shell command string to close/kill a window by full name.
-    /// Used in deferred scripts that run asynchronously via `run_deferred_script`.
     fn shell_kill_window_cmd(&self, full_name: &str) -> Result<String>;
 
     fn shell_kill_window_target_cmd(&self, target: &WindowTarget) -> Result<String> {
         self.shell_kill_window_cmd(&target.full_name)
     }
 
-    /// Generate a shell command string to switch to a session by full name.
-    /// Used in deferred scripts that run asynchronously via `run_deferred_script`.
     fn shell_switch_session_cmd(&self, full_name: &str) -> Result<String>;
 
-    /// Generate a shell command string to kill a session by full name.
-    /// Used in deferred scripts that run asynchronously via `run_deferred_script`.
     fn shell_kill_session_cmd(&self, full_name: &str) -> Result<String>;
 
-    /// Generate a shell command string to switch to the last/previous session.
-    /// Used in deferred scripts before killing the current session so the client
-    /// returns to the session the user was on previously.
     fn shell_switch_to_last_session_cmd(&self) -> Result<String> {
         Err(anyhow!(
             "shell_switch_to_last_session_cmd not supported by {} backend",
@@ -525,7 +464,6 @@ pub trait Multiplexer: Send + Sync {
         ))
     }
 
-    /// Select (focus) a window by prefix and name
     fn select_window(&self, prefix: &str, name: &str) -> Result<()>;
 
     fn select_window_target(&self, target: &WindowTarget) -> Result<()> {
@@ -536,13 +474,11 @@ pub trait Multiplexer: Send + Sync {
         ))
     }
 
-    /// Check if a window exists by prefix and name
     fn window_exists(&self, prefix: &str, name: &str) -> Result<bool> {
         let full_name = util::prefixed(prefix, name);
         self.window_exists_by_full_name(&full_name)
     }
 
-    /// Check if a window exists by its full name
     fn window_exists_by_full_name(&self, full_name: &str) -> Result<bool> {
         let names = self.get_all_window_names()?;
         Ok(names.contains(full_name))
@@ -552,10 +488,8 @@ pub trait Multiplexer: Send + Sync {
         self.window_exists_by_full_name(&target.full_name)
     }
 
-    /// Get the current window name, if running inside the multiplexer
     fn current_window_name(&self) -> Result<Option<String>>;
 
-    /// Get all window names in the current session
     fn get_all_window_names(&self) -> Result<HashSet<String>>;
 
     fn get_window_names_in_session(&self, session_name: &str) -> Result<HashSet<String>> {
@@ -572,12 +506,10 @@ pub trait Multiplexer: Send + Sync {
             .collect())
     }
 
-    /// Get all session names
     fn get_all_session_names(&self) -> Result<HashSet<String>> {
         Ok(HashSet::new())
     }
 
-    /// Filter a list of window names, returning only those that still exist
     fn filter_active_windows(&self, windows: &[String]) -> Result<Vec<String>> {
         let all_current = self.get_all_window_names()?;
 
@@ -588,7 +520,6 @@ pub trait Multiplexer: Send + Sync {
             .collect())
     }
 
-    /// Wait until all specified windows are closed
     fn wait_until_windows_closed(&self, full_window_names: &[String]) -> Result<()> {
         if full_window_names.is_empty() {
             return Ok(());
@@ -621,85 +552,61 @@ pub trait Multiplexer: Send + Sync {
         }
     }
 
-    /// Wait until the specified session is closed
     fn wait_until_session_closed(&self, full_session_name: &str) -> Result<()>;
 
-    // === Pane Management ===
-
-    /// Select (focus) a pane by ID
     fn select_pane(&self, pane_id: &str) -> Result<()>;
 
-    /// Zoom (fullscreen) a pane by ID.
-    /// Only supported by tmux. Other backends silently ignore this.
     fn zoom_pane(&self, _pane_id: &str) -> Result<()> {
         Ok(())
     }
 
-    /// Switch to a pane (may also switch windows/tabs as needed).
-    ///
-    /// `window_hint` provides the window/tab name for backends that need it
-    /// (e.g., Zellij can't look up a pane by ID alone). Backends that can
-    /// switch by pane ID directly (tmux, WezTerm) ignore this parameter.
     fn switch_to_pane(&self, pane_id: &str, window_hint: Option<&str>) -> Result<()>;
 
-    /// Kill a pane by its ID. If this is the last pane in a window/tab,
-    /// the window closes automatically.
     fn kill_pane(&self, pane_id: &str) -> Result<()>;
 
-    /// Respawn a pane with optional command. Returns the (possibly new) pane ID.
     fn respawn_pane(&self, pane_id: &str, cwd: &Path, cmd: Option<&str>) -> Result<String>;
 
-    /// Set a user-facing display name for a pane.
-    ///
-    /// Backends that do not support stable pane names can ignore this.
+    fn respawn_pane_with_env(
+        &self,
+        pane_id: &str,
+        cwd: &Path,
+        cmd: Option<&str>,
+        _env: &[(&str, &str)],
+    ) -> Result<String> {
+        self.respawn_pane(pane_id, cwd, cmd)
+    }
+
     fn set_pane_name(&self, _pane_id: &str, _name: &str) -> Result<()> {
         Ok(())
     }
 
-    /// Capture the content of a pane
     fn capture_pane(&self, pane_id: &str, lines: u16) -> Option<String>;
 
-    /// Capture a pane with the lines the terminal wrapped joined back into one.
-    /// Backends that cannot tell a wrapped line from a new one return the plain capture.
     fn capture_pane_joined(&self, pane_id: &str, lines: u16) -> Option<String> {
         self.capture_pane(pane_id, lines)
     }
 
-    /// Capture a pane whose live info the caller already observed, which
-    /// spares backends that would otherwise look the pane up first.
     fn capture_pane_at(&self, pane_id: &str, _info: &LivePaneInfo, lines: u16) -> Option<String> {
         self.capture_pane(pane_id, lines)
     }
 
-    /// Whether this backend supports preview capture efficiently.
-    /// Defaults to true. Override to return false for backends where preview capture
-    /// requires expensive operations (process spawning, temp files).
     fn supports_preview(&self) -> bool {
         true
     }
 
-    // === Text I/O ===
-
-    /// Send a text fragment to a pane without submitting it.
     fn send_text_fragment(&self, pane_id: &str, text: &str) -> Result<()>;
 
-    /// Submit the current pane input (Enter).
     fn send_enter(&self, pane_id: &str) -> Result<()>;
 
-    /// Send keys (command + Enter) to a pane
     fn send_keys(&self, pane_id: &str, command: &str) -> Result<()> {
         self.send_text_fragment(pane_id, command)?;
         self.send_enter(pane_id)
     }
 
-    /// Whether this backend requires focusing a pane before sending input to it.
-    /// Defaults to false. Backends like Zellij that can't target unfocused panes
-    /// override this to return true.
     fn requires_focus_for_input(&self) -> bool {
         false
     }
 
-    /// Send keys to an agent pane, with agent-specific input handling.
     fn send_keys_to_agent(&self, pane_id: &str, command: &str, agent: Option<&str>) -> Result<()> {
         let profile = agent::resolve_profile(agent);
         if profile.needs_bang_delay() && command.starts_with('!') {
@@ -712,14 +619,12 @@ pub trait Multiplexer: Send + Sync {
         }
     }
 
-    /// Type a `!` command, pausing after the `!` so the TUI enters shell mode.
     fn type_bang_command(&self, pane_id: &str, command: &str) -> Result<()> {
         self.send_text_fragment(pane_id, "!")?;
         thread::sleep(Duration::from_millis(50));
         self.send_text_fragment(pane_id, &command[1..])
     }
 
-    /// Deliver a prompt using the target agent's input protocol.
     fn send_prompt_to_agent(&self, pane_id: &str, prompt: &str, agent: Option<&str>) -> Result<()> {
         let profile = agent::resolve_profile(agent);
         if profile.uses_bracketed_paste_for_input() {
@@ -731,65 +636,43 @@ pub trait Multiplexer: Send + Sync {
         }
     }
 
-    /// Send a single key to a pane
     fn send_key(&self, pane_id: &str, key: &str) -> Result<()>;
 
-    /// Paste text to a pane.
     fn paste_text(&self, pane_id: &str, content: &str) -> Result<()>;
 
-    /// Paste text and submit it.
     fn paste_and_submit(&self, pane_id: &str, content: &str) -> Result<()> {
         self.paste_text(pane_id, content)?;
         self.send_enter(pane_id)
     }
 
-    /// Paste multiline content to a pane (using bracketed paste)
     fn paste_multiline(&self, pane_id: &str, content: &str) -> Result<()> {
         self.paste_text(pane_id, content)?;
         thread::sleep(Duration::from_millis(100));
         self.send_enter(pane_id)
     }
 
-    /// Clear the pane screen. Default is no-op; backends override if needed.
     fn clear_pane(&self, _pane_id: &str) -> Result<()> {
         Ok(())
     }
 
-    // === Shell ===
-
-    /// Fallback shell when `$SHELL` is unset.
     fn default_shell_fallback(&self) -> &'static str {
         "/bin/bash"
     }
 
-    /// Get the default shell for new panes
     fn get_default_shell(&self) -> Result<String> {
         util::default_shell(self.default_shell_fallback())
     }
 
-    /// Create a handshake mechanism for synchronizing shell startup
     fn create_handshake(&self) -> Result<Box<dyn PaneHandshake>> {
         util::unix_pipe_handshake()
     }
 
-    // === Status ===
-
-    /// Set status icon for a pane.
-    ///
-    /// If `auto_clear_on_focus` is true, the status will be automatically cleared
-    /// when the window receives focus (used for "waiting" and "done" statuses).
     fn set_status(&self, pane_id: &str, icon: &str, auto_clear_on_focus: bool) -> Result<()>;
 
-    /// Clear status from a pane
     fn clear_status(&self, pane_id: &str) -> Result<()>;
 
-    /// Ensure the status format is configured (for backends that need it)
     fn ensure_status_format(&self, pane_id: &str) -> Result<()>;
 
-    // === Pane Setup ===
-
-    /// Split a pane, returning the new pane ID.
-    /// Returns: Pane identifier (accurate for tmux/WezTerm, tab name for Zellij)
     fn split_pane(
         &self,
         target_pane_id: &str,
@@ -800,12 +683,20 @@ pub trait Multiplexer: Send + Sync {
         command: Option<&str>,
     ) -> Result<String>;
 
-    /// Setup panes in a window according to configuration.
-    ///
-    /// Default implementation handles the full orchestration: command resolution,
-    /// handshake-based shell synchronization, command injection, and auto-status.
-    /// Backends only need to implement `respawn_pane`, `split_pane`, and other
-    /// primitive trait methods.
+    #[allow(clippy::too_many_arguments)]
+    fn split_pane_with_env(
+        &self,
+        target_pane_id: &str,
+        direction: &SplitDirection,
+        cwd: &Path,
+        size: Option<u16>,
+        percentage: Option<u8>,
+        command: Option<&str>,
+        _env: &[(&str, &str)],
+    ) -> Result<String> {
+        self.split_pane(target_pane_id, direction, cwd, size, percentage, command)
+    }
+
     fn setup_panes(
         &self,
         initial_pane_id: &str,
@@ -826,16 +717,24 @@ pub trait Multiplexer: Send + Sync {
         let mut zoom_pane_id: Option<String> = None;
         let mut pane_ids: Vec<String> = vec![initial_pane_id.to_string()];
         let shell = self.get_default_shell()?;
+        let gh_token = crate::github_identity::resolve_gh_token(config, working_dir);
+        let pane_env: Vec<(&str, &str)> = gh_token
+            .as_deref()
+            .map(|token| vec![(crate::github_identity::GH_TOKEN_ENV, token)])
+            .unwrap_or_default();
+        let keep_env: &[&str] = if gh_token.is_some() {
+            &[crate::github_identity::GH_TOKEN_ENV]
+        } else {
+            &[]
+        };
 
         for (i, pane_config) in panes.iter().enumerate() {
             let is_first = i == 0;
 
-            // Skip non-first panes that have no split direction
             if !is_first && pane_config.split.is_none() {
                 continue;
             }
 
-            // Resolve command: handle <agent> placeholders and prompt injection
             let adjusted_command = util::resolve_pane_command_with_config(
                 pane_config.command.as_deref(),
                 options.run_commands,
@@ -850,31 +749,30 @@ pub trait Multiplexer: Send + Sync {
             let pane_id = if let Some(mut resolved) = adjusted_command {
                 let is_agent_pane = resolved.selected_agent.is_some();
 
-                // Spawn with handshake so we can send the command after shell is ready
                 let handshake = self.create_handshake()?;
                 let script = handshake.script_content(&shell);
 
                 let spawned_id = if is_first {
-                    self.respawn_pane(&pane_ids[0], working_dir, Some(&script))?
+                    self.respawn_pane_with_env(&pane_ids[0], working_dir, Some(&script), &pane_env)?
                 } else {
                     let direction = pane_config.split.as_ref().unwrap();
                     let target_idx = pane_config.target.unwrap_or(pane_ids.len() - 1);
                     let target = pane_ids
                         .get(target_idx)
                         .ok_or_else(|| anyhow!("Invalid target pane index: {}", target_idx))?;
-                    self.split_pane(
+                    self.split_pane_with_env(
                         target,
                         direction,
                         working_dir,
                         pane_config.size,
                         pane_config.percentage,
                         Some(&script),
+                        &pane_env,
                     )?
                 };
 
                 handshake.wait()?;
 
-                // Inject resume/continue arguments for agent panes when requested
                 if let Some(selected_agent) = resolved.selected_agent.as_mut() {
                     match &options.resume_mode {
                         crate::multiplexer::types::ResumeMode::Continue => {
@@ -936,7 +834,6 @@ pub trait Multiplexer: Send + Sync {
                     &[]
                 };
 
-                // Apply sandbox wrapping if enabled for this pane type
                 let final_command = if config.sandbox.is_enabled() {
                     let should_wrap = match config.sandbox.target() {
                         crate::config::SandboxTarget::All => true,
@@ -945,13 +842,8 @@ pub trait Multiplexer: Send + Sync {
                     if should_wrap {
                         crate::sandbox::notice::show_once();
 
-                        // Use worktree_root for mounting, working_dir for cwd
                         let wt_root = options.worktree_root.unwrap_or(working_dir);
 
-                        // Inject skip-permissions flag for agent panes only
-                        // (sandbox provides the security boundary, so permission
-                        // prompts are unnecessary and break autonomous workflow),
-                        // plus any other flags sandboxed launches need.
                         let command_to_wrap =
                             if let Some(selected_agent) = resolved.selected_agent.as_mut() {
                                 selected_agent.add_sandbox_flags();
@@ -960,7 +852,6 @@ pub trait Multiplexer: Send + Sync {
                                 resolved.command.clone()
                             };
 
-                        // Choose backend based on config
                         let wrap_result = match config.sandbox.backend() {
                             crate::config::SandboxBackend::Container => {
                                 crate::sandbox::wrap_for_container(
@@ -986,7 +877,6 @@ pub trait Multiplexer: Send + Sync {
                             }
                         };
 
-                        // Fail closed: if sandbox is enabled but wrapping fails, don't fall back to unsandboxed
                         match wrap_result {
                             Ok(wrapped) => wrapped,
                             Err(e) => {
@@ -1009,11 +899,6 @@ pub trait Multiplexer: Send + Sync {
                     None => final_command,
                 };
 
-                // Only a node passes a supervisor. Its command lines name
-                // pinned binaries and supervisor arguments; clear the screen
-                // and scrollback they were typed into so the pane starts
-                // clean. The leading space keeps the line out of shell
-                // history where the shell honors that.
                 let final_command = if options.sandbox_supervisor.is_some() {
                     format!(" printf '\\033[H\\033[2J\\033[3J'; {final_command}")
                 } else {
@@ -1032,7 +917,12 @@ pub trait Multiplexer: Send + Sync {
                 };
 
                 let final_command = if options.codemaxxing {
-                    crate::codemaxxing_env::wrap_command(&final_command, config, &shell)
+                    crate::codemaxxing_env::wrap_command_keeping(
+                        &final_command,
+                        config,
+                        &shell,
+                        keep_env,
+                    )?
                 } else {
                     final_command
                 };
@@ -1050,7 +940,13 @@ pub trait Multiplexer: Send + Sync {
                 let _ = self.clear_pane(&spawned_id);
                 self.send_keys(&spawned_id, &final_command)?;
 
-                // Set working status for agent panes with injected prompts
+                if is_agent_pane
+                    && let Some(title) = options.initial_title
+                    && let Err(err) = self.set_pane_title(&spawned_id, title)
+                {
+                    tracing::warn!(pane = %spawned_id, %err, "failed to set pane title");
+                }
+
                 if resolved.prompt_injected
                     && resolved
                         .selected_agent
@@ -1066,23 +962,50 @@ pub trait Multiplexer: Send + Sync {
 
                 spawned_id
             } else if is_first {
-                // No command for first pane - keep as-is
-                pane_ids[0].clone()
+                if !pane_env.is_empty() {
+                    let handshake = self.create_handshake()?;
+                    let script = handshake.script_content(&shell);
+                    let spawned_id = self.respawn_pane_with_env(
+                        &pane_ids[0],
+                        working_dir,
+                        Some(&script),
+                        &pane_env,
+                    )?;
+                    handshake.wait()?;
+                    spawned_id
+                } else {
+                    pane_ids[0].clone()
+                }
             } else {
-                // No command - just split
                 let direction = pane_config.split.as_ref().unwrap();
                 let target_idx = pane_config.target.unwrap_or(pane_ids.len() - 1);
                 let target = pane_ids
                     .get(target_idx)
                     .ok_or_else(|| anyhow!("Invalid target pane index: {}", target_idx))?;
-                self.split_pane(
-                    target,
-                    direction,
-                    working_dir,
-                    pane_config.size,
-                    pane_config.percentage,
-                    None,
-                )?
+                if !pane_env.is_empty() {
+                    let handshake = self.create_handshake()?;
+                    let script = handshake.script_content(&shell);
+                    let spawned_id = self.split_pane_with_env(
+                        target,
+                        direction,
+                        working_dir,
+                        pane_config.size,
+                        pane_config.percentage,
+                        Some(&script),
+                        &pane_env,
+                    )?;
+                    handshake.wait()?;
+                    spawned_id
+                } else {
+                    self.split_pane(
+                        target,
+                        direction,
+                        working_dir,
+                        pane_config.size,
+                        pane_config.percentage,
+                        None,
+                    )?
+                }
             };
 
             if !has_command {
@@ -1092,14 +1015,17 @@ pub trait Multiplexer: Send + Sync {
                         export_path_prefix(dir)
                     );
                     let cmd = if options.codemaxxing {
-                        crate::codemaxxing_env::wrap_command(&base_cmd, config, &shell)
+                        crate::codemaxxing_env::wrap_command_keeping(
+                            &base_cmd, config, &shell, keep_env,
+                        )?
                     } else {
                         base_cmd
                     };
                     self.send_keys(&pane_id, &cmd)?;
                 } else if options.codemaxxing
-                    && let Some(cmd) =
-                        crate::codemaxxing_env::bare_pane_scrub_command(config, &shell)
+                    && let Some(cmd) = crate::codemaxxing_env::bare_pane_scrub_command_keeping(
+                        config, &shell, keep_env,
+                    )?
                 {
                     self.send_keys(&pane_id, &cmd)?;
                 }
@@ -1131,26 +1057,15 @@ pub trait Multiplexer: Send + Sync {
         })
     }
 
-    // === Multi-Session/Workspace Support ===
-
-    /// Get the current session/workspace name, if determinable.
-    ///
-    /// Returns None if not running inside the multiplexer.
-    /// For tmux, this is the session name. For WezTerm, this is the workspace name.
-    #[allow(dead_code)] // Reserved for future multi-session features
+    #[allow(dead_code)]
     fn current_session(&self) -> Option<String> {
-        None // Default: can't determine
+        None
     }
 
-    /// Get the session/workspace displayed by the active client.
-    ///
-    /// Backends without distinct client context use the current session.
     fn client_session(&self) -> Option<String> {
         self.current_session()
     }
 
-    /// Like [`Self::client_session`], reusing an existing live pane snapshot
-    /// when the backend can resolve the session from it.
     fn client_session_from(
         &self,
         _live_panes: &std::collections::HashMap<String, LivePaneInfo>,
@@ -1158,46 +1073,19 @@ pub trait Multiplexer: Send + Sync {
         self.client_session()
     }
 
-    /// Get all window names across ALL sessions/workspaces.
-    ///
-    /// Default implementation returns same as get_all_window_names() (single session).
-    /// WezTerm overrides this to return windows from all workspaces.
-    #[allow(dead_code)] // Reserved for future multi-session features
+    #[allow(dead_code)]
     fn get_all_window_names_all_sessions(&self) -> Result<HashSet<String>> {
         self.get_all_window_names()
     }
 
-    // === State Reconciliation ===
-
-    /// Get the backend instance identifier (socket path, mux ID, etc.).
-    ///
-    /// This is used to create unique state file paths when multiple instances
-    /// of the same backend are running (e.g., multiple tmux servers).
-    ///
-    /// For tmux: socket path or "default" for standard socket
-    /// For WezTerm: mux domain ID or workspace name
     fn instance_id(&self) -> String;
 
-    /// Resolve the backend instance identifier without a fallback identity.
-    ///
-    /// Observation commands use this to avoid treating an unresolved instance
-    /// as an empty agent set. Backends with infallible identities may use the
-    /// default implementation.
     fn resolve_instance_id(&self) -> Result<String> {
         Ok(self.instance_id())
     }
 
-    /// Get live pane info including PID and current command.
-    ///
-    /// Returns None only when the backend can establish that the pane does not
-    /// exist. Query failures and unparseable responses return an error.
     fn get_live_pane_info(&self, pane_id: &str) -> Result<Option<LivePaneInfo>>;
 
-    /// Observe a pane and its server lifecycle for state persistence.
-    ///
-    /// Backends without reliable lifecycle identity use best-effort boot data.
-    /// Backends that require it can override this to collect both in one query
-    /// and reject incomplete observations.
     fn get_live_pane_snapshot(&self, pane_id: &str) -> Result<Option<LivePaneSnapshot>> {
         let Some(pane) = self.get_live_pane_info(pane_id)? else {
             return Ok(None);
@@ -1208,23 +1096,14 @@ pub trait Multiplexer: Send + Sync {
         }))
     }
 
-    /// Get live pane info for all panes at once (batched query).
-    ///
-    /// Returns a HashMap from pane_id to LivePaneInfo. This is more efficient
-    /// than calling get_live_pane_info repeatedly when validating many panes.
     fn get_all_live_pane_info(&self) -> Result<std::collections::HashMap<String, LivePaneInfo>>;
 
-    /// Get a live pane snapshot without dropping malformed backend output.
     fn get_all_live_pane_info_strict(
         &self,
     ) -> Result<std::collections::HashMap<String, LivePaneInfo>> {
         self.get_all_live_pane_info()
     }
 
-    /// Get live pane info for all panes together with the server's boot ID.
-    ///
-    /// Backends that receive both from a single query can override this to
-    /// avoid a second round-trip.
     fn get_all_live_pane_info_with_boot_id(
         &self,
         strict_server_identity: bool,
@@ -1245,58 +1124,29 @@ pub trait Multiplexer: Send + Sync {
         Ok((live_panes, boot_id))
     }
 
-    /// Get the server's boot identifier for crash detection.
-    ///
-    /// Returns a stable identifier that changes when the multiplexer server restarts.
-    /// Used to distinguish intentional pane closes from server crashes: if a pane's
-    /// stored boot_id differs from the current one, the server restarted.
-    ///
-    /// Default returns None (no crash detection for this backend).
     fn server_boot_id(&self) -> Result<Option<String>> {
         Ok(None)
     }
 
-    /// Validate if an agent is still alive and should be kept in the dashboard.
-    ///
-    /// Called when a pane is not found in the batched `get_all_live_pane_info()` result.
-    /// Backends can implement custom validation logic (e.g., Zellij checks pane existence
-    /// and command matching). Default implementation queries the pane individually.
     fn validate_agent_alive(&self, state: &crate::state::AgentState) -> Result<bool> {
         let live_pane = self.get_live_pane_info(&state.pane_key.pane_id)?;
 
         match live_pane {
-            None => Ok(false), // Pane no longer exists
-            Some(ref live) if live.pid.is_some_and(|pid| pid != state.pane_pid) => Ok(false), // PID mismatch
+            None => Ok(false),
+            Some(ref live) if live.pid.is_some_and(|pid| pid != state.pane_pid) => Ok(false),
             Some(ref live)
                 if live
                     .current_command
                     .as_ref()
                     .is_some_and(|cmd| *cmd != state.command) =>
             {
-                Ok(false) // Command changed
+                Ok(false)
             }
-            Some(_) => Ok(true), // Valid
+            Some(_) => Ok(true),
         }
     }
 }
 
-/// Detect which backend to use based on environment.
-///
-/// Checks `$WORKMUX_BACKEND` first for an explicit override, then auto-detects
-/// from multiplexer environment variables. Session-specific variables (set only
-/// when inside the multiplexer) are checked before ambient variables (inherited
-/// from the parent terminal):
-///
-/// 1. `$WORKMUX_BACKEND` set → use that backend
-/// 2. `$TMUX` set → tmux
-/// 3. `$WEZTERM_PANE` set → WezTerm
-/// 4. `$ZELLIJ`, `$ZELLIJ_PANE_ID`, or `$ZELLIJ_SESSION_NAME` set → Zellij
-/// 5. `$KITTY_WINDOW_ID` set → Kitty
-/// 6. `$REX_BLOCK` set (and not empty) → Rex
-/// 7. None → defaults to tmux (for backward compatibility)
-///
-/// This ordering ensures that running tmux inside kitty (or wezterm) correctly
-/// selects the innermost multiplexer.
 pub fn detect_backend() -> BackendType {
     if let Ok(val) = std::env::var("WORKMUX_BACKEND") {
         match val.parse() {
@@ -1313,7 +1163,6 @@ pub fn detect_backend() -> BackendType {
     detect_backend_from_environment()
 }
 
-/// Detect the backend while rejecting an invalid explicit override.
 pub fn detect_backend_strict() -> Result<BackendType> {
     if let Ok(value) = std::env::var("WORKMUX_BACKEND")
         && !value.trim().is_empty()
@@ -1329,7 +1178,6 @@ pub fn detect_backend_strict() -> Result<BackendType> {
     Ok(detect_backend_from_environment())
 }
 
-/// Which multiplexers the environment says we are running inside.
 #[derive(Debug, Default, Clone, Copy)]
 struct BackendSignals {
     tmux: bool,
@@ -1351,7 +1199,6 @@ fn detect_backend_from_environment() -> BackendType {
     })
 }
 
-/// Pure auto-detection logic, separated for testability.
 fn resolve_backend(signals: BackendSignals) -> BackendType {
     if signals.tmux {
         return BackendType::Tmux;
@@ -1369,8 +1216,6 @@ fn resolve_backend(signals: BackendSignals) -> BackendType {
         return BackendType::Kitty;
     }
 
-    // Last, because every terminal started from a Rex pane inherits
-    // REX_BLOCK: any other multiplexer seen here is nested inside Rex
     if signals.rex {
         return BackendType::Rex;
     }
@@ -1378,7 +1223,6 @@ fn resolve_backend(signals: BackendSignals) -> BackendType {
     BackendType::Tmux
 }
 
-/// Create a backend instance based on the backend type.
 pub fn create_backend(backend_type: BackendType) -> Arc<dyn Multiplexer> {
     match backend_type {
         BackendType::Tmux => Arc::new(TmuxBackend::new()),

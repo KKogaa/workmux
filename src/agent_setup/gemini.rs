@@ -1,8 +1,3 @@
-//! Gemini CLI status tracking setup.
-//!
-//! Detects Gemini CLI via the `~/.gemini/` directory.
-//! Installs hooks by merging into `~/.gemini/settings.json`.
-
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::ffi::OsString;
@@ -15,7 +10,6 @@ use crate::agent_setup::json_config::{
     self, EmptyJsonRoot, JsonHookInstallSpec, JsonHookUninstallSpec,
 };
 
-/// Hooks configuration embedded at compile time.
 const HOOKS_JSON: &str = include_str!("../../resources/gemini/settings.json");
 
 fn gemini_dir() -> Option<PathBuf> {
@@ -44,7 +38,6 @@ fn settings_path() -> Option<PathBuf> {
     gemini_dir().map(|d| d.join("settings.json"))
 }
 
-/// Detect if Gemini CLI is present via filesystem.
 pub fn detect() -> Option<&'static str> {
     if gemini_dir().is_some_and(|d| d.is_dir()) {
         return Some("found ~/.gemini/");
@@ -52,7 +45,6 @@ pub fn detect() -> Option<&'static str> {
     None
 }
 
-/// Check if workmux hooks are installed in Gemini settings.json.
 pub fn check() -> Result<StatusCheck> {
     let Some(path) = settings_path() else {
         return Ok(StatusCheck::NotInstalled);
@@ -61,7 +53,6 @@ pub fn check() -> Result<StatusCheck> {
     check_at(&path)
 }
 
-/// [`check`] for the Gemini config directory `dir`.
 pub(crate) fn check_dir(dir: &Path) -> Result<StatusCheck> {
     check_at(&dir.join("settings.json"))
 }
@@ -84,11 +75,6 @@ fn check_at(path: &Path) -> Result<StatusCheck> {
     }
 }
 
-/// Remove workmux hooks from Gemini CLI settings.json.
-///
-/// Uses shared JSON helpers to surgically remove only workmux entries,
-/// preserving any user-configured hooks. Returns a description of what
-/// was done.
 pub fn uninstall() -> Result<String> {
     let Some(path) = settings_path() else {
         return Ok("Gemini CLI config dir not found, nothing to uninstall".to_string());
@@ -149,16 +135,11 @@ fn install_at(path: &Path) -> Result<()> {
     )
 }
 
-/// Install workmux hooks into `~/.gemini/settings.json`.
-///
-/// Merges hook groups into existing hooks without clobbering or creating
-/// duplicates. Returns a description of what was done.
 pub fn install() -> Result<String> {
     let dir = gemini_dir().ok_or_else(|| anyhow::anyhow!("Could not determine home directory"))?;
     install_dir(&dir)
 }
 
-/// [`install`] into the Gemini config directory `dir`.
 pub(crate) fn install_dir(dir: &Path) -> Result<String> {
     let path = dir.join("settings.json");
     install_at(&path)?;

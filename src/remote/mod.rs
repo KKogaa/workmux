@@ -1,10 +1,3 @@
-//! Remote nodes: SSH-reachable Linux hosts that run agents.
-//!
-//! The laptop drives a node over a [`transport::Transport`]. Shell probes
-//! cover everything that must work before a node binary exists (platform
-//! detection, installation, doctor checks); everything else goes through the
-//! pinned node binary's `workmux node <verb> --json` entry point.
-
 pub mod agents;
 pub mod attach;
 pub mod cache;
@@ -36,25 +29,19 @@ use anyhow::{Result, anyhow, bail};
 use crate::config::{Config, RemoteIsolation};
 use crate::shell::shell_quote;
 
-/// Default node root on the remote.
 pub const DEFAULT_NODE_PATH: &str = "~/.workmux-node";
 
-/// A validated `remotes.<name>` entry.
 #[derive(Debug, Clone)]
 pub struct RemoteSpec {
     pub name: String,
     pub host: String,
-    /// Node root as written in config; a leading `~` is expanded on the remote.
     pub path: String,
     pub isolation: RemoteIsolation,
-    /// Whether the remote overrides sandbox.enabled.
     pub isolation_explicit: bool,
-    /// Local binary to upload, with `~` expanded.
     pub binary: Option<PathBuf>,
 }
 
 impl RemoteSpec {
-    /// Look up and validate a configured remote.
     pub fn resolve(config: &Config, name: &str) -> Result<Self> {
         let remote = config
             .remotes
@@ -82,7 +69,6 @@ impl RemoteSpec {
         })
     }
 
-    /// Where new workspaces run and which setting decides it.
     pub fn runs_description(&self) -> String {
         let (mode, value) = match self.isolation {
             RemoteIsolation::None => ("on host", "none"),
@@ -103,8 +89,6 @@ impl RemoteSpec {
         format!("{mode} ({source})")
     }
 
-    /// A node script: `$root` is the node root with `~` expanded, followed by
-    /// `vars` as shell variables, then `body`.
     pub fn script(&self, vars: &[(&str, &str)], body: &str) -> String {
         let mut script = format!(
             "root={}\ncase $root in \"~\") root=$HOME ;; \"~/\"*) root=$HOME/${{root#\"~/\"}} ;; esac\n",
@@ -118,7 +102,6 @@ impl RemoteSpec {
     }
 }
 
-/// Resolve only from the effective config: an explicit machine override wins.
 fn resolve_isolation(explicit: Option<RemoteIsolation>, sandbox_enabled: bool) -> RemoteIsolation {
     explicit.unwrap_or(if sandbox_enabled {
         RemoteIsolation::Container
@@ -199,18 +182,12 @@ fn unknown_remote_error(config: &Config, name: &str) -> anyhow::Error {
     }
 }
 
-/// Where a new agent runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placement {
     Local,
     Remote(String),
 }
 
-/// Resolve where a new agent runs from `--remote [NAME]`, `--local` and the
-/// `placement` config.
-///
-/// Without any configured remotes, `placement` is ignored so a project config
-/// that names a remote cannot change behaviour for users who have none.
 pub fn resolve_placement(
     config: &Config,
     remote_flag: Option<Option<&str>>,
@@ -273,8 +250,6 @@ pub fn resolve_placement(
     }
 }
 
-/// Fail when `placement` sends new agents to a remote, for creation paths
-/// that only make local agents.
 pub fn reject_remote_placement(config: &Config) -> Result<()> {
     match resolve_placement(config, None, false)? {
         Placement::Local => Ok(()),

@@ -89,54 +89,6 @@
         }
       }
     },
-    "ruff@latest": {
-      "last_modified": "2026-01-23T17:20:52Z",
-      "resolved": "github:NixOS/nixpkgs/a1bab9e494f5f4939442a57a58d0449a109593fe#ruff",
-      "source": "devbox-search",
-      "version": "0.14.14",
-      "systems": {
-        "aarch64-darwin": {
-          "outputs": [
-            {
-              "name": "out",
-              "path": "/nix/store/axm9n78ghwrxq7l82q86as4xfwjicyhb-ruff-0.14.14",
-              "default": true
-            }
-          ],
-          "store_path": "/nix/store/axm9n78ghwrxq7l82q86as4xfwjicyhb-ruff-0.14.14"
-        },
-        "aarch64-linux": {
-          "outputs": [
-            {
-              "name": "out",
-              "path": "/nix/store/d9cwms1k05k87xra4vaslw27z5n1xwd5-ruff-0.14.14",
-              "default": true
-            }
-          ],
-          "store_path": "/nix/store/d9cwms1k05k87xra4vaslw27z5n1xwd5-ruff-0.14.14"
-        },
-        "x86_64-darwin": {
-          "outputs": [
-            {
-              "name": "out",
-              "path": "/nix/store/bllccrbmhnixx4l4yh8fr9d8x78px1gg-ruff-0.14.14",
-              "default": true
-            }
-          ],
-          "store_path": "/nix/store/bllccrbmhnixx4l4yh8fr9d8x78px1gg-ruff-0.14.14"
-        },
-        "x86_64-linux": {
-          "outputs": [
-            {
-              "name": "out",
-              "path": "/nix/store/xmy9vff4zlbvkz3y830085dzgjpmaj8d-ruff-0.14.14",
-              "default": true
-            }
-          ],
-          "store_path": "/nix/store/xmy9vff4zlbvkz3y830085dzgjpmaj8d-ruff-0.14.14"
-        }
-      }
-    },
     "rustup@latest": {
       "last_modified": "2026-01-23T17:20:52Z",
       "plugin_version": "0.0.1",

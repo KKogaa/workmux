@@ -5,7 +5,6 @@ use std::process::Command;
 
 use crate::cmd::Cmd;
 
-/// Check if a path is ignored by git (via .gitignore, global gitignore, etc.)
 pub fn is_path_ignored(repo_path: &Path, file_path: &str) -> bool {
     super::unattended_git(Some(repo_path))
         .and_then(|mut command| {
@@ -19,8 +18,6 @@ pub fn is_path_ignored(repo_path: &Path, file_path: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Classify paths with the same index-aware rules and false-on-error behavior
-/// as `is_path_ignored`, without starting Git separately for every path.
 pub fn ignored_paths(repo_path: &Path, paths: &[String]) -> std::collections::HashSet<String> {
     let individually = || {
         paths
@@ -29,8 +26,6 @@ pub fn ignored_paths(repo_path: &Path, paths: &[String]) -> std::collections::Ha
             .cloned()
             .collect()
     };
-    // These inputs are errors/options in the single-path invocation, not
-    // literal stdin records. Preserve its classification for them.
     if paths.len() <= 1
         || paths
             .iter()
@@ -40,7 +35,6 @@ pub fn ignored_paths(repo_path: &Path, paths: &[String]) -> std::collections::Ha
     }
     let batch = || -> Result<std::collections::HashSet<String>> {
         use std::io::{Seek, Write};
-        // File-backed stdin avoids pipe backpressure for large selections.
         let mut input = tempfile::tempfile()?;
         {
             let mut writer = std::io::BufWriter::new(&mut input);
@@ -67,17 +61,13 @@ pub fn ignored_paths(repo_path: &Path, paths: &[String]) -> std::collections::Ha
             .map(|path| String::from_utf8_lossy(path).into_owned())
             .collect())
     };
-    // One invalid path (e.g. beyond a symlink) must not discard valid results
-    // for the other paths when Git aborts the batch.
     batch().unwrap_or_else(|_| individually())
 }
 
-/// Check if we're in a git repository
 pub fn is_git_repo() -> Result<bool> {
     is_git_repo_in(None)
 }
 
-/// Check if a specific path is in a git repository
 pub fn is_git_repo_in(workdir: Option<&Path>) -> Result<bool> {
     let cmd = Cmd::new("git").args(&["rev-parse", "--git-dir"]);
     let cmd = match workdir {
@@ -95,7 +85,6 @@ pub fn get_repo_root_if_present_in(workdir: Option<&Path>) -> Result<Option<Path
     repository_path_if_present(workdir, "--git-dir")
 }
 
-/// Resolve a worktree root, distinguishing absent repositories from failed probes.
 pub(crate) fn worktree_root_if_present(path: &Path) -> Result<Option<PathBuf>> {
     repository_path_if_present(Some(path), "--show-toplevel")
 }
@@ -139,13 +128,11 @@ fn repository_path_if_present(workdir: Option<&Path>, argument: &str) -> Result<
     Ok(None)
 }
 
-/// Check if the repository has any commits (HEAD is valid)
 #[allow(dead_code)]
 pub fn has_commits() -> Result<bool> {
     has_commits_in(None)
 }
 
-/// Check if the repository at a specific path has any commits
 pub fn has_commits_in(workdir: Option<&Path>) -> Result<bool> {
     let cmd = Cmd::new("git").args(&["rev-parse", "--verify", "--quiet", "HEAD"]);
     let cmd = match workdir {
@@ -155,12 +142,10 @@ pub fn has_commits_in(workdir: Option<&Path>) -> Result<bool> {
     cmd.run_as_check()
 }
 
-/// Get the root directory of the git repository
 pub fn get_repo_root() -> Result<PathBuf> {
     get_repo_root_in(None)
 }
 
-/// Get the root directory of a git repository in a specific workdir
 pub fn get_repo_root_in(workdir: Option<&Path>) -> Result<PathBuf> {
     let cmd = Cmd::new("git").args(&["rev-parse", "--show-toplevel"]);
     let cmd = match workdir {
@@ -171,8 +156,6 @@ pub fn get_repo_root_in(workdir: Option<&Path>) -> Result<PathBuf> {
     Ok(PathBuf::from(path))
 }
 
-/// Get the root directory of the git repository containing the given path.
-/// Uses `git -C <dir>` to run git from the target directory.
 pub fn get_repo_root_for(dir: &Path) -> Result<PathBuf> {
     let mut command = super::unattended_git(Some(dir))?;
     let output = command
@@ -188,20 +171,11 @@ pub fn get_repo_root_for(dir: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(path))
 }
 
-/// Get the common git directory (shared across all worktrees).
-///
-/// This returns the absolute path where git stores shared data like refs, objects, and config.
-/// - For regular repos: Returns the `.git` directory
-/// - For bare repos: Returns the bare repo path (e.g., `.bare`)
-///
-/// Git commands like `git worktree prune` and `git branch -D` work correctly
-/// when run from this directory, even for bare repo setups.
 #[allow(dead_code)]
 pub fn get_git_common_dir() -> Result<PathBuf> {
     get_git_common_dir_in(None)
 }
 
-/// Get the common git directory for a repository at a specific path.
 pub fn get_git_common_dir_in(workdir: Option<&Path>) -> Result<PathBuf> {
     let cmd = Cmd::new("git").args(&["rev-parse", "--git-common-dir"]);
     let cmd = match workdir {
@@ -233,7 +207,6 @@ pub fn get_git_common_dir_in(workdir: Option<&Path>) -> Result<PathBuf> {
     Ok(abs_path)
 }
 
-/// Stable repository identity shared by all linked worktrees and status caches.
 pub fn get_repository_key_in(workdir: Option<&Path>) -> Result<PathBuf> {
     get_git_common_dir_in(workdir).map(|path| crate::util::canon_or_self(&path))
 }

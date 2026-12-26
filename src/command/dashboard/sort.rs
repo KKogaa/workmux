@@ -1,53 +1,54 @@
-//! Sort mode logic for the dashboard agent list.
-
 use crate::state::StateStore;
 
-/// Available sort modes for the agent list
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SortMode {
-    /// Sort by agent status importance (Waiting > Done > Working > Stale)
     #[default]
     Priority,
-    /// Group agents by project name, then by status within each project
     Project,
-    /// Sort by duration since last status change (newest first)
+    Origin,
+    Role,
+    Model,
     Recency,
-    /// Natural tmux order (by pane_id)
     Natural,
 }
 
 impl SortMode {
-    /// Cycle to the next sort mode
     pub fn next(self) -> Self {
         match self {
             SortMode::Priority => SortMode::Project,
-            SortMode::Project => SortMode::Recency,
+            SortMode::Project => SortMode::Origin,
+            SortMode::Origin => SortMode::Role,
+            SortMode::Role => SortMode::Model,
+            SortMode::Model => SortMode::Recency,
             SortMode::Recency => SortMode::Natural,
             SortMode::Natural => SortMode::Priority,
         }
     }
 
-    /// Convert to string for storage.
-    fn as_str(&self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             SortMode::Priority => "priority",
             SortMode::Project => "project",
+            SortMode::Origin => "origin",
+            SortMode::Role => "role",
+            SortMode::Model => "model",
             SortMode::Recency => "recency",
             SortMode::Natural => "natural",
         }
     }
 
-    /// Parse from storage string.
     pub fn parse(s: &str) -> Self {
         match s.trim().to_lowercase().as_str() {
             "project" => SortMode::Project,
+            "origin" => SortMode::Origin,
+            "role" => SortMode::Role,
+            "model" => SortMode::Model,
             "recency" => SortMode::Recency,
             "natural" => SortMode::Natural,
-            _ => SortMode::Priority, // Default fallback
+            _ => SortMode::Priority,
         }
     }
 
-    /// Load sort mode from StateStore, falling back to `default` when unset.
     pub fn load_with_default(default: Self) -> Self {
         StateStore::new()
             .ok()
@@ -56,7 +57,6 @@ impl SortMode {
             .unwrap_or(default)
     }
 
-    /// Save sort mode to StateStore.
     pub fn save(&self) {
         if let Ok(store) = StateStore::new()
             && let Ok(mut settings) = store.load_settings()
@@ -67,13 +67,10 @@ impl SortMode {
     }
 }
 
-/// Available sort modes for the worktree list
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WorktreeSortMode {
-    /// Git worktree list order
     #[default]
     Natural,
-    /// Sort by creation time (newest first)
     Age,
 }
 
@@ -130,8 +127,34 @@ mod tests {
     fn parse_known_modes() {
         assert_eq!(SortMode::parse("priority"), SortMode::Priority);
         assert_eq!(SortMode::parse("project"), SortMode::Project);
+        assert_eq!(SortMode::parse("origin"), SortMode::Origin);
+        assert_eq!(SortMode::parse("role"), SortMode::Role);
+        assert_eq!(SortMode::parse("model"), SortMode::Model);
         assert_eq!(SortMode::parse("recency"), SortMode::Recency);
         assert_eq!(SortMode::parse("natural"), SortMode::Natural);
+    }
+
+    #[test]
+    fn next_cycles_through_all_modes() {
+        let mut mode = SortMode::Priority;
+        let mut seen = vec![mode];
+        for _ in 0..7 {
+            mode = mode.next();
+            seen.push(mode);
+        }
+        assert_eq!(
+            seen,
+            vec![
+                SortMode::Priority,
+                SortMode::Project,
+                SortMode::Origin,
+                SortMode::Role,
+                SortMode::Model,
+                SortMode::Recency,
+                SortMode::Natural,
+                SortMode::Priority,
+            ]
+        );
     }
 
     #[test]

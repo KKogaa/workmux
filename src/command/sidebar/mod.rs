@@ -1,35 +1,12 @@
-//! Sidebar TUI for monitoring active workmux agents.
-//!
-//! Uses a daemon process that polls the active multiplexer and pushes snapshots to
-//! render-only sidebar clients via Unix socket. Each sidebar pane connects
-//! to the daemon and receives updates, enabling instant window-switch response
-//! without per-pane polling.
-//!
-//! Backend-specific behaviour goes through `host::SidebarHost`: every entry
-//! point resolves the host once and dispatches on it exhaustively.
-//!
-//! # Module structure
-//!
-//! - `app` - application state and selection logic
-//! - `client` - Unix socket client for receiving daemon snapshots
-//! - `daemon` - background process that polls multiplexer state and broadcasts snapshots
-//! - `daemon_ctrl` - daemon lifecycle (spawn, kill, signal, health checks)
-//! - `host` - the multiplexer hosting the sidebars, and its behaviour
-//! - `navigation` - agent navigation shared by every host
-//! - `placed` - entry points on Zellij and Rex, where workmux places sidebars
-//! - `preferences` - preferences every sidebar on a server shares
-//! - `rex_panes` - sidebar placement, sizing, and scope on Rex
-//! - `runtime` - TUI event loop
-//! - `snapshot` - snapshot data types and builder
-//! - `store` - where shared sidebar state lives on each host
-//! - `tmux` - entry points, hooks, layout reflow, and sidebar panes on tmux
-//! - `ui` - ratatui rendering (compact and tile layouts)
-//! - `zellij_panes` - sidebar placement on Zellij
-
 mod app;
 mod client;
 mod daemon;
 mod daemon_ctrl;
+
+#[cfg(test)]
+pub(crate) fn daemon_socket_path(instance_id: &str) -> std::path::PathBuf {
+    daemon::socket_path(instance_id)
+}
 #[cfg(target_os = "macos")]
 mod fsevent;
 mod host;
@@ -66,7 +43,6 @@ const MAX_SANE_WIDTH: u16 = 80;
 const MIN_HEIGHT: u16 = 1;
 const MAX_HEIGHT: u16 = 5;
 
-/// The position in effect: the shared or requested one, else the config's.
 fn configured_position(
     config: &crate::config::Config,
     position: Option<SidebarPosition>,
@@ -92,9 +68,6 @@ pub(super) fn width_exceeds_defensive_max(width: u16) -> bool {
     width > MAX_SANE_WIDTH
 }
 
-/// Resolve sidebar width for a given terminal/window width.
-///
-/// Priority: explicit config > synced (persisted resize) > default (10%).
 fn resolve_width_for(config: &crate::config::Config, tw: u16, synced_width: Option<u16>) -> u16 {
     if let Some(ref w) = config.sidebar.width {
         let width = w.resolve(tw).max(1);
@@ -133,8 +106,6 @@ fn resolve_height_for(config: &crate::config::Config, th: u16, synced_height: Op
     default.clamp(1, max_h)
 }
 
-/// Sidebar extent along `position`'s axis for a window `window_cells` wide
-/// (left) or tall (top).
 fn resolve_extent_for(
     config: &crate::config::Config,
     position: SidebarPosition,
@@ -147,8 +118,6 @@ fn resolve_extent_for(
     }
 }
 
-/// The extent along `position`'s axis the user last gave a sidebar by
-/// resizing it, as settings.json keeps it.
 fn saved_extent(position: SidebarPosition) -> Option<u16> {
     let settings = crate::state::StateStore::new().ok()?.load_settings().ok()?;
     match position {
@@ -168,11 +137,9 @@ fn save_extent(position: SidebarPosition, cells: u16) -> Result<()> {
     store.save_settings(&settings)
 }
 
-/// Reflow sidebar layouts in all windows (called by a hidden command).
 pub fn reflow_all(exclude_window: Option<&str>) -> Result<()> {
     match SidebarHost::detect() {
         Some(SidebarHost::Tmux(tmux)) => tmux::reflow_all(&tmux, exclude_window),
-        // Zellij and Rex have no layout reflow, and no host has no sidebars.
         Some(SidebarHost::Zellij { .. } | SidebarHost::Rex(_)) | None => Ok(()),
     }
 }
@@ -190,7 +157,6 @@ fn apply_cli_dimensions(
     }
 }
 
-/// The multiplexer the sidebar commands act on, and its sidebar host.
 fn sidebar_mux() -> Result<(std::sync::Arc<dyn Multiplexer>, SidebarHost)> {
     let mux = create_backend(detect_backend_strict()?);
     let host = SidebarHost::resolve(mux.as_ref())?;
@@ -200,7 +166,6 @@ fn sidebar_mux() -> Result<(std::sync::Arc<dyn Multiplexer>, SidebarHost)> {
     Ok((mux, host))
 }
 
-/// Ensure the sidebar is running globally across all windows.
 pub fn on(
     position: Option<SidebarPosition>,
     width: Option<SidebarWidth>,
@@ -209,7 +174,6 @@ pub fn on(
     let (_, host) = sidebar_mux()?;
     match &host {
         SidebarHost::Tmux(tmux) => tmux::on(tmux, position, width, height),
-        // Zellij sidebars always cover the whole session.
         SidebarHost::Zellij { instance_id } => {
             placed::on_zellij(&host, instance_id, position, width, height)
         }
@@ -217,7 +181,6 @@ pub fn on(
     }
 }
 
-/// Ensure the global sidebar is stopped.
 pub fn off() -> Result<()> {
     let (_, host) = sidebar_mux()?;
     match &host {
@@ -230,7 +193,6 @@ pub fn off() -> Result<()> {
     }
 }
 
-/// Toggle the sidebar globally across all windows.
 pub fn toggle(
     position: Option<SidebarPosition>,
     width: Option<SidebarWidth>,
@@ -246,7 +208,6 @@ pub fn toggle(
     }
 }
 
-/// Ensure the sidebar is running for the current session.
 pub fn on_session(
     position: Option<SidebarPosition>,
     width: Option<SidebarWidth>,
@@ -264,7 +225,6 @@ pub fn on_session(
     }
 }
 
-/// Ensure the sidebar is stopped for the current session.
 pub fn off_session() -> Result<()> {
     let (_, host) = sidebar_mux()?;
     match &host {
@@ -274,7 +234,6 @@ pub fn off_session() -> Result<()> {
     }
 }
 
-/// Toggle the sidebar for the current session only.
 pub fn toggle_session(
     position: Option<SidebarPosition>,
     width: Option<SidebarWidth>,
@@ -292,8 +251,6 @@ pub fn toggle_session(
     }
 }
 
-/// Sync sidebar into a window (called by tmux hooks for new windows/sessions,
-/// and on Zellij and Rex to place a missing sidebar).
 pub fn sync(window_id: Option<&str>) -> Result<()> {
     let Some(host) = SidebarHost::detect() else {
         return Ok(());
@@ -305,33 +262,82 @@ pub fn sync(window_id: Option<&str>) -> Result<()> {
     }
 }
 
-/// Reflow sidebar layout after a window resize (called by tmux hook).
 pub fn reflow(window_id: Option<&str>) -> Result<()> {
     match SidebarHost::detect() {
         Some(SidebarHost::Tmux(tmux)) => tmux::reflow(&tmux, window_id),
-        // Zellij and Rex have no layout reflow, and no host has no sidebars.
         Some(SidebarHost::Zellij { .. } | SidebarHost::Rex(_)) | None => Ok(()),
     }
 }
 
-/// Request a sidebar refresh if the daemon is running.
 pub(crate) fn request_refresh_for(mux: &dyn crate::multiplexer::Multiplexer) {
     if let Ok(host) = SidebarHost::resolve(mux) {
         signal_daemon(&host);
     }
 }
 
-/// Run the sidebar daemon (called by the hidden `_sidebar-daemon` command).
+pub(crate) use self::daemon_ctrl::{BrokerSocketState, DaemonStatus};
+
+pub(crate) fn sidebar_active(mux: &dyn crate::multiplexer::Multiplexer) -> bool {
+    SidebarHost::resolve(mux).is_ok_and(|host| daemon_ctrl::is_sidebar_active(&host))
+}
+
+pub(crate) fn daemon_on() -> Result<()> {
+    let (_, host) = sidebar_mux()?;
+    daemon_ctrl::ensure_daemon_running(&host)?;
+    daemon_ctrl::ensure_broker_reachable(&host)
+}
+
+pub(crate) fn daemon_off() -> Result<bool> {
+    let (_, host) = sidebar_mux()?;
+    if daemon_ctrl::is_sidebar_active(&host) {
+        bail!("Sidebar is currently visible; run `workmux sidebar off` first");
+    }
+    daemon_ctrl::stop_daemon(&host, std::time::Duration::from_secs(4))
+}
+
+pub(crate) fn daemon_status() -> Result<DaemonStatus> {
+    let (_, host) = sidebar_mux()?;
+    Ok(daemon_ctrl::daemon_status(&host))
+}
+
+pub(crate) fn ensure_events_daemon_best_effort() -> Result<()> {
+    let mux = create_backend(detect_backend_strict()?);
+    if !mux.is_running().unwrap_or(false) {
+        return Ok(());
+    }
+    let host = SidebarHost::resolve(mux.as_ref())?;
+    daemon_ctrl::ensure_daemon_running(&host)?;
+    Ok(())
+}
+
 pub fn run_daemon() -> Result<()> {
     daemon::run()
 }
 
-/// Run the sidebar TUI (called by the hidden `_sidebar-run` command).
+pub use tmux::hooks::EmitEventArgs;
+
+const SERVER_SHUTDOWN_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+
+pub fn emit_event(args: EmitEventArgs) -> Result<()> {
+    let mux = create_backend(crate::multiplexer::detect_backend());
+    if args.kind == "session-closed"
+        && let Some(boot_id) = args.boot_id.as_deref()
+    {
+        std::thread::sleep(SERVER_SHUTDOWN_SETTLE);
+        if mux.server_boot_id().ok().flatten().as_deref() != Some(boot_id) {
+            return Ok(());
+        }
+    }
+    if let Ok(store) = crate::state::StateStore::new() {
+        tmux::hooks::emit_event_to_store(&mux.instance_id(), store.base_path(), args);
+    }
+    Ok(())
+}
+
 pub fn run_sidebar() -> Result<()> {
     runtime::run_sidebar()
 }
 
-/// Turn rule-based views on or off for every sidebar, or toggle them.
 pub fn set_views_enabled(mode: Option<&str>) -> Result<()> {
     let (_, host) = sidebar_mux()?;
     view::set_enabled(&host, mode)
@@ -349,8 +355,6 @@ fn read_sidebar_filter_mode(host: &SidebarHost) -> app::SidebarFilterMode {
     preferences::filter_mode(host.store().filter())
 }
 
-/// Grouping accepted by the runtime override. `none` is the ungrouped list the
-/// sidebar had before grouping existed.
 pub(crate) fn parse_sidebar_group_by(raw: &str) -> Result<Option<crate::config::SidebarGroupBy>> {
     match raw.trim().to_lowercase().as_str() {
         "none" | "off" | "flat" => Ok(None),
@@ -370,12 +374,6 @@ pub(crate) fn group_by_option_value(
     }
 }
 
-/// Set sidebar grouping from CLI. With no mode, toggles between the configured
-/// grouping and a flat list. With `clear`, drops the runtime choice so the
-/// config file decides again.
-///
-/// A runtime choice outlives the session that made it, so without a way back
-/// an editor's `group_by` would silently stop taking effect.
 pub fn set_group_by(mode: Option<&str>, clear: bool) -> Result<()> {
     let (_, host) = sidebar_mux()?;
     let configured = crate::config::Config::load(None)
@@ -405,9 +403,6 @@ pub fn set_group_by(mode: Option<&str>, clear: bool) -> Result<()> {
     Ok(())
 }
 
-/// Navigate to an agent in the daemon's ordered agent list. Respects the
-/// sidebar filter mode: when set to "session", only navigates among agents in
-/// the current session.
 pub fn navigate(action: NavAction) -> Result<()> {
     let (mux, host) = sidebar_mux()?;
     match &host {
@@ -427,7 +422,6 @@ pub fn navigate(action: NavAction) -> Result<()> {
     Ok(())
 }
 
-/// Set sidebar filter mode from CLI. Toggles if no mode is given.
 pub fn set_filter_mode(mode: Option<&str>) -> Result<()> {
     let (_, host) = sidebar_mux()?;
     let new_mode = match mode {
@@ -437,7 +431,6 @@ pub fn set_filter_mode(mode: Option<&str>) -> Result<()> {
 
     host.store().set_filter(new_mode)?;
 
-    // Persist to settings.json
     let store = crate::state::StateStore::new()?;
     let mut settings = store.load_settings()?;
     settings.sidebar_filter = Some(new_mode.as_str().to_string());

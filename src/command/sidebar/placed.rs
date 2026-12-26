@@ -1,6 +1,3 @@
-//! Sidebar entry points on backends where workmux places sidebars itself
-//! instead of through multiplexer hooks: Zellij and Rex.
-
 use std::collections::HashMap;
 use std::fs::File;
 
@@ -18,7 +15,6 @@ use super::host::{RexHost, SidebarHost};
 use super::navigation::{NavAction, NavigationContext};
 use super::{apply_cli_dimensions, configured_position, rex_panes, session_state, zellij_panes};
 
-/// Which sessions a scope change reaches.
 #[derive(Clone, Copy)]
 pub(super) enum Reach {
     All,
@@ -62,8 +58,6 @@ pub(super) fn off_zellij(host: &SidebarHost, instance_id: &str) -> Result<()> {
     zellij_panes::kill_all_sidebars(instance_id)
 }
 
-/// Zellij sidebars always cover the whole session, so a toggle looks at
-/// the current tab only.
 pub(super) fn toggle_zellij(
     host: &SidebarHost,
     instance_id: &str,
@@ -111,7 +105,6 @@ fn on_rex_locked(
 ) -> Result<()> {
     let instance_id = rex.instance_id();
     let previous = session_state::read(instance_id)?;
-    // A running sidebar keeps its size unless the command names one.
     let set_width = width.is_some() || !previous.is_active();
     let set_height = height.is_some() || !previous.is_active();
     let mut config = Config::load(None)?;
@@ -219,8 +212,6 @@ pub(super) fn toggle_rex(
     }
 }
 
-/// Navigate to an agent on Rex using a single server snapshot for both target
-/// selection and pane switching.
 pub(super) fn navigate_rex(host: &SidebarHost, rex: &RexHost, action: &NavAction) -> Result<()> {
     let snapshot = rex.backend().snapshot()?;
     let current_session = snapshot.current_session_id();
@@ -243,16 +234,12 @@ pub(super) fn sync_rex(rex: &RexHost) -> Result<()> {
     Ok(())
 }
 
-/// Turn the sidebar off after the user quit one, from a helper process.
-///
-/// Under a Rex session scope, quitting leaves the other sessions' sidebars.
 pub(super) fn stop_after_quit(host: &SidebarHost, identity: &HostIdentity) {
     use std::os::unix::process::CommandExt;
     let session_scoped = matches!(host, SidebarHost::Rex(_))
         && session_state::read(&host.instance_id()).is_ok_and(|state| {
             !state.scope.enabled && state.scope.sessions.contains(&identity.session_id)
         });
-    // The helper must survive closing this pane so it can restore this tab too.
     let result = std::env::current_exe().and_then(|exe| {
         let mut command = std::process::Command::new(exe);
         if session_scoped {
@@ -280,7 +267,6 @@ pub(super) fn stop_after_quit(host: &SidebarHost, identity: &HostIdentity) {
     }
 }
 
-/// What navigation needs from a Zellij or Rex server.
 pub(super) fn navigation_context(
     host: &SidebarHost,
     mux: &dyn Multiplexer,
@@ -295,8 +281,6 @@ pub(super) fn navigation_context(
     }))
 }
 
-/// Navigation context from panes the caller already observed. The caller's
-/// session is only looked up when the session filter needs it.
 fn navigation_context_from(
     host: &SidebarHost,
     live: &HashMap<String, LivePaneInfo>,
@@ -315,9 +299,7 @@ fn navigation_context_from(
         .iter()
         .filter_map(|(pane, info)| Some((pane.clone(), host.session_key(info)?.to_string())))
         .collect();
-    // One read, so the filter, agents and view come from the same state.
     let mut state = session_state::read(&host.instance_id()).unwrap_or_default();
-    // An unknown caller session matches no agent.
     let session_filter = (state.prefs.filter_mode() == SidebarFilterMode::Session)
         .then(|| current_session().unwrap_or_default());
     NavigationContext {

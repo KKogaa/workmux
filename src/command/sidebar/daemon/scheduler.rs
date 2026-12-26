@@ -1,5 +1,3 @@
-//! When the daemon next observes, captures, heartbeats and runs maintenance.
-
 use std::time::{Duration, Instant};
 
 const OBSERVATION_INTERVAL: Duration = Duration::from_secs(2);
@@ -7,7 +5,6 @@ const CAPTURE_INTERVAL: Duration = Duration::from_secs(2);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const HEARTBEAT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(1);
-/// How long a Rex daemon waits for an unreachable server before exiting.
 pub(super) const REX_SERVER_GRACE: Duration = Duration::from_secs(30);
 const EVENT_COALESCE_INTERVAL: Duration = Duration::from_millis(50);
 

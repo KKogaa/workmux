@@ -7,7 +7,6 @@ use console::style;
 const NOTICE_VERSION: &str = "security-boundary-v1";
 const DOCS_URL: &str = "https://workmux.dev/guide/sandbox/#security-model";
 
-/// Show the sandbox boundary notice once during an interactive invocation.
 pub(crate) fn show_once() {
     let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
     let Ok(state_dir) = crate::xdg::state_dir() else {

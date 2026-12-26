@@ -11,8 +11,6 @@ use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::sandbox::guest::is_sandbox_guest;
 
-// Bound the eagerly allocated queue while retaining room for log bursts.
-// A full queue drops new logs rather than blocking the caller.
 const LOG_BUFFERED_LINES_LIMIT: usize = 4096;
 
 static INIT: OnceLock<()> = OnceLock::new();
@@ -23,9 +21,6 @@ pub fn init() -> Result<()> {
         return Ok(());
     }
 
-    // Skip file logging in sandbox guests - they're thin RPC clients and the
-    // host supervisor handles all real logging. Also avoids needing to create
-    // ~/.local/state/ in containers.
     if is_sandbox_guest() {
         let _ = INIT.set(());
         return Ok(());
@@ -98,8 +93,6 @@ fn write_deferred_cleanup_record(
     worktree_path: &Path,
     cause: &str,
 ) -> std::io::Result<()> {
-    // Format before appending so concurrent log writers cannot split the fields
-    // across separate writes performed by write_fmt.
     let record = format!(
         "{timestamp} ERROR deferred cleanup worker failed handle={handle:?} worktree={worktree_path:?} cause={cause}\n"
     );
@@ -111,7 +104,6 @@ fn determine_log_path() -> Result<PathBuf> {
         return Ok(state_dir.join("workmux.log"));
     }
 
-    // Fallback to current directory if home cannot be determined
     Ok(std::env::current_dir()?.join("workmux.log"))
 }
 

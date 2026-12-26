@@ -86,7 +86,6 @@ pub fn run(cmd: SetWindowStatusCommand) -> Result<()> {
         return Ok(());
     }
 
-    // Inside a sandbox guest, route through RPC to the host supervisor
     if crate::sandbox::guest::is_sandbox_guest() {
         return run_via_rpc(cmd);
     }
@@ -119,9 +118,6 @@ pub fn register_agent() -> Result<()> {
     }
 
     let hook = read_hook_input();
-    // Registration starts a fresh record, so a missing prompt clears it.
-    // Config is read only for a prompt, so a broken config never blocks
-    // registration.
     let prompt = match hook.as_ref().and_then(HookInput::initial_prompt) {
         Some(raw) => Config::load(None).map_or(PromptUpdate::Clear, |config| {
             prompt_update(&config, AgentStatus::Working, Some(raw))
@@ -203,9 +199,6 @@ pub(crate) fn run_for_status_target(
         }
     }
 
-    // A status update requires identity tied to a live pane. Hooks can lose
-    // multiplexer variables, so tmux additionally accepts an exact agent
-    // session binding or process ancestry with agent-specific ownership checks.
     for backend in status_backend_candidates() {
         let mux = create_backend(backend);
         if let Some(pane_id) = resolve_status_pane_id(&*mux, hook) {
@@ -231,9 +224,11 @@ fn apply_status_update(
         SetWindowStatusCommand::Done => Some(AgentStatus::Done),
         SetWindowStatusCommand::Clear => None,
     };
+    let mut limit_hit = None;
     let (change, waiting_reason) = match cmd {
         SetWindowStatusCommand::Done => {
             let limit_reason = limit_reason(config, mux, pane_id, hook);
+            limit_hit = limit_reason.clone();
             let approval_reason = limit_reason
                 .is_none()
                 .then(|| approval_reason(config, mux, pane_id, hook))
@@ -252,7 +247,26 @@ fn apply_status_update(
         prompt,
         None,
         waiting_reason,
-    )
+    )?;
+    start_failover_if_due(config, change, limit_hit.as_deref(), pane_id, || {
+        mux.pane_codemaxxing(pane_id)
+    });
+    Ok(())
+}
+
+fn start_failover_if_due(
+    config: &Config,
+    status: Option<AgentStatus>,
+    limit: Option<&str>,
+    pane_id: &str,
+    codemaxxing: impl FnOnce() -> bool,
+) {
+    if let Some(reason) = limit
+        && status == Some(AgentStatus::Check)
+        && config.failover.applies_to(codemaxxing())
+    {
+        crate::command::failover::spawn(&config.failover, pane_id, reason);
+    }
 }
 
 fn detected_turn_end_status(
@@ -333,22 +347,17 @@ pub(crate) fn apply_status(
                 AgentStatus::Done => (config.status_icons.done(), true),
             };
 
-            // Ensure the status format is applied so the icon actually shows up
             if config.status_format.unwrap_or(true) {
                 let _ = mux.ensure_status_format(pane_id);
             }
 
-            // Update backend UI (status bar icon)
             mux.set_status(pane_id, icon, auto_clear)?;
 
-            // Persist to state store so the dashboard sees this agent
             let prompt = prompt_update(config, status, prompt);
             match remote {
                 Some(update) => {
                     crate::state::persist_remote_update(mux, pane_id, Some(status), update, prompt)
                 }
-                // A relayed remote status is an observation of the node,
-                // not a fresh transition, so it never notifies.
                 None => {
                     if let Some(transition) = crate::state::persist_agent_update(
                         mux,
@@ -430,8 +439,6 @@ pub(crate) struct HookInput {
     #[serde(default, deserialize_with = "lenient_string")]
     cwd: Option<String>,
     transcript_path: Option<String>,
-    // Prompt fields are optional extras: a malformed value must not fail the
-    // parse that pane resolution depends on.
     #[serde(default, deserialize_with = "lenient_string")]
     prompt: Option<String>,
     /// Set by Codex for subagent turns.
@@ -607,7 +614,6 @@ fn read_within(mut reader: impl Read + Send + 'static, timeout: Duration) -> Opt
     std::thread::spawn(move || {
         let mut input = String::new();
         if reader.read_to_string(&mut input).is_ok() {
-            // The receiver is gone only when the wait already timed out.
             let _ = sender.send(input);
         }
     });
@@ -651,9 +657,6 @@ fn resolve_status_pane_id(mux: &dyn Multiplexer, hook: Option<&HookInput>) -> Op
         return Some(pane_id);
     }
 
-    // Claude background workers share their supervisor's process ancestry.
-    // Only a transcript continuation proves that the worker is attached to
-    // the pane rather than an unrelated background session.
     let hook = hook?;
     continuation_owns_ancestry_pane(
         &agents,
@@ -881,9 +884,6 @@ fn run_via_rpc(cmd: SetWindowStatusCommand) -> Result<()> {
         SetWindowStatusCommand::Clear => "clear",
     };
 
-    // Delegation markers do not cross the RPC boundary, so the guest filters
-    // them. Normalizing also bounds the request size; the host applies the
-    // capture setting.
     let prompt = read_hook_input()
         .as_ref()
         .and_then(HookInput::prompt)
@@ -904,7 +904,7 @@ fn run_status_via_rpc(status: &str, prompt: Option<String>) -> Result<()> {
         RpcResponse::Ok => Ok(()),
         RpcResponse::Error { message } => {
             warn!(error = %message, "RPC SetStatus failed");
-            Ok(()) // Fail silently like the host path does
+            Ok(())
         }
         _ => Ok(()),
     }
@@ -1025,6 +1025,50 @@ mod tests {
 
     fn no_backend_signals() -> StatusBackendSignals {
         StatusBackendSignals::default()
+    }
+
+    fn spawned_failovers() -> Vec<(String, String)> {
+        crate::command::failover::SPAWNED.with(|spawned| spawned.take())
+    }
+
+    #[test]
+    fn a_usage_limit_in_a_codemaxxing_pane_starts_a_failover() {
+        spawned_failovers();
+        let config = Config::default();
+        start_failover_if_due(
+            &config,
+            Some(AgentStatus::Check),
+            Some("Usage limit"),
+            "%3",
+            || true,
+        );
+        assert_eq!(
+            spawned_failovers(),
+            vec![("%3".to_string(), "Usage limit".to_string())]
+        );
+    }
+
+    #[test]
+    fn no_failover_without_a_limit_or_when_disabled() {
+        spawned_failovers();
+        let config = Config::default();
+        start_failover_if_due(&config, Some(AgentStatus::Done), None, "%3", || true);
+        start_failover_if_due(&config, Some(AgentStatus::Waiting), None, "%3", || true);
+        start_failover_if_due(
+            &config,
+            Some(AgentStatus::Check),
+            Some("limit"),
+            "%3",
+            || false,
+        );
+        let mut off = Config::default();
+        off.failover.enabled = Some(false);
+        start_failover_if_due(&off, Some(AgentStatus::Check), Some("limit"), "%3", || true);
+        assert!(spawned_failovers().is_empty());
+        let mut on = Config::default();
+        on.failover.enabled = Some(true);
+        start_failover_if_due(&on, Some(AgentStatus::Check), Some("limit"), "%3", || false);
+        assert_eq!(spawned_failovers().len(), 1);
     }
 
     #[test]
@@ -1179,7 +1223,6 @@ mod tests {
             normalize_prompt("<teammate-message teammate_id=\"a\">hi</teammate-message>"),
             None
         );
-        // Prompts that only start with markup are still the user's.
         assert_eq!(
             normalize_prompt("<div> is misaligned"),
             Some("<div> is misaligned".to_string())
@@ -1214,7 +1257,6 @@ mod tests {
             prompt_update(&enabled, AgentStatus::Working, Some("fix")),
             PromptUpdate::Set("fix".to_string())
         );
-        // Prompt-less events and blank prompts keep the previous prompt.
         assert_eq!(
             prompt_update(&enabled, AgentStatus::Working, None),
             PromptUpdate::Keep
@@ -1223,8 +1265,6 @@ mod tests {
             prompt_update(&enabled, AgentStatus::Working, Some("  ")),
             PromptUpdate::Keep
         );
-        // Only prompt submission reports `working`; other events that carry
-        // the prompt (Gemini `AfterAgent`) do not set it.
         assert_eq!(
             prompt_update(&enabled, AgentStatus::Done, Some("fix")),
             PromptUpdate::Keep
@@ -1233,8 +1273,6 @@ mod tests {
 
     #[test]
     fn copilot_session_start_carries_the_initial_prompt() {
-        // Copilot fires `sessionStart` after `userPromptSubmitted`, so
-        // registration takes the prompt from `initialPrompt`.
         let copilot =
             parse_hook_input(r#"{"sessionId":"s","source":"new","initialPrompt":"fix the bug"}"#)
                 .unwrap();

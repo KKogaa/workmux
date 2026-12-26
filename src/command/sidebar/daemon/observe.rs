@@ -1,7 +1,3 @@
-//! What the daemon reads from the multiplexer each observation: the
-//! sessions, windows and panes it shows, and which working agents have
-//! stopped producing output.
-
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -16,7 +12,6 @@ use super::super::host::{RexHost, SidebarHost};
 use super::super::preferences::Preferences;
 use super::super::store::tmux_preferences;
 
-/// Result of one batched multiplexer query.
 #[derive(Clone, Default)]
 pub(super) struct MuxState {
     pub(super) live_panes: HashMap<String, LivePaneInfo>,
@@ -30,7 +25,6 @@ pub(super) struct MuxState {
     pub(super) prefs: Preferences,
 }
 
-/// Query all sidebar-relevant tmux state in a single server observation.
 fn query_tmux_state(tmux: &TmuxBackend) -> Result<MuxState> {
     let snapshot = tmux.sidebar_snapshot()?;
     let prefs = tmux_preferences(&snapshot);
@@ -47,7 +41,6 @@ fn query_tmux_state(tmux: &TmuxBackend) -> Result<MuxState> {
     })
 }
 
-/// Preferences that Zellij and Rex keep in the session state file.
 fn file_preferences(instance_id: &str) -> Result<Preferences> {
     Ok(super::super::session_state::read(instance_id)?.prefs)
 }
@@ -88,7 +81,6 @@ fn query_rex_state(rex: &RexHost) -> Result<(MuxState, RexSidebarObservation)> {
     Ok((mux_state, observation))
 }
 
-/// What a backend whose sidebars the daemon places needs besides `MuxState`.
 pub(super) enum PlacementObservation {
     None,
     Zellij(Vec<ZellijSidebarTab>),
@@ -156,25 +148,10 @@ pub(super) fn include_unregistered_zellij_agents(
     }
 }
 
-/// Detects working agents that have stopped producing output.
-///
-/// # Behavior
-/// - A working agent with no pane output and no RPC activity for >= timeout
-///   is considered interrupted.
-/// - New pane output or an RPC update clears interrupted state.
-/// - After clearing, the agent gets a fresh timeout window before it can
-///   be marked interrupted again.
-/// - Interrupted agents show a quiet indicator and no timer in the sidebar.
-/// - When an agent resumes, the timer resets to zero.
 pub(super) struct InactivityTracker {
-    /// pane_id -> (server lifecycle, pane PID)
     identities: HashMap<String, (Option<String>, u32)>,
-    /// pane_id -> (content_hash, first_seen_at, updated_ts at recording time)
     entries: HashMap<String, (u64, Instant, u64)>,
-    /// pane_id -> updated_ts at the time interruption was confirmed.
-    /// Cleared when pane content or updated_ts changes.
     confirmed: HashMap<String, u64>,
-    /// How long content must be unchanged before marking as interrupted.
     timeout: Duration,
 }
 
@@ -217,8 +194,6 @@ impl InactivityTracker {
         self.identities = current;
     }
 
-    /// Check all working agents for inactivity. Returns the set of pane IDs
-    /// that appear interrupted (content unchanged for longer than timeout).
     pub(super) fn check_with(
         &mut self,
         agents: &[crate::multiplexer::AgentPane],
@@ -227,23 +202,17 @@ impl InactivityTracker {
     ) -> HashSet<String> {
         use std::hash::{Hash, Hasher};
 
-        // Build lookup of working agents
         let working: HashMap<&str, &crate::multiplexer::AgentPane> = agents
             .iter()
             .filter(|a| a.status == Some(crate::multiplexer::AgentStatus::Working))
             .map(|a| (a.pane_id.as_str(), a))
             .collect();
 
-        // Remove entries for agents no longer in Working status
         self.entries
             .retain(|id, _| working.contains_key(id.as_str()));
         self.confirmed
             .retain(|id, _| working.contains_key(id.as_str()));
 
-        // Clear interrupted state if the agent's state was updated via RPC
-        // (updated_ts changed since we confirmed the interruption).
-        // Collect resumed pane IDs first, then clear their entries for a fresh
-        // inactivity window.
         let resumed: Vec<String> = self
             .confirmed
             .iter()
@@ -275,7 +244,6 @@ impl InactivityTracker {
                 continue;
             };
 
-            // Strip ANSI escapes and normalize whitespace for stable hashing
             let stripped = console::strip_ansi_codes(&raw);
             let normalized = stripped.trim();
 
@@ -289,7 +257,6 @@ impl InactivityTracker {
                 Some(&(prev_hash, first_seen, prev_rpc))
                     if prev_hash == hash && prev_rpc == current_rpc =>
                 {
-                    // Same content and same RPC state: check timeout
                     let idle_for = now.duration_since(first_seen);
                     if idle_for >= self.timeout
                         && self
@@ -307,7 +274,6 @@ impl InactivityTracker {
                     }
                 }
                 _ => {
-                    // Content changed or RPC updated: reset inactivity window
                     self.confirmed.remove(*pane_id);
                     self.entries
                         .insert(pane_id.to_string(), (hash, now, current_rpc));
@@ -319,8 +285,6 @@ impl InactivityTracker {
     }
 }
 
-/// Whether the agent's local pane shows its output as it happens. A remote
-/// agent's does only while a connected relay draws it.
 pub(super) fn shows_live_output(agent: &crate::multiplexer::AgentPane) -> bool {
     agent
         .remote
@@ -328,7 +292,6 @@ pub(super) fn shows_live_output(agent: &crate::multiplexer::AgentPane) -> bool {
         .is_none_or(|remote| remote.attached && remote.connected)
 }
 
-/// Capture working panes, including interrupted ones, to detect resumed output.
 pub(super) fn gather_captures(
     agents: &[crate::multiplexer::AgentPane],
     live_panes: &HashMap<String, LivePaneInfo>,
@@ -442,11 +405,9 @@ mod tests {
         let agents = vec![working_agent("%1", 1)];
         let t0 = Instant::now();
 
-        // First check: records the hash
         let result = tracker.check_with(&agents, t0, |_| Some("hello".into()));
         assert!(result.is_empty());
 
-        // 5s later, same content: not yet interrupted
         let result = tracker.check_with(&agents, t0 + Duration::from_secs(5), |_| {
             Some("hello".into())
         });
@@ -459,10 +420,8 @@ mod tests {
         let agents = vec![working_agent("%1", 1)];
         let t0 = Instant::now();
 
-        // First check records hash
         tracker.check_with(&agents, t0, |_| Some("hello".into()));
 
-        // 11s later, same content: interrupted
         let result = tracker.check_with(&agents, t0 + Duration::from_secs(11), |_| {
             Some("hello".into())
         });
@@ -475,21 +434,17 @@ mod tests {
         let agents = vec![working_agent("%1", 1)];
         let t0 = Instant::now();
 
-        // First check
         tracker.check_with(&agents, t0, |_| Some("hello".into()));
 
-        // 8s later, content changes: resets the window
         tracker.check_with(&agents, t0 + Duration::from_secs(8), |_| {
             Some("world".into())
         });
 
-        // 5s after the change (13s total): not interrupted (only 5s since reset)
         let result = tracker.check_with(&agents, t0 + Duration::from_secs(13), |_| {
             Some("world".into())
         });
         assert!(result.is_empty());
 
-        // 11s after the change (19s total): now interrupted
         let result = tracker.check_with(&agents, t0 + Duration::from_secs(19), |_| {
             Some("world".into())
         });
@@ -502,14 +457,12 @@ mod tests {
         let agents = vec![working_agent("%1", 1)];
         let t0 = Instant::now();
 
-        // Become interrupted
         tracker.check_with(&agents, t0, |_| Some("hello".into()));
         let result = tracker.check_with(&agents, t0 + Duration::from_secs(11), |_| {
             Some("hello".into())
         });
         assert!(result.contains("%1"));
 
-        // Output resumes without a status update.
         let result = tracker.check_with(&agents, t0 + Duration::from_secs(12), |_| {
             Some("new output".into())
         });
@@ -532,13 +485,11 @@ mod tests {
         let agents = vec![working_agent("%1", 1)];
         let t0 = Instant::now();
 
-        // Become interrupted
         tracker.check_with(&agents, t0, |_| Some("hello".into()));
         tracker.check_with(&agents, t0 + Duration::from_secs(11), |_| {
             Some("hello".into())
         });
 
-        // Agent sends new RPC (updated_ts changes): clears interrupted
         let resumed_agents = vec![working_agent("%1", 2)];
         let result = tracker.check_with(&resumed_agents, t0 + Duration::from_secs(12), |_| {
             Some("hello".into())
@@ -552,25 +503,21 @@ mod tests {
         let agents = vec![working_agent("%1", 1)];
         let t0 = Instant::now();
 
-        // Become interrupted
         tracker.check_with(&agents, t0, |_| Some("hello".into()));
         tracker.check_with(&agents, t0 + Duration::from_secs(11), |_| {
             Some("hello".into())
         });
 
-        // Resume (updated_ts changes) at t=12s
         let resumed = vec![working_agent("%1", 2)];
         tracker.check_with(&resumed, t0 + Duration::from_secs(12), |_| {
             Some("hello".into())
         });
 
-        // 5s after resume (t=17s): same content but not interrupted yet (fresh window)
         let result = tracker.check_with(&resumed, t0 + Duration::from_secs(17), |_| {
             Some("hello".into())
         });
         assert!(result.is_empty());
 
-        // 11s after resume (t=23s): now interrupted again
         let result = tracker.check_with(&resumed, t0 + Duration::from_secs(23), |_| {
             Some("hello".into())
         });
@@ -596,25 +543,22 @@ mod tests {
         let working = vec![working_agent("%1", 1)];
         let t0 = Instant::now();
 
-        // Become interrupted
         tracker.check_with(&working, t0, |_| Some("hello".into()));
         tracker.check_with(&working, t0 + Duration::from_secs(11), |_| {
             Some("hello".into())
         });
 
-        // Agent transitions to Done
         let done = vec![done_agent("%1")];
         let result = tracker.check_with(&done, t0 + Duration::from_secs(12), |_| {
             Some("hello".into())
         });
         assert!(result.is_empty());
 
-        // Comes back as Working: starts fresh
         let working_again = vec![working_agent("%1", 3)];
         let result = tracker.check_with(&working_again, t0 + Duration::from_secs(13), |_| {
             Some("hello".into())
         });
-        assert!(result.is_empty()); // just recorded, not yet timed out
+        assert!(result.is_empty());
     }
 
     #[test]
@@ -623,7 +567,6 @@ mod tests {
         let agents = vec![working_agent("%1", 1)];
         let t0 = Instant::now();
 
-        // Capture fails: no entry recorded
         tracker.check_with(&agents, t0, |_| None);
         let result = tracker.check_with(&agents, t0 + Duration::from_secs(11), |_| None);
         assert!(result.is_empty());
@@ -640,10 +583,8 @@ mod tests {
             ("%2".to_string(), "changing".to_string()),
         ]));
 
-        // First check
         tracker.check_with(&agents, t0, |id| content.borrow().get(id).cloned());
 
-        // Change %2's content at 5s
         content
             .borrow_mut()
             .insert("%2".to_string(), "new output".into());
@@ -651,7 +592,6 @@ mod tests {
             content.borrow().get(id).cloned()
         });
 
-        // At 11s: %1 is interrupted (11s unchanged), %2 is not (only 6s since change)
         let result = tracker.check_with(&agents, t0 + Duration::from_secs(11), |id| {
             content.borrow().get(id).cloned()
         });
@@ -663,17 +603,14 @@ mod tests {
         let mut tracker = InactivityTracker::new(Duration::from_secs(10));
         let t0 = Instant::now();
 
-        // Start tracking
         tracker.check_with(&[working_agent("%1", 1)], t0, |_| Some("hello".into()));
 
-        // Agent sends RPC at 5s (updated_ts changes) but content unchanged
         tracker.check_with(
             &[working_agent("%1", 2)],
             t0 + Duration::from_secs(5),
             |_| Some("hello".into()),
         );
 
-        // At 11s: only 6s since RPC update, should NOT be interrupted
         let result = tracker.check_with(
             &[working_agent("%1", 2)],
             t0 + Duration::from_secs(11),
@@ -681,7 +618,6 @@ mod tests {
         );
         assert!(result.is_empty());
 
-        // At 16s: 11s since RPC update, now interrupted
         let result = tracker.check_with(
             &[working_agent("%1", 2)],
             t0 + Duration::from_secs(16),
@@ -709,10 +645,8 @@ mod tests {
         let agents = vec![working_agent("%1", 1)];
         let t0 = Instant::now();
 
-        // Plain text first
         tracker.check_with(&agents, t0, |_| Some("hello\n".into()));
 
-        // Same text wrapped in ANSI codes + trailing whitespace: should hash the same
         let result = tracker.check_with(&agents, t0 + Duration::from_secs(11), |_| {
             Some("\x1b[31mhello\x1b[0m   ".into())
         });
@@ -725,10 +659,8 @@ mod tests {
         let agents = vec![working_agent("%1", 1)];
         let t0 = Instant::now();
 
-        // Capture fails: no baseline recorded
         tracker.check_with(&agents, t0, |_| None);
 
-        // Capture succeeds later: this is the first successful capture, not a timeout
         let result = tracker.check_with(&agents, t0 + Duration::from_secs(11), |_| {
             Some("hello".into())
         });

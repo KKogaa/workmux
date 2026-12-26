@@ -1,9 +1,14 @@
 mod agents;
 mod assets;
 mod auth;
+pub(crate) mod conversation;
 mod daemon;
 mod foreman;
+mod foreman_quota;
+mod foreman_words;
 mod http;
+mod nesting;
+mod pr;
 mod qr;
 mod reflow;
 mod server;
@@ -27,7 +32,6 @@ pub use state::WebServerState;
 use tailscale::SystemTailscale;
 
 impl Listen {
-    /// The ports asked for, falling back to the `web:` config section.
     pub fn resolve(
         config: &WebConfig,
         port: Option<u16>,
@@ -42,7 +46,6 @@ impl Listen {
     }
 }
 
-/// A listening server and what is needed to pair with it.
 struct Panel {
     app: Arc<server::App>,
     port: u16,
@@ -55,11 +58,17 @@ impl Panel {
         let token = SessionToken::generate()?;
         let listener = server::bind(port)?;
         let port = server::local_port(&listener)?;
+        let event_instance = crate::multiplexer::detect_backend_strict()
+            .ok()
+            .map(|backend| crate::multiplexer::create_backend(backend).instance_id());
         let app = Arc::new(server::App {
             token,
             settings: config.web.clone(),
             state_dir: state_dir.clone(),
             agents: Box::new(agents::LiveAgents::new(config, state_dir)),
+            titles: Box::new(nesting::GhTitles::default()),
+            prs: Box::new(pr::GhPrs::default()),
+            event_instance,
         });
         server::spawn(listener, app.clone());
         Ok(Self {
@@ -74,7 +83,6 @@ fn signals() -> Result<Signals> {
     Signals::new([SIGINT, SIGTERM, SIGHUP]).context("Failed to install signal handlers")
 }
 
-/// Serve in the foreground until Ctrl-C.
 pub fn run(config: Config, listen: Listen) -> Result<()> {
     let mut signals = signals()?;
     let tailscale = SystemTailscale {
@@ -98,7 +106,6 @@ pub fn run(config: Config, listen: Listen) -> Result<()> {
     Ok(())
 }
 
-/// Print the QR code and links that pair a phone.
 pub fn announce(url: &str, local_url: &str, token: &str) -> Result<()> {
     let pairing_url = format!("{url}/auth?token={token}");
     println!("{}", qr::render(&pairing_url)?);

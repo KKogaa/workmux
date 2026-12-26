@@ -17,9 +17,7 @@ venv/
 tests/venv
 
 # Documentation
-node_modules/
-docs/.astro/
-docs/dist/
+node_modules
 
 # Nix
 result

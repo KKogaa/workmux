@@ -1,5 +1,3 @@
-//! The record of the detached web server, and the locks around it.
-
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
@@ -18,12 +16,10 @@ pub struct WebServerState {
     pub local_port: u16,
     pub local_url: String,
     pub public_url: Option<String>,
-    /// The port of the `tailscale serve` route this server set up.
     pub tailscale_port: Option<u16>,
     pub token: String,
     pub started_at: u64,
     pub ready: bool,
-    /// Why the server is on localhost only, when Tailscale was wanted.
     pub notice: Option<String>,
 }
 
@@ -55,7 +51,6 @@ impl fmt::Debug for WebServerState {
     }
 }
 
-/// The directory holding `web.json` and its locks.
 #[derive(Clone)]
 pub struct StateDir(PathBuf);
 
@@ -77,7 +72,6 @@ impl StateDir {
         self.0.join("web.json")
     }
 
-    /// Held while the server is started or stopped, so only one caller does it.
     pub fn control_lock(&self) -> Result<Flock<File>> {
         let file = private_file(&self.0.join("web.lock"))?;
         Flock::lock(file, FlockArg::LockExclusive)
@@ -85,7 +79,6 @@ impl StateDir {
             .context("Failed to lock web.lock")
     }
 
-    /// Held by the server for as long as it runs.
     pub fn server_lock(&self, wait: Duration, interval: Duration) -> Result<Flock<File>> {
         poll(wait, interval, || {
             self.try_server_lock(FlockArg::LockExclusiveNonblock)
@@ -93,7 +86,6 @@ impl StateDir {
         .context("another web server is already running")
     }
 
-    /// Probing takes the lock shared, so two probes do not see each other.
     pub fn server_is_alive(&self) -> Result<bool> {
         Ok(self
             .try_server_lock(FlockArg::LockSharedNonblock)?
@@ -109,7 +101,6 @@ impl StateDir {
         }
     }
 
-    /// The recorded server, whether or not it still runs.
     pub fn read(&self) -> Result<Option<WebServerState>> {
         let path = self.state_path();
         let content = match fs::read(&path) {
@@ -128,7 +119,6 @@ impl StateDir {
         }
     }
 
-    /// The server that is running and accepting connections.
     pub fn running(&self) -> Result<Option<WebServerState>> {
         if !self.server_is_alive()? {
             return Ok(None);
@@ -153,7 +143,6 @@ impl StateDir {
     }
 }
 
-/// Ask until the probe finds something, or `wait` has passed.
 pub(super) fn poll<T>(
     wait: Duration,
     interval: Duration,

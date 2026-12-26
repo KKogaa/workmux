@@ -1,9 +1,3 @@
-//! Agent status tracking setup.
-//!
-//! Detects which agent CLIs the user has, checks if status tracking
-//! hooks are installed, and offers to install them. Used by both the
-//! `workmux setup` command and the first-run wizard.
-
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
@@ -28,7 +22,6 @@ use crate::ui::confirm::{self, ConfirmDefault};
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 
-/// An agent that supports status tracking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
@@ -60,8 +53,6 @@ impl Agent {
         }
     }
 
-    /// All known agent variants. Used by uninstall to attempt cleanup
-    /// even when the agent CLI is no longer detected.
     pub fn all() -> Vec<Agent> {
         vec![
             Agent::Antigravity,
@@ -77,20 +68,14 @@ impl Agent {
     }
 }
 
-/// Result of verifying an agent's status tracking.
 #[derive(Debug)]
 pub enum StatusCheck {
-    /// Hooks are installed and working.
     Installed,
-    /// Hooks are installed but differ from the bundled integration.
     UpdateAvailable,
-    /// Hooks are not installed.
     NotInstalled,
-    /// Could not determine status (e.g., invalid JSON in settings file).
     Error(String),
 }
 
-/// Result of detecting and checking a single agent.
 #[derive(Debug)]
 pub struct AgentCheck {
     pub agent: Agent,
@@ -243,14 +228,10 @@ fn same_install_target(first: Option<&Path>, second: Option<&Path>) -> bool {
     })
 }
 
-/// Detect all known agents and check their status tracking.
-///
-/// Never fails globally -- per-agent errors are captured in `StatusCheck::Error`.
 pub fn check_all() -> Vec<AgentCheck> {
     check_all_with_opencode_check(opencode::check)
 }
 
-/// Check integrations for explicit setup, including OpenCode version detection.
 pub fn check_all_for_setup() -> Vec<AgentCheck> {
     check_all_with_opencode_check(opencode::check_for_setup)
 }
@@ -376,7 +357,6 @@ fn check_all_with_opencode_check(check_opencode: fn() -> Result<StatusCheck>) ->
     results
 }
 
-/// Install status tracking for the given agent.
 pub fn install(agent: Agent) -> Result<String> {
     match agent {
         Agent::Antigravity => antigravity::install(),
@@ -391,10 +371,6 @@ pub fn install(agent: Agent) -> Result<String> {
     }
 }
 
-/// Check status tracking for `agent` in `dir`, its config or agent
-/// directory, instead of the one its environment selects. OpenCode's plugin
-/// layout depends on its version, so it is checked with
-/// `opencode::check_dir_for`.
 pub fn check_in(agent: Agent, dir: &Path) -> Result<StatusCheck> {
     match agent {
         Agent::Claude => claude::check_dir(dir),
@@ -408,7 +384,6 @@ pub fn check_in(agent: Agent, dir: &Path) -> Result<StatusCheck> {
     }
 }
 
-/// Install status tracking for `agent` in `dir`; see [`check_in`].
 pub fn install_in(agent: Agent, dir: &Path) -> Result<String> {
     match agent {
         Agent::Claude => claude::install_dir(dir),
@@ -422,7 +397,6 @@ pub fn install_in(agent: Agent, dir: &Path) -> Result<String> {
     }
 }
 
-/// Remove status tracking hooks for the given agent.
 pub fn uninstall_one(agent: Agent) -> Result<String> {
     match agent {
         Agent::Antigravity => antigravity::uninstall(),
@@ -436,8 +410,6 @@ pub fn uninstall_one(agent: Agent) -> Result<String> {
         Agent::Omp => omp::uninstall(),
     }
 }
-
-// --- State persistence (declined agents) ---
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct SetupState {
@@ -494,10 +466,6 @@ fn mark_skills_declined(agents: &[Agent]) -> Result<()> {
     save_setup_state(&state)
 }
 
-// --- Shared prompt UI ---
-
-/// Print the status tracking description with a mock tmux status bar.
-/// `prefix` is printed before each line (e.g. "│ " for the wizard, "" for the command).
 pub(crate) fn print_description(prefix: &str) {
     println!("{prefix}  Status tracking shows agent activity in your tmux window list:");
     println!("{prefix}");
@@ -528,12 +496,18 @@ fn install_agents(agents: &[&AgentCheck]) {
     }
 }
 
-// --- First-run wizard ---
+fn skill_offers(
+    checks: &[AgentCheck],
+    declined: &BTreeSet<Agent>,
+    needs_install: impl Fn(Agent) -> bool,
+) -> Vec<Agent> {
+    checks
+        .iter()
+        .map(|c| c.agent)
+        .filter(|a| !declined.contains(a) && needs_install(*a))
+        .collect()
+}
 
-/// Run the first-run wizard status tracking check.
-///
-/// Only prompts for detected agents that are NOT installed and NOT
-/// previously declined. Designed to be called after the nerdfont wizard.
 pub fn prompt_wizard() -> Result<()> {
     if !io::stdin().is_terminal() {
         return Ok(());
@@ -555,14 +529,20 @@ pub fn prompt_wizard() -> Result<()> {
         .filter(|c| !is_declined(c.agent))
         .collect();
 
-    if needs_hooks.is_empty() {
+    let state = load_setup_state();
+    let skill_agents = skill_offers(
+        &checks,
+        &state.declined_skills,
+        crate::skills::needs_install,
+    );
+
+    if needs_hooks.is_empty() && skill_agents.is_empty() {
         return Ok(());
     }
 
     let dim = style("│").dim();
     let corner_top = style("┌").dim();
 
-    // Status tracking hooks
     if !needs_hooks.is_empty() {
         println!();
         println!("{} {}", corner_top, style("Status Tracking").bold().cyan());
@@ -584,8 +564,6 @@ pub fn prompt_wizard() -> Result<()> {
         }
 
         for check in &needs_hooks {
-            // OpenCode's preview needs a version probe; only explicit setup or
-            // an accepted installation may start the agent CLI.
             if check.agent != Agent::OpenCode
                 && matches!(check.status, StatusCheck::UpdateAvailable)
             {
@@ -611,45 +589,40 @@ pub fn prompt_wizard() -> Result<()> {
         }
     }
 
-    // Skill installation (only during first-run wizard, not for existing users)
-    {
-        let skill_agents: Vec<Agent> = checks
-            .iter()
-            .map(|c| c.agent)
-            .filter(|a| crate::skills::needs_install(*a))
-            .collect();
-
-        if !skill_agents.is_empty() {
+    if !skill_agents.is_empty() {
+        if needs_hooks.is_empty() {
+            println!();
+            println!("{} {}", corner_top, style("Skills").bold().cyan());
+        } else {
             println!("{}", dim);
             println!("{} {}", dim, style("Skills").bold().cyan());
-            println!("{}", dim);
+        }
+        println!("{}", dim);
 
-            let skill_names: Vec<_> = crate::skills::BUNDLED_SKILLS
-                .iter()
-                .map(|s| s.name)
-                .collect();
-            println!(
-                "{}  workmux includes skills: {}",
-                dim,
-                skill_names.join(", ")
-            );
-            println!(
-                "{}  Learn more: {}",
-                dim,
-                style("https://workmux.dev/guide/skills").dim()
-            );
-            println!("{}", dim);
+        let skill_names: Vec<_> = crate::skills::BUNDLED_SKILLS
+            .iter()
+            .map(|s| s.name)
+            .collect();
+        println!(
+            "{}  workmux includes skills: {}",
+            dim,
+            skill_names.join(", ")
+        );
+        println!(
+            "{}  Learn more: {}",
+            dim,
+            style("https://workmux.dev/guide/skills").dim()
+        );
+        println!("{}", dim);
 
-            if confirm::confirm("Install skills?", ConfirmDefault::Yes)? {
-                for agent in &skill_agents {
-                    match crate::skills::install_skills(*agent) {
-                        Ok(msg) => println!("  {}", msg),
-                        Err(e) => println!("  {} {}: {}", style("✗").red(), agent.name(), e),
-                    }
-                }
-            } else if let Err(e) = mark_skills_declined(&skill_agents) {
-                tracing::debug!(?e, "failed to save declined skills state");
+        if confirm::confirm("Install skills?", ConfirmDefault::Yes)? {
+            if let Err(e) =
+                crate::skills::install_skills(&skill_agents, crate::skills::OnEdited::Ask)
+            {
+                println!("  {} {e}", style("✗").red());
             }
+        } else if let Err(e) = mark_skills_declined(&skill_agents) {
+            tracing::debug!(?e, "failed to save declined skills state");
         }
     }
 
@@ -688,6 +661,23 @@ mod tests {
             Some(&extensions.join("workmux-status.ts")),
             Some(&alias.join("workmux-status.ts")),
         ));
+    }
+
+    #[test]
+    fn test_skills_offered_with_hooks_configured_unless_declined() {
+        let checks: Vec<_> = [Agent::Claude, Agent::Codex, Agent::Pi]
+            .into_iter()
+            .map(|agent| AgentCheck {
+                agent,
+                reason: "test",
+                status: StatusCheck::Installed,
+            })
+            .collect();
+        let declined = BTreeSet::from([Agent::Codex]);
+
+        let offers = skill_offers(&checks, &declined, |agent| agent != Agent::Pi);
+
+        assert_eq!(offers, [Agent::Claude]);
     }
 
     #[test]

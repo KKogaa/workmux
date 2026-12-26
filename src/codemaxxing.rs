@@ -81,8 +81,6 @@ fn refusal_reason(
     verdict.unwrap_or_else(|error| Some(format!("invalid-config: {error:#}")))
 }
 
-/// Whether a push that names no branch can land on the default branch. The
-/// upstream counts too: `push.default=upstream` sends a feature branch there.
 fn on_default_branch(cwd: &Path) -> Result<bool> {
     let current = git::get_current_branch_in(cwd)?;
     let default = git::get_default_branch_in(Some(cwd)).ok();
@@ -119,14 +117,24 @@ pub fn enabled_for_dir(dir: &Path) -> bool {
     config::global_codemaxxing_enabled() || config::project_codemaxxing_enabled(dir)
 }
 
-/// Whether the permission hook may auto-approve in `pane_id`. Fails closed:
-/// only panes of workmux-owned tmux windows can ever be approved.
+pub fn supported_on(mux: &dyn Multiplexer) -> bool {
+    mux.name() == "tmux"
+}
+
+pub fn orchestrator_default(mux: &dyn Multiplexer, dir: &Path) -> bool {
+    orchestrator_gate(mux, || enabled_for_dir(dir))
+}
+
+fn orchestrator_gate(mux: &dyn Multiplexer, dir_enabled: impl FnOnce() -> bool) -> bool {
+    supported_on(mux) && dir_enabled()
+}
+
 pub fn enabled_for_pane(mux: &dyn Multiplexer, pane_id: &str, cwd: &Path) -> bool {
     pane_gate(mux, pane_id, || enabled_for_dir(cwd))
 }
 
 fn pane_gate(mux: &dyn Multiplexer, pane_id: &str, dir_enabled: impl FnOnce() -> bool) -> bool {
-    if mux.name() != "tmux" {
+    if !supported_on(mux) {
         return false;
     }
     let own_orchestrator = mux.pane_orchestrator_id(pane_id);
@@ -146,9 +154,7 @@ fn pane_gate(mux: &dyn Multiplexer, pane_id: &str, dir_enabled: impl FnOnce() ->
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
     Global,
-    /// Main worktree root of the project.
     Project(PathBuf),
-    /// Orchestrator id.
     Orchestrator(String),
 }
 
@@ -161,7 +167,6 @@ pub enum AgentOutcome {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApplyReport {
-    /// Window name and what happens to its agent.
     pub entries: Vec<(String, AgentOutcome)>,
 }
 
@@ -282,6 +287,19 @@ mod tests {
             "parent": parent.map(|id| serde_json::json!({"id": id, "name": "orch"})),
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_new_orchestrator_follows_the_project_only_where_the_switch_works() {
+        use crate::multiplexer::{BackendType, create_backend};
+
+        let tmux = TestMux::default();
+        assert!(orchestrator_gate(&tmux, || true));
+        assert!(!orchestrator_gate(&tmux, || false));
+        for backend in [BackendType::Kitty, BackendType::WezTerm, BackendType::Rex] {
+            let mux = create_backend(backend);
+            assert!(!orchestrator_gate(mux.as_ref(), || true), "{}", mux.name());
+        }
     }
 
     fn roots(path: &Path) -> Option<PathBuf> {

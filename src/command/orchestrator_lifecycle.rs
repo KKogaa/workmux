@@ -1,5 +1,3 @@
-//! Ending an orchestrator: kill, the idle state and the prune of idle ones.
-
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -9,14 +7,12 @@ use crate::command::orchestrator::{RunningOrchestrator, is_orchestrator_window, 
 use crate::multiplexer::{AgentPane, AgentStatus, LivePaneInfo, Multiplexer, WindowTarget};
 use crate::state::{AgentState, PaneKey, StateStore};
 
-/// An orchestrator whose turn ended.
 pub fn is_idle(agent: &AgentPane, base: &str) -> bool {
     agent.remote.is_none()
         && agent.status == Some(AgentStatus::Done)
         && is_orchestrator_window(&agent.window_name, base)
 }
 
-/// The orchestrator `name` refers to, or the only running one without a name.
 pub fn resolve_kill_target<'a>(
     running: &'a [RunningOrchestrator],
     base: &str,
@@ -52,8 +48,6 @@ fn window_of(info: &LivePaneInfo) -> (Option<&String>, Option<&String>) {
     )
 }
 
-/// Close the orchestrator window of `pane_id` and drop its agents. Workers keep
-/// running. Returns the window name.
 pub fn kill(mux: &dyn Multiplexer, store: &StateStore, pane_id: &str) -> Result<String> {
     let live_panes = mux.get_all_live_pane_info()?;
     let info = live_panes
@@ -112,8 +106,6 @@ fn shares_window(a: &AgentPane, b: &AgentPane) -> bool {
     a.session == b.session && a.window_name == b.window_name && a.window_id == b.window_id
 }
 
-/// Seconds the orchestrator of `agent` has been idle, or `None` while something
-/// keeps it: a busy agent in its window or among its workers, or the user.
 fn idle_secs(
     agent: &AgentPane,
     agents: &[AgentPane],
@@ -144,8 +136,6 @@ fn idle_secs(
     Some(now.saturating_sub(since))
 }
 
-/// One agent per orchestrator window that has been idle for `prune_after_secs`.
-/// `ids` maps window ids to orchestrator ids.
 pub fn prune_candidates<'a>(
     agents: &'a [AgentPane],
     ids: &HashMap<String, String>,

@@ -1,14 +1,3 @@
-//! Codex status tracking setup.
-//!
-//! Detects Codex via the `~/.codex/` directory.
-//! Installs hooks by merging into `~/.codex/hooks.json`.
-//!
-//! Codex hooks require enabling the feature flag in `~/.codex/config.toml`:
-//! ```toml
-//! [features]
-//! hooks = true
-//! ```
-
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::ffi::OsString;
@@ -22,7 +11,6 @@ use crate::agent_setup::json_config::{
     self, EmptyJsonRoot, JsonHookInstallSpec, JsonHookUninstallSpec,
 };
 
-/// Hooks configuration embedded at compile time.
 const HOOKS_JSON: &str = include_str!("../../resources/codex/hooks/workmux-status.json");
 
 fn codex_dir() -> Option<PathBuf> {
@@ -53,7 +41,6 @@ fn config_toml_path() -> Option<PathBuf> {
     codex_dir().map(|d| d.join("config.toml"))
 }
 
-/// Detect if Codex is present via filesystem.
 pub fn detect() -> Option<&'static str> {
     if codex_dir().is_some_and(|d| d.is_dir()) {
         return Some("found ~/.codex/");
@@ -61,7 +48,6 @@ pub fn detect() -> Option<&'static str> {
     None
 }
 
-/// Check if all workmux hooks are installed in Codex hooks.json.
 pub fn check() -> Result<StatusCheck> {
     let (Some(hooks_path), Some(config_path)) = (hooks_path(), config_toml_path()) else {
         return Ok(StatusCheck::NotInstalled);
@@ -70,7 +56,6 @@ pub fn check() -> Result<StatusCheck> {
     check_at(&hooks_path, &config_path)
 }
 
-/// [`check`] for the Codex home `dir`.
 pub(crate) fn check_dir(dir: &Path) -> Result<StatusCheck> {
     check_at(&dir.join("hooks.json"), &dir.join("config.toml"))
 }
@@ -109,11 +94,6 @@ fn has_status_hook(config: &Value, event: &str, status: &str) -> bool {
         .any(|command| command.contains(&expected))
 }
 
-/// Remove workmux hooks from Codex hooks.json.
-///
-/// Removes only workmux hook entries from hooks.json. If the file
-/// becomes empty of all hooks, deletes it entirely. Preserves any
-/// user-configured hooks from other tools.
 pub fn uninstall() -> Result<String> {
     let Some(path) = hooks_path() else {
         return Ok("Codex dir not found, nothing to uninstall".to_string());
@@ -256,8 +236,6 @@ fn enable_hooks_feature(content: &str) -> Result<String> {
     Ok(config.to_string())
 }
 
-/// Ensure `hooks = true` is set under `[features]` in config.toml.
-/// Returns true if the file was modified.
 fn ensure_hooks_feature_flag_at(path: &Path) -> Result<bool> {
     let content = if path.exists() {
         fs::read_to_string(path).context("Failed to read ~/.codex/config.toml")?
@@ -329,16 +307,11 @@ fn install_hooks_at(path: &Path) -> Result<()> {
     )
 }
 
-/// Install workmux hooks into `~/.codex/hooks.json`.
-///
-/// Merges hook groups into existing hooks without clobbering or creating
-/// duplicates. Returns a description of what was done.
 pub fn install() -> Result<String> {
     let dir = codex_dir().ok_or_else(|| anyhow::anyhow!("Could not determine home directory"))?;
     install_dir(&dir)
 }
 
-/// [`install`] into the Codex home `dir`.
 pub(crate) fn install_dir(dir: &Path) -> Result<String> {
     let path = dir.join("hooks.json");
     install_hooks_at(&path)?;

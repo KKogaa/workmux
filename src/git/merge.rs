@@ -2,7 +2,6 @@ use crate::cmd::Cmd;
 use anyhow::{Context, Result, anyhow};
 use std::path::Path;
 
-/// Commit staged changes in a worktree using the user's editor
 pub fn commit_with_editor(worktree_path: &Path) -> Result<()> {
     let status = super::interactive_git(worktree_path)?
         .arg("commit")
@@ -16,7 +15,6 @@ pub fn commit_with_editor(worktree_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Merge a branch into the current branch in a specific worktree
 pub fn merge_in_worktree(worktree_path: &Path, branch_name: &str) -> Result<()> {
     Cmd::new("git")
         .workdir(worktree_path)
@@ -26,7 +24,6 @@ pub fn merge_in_worktree(worktree_path: &Path, branch_name: &str) -> Result<()> 
     Ok(())
 }
 
-/// Rebase the current branch in a worktree onto a base branch
 pub fn rebase_branch_onto_base(worktree_path: &Path, base_branch: &str) -> Result<()> {
     Cmd::new("git")
         .workdir(worktree_path)
@@ -36,7 +33,6 @@ pub fn rebase_branch_onto_base(worktree_path: &Path, base_branch: &str) -> Resul
     Ok(())
 }
 
-/// Perform a squash merge in a specific worktree (does not commit)
 pub fn merge_squash_in_worktree(worktree_path: &Path, branch_name: &str) -> Result<()> {
     Cmd::new("git")
         .workdir(worktree_path)
@@ -46,7 +42,6 @@ pub fn merge_squash_in_worktree(worktree_path: &Path, branch_name: &str) -> Resu
     Ok(())
 }
 
-/// Switch to a different branch in a specific worktree
 pub fn switch_branch_in_worktree(worktree_path: &Path, branch_name: &str) -> Result<()> {
     Cmd::new("git")
         .workdir(worktree_path)
@@ -62,12 +57,6 @@ pub fn switch_branch_in_worktree(worktree_path: &Path, branch_name: &str) -> Res
     Ok(())
 }
 
-/// Stash uncommitted changes in `workdir`, optionally including untracked files or using
-/// patch mode, and return the commit id of the new entry.
-///
-/// `message` must be unique to this invocation: the entry is found by it in the stash list,
-/// so a concurrent `git stash` in another worktree of the repository is never picked up.
-/// Returns `None` when there was nothing to stash.
 pub fn stash_push(
     workdir: &Path,
     message: &str,
@@ -104,7 +93,6 @@ pub fn stash_push(
     stash_commit_by_message(workdir, message)
 }
 
-/// Apply the stash entry with commit id `sha` in `workdir`, keeping the entry.
 pub fn stash_apply(workdir: &Path, sha: &str) -> Result<()> {
     Cmd::new("git")
         .workdir(workdir)
@@ -114,9 +102,7 @@ pub fn stash_apply(workdir: &Path, sha: &str) -> Result<()> {
     Ok(())
 }
 
-/// Find the commit id of the stash entry whose message is `message`.
 fn stash_commit_by_message(workdir: &Path, message: &str) -> Result<Option<String>> {
-    // Entry subjects read "On <branch>: <message>" (or "WIP on ..." without -m).
     let suffix = format!(": {message}");
     Ok(stash_entries(workdir)?
         .into_iter()
@@ -124,7 +110,6 @@ fn stash_commit_by_message(workdir: &Path, message: &str) -> Result<Option<Strin
         .map(|(sha, _)| sha))
 }
 
-/// List stash entries, newest first, as (commit id, subject) pairs.
 fn stash_entries(workdir: &Path) -> Result<Vec<(String, String)>> {
     let output = Cmd::new("git")
         .workdir(workdir)
@@ -141,7 +126,6 @@ fn stash_entries(workdir: &Path) -> Result<Vec<(String, String)>> {
         .collect())
 }
 
-/// Reset the worktree to HEAD, discarding all local changes.
 pub fn reset_hard(worktree_path: &Path) -> Result<()> {
     Cmd::new("git")
         .workdir(worktree_path)
@@ -151,7 +135,6 @@ pub fn reset_hard(worktree_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Abort a merge in progress in a specific worktree
 pub fn abort_merge_in_worktree(worktree_path: &Path) -> Result<()> {
     Cmd::new("git")
         .workdir(worktree_path)

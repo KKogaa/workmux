@@ -3,7 +3,9 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::command::foreman_breaker;
-use crate::command::foreman_policy::{Cycle, Idle, OrchestratorState, log};
+use crate::command::foreman_policy::{
+    Cycle, Idle, OrchestratorSpec, OrchestratorState, format_launch_tag, log,
+};
 use crate::command::foreman_store::{Action, InFlight, Record, State, Store, now};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,17 +54,23 @@ impl Cycle<'_> {
         }
     }
 
-    pub fn tend(&self, store: &Store, record: &mut Record, tend: Tend) -> Result<()> {
+    pub fn tend(
+        &self,
+        store: &Store,
+        record: &mut Record,
+        tend: Tend,
+        spec: &OrchestratorSpec,
+    ) -> Result<()> {
         if let Err(error) = self.kill_idle(store, record, tend) {
             tracing::warn!(%error, "failed to kill idle foreman orchestrators");
         }
         if let Err(error) = self.prune(record) {
             tracing::warn!(%error, "failed to prune foreman orchestrators");
         }
-        foreman_breaker::trip(store, record, &self.breaker)?;
+        foreman_breaker::trip(store, record, &self.breaker, self.codemaxxing_on)?;
         if tend == Tend::KillIdleAndRevive {
             for flight in record.in_flight.clone() {
-                self.revive(store, record, &flight)?;
+                self.revive(store, record, &flight, spec)?;
             }
         }
         store.save(record)
@@ -113,7 +121,13 @@ impl Cycle<'_> {
         Ok(())
     }
 
-    fn revive(&self, store: &Store, record: &mut Record, flight: &InFlight) -> Result<()> {
+    fn revive(
+        &self,
+        store: &Store,
+        record: &mut Record,
+        flight: &InFlight,
+        spec: &OrchestratorSpec,
+    ) -> Result<()> {
         let item = flight.item.clone();
         if record.state != State::Running || foreman_breaker::is_parked(record, &item) {
             return Ok(());
@@ -135,7 +149,7 @@ impl Cycle<'_> {
         if !record.in_flight[position].death_counted {
             record.in_flight[position].death_counted = true;
             foreman_breaker::failed(record, &item, "orchestrator gone");
-            foreman_breaker::trip(store, record, &self.breaker)?;
+            foreman_breaker::trip(store, record, &self.breaker, self.codemaxxing_on)?;
         }
         if let Err(error) = self.host.close(flight, &record.loop_id) {
             tracing::warn!(item, %error, "failed to close the dead foreman orchestrator");
@@ -163,33 +177,39 @@ impl Cycle<'_> {
                     &record.loop_id,
                     &prompt_file,
                     flight.orchestrator_id.as_deref(),
+                    spec,
                 )
             });
         match launched {
             Ok(launched) => {
                 let started_at = now()?;
+                let reason = match format_launch_tag(
+                    launched.harness.as_deref(),
+                    launched.model.as_deref(),
+                    launched.effort.as_deref(),
+                ) {
+                    Some(tag) => format!("orchestrator gone [{tag}]"),
+                    None => "orchestrator gone".to_string(),
+                };
                 let revived = &mut record.in_flight[position];
                 revived.window = launched.window;
                 revived.pane_id = launched.pane_id;
                 revived.orchestrator_id = launched.orchestrator_id;
+                revived.harness = launched.harness;
+                revived.model = launched.model;
+                revived.effort = launched.effort;
                 revived.started_at = started_at;
                 revived.restored_at = None;
                 revived.launched_cycle = record.cycle;
                 revived.death_counted = false;
-                log(
-                    store,
-                    record,
-                    Action::Revived,
-                    Some(item),
-                    "orchestrator gone",
-                )
+                log(store, record, Action::Revived, Some(item), &reason)
             }
             Err(error) => {
                 let reason = format!("revive failed: {error:#}");
                 foreman_breaker::failed(record, &item, &reason);
                 log(store, record, Action::Idle, Some(item.clone()), &reason)?;
                 foreman_breaker::parks_instead_of_dispatch(store, record, &self.breaker, &item)?;
-                foreman_breaker::trip(store, record, &self.breaker)
+                foreman_breaker::trip(store, record, &self.breaker, self.codemaxxing_on)
             }
         }
     }

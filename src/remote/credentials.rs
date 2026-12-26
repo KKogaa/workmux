@@ -1,7 +1,3 @@
-//! Agent logins on remotes: `workmux remote login` runs an agent's own
-//! login flow on the node, with the credential directories remote
-//! executions mount; `--import` copies the laptop's credential files once.
-
 use std::io::{IsTerminal, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -14,17 +10,11 @@ use super::client::Node;
 use super::protocol::{self, CredentialFile, PutCredentialsRequest, PutCredentialsResponse};
 use crate::config::{Config, RemoteIsolation};
 
-/// How an agent logs in and where it keeps the result.
 pub struct AgentAuth {
     pub agent: &'static str,
-    /// Login command, before the user's extra arguments.
     pub login: &'static [&'static str],
-    /// Loopback ports its browser logins call back on, with what uses each.
     pub callbacks: &'static [(u16, &'static str)],
-    /// Printed before the login starts.
     pub hint: &'static str,
-    /// Files in the agent's directory that hold its logins; empty when they
-    /// live in a database with other state.
     pub files: &'static [&'static str],
 }
 
@@ -102,7 +92,6 @@ pub fn agent_auth(agent: &str) -> Result<&'static AgentAuth> {
         })
 }
 
-/// Ports to forward: those of a provider named in `args`, else all.
 fn forward_ports(auth: &AgentAuth, args: &[String]) -> Vec<u16> {
     let named: Vec<u16> = auth
         .callbacks
@@ -121,8 +110,6 @@ fn port_is_free(port: u16) -> bool {
     TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
-/// `workmux remote login <name> <agent>`: the agent's login flow on the
-/// node, attached to this terminal. Returns the exit status to use.
 pub fn login(
     spec: &RemoteSpec,
     config: &Config,
@@ -203,7 +190,6 @@ pub fn login(
     if matches!(spec.isolation, RemoteIsolation::Container) {
         println!("If Ctrl-C does not leave it, press Ctrl-P Ctrl-Q.");
     }
-    // A fullscreen login hides these instructions as soon as it starts.
     if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
         print!("Press Enter to start the login...");
         std::io::stdout().flush()?;
@@ -220,13 +206,11 @@ pub fn login(
     Ok(code)
 }
 
-/// Credential files found for an import.
 struct Import {
     files: Vec<(&'static str, Vec<u8>)>,
     note: Option<String>,
 }
 
-/// Read `auth`'s credential files from `dir`, the laptop's agent directory.
 fn collect_import(auth: &AgentAuth, dir: &Path, macos: bool, remote: &str) -> Result<Import> {
     let agent = auth.agent;
     let login_hint = format!("log in on the remote with `workmux remote login {remote} {agent}`");
@@ -274,7 +258,6 @@ fn collect_import(auth: &AgentAuth, dir: &Path, macos: bool, remote: &str) -> Re
     Ok(Import { files, note })
 }
 
-/// `workmux remote login <name> <agent> --import`.
 pub fn import(spec: &RemoteSpec, config: &Config, agent: &str) -> Result<()> {
     let auth = agent_auth(agent)?;
     let dir = config

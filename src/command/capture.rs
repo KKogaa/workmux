@@ -14,7 +14,6 @@ pub(crate) fn capture_output(mux: &dyn Multiplexer, name: &str, lines: u16) -> R
     capture_with(mux, name, lines, false)
 }
 
-/// Like `capture_output`, with the lines the terminal wrapped joined back together.
 pub(crate) fn capture_output_joined(
     mux: &dyn Multiplexer,
     name: &str,
@@ -39,12 +38,8 @@ fn capture_with(mux: &dyn Multiplexer, name: &str, lines: u16, joined: bool) -> 
         }
     };
 
-    // Strip ANSI escape codes
     let stripped = strip_ansi_codes(&output);
 
-    // Trim trailing blank lines and limit to requested line count.
-    // tmux capture-pane may return more lines than requested (it captures
-    // from -N to the bottom of the visible pane area).
     let trimmed: Vec<&str> = stripped
         .lines()
         .collect::<Vec<_>>()

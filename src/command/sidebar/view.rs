@@ -1,5 +1,3 @@
-//! Rule-based per-window views with a shared on/off toggle.
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -19,7 +17,6 @@ pub struct WindowView {
     pub pane_ids: HashSet<String>,
 }
 
-/// Configured views are enabled unless the server has explicitly disabled them.
 pub fn is_enabled(value: Option<&str>) -> bool {
     value.map(str::trim) != Some("off")
 }
@@ -45,7 +42,6 @@ fn automatic_name<'a>(views: &'a [SidebarView], session: &str, project: &Path) -
         .map_or("All", |view| view.name.as_str())
 }
 
-/// Normalize nonexistent paths lexically too, without confusing sibling names.
 fn normalize(path: &Path) -> PathBuf {
     if let Ok(path) = path.canonicalize() {
         return path;
@@ -82,11 +78,9 @@ fn includes(views: &[SidebarView], view: &SidebarView, session: &str, project: &
     }
 }
 
-/// Cache Git discovery across ticks; refresh so moved repositories recover.
 #[derive(Default)]
 pub struct ProjectCache {
     projects: HashMap<PathBuf, (Instant, PathBuf)>,
-    /// Keep the last active agent when focus moves into its sidebar.
     hosts: HashMap<String, String>,
 }
 
@@ -154,7 +148,6 @@ impl ProjectCache {
         windows
             .into_iter()
             .map(|(window, mut window_panes)| {
-                // Rex block IDs are time-ordered, so they sort by age too
                 window_panes.sort_by_key(|(id, _)| {
                     (
                         id.trim_start_matches('%')

@@ -1,11 +1,3 @@
-//! `status-hooks`: the workmux status hooks of the agents remote executions
-//! run, in the directories those agents read on the node.
-//!
-//! Containers mount the node user's default agent directories, whatever the
-//! node user's environment selects, plus OpenCode's config directory. With
-//! `isolation: none` agents run as the node user, so their hooks live where
-//! `workmux setup` would put them.
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -15,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use crate::agent_setup::{self, Agent, StatusCheck, opencode};
 use crate::config::{RemoteIsolation, SandboxConfig};
 
-/// Agents remote containers run, by sandbox agent name.
 const CONTAINER_AGENTS: &[(&str, Agent)] = &[
     ("claude", Agent::Claude),
     ("codex", Agent::Codex),
@@ -28,10 +19,7 @@ const CONTAINER_AGENTS: &[(&str, Agent)] = &[
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatusHooksRequest {
     pub isolation: RemoteIsolation,
-    /// Install missing and outdated hooks instead of only reporting them.
     pub install: bool,
-    /// Image containers run OpenCode from, whose version decides the
-    /// plugin layout.
     pub opencode_image: String,
 }
 
@@ -43,12 +31,9 @@ pub struct StatusHooksResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentHooks {
     pub agent: Agent,
-    /// Directory the hooks live in, when the agent reads a fixed one.
     pub dir: Option<String>,
     pub state: HookState,
-    /// Why the state is `unknown` or `error`.
     pub detail: Option<String>,
-    /// This call installed or updated the hooks.
     pub changed: bool,
 }
 
@@ -58,7 +43,6 @@ pub enum HookState {
     Installed,
     Outdated,
     Missing,
-    /// The node cannot tell which hooks the agent needs.
     Unknown,
     Error,
 }
@@ -101,8 +85,6 @@ pub fn status_hooks(request: StatusHooksRequest) -> Result<StatusHooksResponse> 
     Ok(StatusHooksResponse { agents })
 }
 
-/// Where each container agent's hooks live on the node: the directory its
-/// container mounts.
 fn container_dirs() -> Vec<(Agent, Option<PathBuf>)> {
     let sandbox = SandboxConfig::default();
     CONTAINER_AGENTS
@@ -117,9 +99,6 @@ fn container_dirs() -> Vec<(Agent, Option<PathBuf>)> {
         .collect()
 }
 
-/// What `opencode --version` prints in `image`. OpenCode's plugin layout
-/// follows its major version, so its hooks wait until the image is on the
-/// node.
 fn version_in(image: &str) -> Result<String, String> {
     let present = Command::new("docker")
         .args(["image", "inspect", "--format", "{{.Id}}", image])
@@ -162,8 +141,6 @@ fn version_in(image: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Check, and with `install` install, `agent`'s hooks in `dir`; `version` is
-/// what OpenCode's `--version` printed.
 fn in_dir(agent: Agent, dir: &Path, version: Option<&str>, install: bool) -> AgentHooks {
     let check = || {
         match version {
@@ -185,8 +162,6 @@ fn in_dir(agent: Agent, dir: &Path, version: Option<&str>, install: bool) -> Age
     report(agent, Some(dir), status, changed)
 }
 
-/// OpenCode's plugin layout depends on its installed version, not on the
-/// presence of a config directory (which containers also use).
 fn opencode_on_host(install: bool) -> AgentHooks {
     let agent = Agent::OpenCode;
     let env = super::login_env();

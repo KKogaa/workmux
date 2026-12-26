@@ -6,6 +6,7 @@
 # Environment variables:
 #   WORKMUX_VERSION      - Pin a specific version (e.g., v0.1.96)
 #   WORKMUX_INSTALL_DIR  - Override install directory (default: /usr/local/bin or ~/.local/bin)
+#   WORKMUX_SKIP_SKILLS  - Set to skip installing the bundled agent skills
 #
 # Examples:
 #   WORKMUX_VERSION=v0.1.96 bash install.sh
@@ -19,7 +20,6 @@
 
 set -e
 
-# Colors
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -42,7 +42,6 @@ log_error() {
 	echo -e "${RED}Error:${NC} $1" >&2
 }
 
-# Detect OS and architecture
 detect_platform() {
 	local os arch
 
@@ -85,7 +84,6 @@ detect_platform() {
 	echo "${os}-${arch}"
 }
 
-# Check required dependencies
 check_dependencies() {
 	local missing=()
 
@@ -111,7 +109,6 @@ check_dependencies() {
 	fi
 }
 
-# Download and install from GitHub releases
 install_from_release() {
 	log_info "Installing workmux from GitHub releases..."
 
@@ -120,7 +117,6 @@ install_from_release() {
 	tmp_dir=$(mktemp -d)
 	trap 'rm -rf "$tmp_dir"' EXIT
 
-	# Get latest release version (or use override)
 	local version="${WORKMUX_VERSION:-}"
 
 	if [ -z "$version" ]; then
@@ -152,7 +148,6 @@ install_from_release() {
 
 	log_info "Installing version: $version"
 
-	# Download URL
 	local archive_name="workmux-${platform}.tar.gz"
 	local download_url="https://github.com/raine/workmux/releases/download/${version}/${archive_name}"
 
@@ -183,7 +178,6 @@ install_from_release() {
 		fi
 	fi
 
-	# Download and verify checksum
 	log_info "Verifying checksum..."
 	local checksum_file="${archive_name%.tar.gz}.sha256"
 	local checksum_url="https://github.com/raine/workmux/releases/download/${version}/${checksum_file}"
@@ -202,7 +196,6 @@ install_from_release() {
 		fi
 	fi
 
-	# Verify checksum using sha256sum (Linux) or shasum (macOS)
 	if command -v sha256sum &>/dev/null; then
 		if ! sha256sum -c "$checksum_file" &>/dev/null; then
 			log_error "Checksum verification failed"
@@ -229,14 +222,12 @@ install_from_release() {
 
 	log_success "Checksum verified"
 
-	# Extract archive
 	log_info "Extracting archive..."
 	if ! tar -xzf "$archive_name"; then
 		log_error "Failed to extract archive"
 		exit 1
 	fi
 
-	# Determine install location (with override support)
 	local install_dir="${WORKMUX_INSTALL_DIR:-}"
 	if [ -z "$install_dir" ]; then
 		if [[ -w /usr/local/bin ]]; then
@@ -247,7 +238,6 @@ install_from_release() {
 		fi
 	fi
 
-	# Check for existing installation
 	if [ -f "$install_dir/workmux" ]; then
 		local existing_version
 		existing_version=$("$install_dir/workmux" --version 2>/dev/null | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown")
@@ -255,7 +245,6 @@ install_from_release() {
 		log_info "Upgrading to: $version"
 	fi
 
-	# Install binary atomically
 	log_info "Installing to $install_dir..."
 	local tmp_binary="$install_dir/workmux.tmp.$$"
 
@@ -272,14 +261,12 @@ install_from_release() {
 		sudo mv -f "$tmp_binary" "$install_dir/workmux"
 	fi
 
-	# Remove macOS quarantine attribute if present
 	if [[ "$(uname -s)" == "Darwin" ]] && command -v xattr &>/dev/null; then
 		xattr -d com.apple.quarantine "$install_dir/workmux" 2>/dev/null || true
 	fi
 
 	log_success "workmux installed to $install_dir/workmux"
 
-	# Check if install_dir is in PATH
 	if [[ ":$PATH:" != *":$install_dir:"* ]]; then
 		log_warning "$install_dir is not in your PATH"
 		echo ""
@@ -290,21 +277,17 @@ install_from_release() {
 
 	cd - >/dev/null || cd "$HOME"
 
-	# Return the install directory via a global variable
 	INSTALL_DIR="$install_dir"
 }
 
-# Verify installation
 verify_installation() {
 	local install_dir="$1"
 
-	# Verify the binary exists and is executable
 	if [ ! -x "$install_dir/workmux" ]; then
 		log_error "workmux binary not found or not executable at $install_dir/workmux"
 		exit 1
 	fi
 
-	# Test the binary works
 	if ! "$install_dir/workmux" --version &>/dev/null; then
 		log_error "workmux binary exists but failed to run"
 		exit 1
@@ -315,7 +298,6 @@ verify_installation() {
 	"$install_dir/workmux" --version
 	echo ""
 
-	# Check if install_dir is in PATH
 	if ! command -v workmux &>/dev/null; then
 		log_warning "$install_dir is not in your PATH"
 		echo ""
@@ -336,7 +318,19 @@ verify_installation() {
 	echo ""
 }
 
-# Main installation flow
+install_skills() {
+	local binary="$1"
+
+	if [ -n "${WORKMUX_SKIP_SKILLS:-}" ]; then
+		return 0
+	fi
+
+	log_info "Installing agent skills..."
+	if ! "$binary" setup --skills --yes; then
+		log_warning "Agent skills were not installed. Run: $binary setup --skills"
+	fi
+}
+
 main() {
 	echo ""
 	echo "🚀 workmux installer"
@@ -347,14 +341,13 @@ main() {
 	platform=$(detect_platform)
 	log_info "Platform: $platform"
 
-	# Check dependencies (warn but don't fail)
 	check_dependencies
 
-	# Download and install
 	install_from_release "$platform"
 
-	# Verify
 	verify_installation "$INSTALL_DIR"
+
+	install_skills "$INSTALL_DIR/workmux"
 }
 
 main "$@"

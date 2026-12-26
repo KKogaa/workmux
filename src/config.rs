@@ -14,23 +14,14 @@ use crate::util::{PROJECT_PLACEHOLDER, expand_project_placeholder};
 use crate::{cmd, git, nerdfont};
 use which::{which, which_in};
 
-/// Default script for cleaning up node_modules directories before worktree deletion.
-/// This script moves node_modules to a temporary location and deletes them in the background,
-/// making the workmux remove command return almost instantly.
 const NODE_MODULES_CLEANUP_SCRIPT: &str = include_str!("scripts/cleanup_node_modules.sh");
 
-/// Placeholder usable in `pre_remove` that expands to the built-in
-/// node_modules cleanup script. Lets a project keep the fast cleanup alongside
-/// its own hooks, which would otherwise replace the automatic default.
 const CLEANUP_NODE_MODULES_PLACEHOLDER: &str = "<cleanup-node-modules>";
 
-/// Names of lockfiles that mark a directory as a Node.js package.
 const NODE_LOCKFILES: [&str; 3] = ["pnpm-lock.yaml", "package-lock.json", "yarn.lock"];
 
-/// Default inactivity period before an agent is considered stale.
 pub const DEFAULT_STALE_AFTER_SECS: u64 = 60 * 60;
 
-/// Default idle period before an open dashboard prunes an orchestrator.
 pub const DEFAULT_ORCHESTRATOR_PRUNE_AFTER_SECS: u64 = 60 * 60;
 
 fn parse_stale_after(value: &str) -> Result<u64, String> {
@@ -56,6 +47,7 @@ fn parse_stale_after(value: &str) -> Result<u64, String> {
 }
 
 pub const DEFAULT_FOREMAN_CYCLE_INTERVAL_SECS: u64 = 10 * 60;
+pub const DEFAULT_FOREMAN_WATCHDOG_INTERVAL_SECS: u64 = 5 * 60;
 pub const DEFAULT_FOREMAN_BOUNDARY_POLL_SECS: u64 = 1;
 pub const DEFAULT_FOREMAN_HANDOVER_TIMEOUT_SECS: u64 = 10;
 pub const DEFAULT_FOREMAN_MAX_ORCHESTRATORS: usize = 1;
@@ -65,6 +57,100 @@ pub const DEFAULT_FOREMAN_POLICY_COMMAND: &str = "fleet-route foreman-cycle";
 pub const DEFAULT_FOREMAN_POLICY_TIMEOUT_SECS: u64 = 5 * 60;
 pub const DEFAULT_FOREMAN_BREAKER_MAX_ATTEMPTS: u32 = 2;
 pub const DEFAULT_FOREMAN_BREAKER_LOOP_FAILURES: u32 = 3;
+pub const DEFAULT_FOREMAN_THRASH_SAME_OUTPUT: u32 = 3;
+pub const DEFAULT_FOREMAN_THRASH_CYCLES_WITHOUT_MERGE: u32 = 12;
+pub const DEFAULT_FAILOVER_ROUTE_COMMAND: &str = "fleet-route failover";
+pub const DEFAULT_FAILOVER_ROUTE_TIMEOUT_SECS: u64 = 60;
+pub const DEFAULT_FAILOVER_MAX_FAILOVERS: u32 = 2;
+pub const DEFAULT_FAILOVER_TRANSCRIPT_MESSAGES: usize = 12;
+pub const DEFAULT_FAILOVER_TRANSCRIPT_CHARS: usize = 4000;
+pub const DEFAULT_FAILOVER_PANE_TAIL_LINES: u16 = 40;
+pub const DEFAULT_FAILOVER_REASON_CHARS: usize = 500;
+pub const DEFAULT_FAILOVER_ROUTE_POLL_MS: u64 = 200;
+
+#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
+pub struct FailoverConfig {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+
+    #[serde(default)]
+    pub route_command: Option<String>,
+
+    #[serde(
+        default,
+        rename = "route_timeout",
+        deserialize_with = "deserialize_foreman_duration"
+    )]
+    pub route_timeout_secs: Option<u64>,
+
+    #[serde(default)]
+    pub max_failovers: Option<u32>,
+
+    #[serde(default)]
+    pub transcript_messages: Option<usize>,
+
+    #[serde(default)]
+    pub transcript_chars: Option<usize>,
+
+    #[serde(default)]
+    pub pane_tail_lines: Option<u16>,
+
+    #[serde(default)]
+    pub reason_chars: Option<usize>,
+
+    #[serde(default)]
+    pub route_poll_ms: Option<u64>,
+}
+
+impl FailoverConfig {
+    pub fn applies_to(&self, codemaxxing: bool) -> bool {
+        self.enabled.unwrap_or(codemaxxing)
+    }
+
+    pub fn route_command(&self) -> &str {
+        self.route_command
+            .as_deref()
+            .unwrap_or(DEFAULT_FAILOVER_ROUTE_COMMAND)
+    }
+
+    pub fn route_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(
+            self.route_timeout_secs
+                .unwrap_or(DEFAULT_FAILOVER_ROUTE_TIMEOUT_SECS),
+        )
+    }
+
+    pub fn max_failovers(&self) -> u32 {
+        self.max_failovers.unwrap_or(DEFAULT_FAILOVER_MAX_FAILOVERS)
+    }
+
+    pub fn transcript_messages(&self) -> usize {
+        self.transcript_messages
+            .unwrap_or(DEFAULT_FAILOVER_TRANSCRIPT_MESSAGES)
+    }
+
+    pub fn transcript_chars(&self) -> usize {
+        self.transcript_chars
+            .unwrap_or(DEFAULT_FAILOVER_TRANSCRIPT_CHARS)
+    }
+
+    pub fn pane_tail_lines(&self) -> u16 {
+        self.pane_tail_lines
+            .unwrap_or(DEFAULT_FAILOVER_PANE_TAIL_LINES)
+    }
+
+    pub fn reason_chars(&self) -> usize {
+        self.reason_chars.unwrap_or(DEFAULT_FAILOVER_REASON_CHARS)
+    }
+
+    pub fn route_poll(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(
+            self.route_poll_ms
+                .unwrap_or(DEFAULT_FAILOVER_ROUTE_POLL_MS)
+                .max(1),
+        )
+    }
+}
 
 #[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
 pub struct BreakerConfig {
@@ -97,7 +183,59 @@ impl BreakerConfig {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq)]
+pub struct ThrashConfig {
+    #[serde(default)]
+    pub same_output: Option<NonZeroU32>,
+
+    #[serde(default)]
+    pub cycles_without_merge: Option<NonZeroU32>,
+
+    #[serde(default, deserialize_with = "deserialize_positive_f64")]
+    pub max_quota_per_merge: Option<f64>,
+}
+
+fn deserialize_positive_f64<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<f64>::deserialize(deserializer)?;
+    match value {
+        Some(n) if !n.is_finite() || n <= 0.0 => Err(serde::de::Error::custom(
+            "foreman.thrash.max_quota_per_merge must be a positive finite number",
+        )),
+        other => Ok(other),
+    }
+}
+
+impl ThrashConfig {
+    pub fn same_output(&self) -> u32 {
+        self.same_output
+            .map_or(DEFAULT_FOREMAN_THRASH_SAME_OUTPUT, NonZeroU32::get)
+    }
+
+    pub fn cycles_without_merge(&self) -> u32 {
+        self.cycles_without_merge
+            .map_or(DEFAULT_FOREMAN_THRASH_CYCLES_WITHOUT_MERGE, NonZeroU32::get)
+    }
+
+    fn tightened_by(&self, project: &Self) -> Self {
+        let lower = |global: u32, project: Option<NonZeroU32>| {
+            NonZeroU32::new(project.map_or(global, |value| value.get().min(global)))
+        };
+        let max_quota_per_merge = match (self.max_quota_per_merge, project.max_quota_per_merge) {
+            (Some(global), Some(proj)) => Some(global.min(proj)),
+            (global, proj) => global.or(proj),
+        };
+        Self {
+            same_output: lower(self.same_output(), project.same_output),
+            cycles_without_merge: lower(self.cycles_without_merge(), project.cycles_without_merge),
+            max_quota_per_merge,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq)]
 pub struct ForemanConfig {
     #[serde(
         default,
@@ -105,6 +243,13 @@ pub struct ForemanConfig {
         deserialize_with = "deserialize_foreman_duration"
     )]
     pub cycle_interval_secs: Option<u64>,
+
+    #[serde(
+        default,
+        rename = "watchdog_interval",
+        deserialize_with = "deserialize_foreman_duration"
+    )]
+    pub watchdog_interval_secs: Option<u64>,
 
     #[serde(
         default,
@@ -148,6 +293,9 @@ pub struct ForemanConfig {
 
     #[serde(default)]
     pub breaker: BreakerConfig,
+
+    #[serde(default)]
+    pub thrash: ThrashConfig,
 }
 
 fn deserialize_digest_at<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -178,6 +326,11 @@ impl ForemanConfig {
     pub fn cycle_interval_secs(&self) -> u64 {
         self.cycle_interval_secs
             .unwrap_or(DEFAULT_FOREMAN_CYCLE_INTERVAL_SECS)
+    }
+
+    pub fn watchdog_interval_secs(&self) -> u64 {
+        self.watchdog_interval_secs
+            .unwrap_or(DEFAULT_FOREMAN_WATCHDOG_INTERVAL_SECS)
     }
 
     pub fn boundary_poll_secs(&self) -> u64 {
@@ -318,13 +471,6 @@ where
     deserializer.deserialize_any(StaleAfterVisitor)
 }
 
-/// Whether `root` or any of its immediate subdirectories contains a Node.js
-/// lockfile.
-///
-/// Monorepos often keep the lockfile in a package directory (`dashboard/`,
-/// `frontend/`) rather than at the root, so a root-only check would miss them.
-/// The search stops at depth 1 and skips hidden directories and `node_modules`
-/// to keep the cost to a handful of directory reads.
 fn has_node_lockfile(root: &Path) -> bool {
     fn has_lockfile_in(dir: &Path) -> bool {
         NODE_LOCKFILES.iter().any(|name| dir.join(name).is_file())
@@ -348,29 +494,21 @@ fn has_node_lockfile(root: &Path) -> bool {
     })
 }
 
-/// Configuration for file operations during worktree creation
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct FileConfig {
-    /// Glob patterns for files to copy from the repo root to the new worktree
     #[serde(default)]
     pub copy: Option<Vec<String>>,
 
-    /// Glob patterns for files to symlink from the repo root into the new worktree
     #[serde(default)]
     pub symlink: Option<Vec<String>>,
 }
 
-/// Configuration for agent status icons displayed in tmux window bar
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct StatusIcons {
-    /// Icon shown when agent is working. Default: 🤖
     pub working: Option<String>,
-    /// Icon shown when agent is waiting for input. Default: 💬
     pub waiting: Option<String>,
-    /// Icon shown when agent is done. Default: ✅
     pub done: Option<String>,
     pub check: Option<String>,
-    /// Icon shown for an orchestrator whose turn ended. Default: 💤
     pub idle: Option<String>,
 }
 
@@ -396,29 +534,17 @@ impl StatusIcons {
     }
 }
 
-/// Configuration for LLM-based branch name generation
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct AutoNameConfig {
-    /// Custom command to use instead of `llm` for branch name generation.
-    /// The command string is split into program and arguments (e.g., "claude -p").
-    /// The composed prompt is piped via stdin at execution time.
-    /// When set, `model` is ignored.
     pub command: Option<String>,
 
-    /// Model to use with llm CLI (e.g., "gpt-4o-mini", "claude-3-5-sonnet").
-    /// If not set, uses llm's default model. Ignored when `command` is set.
     pub model: Option<String>,
 
-    /// Custom system prompt for branch name generation.
-    /// If not set, uses the default prompt that asks for a kebab-case branch name.
     pub system_prompt: Option<String>,
 
-    /// Whether to always run in background mode when using --auto-name.
-    /// If true, the window will be created but not focused.
     pub background: Option<bool>,
 }
 
-/// Key reserved for leaving dashboard input mode.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum InputExitKey {
@@ -460,57 +586,35 @@ impl fmt::Display for InputExitKey {
     }
 }
 
-/// Configuration for dashboard actions (commit, merge keybindings)
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct DashboardConfig {
-    /// Seconds between rebuilds of the recoverable agents list. Default: 5.
     pub resurrect_interval: Option<u64>,
 
-    /// Key that exits input mode. Default: Esc.
     pub input_exit_key: Option<InputExitKey>,
 
-    /// Show the Worktrees tab. Default: true.
     pub worktrees_tab: Option<bool>,
 
-    /// Text to send to agent for commit action (c key).
-    /// Default: "Commit staged changes with a descriptive message"
     pub commit: Option<String>,
 
-    /// Text to send to agent for merge action (m key).
-    /// Default: "!workmux merge"
     pub merge: Option<String>,
 
-    /// Dashboard arrangement: stacked (default) or side_by_side.
     pub layout: Option<DashboardLayout>,
 
-    /// Size of the preview pane as a percentage of content height or width (10-90).
-    /// Default: 60 (60% for preview, 40% for table)
     pub preview_size: Option<u8>,
 
-    /// Show check pass/total counts alongside check icon (default: false)
     #[serde(default)]
     pub show_check_counts: Option<bool>,
 
-    /// Columns of the agents table, in display order. Columns left out of the
-    /// list are not rendered.
-    /// Default: number, project, worktree, machine, git, pr, status, time, title.
     pub agent_columns: Option<Vec<AgentColumn>>,
 
-    /// Columns of the worktree table, in display order. Omit a column to hide it.
-    /// Default: number, project, worktree, git, pr, mux, age, agent.
     pub worktree_columns: Option<Vec<WorktreeColumn>>,
 
-    /// Default sort mode for the agent list: "priority", "project", "recency", "natural".
-    /// Used when the dashboard has no persisted sort preference.
-    /// Default: "priority"
     #[serde(default)]
     pub sort_mode: Option<String>,
 
     pub usage_command: Option<String>,
     pub usage_interval: Option<u64>,
     pub usage_timeout: Option<u64>,
-    /// Used percentage at which the built-in Usage view marks a quota pool as blocked.
-    /// Default: 80.
     pub usage_block_at_pct: Option<u8>,
     pub status_command: Option<String>,
     pub status_interval: Option<u64>,
@@ -562,16 +666,11 @@ impl CostsConfig {
     }
 }
 
-/// Turn-end approval detection, on top of the built-in question detection.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct ApprovalConfig {
-    /// Regexes matched against the lines at the end of an agent's last
-    /// message. A match records the agent as waiting instead of done.
     #[serde(default)]
     pub patterns: Option<Vec<String>>,
 
-    /// Text the dashboard `a` key sends to a waiting agent.
-    /// Default: "approved, go ahead".
     #[serde(default)]
     pub approve_text: Option<String>,
 
@@ -583,12 +682,10 @@ impl ApprovalConfig {
     pub const DEFAULT_APPROVE_TEXT: &str = "approved, go ahead";
     pub const DEFAULT_MERGE_TEXT: &str = "merge the PR and delete the branch";
 
-    /// Configured patterns; empty when unset.
     pub fn patterns(&self) -> &[String] {
         self.patterns.as_deref().unwrap_or_default()
     }
 
-    /// Text sent on approval; blank falls back to the default.
     pub fn approve_text(&self) -> &str {
         self.approve_text
             .as_deref()
@@ -671,67 +768,41 @@ const DEFAULT_LIMIT_PATTERNS: &[&str] = &[
     r"(?i)rate limit exceeded",
 ];
 
-/// Which agent sessions workmux tracks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AgentScope {
-    /// Track every agent session in any pane.
     #[default]
     All,
-    /// Track only agents in windows workmux created. Ignored by backends
-    /// without window ownership.
     WorkmuxOnly,
 }
 
-/// Arrangement of the dashboard table and preview.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DashboardLayout {
-    /// Table above the preview.
     #[default]
     Stacked,
-    /// Preview on the left, table on the right.
     SideBySide,
 }
 
-/// A configurable column of the dashboard agents table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentColumn {
-    /// Jump key of the row, shown under the `#` header.
     Number,
-    /// Project name.
     Project,
-    /// Worktree name, with a pane suffix for multi-pane windows.
     Worktree,
-    /// Remote the agent runs on, or `local`. Rendered only while at least one
-    /// agent is remote.
     Machine,
-    /// Git status of the worktree.
     Git,
-    /// Pull request and check status. Rendered only while at least one agent
-    /// has GitHub status to show.
     Pr,
-    /// Pull request title.
     PrTitle,
-    /// Issues GitHub reports as closed by the pull request.
     PrIssues,
-    /// Multiplexer window index, as shown in the tmux status bar.
     Window,
-    /// Free-form label from `workmux add --label`. Rendered only while at
-    /// least one agent has a label.
     Label,
-    /// Agent status (icons).
     Status,
-    /// Time elapsed in the current status.
     Time,
-    /// Agent pane title.
     Title,
-    /// Latest prompt the user sent to the agent.
     Prompt,
 }
 
-/// Columns used when the config does not set `dashboard.agent_columns`.
 pub const DEFAULT_AGENT_COLUMNS: [AgentColumn; 10] = [
     AgentColumn::Number,
     AgentColumn::Project,
@@ -745,7 +816,6 @@ pub const DEFAULT_AGENT_COLUMNS: [AgentColumn; 10] = [
     AgentColumn::Title,
 ];
 
-/// A configurable column of the dashboard worktree table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorktreeColumn {
@@ -761,7 +831,6 @@ pub enum WorktreeColumn {
     Agent,
 }
 
-/// Columns used when the config does not set `dashboard.worktree_columns`.
 pub const DEFAULT_WORKTREE_COLUMNS: [WorktreeColumn; 8] = [
     WorktreeColumn::Number,
     WorktreeColumn::Project,
@@ -806,28 +875,18 @@ impl DashboardConfig {
         self.merge.as_deref().unwrap_or("!workmux merge")
     }
 
-    /// Get the preview size percentage (clamped to 10-90).
-    /// Default: 60
     pub fn preview_size(&self) -> u8 {
         self.preview_size.unwrap_or(60).clamp(10, 90)
     }
 
-    /// Columns of the agents table, in display order. Duplicates are dropped so
-    /// a column is never rendered twice, and an empty or absent list falls back
-    /// to the default order.
     pub fn agent_columns(&self) -> Vec<AgentColumn> {
         columns_or_default(self.agent_columns.as_deref(), &DEFAULT_AGENT_COLUMNS)
     }
 
-    /// Columns of the worktree table, in display order. Duplicates are dropped so
-    /// a column is never rendered twice, and an empty or absent list falls back
-    /// to the default order.
     pub fn worktree_columns(&self) -> Vec<WorktreeColumn> {
         columns_or_default(self.worktree_columns.as_deref(), &DEFAULT_WORKTREE_COLUMNS)
     }
 
-    /// Whether to show check pass/total counts alongside check icons.
-    /// Default: false
     pub fn show_check_counts(&self) -> bool {
         self.show_check_counts.unwrap_or(false)
     }
@@ -840,7 +899,6 @@ impl DashboardConfig {
             .filter(|c| !c.is_empty())
     }
 
-    /// A command set to blank turns the Usage tab off, including the built-in view.
     pub fn usage_disabled(&self) -> bool {
         self.usage_command
             .as_deref()
@@ -852,7 +910,6 @@ impl DashboardConfig {
         self.usage_block_at_pct.unwrap_or(80).clamp(1, 100)
     }
 
-    /// Seconds between rebuilds of the recoverable agents list.
     pub fn resurrect_interval(&self) -> u64 {
         self.resurrect_interval.unwrap_or(5).max(1)
     }
@@ -864,8 +921,6 @@ impl DashboardConfig {
             .max(5)
     }
 
-    /// Timeout for the built-in `toktop` view. The default leaves room for
-    /// toktop's vendor fetches, which run one at a time with a 10 s limit each.
     pub fn toktop_timeout(&self) -> u64 {
         self.usage_timeout
             .or(self.status_timeout)
@@ -881,39 +936,23 @@ impl DashboardConfig {
     }
 }
 
-/// Per-mode template strings for sidebar rendering.
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct TemplatesConfig {
-    /// Single-line template for compact mode.
     pub compact: Option<String>,
-    /// Multi-line templates for tile mode (one string per line).
     pub tiles: Option<Vec<String>>,
-    /// Multi-line templates for horizontal bar chips (one string per line).
     #[serde(alias = "top")]
     pub horizontal: Option<Vec<String>>,
-    /// Templates used instead of the ones above while grouping is on.
     pub grouped: Option<GroupedTemplatesConfig>,
 }
 
-/// Templates for the grouped presentation. A section header carries the
-/// project or session name, so rows there can drop what the header already
-/// says. Anything left unset falls back to the ungrouped template of the same
-/// name, then to the built-in grouped default.
 #[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GroupedTemplatesConfig {
-    /// Single-line template for compact mode.
     pub compact: Option<String>,
-    /// Multi-line templates for tile mode (one string per line).
     pub tiles: Option<Vec<String>>,
-    /// Single-line template for group header rows.
     pub header: Option<String>,
 }
 
-/// Detailed per-agent icon override: `{ icon, color }`.
-///
-/// `deny_unknown_fields` catches typos like `colour:` instead of silently
-/// dropping them.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentIconDetails {
@@ -923,12 +962,6 @@ pub struct AgentIconDetails {
     pub color: Option<String>,
 }
 
-/// Per-agent icon and color override.
-///
-/// Backwards compatible: a bare string (`claude: "C"`) parses as `Plain`.
-/// Detailed form (`claude: { icon: "C", color: "#d97757" }`) parses as
-/// `Detailed`. Bare key with no value (`claude:`) parses as `Null` and
-/// behaves like no override.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum AgentIconConfig {
@@ -938,7 +971,6 @@ pub enum AgentIconConfig {
 }
 
 impl AgentIconConfig {
-    /// Icon override, if any.
     pub fn icon(&self) -> Option<&str> {
         match self {
             Self::Plain(s) => Some(s.as_str()),
@@ -947,8 +979,6 @@ impl AgentIconConfig {
         }
     }
 
-    /// Color override, if any. The string is unparsed; callers parse and
-    /// validate at config-load time.
     pub fn color(&self) -> Option<&str> {
         match self {
             Self::Plain(_) | Self::Null => None,
@@ -957,14 +987,10 @@ impl AgentIconConfig {
     }
 }
 
-/// Per-agent icon overrides. Maps agent kind (e.g. "claude", "codex") to
-/// either a bare icon string or `{ icon, color }`.
 pub type AgentIcons = BTreeMap<String, AgentIconConfig>;
 
-/// Configuration for horizontal sidebar rendering.
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct HorizontalSidebarConfig {
-    /// Maximum width of each horizontal item in columns. Default: 24.
     pub item_width: Option<u16>,
 }
 
@@ -974,18 +1000,14 @@ impl HorizontalSidebarConfig {
     }
 }
 
-/// Action performed by Enter on a sidebar agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SidebarEnterAction {
-    /// Switch to and focus the agent pane.
     #[default]
     Focus,
-    /// Show the agent's window while keeping focus in its sidebar.
     Select,
 }
 
-/// A named sidebar scope. Lists and filter fields are combined with OR.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SidebarView {
@@ -1031,59 +1053,34 @@ pub fn validate_sidebar_views(views: &[SidebarView]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Configuration for the sidebar.
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct SidebarConfig {
-    /// Named scopes, in cycle order. Global configuration only.
     pub views: Option<Vec<SidebarView>>,
-    /// Position of the sidebar pane. Default: left.
     pub position: Option<SidebarPosition>,
 
-    /// Width of the left sidebar. Can be an absolute column count (e.g. 40)
-    /// or a percentage of terminal width (e.g. "15%").
-    /// Default: "10%" (clamped to 25-50 columns)
     pub width: Option<SidebarWidth>,
 
-    /// Height of the top sidebar. Can be an absolute row count (e.g. 3)
-    /// or a percentage of terminal height (e.g. "10%").
-    /// Default: "10%" (clamped to 1-5 rows)
     pub height: Option<SidebarHeight>,
 
-    /// Layout mode: "compact" or "tiles". Default: "tiles"
     pub layout: Option<String>,
 
-    /// Action performed by Enter on an agent: "focus" or "select".
-    /// Default: "focus".
     pub enter_action: Option<SidebarEnterAction>,
 
-    /// Horizontal bar configuration.
     #[serde(default)]
     pub horizontal: HorizontalSidebarConfig,
 
-    /// Custom templates for sidebar rendering.
     pub templates: Option<TemplatesConfig>,
 
-    /// Collect Git status and GitHub pull request/check data for the sidebar.
-    /// This daemon-wide setting is read only from global config. Default: true.
     pub git_status: Option<bool>,
 
-    /// Per-agent icon overrides.
     pub agent_icons: Option<AgentIcons>,
 
-    /// Row ordering: "recency" (default), "priority" or "window".
     pub sort: Option<SidebarSort>,
 
-    /// Group agents into labeled sections: "project" or "session". Unset or
-    /// "none" keeps one combined list.
     pub group_by: Option<SidebarGroupBy>,
 
-    /// Dim agents whose sidebar activity state exceeds the stale threshold.
-    /// Default: true.
     pub dim_stale: Option<bool>,
 
-    /// Fold stale agents behind their group's toggle, giving the ones on show
-    /// a single line instead of a full tile. Part of the grouped presentation,
-    /// so it has no effect while grouping is off. Default: true.
     pub collapse_stale: Option<bool>,
 }
 
@@ -1100,15 +1097,10 @@ impl SidebarConfig {
         self.dim_stale.unwrap_or(true)
     }
 
-    /// Whether stale agents fold behind their group's toggle. Folding belongs
-    /// to the grouped presentation, so callers apply this only once grouping
-    /// is on.
     pub fn collapse_stale(&self) -> bool {
         self.collapse_stale.unwrap_or(true)
     }
 
-    /// Grouping asked for by config, with `none` resolved. Grouping is opt in:
-    /// an unset value keeps the single flat list.
     pub fn group_by(&self) -> Option<SidebarGroupBy> {
         match self.group_by? {
             SidebarGroupBy::None => None,
@@ -1117,32 +1109,21 @@ impl SidebarConfig {
     }
 }
 
-/// Sidebar row ordering within a group, or within the whole list when
-/// grouping is not configured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SidebarSort {
-    /// Most recent status change first, sleeping agents last.
     #[default]
     Recency,
-    /// Agents needing attention first: waiting, done, working, unknown,
-    /// stale or interrupted, sleeping. Recent activity breaks ties.
     Priority,
-    /// Multiplexer window order (session name, then window index). Keeps
-    /// rows stable while agents work, matching the tmux window list.
     Window,
 }
 
-/// Sidebar grouping: how agents are divided into labeled sections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SidebarGroupBy {
-    /// One combined list with no sections.
     #[serde(alias = "off")]
     None,
-    /// One section per repository.
     Project,
-    /// One section per multiplexer session.
     Session,
 }
 
@@ -1259,7 +1240,6 @@ impl std::str::FromStr for SidebarWidth {
     }
 }
 
-/// Sidebar height: either absolute rows or a percentage of terminal height.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarHeight {
     Absolute(u16),
@@ -1267,7 +1247,6 @@ pub enum SidebarHeight {
 }
 
 impl SidebarHeight {
-    /// Resolve to an absolute row count given the terminal height.
     pub fn resolve(&self, terminal_height: u16) -> u16 {
         match self {
             SidebarHeight::Absolute(h) => *h,
@@ -1302,7 +1281,6 @@ impl std::str::FromStr for SidebarHeight {
     }
 }
 
-/// Shared parser for command-line sidebar dimensions.
 fn parse_sidebar_dimension(value: &str, name: &str) -> Result<SidebarDimension, String> {
     if let Some(percent) = value.strip_suffix('%') {
         let percent = percent
@@ -1327,35 +1305,26 @@ enum SidebarDimension {
     Percent(u16),
 }
 
-/// Configuration for a single window within a session (session mode only)
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct WindowConfig {
-    /// Optional window name. If omitted, tmux auto-names based on running command.
     #[serde(default)]
     pub name: Option<String>,
 
-    /// Panes within this window. Same schema as top-level `panes`.
     #[serde(default)]
     pub panes: Option<Vec<PaneConfig>>,
 }
 
-/// Global configuration for launching the fleet orchestrator session.
 #[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
 pub struct OrchestratorConfig {
-    /// Tmux window name for the orchestrator (default: "orchestrator").
     #[serde(default)]
     pub window_name: Option<String>,
 
-    /// Default harness, model, and effort preselected by the picker and CLI.
     #[serde(default)]
     pub default: OrchestratorDefaults,
 
-    /// Harness definitions merged over the built-in defaults.
     #[serde(default)]
     pub harnesses: BTreeMap<String, OrchestratorHarnessConfig>,
 
-    /// Idle period after which an open dashboard prunes an orchestrator.
-    /// `off` or 0 disables pruning. Default: 1h.
     #[serde(
         default,
         rename = "prune_after",
@@ -1364,7 +1333,6 @@ pub struct OrchestratorConfig {
     pub prune_after_secs: Option<u64>,
 }
 
-/// Default selections for the orchestrator launcher.
 #[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
 pub struct OrchestratorDefaults {
     #[serde(default)]
@@ -1375,7 +1343,6 @@ pub struct OrchestratorDefaults {
     pub effort: Option<String>,
 }
 
-/// Configuration for a single orchestrator harness.
 #[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq, Eq)]
 pub struct OrchestratorHarnessConfig {
     #[serde(default)]
@@ -1458,7 +1425,6 @@ impl OrchestratorConfig {
             && self.prune_after_secs.is_none()
     }
 
-    /// Resolve the orchestrator prune age; `None` when pruning is disabled.
     pub fn prune_after(&self) -> Option<u64> {
         let secs = self
             .prune_after_secs
@@ -1559,121 +1525,86 @@ impl OrchestratorConfig {
     }
 }
 
-/// Configuration for the workmux tool, read from .workmux.yaml
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct Config {
-    /// The primary branch to merge into (optional, auto-detected if not set)
     #[serde(default)]
     pub main_branch: Option<String>,
 
-    /// Default base branch/commit to branch from when creating new worktrees.
-    /// The value "auto" uses the effective main branch.
-    /// Used as fallback when --base is not passed to `workmux add`.
     #[serde(default)]
     pub base_branch: Option<String>,
 
-    /// Directory where worktrees should be created (optional, defaults to <project>__worktrees pattern)
-    /// Can be relative to repo root or absolute path
     #[serde(default)]
     pub worktree_dir: Option<String>,
 
-    /// Prefix for tmux window names (optional, defaults to "wm-")
-    /// Supports a `{project}` placeholder for the repository's configuration name.
     #[serde(default)]
     pub window_prefix: Option<String>,
 
-    /// Tmux pane configuration (single window layout, mutually exclusive with `windows`)
     #[serde(default)]
     pub panes: Option<Vec<PaneConfig>>,
 
-    /// Named pane layouts, selectable with `-l/--layout`.
     #[serde(default)]
     pub layouts: Option<HashMap<String, LayoutConfig>>,
 
-    /// Multiple window configuration (session mode only, mutually exclusive with `panes`)
     #[serde(default)]
     pub windows: Option<Vec<WindowConfig>>,
 
-    /// Executable and arguments used to run lifecycle hook commands.
-    /// The hook command is appended as the final argument.
     #[serde(default)]
     pub hook_shell: Option<Vec<String>>,
 
-    /// Commands to run after creating the worktree
     #[serde(default)]
     pub post_create: Option<Vec<String>>,
 
-    /// Commands to run before merging (e.g., linting, tests)
     #[serde(default)]
     pub pre_merge: Option<Vec<String>>,
 
-    /// Commands to run before removing the worktree (e.g., for backups)
     #[serde(default)]
     pub pre_remove: Option<Vec<String>>,
 
-    /// The agent command to use (e.g., "claude", "gemini")
     #[serde(default)]
     pub agent: Option<String>,
 
-    /// Default merge strategy for `workmux merge`
     #[serde(default)]
     pub merge_strategy: Option<MergeStrategy>,
 
-    /// Keep worktree, window, and branch by default after `workmux merge`
     #[serde(default)]
     pub merge_keep: Option<bool>,
 
-    /// Confirm before deleting branches with commits not merged into their base.
-    /// Default: true.
     #[serde(default)]
     pub confirm_unmerged_removal: Option<bool>,
 
-    /// Strategy for deriving worktree/window names from branch names
     #[serde(default)]
     pub worktree_naming: WorktreeNaming,
 
-    /// Prefix for worktree directory and window names
     #[serde(default)]
     pub worktree_prefix: Option<String>,
 
-    /// File operations to perform after creating a local worktree
     #[serde(default)]
     pub files: FileConfig,
 
-    /// Supplemental files to transfer when creating a remote workspace.
     #[serde(default)]
     pub remote_files: FileConfig,
 
-    /// Whether to auto-apply workmux status to tmux window format.
-    /// Default: true
     #[serde(default)]
     pub status_format: Option<bool>,
 
-    /// Which agents workmux tracks: `all` (default) or `workmux-only`.
     #[serde(default)]
     pub track_agents: Option<AgentScope>,
 
-    /// Custom icons for agent status display.
     #[serde(default)]
     pub status_icons: StatusIcons,
 
-    /// Configuration for LLM-based branch name generation
     #[serde(default)]
     pub auto_name: Option<AutoNameConfig>,
 
-    /// Dashboard actions configuration
     #[serde(default)]
     pub dashboard: DashboardConfig,
 
-    /// Fleet orchestrator launcher configuration (global-only).
     #[serde(default)]
     pub orchestrator: OrchestratorConfig,
 
-    /// Sidebar configuration
     #[serde(default)]
     pub sidebar: SidebarConfig,
 
-    /// Detection of agents that end a turn by asking for approval
     #[serde(default)]
     pub approval: ApprovalConfig,
 
@@ -1686,12 +1617,9 @@ pub struct Config {
     #[serde(default)]
     pub costs: CostsConfig,
 
-    /// Whether to use nerdfont icons (None = prompt user on first run)
     #[serde(default)]
     pub nerdfont: Option<bool>,
 
-    /// Inactivity period before an agent is considered stale, in seconds.
-    /// Accepts integer seconds or a duration string such as `90m` or `5h`.
     #[serde(
         default,
         rename = "stale_after",
@@ -1699,68 +1627,50 @@ pub struct Config {
     )]
     pub stale_after_secs: Option<u64>,
 
-    /// Color theme for the dashboard
     #[serde(default)]
     pub theme: ThemeConfig,
 
-    /// Mode for tmux operations: window (default) or session
     #[serde(default)]
-    /// None means "use default" (Window), Some means explicitly set
     pub mode: Option<MuxMode>,
 
-    /// Session mode only. Session to return to when a workmux-managed session
-    /// closes. Not prefixed with `window_prefix`, so it can name a session
-    /// workmux does not manage.
     #[serde(default)]
     pub default_session: Option<String>,
 
     #[serde(default)]
     pub parent_session: Option<String>,
 
-    /// Placement for new tmux windows in window mode.
     #[serde(default)]
     pub window_placement: Option<WindowPlacement>,
 
-    /// Automatically check for updates in the background. Default: true
     #[serde(default)]
     pub auto_update_check: Option<bool>,
 
-    /// Write prompt files without injecting into agent commands.
-    /// Useful when your editor has an embedded agent that reads prompt files directly.
     #[serde(default)]
     pub prompt_file_only: Option<bool>,
 
-    /// Named agent commands. Maps short names to command strings or
-    /// `{ command, type }` objects. Global-only for security.
     #[serde(default)]
     pub agents: BTreeMap<String, AgentEntry>,
 
-    /// Resolved agent type override from the agents map.
-    /// Set internally during config loading, not deserialized.
     #[serde(skip)]
     pub agent_type: Option<String>,
 
-    /// Selected agent name before resolving through the agents map.
-    /// Set internally during config loading, not deserialized.
     #[serde(skip)]
     pub selected_agent: Option<String>,
 
-    /// Container sandbox configuration
     #[serde(default)]
     pub sandbox: SandboxConfig,
 
-    /// SSH remotes that can run agents, keyed by remote name. Global-only:
-    /// a project config must not be able to point workmux at a host.
     #[serde(default)]
     pub remotes: BTreeMap<String, RemoteConfig>,
 
-    /// Where new agents run: `local` (default) or a remote name.
     #[serde(default)]
     pub placement: Option<String>,
 
-    /// Desktop notifications for agent status changes. Global-only.
     #[serde(default)]
     pub notifications: NotificationsConfig,
+
+    #[serde(default)]
+    pub repos: ReposConfig,
 
     #[serde(default)]
     pub web: crate::web::WebConfig,
@@ -1770,19 +1680,87 @@ pub struct Config {
 
     #[serde(default)]
     pub foreman: ForemanConfig,
+
+    #[serde(default)]
+    pub failover: FailoverConfig,
+
+    #[serde(default)]
+    pub events: EventsConfig,
+
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub github_accounts: BTreeMap<String, String>,
+
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub projects: BTreeMap<String, ProjectOverride>,
 }
 
-/// Environment scrubbing rules for codemaxxed panes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemaxxing: Option<CodemaxxingConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreman: Option<ForemanConfig>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EventsDaemonMode {
+    #[default]
+    Always,
+    Manual,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EventsConfig {
+    pub broker: bool,
+    pub max_log_bytes: u64,
+    pub daemon: EventsDaemonMode,
+}
+
+impl Default for EventsConfig {
+    fn default() -> Self {
+        Self {
+            broker: true,
+            max_log_bytes: crate::events::DEFAULT_MAX_LOG_BYTES,
+            daemon: EventsDaemonMode::Always,
+        }
+    }
+}
+
+pub const DEFAULT_REPOS_MAX_DEPTH: usize = 3;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReposConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub focus: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<usize>,
+}
+
+impl ReposConfig {
+    pub fn max_depth(&self) -> usize {
+        self.max_depth.unwrap_or(DEFAULT_REPOS_MAX_DEPTH).max(1)
+    }
+
+    pub fn expanded_roots(&self) -> Vec<PathBuf> {
+        self.roots
+            .iter()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| crate::util::expand_tilde(s))
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CodemaxxingEnvConfig {
-    /// Glob patterns for environment variable names to unset in codemaxxed panes.
-    /// When `None`, built-in secret patterns are used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deny: Option<Vec<String>>,
 
-    /// Glob patterns for environment variable names to keep even if matched by `deny`.
-    /// When `None`, the configured harnesses' own auth variables are allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow: Option<Vec<String>>,
 }
@@ -1790,6 +1768,22 @@ pub struct CodemaxxingEnvConfig {
 impl CodemaxxingEnvConfig {
     pub fn is_empty(&self) -> bool {
         self.deny.is_none() && self.allow.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuardsConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub work_cloud_cli: bool,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_gh_account: Option<String>,
+}
+
+impl GuardsConfig {
+    pub fn is_empty(&self) -> bool {
+        !self.work_cloud_cli && self.work_gh_account.is_none()
     }
 }
 
@@ -1804,7 +1798,9 @@ pub struct CodemaxxingConfig {
     #[serde(default, skip_serializing_if = "CodemaxxingEnvConfig::is_empty")]
     pub env: CodemaxxingEnvConfig,
 
-    /// Audit findings the owner accepts, as `name` or `kind:name`.
+    #[serde(default, skip_serializing_if = "GuardsConfig::is_empty")]
+    pub guards: GuardsConfig,
+
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub accept: Vec<String>,
 }
@@ -1818,6 +1814,8 @@ struct CodemaxxingMapping {
     deny: Vec<DenyRule>,
     #[serde(default)]
     env: CodemaxxingEnvConfig,
+    #[serde(default)]
+    guards: GuardsConfig,
     #[serde(default)]
     accept: Vec<String>,
 }
@@ -1859,6 +1857,7 @@ impl<'de> Deserialize<'de> for CodemaxxingConfig {
                     enabled: raw.enabled,
                     deny: raw.deny,
                     env: raw.env,
+                    guards: raw.guards,
                     accept: raw.accept,
                 })
             }
@@ -1903,26 +1902,19 @@ impl DenyRule {
     }
 }
 
-/// Desktop notifications for agent status changes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationsConfig {
-    /// Agent events that show a desktop notification. Empty or unset sends
-    /// none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub desktop: Vec<crate::notifications::DesktopEvent>,
 
-    /// Seconds an agent must stay in a notified state before the
-    /// notification is shown. 0 shows it immediately. Default: 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay_seconds: Option<u64>,
 
-    /// Push notifications through an ntfy topic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ntfy: Option<crate::notifications::NtfyConfig>,
 }
 
 impl NotificationsConfig {
-    /// Longest accepted delay; larger values are clamped.
     pub const MAX_DELAY_SECONDS: u64 = 3600;
 
     pub fn delay(&self) -> std::time::Duration {
@@ -1930,7 +1922,6 @@ impl NotificationsConfig {
     }
 }
 
-/// A named agent environment value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AgentEnvValue {
@@ -1959,24 +1950,14 @@ pub(crate) fn is_valid_env_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// A named agent entry: either a plain command string or a structured launch profile.
-///
-/// Deserializes from:
-/// - `"claude --flags"` (string shorthand)
-/// - `{ command: "/path/to/wrapper", type: "claude" }` (explicit type override)
-/// - `{ type: "claude", args: ["-p"], env: { KEY: value } }`
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// Explicit agent type override for profile detection.
-    /// When set, profile resolution uses this instead of the executable stem.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<String>,
-    /// Arguments appended after the executable, before any injected prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
-    /// Environment variables set for this agent process.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, AgentEnvValue>,
 }
@@ -2049,58 +2030,35 @@ impl<'de> Deserialize<'de> for AgentEntry {
     }
 }
 
-/// Configuration for a single multiplexer pane
 #[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
 pub struct PaneConfig {
-    /// Optional display name for the pane.
-    ///
-    /// Supported by the Zellij backend. Other backends may ignore this value.
     #[serde(default)]
     pub name: Option<String>,
 
-    /// A command to run when the pane is created. The pane will remain open
-    /// with an interactive shell after the command completes. If not provided,
-    /// the pane will start with the default shell.
     #[serde(default)]
     pub command: Option<String>,
 
-    /// Whether this pane should receive focus after creation
     #[serde(default)]
     pub focus: bool,
 
-    /// Split direction for the new pane (horizontal, vertical, or Zellij-only stacked).
-    ///
-    /// The pane splits from `target` when specified, otherwise from the most
-    /// recently created pane.
     #[serde(default)]
     pub split: Option<SplitDirection>,
 
-    /// The size of the new pane in lines (for vertical splits) or cells (for horizontal splits).
-    /// Mutually exclusive with `percentage`.
     #[serde(default)]
     pub size: Option<u16>,
 
-    /// The size of the new pane as a percentage of the available space.
-    /// Mutually exclusive with `size`.
     #[serde(default)]
     pub percentage: Option<u8>,
 
-    /// The 0-based index of the pane to split.
-    /// If not specified, splits the most recently created pane.
-    /// Only used when `split` is specified.
     #[serde(default)]
     pub target: Option<usize>,
 
-    /// Whether this pane should be zoomed (fullscreen) after creation.
-    /// Implies `focus: true`.
     #[serde(default)]
     pub zoom: bool,
 }
 
-/// A named pane layout, selectable with `-l/--layout` at add-time.
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct LayoutConfig {
-    /// Pane configuration for this layout.
     pub panes: Vec<PaneConfig>,
 }
 
@@ -2121,7 +2079,6 @@ pub enum MergeStrategy {
     Squash,
 }
 
-/// Dark or light mode for the dashboard
 #[derive(Debug, Serialize, Clone, Copy, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
@@ -2140,7 +2097,6 @@ impl<'de> serde::Deserialize<'de> for ThemeMode {
     }
 }
 
-/// Named color scheme for the dashboard
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ThemeScheme {
     #[default]
@@ -2232,9 +2188,6 @@ impl<'de> serde::Deserialize<'de> for ThemeScheme {
     }
 }
 
-/// Custom color overrides for the theme palette.
-/// Each field corresponds to a `ThemePalette` field and accepts a CSS hex color (e.g. "#51afef").
-/// Shorthand aliases: `bg` for `current_row_bg`, `fg` for `text`, `error` for `danger`.
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
 pub struct CustomThemeColors {
     #[serde(default, alias = "bg")]
@@ -2269,19 +2222,11 @@ pub struct CustomThemeColors {
     pub accent: Option<String>,
 }
 
-/// Theme configuration: scheme + optional mode override + custom color overrides.
-/// Supports deserializing from:
-///   - `theme: emberforge` (scheme name, auto-detect mode)
-///   - `theme: dark` or `theme: light` (legacy mode override)
-///   - `theme: { scheme: emberforge, mode: dark }` (structured)
-///   - `theme: { scheme: emberforge, custom: { accent: "#51afef" } }` (with overrides)
 #[derive(Debug, Serialize, Clone, Default, PartialEq, Eq)]
 pub struct ThemeConfig {
     pub scheme: ThemeScheme,
-    /// None = auto-detect from terminal background
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<ThemeMode>,
-    /// Custom color overrides applied on top of the base scheme
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom: Option<CustomThemeColors>,
 }
@@ -2357,32 +2302,22 @@ impl<'de> serde::Deserialize<'de> for ThemeConfig {
     }
 }
 
-/// Placement for new tmux windows in window mode.
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowPlacement {
-    /// Place the new window immediately after the calling window.
     #[default]
     AfterCurrent,
-    /// Place the new window after the rightmost window in the current session.
     Rightmost,
 }
 
-/// An SSH-reachable host that can run agents, defined under `remotes:` in the
-/// global config.
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteConfig {
-    /// SSH destination: an alias from `~/.ssh/config` or `user@host`.
     pub host: String,
-    /// Node root on the remote (default: `~/.workmux-node`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// Override sandbox.enabled for this remote; unset follows the effective sandbox setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<RemoteIsolation>,
-    /// Local path of a Linux workmux binary to upload instead of downloading
-    /// the release matching this workmux version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary: Option<String>,
 }
@@ -2390,67 +2325,46 @@ pub struct RemoteConfig {
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum RemoteIsolation {
-    /// Run agents in a docker container on the remote.
     Container,
-    /// Run agents directly on the remote host.
     #[default]
     None,
 }
 
-/// Mode for multiplexer operations: create windows within the current session or create new sessions
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum MuxMode {
-    /// Create windows within the current tmux session (default)
     #[default]
     Window,
-    /// Create new tmux sessions for each worktree
     Session,
 }
 
-/// Strategy for deriving worktree/window names from branch names
 #[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum WorktreeNaming {
-    /// Use the full branch name (slashes become dashes after slugification)
     #[default]
     Full,
-    /// Use only the part after the last `/` (e.g., `prj-123/feature` → `feature`)
     Basename,
 }
 
-/// Sandbox backend type
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SandboxBackend {
-    /// Docker/Podman containers (default)
     #[default]
     Container,
-    /// Lima VM backend
     Lima,
 }
 
-/// Container runtime for sandbox
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SandboxRuntime {
-    /// Docker (default fallback when neither runtime is found in PATH)
     #[default]
     Docker,
-    /// Podman
     Podman,
-    /// Apple Container (macOS only, uses `container` binary)
     #[serde(rename = "apple-container")]
     AppleContainer,
 }
 
 impl SandboxRuntime {
-    /// Auto-detect container runtime by checking PATH.
-    ///
-    /// On macOS, prefers Apple Container (`container`) over Docker/Podman.
-    /// The `container` probe is gated behind macOS since the generic binary name
-    /// could false-positive on Linux. Falls back to Docker if nothing is found
-    /// (will fail later with a clear "command not found" error).
     pub fn detect() -> Self {
         #[cfg(target_os = "macos")]
         if which("container").is_ok() {
@@ -2467,7 +2381,6 @@ impl SandboxRuntime {
         }
     }
 
-    /// Returns the binary name for this runtime.
     pub fn binary_name(&self) -> &'static str {
         match self {
             SandboxRuntime::Docker => "docker",
@@ -2476,7 +2389,6 @@ impl SandboxRuntime {
         }
     }
 
-    /// Human-readable name for user-facing messages.
     pub fn display_name(&self) -> &'static str {
         match self {
             SandboxRuntime::Docker => "docker",
@@ -2485,33 +2397,22 @@ impl SandboxRuntime {
         }
     }
 
-    /// Whether this runtime needs `--add-host host.docker.internal:host-gateway`.
-    /// Only Docker requires this.
     pub fn needs_add_host(&self) -> bool {
         matches!(self, SandboxRuntime::Docker)
     }
 
-    /// Whether this runtime needs `--userns=keep-id`.
-    /// Only Podman requires this.
     pub fn needs_userns_keep_id(&self) -> bool {
         matches!(self, SandboxRuntime::Podman)
     }
 
-    /// Whether this runtime needs `--cap-add=NET_ADMIN` and `--security-opt
-    /// no-new-privileges` in network deny mode. Apple Container runs each
-    /// container as a full VM where root already has all capabilities.
     pub fn needs_deny_mode_caps(&self) -> bool {
         matches!(self, SandboxRuntime::Docker | SandboxRuntime::Podman)
     }
 
-    /// Whether this runtime supports binding individual files (not just directories).
-    /// Apple Container only supports directory mounts via virtiofs.
     pub fn supports_file_mounts(&self) -> bool {
         !matches!(self, SandboxRuntime::AppleContainer)
     }
 
-    /// Returns the arguments for pulling an image.
-    /// Apple Container uses `image pull`, others use `pull`.
     pub fn pull_args(&self, image: &str) -> Vec<String> {
         match self {
             SandboxRuntime::AppleContainer => {
@@ -2521,11 +2422,6 @@ impl SandboxRuntime {
         }
     }
 
-    /// Returns the default hostname that a container guest should use to reach the host.
-    ///
-    /// - Docker: `host.docker.internal` (Docker Desktop built-in)
-    /// - Podman: `host.containers.internal` (Podman built-in)
-    /// - Apple Container: `192.168.64.1` (default gateway for Apple VMs)
     pub fn rpc_host_address(&self) -> &'static str {
         match self {
             SandboxRuntime::Docker => "host.docker.internal",
@@ -2534,12 +2430,6 @@ impl SandboxRuntime {
         }
     }
 
-    /// Returns the default memory limit for this runtime, if one should be applied
-    /// when the user hasn't configured an explicit value.
-    ///
-    /// Apple Container defaults to 1 GB RAM per VM which is insufficient for most
-    /// workloads. Since memory is a ceiling (not an upfront allocation), a generous
-    /// default is safe. Docker/Podman use host resources directly and don't need this.
     pub fn default_memory(&self) -> Option<&'static str> {
         match self {
             SandboxRuntime::AppleContainer => Some("16G"),
@@ -2547,7 +2437,6 @@ impl SandboxRuntime {
         }
     }
 
-    /// Returns the serde name for this runtime (used for state store serialization).
     pub fn serde_name(&self) -> &'static str {
         match self {
             SandboxRuntime::Docker => "docker",
@@ -2556,7 +2445,6 @@ impl SandboxRuntime {
         }
     }
 
-    /// Parse a runtime from its serde name. Returns None for unrecognized values.
     pub fn from_serde_name(s: &str) -> Option<Self> {
         match s {
             "docker" => Some(SandboxRuntime::Docker),
@@ -2567,56 +2455,36 @@ impl SandboxRuntime {
     }
 }
 
-/// Isolation level for Lima backend
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum IsolationLevel {
-    /// Single shared VM for all projects (fastest)
     Shared,
-    /// One VM per git repository (default, balanced)
     #[default]
     Project,
 }
 
-/// Which panes to sandbox
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SandboxTarget {
-    /// Only sandbox agent panes (default, recommended)
     #[default]
     Agent,
-    /// Sandbox all panes
     All,
 }
 
-/// Toolchain integration mode for Lima sandboxes.
-/// Controls whether devbox.json/flake.nix are detected and used
-/// to wrap agent commands with the appropriate environment.
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolchainMode {
-    /// Auto-detect devbox.json or flake.nix and wrap commands (default)
     #[default]
     Auto,
-    /// Disable toolchain integration
     Off,
-    /// Force Devbox mode (use devbox.json)
     Devbox,
-    /// Force Nix flake mode (use flake.nix)
     Flake,
 }
 
-/// An extra mount point for the sandbox.
-///
-/// Supports two forms:
-/// - Simple string: `"~/my-notes"` (read-only, mirrored path)
-/// - Detailed spec: `{ host_path: "~/data", guest_path: "/mnt/data", writable: true }`
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum ExtraMount {
-    /// Simple host path (read-only, guest path mirrors host path)
     Path(String),
-    /// Detailed mount specification
     Spec {
         host_path: String,
         #[serde(default)]
@@ -2627,9 +2495,6 @@ pub enum ExtraMount {
 }
 
 impl ExtraMount {
-    /// Resolve the mount to (host_path, guest_path, read_only).
-    /// Expands `~` in host_path to the user's home directory.
-    /// Returns an error if host_path or guest_path is not absolute after expansion.
     pub fn resolve(&self) -> anyhow::Result<(PathBuf, PathBuf, bool)> {
         let (host_str, guest_str, writable) = match self {
             Self::Path(p) => (p.as_str(), None, false),
@@ -2667,43 +2532,29 @@ impl ExtraMount {
     }
 }
 
-/// Lima-specific sandbox configuration.
-/// Nested under `sandbox.lima` in YAML.
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct LimaConfig {
-    /// Isolation level. Default: project
     #[serde(default)]
     pub isolation: Option<IsolationLevel>,
 
-    /// Projects directory for shared isolation (required when isolation: shared)
     #[serde(default)]
     pub projects_dir: Option<PathBuf>,
 
-    /// Number of CPUs for Lima VMs. Default: 4 (Lima default)
     #[serde(default)]
     pub cpus: Option<u32>,
 
-    /// Memory for Lima VMs (e.g. "4GiB", "8GiB"). Default: "4GiB" (Lima default)
     #[serde(default)]
     pub memory: Option<String>,
 
-    /// Disk size for Lima VMs (e.g. "100GiB"). Default: "100GiB" (Lima default)
     #[serde(default)]
     pub disk: Option<String>,
 
-    /// Custom user provision script run once during Lima VM creation,
-    /// after built-in system and user provisioning steps.
-    /// Runs as user (not root). Use `sudo` for system-level commands.
     #[serde(default)]
     pub provision: Option<String>,
 
-    /// Skip built-in provisioning scripts (system dependencies and tool installation).
-    /// Useful when using a custom image that already has everything pre-installed.
-    /// Custom `provision` script still runs if specified.
     #[serde(default)]
     pub skip_default_provision: Option<bool>,
 
-    /// Accept Lima's reduced Git metadata isolation without an interactive prompt.
     #[serde(default)]
     pub accept_reduced_git_metadata_isolation: Option<bool>,
 }
@@ -2737,7 +2588,6 @@ impl LimaConfig {
         self.accept_reduced_git_metadata_isolation.unwrap_or(false)
     }
 
-    /// Merge: project overrides global, per-field.
     fn merge(global: Self, project: Self) -> Self {
         Self {
             isolation: project.isolation.or(global.isolation),
@@ -2756,11 +2606,6 @@ impl LimaConfig {
     }
 }
 
-/// Host device mapping for container sandboxes.
-///
-/// Supports two YAML forms:
-/// - string: `"/dev/kvm"`, `"/dev/dri:/dev/dri"`, `"/dev/dri:/dev/dri:rwm"`
-/// - struct: `{ host_path, guest_path?, permissions? }`
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum ContainerDevice {
@@ -2775,7 +2620,6 @@ pub enum ContainerDevice {
 }
 
 impl ContainerDevice {
-    /// Render as the value for a `--device` flag.
     pub fn to_arg(&self) -> String {
         match self {
             Self::String(s) => s.clone(),
@@ -2813,8 +2657,6 @@ impl ContainerDevice {
                     if parts.next().is_some() {
                         anyhow::bail!("device entry has too many ':' separators: {s}");
                     }
-                    // second is either a guest path (absolute) or a permissions token.
-                    // third, if present, must be a permissions token.
                     let is_perms = |tok: &str| {
                         !tok.is_empty() && tok.chars().all(|c| matches!(c, 'r' | 'w' | 'm'))
                     };
@@ -2887,83 +2729,32 @@ pub(crate) fn validate_group_add_entry(group: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Container-specific sandbox configuration.
-/// Nested under `sandbox.container` in YAML.
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct ContainerConfig {
-    /// Container runtime. Auto-detected from PATH if not set.
     #[serde(default)]
     pub runtime: Option<SandboxRuntime>,
 
-    /// Number of CPUs for the container. Only passed when explicitly set.
-    /// Apple Container defaults to 4 CPUs which is sufficient for most workloads.
     #[serde(default)]
     pub cpus: Option<u32>,
 
-    /// Memory limit for the container (e.g. "8G", "16G").
-    /// For Apple Container, defaults to "16G" when not set (the VM's 1 GB default
-    /// is too low). For Docker/Podman, only passed when explicitly set.
     #[serde(default)]
     pub memory: Option<String>,
 
-    /// Host device nodes exposed to the container sandbox (docker `--device`).
-    /// Global-only: ignored in project config.
     #[serde(default)]
     pub devices: Option<Vec<ContainerDevice>>,
 
-    /// Supplementary groups added to the sandboxed process
-    /// (docker `--group-add`). Values can be group names or numeric GIDs.
-    /// Global-only: ignored in project config.
     #[serde(default)]
     pub group_add: Option<Vec<String>>,
 
-    /// Files (relative to the worktree root) to mask out of the container's
-    /// worktree bind mounts. Each path is shadowed by bind-mounting `/dev/null`
-    /// over it so agents running inside the container cannot read the host
-    /// file. Useful for keeping `.env` and other secret-bearing files out of
-    /// the sandbox without restructuring the project.
-    ///
-    /// Masking applies to both the current worktree and, where applicable, the
-    /// main-worktree mount (which workmux adds for symlink resolution), so a
-    /// symlinked secret cannot be read via the alias path.
-    ///
-    /// Only existing regular files are masked; missing paths are skipped with
-    /// a warning. Directories are not supported.
-    ///
-    /// Security: this field is global-only. It is ignored when set in a
-    /// project's `.workmux.yaml`, and workmux fails fast rather than running
-    /// with excluded_files on a runtime that lacks file-level bind mounts
-    /// (Apple Container).
     #[serde(default)]
     pub excluded_files: Option<Vec<String>>,
 
-    /// OCI runtime to run the container under (docker/local Podman `--runtime`).
-    /// When unset, workmux omits `--runtime` and the engine uses its configured
-    /// default. Set to e.g. "kata" to run the container under a VM-based OCI
-    /// runtime for stronger isolation. The named runtime must be installed and
-    /// registered with the container runtime. Global-only: ignored in project
-    /// config, since it changes the isolation boundary.
     #[serde(default)]
     pub oci_runtime: Option<String>,
 
-    /// Extra Linux capabilities to grant the container (docker/podman
-    /// `--cap-add`). Each entry is passed verbatim, e.g. "ALL" or "SYS_ADMIN".
-    /// Global-only: ignored in project config, since capabilities relax the
-    /// isolation boundary. Empty by default.
-    ///
-    /// Needed for docker-in-docker under a VM runtime (`oci_runtime: kata`),
-    /// where `--privileged` is not usable (it injects host device nodes that
-    /// collide with the guest's, failing to boot). Granting capabilities +
-    /// security_opt instead boots cleanly, and the daemon stays confined to
-    /// the guest VM.
     #[serde(default)]
     pub cap_add: Option<Vec<String>>,
 
-    /// Extra security options for the container (docker/podman
-    /// `--security-opt`). Each entry is passed verbatim, e.g.
-    /// "seccomp=unconfined" or "systempaths=unconfined". Global-only: ignored
-    /// in project config, since these options control the isolation boundary.
-    /// Empty by default. See `cap_add` for the docker-in-docker rationale.
     #[serde(default)]
     pub security_opt: Option<Vec<String>>,
 }
@@ -2973,7 +2764,6 @@ impl ContainerConfig {
         self.runtime.unwrap_or_else(SandboxRuntime::detect)
     }
 
-    /// OCI runtime name to pass to `docker/podman run --runtime`, if configured.
     pub fn oci_runtime(&self) -> Option<&str> {
         self.oci_runtime.as_deref()
     }
@@ -2986,25 +2776,18 @@ impl ContainerConfig {
         self.group_add.as_deref().unwrap_or(&[])
     }
 
-    /// Extra capabilities to pass to `docker/podman run --cap-add`.
-    /// Returns empty slice when unset.
     pub fn cap_add(&self) -> &[String] {
         self.cap_add.as_deref().unwrap_or(&[])
     }
 
-    /// Extra security options to pass to `docker/podman run --security-opt`.
-    /// Returns empty slice when unset.
     pub fn security_opt(&self) -> &[String] {
         self.security_opt.as_deref().unwrap_or(&[])
     }
 
-    /// Files to mask out of the worktree bind mount (relative to worktree root).
-    /// Returns empty slice when unset.
     pub fn excluded_files(&self) -> &[String] {
         self.excluded_files.as_deref().unwrap_or(&[])
     }
 
-    /// Structural validation for hardware access fields. Called at config load.
     pub fn validate(&self) -> anyhow::Result<()> {
         for d in self.devices() {
             d.validate()?;
@@ -3015,14 +2798,7 @@ impl ContainerConfig {
         Ok(())
     }
 
-    /// Merge: project overrides global, per-field, EXCEPT for `devices`,
-    /// `group_add`, `oci_runtime`, `cap_add` and `security_opt` which are
-    /// security-sensitive and global-only. Warnings for project-level attempts
-    /// are emitted in `Config::merge` where both values are visible.
     fn merge(global: Self, project: Self) -> Self {
-        // Security: excluded_files is global-only. Project config cannot set it --
-        // otherwise a repo's .workmux.yaml could delete user-level secret
-        // protections by providing an empty/overriding list.
         if project.excluded_files.is_some() {
             tracing::warn!(
                 "sandbox.container.excluded_files in project config (.workmux.yaml) is ignored -- \
@@ -3043,17 +2819,13 @@ impl ContainerConfig {
     }
 }
 
-/// Network restriction policy for sandboxed containers.
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum NetworkPolicy {
-    /// No network restrictions (default).
     Allow,
-    /// Block all outbound except whitelisted domains via CONNECT proxy.
     Deny,
 }
 
-/// Detailed allowed domain rule: `{ host, allow_private_ips }`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AllowedDomainDetails {
@@ -3062,9 +2834,6 @@ pub struct AllowedDomainDetails {
     pub allow_private_ips: bool,
 }
 
-/// Allowed outbound HTTPS domain entry.
-///
-/// Backwards compatible: a bare string parses as a public-only rule.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum AllowedDomainEntry {
@@ -3088,7 +2857,6 @@ impl AllowedDomainEntry {
     }
 }
 
-/// Runtime form of an allowed domain rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllowedDomainRule {
     pub host: String,
@@ -3098,48 +2866,32 @@ pub struct AllowedDomainRule {
 pub const DEFAULT_NETWORK_MAX_CONNECTIONS: usize = 128;
 pub const MAX_NETWORK_MAX_CONNECTIONS: usize = 1024;
 
-/// Network restriction configuration for the container sandbox.
-///
-/// When `policy` is `deny`, all outbound connections are blocked except those
-/// to whitelisted domains via an HTTP CONNECT proxy. An iptables firewall
-/// inside the container enforces that only the proxy and RPC ports are
-/// reachable, preventing bypass via direct connections.
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct NetworkConfig {
-    /// Network restriction policy. Default: allow (no restrictions).
-    /// Set to "deny" to block all outbound except whitelisted domains.
     #[serde(default)]
     pub policy: Option<NetworkPolicy>,
 
-    /// Allowed outbound HTTPS domains when policy is "deny".
-    /// Supports exact matches and wildcard prefixes (e.g., "*.googleapis.com").
-    /// The host RPC endpoint is always allowed regardless of this list.
     #[serde(default)]
     pub allowed_domains: Option<Vec<AllowedDomainEntry>>,
 
-    /// Maximum number of concurrent CONNECT proxy connections.
     #[serde(default)]
     pub max_connections: Option<usize>,
 }
 
 impl NetworkConfig {
-    /// Get the effective network policy. Default: Allow.
     pub fn policy(&self) -> NetworkPolicy {
         self.policy.clone().unwrap_or(NetworkPolicy::Allow)
     }
 
-    /// Get the allowed domains list (empty if not set).
     pub fn allowed_domains(&self) -> &[AllowedDomainEntry] {
         self.allowed_domains.as_deref().unwrap_or(&[])
     }
 
-    /// Get the maximum number of concurrent proxy connections.
     pub fn max_connections(&self) -> usize {
         self.max_connections
             .unwrap_or(DEFAULT_NETWORK_MAX_CONNECTIONS)
     }
 
-    /// Get normalized allowed domain rules.
     pub fn allowed_domain_rules(&self) -> Vec<AllowedDomainRule> {
         self.allowed_domains()
             .iter()
@@ -3150,7 +2902,6 @@ impl NetworkConfig {
             .collect()
     }
 
-    /// Validate all domain entries. Called at config load time.
     pub fn validate(&self) -> anyhow::Result<()> {
         if let Some(max_connections) = self.max_connections
             && !(1..=MAX_NETWORK_MAX_CONNECTIONS).contains(&max_connections)
@@ -3175,106 +2926,67 @@ impl NetworkConfig {
     }
 }
 
-/// Validate a single domain entry for the allowed_domains list.
 fn validate_domain(domain: &str) -> anyhow::Result<()> {
     use std::net::IpAddr;
-    // Reject IP literals
     if domain.parse::<IpAddr>().is_ok() {
         anyhow::bail!("IP literals not allowed in allowed_domains: {}", domain);
     }
-    // Reject trailing dots
     if domain.ends_with('.') {
         anyhow::bail!("trailing dot not allowed in domain: {}", domain);
     }
-    // Wildcard must be *.suffix form only
     if domain.contains('*') && !domain.starts_with("*.") {
         anyhow::bail!("invalid wildcard pattern (must be *.suffix): {}", domain);
     }
-    // Empty domains
     if domain.is_empty() {
         anyhow::bail!("empty domain not allowed in allowed_domains");
     }
     Ok(())
 }
 
-/// Configuration for sandboxing (Container or Lima)
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct SandboxConfig {
-    /// Enable sandboxing. Default: false
     #[serde(default)]
     pub enabled: Option<bool>,
 
-    /// Sandbox backend. Default: container
     #[serde(default)]
     pub backend: Option<SandboxBackend>,
 
-    /// Which panes to sandbox. Default: agent
     #[serde(default)]
     pub target: Option<SandboxTarget>,
 
-    /// Container/VM image. For containers: Docker image name.
-    /// For Lima: qcow2 image URL or file:// path.
     #[serde(default)]
     pub image: Option<String>,
 
-    /// Environment variables to pass to sandbox.
-    /// Default: []
     #[serde(default)]
     pub env_passthrough: Option<Vec<String>>,
 
-    /// Environment variables to set in the sandbox with explicit values.
-    /// Unlike env_passthrough (which reads from host), these are set directly.
-    /// Global-only: project config cannot set this to prevent a sandboxed agent
-    /// from injecting env vars into its next session via .workmux.yaml.
     #[serde(default)]
     pub env: Option<HashMap<String, String>>,
 
-    /// Override the hostname used by containers to reach the host RPC server.
-    /// Defaults to `host.docker.internal` (Docker) or `host.containers.internal` (Podman).
-    /// Useful for non-standard Podman or custom networking setups.
     #[serde(default)]
     pub rpc_host: Option<String>,
 
-    /// Toolchain integration mode for sandboxes.
-    /// Controls automatic detection and use of devbox.json/flake.nix.
-    /// Default: auto (detect and wrap automatically)
     #[serde(default)]
     pub toolchain: Option<ToolchainMode>,
 
-    /// Commands to proxy from guest to host via host-exec RPC.
-    /// When set, shims are created in the guest VM that forward these
-    /// commands to the host's toolchain environment.
     #[serde(default)]
     pub host_commands: Option<Vec<String>>,
 
-    /// Extra mount points for the sandbox.
-    /// Paths are mounted read-only by default. Supports simple string paths
-    /// or detailed specs with guest_path and writable options.
     #[serde(default)]
     pub extra_mounts: Option<Vec<ExtraMount>>,
 
-    /// Custom host directory for agent config (mounted instead of the default).
-    /// Supports `{agent}` placeholder, e.g. `~/sandbox-config/{agent}`.
-    /// When not set, defaults to the agent's standard config directory
-    /// (e.g. `~/.claude/`, `~/.gemini/`).
     #[serde(default)]
     pub agent_config_dir: Option<String>,
 
-    /// Lima-specific configuration
     #[serde(default)]
     pub lima: LimaConfig,
 
-    /// Container-specific configuration
     #[serde(default)]
     pub container: ContainerConfig,
 
-    /// Network restriction configuration (container backend only).
     #[serde(default)]
     pub network: NetworkConfig,
 
-    /// Allow host-exec to run without bwrap sandboxing on Linux.
-    /// Default: false (fail closed -- refuse to run if bwrap is missing).
-    /// When true, falls back to unsandboxed execution with a warning.
     #[serde(default)]
     pub dangerously_allow_unsandboxed_host_exec: Option<bool>,
 }
@@ -3296,10 +3008,6 @@ impl SandboxConfig {
         self.target.clone().unwrap_or_default()
     }
 
-    /// Get the image name, falling back to the default ghcr.io image for the agent.
-    ///
-    /// `agent` must be a canonical agent name (e.g. "claude", "codex"), not a raw
-    /// command string. Use `resolve_profile().name()` to obtain it.
     pub fn resolved_image(&self, agent: &str) -> String {
         match &self.image {
             Some(image) => image.clone(),
@@ -3314,7 +3022,6 @@ impl SandboxConfig {
             .unwrap_or_default()
     }
 
-    /// Get explicit environment variables to set in the sandbox.
     pub fn env_vars(&self) -> Vec<(&str, &str)> {
         self.env
             .as_ref()
@@ -3322,7 +3029,6 @@ impl SandboxConfig {
             .unwrap_or_default()
     }
 
-    /// Get the RPC host address, using config override or runtime default.
     pub fn resolved_rpc_host(&self) -> String {
         self.rpc_host
             .clone()
@@ -3346,14 +3052,10 @@ impl SandboxConfig {
             .unwrap_or(false)
     }
 
-    /// Returns true if network policy is deny (restrictions active).
     pub fn network_policy_is_deny(&self) -> bool {
         self.network.policy() == NetworkPolicy::Deny
     }
 
-    /// Returns the resolved agent config directory path for the given agent.
-    /// Performs `{agent}` substitution and tilde expansion on the configured path.
-    /// Falls back to the agent's default config directory when not configured.
     pub fn resolved_agent_config_dir(&self, agent: &str) -> Option<PathBuf> {
         self.resolved_agent_config_dir_with_env(agent, |key| std::env::var_os(key))
     }
@@ -3385,20 +3087,13 @@ impl SandboxConfig {
     }
 }
 
-/// Result of config discovery, including the relative path from repo root
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConfigLocation {
-    /// Absolute path to the config file
     pub config_path: PathBuf,
-    /// Absolute path to the directory containing the config
     pub config_dir: PathBuf,
-    /// Relative path from repo root to config dir (e.g., "backend" for backend/.workmux.yaml)
-    /// Empty if config is at repo root
     pub rel_dir: PathBuf,
 }
 
-/// Find the nearest .workmux.yaml by walking up from start_dir to repo root.
-/// Returns ConfigLocation with the relative path computed at discovery time.
 pub fn find_project_config(start_dir: &Path) -> anyhow::Result<Option<ConfigLocation>> {
     match discover_project_config(start_dir) {
         Ok(discovery) => Ok(discovery.location),
@@ -3443,12 +3138,197 @@ pub fn try_project_codemaxxing_enabled(
     codemaxxing_enabled_in(&StateStore::open_read_only()?, start_dir)
 }
 
+fn is_path_project_key(key: &str) -> bool {
+    key.starts_with('/') || key.starts_with('~') || key.starts_with("./")
+}
+
+fn validate_project_key(path: &Path, key: &str) -> anyhow::Result<()> {
+    if key.trim().is_empty() {
+        anyhow::bail!(
+            "Failed to parse config at {}: projects.{:?}: key must not be empty",
+            path.display(),
+            key
+        );
+    }
+    if is_path_project_key(key) {
+        return Ok(());
+    }
+    let mut parts = key.split('/');
+    let owner = parts.next().unwrap_or("");
+    let repo = parts.next().unwrap_or("");
+    if parts.next().is_some()
+        || owner.is_empty()
+        || repo.is_empty()
+        || key.chars().any(char::is_whitespace)
+    {
+        anyhow::bail!(
+            "Failed to parse config at {}: projects.{}: invalid project key (expected 'owner/repo' or path starting with '/', '~', or './')",
+            path.display(),
+            key
+        );
+    }
+    Ok(())
+}
+
+fn validate_projects_raw(path: &Path, contents: &str) -> anyhow::Result<()> {
+    if !contents.contains("projects") {
+        return Ok(());
+    }
+    let value: serde_yaml::Value = serde_yaml::from_str(contents)
+        .map_err(|e| anyhow::anyhow!("Failed to parse config at {}: {}", path.display(), e))?;
+    let Some(projects) = value
+        .as_mapping()
+        .and_then(|map| map.get("projects"))
+        .and_then(serde_yaml::Value::as_mapping)
+    else {
+        return Ok(());
+    };
+    for (key_val, entry_val) in projects {
+        let key = key_val.as_str().ok_or_else(|| {
+            anyhow::anyhow!(
+                "Failed to parse config at {}: projects: key must be a string",
+                path.display()
+            )
+        })?;
+        validate_project_key(path, key)?;
+        serde_yaml::from_value::<ProjectOverride>(entry_val.clone()).map_err(|e| {
+            anyhow::anyhow!(
+                "Failed to parse config at {}: projects.{}: {}",
+                path.display(),
+                key,
+                e
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn resolve_project_override<'a>(
+    global: &'a Config,
+    dir: &Path,
+) -> Option<(&'a str, &'a ProjectOverride)> {
+    if global.projects.is_empty() {
+        return None;
+    }
+    let main_root = git::get_main_worktree_root_in(Some(dir))
+        .or_else(|_| git::get_repo_root_for(dir))
+        .unwrap_or_else(|_| dir.to_path_buf());
+    let canonical_root = main_root.canonicalize().unwrap_or(main_root);
+
+    let config_dir = global_config_path().and_then(|p| p.parent().map(Path::to_path_buf));
+    for (key, value) in &global.projects {
+        if !is_path_project_key(key) {
+            continue;
+        }
+        let expanded = if key.starts_with("./") {
+            let Some(base) = config_dir.as_deref() else {
+                continue;
+            };
+            base.join(key)
+        } else {
+            crate::util::expand_tilde(key)
+        };
+        let canonical_key = expanded.canonicalize().unwrap_or(expanded);
+        if canonical_key == canonical_root {
+            return Some((key.as_str(), value));
+        }
+    }
+
+    let slug = git::get_repo_slug_in(Some(dir))?;
+    global
+        .projects
+        .iter()
+        .find(|(key, _)| !is_path_project_key(key) && key.eq_ignore_ascii_case(&slug))
+        .map(|(key, value)| (key.as_str(), value))
+}
+
+fn apply_project_override(
+    mut config: Config,
+    project_override: &ProjectOverride,
+    global_on: bool,
+) -> Config {
+    if let Some(override_cm) = &project_override.codemaxxing {
+        let cm = config.codemaxxing.get_or_insert_default();
+        if !global_on && let Some(enabled) = override_cm.enabled {
+            cm.enabled = Some(enabled);
+        }
+        cm.accept.extend(override_cm.accept.iter().cloned());
+        cm.deny.extend(override_cm.deny.iter().cloned());
+        if override_cm.env.deny.is_some() {
+            cm.env.deny = override_cm.env.deny.clone();
+        }
+        if override_cm.env.allow.is_some() {
+            cm.env.allow = override_cm.env.allow.clone();
+        }
+        if override_cm.guards.work_cloud_cli {
+            cm.guards.work_cloud_cli = true;
+        }
+        if override_cm.guards.work_gh_account.is_some() {
+            cm.guards.work_gh_account = override_cm.guards.work_gh_account.clone();
+        }
+    }
+    if let Some(f) = &project_override.foreman {
+        if f.cycle_interval_secs.is_some() {
+            config.foreman.cycle_interval_secs = f.cycle_interval_secs;
+        }
+        if f.watchdog_interval_secs.is_some() {
+            config.foreman.watchdog_interval_secs = f.watchdog_interval_secs;
+        }
+        if f.boundary_poll_secs.is_some() {
+            config.foreman.boundary_poll_secs = f.boundary_poll_secs;
+        }
+        if f.handover_timeout_secs.is_some() {
+            config.foreman.handover_timeout_secs = f.handover_timeout_secs;
+        }
+        if f.idle_after_secs.is_some() {
+            config.foreman.idle_after_secs = f.idle_after_secs;
+        }
+        if f.digest_at.is_some() {
+            config.foreman.digest_at = f.digest_at.clone();
+        }
+        if f.window.is_some() {
+            config.foreman.window = f.window;
+        }
+        if f.max_orchestrators.is_some() {
+            config.foreman.max_orchestrators = f.max_orchestrators;
+        }
+        if f.policy_command.is_some() {
+            config.foreman.policy_command = f.policy_command.clone();
+        }
+        if f.policy_timeout_secs.is_some() {
+            config.foreman.policy_timeout_secs = f.policy_timeout_secs;
+        }
+        if f.breaker.max_attempts.is_some() {
+            config.foreman.breaker.max_attempts = f.breaker.max_attempts;
+        }
+        if f.breaker.loop_failures.is_some() {
+            config.foreman.breaker.loop_failures = f.breaker.loop_failures;
+        }
+        if f.thrash.same_output.is_some() {
+            config.foreman.thrash.same_output = f.thrash.same_output;
+        }
+        if f.thrash.cycles_without_merge.is_some() {
+            config.foreman.thrash.cycles_without_merge = f.thrash.cycles_without_merge;
+        }
+        if f.thrash.max_quota_per_merge.is_some() {
+            config.foreman.thrash.max_quota_per_merge = f.thrash.max_quota_per_merge;
+        }
+    }
+    config
+}
+
 fn codemaxxing_enabled_in(
     store: &StateStore,
     start_dir: &Path,
 ) -> anyhow::Result<(bool, Option<PathBuf>)> {
     if let Some(enabled) = local_codemaxxing(store, start_dir) {
         return Ok((enabled, Some(store.codemaxxing_path())));
+    }
+    if let Some(global) = Config::load_global()?
+        && let Some((_, ov)) = resolve_project_override(&global, start_dir)
+        && let Some(enabled) = ov.codemaxxing.as_ref().and_then(|c| c.enabled)
+    {
+        return Ok((enabled, global_config_path()));
     }
     let path = main_worktree_codemaxxing_config_path(start_dir)?;
     if !path.is_file() {
@@ -3458,8 +3338,6 @@ fn codemaxxing_enabled_in(
     Ok((enabled, Some(path)))
 }
 
-/// `codemaxxing.accept` from the global config and the main worktree's project
-/// config, so a worker's branch cannot widen what is accepted.
 pub fn codemaxxing_accept(start_dir: &Path) -> anyhow::Result<Vec<String>> {
     accept_with_global(Config::load_global()?, start_dir)
 }
@@ -3469,18 +3347,34 @@ fn accept_with_global(global: Option<Config>, start_dir: &Path) -> anyhow::Resul
         Ok(path) => Config::load_from_path(&path)?,
         Err(_) => None,
     };
-    Ok([global, project]
+    let project_override_accept = global
+        .as_ref()
+        .and_then(|g| resolve_project_override(g, start_dir))
+        .and_then(|(_, ov)| ov.codemaxxing.as_ref())
+        .map(|cm| cm.accept.clone())
+        .unwrap_or_default();
+    let mut accept: Vec<String> = [global, project]
         .into_iter()
         .flatten()
         .filter_map(|config| config.codemaxxing)
         .flat_map(|codemaxxing| codemaxxing.accept)
-        .collect())
+        .collect();
+    accept.extend(project_override_accept);
+    Ok(accept)
 }
 
 pub fn project_codemaxxing_enabled(start_dir: &Path) -> bool {
     StateStore::open_read_only()
         .ok()
         .and_then(|store| local_codemaxxing(&store, start_dir))
+        .or_else(|| {
+            let global = Config::load_global().ok().flatten()?;
+            resolve_project_override(&global, start_dir)?
+                .1
+                .codemaxxing
+                .as_ref()?
+                .enabled
+        })
         .unwrap_or_else(|| {
             main_worktree_codemaxxing_config_path(start_dir)
                 .is_ok_and(|path| read_enabled_switch_only(&path))
@@ -3505,18 +3399,32 @@ pub fn codemaxxing_deny_rules(start_dir: &Path) -> anyhow::Result<Vec<DenyRule>>
         Ok(_) => Config::load_from_path(&main_worktree_codemaxxing_config_path(start_dir)?)?,
         Err(_) => None,
     };
-    Ok([global, project]
+    let project_override_deny = global
+        .as_ref()
+        .and_then(|g| resolve_project_override(g, start_dir))
+        .and_then(|(_, ov)| ov.codemaxxing.as_ref())
+        .map(|cm| cm.deny.clone())
+        .unwrap_or_default();
+    let mut deny: Vec<DenyRule> = [global, project]
         .into_iter()
         .flatten()
         .filter_map(|config| config.codemaxxing)
         .flat_map(|codemaxxing| codemaxxing.deny)
-        .collect())
+        .collect();
+    deny.extend(project_override_deny);
+    Ok(deny)
 }
 
 fn merge_codemaxxing(
     global: Option<CodemaxxingConfig>,
     project: Option<CodemaxxingConfig>,
 ) -> Option<CodemaxxingConfig> {
+    if project.as_ref().is_some_and(|p| !p.guards.is_empty()) {
+        tracing::warn!(
+            "codemaxxing.guards in project config (.workmux.yaml) is ignored -- \
+            move it to your global config (~/.config/workmux/config.yaml)"
+        );
+    }
     if project.as_ref().is_some_and(|p| !p.env.is_empty()) {
         tracing::warn!(
             "codemaxxing.env in project config (.workmux.yaml) is ignored -- \
@@ -3526,6 +3434,7 @@ fn merge_codemaxxing(
     if global.is_none() {
         return project.map(|mut p| {
             p.env = CodemaxxingEnvConfig::default();
+            p.guards = GuardsConfig::default();
             p
         });
     }
@@ -3543,11 +3452,13 @@ fn merge_codemaxxing(
         },
         deny,
         env: global.env,
+        guards: global.guards,
         accept,
     })
 }
 
 pub fn project_codemaxxing_cached(
+    global: Option<&Config>,
     overrides: &BTreeMap<PathBuf, bool>,
     dir: &Path,
     common_dir: Option<&Path>,
@@ -3555,9 +3466,20 @@ pub fn project_codemaxxing_cached(
     let key = common_dir
         .map(project_root_of_common_dir)
         .unwrap_or_else(|| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()));
-    overrides.get(&key).copied().unwrap_or_else(|| {
-        codemaxxing_in_config_dir(common_dir.and_then(Path::parent).unwrap_or(dir))
-    })
+    overrides
+        .get(&key)
+        .copied()
+        .or_else(|| {
+            let global = global?;
+            resolve_project_override(global, dir)?
+                .1
+                .codemaxxing
+                .as_ref()?
+                .enabled
+        })
+        .unwrap_or_else(|| {
+            codemaxxing_in_config_dir(common_dir.and_then(Path::parent).unwrap_or(dir))
+        })
 }
 
 fn codemaxxing_in_config_dir(dir: &Path) -> bool {
@@ -3709,7 +3631,6 @@ pub(crate) fn update_codemaxxing_yaml(content: &str, enabled: bool) -> String {
     out
 }
 
-/// A successful observation includes repository identity even when no config exists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProjectConfigDiscovery {
     pub location: Option<ConfigLocation>,
@@ -3737,7 +3658,6 @@ impl ProjectConfigDiscovery {
     }
 }
 
-/// Discover without converting failed probes into confirmed absence.
 pub(crate) fn discover_project_config(start_dir: &Path) -> anyhow::Result<ProjectConfigDiscovery> {
     let config_names = [".workmux.yaml", ".workmux.yml"];
     let mut discovery = ProjectConfigDiscovery {
@@ -3789,7 +3709,6 @@ pub(crate) fn discover_project_config(start_dir: &Path) -> anyhow::Result<Projec
         }
     }
 
-    // A regular main worktree cannot fall back to a different main worktree.
     if linked {
         let main_root = git::get_main_worktree_root_in(Some(&repo_root))?.canonicalize()?;
         discovery.main_root = Some(main_root.clone());
@@ -3810,7 +3729,6 @@ pub(crate) fn discover_project_config(start_dir: &Path) -> anyhow::Result<Projec
 }
 
 impl WorktreeNaming {
-    /// Derive a name from a branch name using this strategy
     pub fn derive_name(&self, branch: &str) -> String {
         match self {
             Self::Full => branch.to_string(),
@@ -3835,7 +3753,6 @@ fn validate_hook_shell(hook_shell: Option<&[String]>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Validate windows configuration
 pub fn validate_windows_config(windows: &[WindowConfig]) -> anyhow::Result<()> {
     if windows.is_empty() {
         anyhow::bail!("'windows' list must not be empty.");
@@ -3855,7 +3772,6 @@ pub fn validate_windows_config(windows: &[WindowConfig]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Validate pane configuration
 pub fn validate_panes_config(panes: &[PaneConfig]) -> anyhow::Result<()> {
     for (i, pane) in panes.iter().enumerate() {
         if let Some(name) = pane.name.as_deref()
@@ -3865,7 +3781,6 @@ pub fn validate_panes_config(panes: &[PaneConfig]) -> anyhow::Result<()> {
         }
 
         if i == 0 {
-            // First pane cannot have a split or size
             if pane.split.is_some() {
                 anyhow::bail!("First pane (index 0) cannot have a 'split' direction.");
             }
@@ -3873,13 +3788,11 @@ pub fn validate_panes_config(panes: &[PaneConfig]) -> anyhow::Result<()> {
                 anyhow::bail!("First pane (index 0) cannot have 'size' or 'percentage'.");
             }
         } else {
-            // Subsequent panes must have a split
             if pane.split.is_none() {
                 anyhow::bail!("Pane {} must have a 'split' direction specified.", i);
             }
         }
 
-        // size and percentage are mutually exclusive
         if pane.size.is_some() && pane.percentage.is_some() {
             anyhow::bail!(
                 "Pane {} cannot have both 'size' and 'percentage' specified.",
@@ -3887,7 +3800,6 @@ pub fn validate_panes_config(panes: &[PaneConfig]) -> anyhow::Result<()> {
             );
         }
 
-        // Validate percentage range
         if let Some(p) = pane.percentage
             && !(1..=100).contains(&p)
         {
@@ -3907,7 +3819,6 @@ pub fn validate_panes_config(panes: &[PaneConfig]) -> anyhow::Result<()> {
             );
         }
 
-        // If target is specified, validate it's a valid index
         if let Some(target) = pane.target
             && target >= i
         {
@@ -3920,7 +3831,6 @@ pub fn validate_panes_config(panes: &[PaneConfig]) -> anyhow::Result<()> {
         }
     }
 
-    // Only one pane can have zoom
     let zoom_count = panes.iter().filter(|p| p.zoom).count();
     if zoom_count > 1 {
         anyhow::bail!(
@@ -3932,7 +3842,6 @@ pub fn validate_panes_config(panes: &[PaneConfig]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Validate layouts configuration by validating each layout's panes.
 #[cfg(test)]
 pub fn validate_layouts_config(layouts: &HashMap<String, LayoutConfig>) -> anyhow::Result<()> {
     for (name, layout) in layouts {
@@ -3942,18 +3851,11 @@ pub fn validate_layouts_config(layouts: &HashMap<String, LayoutConfig>) -> anyho
     Ok(())
 }
 
-/// Get the path to the global config file.
-///
-/// Resolves via `$XDG_CONFIG_HOME/workmux/` (default `~/.config/workmux/`).
-/// If a custom `XDG_CONFIG_HOME` is set and no config exists there yet,
-/// falls back to the legacy `~/.config/workmux/` location for reading.
-/// Prefers existing .yml file to avoid shadowing, otherwise defaults to .yaml.
 pub fn global_config_path() -> Option<PathBuf> {
     let xdg_dir = crate::xdg::config_dir().ok()?;
     let yaml = xdg_dir.join("config.yaml");
     let yml = xdg_dir.join("config.yml");
 
-    // Check XDG location first
     if yml.exists() && !yaml.exists() {
         return Some(yml);
     }
@@ -3961,7 +3863,6 @@ pub fn global_config_path() -> Option<PathBuf> {
         return Some(yaml);
     }
 
-    // Legacy fallback: if XDG_CONFIG_HOME points elsewhere, check ~/.config/workmux/
     if let Some(home) = home::home_dir() {
         let legacy_dir = home.join(".config/workmux");
         if legacy_dir != xdg_dir {
@@ -3976,12 +3877,9 @@ pub fn global_config_path() -> Option<PathBuf> {
         }
     }
 
-    // Default to XDG path for new config files
     Some(yaml)
 }
 
-/// Merge sidebar templates field by field so a project override that sets one
-/// template keeps inheriting the others.
 fn merge_sidebar_templates(
     global: Option<&TemplatesConfig>,
     project: Option<&TemplatesConfig>,
@@ -3999,7 +3897,6 @@ fn merge_sidebar_templates(
     }
 }
 
-/// Merge the grouped templates field by field, like their ungrouped peers.
 fn merge_grouped_templates(
     global: Option<&GroupedTemplatesConfig>,
     project: Option<&GroupedTemplatesConfig>,
@@ -4017,13 +3914,10 @@ fn merge_grouped_templates(
 }
 
 impl Config {
-    /// Whether only agents in workmux-created windows are tracked.
     pub fn workmux_only_agents(&self) -> bool {
         self.track_agents == Some(AgentScope::WorkmuxOnly)
     }
 
-    /// Whether status hooks store the latest user prompt. Prompts are kept
-    /// only while the dashboard or sidebar is configured to show them.
     pub fn prompt_capture_enabled(&self) -> bool {
         self.dashboard
             .agent_columns()
@@ -4035,7 +3929,6 @@ impl Config {
                 .is_some_and(crate::command::sidebar::templates_use_prompt)
     }
 
-    /// Load and merge global and project configurations.
     pub fn load(cli_agent: Option<&str>) -> anyhow::Result<Self> {
         Self::load_with_override(cli_agent, None)
     }
@@ -4047,8 +3940,6 @@ impl Config {
         Self::load_with_location(cli_agent, config_override).map(|(cfg, _)| cfg)
     }
 
-    /// Load and merge configs, returning the final config and project config location.
-    /// The location indicates where the project config was found (for working dir calculation).
     pub fn load_with_location(
         cli_agent: Option<&str>,
         config_override: Option<&Path>,
@@ -4057,8 +3948,6 @@ impl Config {
         Self::load_with_location_from_override(&start_dir, cli_agent, config_override)
     }
 
-    /// Like `load_with_location`, but searches for the project config starting
-    /// from `start_dir` instead of CWD.
     pub fn load_with_location_from(
         start_dir: &std::path::Path,
         cli_agent: Option<&str>,
@@ -4120,8 +4009,6 @@ impl Config {
                 .parent()
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| start_dir.to_path_buf());
-            // rel_dir is intentionally empty: --config overrides don't imply a subproject layout,
-            // so panes always open at the worktree root regardless of where the config file lives.
             let location = ConfigLocation {
                 config_path: abs_path,
                 config_dir: config_dir.clone(),
@@ -4152,12 +4039,17 @@ impl Config {
             .unwrap_or_else(|| start_dir.to_path_buf());
 
         let global_on = global_config.is_codemaxxing();
+        let project_override =
+            resolve_project_override(&global_config, &defaults_root).map(|(_, ov)| ov.clone());
         let mut config = Self::merge_and_apply_defaults(
             global_config,
             project_config,
             cli_agent,
             &defaults_root,
         )?;
+        if let Some(ov) = project_override.as_ref() {
+            config = apply_project_override(config, ov, global_on);
+        }
 
         if !global_on
             && let Ok(store) = StateStore::open_read_only()
@@ -4166,9 +4058,6 @@ impl Config {
             config.codemaxxing.get_or_insert_default().enabled = Some(enabled);
         }
 
-        // Resolve `{project}` consistently so every worktree of a
-        // repository resolves the same prefix, whatever directory it runs from.
-        // Outside a repository there is no project, so the template stands.
         if let Some(prefix) = config.window_prefix.as_deref()
             && prefix.contains(PROJECT_PLACEHOLDER)
             && let Ok(project_name) = git::config_project_name_in(Some(start_dir))
@@ -4184,7 +4073,6 @@ impl Config {
         Ok((config, location))
     }
 
-    /// Merge global and project configs, resolve agent, and apply defaults.
     fn merge_and_apply_defaults(
         global_config: Self,
         project_config: Self,
@@ -4204,7 +4092,6 @@ impl Config {
 
         config.selected_agent = Some(final_agent.clone());
 
-        // Resolve agent name through agents map
         if let Some(entry) = config.agents.get(&final_agent) {
             config.agent_type = entry.agent_type.clone();
             config.agent = Some(entry.command_or_default(&final_agent));
@@ -4234,8 +4121,6 @@ impl Config {
             }
         }
 
-        // Runs after the merge so the placeholder is expanded wherever it came
-        // from, including entries spliced in from the global config.
         if let Some(hooks) = config.pre_remove.as_mut() {
             for hook in hooks.iter_mut() {
                 if hook.trim() == CLEANUP_NODE_MODULES_PLACEHOLDER {
@@ -4264,22 +4149,18 @@ impl Config {
         Ok(config)
     }
 
-    /// Load configuration from a specific path.
     fn load_from_path(path: &Path) -> anyhow::Result<Option<Self>> {
         if !path.exists() {
             return Ok(None);
         }
         debug!(path = %path.display(), "config:reading file");
         let contents = fs::read_to_string(path)?;
+        validate_projects_raw(path, &contents)?;
         let config: Config = serde_yaml::from_str(&contents)
             .map_err(|e| anyhow::anyhow!("Failed to parse config at {}: {}", path.display(), e))?;
         Ok(Some(config))
     }
 
-    /// Load the global configuration file.
-    ///
-    /// Uses `global_config_path()` which resolves via XDG_CONFIG_HOME with
-    /// legacy fallback.
     pub(crate) fn load_global() -> anyhow::Result<Option<Self>> {
         if let Some(path) = global_config_path()
             && path.exists()
@@ -4289,11 +4170,7 @@ impl Config {
         Ok(None)
     }
 
-    /// Merge a project config into a global config.
-    /// Project config takes precedence. For lists, "<global>" placeholder expands to global items.
     fn merge(self, project: Self) -> Self {
-        /// Merge vectors with "<global>" placeholder expansion.
-        /// When project contains "<global>", it expands to global items at that position.
         fn merge_vec_with_placeholder(
             global: Option<Vec<String>>,
             project: Option<Vec<String>>,
@@ -4320,11 +4197,8 @@ impl Config {
             }
         }
 
-        // Track which layout type the project config specified
         let project_has_windows = project.windows.is_some();
 
-        /// Macro to merge Option fields where project overrides global.
-        /// Reduces boilerplate for simple `project.field.or(self.field)` patterns.
         macro_rules! merge_options {
             ($global:expr, $project:expr, $($field:ident),+ $(,)?) => {
                 Self {
@@ -4334,7 +4208,6 @@ impl Config {
             };
         }
 
-        // Merge simple Option<T> fields using the macro
         let mut merged = merge_options!(
             self,
             project,
@@ -4359,7 +4232,6 @@ impl Config {
             placement,
         );
 
-        // Layouts: merge maps by key so project layouts extend global ones
         merged.layouts = match (self.layouts, project.layouts) {
             (Some(mut global), Some(proj)) => {
                 global.extend(proj);
@@ -4368,8 +4240,6 @@ impl Config {
             (global, proj) => proj.or(global),
         };
 
-        // Deep merge auto_name. Security: command is global-only to prevent
-        // a malicious .workmux.yaml from executing arbitrary commands on the host.
         merged.auto_name = match (self.auto_name, project.auto_name) {
             (Some(global), Some(project)) => {
                 if project.command.is_some() {
@@ -4403,10 +4273,7 @@ impl Config {
             (None, None) => None,
         };
 
-        // windows and panes are mutually exclusive: project layout choice wins entirely
         if merged.windows.is_some() && merged.panes.is_some() {
-            // If project set windows, clear panes (project intended multi-window)
-            // If project set panes, clear windows (project intended single-window)
             if project_has_windows {
                 merged.panes = None;
             } else {
@@ -4414,14 +4281,12 @@ impl Config {
             }
         }
 
-        // Special case: worktree_naming (project wins if not default)
         merged.worktree_naming = if project.worktree_naming != WorktreeNaming::default() {
             project.worktree_naming
         } else {
             self.worktree_naming
         };
 
-        // Special case: theme (merge field-by-field, project wins if explicitly set)
         merged.theme = ThemeConfig {
             scheme: if project.theme.scheme != ThemeScheme::Default {
                 project.theme.scheme
@@ -4432,22 +4297,17 @@ impl Config {
             custom: project.theme.custom.or(self.theme.custom),
         };
 
-        // Special case: mode (project wins if explicitly set)
         merged.mode = project.mode.or(self.mode);
 
-        // Special case: default_session (project wins if explicitly set)
         merged.default_session = project.default_session.or(self.default_session);
         merged.parent_session = project.parent_session.or(self.parent_session);
 
-        // Special case: window_placement (project wins if explicitly set)
         merged.window_placement = project.window_placement.or(self.window_placement);
 
-        // List values with "<global>" placeholder support
         merged.post_create = merge_vec_with_placeholder(self.post_create, project.post_create);
         merged.pre_merge = merge_vec_with_placeholder(self.pre_merge, project.pre_merge);
         merged.pre_remove = merge_vec_with_placeholder(self.pre_remove, project.pre_remove);
 
-        // File config with placeholder support
         merged.files = FileConfig {
             copy: merge_vec_with_placeholder(self.files.copy, project.files.copy),
             symlink: merge_vec_with_placeholder(self.files.symlink, project.files.symlink),
@@ -4461,7 +4321,6 @@ impl Config {
             ),
         };
 
-        // Status icons: per-field override
         merged.status_icons = StatusIcons {
             working: project.status_icons.working.or(self.status_icons.working),
             waiting: project.status_icons.waiting.or(self.status_icons.waiting),
@@ -4470,7 +4329,6 @@ impl Config {
             idle: project.status_icons.idle.or(self.status_icons.idle),
         };
 
-        // Dashboard actions: per-field override
         merged.dashboard = DashboardConfig {
             input_exit_key: project
                 .dashboard
@@ -4572,7 +4430,6 @@ impl Config {
                 .or(self.costs.poll_interval_ms),
         };
 
-        // Sidebar config: per-field override
         merged.sidebar = SidebarConfig {
             views: self.sidebar.views.clone(),
             position: project.sidebar.position.or(self.sidebar.position),
@@ -4611,7 +4468,6 @@ impl Config {
                 .or(self.sidebar.collapse_stale),
         };
 
-        // Sandbox config: per-field override with nested struct merging
         merged.sandbox = SandboxConfig {
             enabled: project.sandbox.enabled.or(self.sandbox.enabled),
             backend: project
@@ -4625,9 +4481,6 @@ impl Config {
                 .clone()
                 .or(self.sandbox.target.clone()),
             image: project.sandbox.image.clone().or(self.sandbox.image.clone()),
-            // Security: env_passthrough is global-only. Project config cannot
-            // set it -- this prevents a malicious repo from requesting
-            // passthrough of host env secrets via .workmux.yaml.
             env_passthrough: {
                 if project.sandbox.env_passthrough.is_some() {
                     tracing::warn!(
@@ -4637,8 +4490,6 @@ impl Config {
                 }
                 self.sandbox.env_passthrough.clone()
             },
-            // Security: env is global-only. A sandboxed agent could modify
-            // .workmux.yaml to inject env vars into its next session.
             env: {
                 if project.sandbox.env.is_some() {
                     tracing::warn!(
@@ -4648,9 +4499,6 @@ impl Config {
                 }
                 self.sandbox.env
             },
-            // Security: rpc_host is global-only. Project config cannot
-            // set it -- this prevents a malicious repo from redirecting
-            // RPC traffic to attacker infrastructure via .workmux.yaml.
             rpc_host: {
                 if project.sandbox.rpc_host.is_some() {
                     tracing::warn!(
@@ -4665,9 +4513,6 @@ impl Config {
                 .toolchain
                 .clone()
                 .or(self.sandbox.toolchain.clone()),
-            // Security: host_commands is global-only. Project config cannot
-            // set it -- this prevents a malicious repo from granting itself
-            // host-exec access via .workmux.yaml.
             host_commands: {
                 if project.sandbox.host_commands.is_some() {
                     tracing::warn!(
@@ -4677,9 +4522,6 @@ impl Config {
                 }
                 self.sandbox.host_commands.clone()
             },
-            // Security: extra_mounts is global-only. Project config cannot
-            // set it -- this prevents a malicious repo from mounting over
-            // host paths via .workmux.yaml.
             extra_mounts: {
                 if project.sandbox.extra_mounts.is_some() {
                     tracing::warn!(
@@ -4689,9 +4531,6 @@ impl Config {
                 }
                 self.sandbox.extra_mounts.clone()
             },
-            // Security: agent_config_dir is global-only. Project config cannot
-            // set it -- this prevents a malicious repo from redirecting agent
-            // config mounts via .workmux.yaml.
             agent_config_dir: {
                 if project.sandbox.agent_config_dir.is_some() {
                     tracing::warn!(
@@ -4702,14 +4541,6 @@ impl Config {
                 self.sandbox.agent_config_dir.clone()
             },
             lima: LimaConfig::merge(self.sandbox.lima, project.sandbox.lima),
-            // Security: sandbox.container.devices, group_add, oci_runtime,
-            // cap_add and security_opt are global-only. devices/group_add
-            // expose host hardware and can expand filesystem access via
-            // supplementary groups; oci_runtime changes the isolation boundary
-            // (e.g. a VM runtime vs runc); cap_add/security_opt control the
-            // container's capability/seccomp/apparmor confinement, and permissive
-            // values relax it. A malicious repo must not be able to set them via
-            // .workmux.yaml.
             container: {
                 if project.sandbox.container.devices.is_some() {
                     tracing::warn!(
@@ -4743,9 +4574,6 @@ impl Config {
                 }
                 ContainerConfig::merge(self.sandbox.container, project.sandbox.container)
             },
-            // Security: network is global-only. Project config cannot
-            // set it -- this prevents a malicious repo from weakening
-            // network restrictions via .workmux.yaml.
             network: {
                 if project.sandbox.network.policy.is_some()
                     || project.sandbox.network.allowed_domains.is_some()
@@ -4758,15 +4586,11 @@ impl Config {
                 }
                 self.sandbox.network.clone()
             },
-            // Security: global-only, same as host_commands.
             dangerously_allow_unsandboxed_host_exec: self
                 .sandbox
                 .dangerously_allow_unsandboxed_host_exec,
         };
 
-        // Security: agents is global-only. Project config cannot define agents
-        // -- this prevents a malicious repo from executing arbitrary commands
-        // via .workmux.yaml.
         merged.agents = if !project.agents.is_empty() {
             tracing::warn!(
                 "agents in project config (.workmux.yaml) is ignored -- \
@@ -4777,9 +4601,6 @@ impl Config {
             self.agents
         };
 
-        // Security: remotes is global-only. Project config cannot define
-        // hosts -- this prevents a malicious repo from pointing workmux at
-        // an attacker-controlled SSH destination via .workmux.yaml.
         if !project.remotes.is_empty() {
             tracing::warn!(
                 "remotes in project config (.workmux.yaml) is ignored -- \
@@ -4787,6 +4608,22 @@ impl Config {
             );
         }
         merged.remotes = self.remotes;
+
+        if !project.github_accounts.is_empty() {
+            tracing::warn!(
+                "github_accounts in project config (.workmux.yaml) is ignored -- \
+                move it to your global config (~/.config/workmux/config.yaml)"
+            );
+        }
+        merged.github_accounts = self.github_accounts;
+
+        if !project.projects.is_empty() {
+            tracing::warn!(
+                "projects in project config (.workmux.yaml) is ignored -- \
+                move it to your global config (~/.config/workmux/config.yaml)"
+            );
+        }
+        merged.projects = self.projects;
 
         if !project.orchestrator.is_empty() {
             tracing::warn!(
@@ -4796,8 +4633,6 @@ impl Config {
         }
         merged.orchestrator = self.orchestrator;
 
-        // Notifications are global-only: they describe the user's desktop,
-        // not a project.
         if project.notifications != NotificationsConfig::default() {
             tracing::warn!(
                 "notifications in project config (.workmux.yaml) is ignored -- \
@@ -4805,6 +4640,17 @@ impl Config {
             );
         }
         merged.notifications = self.notifications;
+
+        if project.repos != ReposConfig::default() {
+            tracing::warn!(
+                "repos in project config (.workmux.yaml) is ignored -- \
+                move it to your global config (~/.config/workmux/config.yaml)"
+            );
+        }
+        merged.repos = self.repos;
+        if project.events == EventsConfig::default() {
+            merged.events = self.events;
+        }
         merged.web = project.web.or(self.web);
         merged.foreman.cycle_interval_secs = project
             .foreman
@@ -4833,16 +4679,17 @@ impl Config {
             ),
             None => self.foreman.max_orchestrators,
         };
-        // Global only: a repository must not choose what the unattended loop runs, or when.
         merged.foreman.window = self.foreman.window;
         merged.foreman.policy_command = self.foreman.policy_command;
+        merged.foreman.watchdog_interval_secs = self.foreman.watchdog_interval_secs;
         merged.foreman.policy_timeout_secs = project
             .foreman
             .policy_timeout_secs
             .or(self.foreman.policy_timeout_secs);
         merged.foreman.breaker = self.foreman.breaker.tightened_by(&project.foreman.breaker);
+        merged.foreman.thrash = self.foreman.thrash.tightened_by(&project.foreman.thrash);
+        merged.failover = self.failover.clone();
 
-        // Global codemaxxing ON wins; otherwise the project decides.
         merged.codemaxxing = merge_codemaxxing(self.codemaxxing, project.codemaxxing);
 
         merged
@@ -4855,7 +4702,6 @@ impl Config {
             .unwrap_or(false)
     }
 
-    /// Build the default two-pane layout with an optional primary command.
     fn default_panes_with_primary(command: Option<&str>) -> Vec<PaneConfig> {
         vec![
             PaneConfig {
@@ -4871,41 +4717,32 @@ impl Config {
         ]
     }
 
-    /// Get default panes.
     fn default_panes() -> Vec<PaneConfig> {
         Self::default_panes_with_primary(None)
     }
 
-    /// Get default panes for a Claude project.
     fn agent_default_panes() -> Vec<PaneConfig> {
         Self::default_panes_with_primary(Some("<agent>"))
     }
 
-    /// Resolve the stale-agent timeout, defaulting to one hour.
     pub fn stale_after_secs(&self) -> u64 {
         self.stale_after_secs.unwrap_or(DEFAULT_STALE_AFTER_SECS)
     }
 
-    /// Get the window prefix to use.
-    /// Priority: explicit window_prefix config > nerdfont icon > "wm-"
     pub fn window_prefix(&self) -> &str {
         if let Some(ref prefix) = self.window_prefix {
             prefix
         } else if nerdfont::is_enabled() {
-            "\u{f418} " // nf-oct-git_branch
+            "\u{f418} "
         } else {
             "wm-"
         }
     }
 
-    /// Get the mode (window or session).
-    /// Returns the configured value or defaults to Window.
     pub fn mode(&self) -> MuxMode {
         self.mode.unwrap_or(MuxMode::Window)
     }
 
-    /// Session to return to when a workmux-managed session closes.
-    /// Blank values are treated as unset.
     pub fn default_session(&self) -> Option<&str> {
         self.default_session
             .as_deref()
@@ -4925,12 +4762,10 @@ impl Config {
             .transpose()
     }
 
-    /// Get the window placement strategy.
     pub fn window_placement(&self) -> WindowPlacement {
         self.window_placement.unwrap_or_default()
     }
 
-    /// Create an example .workmux.yaml configuration file
     pub fn init() -> anyhow::Result<()> {
         use std::path::PathBuf;
 
@@ -4957,8 +4792,6 @@ impl Config {
     }
 }
 
-/// Example project configuration with all options documented.
-/// Used by `workmux init` and `workmux config show`.
 pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 # For global settings, edit ~/.config/workmux/config.yaml
 # All options below are commented out - uncomment to override defaults.
@@ -5234,7 +5067,6 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   usage_timeout: 10 # seconds before a run is killed (default 60 for the built-in toktop view)
 #   usage_block_at_pct: 80 # used % at which the built-in view marks a pool as blocked
 
-
 #-------------------------------------------------------------------------------
 # Approval detection
 #-------------------------------------------------------------------------------
@@ -5251,6 +5083,25 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   patterns:
 #     - '(?i)usage limit reached for'
 #     - '(?i)rate limit reached for requests?'
+
+#-------------------------------------------------------------------------------
+# Failover on a usage limit
+#-------------------------------------------------------------------------------
+
+# A pane whose turn ends on a usage-limit match moves to another harness: workmux
+# asks route_command (JSON on stdin and stdout) for harness, model and effort,
+# starts the replacement from the old branch with its changes and a handoff prompt,
+# and leaves the old worker alone, marked handed-off. Global config only.
+# failover:
+#   enabled: true            # default: codemaxxing agents only
+#   route_command: fleet-route failover
+#   route_timeout: 60s
+#   max_failovers: 2         # per item; then one ntfy push and a human takes over
+#   transcript_messages: 12  # bounded transcript summary in the handoff prompt
+#   transcript_chars: 4000
+#   pane_tail_lines: 40      # last report from the pane when there is no transcript
+#   reason_chars: 500        # usage-limit message passed to the route command
+#   route_poll_ms: 200       # how often the route command is checked for completion
 
 # Shared settings for approval and usage-limit message matching.
 # turn_end:
@@ -5362,12 +5213,6 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   #     writable: true
 "#;
 
-/// Resolves an executable name or path to its full absolute path.
-///
-/// For absolute paths, returns as-is. For relative paths, resolves against current directory.
-/// For plain executable names (e.g., "claude"), searches first in tmux's global PATH
-/// (since panes will run in tmux's environment), then falls back to the current shell's PATH.
-/// Returns None if the executable cannot be found.
 pub fn resolve_executable_path(executable: &str) -> Option<String> {
     let exec_path = Path::new(executable);
 
@@ -5406,15 +5251,6 @@ pub fn tmux_global_path() -> Option<String> {
     output.strip_prefix("PATH=").map(|s| s.to_string())
 }
 
-/// Checks if a command string corresponds to the given agent command.
-///
-/// Returns true if:
-/// 1. The command is the literal placeholder "<agent>"
-/// 2. The command's executable stem matches the agent's executable stem
-///    (e.g., "claude" matches "/usr/bin/claude")
-///
-/// Looks past `env` wrappers and `VAR=value` assignments to find the
-/// real executable in both the command and agent strings.
 pub fn is_agent_command(command_line: &str, agent_command: &str) -> bool {
     use crate::multiplexer::agent::find_executable_token;
 
@@ -5423,7 +5259,6 @@ pub fn is_agent_command(command_line: &str, agent_command: &str) -> bool {
         return false;
     }
 
-    // Allow <agent> token regardless of what follows (e.g., "<agent> --verbose")
     let cmd_token = find_executable_token(trimmed);
     if cmd_token == "<agent>" {
         return true;
@@ -5940,15 +5775,12 @@ mod tests {
         assert!(enabled(
             "sidebar:\n  templates:\n    grouped:\n      compact: '{prompt}'\n"
         ));
-        // Escaped braces render literal text.
         assert!(!enabled(
             "sidebar:\n  templates:\n    compact: '{{prompt}}'\n"
         ));
-        // Group headers cannot render agent tokens.
         assert!(!enabled(
             "sidebar:\n  templates:\n    grouped:\n      header: '{group} {prompt}'\n"
         ));
-        // An invalid line makes the sidebar fall back to the default tiles.
         assert!(!enabled(
             "sidebar:\n  templates:\n    tiles: ['{prompt}', '{unclosed']\n"
         ));
@@ -6680,7 +6512,6 @@ mod tests {
 
     #[test]
     fn agent_icons_merge_extends_per_key() {
-        // Project key overrides global for that key; other global keys survive.
         let yaml_global = r##"
 sidebar:
   agent_icons:
@@ -6698,9 +6529,7 @@ sidebar:
         let project: Config = serde_yaml::from_str(yaml_project).unwrap();
         let merged = global.merge(project);
         let icons = merged.sidebar.agent_icons.unwrap();
-        // codex (only in global) survives.
         assert!(icons.contains_key("codex"));
-        // claude is replaced by the project entry (per-key replacement).
         assert_eq!(
             icons.get("claude"),
             Some(&AgentIconConfig::Detailed(AgentIconDetails {
@@ -6948,7 +6777,6 @@ sidebar:
     fn is_agent_command_placeholder() {
         assert!(is_agent_command("<agent>", "claude"));
         assert!(is_agent_command("  <agent>  ", "gemini"));
-        // <agent> with arguments should also match
         assert!(is_agent_command("<agent> --verbose", "claude"));
         assert!(is_agent_command("<agent> -p foo", "gemini"));
     }
@@ -7187,16 +7015,13 @@ agents:
         let temp = git_tempdir();
         let root = temp.path();
 
-        // Create nested structure: root/backend/.workmux.yaml
         let backend = root.join("backend");
         fs::create_dir_all(&backend).unwrap();
         fs::write(backend.join(".workmux.yaml"), "agent: claude").unwrap();
 
-        // Create deeper directory: root/backend/src
         let src = backend.join("src");
         fs::create_dir_all(&src).unwrap();
 
-        // Find from src should find backend/.workmux.yaml
         let result = find_project_config(&src).unwrap();
         assert!(result.is_some());
         let loc = result.unwrap();
@@ -7211,15 +7036,12 @@ agents:
         let temp = git_tempdir();
         let root = temp.path();
 
-        // Create root config
         fs::write(root.join(".workmux.yaml"), "agent: root").unwrap();
 
-        // Create nested config
         let backend = root.join("backend");
         fs::create_dir_all(&backend).unwrap();
         fs::write(backend.join(".workmux.yaml"), "agent: backend").unwrap();
 
-        // Find from backend should find backend config, not root
         let result = find_project_config(&backend).unwrap();
         assert!(result.is_some());
         let loc = result.unwrap();
@@ -7257,8 +7079,6 @@ agents:
             runtime: None,
             ..Default::default()
         };
-        // Should auto-detect from PATH; result depends on environment
-        // but should not panic
         let _runtime = config.runtime();
     }
 
@@ -7289,9 +7109,9 @@ agents:
         };
 
         let merged = global.merge(project);
-        assert!(merged.sandbox.is_enabled()); // from global
-        assert_eq!(merged.sandbox.resolved_image("claude"), "project-image"); // project overrides global
-        assert_eq!(merged.sandbox.runtime(), SandboxRuntime::Podman); // from project
+        assert!(merged.sandbox.is_enabled());
+        assert_eq!(merged.sandbox.resolved_image("claude"), "project-image");
+        assert_eq!(merged.sandbox.runtime(), SandboxRuntime::Podman);
     }
 
     #[test]
@@ -7315,9 +7135,7 @@ agents:
         let global = lima_cfg(|lima| lima.provision = Some("echo global".into()));
         let project = lima_cfg(|lima| lima.provision = Some("".into()));
         let merged = global.merge(project);
-        // Empty string wins over global (project explicitly set it)
         assert_eq!(merged.sandbox.lima.provision, Some("".to_string()));
-        // But provision_script() filters it out
         assert_eq!(merged.sandbox.lima.provision_script(), None);
     }
 
@@ -7500,7 +7318,6 @@ agents:
 
     #[test]
     fn test_sandbox_host_commands_global_only() {
-        // Project config is ignored -- only global matters
         let global = sandbox_cfg(|sandbox| {
             sandbox.host_commands = Some(vec!["just".into(), "cargo".into()]);
         });
@@ -7516,7 +7333,7 @@ agents:
 
     #[test]
     fn test_sandbox_host_commands_project_ignored_when_no_global() {
-        let global = Config::default(); // no host_commands
+        let global = Config::default();
         let project = sandbox_cfg(|sandbox| sandbox.host_commands = Some(vec!["rm".into()]));
         let merged = global.merge(project);
         assert!(merged.sandbox.host_commands().is_empty());
@@ -7532,8 +7349,6 @@ agents:
 
     #[test]
     fn container_oci_runtime_is_global_only() {
-        // oci_runtime changes the isolation boundary, so a project .workmux.yaml
-        // must not be able to override the global value.
         let global = container_cfg(|c| c.oci_runtime = Some("kata".into()));
         let project = container_cfg(|c| c.oci_runtime = Some("runc".into()));
         let merged = global.merge(project);
@@ -7542,8 +7357,6 @@ agents:
 
     #[test]
     fn container_cap_add_and_security_opt_are_global_only() {
-        // Capabilities / security options relax confinement, so a project
-        // .workmux.yaml must not be able to override the global values.
         let global = container_cfg(|c| {
             c.cap_add = Some(vec!["ALL".into()]);
             c.security_opt = Some(vec!["seccomp=unconfined".into()]);
@@ -7596,7 +7409,6 @@ agents:
         let global = sandbox_cfg(|sandbox| {
             sandbox.dangerously_allow_unsandboxed_host_exec = Some(true);
         });
-        // Project tries to set it -- should be ignored
         let project = sandbox_cfg(|sandbox| {
             sandbox.dangerously_allow_unsandboxed_host_exec = Some(false);
         });
@@ -7611,13 +7423,11 @@ agents:
             sandbox.dangerously_allow_unsandboxed_host_exec = Some(true);
         });
         let merged = global.merge(project);
-        // Project value should be ignored
         assert!(!merged.sandbox.allow_unsandboxed_host_exec());
     }
 
     #[test]
     fn test_sandbox_rpc_host_global_only() {
-        // Project config is ignored -- only global matters
         let global = sandbox_cfg(|sandbox| sandbox.rpc_host = Some("trusted.host".into()));
         let project = sandbox_cfg(|sandbox| sandbox.rpc_host = Some("evil.attacker.com".into()));
         let merged = global.merge(project);
@@ -7626,7 +7436,7 @@ agents:
 
     #[test]
     fn test_sandbox_rpc_host_project_ignored_when_no_global() {
-        let global = Config::default(); // no rpc_host
+        let global = Config::default();
         let project = sandbox_cfg(|sandbox| sandbox.rpc_host = Some("evil.attacker.com".into()));
         let merged = global.merge(project);
         assert!(merged.sandbox.rpc_host.is_none());
@@ -7681,9 +7491,6 @@ agents:
 
     #[test]
     fn test_excluded_files_merge_project_is_ignored() {
-        // Security: excluded_files is global-only. A project config (.workmux.yaml)
-        // MUST NOT be able to weaken or replace the global list; otherwise a
-        // malicious repo could delete user-level secret protections.
         let global = container_cfg(|container| {
             container.excluded_files = Some(vec![".env".into()]);
         });
@@ -7699,8 +7506,6 @@ agents:
 
     #[test]
     fn test_excluded_files_merge_project_only_is_ignored() {
-        // A project that sets excluded_files without any global list must NOT
-        // take effect -- project config can never set this field.
         let global = Config::default();
         let project = container_cfg(|container| {
             container.excluded_files = Some(vec![".env".into()]);
@@ -7750,7 +7555,6 @@ agents:
 
     #[test]
     fn test_sandbox_env_passthrough_global_only() {
-        // Project config is ignored -- only global matters
         let global = sandbox_cfg(|sandbox| {
             sandbox.env_passthrough = Some(vec!["GITHUB_TOKEN".into()]);
         });
@@ -7789,7 +7593,6 @@ agents:
 
     #[test]
     fn sandbox_env_global_only() {
-        // Project config is ignored -- only global matters
         let global = sandbox_cfg(|sandbox| {
             sandbox.env = Some(HashMap::from([("GH_TOKEN".into(), "global_token".into())]));
         });
@@ -7875,9 +7678,7 @@ extra_mounts:
         let config: SandboxConfig = serde_yaml::from_str(yaml).unwrap();
         let (host, guest, read_only) = config.extra_mounts()[0].resolve().unwrap();
         assert_eq!(host, std::path::PathBuf::from("/tmp/data"));
-        // guest defaults to host path
         assert_eq!(guest, std::path::PathBuf::from("/tmp/data"));
-        // writable defaults to false (read_only = true)
         assert!(read_only);
     }
 
@@ -7885,10 +7686,8 @@ extra_mounts:
     fn test_extra_mount_tilde_expansion() {
         let mount = ExtraMount::Path("~/notes".to_string());
         let (host, guest, _) = mount.resolve().unwrap();
-        // Should expand ~ to home dir
         assert!(!host.to_string_lossy().starts_with('~'));
         assert!(host.to_string_lossy().ends_with("/notes"));
-        // Guest should mirror expanded host
         assert_eq!(host, guest);
     }
 
@@ -7922,7 +7721,6 @@ extra_mounts:
 
     #[test]
     fn test_extra_mounts_global_only() {
-        // Project config is ignored -- only global matters
         let global = sandbox_extra_mounts(&["/global/path"]);
         let project = sandbox_extra_mounts(&["/project/path"]);
 
@@ -7934,7 +7732,7 @@ extra_mounts:
 
     #[test]
     fn test_extra_mounts_project_ignored_when_no_global() {
-        let global = Config::default(); // no extra_mounts
+        let global = Config::default();
         let project = sandbox_extra_mounts(&["/project/path"]);
 
         let merged = global.merge(project);
@@ -8016,7 +7814,6 @@ extra_mounts:
             agent_config_dir: Some("/custom/{agent}".to_string()),
             ..Default::default()
         };
-        // Custom dir always returns Some, even for unknown agents
         let dir = config.resolved_agent_config_dir("unknown").unwrap();
         assert_eq!(dir, std::path::PathBuf::from("/custom/unknown"));
     }
@@ -8099,10 +7896,8 @@ container:
         };
 
         let merged = LimaConfig::merge(global, project);
-        // Project overrides
         assert_eq!(merged.cpus(), 8);
         assert_eq!(merged.provision_script(), Some("echo project"));
-        // Global fallback
         assert_eq!(merged.isolation(), super::IsolationLevel::Shared);
         assert_eq!(merged.memory(), "4GiB");
         assert!(merged.accepts_reduced_git_metadata_isolation());
@@ -8132,8 +7927,6 @@ container:
         let merged = ContainerConfig::merge(global, project);
         assert_eq!(merged.runtime(), SandboxRuntime::Podman);
     }
-
-    // --- Network config tests ---
 
     #[test]
     fn network_policy_defaults_to_allow() {
@@ -8197,7 +7990,6 @@ container:
         project.sandbox.network.max_connections = Some(32);
 
         let merged = global.merge(project);
-        // Global value should win
         assert_eq!(merged.sandbox.network.policy(), NetworkPolicy::Deny);
         assert_eq!(merged.sandbox.network.max_connections(), 64);
         assert_eq!(
@@ -8389,8 +8181,6 @@ network:
         assert!(err.to_string().contains("Invalid sandbox network config"));
     }
 
-    // --- ContainerDevice / group_add tests ---
-
     #[test]
     fn container_device_string_form_parses() {
         let yaml = r#"
@@ -8570,8 +8360,6 @@ container:
         assert_eq!(groups, vec!["dialout".to_string()]);
     }
 
-    // --- WindowConfig tests ---
-
     use super::{WindowConfig, validate_windows_config};
 
     #[test]
@@ -8667,7 +8455,7 @@ windows:
         let windows = vec![WindowConfig {
             name: Some("bad".to_string()),
             panes: Some(vec![super::PaneConfig {
-                split: Some(super::SplitDirection::Horizontal), // first pane cannot have split
+                split: Some(super::SplitDirection::Horizontal),
                 ..Default::default()
             }]),
         }];
@@ -8701,7 +8489,6 @@ windows:
         };
 
         let merged = global.merge(project);
-        // Project windows should win, panes should be cleared
         assert!(merged.windows.is_some());
         assert!(merged.panes.is_none());
         assert_eq!(merged.windows.unwrap().len(), 2);
@@ -8726,7 +8513,6 @@ windows:
         };
 
         let merged = global.merge(project);
-        // Project panes should win, windows should be cleared
         assert!(merged.panes.is_some());
         assert!(merged.windows.is_none());
     }
@@ -8740,7 +8526,7 @@ windows:
             }]),
             ..Default::default()
         };
-        let project = Config::default(); // no panes or windows
+        let project = Config::default();
 
         let merged = global.merge(project);
         assert!(merged.windows.is_some());
@@ -8786,17 +8572,14 @@ sandbox:
 
     #[test]
     fn runtime_capability_flags() {
-        // needs_add_host: only Docker
         assert!(SandboxRuntime::Docker.needs_add_host());
         assert!(!SandboxRuntime::Podman.needs_add_host());
         assert!(!SandboxRuntime::AppleContainer.needs_add_host());
 
-        // needs_userns_keep_id: only Podman
         assert!(!SandboxRuntime::Docker.needs_userns_keep_id());
         assert!(SandboxRuntime::Podman.needs_userns_keep_id());
         assert!(!SandboxRuntime::AppleContainer.needs_userns_keep_id());
 
-        // needs_deny_mode_caps: Docker and Podman, not Apple Container
         assert!(SandboxRuntime::Docker.needs_deny_mode_caps());
         assert!(SandboxRuntime::Podman.needs_deny_mode_caps());
         assert!(!SandboxRuntime::AppleContainer.needs_deny_mode_caps());
@@ -8859,12 +8642,10 @@ sandbox:
             ..Default::default()
         };
         let merged = ContainerConfig::merge(global, project);
-        assert_eq!(merged.memory.as_deref(), Some("16G")); // project overrides
-        assert_eq!(merged.cpus, Some(4)); // falls back to global
+        assert_eq!(merged.memory.as_deref(), Some("16G"));
+        assert_eq!(merged.cpus, Some(4));
         assert_eq!(merged.runtime, Some(SandboxRuntime::Docker));
     }
-
-    // ── Theme config deserialization tests ───────────────────────
 
     use super::{ThemeConfig, ThemeMode, ThemeScheme};
 
@@ -8892,7 +8673,6 @@ sandbox:
 
     #[test]
     fn theme_scheme_all_is_exhaustive() {
-        // This match will fail to compile if a variant is added but not listed
         for scheme in &ThemeScheme::ALL {
             match scheme {
                 ThemeScheme::Default
@@ -8987,8 +8767,6 @@ sandbox:
         assert_eq!(config.theme.scheme, ThemeScheme::Default);
         assert_eq!(config.theme.mode, None);
     }
-
-    // --- Layout tests ---
 
     #[test]
     fn deserialize_layouts() {
@@ -9259,8 +9037,6 @@ panes:
         assert_eq!(templates.tiles, Some(vec!["{primary}".to_string()]));
         assert_eq!(templates.horizontal, Some(vec!["{secondary}".to_string()]));
 
-        // The grouped block merges per field too, so overriding its rows keeps
-        // the inherited header.
         let grouped = templates.grouped.unwrap();
         assert_eq!(grouped.header.as_deref(), Some("{group}"));
         assert_eq!(grouped.tiles, Some(vec!["{pane_title}".to_string()]));
@@ -9292,7 +9068,6 @@ panes:
         };
         let merged = global.merge(project);
         let layouts = merged.layouts.unwrap();
-        // Project layouts extend global (both available)
         assert!(layouts.contains_key("a"));
         assert!(layouts.contains_key("b"));
     }
@@ -9325,7 +9100,6 @@ panes:
         };
         let merged = global.merge(project);
         let layouts = merged.layouts.unwrap();
-        // Project wins on collision
         assert_eq!(
             layouts["shared"].panes[0].command.as_deref(),
             Some("project-cmd")
@@ -9375,11 +9149,8 @@ theme:
 "##;
         let config: Config = serde_yaml::from_str(yaml).unwrap();
         let custom = config.theme.custom.unwrap();
-        // bg alias maps to current_row_bg
         assert_eq!(custom.current_row_bg, Some("#282c34".to_string()));
-        // fg alias maps to text
         assert_eq!(custom.text, Some("#bbc2cf".to_string()));
-        // error alias maps to danger
         assert_eq!(custom.danger, Some("#ff6c6b".to_string()));
     }
 
@@ -9556,6 +9327,49 @@ orchestrator:
         .unwrap();
         let merged = global.merge(project);
         assert_eq!(merged.orchestrator.window_name(), "global-orch");
+    }
+
+    #[test]
+    fn repos_config_deserializes_and_is_global_only_on_merge() {
+        let global: Config = serde_yaml::from_str(
+            r#"
+repos:
+  roots:
+    - ~/projects
+  focus:
+    - workmux
+  max_depth: 4
+"#,
+        )
+        .unwrap();
+        let project: Config = serde_yaml::from_str(
+            r#"
+repos:
+  roots:
+    - /tmp/evil
+  focus:
+    - evil
+  max_depth: 1
+"#,
+        )
+        .unwrap();
+        assert_eq!(global.repos.max_depth(), 4);
+        assert_eq!(
+            crate::config::ReposConfig::default().max_depth(),
+            crate::config::DEFAULT_REPOS_MAX_DEPTH
+        );
+        assert_eq!(
+            crate::config::ReposConfig {
+                max_depth: Some(0),
+                ..Default::default()
+            }
+            .max_depth(),
+            1
+        );
+        let merged = global.merge(project);
+        assert_eq!(merged.repos.roots, vec!["~/projects"]);
+        assert_eq!(merged.repos.focus, vec!["workmux"]);
+        assert_eq!(merged.repos.max_depth(), 4);
     }
 
     #[test]
@@ -9847,6 +9661,7 @@ orchestrator:
         let common_dir = main.join(".git");
         let cached = || {
             super::project_codemaxxing_cached(
+                None,
                 &store.codemaxxing_overrides().unwrap(),
                 &linked,
                 Some(&common_dir),
@@ -9990,6 +9805,40 @@ codemaxxing:
     }
 
     #[test]
+    fn failover_is_on_only_for_codemaxxing_unless_configured() {
+        let parse = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
+        let default = Config::default().failover;
+        assert!(default.applies_to(true));
+        assert!(!default.applies_to(false));
+        assert_eq!(default.max_failovers(), 2);
+        assert_eq!(default.route_command(), "fleet-route failover");
+
+        let on =
+            parse("failover:\n  enabled: true\n  max_failovers: 5\n  route_timeout: 2m").failover;
+        assert!(on.applies_to(false));
+        assert_eq!(on.max_failovers(), 5);
+        assert_eq!(on.route_timeout().as_secs(), 120);
+        assert!(
+            !parse("failover:\n  enabled: false")
+                .failover
+                .applies_to(true)
+        );
+
+        let merged = parse("failover:\n  route_command: mine").merge(parse(
+            "failover:\n  route_command: theirs\n  enabled: false",
+        ));
+        assert_eq!(merged.failover.route_command(), "mine");
+        assert_eq!(default.reason_chars(), 500);
+        assert_eq!(default.route_poll().as_millis(), 200);
+        let tuned = parse("failover:\n  reason_chars: 80\n  route_poll_ms: 50").failover;
+        assert_eq!(
+            (tuned.reason_chars(), tuned.route_poll().as_millis()),
+            (80, 50)
+        );
+        assert!(merged.failover.applies_to(true));
+    }
+
+    #[test]
     fn foreman_cycle_interval_defaults_to_ten_minutes_and_project_wins() {
         let parse = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
         assert_eq!(Config::default().foreman.cycle_interval_secs(), 600);
@@ -10017,6 +9866,18 @@ codemaxxing:
             "foreman:\n  policy_command: theirs\n  policy_timeout: 1m",
         ));
         assert_eq!(policy.foreman.policy_command(), "mine");
+
+        assert_eq!(Config::default().foreman.watchdog_interval_secs(), 300);
+        assert_eq!(
+            parse("foreman:\n  watchdog_interval: 15m")
+                .foreman
+                .watchdog_interval_secs(),
+            900
+        );
+        let global_watchdog = parse("foreman:\n  watchdog_interval: 10m")
+            .merge(parse("foreman:\n  watchdog_interval: 2m"));
+        assert_eq!(global_watchdog.foreman.watchdog_interval_secs(), 600);
+        assert!(serde_yaml::from_str::<Config>("foreman:\n  watchdog_interval: 0").is_err());
         assert_eq!(policy.foreman.policy_timeout().as_secs(), 60);
     }
 
@@ -10056,6 +9917,40 @@ codemaxxing:
     }
 
     #[test]
+    fn foreman_thrash_defaults_and_a_project_can_only_tighten_it() {
+        let parse = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
+        let limits = |global: &str, project: &str| {
+            let thrash = parse(global).merge(parse(project)).foreman.thrash;
+            (
+                thrash.same_output(),
+                thrash.cycles_without_merge(),
+                thrash.max_quota_per_merge,
+            )
+        };
+        let loose = "foreman:\n  thrash:\n    same_output: 5\n    cycles_without_merge: 20\n    max_quota_per_merge: 50.0";
+        let tight = "foreman:\n  thrash:\n    same_output: 2\n    cycles_without_merge: 6\n    max_quota_per_merge: 15.0";
+
+        assert_eq!(limits("{}", "{}"), (3, 12, None));
+        assert_eq!(limits(loose, "{}"), (5, 20, Some(50.0)));
+        assert_eq!(limits("{}", loose), (3, 12, Some(50.0)));
+        assert_eq!(limits(loose, tight), (2, 6, Some(15.0)));
+        assert_eq!(limits(tight, loose), (2, 6, Some(15.0)));
+        assert!(serde_yaml::from_str::<Config>("foreman:\n  thrash:\n    same_output: 0").is_err());
+        assert!(
+            serde_yaml::from_str::<Config>("foreman:\n  thrash:\n    cycles_without_merge: 0")
+                .is_err()
+        );
+        assert!(
+            serde_yaml::from_str::<Config>("foreman:\n  thrash:\n    max_quota_per_merge: 0")
+                .is_err()
+        );
+        assert!(
+            serde_yaml::from_str::<Config>("foreman:\n  thrash:\n    max_quota_per_merge: -1.5")
+                .is_err()
+        );
+    }
+
+    #[test]
     fn foreman_digest_at_defaults_to_half_past_seven() {
         let parse = |yaml: &str| serde_yaml::from_str::<Config>(yaml);
         let at = |config: Config| config.foreman.digest_at().as_hms();
@@ -10068,5 +9963,279 @@ codemaxxing:
         );
         assert!(parse("foreman:\n  digest_at: '25:00'").is_err());
         assert!(parse("foreman:\n  digest_at: soon").is_err());
+    }
+
+    #[test]
+    fn github_accounts_is_global_only() {
+        let global: Config =
+            serde_yaml::from_str("github_accounts:\n  ExampleOwner: example-login").unwrap();
+        let project: Config =
+            serde_yaml::from_str("github_accounts:\n  OtherOwner: other-login").unwrap();
+
+        let merged = global.merge(project);
+        assert_eq!(merged.github_accounts.len(), 1);
+        assert_eq!(
+            merged
+                .github_accounts
+                .get("ExampleOwner")
+                .map(String::as_str),
+            Some("example-login")
+        );
+    }
+
+    #[test]
+    fn projects_empty_leaves_config_identical() {
+        let dir = tempfile::tempdir().unwrap();
+        let global: Config = serde_yaml::from_str("agent: claude\n").unwrap();
+        let project: Config = serde_yaml::from_str("agent: codex\n").unwrap();
+        assert!(global.projects.is_empty());
+        assert!(super::resolve_project_override(&global, dir.path()).is_none());
+        let merged = global.merge(project);
+        assert!(merged.projects.is_empty());
+        assert_eq!(merged.agent.as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn projects_is_global_only() {
+        let global: Config = serde_yaml::from_str(
+            "projects:\n  ExampleOwner/repo:\n    foreman:\n      max_orchestrators: 4\n",
+        )
+        .unwrap();
+        let project: Config = serde_yaml::from_str(
+            "projects:\n  OtherOwner/repo:\n    foreman:\n      max_orchestrators: 9\n",
+        )
+        .unwrap();
+
+        let merged = global.merge(project);
+        assert_eq!(merged.projects.len(), 1);
+        assert!(merged.projects.contains_key("ExampleOwner/repo"));
+        assert!(!merged.projects.contains_key("OtherOwner/repo"));
+    }
+
+    #[test]
+    fn projects_slug_and_path_matching_and_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let clone_https = dir.path().join("clone-https");
+        let clone_ssh = dir.path().join("clone-ssh");
+        let linked = dir.path().join("linked");
+
+        for (repo, url) in [
+            (&clone_https, "https://github.com/Acme/Widget.git"),
+            (&clone_ssh, "git@github.com:acme/widget.git"),
+        ] {
+            std::fs::create_dir_all(repo).unwrap();
+            git_in(repo, &["init", "-b", "main"]);
+            git_in(repo, &["config", "user.email", "t@example.com"]);
+            git_in(repo, &["config", "user.name", "T"]);
+            git_in(repo, &["remote", "add", "origin", url]);
+            std::fs::write(repo.join("README.md"), "hi\n").unwrap();
+            git_in(repo, &["add", "."]);
+            git_in(repo, &["commit", "-m", "init"]);
+        }
+        git_in(
+            &clone_https,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat",
+                linked.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+
+        let yaml = format!(
+            "projects:\n  ACME/widget:\n    foreman:\n      max_orchestrators: 3\n  {}:\n    foreman:\n      max_orchestrators: 7\n",
+            clone_https.display()
+        );
+        let global: Config = serde_yaml::from_str(&yaml).unwrap();
+
+        let (ssh_key, ssh_ov) = super::resolve_project_override(&global, &clone_ssh).unwrap();
+        assert_eq!(ssh_key, "ACME/widget");
+        assert_eq!(ssh_ov.foreman.as_ref().unwrap().max_orchestrators, Some(3));
+
+        let (https_key, https_ov) = super::resolve_project_override(&global, &clone_https).unwrap();
+        assert_eq!(https_key, clone_https.to_str().unwrap());
+        assert_eq!(
+            https_ov.foreman.as_ref().unwrap().max_orchestrators,
+            Some(7)
+        );
+
+        let (linked_key, linked_ov) = super::resolve_project_override(&global, &linked).unwrap();
+        assert_eq!(linked_key, clone_https.to_str().unwrap());
+        assert_eq!(
+            linked_ov.foreman.as_ref().unwrap().max_orchestrators,
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn projects_foreman_overrides_win_over_repo_and_global_defaults() {
+        let global: Config = serde_yaml::from_str(
+            "foreman:\n  max_orchestrators: 2\n  policy_command: global-policy\nprojects:\n  acme/app:\n    foreman:\n      policy_command: user-project-policy\n      max_orchestrators: 6\n      cycle_interval: 15s\n      breaker:\n        max_attempts: 9\n      thrash:\n        same_output: 5\n",
+        )
+        .unwrap();
+        let project: Config = serde_yaml::from_str(
+            "foreman:\n  policy_command: repo-policy-ignored\n  max_orchestrators: 1\n  cycle_interval: 99s\n  breaker:\n    max_attempts: 2\n  thrash:\n    same_output: 2\n",
+        )
+        .unwrap();
+
+        let ov = global.projects.get("acme/app").unwrap().clone();
+        let merged = global.merge(project);
+        assert_eq!(
+            merged.foreman.policy_command.as_deref(),
+            Some("global-policy")
+        );
+
+        let overridden = super::apply_project_override(merged, &ov, false);
+        assert_eq!(
+            overridden.foreman.policy_command.as_deref(),
+            Some("user-project-policy")
+        );
+        assert_eq!(overridden.foreman.max_orchestrators, Some(6));
+        assert_eq!(overridden.foreman.cycle_interval_secs, Some(15));
+        assert_eq!(overridden.foreman.breaker.max_attempts(), 9);
+        assert_eq!(overridden.foreman.thrash.same_output(), 5);
+    }
+
+    #[test]
+    fn projects_codemaxxing_helpers_and_runtime_toggle() {
+        use crate::test_support::{ISOLATED_TEST_CANARY, is_isolated_child, run_isolated_test};
+        const NAME: &str = "config::tests::projects_codemaxxing_helpers_and_runtime_toggle";
+        if !is_isolated_child(NAME) {
+            let home = tempfile::tempdir().unwrap();
+            let envs = [
+                ("HOME", home.path()),
+                ("XDG_CONFIG_HOME", home.path()),
+                ("XDG_STATE_HOME", home.path()),
+            ];
+            run_isolated_test(NAME, home.path(), &envs);
+            return;
+        }
+        println!("{}", ISOLATED_TEST_CANARY);
+
+        let (_dir, main, linked, store) = codemaxxing_project(
+            "codemaxxing:\n  enabled: false\n  accept:\n    - repo-accept\n  deny:\n    - name: repo-deny\n      pattern: repo-deny\n",
+        );
+        git_in(
+            &main,
+            &["remote", "add", "origin", "https://github.com/Acme/App.git"],
+        );
+
+        let global_path = super::global_config_path().unwrap();
+        std::fs::create_dir_all(global_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &global_path,
+            "codemaxxing:\n  accept:\n    - global-accept\n  deny:\n    - name: global-deny\n      pattern: global-deny\nprojects:\n  acme/app:\n    codemaxxing:\n      enabled: true\n      accept:\n        - override-accept\n      deny:\n        - name: override-deny\n          pattern: override-deny\n    foreman:\n      policy_command: override-policy\n      max_orchestrators: 5\n",
+        )
+        .unwrap();
+
+        let (cfg, _) = Config::load_with_location_from(&linked, None).unwrap();
+        assert!(cfg.is_codemaxxing());
+        assert_eq!(
+            cfg.foreman.policy_command.as_deref(),
+            Some("override-policy")
+        );
+        assert_eq!(cfg.foreman.max_orchestrators, Some(5));
+        assert_eq!(
+            super::codemaxxing_accept(&linked).unwrap(),
+            vec!["global-accept", "repo-accept", "override-accept"]
+        );
+        let deny_names: Vec<_> = super::codemaxxing_deny_rules(&linked)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(
+            deny_names,
+            vec!["global-deny", "repo-deny", "override-deny"]
+        );
+
+        let (enabled, source) = super::codemaxxing_enabled_in(&store, &linked).unwrap();
+        assert!(enabled);
+        assert_eq!(source, Some(global_path.clone()));
+        assert!(super::project_codemaxxing_enabled(&linked));
+
+        let loaded_global = Config::load_global().unwrap();
+        assert!(super::project_codemaxxing_cached(
+            loaded_global.as_ref(),
+            &store.codemaxxing_overrides().unwrap(),
+            &linked,
+            Some(&main.join(".git")),
+        ));
+
+        super::set_project_codemaxxing(&linked, false).unwrap();
+        let xdg_store = crate::state::StateStore::open_read_only().unwrap();
+        assert!(!super::project_codemaxxing_enabled(&linked));
+        assert!(!super::project_codemaxxing_cached(
+            loaded_global.as_ref(),
+            &xdg_store.codemaxxing_overrides().unwrap(),
+            &linked,
+            Some(&main.join(".git")),
+        ));
+
+        let global_on: Config = serde_yaml::from_str(
+            "codemaxxing: true\nprojects:\n  acme/app:\n    codemaxxing:\n      enabled: false\n",
+        )
+        .unwrap();
+        let ov = global_on.projects.get("acme/app").unwrap().clone();
+        let applied = super::apply_project_override(global_on, &ov, true);
+        assert!(applied.is_codemaxxing());
+
+        let relative_repo = global_path.parent().unwrap().join("rel-repo");
+        std::fs::create_dir_all(&relative_repo).unwrap();
+        let rel_cfg: Config = serde_yaml::from_str(
+            "projects:\n  ./rel-repo:\n    foreman:\n      max_orchestrators: 8\n",
+        )
+        .unwrap();
+        let (rel_key, rel_ov) = super::resolve_project_override(&rel_cfg, &relative_repo).unwrap();
+        assert_eq!(rel_key, "./rel-repo");
+        assert_eq!(rel_ov.foreman.as_ref().unwrap().max_orchestrators, Some(8));
+    }
+
+    #[test]
+    fn projects_validation_errors_name_file_and_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases = [
+            (
+                "unknown-field",
+                "projects:\n  acme/app:\n    bogus: true\n",
+                "acme/app",
+            ),
+            (
+                "invalid-duration",
+                "projects:\n  acme/app:\n    foreman:\n      cycle_interval: forever\n",
+                "acme/app",
+            ),
+            (
+                "invalid-deny",
+                "projects:\n  acme/app:\n    codemaxxing:\n      deny:\n        - name: bad\n          pattern: '['\n",
+                "acme/app",
+            ),
+            (
+                "empty-key",
+                "projects:\n  '':\n    codemaxxing: true\n",
+                "projects.",
+            ),
+            (
+                "malformed-slug",
+                "projects:\n  not-a-slug:\n    codemaxxing: true\n",
+                "not-a-slug",
+            ),
+        ];
+
+        for (name, yaml, expected_key) in cases {
+            let path = dir.path().join(format!("{name}.yaml"));
+            std::fs::write(&path, yaml).unwrap();
+            let err = Config::load_from_path(&path).unwrap_err().to_string();
+            assert!(
+                err.contains(&path.display().to_string()),
+                "{name}: missing path in error: {err}"
+            );
+            assert!(
+                err.contains(expected_key),
+                "{name}: missing key '{expected_key}' in error: {err}"
+            );
+        }
     }
 }

@@ -1,11 +1,3 @@
-//! Install the pinned node binary on a remote.
-//!
-//! The pinned name identifies its bytes (a release version or a content
-//! hash), so an existing pinned binary that answers `node hello` is final.
-//! New bytes are streamed into a private stage file in `bin/`, size-checked,
-//! and run before an atomic rename gives them the pinned name; an
-//! interrupted install leaves no file under the pinned name.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,16 +10,11 @@ use super::transport::{Input, Output, Transport};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Exit status of the hello script when the pinned binary is absent.
 const MISSING_STATUS: i32 = 100;
-/// Exit status of the stage script when the upload was truncated.
 const TRUNCATED_STATUS: i32 = 101;
-/// Exit status of the stage script when the stage file cannot be written.
 const STAGE_FAILED_STATUS: i32 = 102;
 
-/// The binary this workmux expects on a remote.
 pub struct Pin {
-    /// File name under `bin/`.
     pub name: String,
     source: PinSource,
 }
@@ -53,8 +40,6 @@ impl Pin {
         })
     }
 
-    /// A binary already on the node under `name`, for callers that only run
-    /// it (an execution keeps the binary that started it).
     pub fn installed(name: String) -> Self {
         Self {
             name,
@@ -62,12 +47,10 @@ impl Pin {
         }
     }
 
-    /// Path of the pinned binary on the remote, as shown to users.
     pub fn path(&self, spec: &RemoteSpec) -> String {
         format!("{}/bin/{}", spec.path.trim_end_matches('/'), self.name)
     }
 
-    /// What to do when the pinned binary speaks another protocol.
     pub fn mismatch_hint(&self, spec: &RemoteSpec) -> String {
         match self.source {
             PinSource::Release => format!(
@@ -93,13 +76,11 @@ impl Pin {
     }
 }
 
-/// Content-addressed pin name of a local binary.
 fn dev_pin_name(path: &Path) -> Result<String> {
     let hash = crate::command::update::sha256_of(path)?;
     Ok(format!("workmux-dev-{}", &hash[..12]))
 }
 
-/// State of the pinned binary on a remote.
 pub enum NodeStatus {
     Ready(Hello),
     Mismatch(Hello),
@@ -107,7 +88,6 @@ pub enum NodeStatus {
     Broken(HelloFailure),
 }
 
-/// Interpret the output of `node hello`; never [`NodeStatus::Missing`].
 fn classify_hello(output: &Output) -> NodeStatus {
     match protocol::parse_hello(output.status, &output.stdout, &output.stderr) {
         Ok(hello) if hello.protocol == protocol::NODE_PROTOCOL => NodeStatus::Ready(hello),
@@ -116,7 +96,6 @@ fn classify_hello(output: &Output) -> NodeStatus {
     }
 }
 
-/// Ask the pinned binary for `node hello`.
 pub fn node_status(transport: &Transport, spec: &RemoteSpec, pin: &Pin) -> Result<NodeStatus> {
     let missing = MISSING_STATUS.to_string();
     let script = spec.script(
@@ -130,7 +109,6 @@ pub fn node_status(transport: &Transport, spec: &RemoteSpec, pin: &Pin) -> Resul
     Ok(classify_hello(&output))
 }
 
-/// `workmux remote setup <name>`.
 pub fn setup(spec: &RemoteSpec) -> Result<()> {
     let transport = Transport::open(spec)?;
     transport.connect()?;
@@ -155,8 +133,6 @@ pub fn setup(spec: &RemoteSpec) -> Result<()> {
     let platform = probe_platform(&transport)?;
     let temp_dir = tempfile::tempdir().context("Failed to create temp directory")?;
     let local = match &pin.source {
-        // Upload a private copy so the bytes match the hash in the pin name
-        // even if the configured file is rebuilt meanwhile.
         PinSource::File(path) => {
             let copy = temp_dir.path().join("workmux");
             fs::copy(path, &copy).with_context(|| format!("Failed to read {}", path.display()))?;
@@ -204,7 +180,6 @@ pub fn setup(spec: &RemoteSpec) -> Result<()> {
     Ok(())
 }
 
-/// Release platform of the remote, from `uname`.
 fn probe_platform(transport: &Transport) -> Result<&'static str> {
     let output = transport.run("uname -s; uname -m\n", Input::Null, Some(PROBE_TIMEOUT))?;
     if !output.success() {
@@ -219,7 +194,6 @@ fn probe_platform(transport: &Transport) -> Result<&'static str> {
         .context("No workmux build exists for the remote platform")
 }
 
-/// Map `uname -s` / `uname -m` to a release platform suffix.
 pub fn release_platform(os: &str, machine: &str) -> Result<&'static str> {
     let os = match os {
         "Linux" => "linux",
@@ -234,8 +208,6 @@ pub fn release_platform(os: &str, machine: &str) -> Result<&'static str> {
     crate::command::update::release_platform(os, arch)
 }
 
-/// Upload `local` to a fresh stage file, prove it runs as a node speaking
-/// this protocol, then rename it to the pinned name.
 fn stage_and_install(
     transport: &Transport,
     spec: &RemoteSpec,
@@ -265,7 +237,6 @@ fn stage_and_install(
         ("stage_failed", stage_failed.as_str()),
     ];
 
-    // Stage files older than an hour belong to interrupted installs.
     let upload = spec.script(
         &vars,
         r#"mkdir -p "$root/bin" || exit "$stage_failed"
@@ -373,7 +344,6 @@ mod tests {
             isolation_explicit: false,
             binary: Some(path.clone()),
         };
-        // sha256("abc") = ba7816bf8f01cfea...
         assert_eq!(
             Pin::for_spec(&spec).unwrap().name,
             "workmux-dev-ba7816bf8f01"

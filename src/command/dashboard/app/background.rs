@@ -1,20 +1,43 @@
-//! Background thread spawning for git and GitHub status fetches.
-
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::git;
+use crate::github::{BranchQueryRequest, CheckState, CheckSummary, list_branch_summaries_batch};
 
 use super::App;
 use super::types::AppEvent;
 
-/// Group branches by repository identity while retaining a checkout for gh.
+const PR_FETCH_INTERVAL: Duration = Duration::from_secs(120);
+const PENDING_CHECKS_FETCH_INTERVAL: Duration = Duration::from_secs(30);
+
+type PrRequests = HashMap<PathBuf, (PathBuf, Vec<String>)>;
+
+fn pr_fetch_interval(
+    requests: &PrRequests,
+    check_statuses: &HashMap<PathBuf, HashMap<String, CheckSummary>>,
+) -> Duration {
+    let has_pending_checks = requests.iter().any(|(repo_key, (_, branches))| {
+        check_statuses.get(repo_key).is_some_and(|checks| {
+            branches
+                .iter()
+                .filter_map(|branch| checks.get(branch))
+                .any(|summary| matches!(summary.state, CheckState::Pending { .. }))
+        })
+    });
+    if has_pending_checks {
+        PENDING_CHECKS_FETCH_INTERVAL
+    } else {
+        PR_FETCH_INTERVAL
+    }
+}
+
 fn group_pr_requests<'a>(
     requests: impl IntoIterator<Item = (&'a PathBuf, &'a PathBuf, &'a str)>,
-) -> HashMap<PathBuf, (PathBuf, Vec<String>)> {
-    let mut grouped: HashMap<PathBuf, (PathBuf, Vec<String>)> = HashMap::new();
+) -> PrRequests {
+    let mut grouped = PrRequests::new();
     for (key, path, branch) in requests {
         let (_, branches) = grouped
             .entry(key.clone())
@@ -29,9 +52,7 @@ fn group_pr_requests<'a>(
 }
 
 impl App {
-    /// Spawn a background thread to fetch git status for all agent worktrees
     pub(super) fn spawn_git_status_fetch(&self) {
-        // Skip if a fetch is already in progress (prevents thread pile-up)
         if self
             .is_git_fetching
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -43,7 +64,6 @@ impl App {
         let tx = self.event_tx.clone();
         let is_fetching = self.is_git_fetching.clone();
         let main_branch = self.config.main_branch.clone();
-        // Include both agent paths and worktree paths so the worktree view gets git status too
         let mut paths: Vec<PathBuf> = self
             .all_agents
             .iter()
@@ -57,7 +77,6 @@ impl App {
         }
 
         std::thread::spawn(move || {
-            // Reset flag when thread completes (even on panic)
             struct ResetFlag(Arc<AtomicBool>);
             impl Drop for ResetFlag {
                 fn drop(&mut self) {
@@ -73,19 +92,7 @@ impl App {
         });
     }
 
-    /// Spawn a background thread to fetch GitHub status for all repos.
-    /// Returns true if a fetch was started, false if one is already in progress.
-    pub(super) fn spawn_pr_status_fetch(&self) -> bool {
-        // Skip if already fetching
-        if self
-            .is_pr_fetching
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return false;
-        }
-
-        // Use unfiltered snapshots so filtering cannot omit branches from a fetch.
+    fn pr_requests(&self) -> PrRequests {
         let worktree_requests = self
             .all_worktrees
             .iter()
@@ -95,24 +102,37 @@ impl App {
             let key = self.repo_keys.get(&agent.path)?;
             Some((key, &agent.path, branch))
         });
-        let repo_branches = group_pr_requests(worktree_requests.chain(agent_requests));
+        group_pr_requests(worktree_requests.chain(agent_requests))
+    }
+
+    pub(super) fn maybe_spawn_pr_status_fetch(&mut self) {
+        let requests = self.pr_requests();
+        let interval = pr_fetch_interval(&requests, &self.check_statuses);
+        if self
+            .last_pr_fetch
+            .is_none_or(|fetched_at| fetched_at.elapsed() >= interval)
+            && self.spawn_pr_status_fetch(requests)
+        {
+            self.last_pr_fetch = Some(Instant::now());
+        }
+    }
+
+    fn spawn_pr_status_fetch(&self, repo_branches: PrRequests) -> bool {
+        if self
+            .is_pr_fetching
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return false;
+        }
 
         if repo_branches.is_empty() {
             self.is_pr_fetching.store(false, Ordering::SeqCst);
-            // Return false so the caller doesn't reset the timer — no fetch
-            // was actually started, and we want to retry once git statuses
-            // or worktree data arrive.
             return false;
         }
 
         let tx = self.event_tx.clone();
         let is_fetching = self.is_pr_fetching.clone();
-
-        let priority_path = self
-            .worktree_project_override
-            .as_ref()
-            .map(|(_, p)| p.clone())
-            .or_else(|| self.current_worktree.clone());
 
         std::thread::spawn(move || {
             struct ResetFlag(Arc<AtomicBool>);
@@ -123,49 +143,17 @@ impl App {
             }
             let _reset = ResetFlag(is_fetching);
 
-            let priority_repo = priority_path
-                .as_deref()
-                .and_then(|path| git::get_repository_key_in(Some(path)).ok());
-
-            // Sort repos so the priority repo (current project) is fetched first
-            let mut repos: VecDeque<_> = repo_branches.into_iter().collect();
-            if let Some(ref priority) = priority_repo {
-                repos
-                    .make_contiguous()
-                    .sort_by_key(|(repo, _)| repo != priority);
+            let requests = repo_branches
+                .into_iter()
+                .map(|(repo_key, (repo_root, branches))| BranchQueryRequest {
+                    repo_key,
+                    repo_root,
+                    branches,
+                })
+                .collect();
+            for (repo_key, outcome) in list_branch_summaries_batch(requests) {
+                let _ = tx.send(AppEvent::GithubStatus(repo_key, outcome));
             }
-
-            // Fetch repos in parallel with bounded concurrency
-            let queue = Arc::new(Mutex::new(repos));
-            let workers = queue.lock().unwrap().len().min(4);
-
-            std::thread::scope(|s| {
-                for _ in 0..workers {
-                    let queue = Arc::clone(&queue);
-                    let tx = tx.clone();
-                    s.spawn(move || {
-                        loop {
-                            let Some((repo_key, (checkout, branches))) =
-                                queue.lock().unwrap().pop_front()
-                            else {
-                                break;
-                            };
-                            match crate::github::list_branch_summaries(&checkout, &branches) {
-                                Ok(summaries) => {
-                                    let _ = tx.send(AppEvent::GithubStatus(repo_key, summaries));
-                                }
-                                Err(e) => {
-                                    tracing::warn!(
-                                        "Failed to fetch GitHub status for {:?}: {}",
-                                        checkout,
-                                        e
-                                    );
-                                }
-                            }
-                        }
-                    });
-                }
-            });
         });
 
         true
@@ -194,6 +182,34 @@ mod tests {
         );
         let refreshed = group_pr_requests([(&key, &second, "branch-2")]);
         assert_eq!(refreshed[&key], (second, vec!["branch-2".into()]));
+    }
+
+    #[test]
+    fn interval_follows_pending_checks_of_requested_branches() {
+        let key = PathBuf::from("/project/.git");
+        let checks_with = |branch: &str, state| {
+            HashMap::from([(
+                key.clone(),
+                HashMap::from([(branch.to_string(), CheckSummary { state, meta: None })]),
+            )])
+        };
+        let pending = || CheckState::Pending {
+            passed: 0,
+            total: 1,
+        };
+        let requests = group_pr_requests([(&key, &key, "feature")]);
+
+        for (checks, expected_secs) in [
+            (HashMap::new(), 120),
+            (checks_with("feature", CheckState::Success), 120),
+            (checks_with("removed", pending()), 120),
+            (checks_with("feature", pending()), 30),
+        ] {
+            assert_eq!(
+                pr_fetch_interval(&requests, &checks),
+                Duration::from_secs(expected_secs)
+            );
+        }
     }
 
     #[test]

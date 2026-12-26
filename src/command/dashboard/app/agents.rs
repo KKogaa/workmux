@@ -1,5 +1,3 @@
-//! Agent list management, navigation, sorting, filtering, and display helpers.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -28,7 +26,11 @@ fn kill_needs_confirm(status: Option<AgentStatus>, is_orchestrator: bool) -> boo
     is_orchestrator || status == Some(AgentStatus::Working)
 }
 
-/// The orchestrator pane `n` will select and type into.
+pub struct ModelLabel {
+    pub name: String,
+    pub guess: bool,
+}
+
 #[derive(Clone)]
 pub struct PendingOrchestrator {
     pane_id: String,
@@ -121,19 +123,15 @@ fn merge_request(
     ))
 }
 
-/// Selected agent pane target for multiplexer operations.
 pub(crate) struct PaneTarget {
     pub pane_id: String,
     pub window_name: String,
 }
 
 impl App {
-    /// Apply the name filter to the cached agent list, sort, and restore selection.
-    /// This is fast (in-memory only) and safe to call on every filter keystroke.
     pub fn apply_filters(&mut self) {
         self.agents = self.all_agents.clone();
 
-        // Apply name filter if active
         if !self.filter_text.is_empty() {
             let filter_lower = self.filter_text.to_lowercase();
             let mut agents = std::mem::take(&mut self.agents);
@@ -156,7 +154,6 @@ impl App {
         self.update_preview();
     }
 
-    /// Follow the selected item across reorders, falling back to the same row.
     fn restore_selection(&mut self) {
         let total = self.total_agent_rows();
         let recoverable = self.selected_recoverable_key.as_ref().and_then(|key| {
@@ -201,8 +198,6 @@ impl App {
         project.contains(filter_lower) || worktree.to_lowercase().contains(filter_lower)
     }
 
-    /// Put each orchestrator's agents below it, keeping the sort order inside
-    /// each group.
     fn group_agents(&mut self) {
         let filter_lower = self.filter_text.to_lowercase();
         let visible = std::mem::take(&mut self.agents);
@@ -223,9 +218,6 @@ impl App {
         self.layout = layout;
     }
 
-    /// Parse pane_id to a number for proper ordering.
-    /// Handles tmux format (%0, %10) and numeric formats (WezTerm, kitty).
-    /// Uses u64 since kitty pane IDs can exceed u32 range.
     fn parse_pane_id(pane_id: &str) -> u64 {
         pane_id
             .strip_prefix('%')
@@ -234,8 +226,7 @@ impl App {
             .unwrap_or(u64::MAX)
     }
 
-    /// Sort agents based on the current sort mode
-    fn sort_agents(&mut self) {
+    pub(in crate::command::dashboard) fn sort_agents(&mut self) {
         let stale_threshold = self.stale_threshold_secs;
         let sleeping = &self.sleeping_pane_ids;
         let interrupted = &self.interrupted_pane_ids;
@@ -245,7 +236,6 @@ impl App {
             .unwrap_or_default()
             .as_secs();
 
-        // Helper closure to get status priority (lower = higher priority)
         let get_priority = |agent: &AgentPane| -> u8 {
             let is_stale = crate::agent_staleness::is_stale(
                 agent.activity_ts(),
@@ -257,19 +247,18 @@ impl App {
             );
 
             if is_stale {
-                return 4; // Stale: lowest priority
+                return 4;
             }
 
             match agent.status {
-                Some(AgentStatus::Waiting) => 0, // Waiting: needs input
+                Some(AgentStatus::Waiting) => 0,
                 Some(AgentStatus::Check) => 0,
-                Some(AgentStatus::Done) => 1,    // Done: needs review
-                Some(AgentStatus::Working) => 2, // Working: no action needed
-                None => 3,                       // Unknown/other: lowest priority
+                Some(AgentStatus::Done) => 1,
+                Some(AgentStatus::Working) => 2,
+                None => 3,
             }
         };
 
-        // Helper closure to get activity age (lower = more recent)
         let get_activity_age = |agent: &AgentPane| -> u64 {
             agent
                 .activity_ts()
@@ -277,21 +266,63 @@ impl App {
                 .unwrap_or(u64::MAX)
         };
 
-        // Helper closure to get numeric pane_id for stable ordering
         let pane_num = |agent: &AgentPane| Self::parse_pane_id(&agent.pane_id);
 
-        // Use sort_by_cached_key for better performance (calls key fn O(N) times vs O(N log N))
-        // Include pane_id as final tiebreaker for stable ordering within groups
         match self.sort_mode {
             SortMode::Priority => {
-                // Sort by priority, then by elapsed time (most recent first), then by pane_id
                 self.agents
                     .sort_by_cached_key(|a| (get_priority(a), get_activity_age(a), pane_num(a)));
             }
             SortMode::Project => {
-                // Sort by project name first, then by status priority within each project
                 self.agents.sort_by_cached_key(|a| {
                     (Self::extract_project_name(a), get_priority(a), pane_num(a))
+                });
+            }
+            SortMode::Origin => {
+                self.agents.sort_by_cached_key(|a| {
+                    let meta = self.row_meta.get(&a.pane_id);
+                    let rank = match meta.map(|m| &m.origin) {
+                        Some(super::super::row_meta::Origin::Foreman { .. }) => 0u8,
+                        _ => 1u8,
+                    };
+                    let repo = meta
+                        .and_then(|m| m.origin.repo())
+                        .map(|r| r.to_lowercase())
+                        .unwrap_or_default();
+                    (rank, repo, get_priority(a), pane_num(a))
+                });
+            }
+            SortMode::Role => {
+                self.agents.sort_by_cached_key(|a| {
+                    let role = self
+                        .row_meta
+                        .get(&a.pane_id)
+                        .and_then(|m| m.role.as_deref());
+                    (
+                        role.is_none(),
+                        role.map(|r| r.to_lowercase()).unwrap_or_default(),
+                        get_priority(a),
+                        pane_num(a),
+                    )
+                });
+            }
+            SortMode::Model => {
+                let models: HashMap<String, String> = self
+                    .agents
+                    .iter()
+                    .filter_map(|a| {
+                        let label = self.model_label(a)?;
+                        Some((a.pane_id.clone(), label.name.to_lowercase()))
+                    })
+                    .collect();
+                self.agents.sort_by_cached_key(|a| {
+                    let model = models.get(&a.pane_id);
+                    (
+                        model.is_none(),
+                        model.cloned().unwrap_or_default(),
+                        get_priority(a),
+                        pane_num(a),
+                    )
                 });
             }
             SortMode::Recency => {
@@ -307,6 +338,10 @@ impl App {
     pub fn cycle_sort_mode(&mut self) {
         self.sort_mode = self.sort_mode.next();
         self.sort_mode.save();
+        self.status_message = Some((
+            format!("sort: {}", self.sort_mode.as_str()),
+            std::time::Instant::now(),
+        ));
         self.apply_filters();
     }
 
@@ -342,7 +377,6 @@ impl App {
         self.select_agent(i);
     }
 
-    /// The selected remote agent, when no local pane relays it.
     pub(crate) fn selected_detached(&self) -> Option<RemoteAgent> {
         let agent = self.agents.get(self.table_state.selected()?)?;
         if !crate::remote::agents::is_detached(agent) {
@@ -351,7 +385,6 @@ impl App {
         agent.remote.clone()
     }
 
-    /// Open a background window relaying a detached remote agent, reporting failure.
     pub(crate) fn open_detached(&mut self, remote: &RemoteAgent) {
         match crate::remote::agents::open_window(remote, false) {
             Ok(()) => self.refresh(),
@@ -364,7 +397,6 @@ impl App {
         }
     }
 
-    /// Tell the user a pane action does not reach a detached remote agent.
     pub(crate) fn report_detached(&mut self, remote: &RemoteAgent) {
         self.status_message = Some((
             format!(
@@ -417,8 +449,6 @@ impl App {
         }
     }
 
-    /// Ask for confirmation to approve the selected waiting agent, or say why
-    /// there is nothing to approve.
     pub fn approve_selected(&mut self) {
         let Some(agent) = self.selected_agent() else {
             return;
@@ -525,14 +555,11 @@ impl App {
         }
     }
 
-    /// Whether the selected row is an orchestrator's header row.
     pub fn selected_is_orchestrator(&self) -> bool {
         self.selected_agent()
             .is_some_and(|agent| self.layout.headers.contains(&agent.pane_id))
     }
 
-    /// Kill the selected agent's pane, or the whole window of an orchestrator.
-    /// Shows a confirmation popup for orchestrators and working agents.
     pub fn kill_selected(&mut self) {
         let is_orchestrator = self.selected_is_orchestrator();
         let Some(agent) = self.selected_agent() else {
@@ -546,14 +573,12 @@ impl App {
         }
     }
 
-    /// Execute the pending kill confirmation.
     pub fn confirm_kill(&mut self) {
         if let Some(pane_id) = self.pending_kill_pane_id.take() {
             self.do_kill(&pane_id);
         }
     }
 
-    /// Kill a pane and remove it from the agent list.
     fn do_kill(&mut self, pane_id: &str) {
         if self.layout.headers.contains(pane_id) {
             match self.kill_orchestrator(pane_id) {
@@ -572,19 +597,15 @@ impl App {
         }
         let _ = self.mux.kill_pane(pane_id);
 
-        // Remove from local lists immediately for responsive UI
         self.forget_panes(&[pane_id.to_string()]);
         self.refresh_after_kill();
     }
 
-    /// Kill the orchestrators idle for longer than `orchestrator.prune_after`.
     pub(super) fn prune_idle_orchestrators(&mut self, now: u64) {
         let Some(prune_after) = self.config.orchestrator.prune_after() else {
             return;
         };
         let ids = self.mux.orchestrator_window_ids();
-        // Without the window-to-orchestrator map (non-tmux backends) a busy
-        // worker can't be tied to its orchestrator, so nothing is pruned.
         if ids.is_empty() {
             return;
         }
@@ -614,7 +635,6 @@ impl App {
         }
     }
 
-    /// Close an orchestrator window and drop its rows, returning its name.
     fn kill_orchestrator(&mut self, pane_id: &str) -> anyhow::Result<String> {
         let panes: Vec<String> = self
             .orchestrator_windows
@@ -639,12 +659,10 @@ impl App {
     }
 
     fn refresh_after_kill(&mut self) {
-        // Force preview refresh for new selection
         self.preview_pane_id = None;
         self.apply_filters();
     }
 
-    /// Send a key to the selected agent's pane
     pub fn send_key_to_selected(&self, key: &str) {
         if let Some(selected) = self.table_state.selected()
             && let Some(agent) = self.agents.get(selected)
@@ -653,13 +671,21 @@ impl App {
         }
     }
 
-    /// Paste text to the selected agent's pane.
     pub fn paste_text_to_selected(&self, text: &str) {
         if let Some(selected) = self.table_state.selected()
             && let Some(agent) = self.agents.get(selected)
         {
             let _ = self.mux.paste_text(&agent.pane_id, text);
         }
+    }
+
+    pub fn model_label(&self, agent: &AgentPane) -> Option<ModelLabel> {
+        if let Some(name) = self.session_models.model(&agent.pane_id) {
+            return Some(ModelLabel { name, guess: false });
+        }
+        let name = self.row_meta.get(&agent.pane_id)?.model.clone()?;
+        let guess = agent.agent_kind.as_deref() == Some("claude");
+        Some(ModelLabel { name, guess })
     }
 
     pub fn format_duration(&self, secs: u64) -> String {
@@ -694,7 +720,6 @@ impl App {
 
         let idle = orchestrator_lifecycle::is_idle(agent, self.config.orchestrator.window_name());
 
-        // Map status enum to icon and color
         let (icon, base_color, is_working) = match agent.status {
             _ if idle => (self.config.status_icons.idle(), self.palette.dimmed, false),
             Some(AgentStatus::Working) => {
@@ -724,20 +749,17 @@ impl App {
             .is_some_and(|remote| !remote.connected);
 
         if disconnected {
-            // The last status the remote reported, which may have moved on.
             let dimmed = Style::default().fg(self.palette.dimmed);
             for span in &mut spans {
                 span.1 = dimmed;
             }
         } else if is_stale {
-            // Override all styling for stale agents
             let dimmed = Style::default().fg(self.palette.dimmed);
             for span in &mut spans {
                 span.1 = dimmed;
             }
             spans.push((" \u{f051b}".to_string(), dimmed));
         } else if is_working {
-            // Add animated spinner when agent is working
             let spinner = SPINNER_FRAMES[self.spinner_frame as usize];
             spans.push((format!(" {}", spinner), base_style));
         }
@@ -745,8 +767,6 @@ impl App {
         spans
     }
 
-    /// Extract the worktree name from an agent.
-    /// Returns (worktree_name, is_main) where is_main indicates if this is the main worktree.
     pub fn extract_worktree_name(&self, agent_pane: &AgentPane) -> (String, bool) {
         let (name, is_main) = agent::extract_worktree_name(
             &agent_pane.session,
@@ -767,12 +787,10 @@ impl App {
         agent::extract_project_name(&agent_pane.path)
     }
 
-    /// Get PR info for an agent by looking up its branch in PR statuses
     pub fn get_pr_for_agent(&self, agent: &AgentPane) -> Option<&PrSummary> {
         let repo_root = self.repo_keys.get(&agent.path)?;
         let git_status = self.git_statuses.get(&agent.path)?;
         let branch = git_status.branch.as_ref()?;
-        // Don't show PRs for main/master - you merge INTO main, not FROM it
         if branch == "main" || branch == "master" {
             return None;
         }
@@ -798,19 +816,16 @@ impl App {
             .filter(|summary| summary.should_display_for_branch(&worktree.branch))
     }
 
-    /// Whether a PR fetch is currently in progress
     pub fn is_pr_fetching(&self) -> bool {
         self.is_pr_fetching.load(Ordering::Relaxed)
     }
 
-    /// Whether any agent has a matching PR or GitHub checks.
     pub fn has_any_github_status(&self) -> bool {
         self.agents.iter().any(|agent| {
             self.get_pr_for_agent(agent).is_some() || self.get_checks_for_agent(agent).is_some()
         })
     }
 
-    /// Get PR statuses for caching
     pub fn pr_statuses(&self) -> &HashMap<PathBuf, HashMap<String, PrSummary>> {
         &self.pr_statuses
     }
@@ -819,17 +834,14 @@ impl App {
         &self.check_statuses
     }
 
-    /// Open the PR associated with the selected agent or worktree in the browser.
     pub fn open_pr_for_selected(&mut self) {
         self.open_pr_url(|url| url.to_string());
     }
 
-    /// Open the PR checks page for the selected agent or worktree in the browser.
     pub fn open_pr_checks_for_selected(&mut self) {
         self.open_pr_url(|url| format!("{url}/checks"));
     }
 
-    /// Open a URL derived from the selected item's PR URL.
     fn open_pr_url(&mut self, make_url: impl FnOnce(&str) -> String) {
         let pr = match self.active_tab {
             DashboardTab::Agents => self
@@ -872,9 +884,6 @@ impl App {
         }
     }
 
-    /// Open the remote servers guide and retire the tip. When no browser
-    /// opens, the tip stays and the footer shows the address instead. Does
-    /// nothing unless the tip is on screen.
     pub fn open_remote_guide(&mut self) {
         if super::super::mouse::visible_remote_tip_footer(self).is_none() {
             return;
@@ -891,8 +900,6 @@ impl App {
         self.status_message = Some((message, std::time::Instant::now()));
     }
 
-    /// Count this session toward the remote servers tip's view limit the
-    /// first time the footer draws it.
     pub fn note_remote_tip_drawn(&mut self) {
         if !self.remote_tip_counted {
             self.remote_tip_counted = true;
@@ -900,8 +907,6 @@ impl App {
         }
     }
 
-    /// Hide the remote servers tip for good. Does nothing unless the tip is
-    /// on screen.
     pub fn dismiss_remote_tip(&mut self) {
         if super::super::mouse::visible_remote_tip_footer(self).is_none() {
             return;
@@ -948,10 +953,20 @@ impl App {
         self.pending_orchestrator_list = Some(OrchestratorList::new(entries));
     }
 
+    fn orchestrator_dir(&self) -> Option<PathBuf> {
+        self.current_worktree
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+    }
+
     fn open_orchestrator_picker(&mut self) {
+        let project_codemaxxing = self
+            .orchestrator_dir()
+            .is_some_and(|dir| crate::codemaxxing::orchestrator_default(self.mux.as_ref(), &dir));
         self.pending_orchestrator_picker = Some(
             super::super::orchestrator_picker::OrchestratorPicker::from_config(
                 &self.config.orchestrator,
+                project_codemaxxing,
             ),
         );
     }
@@ -1052,11 +1067,7 @@ impl App {
             start_orchestrator,
         };
 
-        let Some(dir) = self
-            .current_worktree
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-        else {
+        let Some(dir) = self.orchestrator_dir() else {
             self.status_message = Some((
                 "Failed to start orchestrator: could not determine working directory".to_string(),
                 std::time::Instant::now(),
@@ -1113,11 +1124,6 @@ impl App {
         self.refresh();
     }
 
-    /// Select the pane awaited by `n` and type into it once it is listed.
-    ///
-    /// A new harness is listed only after its first hook, if it has one, so the
-    /// pane is registered here once the same non-shell command is seen twice.
-    /// One sighting could be a command run by the shell while it starts.
     pub(crate) fn resolve_pending_orchestrator(&mut self) {
         let Some(pending) = self.pending_orchestrator.clone() else {
             return;
@@ -1161,14 +1167,12 @@ impl App {
     }
 }
 
-/// The pane's command unless it is a shell, and whether it was already seen.
 fn harness_sighting(current: Option<&str>, seen: Option<&str>) -> (Option<String>, bool) {
     let command = current.filter(|command| !is_shell_command(Some(command)));
     let register = command.is_some() && command == seen;
     (command.map(str::to_string), register)
 }
 
-/// Open `url` in the default browser.
 fn open_url(url: &str) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     let cmd = "open";
@@ -1376,5 +1380,74 @@ mod tests {
         super::retain_session(&mut agents, None);
 
         assert!(agents.is_empty());
+    }
+
+    #[test]
+    fn sort_by_origin_role_and_model_orders_missing_last() {
+        use std::sync::{Arc, mpsc};
+
+        use super::super::super::row_meta::{AgentRowMeta, Origin};
+        use super::super::super::sort::SortMode;
+        use super::super::App;
+        use crate::workflow::create::tests::TestMux;
+
+        let (tx, _rx) = mpsc::channel();
+        let mut app = App::new(Arc::new(TestMux::default()), false, tx).unwrap();
+        let mut a1 = agent(Some(AgentStatus::Working), None);
+        a1.pane_id = "%1".to_string();
+        let mut a2 = agent(Some(AgentStatus::Working), None);
+        a2.pane_id = "%2".to_string();
+        let mut a3 = agent(Some(AgentStatus::Working), None);
+        a3.pane_id = "%3".to_string();
+        app.agents = vec![a1, a2, a3];
+        app.row_meta.insert(
+            "%1".to_string(),
+            AgentRowMeta {
+                origin: Origin::Manual,
+                role: None,
+                model: None,
+                effort: None,
+                is_orchestrator: false,
+            },
+        );
+        app.row_meta.insert(
+            "%2".to_string(),
+            AgentRowMeta {
+                origin: Origin::Foreman {
+                    repo: Some("beta".to_string()),
+                },
+                role: Some("reviewer".to_string()),
+                model: Some("sonnet".to_string()),
+                effort: None,
+                is_orchestrator: false,
+            },
+        );
+        app.row_meta.insert(
+            "%3".to_string(),
+            AgentRowMeta {
+                origin: Origin::Foreman {
+                    repo: Some("alpha".to_string()),
+                },
+                role: Some("developer".to_string()),
+                model: Some("gemini-helium-medium".to_string()),
+                effort: None,
+                is_orchestrator: false,
+            },
+        );
+
+        app.sort_mode = SortMode::Origin;
+        app.sort_agents();
+        let ids: Vec<&str> = app.agents.iter().map(|a| a.pane_id.as_str()).collect();
+        assert_eq!(ids, vec!["%3", "%2", "%1"]);
+
+        app.sort_mode = SortMode::Role;
+        app.sort_agents();
+        let ids: Vec<&str> = app.agents.iter().map(|a| a.pane_id.as_str()).collect();
+        assert_eq!(ids, vec!["%3", "%2", "%1"]);
+
+        app.sort_mode = SortMode::Model;
+        app.sort_agents();
+        let ids: Vec<&str> = app.agents.iter().map(|a| a.pane_id.as_str()).collect();
+        assert_eq!(ids, vec!["%3", "%2", "%1"]);
     }
 }

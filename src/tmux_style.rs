@@ -1,19 +1,11 @@
-//! Tmux style code parsing for ratatui rendering.
-
 use ratatui::style::{Color, Modifier, Style};
 
-/// Parse a string containing tmux style codes (`#[fg=#a6e3a1]`, `#[default]`, etc.)
-/// into styled spans for ratatui rendering.
-///
-/// When the input contains no `#[` sequences, the entire string is returned as a
-/// single span with `base_style`. Unclosed `#[` sequences are rendered literally.
 pub fn parse_tmux_styles(input: &str, base_style: Style) -> Vec<(String, Style)> {
     let mut spans = Vec::new();
     let mut current_style = base_style;
     let mut remaining = input;
 
     while let Some(start) = remaining.find("#[") {
-        // Emit text before the `#[`
         if start > 0 {
             spans.push((remaining[..start].to_string(), current_style));
         }
@@ -24,7 +16,6 @@ pub fn parse_tmux_styles(input: &str, base_style: Style) -> Vec<(String, Style)>
             current_style = apply_tmux_directives(current_style, style_str, base_style);
             remaining = &remaining[end + 1..];
         } else {
-            // Unclosed `#[` - render the rest literally
             spans.push(("#[".to_string(), current_style));
             break;
         }
@@ -37,10 +28,6 @@ pub fn parse_tmux_styles(input: &str, base_style: Style) -> Vec<(String, Style)>
     spans
 }
 
-/// Remove tmux style directives while preserving their visible text.
-///
-/// Backends without tmux-style rendering use this to avoid displaying raw
-/// directives such as `#[fg=green]` in titles.
 pub fn strip_tmux_styles(input: &str) -> String {
     parse_tmux_styles(input, Style::default())
         .into_iter()
@@ -48,7 +35,6 @@ pub fn strip_tmux_styles(input: &str) -> String {
         .collect()
 }
 
-/// Apply comma-separated tmux style directives (e.g. `fg=#a6e3a1,bold`) to a style.
 pub fn apply_tmux_directives(mut current: Style, style_str: &str, base: Style) -> Style {
     for part in style_str.split(',') {
         let part = part.trim();
@@ -91,15 +77,11 @@ pub fn apply_tmux_directives(mut current: Style, style_str: &str, base: Style) -
         } else if part.eq_ignore_ascii_case("nostrikethrough") {
             current = current.remove_modifier(Modifier::CROSSED_OUT);
         }
-        // Other unknown directives are silently ignored
     }
     current
 }
 
-/// Parse a tmux color value into a ratatui Color.
-/// Supports `#RRGGBB` hex, `colour0`-`colour255`/`color0`-`color255`, and named colors.
 fn parse_tmux_color(s: &str) -> Option<Color> {
-    // Hex: #RRGGBB
     if let Some(hex) = s.strip_prefix('#') {
         if hex.len() == 6 && hex.is_ascii() {
             let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -110,7 +92,6 @@ fn parse_tmux_color(s: &str) -> Option<Color> {
         return None;
     }
 
-    // colour/color index: colour0-colour255
     let idx_str = s.strip_prefix("colour").or_else(|| s.strip_prefix("color"));
     if let Some(idx_str) = idx_str
         && let Ok(idx) = idx_str.parse::<u8>()
@@ -118,7 +99,6 @@ fn parse_tmux_color(s: &str) -> Option<Color> {
         return Some(Color::Indexed(idx));
     }
 
-    // Named colors
     match s.to_ascii_lowercase().as_str() {
         "black" => Some(Color::Black),
         "red" => Some(Color::Red),
@@ -247,9 +227,6 @@ mod tests {
 
     #[test]
     fn test_nodim_negates_intrinsic_dim() {
-        // The user style is built on top of `Style::default()`; a `nodim`
-        // directive must record DIM in the sub_modifier so that
-        // `base.patch(user)` strips DIM from the intrinsic style.
         let base = Style::default();
         let spans = parse_tmux_styles("#[fg=cyan,nodim]X", base);
         assert_eq!(spans.len(), 1);
@@ -257,8 +234,6 @@ mod tests {
         assert_eq!(user_style.fg, Some(Color::Cyan));
         assert!(user_style.sub_modifier.contains(Modifier::DIM));
 
-        // Simulate the render path: an intrinsic style with DIM patched by
-        // the user overlay should end up without DIM.
         let intrinsic = Style::default().add_modifier(Modifier::DIM);
         let patched = intrinsic.patch(user_style);
         assert!(!patched.add_modifier.contains(Modifier::DIM));

@@ -1,11 +1,3 @@
-//! `node watch`, `node send` and `node capture`: what the laptop needs to
-//! show and drive the agents of running executions.
-//!
-//! Agent state comes from the node's own store (`$root/state`, where the
-//! node-mode supervisor and the `isolation: none` wrapper write it),
-//! reconciled against the node tmux server. Node tmux status options are not
-//! used: the attach client keeps each session focused, which clears them.
-
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -24,24 +16,14 @@ use crate::multiplexer::{
 use crate::remote::protocol::{WorkspaceIdentity, code, session_name};
 use crate::state::{AgentStateCache, StateStore};
 
-/// How often a streaming watch looks at the node.
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
-/// How often a streaming watch proves it is alive when nothing changes.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
-/// Longest title or prompt passed on.
 const MAX_TEXT: usize = 300;
-/// Largest `send` payload.
 const MAX_SEND: usize = 1 << 20;
-/// Most lines `capture` returns.
 const MAX_CAPTURE_LINES: u16 = 10_000;
-/// How long an agent that has not reported yet gets to start before text
-/// is typed into it.
 const AGENT_STARTUP: Duration = Duration::from_secs(5);
-/// How often a streaming watch looks at a workspace's git status.
 const GIT_INTERVAL: Duration = Duration::from_secs(5);
 
-/// `watch`: one snapshot, or with `stream` NDJSON [`WatchFrame`]s until the
-/// laptop goes away.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WatchRequest {
     #[serde(default)]
@@ -51,18 +33,13 @@ pub struct WatchRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WatchFrame {
-    /// Sent first and whenever the snapshot changes.
     Snapshot(Snapshot),
-    /// Sent when nothing changed for [`HEARTBEAT_INTERVAL`].
     Heartbeat { now: u64 },
-    /// The node could not be observed; the last snapshot still stands.
     Error { message: String },
 }
 
-/// The agents of every execution on the node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
-    /// Node clock, seconds since the epoch.
     pub now: u64,
     pub workspaces: Vec<ObservedWorkspace>,
 }
@@ -72,28 +49,20 @@ pub struct ObservedWorkspace {
     pub ws_id: String,
     pub ex_id: String,
     pub panes: Vec<ObservedPane>,
-    /// Git status of the worktree. `ahead` counts the commits since the
-    /// workspace's base; `behind` and `base_branch` are the laptop's to fill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitStatus>,
-    /// Set while a workspace that a remote agent spawned runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sibling: Option<Sibling>,
-    /// Set when the execution ended without being stopped; `start-execution`
-    /// starts it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<EndReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<super::operation::Request>,
 }
 
-/// What the laptop needs to adopt a workspace a remote agent spawned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sibling {
     pub identity: WorkspaceIdentity,
-    /// Worktree path on the node.
     pub worktree: String,
-    /// Node binary that started the execution, under `bin/`.
     pub pin: String,
     #[serde(flatten)]
     pub origin: Origin,
@@ -101,18 +70,14 @@ pub struct Sibling {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedPane {
-    /// Index of the configured pane.
     pub index: usize,
-    /// Whether the pane's session exists.
     pub alive: bool,
-    /// The agent registered in the pane, if any.
     pub agent: Option<ObservedAgent>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedAgent {
     pub status: Option<AgentStatus>,
-    /// Node clock.
     pub status_ts: Option<u64>,
     pub title: Option<String>,
     pub agent_kind: Option<String>,
@@ -121,37 +86,25 @@ pub struct ObservedAgent {
     pub detail: Option<String>,
 }
 
-/// `send`: type `text` into an agent. Without `pane`, the only pane of the
-/// workspace that has an agent, else its agent pane while a container
-/// agent starts up and has not reported yet. An agent in `waiting` is
-/// refused: typed input would answer its dialog.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendRequest {
     pub ws_id: String,
     pub pane: Option<usize>,
     pub text: String,
-    /// Refuse an agent that has reported no status, whose turn could not
-    /// be told apart.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_status: bool,
 }
 
-/// Where the text went and the state of the agent there just before it,
-/// which later states of the turn it starts are newer than. Nodes before
-/// this answered `{}`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SendResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<AgentStatus>,
-    /// Node clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_ts: Option<u64>,
 }
 
-/// `capture`: the last `lines` of an agent pane, chosen as for `send`
-/// (an agent in `waiting` included).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureRequest {
     pub ws_id: String,
@@ -164,8 +117,6 @@ pub struct CaptureResponse {
     pub text: String,
 }
 
-/// Display text from the guest: control characters removed, length capped,
-/// and terminal queries that tmux mistook for a title dropped.
 pub fn clean_text(text: &str) -> Option<String> {
     let cleaned: String = text
         .chars()
@@ -176,8 +127,6 @@ pub fn clean_text(text: &str) -> Option<String> {
     (!cleaned.is_empty() && !is_graphics_query(cleaned)).then(|| cleaned.to_string())
 }
 
-/// Whether `title` is a kitty graphics protocol command (`G<key>=<value>,…;
-/// <payload>`), which tmux takes from an APC sequence as a pane title.
 fn is_graphics_query(title: &str) -> bool {
     let Some(rest) = title.strip_prefix('G') else {
         return false;
@@ -202,7 +151,6 @@ fn now() -> u64 {
         .unwrap_or_default()
 }
 
-/// Reads the node across polls, keeping state files cached.
 struct Observer {
     root: NodeRoot,
     socket: std::path::PathBuf,
@@ -211,9 +159,7 @@ struct Observer {
     store: StateStore,
     host: Option<String>,
     git_cache: GitStatusCache,
-    /// Last git status of each workspace and when it was read.
     git: HashMap<String, (Instant, Option<GitStatus>)>,
-    /// Kernel boot this process runs in.
     boot: Option<String>,
 }
 
@@ -233,8 +179,6 @@ impl Observer {
         })
     }
 
-    /// Live panes of the node tmux server; none when no server runs (tmux
-    /// exits with its last session).
     fn live_panes(&self) -> Result<HashMap<String, LivePaneInfo>> {
         match self.mux.get_all_live_pane_info() {
             Ok(panes) => Ok(panes),
@@ -246,8 +190,6 @@ impl Observer {
         }
     }
 
-    /// Agent state for `workspaces`, reconciled against the current live panes.
-    /// Targeted commands need this state, but not the worktrees' Git status.
     fn observe_workspaces(
         &mut self,
         live: &HashMap<String, LivePaneInfo>,
@@ -263,6 +205,7 @@ impl Observer {
                     &self.mux,
                     live,
                     boot_id.as_deref(),
+                    true,
                 )?
                 .0
         };
@@ -276,7 +219,6 @@ impl Observer {
         ))
     }
 
-    /// The node as of `live`, including each workspace's Git status.
     fn snapshot(&mut self, live: &HashMap<String, LivePaneInfo>) -> Result<Snapshot> {
         let mut workspaces: Vec<Workspace> = self
             .root
@@ -311,7 +253,6 @@ impl Observer {
     }
 }
 
-/// The git status of `workspace`'s worktree, measured against its base.
 fn git_status(workspace: &Workspace, cache: &mut GitStatusCache) -> Option<GitStatus> {
     let worktree = &workspace.worktree_path;
     if !worktree.join(".git").exists() {
@@ -327,12 +268,10 @@ fn git_status(workspace: &Workspace, cache: &mut GitStatusCache) -> Option<GitSt
     status.behind = 0;
     status.has_upstream = true;
     status.base_branch = String::new();
-    // Unchanged statuses must compare equal so the stream stays quiet.
     status.cached_at = None;
     Some(status)
 }
 
-/// Whether a tmux server listens on `socket`.
 fn server_running(socket: &Path) -> Result<bool> {
     if !socket.exists() {
         return Ok(false);
@@ -351,7 +290,6 @@ fn server_running(socket: &Path) -> Result<bool> {
     anyhow::bail!("tmux list-sessions failed: {}", stderr.trim())
 }
 
-/// The node's hostname, which tmux gives panes nothing titled.
 fn hostname() -> Option<String> {
     let mut buf = [0u8; 256];
     // SAFETY: the buffer outlives the call, which writes at most its length.
@@ -363,8 +301,6 @@ fn hostname() -> Option<String> {
     String::from_utf8(buf[..end].to_vec()).ok()
 }
 
-/// `host` is the title tmux gives untitled panes, which says nothing about
-/// the agent; `boot` is the current kernel boot.
 fn build_snapshot(
     now: u64,
     workspaces: &[Workspace],
@@ -394,9 +330,6 @@ fn build_snapshot(
                                 .as_deref()
                                 .and_then(clean_text)
                                 .filter(|title| Some(title.as_str()) != host),
-                            // With container isolation the pane runs the
-                            // supervisor, which names no agent. An execution
-                            // with no recorded kind has the agent as named.
                             agent_kind: agent
                                 .agent_kind
                                 .clone()
@@ -428,7 +361,6 @@ fn build_snapshot(
     Snapshot { now, workspaces }
 }
 
-/// The adoption details of a spawned workspace whose execution runs.
 fn sibling(ws: &Workspace) -> Option<Sibling> {
     let origin = ws.origin.as_ref()?;
     let execution = ws.execution.as_ref()?;
@@ -443,8 +375,6 @@ fn sibling(ws: &Workspace) -> Option<Sibling> {
     })
 }
 
-/// The pane of each node session. Each has one; the lowest id wins if a
-/// user split it.
 fn session_panes(live: &HashMap<String, LivePaneInfo>) -> HashMap<&str, &str> {
     let mut panes: HashMap<&str, &str> = HashMap::new();
     let mut ids: Vec<&String> = live.keys().collect();
@@ -461,16 +391,12 @@ fn pane_number(id: &str) -> u64 {
     id.trim_start_matches('%').parse().unwrap_or(u64::MAX)
 }
 
-/// `watch` without `stream`.
 pub fn snapshot(root: &NodeRoot) -> Result<Snapshot> {
     let mut observer = Observer::new(root)?;
     let live = observer.live_panes()?;
     observer.snapshot(&live)
 }
 
-/// `watch` with `stream`: NDJSON frames on stdout until it is closed. A
-/// failing poll repeats its error instead of heartbeats, and the next good
-/// one is sent in full.
 pub fn stream(root: &NodeRoot) -> Result<()> {
     let mut observer = Observer::new(root)?;
     let mut out = std::io::stdout().lock();
@@ -514,26 +440,15 @@ pub fn stream(root: &NodeRoot) -> Result<()> {
     }
 }
 
-/// The pane a request targets.
 struct Target {
     mux: TmuxBackend,
-    /// Index of the configured pane.
     index: usize,
-    /// Its tmux pane id.
     pane_id: String,
-    /// The agent registered in it; none when the agent has not reported
-    /// yet (see [`unregistered_agent_pane`]).
     agent: Option<ObservedAgent>,
-    /// For an agent that has not reported yet, when its container runtime
-    /// started (node clock).
     started: Option<u64>,
-    /// Handle of the workspace.
     handle: String,
 }
 
-/// The pane of `ws_id` a request targets: `pane`, else the only pane with
-/// an agent, else the agent pane of a container agent that has not
-/// reported yet.
 fn target(root: &NodeRoot, ws_id: &str, pane: Option<usize>) -> Result<Target> {
     validate_id(ws_id, 'w', "workspace id")?;
     let workspace = root.load(ws_id)?.ok_or_else(|| {
@@ -595,7 +510,6 @@ fn target(root: &NodeRoot, ws_id: &str, pane: Option<usize>) -> Result<Target> {
     })
 }
 
-/// The one pane of `observed` with an agent; more than one is ambiguous.
 fn only_agent_pane<'a>(
     observed: &'a ObservedWorkspace,
     handle: &str,
@@ -620,16 +534,6 @@ fn only_agent_pane<'a>(
     ))
 }
 
-/// The agent pane of a container workspace whose agent has not reported
-/// yet (Codex registers only at its first turn), with when its container
-/// runtime started: the configured agent pane, while the supervisor the
-/// node typed into it runs the runtime, which reads the pane's input. Text
-/// typed before the runtime runs would wait in the terminal for whoever
-/// reads next, which is the shell if the supervisor fails. The supervisor
-/// ends with its container, which hands the pane back to its shell, so a
-/// pane whose agent ended, or one that runs anything else, is never chosen.
-/// Without a container the agent is the pane's own program, which nothing
-/// but its hook tells apart from whatever runs after it.
 fn unregistered_agent_pane(
     root: &NodeRoot,
     workspace: &Workspace,
@@ -654,13 +558,10 @@ fn unregistered_agent_pane(
     if !runs_pin(command, pin) {
         return None;
     }
-    // A marker older than the session belongs to a pane of an earlier
-    // server that had the same id.
     let started = super::execution::AgentMarker::read(root, &id)?;
     (started >= session_created(socket, &id)?).then_some((index, id, started))
 }
 
-/// When the session of `pane_id` was created (node clock).
 fn session_created(socket: &Path, pane_id: &str) -> Option<u64> {
     let output = tmux(socket)
         .args(["display-message", "-p", "-t", pane_id, "#{session_created}"])
@@ -669,25 +570,17 @@ fn session_created(socket: &Path, pane_id: &str) -> Option<u64> {
     String::from_utf8_lossy(&output.stdout).trim().parse().ok()
 }
 
-/// Whether tmux's name for a pane's foreground program, `command`, is the
-/// node binary `pin`. Platforms that report the kernel's process name cut it
-/// to 15 bytes.
 fn runs_pin(command: &str, pin: &str) -> bool {
     const COMM_LEN: usize = 15;
     command == pin || (command.len() == COMM_LEN && pin.starts_with(command))
 }
 
-/// Whether a prompt typed now could leave a status change in the same
-/// second as `baseline`, the agent's state before it.
 fn same_second(baseline: &ObservedAgent, now: u64) -> bool {
     crate::state::sent::same_second(baseline.status, baseline.status_ts, now)
 }
 
-/// Refuse to type into an agent whose dialog the input would answer, or,
-/// with `require_status`, one that has reported no status.
 fn check_sendable(agent: Option<&ObservedAgent>, require_status: bool, handle: &str) -> Result<()> {
     let status = agent.and_then(|agent| agent.status);
-    // A `waiting` with a detail ended its turn on a question, not a dialog.
     if status == Some(AgentStatus::Waiting) && agent.is_some_and(|agent| agent.detail.is_none()) {
         return Err(refuse(
             code::AGENT_WAITING,
@@ -703,15 +596,6 @@ fn check_sendable(agent: Option<&ObservedAgent>, require_status: bool, handle: &
     Ok(())
 }
 
-/// Type the text into the agent and report the agent's state just before,
-/// which `wait` holds later states against. An agent in `waiting` is
-/// refused, before and after any delay. An agent that has not reported
-/// yet first gets [`AGENT_STARTUP`] from its start: text typed before it
-/// reads its terminal can land unsubmitted (Codex takes a fast burst ending
-/// in Enter for a paste). A `done` or `waiting` state from the current
-/// second is left behind first, so every status the prompt causes carries
-/// a later timestamp; a state that stays in the current second is not
-/// reported.
 pub fn send(root: &NodeRoot, request: SendRequest) -> Result<SendResponse> {
     if request.text.len() > MAX_SEND {
         return Err(refuse(code::BAD_REQUEST, "text is too long"));
@@ -761,9 +645,6 @@ pub fn send(root: &NodeRoot, request: SendRequest) -> Result<SendResponse> {
     })
 }
 
-/// The kind of agent a prompt goes to: the observed one, else the
-/// configured agent, resolved through the workspace's frozen config so an
-/// alias names its type.
 fn send_kind(root: &NodeRoot, ws_id: &str, observed: Option<String>) -> Option<String> {
     crate::frozen_config::load(&root.config_path(ws_id))
         .ok()
@@ -964,11 +845,9 @@ mod tests {
         let session = HashMap::from([("%3".to_string(), live("x0123456789ab-0"))]);
         assert_eq!(ended(&ws, &session), None);
 
-        // The same boot: the session died for another reason.
         ws.execution.as_mut().unwrap().boot_id = Some("boot-2".into());
         assert_eq!(ended(&ws, &none), None);
 
-        // A resume that failed before its agents started.
         let execution = ws.execution.as_mut().unwrap();
         execution.continues = true;
         execution.state = ExecutionState::Starting;
@@ -979,7 +858,6 @@ mod tests {
 
     #[test]
     fn send_responses_parse_across_versions() {
-        // A node from before the turn baseline.
         let old: SendResponse = serde_json::from_str("{}").unwrap();
         assert_eq!((old.pane, old.status, old.status_ts), (None, None, None));
         let new = SendResponse {

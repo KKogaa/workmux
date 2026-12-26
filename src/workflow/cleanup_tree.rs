@@ -1,5 +1,3 @@
-//! Descriptor-relative recursive deletion that continues after individual failures.
-
 use std::ffi::{CStr, OsStr};
 use std::fs::File;
 use std::io;
@@ -21,8 +19,6 @@ fn directory_flags() -> OFlag {
     OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC
 }
 
-/// Open and validate the quarantine root before touching its contents. All child
-/// traversal and deletion is relative to held descriptors, never joined paths.
 pub(super) fn remove(path: &Path, expected: DirectoryIdentity) -> io::Result<()> {
     let parent_path = path
         .parent()
@@ -59,8 +55,6 @@ fn clear_directory(directory: &File, path: &Path, depth: usize, failures: &mut F
         );
         return;
     }
-    // A separate stream descriptor avoids borrowing the traversal handle while
-    // readdir advances. Dot entries must never participate in deletion.
     let entries = match Dir::openat(directory, c".", directory_flags(), Mode::empty()) {
         Ok(entries) => entries,
         Err(error) => {
@@ -80,7 +74,6 @@ fn clear_directory(directory: &File, path: &Path, depth: usize, failures: &mut F
         if name == c"." || name == c".." {
             continue;
         }
-        // Joined paths are diagnostic labels only, never filesystem operands.
         let child_path = path.join(OsStr::from_bytes(name.to_bytes()));
         remove_entry(directory, name, &child_path, depth + 1, failures);
     }
@@ -97,7 +90,6 @@ fn remove_entry(parent: &File, name: &CStr, path: &Path, depth: usize, failures:
             );
         }
         Err(Errno::ENOTDIR | Errno::ELOOP) => {
-            // unlinkat without RemoveDir removes the entry itself, not its target.
             failures.record(
                 path,
                 unlinkat(parent, name, UnlinkatFlags::NoRemoveDir).map_err(Into::into),
@@ -120,8 +112,6 @@ fn unlink_directory(parent: &File, name: &OsStr, directory: &File) -> io::Result
     unlinkat(parent, name, UnlinkatFlags::RemoveDir).map_err(Into::into)
 }
 
-/// Keep diagnostics bounded while remembering whether any non-transient error
-/// occurred. Ancestor ENOTEMPTY errors must not hide a child's permanent error.
 #[derive(Default)]
 struct Failures {
     count: usize,
@@ -169,8 +159,6 @@ impl Failures {
     }
 }
 
-/// Coordinate late file creation after enumeration and before the real rmdir.
-/// Thread-local guards keep parallel tests isolated and restore hooks on panic.
 #[cfg(test)]
 pub(super) mod before_rmdir {
     use std::cell::RefCell;

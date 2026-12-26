@@ -1,0 +1,38 @@
+# Event Bus Consumers and Intentional Remaining Timers
+
+When the sidebar daemon event broker (`workmux-events-<16hex>.sock`) is running and healthy, `dashboard`, `foreman`, `wait`, `send --wait`, and `workmux web` react to broker events instead of running hot polling loops.
+
+## Where the sockets live
+
+The broker socket, the sidebar socket and the sidebar session state live in `/tmp/workmux-<uid>-<16hex>/`, where `<16hex>` is a hash of workmux's state directory (`$XDG_STATE_HOME/workmux`, by default `~/.local/state/workmux`). `TMPDIR` has no effect, so a publisher started with its own `TMPDIR` still reaches the broker. The directory is `0700`, the sockets are `0600`, and the path stays well under the Unix socket limit however long the state directory is. The `<16hex>` in a socket name is a hash of the multiplexer instance, so one tmux server never uses another's broker. `workmux daemon status` prints the broker socket path.
+
+Each consumer keeps an automatic fallback when the broker is unavailable, disconnects, or returns `ResyncRequired`.
+
+## Event-driven consumers
+
+| Consumer | Files | Subscribed topics | When broker is healthy | Fallback when broker is down |
+| --- | --- | --- | --- | --- |
+| `dashboard` | `src/command/dashboard/mod.rs`, `src/command/dashboard/events.rs` | `agent-status`, `pane-lifecycle`, `git-pr`, `foreman` | Targeted refresh via `AppEvent` `mpsc` channel | `refresh_interval` (`2s`) |
+| `foreman` | `src/command/foreman.rs` | `agent-status`, `pane-lifecycle`, `foreman`, `git-pr` | `EventWaiter` blocks on `recv_timeout` up to `next_due` | Sleeps `cycle.poll` |
+| `wait` | `src/command/wait.rs` | `agent-status`, `pane-lifecycle` | `wait_for_wakeup` blocks on `recv_timeout` | Sleeps `POLL_INTERVAL` (`2s`) |
+| `send --wait` | `src/command/send.rs` | `agent-status`, `pane-lifecycle` | Reuses `wait::wait_for_wakeup` | Sleeps up to `POLL_INTERVAL` (`250ms`) |
+| `web` | `src/web/server.rs`, `src/web/assets/app.js` | `agent-status`, `pane-lifecycle`, `foreman`, `git-pr` | `GET /api/events` SSE stream drives coalesced targeted fetches in `app.js` | `setTimeout(poll, ...)` (`LIST_MS` `2s`, `DETAIL_MS` `1.5s`, `HIDDEN_MS` `10s`) with SSE reconnect backoff (`1s` -> `30s`) |
+
+## Intentional remaining timers
+
+These timers stay by design even when the broker is healthy:
+
+| Timer | Location | Interval | Reason |
+| --- | --- | --- | --- |
+| Dashboard preview capture | `src/command/dashboard/mod.rs` | `500ms` normal / `100ms` input mode | tmux pane terminal capture has no push event source. |
+| Dashboard spinner tick | `src/command/dashboard/mod.rs` | `250ms` | UI animation frame advance only (no I/O). |
+| Dashboard safety-net reconcile | `src/command/dashboard/events.rs` | `30s` | Slow reconciliation in case an event or external change was missed. |
+| Dashboard GitHub status fetch | `src/command/dashboard/app/background.rs` | `120s`, or `30s` while checks are pending | One batched request for all repositories. GitHub has no push event source, and `git-pr` events don't shorten the interval. A rate limit pauses requests for `1m`, doubling up to `15m`. |
+| Dashboard reconnect sleep slice | `src/command/dashboard/events.rs` | `50ms` (only while disconnected) | Keeps shutdown responsive during reconnect backoff. |
+| Dashboard usage probe wait | `src/command/dashboard/app/usage.rs` | `10ms` | Bounded subprocess exit wait inside a one-shot CLI usage probe. |
+| Foreman handover check | `src/command/foreman.rs` (`wait_for_loop`) | Bounded (`timeout / HANDOVER_POLLS`) | One-shot stop/handover check, not a serve loop. |
+| Remote `wait` polling | `src/command/wait.rs` | `2s` | Remote SSH nodes do not expose a local event broker socket. |
+| Web detail pane output | `src/web/assets/app.js` (`DETAIL_MS`) | `1.5s` | Terminal output capture has no push event source; status/lifecycle events still trigger immediate detail refreshes. |
+| Web safety-net reconcile | `src/web/assets/app.js` (`RECONCILE_MS`) | `30s` | Slow reconciliation while SSE is connected (also used while the tab is hidden). |
+| Web post-input refresh | `src/web/assets/app.js` (`refreshSoon`) | `refresh_after_ms` (`300ms` default) | One-shot refresh after sending prompt text or a keystroke. |
+| Web SSE heartbeat | `src/web/server.rs` (`sse_heartbeat`) | `15s` default | Periodic `: keepalive` SSE comment to keep connections alive and detect dead clients via write timeout. |

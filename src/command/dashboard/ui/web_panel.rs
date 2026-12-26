@@ -1,5 +1,3 @@
-//! Rendering of the web panel popup.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -31,7 +29,6 @@ fn render(f: &mut Frame, modal: &WebPanelModal, palette: &ThemePalette) {
     render_popup(f, centered_rect(area, width, height), popup);
 }
 
-/// How many rows the lines take, wrapped, in a popup this wide.
 fn rows(lines: &[Line], width: u16) -> usize {
     let inner = usize::from(width.saturating_sub(2)).max(1);
     lines
@@ -62,8 +59,6 @@ fn lines(modal: &WebPanelModal, palette: &ThemePalette, area: Rect) -> Vec<Line<
             if let Some(notice) = &server.notice {
                 lines.push(Line::styled(notice.clone(), dimmed));
             }
-            // A clipped code cannot be scanned, so it is shown whole or not
-            // at all. The rest of the popup takes the other five rows.
             let code = crate::web::render_qr(&server.pairing_url())
                 .ok()
                 .filter(|code| {
@@ -74,7 +69,6 @@ fn lines(modal: &WebPanelModal, palette: &ThemePalette, area: Rect) -> Vec<Line<
                 });
             match code {
                 Some(code) => {
-                    // Black on white in every theme, so a phone can read it.
                     let ink = Style::default().fg(Color::White).bg(Color::Black);
                     lines.extend(
                         code.lines()

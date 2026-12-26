@@ -1,11 +1,9 @@
-//! Bundled skill installation.
-//!
-//! Embeds all workmux SKILL.md files at compile time and writes them
-//! to the appropriate platform-specific skills directories.
-
 use anyhow::{Context, Result};
 use console::style;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use similar::{ChangeTag, TextDiff};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -45,14 +43,10 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
     },
 ];
 
-/// The instructions of bundled skill `name`, as an agent invoking it with
-/// `args` would read them: without frontmatter, `$ARGUMENTS` replaced.
-///
-/// A customized installed copy takes precedence over the bundled version:
-/// the first copy in an agent's skills directory whose content differs.
 pub fn instructions(name: &str, args: &str) -> Result<String> {
     let installed: Vec<PathBuf> = [
         Agent::Claude,
+        Agent::Codex,
         Agent::Pi,
         Agent::Omp,
         Agent::OpenCode,
@@ -85,7 +79,6 @@ fn instructions_from(name: &str, args: &str, installed: &[PathBuf]) -> Result<St
     Ok(body.replace("$ARGUMENTS", args.trim()))
 }
 
-/// `content` after its leading YAML frontmatter block, if it has one.
 fn strip_frontmatter(content: &str) -> &str {
     let Some(rest) = content.strip_prefix("---\n") else {
         return content;
@@ -96,8 +89,6 @@ fn strip_frontmatter(content: &str) -> &str {
     }
 }
 
-/// Return the skills base directory for a given agent.
-/// Returns None if the agent doesn't support skills.
 pub fn skills_dir(agent: Agent) -> Option<PathBuf> {
     let home = home::home_dir()?;
     skills_dir_with_env(agent, &home, |key| std::env::var_os(key))
@@ -131,13 +122,22 @@ fn skills_dir_with_env(
         Agent::Omp => {
             Some(crate::agent_setup::omp::omp_agent_dir_with_env(home, get_env).join("skills"))
         }
-        Agent::Antigravity | Agent::Codex | Agent::Copilot | Agent::Gemini => None,
+        // These four all read ~/.agents/skills, so one shared copy avoids duplicates.
+        Agent::Antigravity | Agent::Codex => Some(home.join(".agents/skills")),
+        // A relocated COPILOT_HOME stops Copilot from reading ~/.agents/skills.
+        Agent::Copilot => Some(match get_env("COPILOT_HOME") {
+            Some(base) => PathBuf::from(base).join("skills"),
+            None => home.join(".agents/skills"),
+        }),
+        Agent::Gemini => {
+            let base = get_env("GEMINI_CLI_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.to_path_buf());
+            Some(base.join(".agents/skills"))
+        }
     }
 }
 
-/// Return the directory where bundled skills are also installed as commands,
-/// for agents that invoke a command by name but have no prompt syntax for
-/// skills.
 pub fn commands_dir(agent: Agent) -> Option<PathBuf> {
     let home = home::home_dir()?;
     commands_dir_in(agent, &home)
@@ -150,12 +150,9 @@ fn commands_dir_in(agent: Agent, home: &Path) -> Option<PathBuf> {
     }
 }
 
-/// How a bundled skill is laid out in an install directory.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Layout {
-    /// `<name>/SKILL.md`.
     SkillDir,
-    /// `<name>.md`: a command whose template is the skill.
     CommandFile,
 }
 
@@ -167,7 +164,6 @@ impl Layout {
         }
     }
 
-    /// The file of skill `name`, relative to the install directory.
     fn file(self, name: &str) -> PathBuf {
         match self {
             Layout::SkillDir => Path::new(name).join("SKILL.md"),
@@ -176,14 +172,12 @@ impl Layout {
     }
 }
 
-/// The directories the given agent's bundled skills install to.
 fn install_dirs(agent: Agent) -> Vec<(Layout, PathBuf)> {
     let skills = skills_dir(agent).map(|dir| (Layout::SkillDir, dir));
     let commands = commands_dir(agent).map(|dir| (Layout::CommandFile, dir));
     skills.into_iter().chain(commands).collect()
 }
 
-/// Check if any bundled skills are missing for the given agent.
 pub fn needs_install(agent: Agent) -> bool {
     install_dirs(agent).iter().any(|(layout, base_dir)| {
         BUNDLED_SKILLS
@@ -192,71 +186,162 @@ pub fn needs_install(agent: Agent) -> bool {
     })
 }
 
-enum InstallOutcome {
-    Installed,
-    AlreadyUpToDate,
-    Updated,
-    Skipped,
-}
+#[derive(Default, Serialize, Deserialize)]
+struct Record(BTreeMap<PathBuf, String>);
 
-/// Install all bundled skills to the given agent's skills directory, and
-/// as commands to its [`commands_dir`].
-pub fn install_skills(agent: Agent) -> Result<String> {
-    let dirs = install_dirs(agent);
-    if dirs.is_empty() {
-        return Ok(format!("{} does not support skills", agent.name()));
+impl Record {
+    fn path() -> Result<PathBuf> {
+        Ok(crate::state::store::get_state_dir()?.join("skills.json"))
     }
-    let summaries = dirs
-        .iter()
-        .map(|(layout, base_dir)| install_at(*layout, base_dir, agent.name()))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(summaries.join("\n  "))
+
+    fn load_or_empty(path: &Path) -> Self {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|content| serde_json::from_str(&content).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self) -> Result<()> {
+        let path = Self::path()?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).context("Failed to create state directory")?;
+        }
+        fs::write(&path, serde_json::to_string_pretty(self)? + "\n")
+            .with_context(|| format!("Failed to write {}", path.display()))
+    }
+
+    fn hash(content: impl AsRef<[u8]>) -> String {
+        format!("{:x}", Sha256::digest(content))
+    }
+
+    fn matches(&self, path: &Path, content: &[u8]) -> bool {
+        self.0.get(path) == Some(&Self::hash(content))
+    }
+
+    fn insert(&mut self, path: &Path, content: &str) {
+        self.0.insert(path.to_path_buf(), Self::hash(content));
+    }
 }
 
-fn install_at(layout: Layout, base_dir: &Path, agent_name: &str) -> Result<String> {
+const SHIPPED_BEFORE_RECORD: &str = include_str!("../skills/shipped-before-record.sha256");
+
+fn shipped_before_record(skill: &str, content: &[u8]) -> bool {
+    let line = format!("{}  {skill}", Record::hash(content));
+    SHIPPED_BEFORE_RECORD.lines().any(|shipped| shipped == line)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum OnEdited {
+    Ask,
+    Keep,
+}
+
+struct Target {
+    layout: Layout,
+    dir: PathBuf,
+    agents: Vec<&'static str>,
+}
+
+fn targets(dirs: impl IntoIterator<Item = (Agent, Layout, PathBuf)>) -> Vec<Target> {
+    let mut targets: Vec<Target> = Vec::new();
+    for (agent, layout, dir) in dirs {
+        match targets
+            .iter_mut()
+            .find(|t| t.layout == layout && t.dir == dir)
+        {
+            Some(target) => target.agents.push(agent.name()),
+            None => targets.push(Target {
+                layout,
+                dir,
+                agents: vec![agent.name()],
+            }),
+        }
+    }
+    targets
+}
+
+pub fn install_skills(agents: &[Agent], on_edited: OnEdited) -> Result<()> {
+    let mut record = Record::load_or_empty(&Record::path()?);
+    let dirs = agents.iter().flat_map(|agent| {
+        install_dirs(*agent)
+            .into_iter()
+            .map(|(layout, dir)| (*agent, layout, dir))
+    });
+    let mut any_failed = false;
+    for target in targets(dirs) {
+        let names = target.agents.join(", ");
+        match install_at(target.layout, &target.dir, &names, &mut record, on_edited) {
+            Ok(summary) => println!("  {summary}"),
+            Err(e) => {
+                println!("  {} {}: {e:#}", style("✗").red(), names);
+                any_failed = true;
+            }
+        }
+    }
+    record.save()?;
+    if any_failed {
+        anyhow::bail!("Some skill installations failed");
+    }
+    Ok(())
+}
+
+fn install_at(
+    layout: Layout,
+    base_dir: &Path,
+    agent_names: &str,
+    record: &mut Record,
+    on_edited: OnEdited,
+) -> Result<String> {
     let mut installed = 0u32;
     let mut up_to_date = 0u32;
     let mut updated = 0u32;
-    let mut skipped = 0u32;
+    let mut skipped = Vec::new();
 
     for skill in BUNDLED_SKILLS {
         let file = layout.file(skill.name);
         let label = file.display().to_string();
         let path = base_dir.join(&file);
 
-        let outcome = if path.exists() {
-            let existing = fs::read_to_string(&path)
-                .with_context(|| format!("Failed to read {}", path.display()))?;
+        // Writing through a dangling link would create a file outside the skills directory.
+        if path.is_symlink() && !path.exists() {
+            skipped.push(label);
+            continue;
+        }
 
-            if existing == skill.content {
-                InstallOutcome::AlreadyUpToDate
-            } else {
-                print_skill_diff(&label, &existing, skill.content);
-                if confirm_overwrite(&label)? {
-                    fs::write(&path, skill.content)
-                        .with_context(|| format!("Failed to write {}", path.display()))?;
-                    println!("  {} updated {}", style("✓").green(), label);
-                    InstallOutcome::Updated
-                } else {
-                    InstallOutcome::Skipped
-                }
+        let existing = match path.exists() {
+            true => Some(
+                fs::read(&path).with_context(|| format!("Failed to read {}", path.display()))?,
+            ),
+            false => None,
+        };
+        let bundled = skill.content.as_bytes();
+
+        match &existing {
+            Some(content) if content == bundled => up_to_date += 1,
+            Some(content)
+                if record.matches(&path, content) || shipped_before_record(skill.name, content) =>
+            {
+                updated += 1
             }
-        } else {
+            Some(content) => {
+                let old = String::from_utf8_lossy(content);
+                if !replace_edited(&label, &old, skill.content, on_edited)? {
+                    skipped.push(label);
+                    continue;
+                }
+                updated += 1;
+            }
+            None => installed += 1,
+        }
+
+        if existing.as_deref() != Some(bundled) {
             let dir = path.parent().unwrap_or(base_dir);
             fs::create_dir_all(dir)
                 .with_context(|| format!("Failed to create {}", dir.display()))?;
             fs::write(&path, skill.content)
                 .with_context(|| format!("Failed to write {}", path.display()))?;
-            println!("  {} installed {}", style("✓").green(), label);
-            InstallOutcome::Installed
-        };
-
-        match outcome {
-            InstallOutcome::Installed => installed += 1,
-            InstallOutcome::AlreadyUpToDate => up_to_date += 1,
-            InstallOutcome::Updated => updated += 1,
-            InstallOutcome::Skipped => skipped += 1,
         }
+        record.insert(&path, skill.content);
     }
 
     let mut parts = Vec::new();
@@ -269,17 +354,29 @@ fn install_at(layout: Layout, base_dir: &Path, agent_name: &str) -> Result<Strin
     if up_to_date > 0 {
         parts.push(format!("{up_to_date} up to date"));
     }
-    if skipped > 0 {
-        parts.push(format!("{skipped} skipped"));
+    if !skipped.is_empty() {
+        parts.push(format!(
+            "{} skipped (edited or not installed by workmux: {})",
+            skipped.len(),
+            skipped.join(", ")
+        ));
     }
 
     Ok(format!(
         "{} for {} ({}): {}",
         layout.noun(),
-        agent_name,
+        agent_names,
         base_dir.display(),
         parts.join(", ")
     ))
+}
+
+fn replace_edited(label: &str, old: &str, new: &str, on_edited: OnEdited) -> Result<bool> {
+    if on_edited == OnEdited::Keep {
+        return Ok(false);
+    }
+    print_skill_diff(label, old, new);
+    confirm_overwrite(label)
 }
 
 fn print_skill_diff(label: &str, old: &str, new: &str) {
@@ -316,23 +413,23 @@ fn print_skill_diff(label: &str, old: &str, new: &str) {
     println!();
 }
 
-/// Remove bundled skills for the given agent.
-///
-/// Only removes skills whose contents match the bundled version exactly.
-/// Modified skills are left in place.
 pub fn remove_skills(agent: Agent) -> Result<String> {
-    let dirs = install_dirs(agent);
-    if dirs.is_empty() {
-        return Ok(format!("{} does not support skills", agent.name()));
-    }
-    let summaries = dirs
+    let mut record = Record::load_or_empty(&Record::path()?);
+    let summaries = install_dirs(agent)
         .into_iter()
-        .map(|(layout, base_dir)| remove_at(layout, base_dir, agent.name()))
+        .map(|(layout, base_dir)| remove_at(layout, base_dir, agent.name(), &record))
         .collect::<Result<Vec<_>>>()?;
+    record.0.retain(|path, _| path.exists());
+    record.save()?;
     Ok(summaries.join("\n  "))
 }
 
-fn remove_at(layout: Layout, base_dir: PathBuf, agent_name: &str) -> Result<String> {
+fn remove_at(
+    layout: Layout,
+    base_dir: PathBuf,
+    agent_name: &str,
+    record: &Record,
+) -> Result<String> {
     if !base_dir.exists() {
         return Ok(format!(
             "No {} directory found at {}",
@@ -349,26 +446,26 @@ fn remove_at(layout: Layout, base_dir: PathBuf, agent_name: &str) -> Result<Stri
         if !path.exists() {
             continue;
         }
-        match fs::read_to_string(&path) {
-            Ok(content) if content == skill.content => {
-                match layout {
-                    Layout::SkillDir => fs::remove_dir_all(path.parent().unwrap())?,
-                    Layout::CommandFile => fs::remove_file(&path)?,
+        match fs::read(&path) {
+            Ok(content)
+                if content == skill.content.as_bytes()
+                    || record.matches(&path, &content)
+                    || shipped_before_record(skill.name, &content) =>
+            {
+                fs::remove_file(&path)?;
+                if let (Layout::SkillDir, Some(dir)) = (layout, path.parent()) {
+                    remove_dir_if_empty(dir);
                 }
                 removed += 1;
             }
             Ok(_) => {
-                // User-modified skill, leave it
                 skipped += 1;
             }
             Err(_) => continue,
         }
     }
 
-    // Remove the base dir if empty
-    if base_dir.read_dir().is_ok_and(|mut it| it.next().is_none()) {
-        let _ = fs::remove_dir(&base_dir);
-    }
+    remove_dir_if_empty(&base_dir);
 
     let mut parts = Vec::new();
     if removed > 0 {
@@ -388,6 +485,11 @@ fn remove_at(layout: Layout, base_dir: PathBuf, agent_name: &str) -> Result<Stri
         base_dir.display(),
         parts.join(", ")
     ))
+}
+
+fn remove_dir_if_empty(dir: &Path) {
+    // remove_dir refuses a directory with entries, which keeps the user's files.
+    let _ = fs::remove_dir(dir);
 }
 
 fn confirm_overwrite(label: &str) -> Result<bool> {
@@ -439,10 +541,6 @@ mod tests {
 
     #[test]
     fn test_skills_dir_claude() {
-        // Without CLAUDE_CONFIG_DIR, this resolves to $HOME/.claude/skills.
-        // With it set, the env var should win. We can't safely mutate process
-        // env in parallel tests, so just exercise the unset-or-set branch
-        // generically and assert the trailing component.
         let dir = skills_dir(Agent::Claude);
         assert!(dir.is_some());
         let path = dir.unwrap();
@@ -512,13 +610,149 @@ mod tests {
     }
 
     #[test]
-    fn test_skills_dir_codex_none() {
-        assert!(skills_dir(Agent::Codex).is_none());
+    fn test_skills_dir_shared_by_agents_dir_readers() {
+        for agent in [
+            Agent::Antigravity,
+            Agent::Codex,
+            Agent::Copilot,
+            Agent::Gemini,
+        ] {
+            let dir = skills_dir_with_env(agent, Path::new("/home/test"), |_| None).unwrap();
+
+            assert_eq!(dir, PathBuf::from("/home/test/.agents/skills"));
+        }
     }
 
     #[test]
-    fn test_skills_dir_copilot_none() {
-        assert!(skills_dir(Agent::Copilot).is_none());
+    fn test_skills_dir_copilot_and_gemini_respect_home_overrides() {
+        let home = Path::new("/home/test");
+        let env = |key: &str| match key {
+            "COPILOT_HOME" => Some(OsString::from("/tmp/copilot")),
+            "GEMINI_CLI_HOME" => Some(OsString::from("/tmp/gemini")),
+            _ => None,
+        };
+
+        assert_eq!(
+            skills_dir_with_env(Agent::Copilot, home, env),
+            Some(PathBuf::from("/tmp/copilot/skills"))
+        );
+        assert_eq!(
+            skills_dir_with_env(Agent::Gemini, home, env),
+            Some(PathBuf::from("/tmp/gemini/.agents/skills"))
+        );
+    }
+
+    #[test]
+    fn test_targets_group_agents_sharing_a_directory() {
+        let dir = PathBuf::from("/home/test/.agents/skills");
+        let targets = targets([
+            (Agent::Codex, Layout::SkillDir, dir.clone()),
+            (Agent::Gemini, Layout::SkillDir, dir),
+        ]);
+
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].agents, ["Codex", "Gemini CLI"]);
+    }
+
+    fn install_keeping_edits(base: &Path, record: &mut Record) -> String {
+        install_at(Layout::SkillDir, base, "Codex", record, OnEdited::Keep).unwrap()
+    }
+
+    #[test]
+    fn test_install_updates_unedited_files_and_keeps_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("skills");
+        let merge = base.join("merge/SKILL.md");
+        let rebase = base.join("rebase/SKILL.md");
+        let foreign = base.join("worktree/SKILL.md");
+        fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+        fs::write(&foreign, "someone else's").unwrap();
+        let mut record = Record::default();
+
+        let first = install_keeping_edits(&base, &mut record);
+        assert!(first.contains("5 installed"), "{first}");
+        fs::write(&merge, "old bundled version").unwrap();
+        record.insert(&merge, "old bundled version");
+        fs::write(&rebase, "my edit").unwrap();
+
+        let second = install_keeping_edits(&base, &mut record);
+        assert!(second.contains("1 updated"), "{second}");
+        assert!(second.contains("3 up to date"), "{second}");
+        assert!(second.contains("2 skipped"), "{second}");
+        assert_eq!(
+            fs::read_to_string(&merge).unwrap(),
+            BUNDLED_SKILLS[0].content
+        );
+        assert_eq!(fs::read_to_string(&rebase).unwrap(), "my edit");
+        assert_eq!(fs::read_to_string(&foreign).unwrap(), "someone else's");
+    }
+
+    #[test]
+    fn test_updates_copy_shipped_before_the_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let merge = tmp.path().join("merge/SKILL.md");
+        fs::create_dir_all(merge.parent().unwrap()).unwrap();
+        fs::write(&merge, include_str!("testdata/shipped-merge-skill.md")).unwrap();
+
+        let result = install_keeping_edits(tmp.path(), &mut Record::default());
+
+        assert!(result.contains("1 updated"), "{result}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_skips_non_utf8_file_and_dangling_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("skills");
+        let outside = tmp.path().join("outside.md");
+        let merge = base.join("merge/SKILL.md");
+        let rebase = base.join("rebase/SKILL.md");
+        fs::create_dir_all(merge.parent().unwrap()).unwrap();
+        fs::create_dir_all(rebase.parent().unwrap()).unwrap();
+        fs::write(&merge, [0xff, 0xfe]).unwrap();
+        std::os::unix::fs::symlink(&outside, &rebase).unwrap();
+
+        let result = install_keeping_edits(&base, &mut Record::default());
+
+        assert!(result.contains("4 installed"), "{result}");
+        assert!(result.contains("2 skipped"), "{result}");
+        assert!(!outside.exists());
+    }
+
+    #[test]
+    fn test_corrupt_record_keeps_existing_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let record_path = tmp.path().join("skills.json");
+        let base = tmp.path().join("skills");
+        let merge = base.join("merge/SKILL.md");
+        fs::create_dir_all(merge.parent().unwrap()).unwrap();
+        fs::write(&merge, "my edit").unwrap();
+        fs::write(&record_path, "{not json").unwrap();
+
+        let mut record = Record::load_or_empty(&record_path);
+        let result = install_keeping_edits(&base, &mut record);
+
+        assert!(result.contains("1 skipped"), "{result}");
+        assert_eq!(fs::read_to_string(&merge).unwrap(), "my edit");
+    }
+
+    #[test]
+    fn test_remove_takes_outdated_copies_but_leaves_user_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("skills");
+        let merge = base.join("merge/SKILL.md");
+        let notes = base.join("merge/notes.md");
+        let mut record = Record::default();
+        install_keeping_edits(&base, &mut record);
+        fs::write(&merge, "old bundled version").unwrap();
+        record.insert(&merge, "old bundled version");
+        fs::write(&notes, "mine").unwrap();
+
+        let result = remove_at(Layout::SkillDir, base.clone(), "Codex", &record).unwrap();
+
+        assert!(result.contains("6 removed"), "{result}");
+        assert!(!merge.exists());
+        assert!(notes.exists());
     }
 
     #[test]
@@ -538,7 +772,13 @@ mod tests {
         let skills_base = tmp.path().join("skills");
         std::fs::create_dir_all(&skills_base).unwrap();
 
-        let result = remove_at(Layout::SkillDir, skills_base, "Claude Code").unwrap();
+        let result = remove_at(
+            Layout::SkillDir,
+            skills_base,
+            "Claude Code",
+            &Record::default(),
+        )
+        .unwrap();
         assert!(result.contains("none found"));
     }
 
@@ -548,13 +788,18 @@ mod tests {
         let skills_base = tmp.path().join("skills");
         std::fs::create_dir_all(&skills_base).unwrap();
 
-        // Write one bundled skill with exact content
         let skill = &BUNDLED_SKILLS[0];
         let skill_dir = skills_base.join(skill.name);
         std::fs::create_dir_all(&skill_dir).unwrap();
         std::fs::write(skill_dir.join("SKILL.md"), skill.content).unwrap();
 
-        let result = remove_at(Layout::SkillDir, skills_base, "Claude Code").unwrap();
+        let result = remove_at(
+            Layout::SkillDir,
+            skills_base,
+            "Claude Code",
+            &Record::default(),
+        )
+        .unwrap();
         assert!(result.contains("1 removed"));
         assert!(!skill_dir.exists());
     }
@@ -565,13 +810,18 @@ mod tests {
         let skills_base = tmp.path().join("skills");
         std::fs::create_dir_all(&skills_base).unwrap();
 
-        // Write a modified version of a bundled skill
         let skill = &BUNDLED_SKILLS[0];
         let skill_dir = skills_base.join(skill.name);
         std::fs::create_dir_all(&skill_dir).unwrap();
         std::fs::write(skill_dir.join("SKILL.md"), "modified content").unwrap();
 
-        let result = remove_at(Layout::SkillDir, skills_base, "Claude Code").unwrap();
+        let result = remove_at(
+            Layout::SkillDir,
+            skills_base,
+            "Claude Code",
+            &Record::default(),
+        )
+        .unwrap();
         assert!(result.contains("1 skipped (modified)"));
         assert!(skill_dir.exists());
     }
@@ -582,19 +832,23 @@ mod tests {
         let skills_base = tmp.path().join("skills");
         std::fs::create_dir_all(&skills_base).unwrap();
 
-        // Write first bundled skill exactly (will be removed)
         let s1 = &BUNDLED_SKILLS[0];
         let d1 = skills_base.join(s1.name);
         std::fs::create_dir_all(&d1).unwrap();
         std::fs::write(d1.join("SKILL.md"), s1.content).unwrap();
 
-        // Write second bundled skill modified (will be skipped)
         let s2 = &BUNDLED_SKILLS[1];
         let d2 = skills_base.join(s2.name);
         std::fs::create_dir_all(&d2).unwrap();
         std::fs::write(d2.join("SKILL.md"), "modified content").unwrap();
 
-        let result = remove_at(Layout::SkillDir, skills_base, "Claude Code").unwrap();
+        let result = remove_at(
+            Layout::SkillDir,
+            skills_base,
+            "Claude Code",
+            &Record::default(),
+        )
+        .unwrap();
         assert!(result.contains("1 removed"));
         assert!(result.contains("1 skipped (modified)"));
         assert!(!d1.exists());
@@ -605,23 +859,28 @@ mod tests {
     fn test_remove_skills_idempotent() {
         let tmp = tempfile::tempdir().unwrap();
         let skills_base = tmp.path().join("skills");
-        // Dir doesn't exist -- both calls return "No skills directory found"
-        let result1 = remove_at(Layout::SkillDir, skills_base.clone(), "Claude Code").unwrap();
+        let result1 = remove_at(
+            Layout::SkillDir,
+            skills_base.clone(),
+            "Claude Code",
+            &Record::default(),
+        )
+        .unwrap();
         assert!(
             result1.contains("No skills directory found"),
             "result1: {result1}"
         );
-        let result2 = remove_at(Layout::SkillDir, skills_base, "Claude Code").unwrap();
+        let result2 = remove_at(
+            Layout::SkillDir,
+            skills_base,
+            "Claude Code",
+            &Record::default(),
+        )
+        .unwrap();
         assert!(
             result2.contains("No skills directory found"),
             "result2: {result2}"
         );
-    }
-
-    #[test]
-    fn test_remove_skills_unsupported_agent() {
-        let result = remove_skills(Agent::Codex).unwrap();
-        assert!(result.contains("does not support skills"));
     }
 
     #[test]
@@ -640,15 +899,32 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().join("command");
 
-        let result = install_at(Layout::CommandFile, &base, "OpenCode").unwrap();
+        let mut record = Record::default();
+        let mut install = || {
+            install_at(
+                Layout::CommandFile,
+                &base,
+                "OpenCode",
+                &mut record,
+                OnEdited::Keep,
+            )
+            .unwrap()
+        };
+        let result = install();
         assert!(result.contains("6 installed"), "{result}");
         let merge = std::fs::read_to_string(base.join("merge.md")).unwrap();
         assert_eq!(merge, BUNDLED_SKILLS[0].content);
 
-        let result = install_at(Layout::CommandFile, &base, "OpenCode").unwrap();
+        let result = install();
         assert!(result.contains("6 up to date"), "{result}");
 
-        let result = remove_at(Layout::CommandFile, base.clone(), "OpenCode").unwrap();
+        let result = remove_at(
+            Layout::CommandFile,
+            base.clone(),
+            "OpenCode",
+            &Record::default(),
+        )
+        .unwrap();
         assert!(result.contains("6 removed"), "{result}");
         assert!(!base.exists());
     }
@@ -701,7 +977,6 @@ mod tests {
         assert!(err.contains("merge, rebase"), "{err}");
     }
 
-    /// OpenCode runs `` !`cmd` `` in a command template as a shell command.
     #[test]
     fn test_bundled_skills_have_no_command_shell_interpolation() {
         for skill in BUNDLED_SKILLS {

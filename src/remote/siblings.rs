@@ -1,12 +1,3 @@
-//! Workspaces that remote agents spawn on their node (see
-//! `node::spawn`). The node runs them without the laptop; the laptop adopts
-//! each one the next time it looks at the node: it saves a record and opens
-//! the window, as `workmux add --remote` would have.
-//!
-//! The record is the only acknowledgement. A running sibling the laptop has
-//! no record of is adopted again, and one it cannot adopt (unknown project,
-//! name taken) keeps running on the node until `workmux remote gc`.
-
 use std::collections::HashSet;
 use std::fs::File;
 use std::path::PathBuf;
@@ -21,13 +12,8 @@ use crate::config::Config;
 use crate::multiplexer::{create_backend, detect_backend};
 use crate::workflow::WorkflowContext;
 
-/// Seconds after its spawn within which a sibling's window takes focus, so
-/// a laptop that wakes up later does not jump between windows.
 const FOCUS_WITHIN: u64 = 60;
 
-/// Adopt the running siblings in `observation` of `remote` and open the
-/// windows of adopted ones that have none yet. Problems go to stderr in
-/// `foreground` commands and to the log in observers.
 pub fn adopt(remote: &str, observation: &Observation, foreground: bool) {
     if let Err(err) = adopt_all(remote, observation, foreground) {
         report(
@@ -38,12 +24,7 @@ pub fn adopt(remote: &str, observation: &Observation, foreground: bool) {
 }
 
 fn adopt_all(remote: &str, observation: &Observation, foreground: bool) -> Result<()> {
-    // Deletion uses the same lock, so no adoption can pass the tombstone
-    // check and then recreate a record that another process has deleted.
     let _lock = lock(remote)?;
-    // A workspace whose record went was removed or forgotten on purpose.
-    // `remove --force` can forget one the node still has; `remote gc`
-    // removes it.
     let running: Vec<(&ObservedWorkspace, &Sibling)> = observation
         .workspaces
         .iter()
@@ -73,7 +54,6 @@ fn adopt_all(remote: &str, observation: &Observation, foreground: bool) -> Resul
         let pending = records
             .iter()
             .find(|record| record.remote == remote && record.ws_id == ws.ws_id);
-        // An ended execution has nothing to relay; `workmux open` restarts it.
         if pending.is_some() && ws.ended.is_some() {
             continue;
         }
@@ -180,8 +160,6 @@ fn adopt_one(
     open(&context, record, sibling, observation, records)
 }
 
-/// Open the window of adopted `record` if a multiplexer runs; otherwise it
-/// stays pending.
 fn open(
     context: &WorkflowContext,
     mut record: WorkspaceRecord,
@@ -204,8 +182,6 @@ fn open(
             .transpose()?
             .flatten();
         match parent {
-            // Next to the window of the agent that spawned it, in whichever
-            // session has it; focus only moves within this process's session.
             Some(parent) => {
                 let after = format!(
                     "={}:{}",
@@ -226,8 +202,6 @@ fn open(
     record.save()
 }
 
-/// The repository of `project_id` on this machine: from the records, else
-/// the current repository when it is that project.
 fn project_root(project_id: &str, records: &[WorkspaceRecord]) -> Option<PathBuf> {
     if let Some(record) = records
         .iter()
@@ -249,8 +223,6 @@ fn context(project_root: &std::path::Path) -> Result<WorkflowContext> {
     )
 }
 
-/// A node binary name as `install` makes them: `workmux-<version>` or
-/// `workmux-dev-<hash>`.
 fn valid_pin(name: &str) -> bool {
     name.strip_prefix("workmux-").is_some_and(|rest| {
         !rest.is_empty()
@@ -260,8 +232,6 @@ fn valid_pin(name: &str) -> bool {
     })
 }
 
-/// Siblings this process gave up on, so observers do not retry them on
-/// every frame.
 fn refused() -> std::sync::MutexGuard<'static, HashSet<String>> {
     static REFUSED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     REFUSED
@@ -270,7 +240,6 @@ fn refused() -> std::sync::MutexGuard<'static, HashSet<String>> {
         .unwrap_or_else(|err| err.into_inner())
 }
 
-/// Serializes adoption and record deletion across processes.
 pub(super) fn lock(remote: &str) -> Result<File> {
     let file = cache::lock_file(remote, "adopt.lock")?;
     file.lock().context("Failed to lock adopt.lock")?;

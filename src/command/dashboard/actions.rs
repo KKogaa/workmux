@@ -1,22 +1,16 @@
-//! Action enum and dispatcher for dashboard key handling.
-
 use super::app::{App, CommandPaletteState, DashboardTab, PaletteCommand, ViewMode};
 use super::diff_ops::DiffOps;
 use super::keymap::Context;
 
-/// All possible actions in the dashboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    // Global actions
     ShowHelp,
     Quit,
 
-    // Dashboard navigation
     Next,
     Previous,
     SelectIndex(usize),
 
-    // Tab switching
     SwitchTab,
     RefreshUsage,
     RefreshCosts,
@@ -25,7 +19,6 @@ pub enum Action {
     CostsNext,
     CostsPrevious,
 
-    // Dashboard commands
     CycleColorScheme,
     ToggleCodemaxxing,
     CycleSortMode,
@@ -44,10 +37,8 @@ pub enum Action {
     ApproveSelected,
     MergePr,
 
-    // Input mode
     SendKey(String),
 
-    // Diff view navigation
     CloseDiff,
     ScrollUp,
     ScrollDown,
@@ -59,7 +50,6 @@ pub enum Action {
     SendCommitDiff,
     TriggerMergeDiff,
 
-    // Patch mode
     StageAndNext,
     SkipHunk,
     UndoStagedHunk,
@@ -69,12 +59,10 @@ pub enum Action {
     NextHunk,
     ExitPatchMode,
 
-    // Shared (both tabs)
     OpenPr,
     OpenPrChecks,
     LaunchOrchestrator,
 
-    // Worktree view
     WorktreeNext,
     WorktreePrevious,
     WorktreeSelectIndex(usize),
@@ -86,37 +74,29 @@ pub enum Action {
     ShowBaseBranchPicker,
     AddWorktree,
 
-    // Filter mode
     EnterFilterMode,
     AcceptFilter,
     ClearFilter,
     FilterAppendChar(char),
     FilterDeleteChar,
 
-    // Comment input
     CancelComment,
     SendComment,
     DeleteChar,
     AppendChar(char),
 
-    // Web panel
     ToggleWebPanel,
 
     OpenForeman,
+    OpenForemanRepo(usize),
 
-    // Resurrect
     ResurrectSelected,
     ResurrectAll,
 
-    // Command palette
     ShowCommandPalette,
 }
 
-/// Apply an action to the app state.
-/// Returns true if preview should be refreshed immediately.
 pub fn apply_action(app: &mut App, action: Action) -> bool {
-    // A remote agent no local pane relays has no pane to type into, kill or
-    // diff; its row opens a window instead.
     if matches!(
         action,
         Action::EnterInputMode
@@ -136,8 +116,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
         return false;
     }
-    // A recoverable row has no pane yet: Enter restores it, pane actions
-    // have nothing to act on.
     if app.active_tab == DashboardTab::Agents && app.selected_recoverable().is_some() {
         match action {
             Action::EnterInputMode => {
@@ -161,7 +139,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
     }
     match action {
-        // Global
         Action::ShowHelp => {
             app.show_help = true;
             false
@@ -172,6 +149,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
         Action::OpenForeman => {
             app.open_foreman_panel();
+            false
+        }
+        Action::OpenForemanRepo(index) => {
+            app.open_foreman_repo(index);
             false
         }
         Action::Quit => {
@@ -202,7 +183,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
 
-        // Dashboard navigation
         Action::Next => {
             app.next();
             false
@@ -216,7 +196,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
 
-        // Dashboard commands
         Action::CycleColorScheme => {
             app.cycle_color_scheme();
             false
@@ -296,7 +275,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
 
-        // Shared (both tabs)
         Action::OpenPr => {
             app.open_pr_for_selected();
             false
@@ -310,7 +288,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
 
-        // Tab switching
         Action::SwitchTab => {
             app.switch_tab();
             false
@@ -340,7 +317,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
 
-        // Worktree view
         Action::WorktreeNext => {
             app.worktree_next();
             false
@@ -382,7 +358,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
 
-        // Filter mode (tab-aware)
         Action::EnterFilterMode => {
             match app.active_tab {
                 DashboardTab::Agents => app.filter_active = true,
@@ -411,7 +386,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                 DashboardTab::Worktrees => {
                     app.worktree_filter_active = false;
                     app.worktree_filter_text.clear();
-                    // Trigger re-fetch to restore full list
                     app.trigger_worktree_refetch();
                 }
                 DashboardTab::Usage => {}
@@ -427,7 +401,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                 }
                 DashboardTab::Worktrees => {
                     app.worktree_filter_text.push(c);
-                    // Trigger re-fetch to apply filter
                     app.trigger_worktree_refetch();
                 }
                 DashboardTab::Usage => {}
@@ -443,7 +416,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                 }
                 DashboardTab::Worktrees => {
                     app.worktree_filter_text.pop();
-                    // Trigger re-fetch to apply filter
                     app.trigger_worktree_refetch();
                 }
                 DashboardTab::Usage => {}
@@ -452,14 +424,12 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
 
-        // Input mode
         Action::SendKey(key) => {
             app.send_key_to_selected(&key);
             app.refresh_preview();
-            true // Signal that preview was refreshed
+            true
         }
 
-        // Diff view
         Action::CloseDiff => {
             app.close_diff();
             false
@@ -508,7 +478,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
 
-        // Patch mode
         Action::StageAndNext => {
             app.stage_and_next();
             false
@@ -544,7 +513,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
 
-        // Comment input
         Action::CancelComment => {
             if let ViewMode::Diff(ref mut diff) = app.view_mode {
                 diff.comment_input = None;
@@ -572,7 +540,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
 
-        // Command palette
         Action::ShowCommandPalette => {
             let ctx = super::get_context(app);
             let commands = palette_commands(ctx, app);
@@ -635,8 +602,6 @@ fn scroll_usage_view(usage: &mut super::app::usage::UsageState, direction: Scrol
     }
 }
 
-/// Build the list of palette commands available in the given context.
-/// What `X` does on the selected agent row.
 pub(super) fn kill_label(is_orchestrator: bool) -> &'static str {
     if is_orchestrator {
         "Kill orchestrator"
@@ -769,7 +734,6 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     action: Action::ResurrectAll,
                 });
             }
-            // Only show "Add worktree" if on agents tab but it's useful cross-tab
             if app.active_tab == DashboardTab::Agents {
                 cmds.push(PaletteCommand {
                     label: "Add worktree",
@@ -978,7 +942,6 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     action: Action::TriggerMergeDiff,
                 },
             ];
-            // Only show patch mode for WIP diffs
             if let ViewMode::Diff(ref diff) = app.view_mode
                 && !diff.is_branch_diff
             {
@@ -1037,7 +1000,6 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 action: Action::ExitPatchMode,
             },
         ],
-        // Don't offer palette in text-entry contexts
         _ => Vec::new(),
     }
 }

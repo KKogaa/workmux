@@ -1,7 +1,3 @@
-//! The sidebar daemon: one background process per multiplexer server that
-//! observes it, keeps sidebars placed, and publishes snapshots to every
-//! sidebar.
-
 use anyhow::Result;
 use signal_hook::iterator::{Handle as SignalHandle, Signals};
 use std::collections::{HashMap, HashSet};
@@ -35,7 +31,6 @@ use workers::{
     snapshot_status_cache, spawn_config_watcher, spawn_git_worker, spawn_github_worker,
 };
 
-/// Compute the socket path for a multiplexer instance.
 pub fn socket_path(instance_id: &str) -> PathBuf {
     super::session_state::socket_path(instance_id)
 }
@@ -63,8 +58,6 @@ fn spawn_signal_listener(
     Ok((handle, thread))
 }
 
-/// Take the daemon lock, waiting up to `timeout` for a daemon that is
-/// shutting down to release it. `None` means another daemon holds it.
 fn wait_for_daemon_lock(instance_id: &str, timeout: Duration) -> Result<Option<std::fs::File>> {
     let start = Instant::now();
     loop {
@@ -78,7 +71,46 @@ fn wait_for_daemon_lock(instance_id: &str, timeout: Duration) -> Result<Option<s
     }
 }
 
-/// Run the sidebar daemon (headless, no TUI).
+fn last_recorded_boot_id(state_base: &std::path::Path, max_log_bytes: u64) -> Option<String> {
+    let log = crate::events::EventLog::new(state_base, max_log_bytes);
+    let (events, _) = log.replay(crate::events::Topic::PaneLifecycle, 0, 1024);
+    events
+        .into_iter()
+        .rev()
+        .find(|event| event.kind == "server-started")
+        .and_then(|event| event.boot_id)
+}
+
+fn emit_lifecycle_event(
+    broker: Option<&crate::events::EventBroker>,
+    kind: &str,
+    boot_id: Option<String>,
+    reason: Option<String>,
+) {
+    let Some(broker) = broker else {
+        return;
+    };
+    let payload = crate::events::PaneLifecyclePayload {
+        pane_id: None,
+        pane_pid: None,
+        window_id: None,
+        session: None,
+        command: None,
+        exit_status: None,
+        signal: None,
+        reason,
+    };
+    let Ok(payload) = serde_json::to_value(payload) else {
+        return;
+    };
+    broker.publish(crate::events::EventEnvelope::new(
+        crate::events::Topic::PaneLifecycle,
+        kind,
+        boot_id,
+        payload,
+    ));
+}
+
 pub fn run() -> Result<()> {
     let mux = create_backend(detect_backend());
     let host = SidebarHost::resolve(mux.as_ref())?;
@@ -86,14 +118,11 @@ pub fn run() -> Result<()> {
     let sidebar_store = host.store();
     let config = Arc::new(Mutex::new(Config::load(None)?));
     let mut view_projects = super::view::ProjectCache::default();
-    // Captured at startup and intentionally not live-reloaded. tmux's
-    // @workmux_pane_status holds the icon string itself; build_snapshot
-    // compares pane statuses to these exact strings to suppress stale
-    // done/waiting markers, so swapping the icons mid-run would mis-suppress.
     let status_icons = config.lock().unwrap().status_icons.clone();
+    let events_cfg = config.lock().unwrap().events.clone();
     let config_version = Arc::new(AtomicU64::new(0));
+    let store = StateStore::new()?;
 
-    // A daemon that is still shutting down holds the lock briefly
     let Some(_daemon_lock) = wait_for_daemon_lock(&instance_id, Duration::from_secs(2))? else {
         tracing::info!(instance_id = %instance_id, "sidebar daemon already running");
         return Ok(());
@@ -109,8 +138,8 @@ pub fn run() -> Result<()> {
     let _wake_tx_keepalive = wake_tx.clone();
 
     let sock_path = socket_path(&instance_id);
+    crate::xdg::ensure_runtime_dir()?;
     let _ = std::fs::remove_file(&sock_path);
-    // A restarted tmux server can reuse this socket but loses its PID option.
     let tmux_store = matches!(host, SidebarHost::Tmux(_)).then(|| host.store());
     let server = SocketServer::bind(&sock_path, move || {
         if let Some(store) = &tmux_store
@@ -120,12 +149,55 @@ pub fn run() -> Result<()> {
         }
     })?;
 
-    // The daemon exits once its server is gone, so it must not start one
+    let event_broker = if events_cfg.broker {
+        let events_sock_path = crate::events::socket_path(&instance_id);
+        match crate::events::EventBroker::bind(
+            &events_sock_path,
+            store.base_path(),
+            events_cfg.max_log_bytes,
+        ) {
+            Ok(broker) => {
+                tracing::info!(path = %events_sock_path.display(), "event broker started");
+                Some(Arc::new(broker))
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    path = %events_sock_path.display(),
+                    "failed to bind event broker socket"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let previous_boot_id = event_broker
+        .as_ref()
+        .and_then(|_| last_recorded_boot_id(store.base_path(), events_cfg.max_log_bytes));
+    let initial_boot_id = mux.server_boot_id().ok().flatten();
+    if let (Some(old), Some(new)) = (&previous_boot_id, &initial_boot_id)
+        && old != new
+    {
+        emit_lifecycle_event(
+            event_broker.as_deref(),
+            "boot-changed",
+            Some(new.clone()),
+            Some(format!("{old} -> {new}")),
+        );
+    }
+    emit_lifecycle_event(
+        event_broker.as_deref(),
+        "server-started",
+        initial_boot_id.clone(),
+        Some("daemon-started".to_string()),
+    );
+
     if matches!(host, SidebarHost::Rex(_)) {
         crate::multiplexer::rex::disable_autostart();
     }
 
-    // Rex has no hooks: its event stream wakes observations early
     let rex_events = matches!(host, SidebarHost::Rex(_)).then(|| {
         let observation_dirty = observation_dirty.clone();
         let wake_tx = wake_tx.clone();
@@ -142,10 +214,18 @@ pub fn run() -> Result<()> {
         publication_dirty.clone(),
         wake_tx.clone(),
     );
-    let (git_cache, git_path_tx) =
-        spawn_git_worker(term.clone(), publication_dirty.clone(), wake_tx.clone());
-    let (pr_cache, check_cache, github_path_tx) =
-        spawn_github_worker(term.clone(), publication_dirty.clone(), wake_tx);
+    let (git_cache, git_path_tx) = spawn_git_worker(
+        term.clone(),
+        publication_dirty.clone(),
+        wake_tx.clone(),
+        event_broker.clone(),
+    );
+    let (pr_cache, check_cache, github_path_tx) = spawn_github_worker(
+        term.clone(),
+        publication_dirty.clone(),
+        wake_tx,
+        event_broker.clone(),
+    );
 
     sidebar_store.record_daemon_pid()?;
 
@@ -153,9 +233,9 @@ pub fn run() -> Result<()> {
     let mut inactivity_tracker = InactivityTracker::new(Duration::from_secs(10));
     let mut last_interrupted: HashSet<String> = HashSet::new();
     let backend_name = mux.name().to_string();
-    let store = StateStore::new()?;
     let mut agent_state_cache = crate::state::AgentStateCache::default();
     let mut compacted_boot_id: Option<String> = None;
+    let mut last_boot_id: Option<String> = initial_boot_id;
     let mut cached_inputs: Option<(Vec<crate::multiplexer::AgentPane>, MuxState)> = None;
     let mut pending_captures: Option<HashMap<String, String>> = None;
     let mut publish_pending = false;
@@ -179,8 +259,6 @@ pub fn run() -> Result<()> {
 
         if scheduler.observation_due(now) {
             scheduler.finish_observation(now);
-            // Held through observe and reconcile, so a command placing
-            // sidebars never races this pass.
             let layout_lock = match host.observation_lock() {
                 Ok(Some(lock)) => lock,
                 Ok(None) => continue,
@@ -225,6 +303,18 @@ pub fn run() -> Result<()> {
                                     recovery_entries = stats.recovery_entries,
                                     "agent state compaction complete"
                                 );
+                                if let (Some(old), Some(new)) =
+                                    (&last_boot_id, &tmux_state.server_boot_id)
+                                    && old != new
+                                {
+                                    emit_lifecycle_event(
+                                        event_broker.as_deref(),
+                                        "boot-changed",
+                                        Some(new.clone()),
+                                        Some(format!("{old} -> {new}")),
+                                    );
+                                }
+                                last_boot_id = tmux_state.server_boot_id.clone();
                                 compacted_boot_id = tmux_state.server_boot_id.clone();
                             }
                             Err(error) => {
@@ -238,6 +328,7 @@ pub fn run() -> Result<()> {
                         mux.as_ref(),
                         &tmux_state.live_panes,
                         tmux_state.server_boot_id.as_deref(),
+                        server.client_count() > 0,
                     ) {
                         Ok((agents, stats)) => {
                             let mut agents = agents;
@@ -258,7 +349,11 @@ pub fn run() -> Result<()> {
                                     .duration_since(UNIX_EPOCH)
                                     .unwrap_or_default()
                                     .as_secs();
-                                crate::remote::agents::for_views(&cfg, agents, now_ts)
+                                if server.client_count() > 0 {
+                                    crate::remote::agents::for_views(&cfg, agents, now_ts)
+                                } else {
+                                    crate::state::store::split_remote(agents).0
+                                }
                             };
                             tracing::trace!(
                                 listed = stats.listed,
@@ -312,7 +407,6 @@ pub fn run() -> Result<()> {
             if resolution.changed {
                 reload_daemon_config(&config);
                 let previous = config_version.fetch_add(1, Ordering::Relaxed);
-                // Do not consume a concurrent watcher invalidation as our own bump.
                 if previous == seen_config_version {
                     seen_config_version = previous + 1;
                 }
@@ -341,8 +435,6 @@ pub fn run() -> Result<()> {
                     cfg.sidebar.git_status(),
                 )
             };
-            // Folding is part of the grouped presentation: a flat list shows
-            // every agent it carries.
             let collapse_stale = collapse_stale && group_by.is_some();
             let now = Instant::now();
             let now_ts = SystemTime::now()
@@ -447,8 +539,6 @@ pub fn run() -> Result<()> {
             };
             let _ = github_path_tx.send(github_entries);
 
-            // Navigation reaches live work: an agent nobody is waiting on is
-            // not worth a hotkey, folded away or not.
             let snapshot = &output.snapshot;
             let agent_list = snapshot
                 .agents
@@ -489,19 +579,23 @@ pub fn run() -> Result<()> {
             scheduler.finish_maintenance(now);
             let client_count = server.client_count();
             if matches!(host, SidebarHost::Rex(_)) {
-                // Rex sidebars are placed by this daemon, and Rex has no hooks
-                // to start a daemon when a window needs one. So unlike the
-                // tmux and Zellij daemons, which exit 10s after their last
-                // client leaves, it runs while the scope covers anything,
-                // sidebars or not.
                 if super::session_state::read(&instance_id).is_ok_and(|state| !state.is_active()) {
                     tracing::info!("sidebar daemon exiting: sidebar turned off");
                     break;
                 }
-                // A server restart keeps the scope, and sidebars Rex brings
-                // back start a new daemon.
                 if now.duration_since(last_observed) > REX_SERVER_GRACE {
                     tracing::info!("sidebar daemon exiting: Rex server unreachable");
+                    break;
+                }
+            } else if let Some(broker) = &event_broker {
+                if client_count > 0 || broker.subscriber_count() > 0 {
+                    last_client_seen = now;
+                }
+                if client_count == 0 {
+                    crate::remote::observe::stop_all();
+                }
+                if !mux.is_running().unwrap_or(false) {
+                    tracing::info!("sidebar daemon exiting: mux server exited");
                     break;
                 }
             } else if client_count > 0 {
@@ -511,7 +605,14 @@ pub fn run() -> Result<()> {
                 break;
             }
             if now.duration_since(last_health_log) >= Duration::from_secs(60) {
-                tracing::info!(clients = client_count, "sidebar daemon alive");
+                let event_subscribers = event_broker
+                    .as_ref()
+                    .map_or(0, |broker| broker.subscriber_count());
+                tracing::info!(
+                    clients = client_count,
+                    event_subscribers,
+                    "sidebar daemon alive"
+                );
                 last_health_log = now;
             }
         }
@@ -550,7 +651,7 @@ mod tests {
         let long = socket_path("/private/tmp/tmux-501/sidebar-repro-socket");
         let unicode = socket_path("/private/tmp/tmux-501/サイドバー");
 
-        assert_eq!(default.parent(), Some(std::env::temp_dir().as_path()));
+        assert_eq!(default.parent(), Some(crate::xdg::runtime_dir().as_path()));
         assert_eq!(
             default.file_name().unwrap(),
             "workmux-sidebar-3d3d4a9387e30f49.sock"
@@ -574,6 +675,7 @@ mod tests {
             "long-unicode-name-サイドバー".repeat(8)
         );
         let path = socket_path(&instance_id);
+        crate::xdg::ensure_runtime_dir().unwrap();
 
         let listener = UnixListener::bind(&path).unwrap();
         drop(listener);

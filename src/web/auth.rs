@@ -42,8 +42,6 @@ impl SessionToken {
     }
 }
 
-/// Whether a state-changing request comes from the panel's own pages. Clients
-/// that send neither header are not browsers, so no page can drive them.
 pub fn verify_csrf_origin(
     origin: Option<&str>,
     host: Option<&str>,

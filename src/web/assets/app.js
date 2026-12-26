@@ -1,116 +1,51 @@
+import { createAgentDetail } from "./agent-detail.js";
+import { renderAgentsTab } from "./agents-view.js";
+import { foremenBadge, renderForemenTab } from "./foremen-view.js";
+import { line, paneFromHash, TABS, tabFromHash } from "./format.js";
+import { quotaBadge, quotaBanner, renderQuotaTab } from "./quota-view.js";
+
 const LIST_MS = 2000;
 const DETAIL_MS = 1500;
 const HIDDEN_MS = 10000;
+const RECONCILE_MS = 30000;
+const SSE_RETRY_MIN_MS = 1000;
+const SSE_RETRY_MAX_MS = 30000;
+const SSE_COALESCE_MS = 50;
 
-const NEAR_BOTTOM_PX = 24;
 const KEYBOARD_PX = 120;
-const RAW_KEY = "workmux.raw";
+const START_KEY = "workmux.start";
 
 const $ = (id) => document.getElementById(id);
-
-const readRaw = () => {
-  try {
-    return localStorage.getItem(RAW_KEY) === "1";
-  } catch {
-    return false;
-  }
-};
 
 const state = {
   paired: true,
   timer: 0,
   generation: 0,
+  sse: null,
+  sseConnected: false,
+  sseRetryMs: SSE_RETRY_MIN_MS,
+  sseRetryTimer: 0,
+  sseFlushTimer: 0,
+  sseTopics: new Set(),
   list: null,
   listAt: 0,
   etags: new Map(),
   sending: false,
   input: null,
-  dialog: null,
   draftPane: null,
   foremen: [],
+  foremanRows: [],
   foremanTimeoutMs: 0,
   pending: new Map(),
   foremanError: "",
+  foremanWarnings: [],
   foremanNotice: "",
-  output: null,
+  detail: null,
   offline: "",
-  raw: readRaw(),
+  tab: TABS[0],
 };
 
-const FENCE = /^\s*```/;
-const BOX = /[\u2500-\u259f]/;
-const TABLE = /^\s*\|.*\|\s*$/;
-const DIFF = /^(@@ |diff --git |index [0-9a-f]|\+\+\+ |--- |[+-]\S)/;
-const INDENTED = /^( {4,}|\t)\S/;
-
-const isCodeLine = (text) => BOX.test(text) || TABLE.test(text) || DIFF.test(text) || INDENTED.test(text);
-
-const toBlocks = (output) => {
-  const blocks = [];
-  let fenced = false;
-  for (const text of output.split("\n")) {
-    const fence = FENCE.test(text);
-    if (fence) fenced = !fenced;
-    const code = fence || fenced || isCodeLine(text);
-    const last = blocks.at(-1);
-    const blank = text.trim() === "";
-    if (last && (last.code === code || blank)) last.lines.push(text);
-    else blocks.push({ code, lines: [text] });
-  }
-  return blocks;
-};
-
-const blockElement = ({ code, lines }) => {
-  const element = document.createElement(code ? "pre" : "p");
-  element.className = code ? "code" : "prose";
-  element.textContent = lines.join("\n");
-  return element;
-};
-
-const outputNodes = (output) => {
-  if (!state.raw) return toBlocks(output).map(blockElement);
-  const raw = line("pre", "code raw", output);
-  return [raw];
-};
-
-const createScroller = (scroller, pill) => {
-  let stuck = true;
-  const atBottom = () =>
-    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= NEAR_BOTTOM_PX;
-  const toBottom = () => {
-    scroller.scrollTop = scroller.scrollHeight;
-    stuck = true;
-    pill.hidden = true;
-  };
-  scroller.addEventListener("scroll", () => {
-    stuck = atBottom();
-    if (stuck) pill.hidden = true;
-  });
-  pill.addEventListener("click", toBottom);
-  return {
-    render(nodes, announce = true) {
-      const wasStuck = stuck;
-      const top = scroller.scrollTop;
-      scroller.replaceChildren(...nodes);
-      if (wasStuck) return toBottom();
-      scroller.scrollTop = top;
-      pill.hidden = !announce;
-    },
-    reset() {
-      scroller.replaceChildren();
-      toBottom();
-    },
-    keepBottom() {
-      if (stuck) toBottom();
-    },
-  };
-};
-const START_KEY = "workmux.start";
-
-const paneFromHash = () => {
-  const match = location.hash.match(/^#agent=(.*)$/);
-  return match ? decodeURIComponent(match[1]) : null;
-};
+const detailView = createAgentDetail(() => poll());
 
 const setPill = (text, kind) => {
   $("pill").textContent = text;
@@ -120,7 +55,32 @@ const setPill = (text, kind) => {
 const show = (view) => {
   for (const id of ["pair", "list", "detail"]) $(id).hidden = id !== view;
   $("back").hidden = view !== "detail";
+  $("tabs").hidden = view !== "list";
   if (view !== "detail") $("title").textContent = "workmux";
+};
+
+const tabButton = (tab) => $(`tab-${tab}`);
+
+const showTab = () => {
+  const tab = tabFromHash() ?? state.tab;
+  if (tab !== state.tab) $("main").scrollTop = 0;
+  state.tab = tab;
+  for (const name of TABS) {
+    const selected = name === tab;
+    $(`panel-${name}`).hidden = !selected;
+    tabButton(name).setAttribute("aria-selected", String(selected));
+    tabButton(name).tabIndex = selected ? 0 : -1;
+  }
+  $("quota-banner").hidden = tab === "quota";
+};
+
+const openTab = (tab) => {
+  location.hash = `tab=${tab}`;
+};
+
+const setBadge = (tab, text) => {
+  $(`badge-${tab}`).textContent = text;
+  $(`badge-${tab}`).hidden = !text;
 };
 
 class Unpaired extends Error {}
@@ -142,110 +102,19 @@ async function fetchChanged(url) {
   return body;
 }
 
-const formatElapsed = (secs) => {
-  if (secs < 60) return `${secs}s`;
-  if (secs < 3600) return `${Math.floor(secs / 60)}m`;
-  return `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`;
+const openAgent = (agent) => {
+  location.hash = `agent=${encodeURIComponent(agent.pane_id)}`;
 };
 
-const describe = (agent) => {
-  const since = agent.elapsed_secs === null
-    ? null
-    : formatElapsed(agent.elapsed_secs + Math.floor((Date.now() - state.listAt) / 1000));
-  return [
-    agent.stale ? "stale" : agent.status,
-    since,
-    agent.agent_kind,
-    agent.remote_name && `@${agent.remote_name}`,
-    agent.codemaxxing && "⚡",
-  ].filter(Boolean).join(" · ");
-};
-
-const line = (tag, className, text) => {
-  const element = document.createElement(tag);
-  element.className = className;
-  element.textContent = text;
-  return element;
-};
-
-const card = (agent) => {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = `card ${agent.status}${agent.stale ? " stale" : ""}`;
-  button.append(
-    line("strong", "", `${agent.project} / ${agent.worktree}`),
-    line("span", "muted", describe(agent)),
-  );
-  const note = agent.waiting_reason || agent.title;
-  if (note) button.append(line("span", "", note));
-  button.addEventListener("click", () => {
-    location.hash = `agent=${encodeURIComponent(agent.pane_id)}`;
-  });
-  const item = document.createElement("li");
-  item.append(button);
-  return item;
-};
-
-const CONTROLS = {
-  pause: { label: "Pause", busy: "pausing", offered: (f) => f.state === "running" },
-  resume: { label: "Resume", busy: "resuming", offered: (f) => f.state === "paused" || (f.state === "running" && f.sleeping) },
-  stop: { label: "Stop", busy: "stopping", offered: (f) => f.state !== "stopped" },
-};
-
-const foremanState = (foreman) => {
-  const pending = state.pending.get(foreman.loop_id);
-  if (pending) return CONTROLS[pending.action].busy;
-  if (foreman.state === "stopped") return foreman.loop_alive ? "stopping" : "stopped";
-  const current = foreman.state === "running" && foreman.sleeping ? "sleeping" : foreman.state;
-  return foreman.loop_alive ? current : `${current} (loop not running)`;
-};
-
-const itemList = (label, names) =>
-  line("span", "muted", `${label}: ${names.join(", ") || "none"}`);
-
-const controlButton = (loopId, action) => {
-  const button = line("button", "", CONTROLS[action].label);
-  button.type = "button";
-  button.disabled = state.pending.has(loopId);
-  button.addEventListener("click", () => controlForeman(loopId, action));
-  return button;
-};
-
-const controlRow = (foreman) => {
-  const row = line("div", "controls", "");
-  const offered = Object.keys(CONTROLS).filter((action) => CONTROLS[action].offered(foreman));
-  row.append(...offered.map((action) => controlButton(foreman.loop_id, action)));
-  return row;
-};
-
-const decisionLine = (d) =>
-  line("span", "muted", `${d.time} · cycle ${d.cycle} · ${d.action} · ${d.reason}`);
-
-const decisionLog = (foreman) => {
-  const log = document.createElement("details");
-  log.dataset.loop = foreman.loop_id;
-  log.open = Boolean($("foreman").querySelector(`details[data-loop="${foreman.loop_id}"]`)?.open);
-  log.append(line("summary", "muted", "Decisions"), ...foreman.decisions.toReversed().map(decisionLine));
-  return log;
-};
-
-const foremanCard = (foreman) => {
-  const box = line("div", `card foreman ${foreman.state}`, "");
-  const repo = foreman.repo.split("/").pop();
-  const window = foreman.window ? `window ${foreman.window.name}` : "no window";
-  box.append(
-    line("strong", "", `Foreman ${repo}: ${foremanState(foreman)}`),
-    line("span", "muted", `cycle ${foreman.cycle} · ${window}`),
-    itemList("In flight", foreman.in_flight.map((worker) => worker.item)),
-    itemList("Parked", foreman.parked),
-    controlRow(foreman),
-    decisionLog(foreman),
-  );
-  return box;
-};
-
-const renderForemen = () => {
-  $("foreman").replaceChildren(...state.foremen.map(foremanCard));
+const renderList = () => {
+  const { foremen, foremanRows: rows, foremanWarnings: warnings, listAt, pending } = state;
+  const agents = state.list?.agents ?? [];
+  renderAgentsTab($("agents"), { agents, listAt, openAgent });
+  renderForemenTab($("foremen"), { foremen, rows, warnings, agents, listAt, pending, controlForeman, startForeman: openForemanStart, openAgent });
+  renderQuotaTab($("quota"), { foremen, error: state.foremanError });
+  $("quota-banner").replaceChildren(...[quotaBanner(foremen, () => openTab("quota"))].filter(Boolean));
+  setBadge("foremen", foremenBadge(foremen, rows));
+  setBadge("quota", quotaBadge(foremen));
   $("foreman-error").textContent = state.foremanError || state.foremanNotice;
 };
 
@@ -253,7 +122,7 @@ async function controlForeman(loopId, action) {
   const pending = { action, takenAt: null };
   state.pending.set(loopId, pending);
   state.foremanNotice = "";
-  renderForemen();
+  renderList();
   try {
     const response = await fetch(`/api/foreman/${action}`, {
       method: "POST",
@@ -271,7 +140,7 @@ async function controlForeman(loopId, action) {
   } catch (error) {
     state.pending.delete(loopId);
     state.foremanNotice = error.message;
-    renderForemen();
+    renderList();
   }
 }
 
@@ -288,6 +157,8 @@ async function refreshForeman() {
     const body = await fetchChanged(url);
     if (body) {
       state.foremen = body.foremen;
+      state.foremanRows = body.rows;
+      state.foremanWarnings = body.warnings;
       state.foremanTimeoutMs = body.timeout_ms;
     }
     state.foremanError = "";
@@ -295,10 +166,14 @@ async function refreshForeman() {
   } catch (error) {
     if (error instanceof Unpaired) throw error;
     state.etags.delete(url);
-    if (error instanceof Gone) state.foremen = [];
+    if (error instanceof Gone) {
+      state.foremen = [];
+      state.foremanRows = [];
+      state.foremanWarnings = [];
+    }
     state.foremanError = error instanceof Gone ? "" : `Foreman: ${error.message}`;
   }
-  renderForemen();
+  renderList();
 }
 
 async function refreshList() {
@@ -307,48 +182,14 @@ async function refreshList() {
     state.list = body;
     state.listAt = Date.now();
   }
-  const agents = state.list?.agents ?? [];
-  $("empty").hidden = agents.length > 0;
-  $("agents").replaceChildren(...agents.map(card));
+  renderList();
 }
-
-const DETAIL_LINES = 6;
-
-const renderDialog = (dialog) => {
-  if (dialog?.id === state.dialog?.id && dialog) return;
-  state.dialog = dialog;
-  $("dialog").hidden = !dialog;
-  $("question").textContent = dialog?.question ?? "";
-  renderDetail(dialog?.detail ?? []);
-  $("choices").replaceChildren(
-    ...(dialog?.options ?? []).map(({ key, label }) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.dataset.choice = key;
-      button.textContent = `${key}. ${label}`;
-      return button;
-    }),
-  );
-  $("keys").classList.toggle("has-choices", Boolean(dialog?.options.length));
-};
-
-const renderDetail = (lines) => {
-  const long = lines.length > DETAIL_LINES;
-  const more = $("dialog-more");
-  more.hidden = !long;
-  const show = (expanded) => {
-    $("dialog-detail").textContent = (expanded || !long ? lines : lines.slice(0, DETAIL_LINES)).join("\n");
-    more.textContent = expanded ? "Show less" : `Show more (${lines.length - DETAIL_LINES} more lines)`;
-    more.onclick = () => show(!expanded);
-  };
-  show(false);
-};
 
 const enableActions = () => {
   const agent = state.list?.agents.find((a) => a.pane_id === paneFromHash());
   const noKeys = agent?.can_send_keys === false;
   const busy = state.sending || !state.input || Boolean(state.offline);
-  for (const button of $("keys").children) button.disabled = busy || noKeys;
+  for (const button of $("keys").querySelectorAll("[data-key]")) button.disabled = busy || noKeys;
   $("send").disabled = busy;
 };
 
@@ -389,37 +230,37 @@ async function post(pane, action, payload) {
   }
 }
 
-async function refreshDetail(pane) {
-  const body = await fetchChanged(`/api/agents/${encodeURIComponent(pane)}/output`);
-  if (!body || pane !== paneFromHash()) return;
-  show("detail");
-  const agent = state.list?.agents.find((a) => a.pane_id === pane);
-  $("title").textContent = agent ? `${agent.project} / ${agent.worktree}` : pane;
-  $("meta").textContent = body.status;
-  $("reason").hidden = !body.waiting_reason;
-  $("reason").textContent = body.waiting_reason ?? "";
-  renderOutput(body.output);
-  renderDialog(body.dialog);
-  state.input = body.input;
+async function fetchMessages(pane) {
+  const after = detailView.messagesAfter(pane);
+  const response = await fetch(`/api/agents/${encodeURIComponent(pane)}/messages?after=${after}`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(10000),
+  });
+  if (response.status === 401) throw new Unpaired();
+  if (response.status === 404) throw new Gone("This agent has exited.");
+  return response.ok ? response.json().catch(() => null) : null;
 }
 
-const renderOutput = (output) => {
-  if (output === state.output) return;
-  state.output = output;
-  stream.render(outputNodes(output));
-};
+async function refreshDetail(pane) {
+  const body = await fetchChanged(`/api/agents/${encodeURIComponent(pane)}/output`);
+  if (body) state.detail = body;
+  if (pane !== paneFromHash() || !state.detail) return;
+  const agent = state.list?.agents.find((a) => a.pane_id === pane);
+  const conversation = detailView.wantsChat(agent) ? await fetchMessages(pane) : null;
+  if (pane !== paneFromHash()) return;
+  const detail = state.detail;
+  show("detail");
+  $("title").textContent = agent ? `${agent.project} / ${agent.worktree}` : pane;
+  detailView.render({ pane, agent, detail, conversation });
+  state.input = detail.input;
+}
 
 const setOffline = (message) => {
   state.offline = message;
   $("offline").hidden = !message;
   $("offline").textContent = message;
   enableActions();
-  stream.keepBottom();
-};
-
-const showRaw = () => {
-  $("raw").setAttribute("aria-pressed", String(state.raw));
-  $("raw").classList.toggle("on", state.raw);
+  detailView.keepBottom();
 };
 
 const fitViewport = () => {
@@ -428,11 +269,127 @@ const fitViewport = () => {
   document.documentElement.style.setProperty("--vh", `${view.height}px`);
   document.body.classList.toggle("keyboard", window.innerHeight - view.height > KEYBOARD_PX);
   window.scrollTo(0, 0);
-  stream.keepBottom();
+  detailView.keepBottom();
+};
+
+const pollInterval = (pane) => {
+  if (document.hidden) return state.sseConnected ? RECONCILE_MS : HIDDEN_MS;
+  if (pane) return DETAIL_MS;
+  return state.sseConnected ? RECONCILE_MS : LIST_MS;
+};
+
+const schedulePoll = () => {
+  clearTimeout(state.timer);
+  if (!state.paired) return;
+  state.timer = setTimeout(poll, pollInterval(paneFromHash()));
+};
+
+const clearEventTimers = () => {
+  clearTimeout(state.sseRetryTimer);
+  state.sseRetryTimer = 0;
+  clearTimeout(state.sseFlushTimer);
+  state.sseFlushTimer = 0;
+  state.sseTopics.clear();
+};
+
+const disconnectEvents = () => {
+  if (state.sse) {
+    state.sse.onopen = null;
+    state.sse.onerror = null;
+    state.sse.close();
+    state.sse = null;
+  }
+  state.sseConnected = false;
+  clearTimeout(state.sseFlushTimer);
+  state.sseFlushTimer = 0;
+  state.sseTopics.clear();
+};
+
+const scheduleEventReconnect = () => {
+  if (!state.paired || state.sseRetryTimer) return;
+  const delay = state.sseRetryMs;
+  state.sseRetryMs = Math.min(state.sseRetryMs * 2, SSE_RETRY_MAX_MS);
+  state.sseRetryTimer = setTimeout(() => {
+    state.sseRetryTimer = 0;
+    connectEvents();
+  }, delay);
+};
+
+async function flushEventTopics() {
+  state.sseFlushTimer = 0;
+  if (!state.paired) return;
+  const generation = state.generation;
+  const topics = new Set(state.sseTopics);
+  state.sseTopics.clear();
+  if (topics.has("resync")) return poll();
+  const pane = paneFromHash();
+  try {
+    if (pane) {
+      if (topics.has("agent-status") || topics.has("pane-lifecycle") || topics.has("git-pr")) {
+        await refreshDetail(pane);
+        if (generation !== state.generation || !state.paired) return;
+        show("detail");
+        setOffline("");
+        setPill("live", "live");
+      }
+      return;
+    }
+    const tasks = [];
+    if (topics.has("agent-status") || topics.has("pane-lifecycle") || topics.has("git-pr")) {
+      tasks.push(refreshList());
+    }
+    if (topics.has("foreman") || topics.has("git-pr")) {
+      tasks.push(refreshForeman());
+    }
+    if (tasks.length) {
+      await Promise.all(tasks);
+      if (generation !== state.generation || !state.paired) return;
+      show("list");
+      setPill("live", "live");
+    }
+  } catch (error) {
+    if (generation !== state.generation || !state.paired) return;
+    if (error instanceof Unpaired) return unpair();
+    const link = error instanceof Gone ? "live" : "offline";
+    setPill(link, link);
+    if (pane) setOffline(error instanceof Gone ? error.message : `Server unreachable: ${error.message}`);
+  }
+}
+
+const onBusEvent = (topic) => {
+  state.sseTopics.add(topic);
+  if (!state.sseFlushTimer) {
+    state.sseFlushTimer = setTimeout(flushEventTopics, SSE_COALESCE_MS);
+  }
+};
+
+const connectEvents = () => {
+  if (!state.paired || state.sse || typeof EventSource === "undefined") return;
+  clearTimeout(state.sseRetryTimer);
+  state.sseRetryTimer = 0;
+  const source = new EventSource("/api/events");
+  state.sse = source;
+  source.onopen = () => {
+    state.sseConnected = true;
+    state.sseRetryMs = SSE_RETRY_MIN_MS;
+    poll();
+  };
+  for (const topic of ["agent-status", "pane-lifecycle", "foreman", "git-pr", "resync"]) {
+    source.addEventListener(topic, () => onBusEvent(topic));
+  }
+  source.onerror = () => {
+    disconnectEvents();
+    schedulePoll();
+    scheduleEventReconnect();
+  };
 };
 
 const unpair = () => {
   state.paired = false;
+  clearTimeout(state.timer);
+  disconnectEvents();
+  clearEventTimers();
+  state.sseRetryMs = SSE_RETRY_MIN_MS;
   state.etags.clear();
   show("pair");
   setPill("unpaired", "offline");
@@ -457,26 +414,23 @@ async function poll() {
     show(pane ? "detail" : "list");
     if (pane) setOffline(error instanceof Gone ? error.message : `Server unreachable: ${error.message}`);
   }
-  const interval = document.hidden ? HIDDEN_MS : pane ? DETAIL_MS : LIST_MS;
-  state.timer = setTimeout(poll, interval);
+  state.timer = setTimeout(poll, pollInterval(pane));
 }
 
 const openViewFresh = () => {
   state.etags.clear();
-  state.output = null;
-  stream.reset();
+  state.detail = null;
+  showTab();
+  detailView.reset();
   setOffline("");
-  $("meta").textContent = "";
-  $("reason").hidden = true;
-  renderDialog(null);
   $("action-error").textContent = "";
-  // A draft stays with the agent it was written for.
   const pane = paneFromHash();
   if (pane && pane !== state.draftPane) {
     $("prompt").value = "";
     state.draftPane = pane;
   }
   enableActions();
+  connectEvents();
   poll();
 };
 
@@ -496,17 +450,19 @@ $("pair-form").addEventListener("submit", async (event) => {
   openViewFresh();
 });
 
-$("keys").addEventListener("click", (event) => {
+const pressKey = (event) => {
   const { key } = event.target.dataset;
   if (!key) return;
-  const dialog = key === "yes" || key === "no" ? (state.dialog?.id ?? null) : null;
+  const dialog = key === "yes" || key === "no" ? detailView.shownDialog() : null;
   post(paneFromHash(), "key", { key, dialog });
-});
+};
+$("keys").addEventListener("click", pressKey);
 
 $("choices").addEventListener("click", (event) => {
   const { choice } = event.target.dataset;
-  if (!choice || !state.dialog) return;
-  post(paneFromHash(), "key", { key: choice, dialog: state.dialog.id });
+  const dialog = detailView.shownDialog();
+  if (!choice || !dialog) return;
+  post(paneFromHash(), "key", { key: choice, dialog });
 });
 
 $("composer").addEventListener("submit", async (event) => {
@@ -564,6 +520,7 @@ const showStartStep = (step) => {
 const chooseHarnessAndModel = (place) => {
   startState.place = place;
   $("start-where").textContent = place.label;
+  $("start-codemaxxing").checked = place.codemaxxing;
   showStartStep("choices");
 };
 
@@ -625,7 +582,6 @@ const openStart = async () => {
   const names = harnesses.map((h) => h.name);
   setOptions($("start-harness"), names, names.includes(saved.harness) ? saved.harness : startState.options.default_harness);
   fillModels(saved);
-  $("start-codemaxxing").checked = false;
   showStartStep("place");
   $("start-place").hidden = false;
 };
@@ -670,6 +626,114 @@ async function startOrchestrator() {
   }
 }
 
+const foremanStart = { places: [], place: null, step: "place" };
+
+const recordedForeman = () =>
+  state.foremen.find((foreman) => foreman.repo === foremanStart.place.dir);
+
+const showForemanStep = (step) => {
+  foremanStart.step = step;
+  $("fs-place").hidden = step !== "place";
+  $("fs-details").hidden = step !== "details";
+  $("fs-confirm").hidden = step !== "confirm";
+  $("fs-back").hidden = step === "place";
+  $("fs-go").hidden = step === "place";
+  $("fs-go").textContent = step === "confirm" ? "Confirm and start" : "Continue";
+  $("fs-error").textContent = "";
+};
+
+const chooseForemanPlace = (place) => {
+  foremanStart.place = place;
+  const recorded = recordedForeman();
+  $("fs-where").textContent = place.label;
+  $("fs-recorded").hidden = !recorded;
+  $("fs-recorded").textContent = recorded ? `Objective: ${recorded.objective}` : "";
+  $("fs-objective-row").hidden = Boolean(recorded);
+  $("fs-objective").value = "";
+  showForemanStep("details");
+};
+
+const openForemanStart = async (repo) => {
+  showForemanStep("place");
+  $("fs-places").replaceChildren();
+  $("foreman-start").showModal();
+  try {
+    const response = await fetch("/api/start-options", { cache: "no-store", signal: AbortSignal.timeout(10000) });
+    if (response.status === 401) {
+      $("foreman-start").close();
+      return unpair();
+    }
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error ?? response.statusText);
+    foremanStart.places = body.places;
+  } catch (error) {
+    $("fs-error").textContent = error.message;
+    return;
+  }
+  if (!foremanStart.places.length) {
+    $("fs-error").textContent = "No known tmux session or repository.";
+    return;
+  }
+  $("fs-places").replaceChildren(
+    ...foremanStart.places.map((place) => {
+      const button = line("button", "", place.label);
+      button.type = "button";
+      button.addEventListener("click", () => chooseForemanPlace(place));
+      return button;
+    }),
+  );
+  const wanted = foremanStart.places.find((place) => place.dir === repo);
+  if (wanted) chooseForemanPlace(wanted);
+};
+
+async function startForeman() {
+  const objective = $("fs-objective").value.trim();
+  const body = { place: foremanStart.place.id };
+  if (!recordedForeman()) body.objective = objective;
+  $("fs-go").disabled = true;
+  $("fs-error").textContent = "";
+  try {
+    const response = await fetch("/api/foreman/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (response.status === 401) {
+      $("foreman-start").close();
+      return unpair();
+    }
+    const reply = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(reply.error ?? response.statusText);
+    $("foreman-start").close();
+    state.foremanNotice = reply.message ?? "";
+    await refreshForeman();
+    renderList();
+  } catch (error) {
+    $("fs-error").textContent = error.message;
+  } finally {
+    $("fs-go").disabled = false;
+  }
+}
+
+$("new-foreman").addEventListener("click", () => openForemanStart());
+$("fs-cancel").addEventListener("click", () => $("foreman-start").close());
+$("fs-back").addEventListener("click", () =>
+  showForemanStep(foremanStart.step === "confirm" ? "details" : "place"));
+$("foreman-start-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (foremanStart.step === "details") {
+    if (!recordedForeman() && !$("fs-objective").value.trim()) {
+      $("fs-error").textContent = "The objective is required.";
+      return;
+    }
+    $("fs-confirm-text").textContent =
+      `Foreman for ${foremanStart.place.label} dispatches orchestrators in codemaxxing mode inside its run window. Those orchestrators run without permission prompts.`;
+    return showForemanStep("confirm");
+  }
+  startForeman();
+});
+
 $("new-orchestrator").addEventListener("click", openStart);
 $("start-cancel").addEventListener("click", () => $("start").close());
 $("start-another").addEventListener("click", () => chooseHarnessAndModel(startState.place));
@@ -690,27 +754,29 @@ $("start-form").addEventListener("submit", (event) => {
   startOrchestrator();
 });
 
-$("back").addEventListener("click", () => {
-  location.hash = "";
+$("back").addEventListener("click", () => openTab(state.tab));
+$("tabs").addEventListener("click", (event) => {
+  const { tab } = event.target.closest("[role=tab]")?.dataset ?? {};
+  if (tab) openTab(tab);
 });
-$("raw").addEventListener("click", () => {
-  state.raw = !state.raw;
-  try {
-    localStorage.setItem(RAW_KEY, state.raw ? "1" : "0");
-  } catch {
-    showRaw();
-  }
-  showRaw();
-  if (state.output !== null) stream.render(outputNodes(state.output), false);
+$("tabs").addEventListener("keydown", (event) => {
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (!step) return;
+  const next = TABS.at((TABS.indexOf(state.tab) + step) % TABS.length);
+  openTab(next);
+  tabButton(next).focus();
 });
 window.visualViewport?.addEventListener("resize", fitViewport);
-window.addEventListener("hashchange", openViewFresh);
+window.addEventListener("hashchange", (event) => {
+  const wasTab = paneFromHash(new URL(event.oldURL).hash) === null;
+  if (wasTab && paneFromHash() === null) return showTab();
+  openViewFresh();
+});
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();
 });
 
-const stream = createScroller($("output"), $("new-output"));
-showRaw();
+if (!tabFromHash() && paneFromHash() === null) history.replaceState(null, "", `#tab=${state.tab}`);
 fitViewport();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
 openViewFresh();

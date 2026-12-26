@@ -1,20 +1,9 @@
-//! Host-side clipboard reading for sandbox clipboard proxy.
-//!
-//! Reads the host clipboard and writes image data to the shared
-//! worktree filesystem so the guest can read it without binary RPC.
-//!
-//! - macOS: uses osascript to read clipboard as PNGf
-//! - Linux: uses wl-paste (Wayland) or xclip (X11)
-
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Maximum clipboard image size (20 MB).
 const MAX_IMAGE_SIZE: usize = 20 * 1024 * 1024;
 
-/// Read clipboard PNG and write to worktree shared filesystem.
-/// Returns absolute path to the written file, or None if no image in clipboard.
 pub fn materialize_clipboard_png(worktree: &Path) -> Result<Option<PathBuf>> {
     let bytes = match read_png_from_clipboard()? {
         Some(b) => b,
@@ -33,16 +22,13 @@ pub fn materialize_clipboard_png(worktree: &Path) -> Result<Option<PathBuf>> {
     std::fs::create_dir_all(&tmp_dir)
         .with_context(|| format!("failed to create {}", tmp_dir.display()))?;
 
-    // Prevent git from tracking clipboard files
     let gitignore = tmp_dir.join(".gitignore");
     if !gitignore.exists() {
         let _ = std::fs::write(&gitignore, "*\n");
     }
 
-    // Prune stale files (best-effort, >1 hour old)
     prune_stale_files(&tmp_dir, std::time::Duration::from_secs(3600));
 
-    // Write with unique filename
     let filename = format!(
         "clipboard-{}-{}.png",
         std::process::id(),
@@ -58,7 +44,6 @@ pub fn materialize_clipboard_png(worktree: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(file_path))
 }
 
-/// Platform-specific clipboard PNG reading.
 fn read_png_from_clipboard() -> Result<Option<Vec<u8>>> {
     #[cfg(target_os = "macos")]
     {
@@ -74,7 +59,6 @@ fn read_png_from_clipboard() -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// Read PNG data from macOS clipboard by parsing osascript hex output.
 #[cfg(target_os = "macos")]
 fn read_png_macos() -> Result<Option<Vec<u8>>> {
     let output = Command::new("/usr/bin/osascript")
@@ -90,9 +74,6 @@ fn read_png_macos() -> Result<Option<Vec<u8>>> {
     parse_osascript_hex(stdout.trim())
 }
 
-/// Parse the hex output from osascript's `the clipboard as «class PNGf»`.
-///
-/// Output format: `«data PNGf89504E47...»`
 #[cfg(target_os = "macos")]
 fn parse_osascript_hex(output: &str) -> Result<Option<Vec<u8>>> {
     let hex = match output
@@ -124,10 +105,8 @@ fn parse_osascript_hex(output: &str) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// Read PNG data from Linux clipboard via wl-paste (Wayland) or xclip (X11).
 #[cfg(target_os = "linux")]
 fn read_png_linux() -> Result<Option<Vec<u8>>> {
-    // Try wl-paste first (Wayland)
     if let Ok(output) = Command::new("wl-paste").args(["-t", "image/png"]).output()
         && output.status.success()
         && !output.stdout.is_empty()
@@ -135,7 +114,6 @@ fn read_png_linux() -> Result<Option<Vec<u8>>> {
         return Ok(Some(output.stdout));
     }
 
-    // Fall back to xclip (X11)
     if let Ok(output) = Command::new("xclip")
         .args(["-selection", "clipboard", "-t", "image/png", "-o"])
         .output()
@@ -184,7 +162,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let png = tmp.path().join("clipboard-1-2.png");
         std::fs::write(&png, b"fake png").unwrap();
-        // max_age=0 means everything is stale
         prune_stale_files(tmp.path(), std::time::Duration::from_secs(0));
         assert!(!png.exists());
     }
@@ -197,21 +174,14 @@ mod tests {
         let gitignore = tmp_dir.join(".gitignore");
         assert!(!gitignore.exists());
 
-        // We can't test the full materialize without a clipboard, but we can
-        // test the gitignore creation by calling it and expecting None (no image)
         let result = materialize_clipboard_png(tmp.path());
-        // On CI/test, clipboard is empty so we get Ok(None)
         match result {
-            Ok(None) => {
-                // Gitignore might not be created if read_png_from_clipboard returns None early
-            }
+            Ok(None) => {}
             Ok(Some(_)) => {
                 assert!(gitignore.exists());
                 assert_eq!(std::fs::read_to_string(&gitignore).unwrap(), "*\n");
             }
-            Err(_) => {
-                // osascript/wl-paste may fail in test environments
-            }
+            Err(_) => {}
         }
     }
 
@@ -221,7 +191,6 @@ mod tests {
 
         #[test]
         fn test_parse_osascript_hex_valid_png_header() {
-            // PNG magic bytes: 89504E47 0D0A1A0A
             let input = "«data PNGf89504E470D0A1A0A»";
             let result = parse_osascript_hex(input).unwrap().unwrap();
             assert_eq!(result, vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);

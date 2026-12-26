@@ -1,10 +1,3 @@
-//! What the sidebar daemon reads from and does to a Rex server.
-//!
-//! Rex has no hooks, so the daemon observes every window's layout and places,
-//! resizes and closes sidebar blocks itself. Sidebar blocks carry the label
-//! [`SIDEBAR_LABEL`] and run the workmux binary directly, so the block's
-//! process names it.
-
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,29 +15,21 @@ use crate::multiplexer::types::LivePaneInfo;
 
 use super::{RexBackend, RexPane, SHELL_FLAVOR, lua_list, server_endpoint, util};
 
-/// Label of every block that runs a workmux sidebar.
 pub(crate) const SIDEBAR_LABEL: &str = "workmux-sidebar";
 
-/// A terminal block's size as reported by its `size` call.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct BlockSize {
     pub columns: u16,
     pub rows: u16,
-    /// Sizes requested by attached clients. Empty when no client displays
-    /// the block, in which case `columns` and `rows` are a placeholder.
     #[serde(default, deserialize_with = "lua_list")]
     pub desired: Vec<Value>,
 }
 
 impl BlockSize {
-    /// Whether a client displays the block, so its size is real.
     pub(crate) fn is_measured(&self) -> bool {
         !self.desired.is_empty()
     }
 
-    /// When clients last requested a size, as an opaque token. Rex keeps a
-    /// block's size while its window is hidden, so a size is only current
-    /// for the layout if this changed after the layout did.
     pub(crate) fn stamp(&self) -> String {
         self.desired
             .iter()
@@ -54,8 +39,6 @@ impl BlockSize {
     }
 }
 
-/// One node of a window's tiled layout. Rects are fractions of the window:
-/// `[x, y, width, height]`.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct LayoutNode {
     pub rect: [f64; 4],
@@ -66,9 +49,7 @@ pub(crate) struct LayoutNode {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct LayoutSplit {
     pub split_id: String,
-    /// `horizontal` puts `before` left of `after`, `vertical` above it.
     pub direction: String,
-    /// The share of the split that `before` takes.
     pub ratio: f64,
     pub before: LayoutNode,
     pub after: LayoutNode,
@@ -81,7 +62,6 @@ impl LayoutSplit {
 }
 
 impl LayoutNode {
-    /// The first block in layout order: the top-left one.
     pub(crate) fn first_block(&self) -> Option<&str> {
         match (&self.block_id, &self.split) {
             (Some(block_id), _) => Some(block_id),
@@ -90,7 +70,6 @@ impl LayoutNode {
         }
     }
 
-    /// The ID that addresses this whole subtree as a split anchor.
     pub(crate) fn anchor_id(&self) -> Option<&str> {
         match (&self.block_id, &self.split) {
             (Some(block_id), _) => Some(block_id),
@@ -99,7 +78,6 @@ impl LayoutNode {
         }
     }
 
-    /// Every block ID in layout order.
     pub(crate) fn block_ids(&self) -> Vec<&str> {
         let mut ids = Vec::new();
         self.collect_blocks(&mut ids);
@@ -116,7 +94,6 @@ impl LayoutNode {
         }
     }
 
-    /// The rect of a block in this subtree.
     pub(crate) fn block_rect(&self, block_id: &str) -> Option<[f64; 4]> {
         if self.block_id.as_deref() == Some(block_id) {
             return Some(self.rect);
@@ -129,7 +106,6 @@ impl LayoutNode {
     }
 }
 
-/// A window's tiled layout as reported by the snapshot script.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RexWindowLayout {
     pub session_id: String,
@@ -139,13 +115,11 @@ pub(crate) struct RexWindowLayout {
     pub layout: Option<LayoutNode>,
 }
 
-/// A block as the sidebar daemon sees it.
 #[derive(Debug, Clone)]
 pub(crate) struct RexSidebarBlock {
     pub block_id: String,
     pub floating: bool,
     pub label: Option<String>,
-    /// Name of the process the terminal started.
     pub child_name: Option<String>,
     pub size: Option<BlockSize>,
 }
@@ -164,24 +138,18 @@ pub(crate) struct RexSidebarWindow {
     pub blocks: Vec<RexSidebarBlock>,
 }
 
-/// One read of the whole server for the sidebar daemon.
 #[derive(Debug, Default)]
 pub(crate) struct RexSidebarObservation {
     pub boot_id: Option<String>,
-    /// Content panes. Sidebar blocks are left out, so they are never taken
-    /// for agents.
     pub live_panes: HashMap<String, LivePaneInfo>,
-    /// `(session label, window ID)` of every session's active window.
     pub active_windows: HashSet<(String, String)>,
     pub pane_window_ids: HashMap<String, String>,
     pub pane_window_indexes: HashMap<String, u32>,
     pub active_pane_ids: HashSet<String>,
-    /// Tiled blocks per window, sidebars included.
     pub window_pane_counts: HashMap<String, usize>,
     pub windows: Vec<RexSidebarWindow>,
 }
 
-/// Rex refused to close a window's last block.
 #[derive(Debug)]
 pub(crate) struct LastBlockRefused;
 
@@ -193,8 +161,6 @@ impl std::fmt::Display for LastBlockRefused {
 
 impl std::error::Error for LastBlockRefused {}
 
-/// A one-block layout in `cwd` that execs `argv` directly, so the block's
-/// process reports `argv[0]` as its binary.
 pub(crate) fn exec_layout(cwd: &Path, argv: &[String], label: Option<&str>) -> Value {
     let mut block = json!({
         "flavor": SHELL_FLAVOR,
@@ -273,14 +239,10 @@ impl RexPane {
 }
 
 impl RexBackend {
-    /// Read every session, window, layout and sidebar block in one call.
     pub(crate) fn sidebar_observation(&self) -> Result<RexSidebarObservation> {
         Ok(self.snapshot()?.sidebar_observation())
     }
 
-    /// Wrap the window's whole tiled tree, addressed by `anchor`, in a new
-    /// split with the sidebar before it. Focus stays where it was. Returns
-    /// the new block's ID.
     pub(crate) fn new_sidebar_split(
         &self,
         session_id: &str,
@@ -304,8 +266,6 @@ impl RexBackend {
         Self::first_block_id(&result)
     }
 
-    /// Move the border between the sidebar and the content next to it so the
-    /// sidebar takes `ratio` of the window.
     pub(crate) fn resize_sidebar(
         &self,
         session_id: &str,
@@ -327,8 +287,6 @@ impl RexBackend {
         .map(|_| ())
     }
 
-    /// Close a block. With `keep_last`, closing a window's only block fails
-    /// with [`LastBlockRefused`] instead of closing the window.
     pub(crate) fn close_block(
         &self,
         session_id: &str,
@@ -345,10 +303,6 @@ impl RexBackend {
         }
     }
 
-    /// Focus a block and show its window in the app. Returns false when the
-    /// app refused to switch, which it does with Remote Control off. Unlike
-    /// `switch_to_pane`, it never prints: the sidebar draws over its own
-    /// terminal.
     pub(crate) fn show_block(&self, block_id: &str) -> Result<bool> {
         let snapshot = self.snapshot()?;
         let pane = snapshot.require_pane(block_id)?;
@@ -365,14 +319,12 @@ impl RexBackend {
         Ok(shown)
     }
 
-    /// The last `lines` lines of a block's screen, from a known session.
     pub(crate) fn capture_block(
         &self,
         session_id: &str,
         block_id: &str,
         lines: u16,
     ) -> Option<String> {
-        // --trim drops the blank rows under the last line of output
         let output = self
             .rex_cmd()
             .args(&[
@@ -390,10 +342,6 @@ impl RexBackend {
     }
 }
 
-/// Whether a server event can change where sidebars belong: a session or
-/// window coming or going, a layout change, or a block changing hands.
-/// Events from clients connecting, including the daemon's own CLI calls,
-/// don't.
 fn wakes(line: &str) -> bool {
     let Ok(event) = serde_json::from_str::<Value>(line) else {
         return false;
@@ -408,8 +356,6 @@ fn wakes(line: &str) -> bool {
     }
 }
 
-/// Follows the server's event stream and calls back on events that can
-/// change where sidebars belong. The stream is a hint: callers still poll.
 pub(crate) struct EventFollower {
     stop: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
@@ -473,7 +419,6 @@ impl EventFollower {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            // Events may have been missed while disconnected
             wake();
             if started.elapsed() > Duration::from_secs(10) {
                 backoff = Self::MIN_BACKOFF;

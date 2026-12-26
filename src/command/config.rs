@@ -33,25 +33,21 @@ fn run_edit() -> Result<()> {
     let config_path =
         crate::config::global_config_path().context("Could not determine home directory")?;
 
-    // Ensure directory exists
     if let Some(parent) = config_path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("Failed to create directory {}", parent.display()))?;
     }
 
-    // Create default config if it doesn't exist
     if !config_path.exists() {
         fs::write(&config_path, DEFAULT_GLOBAL_CONFIG)
             .with_context(|| format!("Failed to create {}", config_path.display()))?;
         println!("Created {}", config_path.display());
     }
 
-    // Determine editor: $VISUAL -> $EDITOR -> vi
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
         .unwrap_or_else(|_| "vi".to_string());
 
-    // Split editor string to handle values like "code --wait"
     let parts: Vec<&str> = editor.split_whitespace().collect();
     let (cmd, args) = parts.split_first().context("Editor variable is empty")?;
 

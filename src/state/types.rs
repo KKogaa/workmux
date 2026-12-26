@@ -1,52 +1,29 @@
-//! Core data structures for filesystem-based state storage.
-
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// Characters that need encoding in filenames (beyond control chars).
-/// Includes path separators and other filesystem-unsafe characters.
 pub(crate) const FILENAME_ENCODE_SET: &AsciiSet =
     &CONTROLS.add(b'/').add(b'\\').add(b':').add(b'%');
 
 use crate::multiplexer::types::{AgentPane, AgentStatus, OrchestratorRef, RemoteAgent, RemoteRef};
 
-/// Composite pane identifier for unique state file naming.
-///
-/// Combines backend type, instance identifier, and pane ID to create
-/// a globally unique key that works across multiple terminal multiplexer
-/// instances.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
 pub struct PaneKey {
-    /// Backend type: "tmux", "wezterm", "zellij"
     pub backend: String,
 
-    /// Backend instance identifier (e.g., tmux socket path, wezterm mux ID)
     pub instance: String,
 
-    /// Pane identifier within the backend.
-    /// - tmux: pane ID (e.g., "%42")
-    /// - WezTerm: numeric pane ID
-    /// - Zellij: terminal pane ID (e.g., "terminal_5")
     pub pane_id: String,
 }
 
 impl PaneKey {
-    /// Generate filename for this pane's state file.
-    ///
-    /// Format: `{backend}__{instance}__{pane_id}.json`
-    /// Double underscores used since pane IDs may contain single underscores.
-    /// Filesystem-unsafe characters are percent-encoded for safety.
     pub fn to_filename(&self) -> String {
         let safe_instance = utf8_percent_encode(&self.instance, FILENAME_ENCODE_SET).to_string();
         let safe_pane_id = utf8_percent_encode(&self.pane_id, FILENAME_ENCODE_SET).to_string();
         format!("{}__{}__{}.json", self.backend, safe_instance, safe_pane_id)
     }
 
-    /// Parse a PaneKey from a filename.
-    ///
-    /// Returns None if the filename doesn't match the expected format.
-    #[allow(dead_code)] // Used in tests, may be used in future features
+    #[allow(dead_code)]
     pub fn from_filename(filename: &str) -> Option<Self> {
         let stem = filename.strip_suffix(".json")?;
         let parts: Vec<&str> = stem.splitn(3, "__").collect();
@@ -66,7 +43,6 @@ impl PaneKey {
     }
 }
 
-/// Launch settings of an orchestrator window, kept so it can be restarted.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct OrchestratorStateMeta {
     pub harness: String,
@@ -80,136 +56,74 @@ pub struct OrchestratorStateMeta {
     pub foreman_loop: Option<String>,
 }
 
-/// Per-agent state stored as one JSON file per agent.
-///
-/// This is the persistent storage format. For dashboard display,
-/// convert to `AgentPane` using `to_agent_pane()`.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AgentState {
-    /// Composite identifier for the pane
     pub pane_key: PaneKey,
 
-    /// Working directory of the agent
     pub workdir: PathBuf,
 
-    /// Current agent status (working, waiting, done)
     pub status: Option<AgentStatus>,
 
-    /// Unix timestamp when status was last set
     pub status_ts: Option<u64>,
 
-    /// Unix timestamp when the agent entered its sidebar activity state.
-    /// Set by registration, status transitions, and resumption after interruption.
-    /// Drives recency and staleness without assigning a status during registration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_ts: Option<u64>,
 
-    /// Pane title (set by Claude Code to show session summary)
     pub pane_title: Option<String>,
 
-    /// PID of the pane's shell process (for pane ID recycling detection).
-    /// This is the shell PID, not the agent PID.
     pub pane_pid: u32,
 
-    /// Foreground command when status was set (for agent exit detection).
-    /// If this changes (e.g., "node" -> "zsh"), the agent has exited.
     pub command: String,
 
-    /// Unix timestamp of last persisted state update (any RPC call that writes state).
-    /// Updated on status changes, title changes, and repeated same-status updates.
-    /// Used for process reaping and interruption resume detection.
     pub updated_ts: u64,
 
-    /// Window/tab name where this agent is running.
-    /// Stored here because some backends (Zellij) can't query unfocused panes.
     #[serde(default)]
     pub window_name: Option<String>,
 
-    /// Session name where this agent is running.
-    /// Stored here for consistency with window_name.
     #[serde(default)]
     pub session_name: Option<String>,
 
-    /// Multiplexer server boot identifier (e.g., tmux start_time).
-    /// Used to distinguish intentional pane closes from server crashes:
-    /// if this doesn't match the current server's boot_id, the server restarted.
     #[serde(default)]
     pub boot_id: Option<String>,
 
-    /// Cached agent identity (canonical profile name, e.g. "claude", "kiro-cli").
-    ///
-    /// Classified once by `crate::agent_identity::classify_agent_kind` from the
-    /// foreground command and pane title. Cached because tmux reports an
-    /// agent's `pane_current_command` as a version string ("2.1.118") or a
-    /// generic interpreter ("node", "Python") that the stem-based profile
-    /// resolver cannot identify; the title that disambiguates them drifts
-    /// over time, so we lock in the first definitive answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_kind: Option<String>,
 
-    /// Free-form label the caller gave `workmux add --label`, shown next to
-    /// the agent in the dashboard and sidebar. Read from the pane's
-    /// `@workmux_label` option whenever state is written, because the agent
-    /// registers itself through status hooks after the window exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 
-    /// Orchestrator that created this agent's window, read from the pane's
-    /// `@workmux_parent` option like `label`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<OrchestratorRef>,
 
-    /// Whether this agent pane was launched with codemaxxing (skip-permissions flag).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub codemaxxing: bool,
 
-    /// Stable session identity reported by the agent's hook protocol.
-    ///
-    /// This binds pane-less hook events to a pane that an earlier event
-    /// identified directly or through process ancestry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session_id: Option<String>,
 
-    /// Latest user prompt, normalized to one line. Stored only while the
-    /// configuration displays prompts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_reason: Option<String>,
 
-    /// Set when the pane relays a remote workspace pane: `workdir` is then
-    /// the workspace's display path, and status, title and kind come from
-    /// the node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteRef>,
 
-    /// Random identity of the current status transition. A new token is
-    /// drawn whenever the status changes or a new agent incarnation reports
-    /// its first status; repeated identical reports keep it. A delayed
-    /// notification checks it to confirm the state it was scheduled for
-    /// still holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_token: Option<String>,
 
-    /// Set for orchestrator windows, read from the pane's
-    /// `@workmux_orchestrator_meta` option like `label`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator: Option<OrchestratorStateMeta>,
 }
 
 impl AgentState {
-    /// Timestamp used for recency ordering and age-based staleness.
     pub fn activity_ts(&self) -> Option<u64> {
         self.activity_ts
             .or(self.status_ts)
             .or_else(|| self.status.is_none().then_some(self.updated_ts))
     }
 
-    /// Convert to AgentPane for dashboard display.
-    ///
-    /// The caller is responsible for providing the best available session/window names
-    /// (from live pane info when available, falling back to stored values).
     pub fn to_agent_pane(&self, session: String, window_name: String) -> AgentPane {
         AgentPane {
             session,
@@ -236,88 +150,56 @@ impl AgentState {
     }
 }
 
-/// Dashboard preferences stored globally.
 #[derive(Debug, Serialize, Deserialize, Default)]
 pub struct GlobalSettings {
-    /// Sort mode: "priority", "project", "recency", "natural"
     pub sort_mode: String,
 
-    /// Preview pane size percentage (10-90)
     pub preview_size: Option<u8>,
 
-    /// Last visited agent pane_id (for quick toggle)
     pub last_pane_id: Option<String>,
 
-    /// Worktree sort mode: "natural", "age", "name", "project"
     #[serde(default)]
     pub worktree_sort_mode: Option<String>,
 
-    /// Cycle state for the last-done command
     #[serde(default)]
     pub last_done_cycle: Option<LastDoneCycleState>,
 
-    /// Sidebar layout mode: "compact" or "tiles"
     #[serde(default)]
     pub sidebar_layout: Option<String>,
 
-    /// Sidebar width in columns (manual override synced across windows)
     #[serde(default)]
     pub sidebar_width: Option<u16>,
 
-    /// Sidebar height in rows (manual override synced across windows)
     #[serde(default)]
     pub sidebar_height: Option<u16>,
 
-    /// Sidebar filter mode: "none" or "session"
     #[serde(default)]
     pub sidebar_filter: Option<String>,
 
-    /// Sidebar grouping override: "none", "project" or "session"
     #[serde(default)]
     pub sidebar_group_by: Option<String>,
 
-    /// Version whose sidebar hint has been offered. A different version means
-    /// the hint has not been shown for what is now installed.
     #[serde(default)]
     pub sidebar_hint_version: Option<String>,
 
-    /// When the sidebar hint was first shown for that version (Unix seconds),
-    /// so it can retire itself rather than becoming furniture.
     #[serde(default)]
     pub sidebar_hint_since: Option<u64>,
 
-    /// Whether the user has answered the sidebar hint.
     #[serde(default)]
     pub sidebar_hint_dismissed: bool,
 }
 
-/// Tracks which pane last-done navigated to, so repeated presses cycle
-/// through the list instead of always jumping to index 0.
-///
-/// The cycle resets when a new agent appears at the top of the sorted list
-/// (detected by `head_ts` changing).
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct LastDoneCycleState {
-    /// The pane that last-done most recently switched to.
     pub target: PaneKey,
-    /// status_ts of the most recent done/waiting agent when the cycle started.
-    /// If this changes, a new agent has finished and the cycle resets.
     pub head_ts: Option<u64>,
 }
 
-/// Ephemeral runtime state produced by the sidebar daemon.
-///
-/// Persisted to `runtime/<backend>__<instance>.json` so that the dashboard
-/// (a separate process) can read daemon-derived signals without the daemon
-/// writing to per-agent state files.
 #[derive(Debug, Serialize, Deserialize, Default)]
 pub struct RuntimeState {
-    /// Pane IDs of agents detected as interrupted (working but no pane output change).
     #[serde(default)]
     pub interrupted_pane_ids: std::collections::HashSet<String>,
 
-    /// Unix timestamp when this file was last written.
-    /// Consumers should ignore the file if this is too old (daemon not running).
     pub updated_ts: u64,
 }
 
@@ -426,13 +308,11 @@ mod tests {
             instance: "default".to_string(),
             pane_id: "%1".to_string(),
         };
-        // % is encoded as %25 for filesystem safety
         assert_eq!(key.to_filename(), "tmux__default__%251.json");
     }
 
     #[test]
     fn test_pane_key_from_filename() {
-        // %25 decodes to %
         let key = PaneKey::from_filename("tmux__default__%251.json").unwrap();
         assert_eq!(key.backend, "tmux");
         assert_eq!(key.instance, "default");
@@ -472,16 +352,13 @@ mod tests {
 
     #[test]
     fn test_pane_key_with_socket_path() {
-        // Real-world tmux socket path
         let key = PaneKey {
             backend: "tmux".to_string(),
             instance: "/private/tmp/tmux-501/default".to_string(),
             pane_id: "%79".to_string(),
         };
         let filename = key.to_filename();
-        // Verify filename is safe (no slashes)
         assert!(!filename.contains('/'));
-        // Verify roundtrip works
         let parsed = PaneKey::from_filename(&filename).unwrap();
         assert_eq!(parsed.instance, "/private/tmp/tmux-501/default");
         assert_eq!(parsed.pane_id, "%79");

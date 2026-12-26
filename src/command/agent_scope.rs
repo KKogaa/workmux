@@ -1,12 +1,8 @@
-//! Hides agents outside workmux-created windows when `track_agents: workmux-only`.
-
 use std::collections::HashSet;
 
 use crate::config::Config;
 use crate::multiplexer::{AgentPane, Multiplexer};
 
-/// Drop agents whose window workmux did not create. No-op unless the config
-/// asks for `workmux-only` and the backend tracks window ownership.
 pub fn retain_workmux_agents(config: &Config, mux: &dyn Multiplexer, agents: &mut Vec<AgentPane>) {
     if !config.workmux_only_agents() || !mux.supports_window_ownership() {
         return;

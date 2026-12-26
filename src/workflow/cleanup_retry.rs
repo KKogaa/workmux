@@ -1,5 +1,3 @@
-//! Retry transient filesystem cleanup failures without losing orphan identities.
-
 use anyhow::{Context, Result};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,7 +16,6 @@ pub(super) struct PendingCleanup {
 }
 
 impl PendingCleanup {
-    /// Persist evidence before rename, so Git cleanup cannot make an orphan untracked.
     pub fn prepare(
         original_path: &Path,
         path: PathBuf,
@@ -334,8 +331,6 @@ mod tests {
         assert!(original.is_dir());
         assert!(!trash.exists());
         std::fs::remove_file(&state).unwrap();
-        // Record serialization must preserve OS paths even on filesystems that
-        // cannot themselves create non-UTF-8 names.
         let non_utf8 = root
             .path()
             .join(std::ffi::OsString::from_vec(b"worktree-\xff".to_vec()));

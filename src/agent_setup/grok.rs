@@ -1,10 +1,3 @@
-//! Grok (SpaceXAI) status tracking setup.
-//!
-//! Detects Grok via the `~/.grok/` directory (or `$GROK_HOME`).
-//! Installs hooks by merging into `~/.grok/hooks/workmux-status.json`.
-//! Grok's hook runner discovers JSON files in `~/.grok/hooks/` automatically,
-//! so no feature flag or config.toml change is required.
-
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::fs;

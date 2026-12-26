@@ -92,9 +92,9 @@ filetime = "0.2.27"
 crossterm = { git = "https://github.com/raine/crossterm" }
 
 [profile.release]
-strip = true       # Strip debug symbols
-lto = true         # Link Time Optimization for smaller binaries
-codegen-units = 1  # Maximize optimization
+strip = true
+lto = true
+codegen-units = 1
 
 [package.metadata.binstall]
 pkg-fmt = "tgz"

@@ -7,9 +7,6 @@ pub enum ConfirmDefault {
     No,
 }
 
-/// Print `prompt` with a styled [Y/n] or [y/N] suffix, then read stdin for
-/// a y/n answer. Returns `Ok(true)` for yes, `Ok(false)` for no. Loops on
-/// invalid input. Default is used when the user enters empty input.
 pub fn confirm(prompt: &str, default: ConfirmDefault) -> Result<bool> {
     let default_yes = matches!(default, ConfirmDefault::Yes);
     let suffix = format!(

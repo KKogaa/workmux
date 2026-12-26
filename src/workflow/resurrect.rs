@@ -12,7 +12,9 @@ use crate::command::orchestrator::{
     is_shell_command, next_window_name, parse_orchestrator_label, resolve_selection,
     running_orchestrators, start_orchestrator, tag_foreman_loop,
 };
+use crate::command::{foreman, foreman_store};
 use crate::config::{Config, MuxMode};
+use crate::events::{EventEnvelope, EventLog, PaneLifecyclePayload, Topic};
 use crate::git;
 use crate::multiplexer::types::ResumeMode;
 use crate::multiplexer::{LivePaneInfo, Multiplexer};
@@ -54,6 +56,9 @@ pub enum RecoverableKey {
         remote: String,
         ws_id: String,
     },
+    Foreman {
+        repo_root: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -63,7 +68,6 @@ pub enum ResurrectTarget {
         window_name: String,
         session_name: Option<String>,
         selection: OrchestratorSelection,
-        /// Continue the directory's last conversation instead of starting one.
         resume: bool,
         foreman_loop: Option<String>,
     },
@@ -76,6 +80,10 @@ pub enum ResurrectTarget {
     },
     Remote {
         record: Box<WorkspaceRecord>,
+    },
+    Foreman {
+        repo_root: PathBuf,
+        state_dir: PathBuf,
     },
 }
 
@@ -94,8 +102,6 @@ pub struct ResurrectCandidate {
 
 pub struct ResurrectPlan {
     pub candidates: Vec<ResurrectCandidate>,
-    /// Sources of panes that relayed remote workspaces which no longer
-    /// exist; nothing restores them.
     pub forgotten_remote_sources: Vec<AgentStateSource>,
     pub unmatched_states: usize,
 }
@@ -106,7 +112,116 @@ pub struct ResurrectItemOutcome {
     pub result: Result<(), String>,
 }
 
-/// The multiplexer as observed once per plan.
+const CLEAN_CLOSE_KINDS: &[&str] = &["pane-exited", "pane-killed", "session-closed"];
+
+fn parse_boot_change_old_id(reason: &str) -> Option<&str> {
+    let (old, _new) = reason.split_once("->")?;
+    let old = old.trim();
+    (!old.is_empty()).then_some(old)
+}
+
+fn parse_event_unix_ts(ts: &str) -> Option<u64> {
+    let dt =
+        time::OffsetDateTime::parse(ts, &time::format_description::well_known::Rfc3339).ok()?;
+    u64::try_from(dt.unix_timestamp()).ok()
+}
+
+#[derive(Default)]
+struct LifecycleIndex {
+    closed_panes_with_pid: HashSet<(String, String, u32)>,
+    closed_panes_no_pid: HashSet<(String, String)>,
+    closed_sessions: HashMap<(String, String), u64>,
+    boot_changed_old: HashSet<String>,
+}
+
+impl LifecycleIndex {
+    fn load(state_base: &Path, max_log_bytes: u64) -> Self {
+        let events = EventLog::new(state_base, max_log_bytes).read_all(Topic::PaneLifecycle);
+        Self::from_events(&events)
+    }
+
+    fn from_events(events: &[EventEnvelope]) -> Self {
+        let mut index = Self::default();
+        for event in events {
+            let payload: Option<PaneLifecyclePayload> =
+                serde_json::from_value(event.payload.clone()).ok();
+            if event.kind == "boot-changed" {
+                let parsed_old = payload
+                    .as_ref()
+                    .and_then(|p| p.reason.as_deref())
+                    .and_then(parse_boot_change_old_id);
+                if let Some(old) = parsed_old {
+                    index.boot_changed_old.insert(old.to_string());
+                } else if let Some(boot_id) = &event.boot_id {
+                    index.boot_changed_old.insert(boot_id.clone());
+                }
+                continue;
+            }
+            if !CLEAN_CLOSE_KINDS.contains(&event.kind.as_str()) {
+                continue;
+            }
+            let (Some(boot_id), Some(payload)) = (&event.boot_id, payload) else {
+                continue;
+            };
+            index.record_clean_close(&event.kind, boot_id, &event.ts, payload);
+        }
+        index
+    }
+
+    fn record_clean_close(
+        &mut self,
+        kind: &str,
+        boot_id: &str,
+        ts: &str,
+        payload: PaneLifecyclePayload,
+    ) {
+        if let (Some(pane_id), Some(pane_pid)) = (payload.pane_id.clone(), payload.pane_pid) {
+            self.closed_panes_with_pid
+                .insert((boot_id.to_string(), pane_id, pane_pid));
+            return;
+        }
+        if kind == "session-closed" {
+            if let (Some(session), Some(closed_ts)) = (payload.session, parse_event_unix_ts(ts)) {
+                let entry = self
+                    .closed_sessions
+                    .entry((boot_id.to_string(), session))
+                    .or_insert(closed_ts);
+                *entry = (*entry).max(closed_ts);
+            }
+            return;
+        }
+        if let Some(pane_id) = payload.pane_id {
+            self.closed_panes_no_pid
+                .insert((boot_id.to_string(), pane_id));
+        }
+    }
+
+    fn has_clean_close(&self, boot_id: &str, state: &AgentState) -> bool {
+        if self.closed_panes_with_pid.contains(&(
+            boot_id.to_string(),
+            state.pane_key.pane_id.clone(),
+            state.pane_pid,
+        )) {
+            return true;
+        }
+        if self
+            .closed_panes_no_pid
+            .contains(&(boot_id.to_string(), state.pane_key.pane_id.clone()))
+        {
+            return true;
+        }
+        state.session_name.as_ref().is_some_and(|session| {
+            self.closed_sessions
+                .get(&(boot_id.to_string(), session.clone()))
+                .is_some_and(|closed_ts| state.updated_ts <= *closed_ts)
+        })
+    }
+
+    fn has_boot_change(&self, boot_id: &str) -> bool {
+        self.boot_changed_old.contains(boot_id)
+    }
+}
+
 struct LiveMux {
     panes: HashMap<String, LivePaneInfo>,
     boot_id: Option<String>,
@@ -125,13 +240,32 @@ impl LiveMux {
         })
     }
 
-    /// Whether a state was left behind by a crashed or restarted server
-    /// rather than by an agent the user closed.
-    fn is_crash_leftover(&self, backend: &str, stored: &ResurrectionAgentState) -> bool {
+    fn is_crash_leftover(
+        &self,
+        backend: &str,
+        lifecycle: &LifecycleIndex,
+        stored: &ResurrectionAgentState,
+    ) -> bool {
         if matches!(stored.source, AgentStateSource::Recovery { .. }) {
             return true;
         }
-        let state = &stored.state;
+        self.is_state_crash_leftover(backend, lifecycle, &stored.state)
+    }
+
+    fn is_state_crash_leftover(
+        &self,
+        backend: &str,
+        lifecycle: &LifecycleIndex,
+        state: &AgentState,
+    ) -> bool {
+        if let Some(boot_id) = state.boot_id.as_deref() {
+            if lifecycle.has_clean_close(boot_id, state) {
+                return false;
+            }
+            if lifecycle.has_boot_change(boot_id) {
+                return true;
+            }
+        }
         match (&state.boot_id, &self.boot_id) {
             (Some(then), Some(now)) => is_previous_server_boot(backend, then, now),
             _ => !self.panes.get(&state.pane_key.pane_id).is_some_and(|live| {
@@ -149,12 +283,10 @@ struct RepoInfo {
     main_root: PathBuf,
     canon_main: PathBuf,
     name: String,
-    /// Canonical worktree path and handle.
     worktrees: Vec<(PathBuf, String)>,
     config: Config,
 }
 
-/// Git and config lookups, run at most once per directory and repository.
 #[derive(Default)]
 struct RepoCache {
     roots: HashMap<PathBuf, Option<PathBuf>>,
@@ -215,7 +347,6 @@ fn update_selected_agent(selected: &mut Option<RecoveryAgentChoice>, agent: &Age
     }
 }
 
-/// Stale states that collapse into one candidate.
 #[derive(Default)]
 struct Group {
     sources: Vec<AgentStateSource>,
@@ -257,7 +388,6 @@ struct WorkerGroup {
     group: Group,
 }
 
-/// Directory, session and window name of an orchestrator.
 type OrchestratorSlot = (PathBuf, Option<String>, String);
 
 struct OrchestratorGroup {
@@ -283,8 +413,6 @@ impl Planner<'_> {
             source,
             represented_count,
         } = stored;
-        // Panes relaying a remote workspace come back as attach windows, not
-        // through local worktrees.
         if let Some(at) = &state.remote {
             self.remotes
                 .entry((at.remote.clone(), at.ws_id.clone()))
@@ -378,7 +506,6 @@ impl Planner<'_> {
         let Some(repo) = repo.filter(|repo| self.in_scope(Some(repo))) else {
             return false;
         };
-        // The agent workdir may be a subdirectory of the worktree root.
         let canon_agent = canon_or_self(&state.workdir);
         let owner = owning_worktree(&canon_agent, repo.worktrees.iter().map(|(path, _)| path));
         let Some((worktree, handle)) =
@@ -411,8 +538,6 @@ impl Planner<'_> {
     }
 }
 
-/// Build a plan of what to restore from the state left by agents of an
-/// earlier multiplexer server.
 pub fn plan(
     store: &StateStore,
     mux: &dyn Multiplexer,
@@ -428,10 +553,12 @@ pub fn plan(
         backend, instance, "resurrect:plan loading agent state"
     );
 
+    let fallback = Config::load(None)?;
+    let lifecycle = LifecycleIndex::load(store.base_path(), fallback.events.max_log_bytes);
     let mut planner = Planner {
         scope,
         repos: RepoCache::default(),
-        fallback: Config::load(None)?,
+        fallback,
         orchestrators: BTreeMap::new(),
         workers: BTreeMap::new(),
         remotes: BTreeMap::new(),
@@ -440,7 +567,7 @@ pub fn plan(
     };
     relevant
         .into_iter()
-        .filter(|stored| live.is_crash_leftover(backend, stored))
+        .filter(|stored| live.is_crash_leftover(backend, &lifecycle, stored))
         .filter(|stored| !launch_unconfirmed(&stored.state))
         .for_each(|stored| planner.classify(stored));
 
@@ -459,6 +586,7 @@ pub fn plan(
     resume_one_per_directory(&mut candidates, &live, &planner.window_bases);
     let (remote, forgotten_remote_sources) = plan_remote(planner.remotes, scope, mux)?;
     candidates.extend(remote);
+    candidates.extend(plan_foreman(store.base_path(), scope)?);
     candidates.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
 
     Ok(ResurrectPlan {
@@ -468,9 +596,6 @@ pub fn plan(
     })
 }
 
-/// The continue flag reopens a directory's most recent conversation, so only
-/// the newest orchestrator per directory and harness gets it, and none while
-/// another runs there. The rest start a new one.
 fn resume_one_per_directory(
     candidates: &mut [ResurrectCandidate],
     live: &LiveMux,
@@ -513,6 +638,7 @@ fn sort_key(candidate: &ResurrectCandidate) -> (u8, &str, &str) {
         ResurrectTarget::Orchestrator { .. } => 0,
         ResurrectTarget::Worker { .. } => 1,
         ResurrectTarget::Remote { .. } => 2,
+        ResurrectTarget::Foreman { .. } => 3,
     };
     (kind, &candidate.repo_name, &candidate.handle)
 }
@@ -656,7 +782,6 @@ fn worker_candidate(
             handle,
             mode,
             agent,
-            // Skipping permission prompts needs the setting to still be on.
             codemaxxing: group.newest.as_ref().is_some_and(|state| state.codemaxxing)
                 && codemaxxing::enabled_for_dir(&worktree),
         },
@@ -698,8 +823,6 @@ fn is_open(
         .is_empty())
 }
 
-/// Attach windows to recreate for remote workspaces, from the cache alone:
-/// the node is not asked, so nothing restarts.
 fn plan_remote(
     workspaces: BTreeMap<(String, String), Group>,
     scope: &ResurrectScope,
@@ -752,8 +875,59 @@ fn plan_remote(
     Ok((candidates, forgotten))
 }
 
-/// Whether the remote, as last observed and still connected, reports every
-/// pane of the workspace's execution ended. Unknown counts as running.
+fn plan_foreman(state_dir: &Path, scope: &ResurrectScope) -> Result<Vec<ResurrectCandidate>> {
+    let mut candidates = Vec::new();
+    for foreman_store in foreman_store::Store::all(state_dir)? {
+        let record = match foreman_store.load() {
+            Ok(Some(record)) => record,
+            Ok(None) => continue,
+            Err(error) => {
+                warn!(%error, dir = %foreman_store.dir().display(), "resurrect:plan failed to read foreman record");
+                continue;
+            }
+        };
+        if let ResurrectScope::CurrentRepo(root) = scope
+            && canon_or_self(&record.repo) != canon_or_self(root)
+        {
+            continue;
+        }
+        if record.state != foreman_store::State::Running {
+            continue;
+        }
+        let alive = match foreman_store.loop_alive() {
+            Ok(alive) => alive,
+            Err(error) => {
+                warn!(%error, dir = %foreman_store.dir().display(), "resurrect:plan failed to check foreman loop lock");
+                continue;
+            }
+        };
+        let action = if !record.repo.is_dir() {
+            ResurrectAction::SkipMissingPath
+        } else if alive {
+            ResurrectAction::SkipAlreadyOpen
+        } else {
+            ResurrectAction::Restore
+        };
+        candidates.push(ResurrectCandidate {
+            key: RecoverableKey::Foreman {
+                repo_root: record.repo.clone(),
+            },
+            repo_name: dir_name(&record.repo),
+            handle: foreman::WINDOW_NAME.to_string(),
+            agent_display: format!("foreman · cycle {}", record.cycle),
+            action,
+            last_active_ts: None,
+            pane_title: Some(record.objective),
+            target: ResurrectTarget::Foreman {
+                repo_root: record.repo,
+                state_dir: foreman_store.dir().to_path_buf(),
+            },
+            stale_sources: Vec::new(),
+        });
+    }
+    Ok(candidates)
+}
+
 fn execution_ended(record: &WorkspaceRecord) -> bool {
     let Some(execution) = &record.execution else {
         return true;
@@ -765,7 +939,6 @@ fn execution_ended(record: &WorkspaceRecord) -> bool {
     })
 }
 
-/// Restore one candidate. Its stale sources are consumed only on success.
 pub fn execute_item(
     candidate: &ResurrectCandidate,
     store: &StateStore,
@@ -815,6 +988,13 @@ pub fn execute_item(
             let context = context_for(&record.project_root, mux)?;
             crate::remote::lifecycle::open_window(&context, record, false)?;
         }
+        ResurrectTarget::Foreman {
+            repo_root,
+            state_dir,
+        } => {
+            let foreman_store = foreman_store::Store::at(state_dir.clone());
+            foreman::restart_if_running(&foreman_store, repo_root, mux.as_ref())?;
+        }
     }
     info!(handle = candidate.handle, "resurrect:exec restored");
     if let Err(error) = store.consume_agent_sources(&candidate.stale_sources) {
@@ -823,8 +1003,6 @@ pub fn execute_item(
     Ok(())
 }
 
-/// Where to read a repository's config from: the current directory when it
-/// belongs to that repository, so nested project configs still apply.
 fn config_dir(repo_root: &Path) -> PathBuf {
     std::env::current_dir()
         .ok()
@@ -897,8 +1075,6 @@ fn open_orchestrator(
     Ok(pane_id)
 }
 
-/// The original window name unless the target session already has it. Every
-/// orchestrator window counts, including one whose agent is still starting.
 fn free_window_name(
     mux: &dyn Multiplexer,
     base: &str,
@@ -925,7 +1101,6 @@ fn free_window_name(
     }
 }
 
-/// Restore each candidate in turn; one failure never stops the others.
 pub fn execute_batch(
     candidates: &[ResurrectCandidate],
     store: &StateStore,
@@ -954,7 +1129,6 @@ pub fn execute_batch(
 }
 
 impl ResurrectCandidate {
-    /// The name shown in summaries; remote workspaces carry their remote.
     pub fn label(&self) -> String {
         match &self.target {
             ResurrectTarget::Remote { record } => {
@@ -1027,7 +1201,6 @@ mod tests {
         (root, main, worktree)
     }
 
-    /// Store the state of an agent whose pane no longer exists.
     fn seed(
         store: &StateStore,
         mux: &TestMux,
@@ -1474,5 +1647,447 @@ mod tests {
             selected.map(|choice| choice.command),
             Some("pi".to_string())
         );
+    }
+
+    fn seed_foreman_record(
+        state_dir: &Path,
+        repo: &Path,
+        state: foreman_store::State,
+        cycle: u64,
+    ) -> foreman_store::Store {
+        let foreman_store = foreman_store::Store::for_repo(state_dir, repo);
+        foreman_store.ensure_writable().unwrap();
+        let now = foreman_store::now().unwrap();
+        let record = foreman_store::Record {
+            v: foreman_store::SCHEMA_VERSION,
+            loop_id: "loop-1".to_string(),
+            repo: repo.to_path_buf(),
+            objective: "ship it".to_string(),
+            config: foreman_store::ConfigSnapshot {
+                cycle_interval_secs: 60,
+                boundary_poll_secs: 1,
+                max_orchestrators: Some(2),
+            },
+            cycle,
+            state,
+            paused_at: None,
+            started_at: now.clone(),
+            updated_at: now,
+            last_decision: None,
+            window: None,
+            policy_state: Default::default(),
+            attempts: Default::default(),
+            parked: Vec::new(),
+            in_flight: Vec::new(),
+            breaker: Default::default(),
+            paused_until: None,
+            logged_window_opening: None,
+            policy_errors: 0,
+        };
+        foreman_store.save(&record).unwrap();
+        foreman_store
+    }
+
+    #[test]
+    fn a_running_foreman_is_planned_for_restore_and_respects_scope() {
+        let (store, dir) = temp_store();
+        let mux = TestMux::default();
+        let repo_a = TempDir::new().unwrap();
+        let repo_b = TempDir::new().unwrap();
+        seed_foreman_record(dir.path(), repo_a.path(), foreman_store::State::Running, 7);
+
+        let all = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+        assert_eq!(all.candidates.len(), 1);
+        let candidate = &all.candidates[0];
+        assert_eq!(
+            candidate.key,
+            RecoverableKey::Foreman {
+                repo_root: repo_a.path().to_path_buf(),
+            }
+        );
+        assert_eq!(candidate.handle, foreman::WINDOW_NAME);
+        assert_eq!(candidate.agent_display, "foreman · cycle 7");
+        assert_eq!(candidate.action, ResurrectAction::Restore);
+        assert!(matches!(
+            &candidate.target,
+            ResurrectTarget::Foreman { repo_root, .. } if repo_root == repo_a.path()
+        ));
+
+        let same_repo = plan(
+            &store,
+            &mux,
+            &ResurrectScope::CurrentRepo(repo_a.path().to_path_buf()),
+        )
+        .unwrap();
+        assert_eq!(same_repo.candidates.len(), 1);
+
+        let other_repo = plan(
+            &store,
+            &mux,
+            &ResurrectScope::CurrentRepo(repo_b.path().to_path_buf()),
+        )
+        .unwrap();
+        assert!(other_repo.candidates.is_empty());
+    }
+
+    #[test]
+    fn a_paused_or_stopped_foreman_is_not_restored() {
+        let (store, dir) = temp_store();
+        let mux = TestMux::default();
+        let paused_repo = TempDir::new().unwrap();
+        let stopped_repo = TempDir::new().unwrap();
+        seed_foreman_record(
+            dir.path(),
+            paused_repo.path(),
+            foreman_store::State::Paused,
+            3,
+        );
+        seed_foreman_record(
+            dir.path(),
+            stopped_repo.path(),
+            foreman_store::State::Stopped,
+            5,
+        );
+
+        let plan = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+        assert!(plan.candidates.is_empty());
+    }
+
+    #[test]
+    fn a_running_foreman_whose_loop_is_alive_is_skipped() {
+        let (store, dir) = temp_store();
+        let mux = TestMux::default();
+        let repo = TempDir::new().unwrap();
+        let foreman_store =
+            seed_foreman_record(dir.path(), repo.path(), foreman_store::State::Running, 2);
+        let _alive = foreman_store.lock_loop().unwrap();
+
+        let plan = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+        assert_eq!(plan.candidates.len(), 1);
+        assert_eq!(plan.candidates[0].action, ResurrectAction::SkipAlreadyOpen);
+    }
+
+    #[test]
+    fn a_running_foreman_sorts_after_its_orchestrator() {
+        let (store, dir) = temp_store();
+        let mux = TestMux::default();
+        let repo = TempDir::new().unwrap();
+        seed(
+            &store,
+            &mux,
+            1,
+            repo.path(),
+            Some(("orchestrator", "claude")),
+        );
+        seed_foreman_record(dir.path(), repo.path(), foreman_store::State::Running, 2);
+
+        let plan = plan(&store, &mux, &ResurrectScope::AllRepos).unwrap();
+        assert_eq!(plan.candidates.len(), 2);
+        assert!(matches!(
+            plan.candidates[0].target,
+            ResurrectTarget::Orchestrator { .. }
+        ));
+        assert!(matches!(
+            plan.candidates[1].target,
+            ResurrectTarget::Foreman { .. }
+        ));
+    }
+
+    fn make_lifecycle_event(
+        kind: &str,
+        boot_id: Option<&str>,
+        payload: PaneLifecyclePayload,
+    ) -> EventEnvelope {
+        EventEnvelope::new(
+            Topic::PaneLifecycle,
+            kind,
+            boot_id.map(str::to_string),
+            serde_json::to_value(payload).unwrap(),
+        )
+    }
+
+    fn make_state(
+        pane_id: &str,
+        pane_pid: u32,
+        boot_id: Option<&str>,
+        session_name: Option<&str>,
+    ) -> AgentState {
+        let mut state = test_agent_state("claude", Some("claude"), 1);
+        state.pane_key.pane_id = pane_id.to_string();
+        state.pane_pid = pane_pid;
+        state.boot_id = boot_id.map(str::to_string);
+        state.session_name = session_name.map(str::to_string);
+        state
+    }
+
+    #[test]
+    fn parse_boot_change_old_id_extracts_previous_boot() {
+        assert_eq!(parse_boot_change_old_id("100:1 -> 200:2"), Some("100:1"));
+        assert_eq!(parse_boot_change_old_id("old->new"), Some("old"));
+        assert_eq!(parse_boot_change_old_id("  a:b  ->  c:d "), Some("a:b"));
+        assert_eq!(parse_boot_change_old_id(" -> 200:2"), None);
+        assert_eq!(parse_boot_change_old_id("no arrow here"), None);
+        assert_eq!(parse_boot_change_old_id(""), None);
+    }
+
+    #[test]
+    fn clean_close_events_exclude_candidate_from_resurrect() {
+        let live = LiveMux {
+            panes: HashMap::new(),
+            boot_id: Some("200:2".to_string()),
+            windows: HashSet::new(),
+            sessions: HashSet::new(),
+        };
+        let events = vec![
+            make_lifecycle_event(
+                "pane-exited",
+                Some("100:1"),
+                PaneLifecyclePayload {
+                    pane_id: Some("%1".to_string()),
+                    pane_pid: Some(11),
+                    window_id: None,
+                    session: None,
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: None,
+                },
+            ),
+            make_lifecycle_event(
+                "pane-killed",
+                Some("100:1"),
+                PaneLifecyclePayload {
+                    pane_id: Some("%2".to_string()),
+                    pane_pid: Some(22),
+                    window_id: None,
+                    session: None,
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: None,
+                },
+            ),
+            make_lifecycle_event(
+                "session-closed",
+                Some("100:1"),
+                PaneLifecyclePayload {
+                    pane_id: None,
+                    pane_pid: None,
+                    window_id: None,
+                    session: Some("work".to_string()),
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: None,
+                },
+            ),
+            make_lifecycle_event(
+                "pane-exited",
+                Some("100:1"),
+                PaneLifecyclePayload {
+                    pane_id: Some("%3".to_string()),
+                    pane_pid: None,
+                    window_id: Some("@3".to_string()),
+                    session: None,
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: None,
+                },
+            ),
+            make_lifecycle_event(
+                "pane-died",
+                Some("100:1"),
+                PaneLifecyclePayload {
+                    pane_id: Some("%4".to_string()),
+                    pane_pid: Some(44),
+                    window_id: None,
+                    session: None,
+                    command: None,
+                    exit_status: Some(1),
+                    signal: None,
+                    reason: None,
+                },
+            ),
+            make_lifecycle_event(
+                "window-unlinked",
+                Some("100:1"),
+                PaneLifecyclePayload {
+                    pane_id: None,
+                    pane_pid: None,
+                    window_id: Some("@5".to_string()),
+                    session: Some("other".to_string()),
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: None,
+                },
+            ),
+            make_lifecycle_event(
+                "boot-changed",
+                Some("200:2"),
+                PaneLifecyclePayload {
+                    pane_id: None,
+                    pane_pid: None,
+                    window_id: None,
+                    session: None,
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: Some("100:1 -> 200:2".to_string()),
+                },
+            ),
+        ];
+        let lifecycle = LifecycleIndex::from_events(&events);
+
+        assert!(!live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%1", 11, Some("100:1"), None)
+        ));
+        assert!(!live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%2", 22, Some("100:1"), None)
+        ));
+        assert!(!live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%9", 99, Some("100:1"), Some("work"))
+        ));
+        assert!(!live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%3", 33, Some("100:1"), None)
+        ));
+        assert!(live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%1", 999, Some("100:1"), None)
+        ));
+        assert!(live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%4", 44, Some("100:1"), None)
+        ));
+        assert!(live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%5", 55, Some("100:1"), Some("other"))
+        ));
+    }
+
+    #[test]
+    fn boot_changed_marks_old_boot_as_crash_without_marking_new_boot() {
+        let live = LiveMux {
+            panes: HashMap::new(),
+            boot_id: Some("200:2".to_string()),
+            windows: HashSet::new(),
+            sessions: HashSet::new(),
+        };
+        let events = vec![
+            make_lifecycle_event(
+                "boot-changed",
+                Some("200:2"),
+                PaneLifecyclePayload {
+                    pane_id: None,
+                    pane_pid: None,
+                    window_id: None,
+                    session: None,
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: Some("100:1 -> 200:2".to_string()),
+                },
+            ),
+            make_lifecycle_event(
+                "boot-changed",
+                Some("90:9"),
+                PaneLifecyclePayload {
+                    pane_id: None,
+                    pane_pid: None,
+                    window_id: None,
+                    session: None,
+                    command: None,
+                    exit_status: None,
+                    signal: None,
+                    reason: None,
+                },
+            ),
+        ];
+        let lifecycle = LifecycleIndex::from_events(&events);
+
+        assert!(live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%1", 11, Some("100:1"), None)
+        ));
+        assert!(live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%1", 11, Some("90:9"), None)
+        ));
+        assert!(!live.is_state_crash_leftover(
+            "tmux",
+            &lifecycle,
+            &make_state("%1", 11, Some("200:2"), None)
+        ));
+    }
+
+    #[test]
+    fn missing_lifecycle_log_falls_back_to_boot_id_check() {
+        let live = LiveMux {
+            panes: HashMap::new(),
+            boot_id: Some("200:2".to_string()),
+            windows: HashSet::new(),
+            sessions: HashSet::new(),
+        };
+        let empty = LifecycleIndex::default();
+
+        assert!(live.is_state_crash_leftover(
+            "tmux",
+            &empty,
+            &make_state("%1", 11, Some("100:1"), None)
+        ));
+        assert!(!live.is_state_crash_leftover(
+            "tmux",
+            &empty,
+            &make_state("%1", 11, Some("200:2"), None)
+        ));
+    }
+
+    #[test]
+    fn session_closed_does_not_mask_recreated_session_with_later_updated_ts() {
+        let live = LiveMux {
+            panes: HashMap::new(),
+            boot_id: Some("200:2".to_string()),
+            windows: HashSet::new(),
+            sessions: HashSet::new(),
+        };
+        let mut closed = make_lifecycle_event(
+            "session-closed",
+            Some("100:1"),
+            PaneLifecyclePayload {
+                pane_id: None,
+                pane_pid: None,
+                window_id: None,
+                session: Some("work".to_string()),
+                command: None,
+                exit_status: None,
+                signal: None,
+                reason: None,
+            },
+        );
+        closed.ts = "2026-01-01T00:01:40Z".to_string();
+        let closed_ts = parse_event_unix_ts(&closed.ts).unwrap();
+        let lifecycle = LifecycleIndex::from_events(&[closed]);
+
+        let mut old_agent = make_state("%1", 11, Some("100:1"), Some("work"));
+        old_agent.updated_ts = closed_ts - 5;
+        let mut new_agent = make_state("%2", 22, Some("100:1"), Some("work"));
+        new_agent.updated_ts = closed_ts + 5;
+
+        assert!(!live.is_state_crash_leftover("tmux", &lifecycle, &old_agent));
+        assert!(live.is_state_crash_leftover("tmux", &lifecycle, &new_agent));
     }
 }

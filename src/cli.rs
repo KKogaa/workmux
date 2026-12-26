@@ -57,9 +57,7 @@ impl WorktreeBranchParser {
         worktrees
             .into_iter()
             .map(|(_, branch)| branch)
-            // Filter out the main branch, as it's not a candidate for merging/removing.
             .filter(|branch| main_branch.as_deref() != Some(branch.as_str()))
-            // Filter out detached HEAD states.
             .filter(|branch| branch != "(detached)")
             .collect()
     }
@@ -86,11 +84,9 @@ impl WorktreeHandleParser {
         worktrees
             .into_iter()
             .filter_map(|(path, _)| {
-                // Filter out the main worktree
                 if main_worktree_root.as_ref() == Some(&path) {
                     return None;
                 }
-                // Extract directory name as the handle
                 path.file_name()
                     .map(|name| name.to_string_lossy().to_string())
             })
@@ -113,10 +109,8 @@ impl AgentTargetParser {
     }
 
     fn get_targets() -> Vec<String> {
-        // Start with local worktree handles
         let mut targets = WorktreeHandleParser::get_handles();
 
-        // Also include the main worktree handle (agents can run there too)
         if git::is_git_repo().unwrap_or(false)
             && let Ok(main_root) = git::get_main_worktree_root()
             && let Some(name) = main_root.file_name()
@@ -127,7 +121,6 @@ impl AgentTargetParser {
             }
         }
 
-        // Append global agent handles from reconciled state
         let mux = crate::multiplexer::create_backend(crate::multiplexer::detect_backend());
         if let Ok(store) = crate::state::StateStore::new()
             && let Ok(agents) = store.load_reconciled_agents(mux.as_ref())
@@ -171,12 +164,10 @@ impl GitBranchParser {
     }
 
     fn get_branches() -> Vec<String> {
-        // Don't attempt completions if not in a git repo.
         if !git::is_git_repo().unwrap_or(false) {
             return Vec::new();
         }
 
-        // Fail silently on completion; don't disrupt the user's shell.
         git::list_checkout_branches().unwrap_or_default()
     }
 }
@@ -768,6 +759,9 @@ enum Commands {
         /// Only install skills
         #[arg(long)]
         skills: bool,
+        /// Install skills without prompting, keeping files you edited
+        #[arg(long, requires = "skills", conflicts_with = "hooks")]
+        yes: bool,
     },
 
     /// Remove agent status tracking hooks, skills, and cache/state dirs
@@ -798,6 +792,12 @@ enum Commands {
 
         #[command(subcommand)]
         action: Option<SidebarAction>,
+    },
+
+    /// Manage the headless event broker and tmux hooks daemon
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonAction,
     },
 
     /// Run the sidebar TUI (internal use)
@@ -832,6 +832,29 @@ enum Commands {
     #[command(hide = true, name = "_sidebar-daemon")]
     SidebarDaemon,
 
+    /// Emit a pane lifecycle event from a tmux hook (internal use)
+    #[command(hide = true, name = "_emit-event")]
+    EmitEvent {
+        #[arg(long)]
+        kind: String,
+        #[arg(long, allow_hyphen_values = true)]
+        pane_id: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        pane_pid: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        window_id: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        session: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        command: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        exit_status: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        signal: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        boot_id: Option<String>,
+    },
+
     /// Show a TUI dashboard of all active workmux agents across all sessions
     Dashboard {
         /// Preview pane size as percentage (10-90). Larger = more preview, less table.
@@ -851,7 +874,7 @@ enum Commands {
         tab: Option<command::dashboard::DashboardTab>,
     },
 
-    /// Focus a running orchestrator window or start a new one in the current directory
+    /// Start an orchestrator in the current directory, or report the one already running
     #[command(args_conflicts_with_subcommands = true)]
     Orchestrator {
         #[command(subcommand)]
@@ -877,17 +900,25 @@ enum Commands {
         #[arg(long, conflicts_with = "name")]
         new: bool,
 
-        /// Start or focus the orchestrator with this name (window `<window_name>-<NAME>`)
+        /// Use the orchestrator with this name, starting it if needed (window `<window_name>-<NAME>`)
         #[arg(long)]
         name: Option<String>,
 
-        /// Enable codemaxxing for this orchestrator and every agent it adds
-        #[arg(long)]
+        /// Turn codemaxxing on for this orchestrator and every agent it adds (a new one follows the project by default)
+        #[arg(long, conflicts_with = "no_codemaxxing")]
         codemaxxing: bool,
+
+        /// Turn codemaxxing off for this orchestrator, even when the project has it on
+        #[arg(long)]
+        no_codemaxxing: bool,
 
         /// Print the resolved window, directory, and command without changing tmux
         #[arg(long)]
         dry_run: bool,
+
+        /// Switch to the orchestrator window, whether it is new or already running
+        #[arg(long)]
+        focus: bool,
     },
 
     #[command(about = "Show recorded agent runs and token/cost totals grouped by dimension")]
@@ -927,6 +958,16 @@ enum Commands {
 
     /// Run a supervisor loop for this repository with a durable decision log
     Foreman(command::foreman::ForemanArgs),
+
+    #[command(about = "Read and update the local board store of a GitHub repository")]
+    Board(command::board::BoardArgs),
+
+    /// Fail a pane over to another harness after its usage limit
+    #[command(hide = true)]
+    Failover(command::failover::FailoverArgs),
+
+    /// Manage the repository registry and focus set
+    Repos(command::repos::ReposArgs),
 
     /// Claude Code integration commands
     Claude {
@@ -1055,6 +1096,16 @@ pub enum OrchestratorAction {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum DaemonAction {
+    /// Start the headless event broker and install pane-lifecycle hooks
+    On,
+    /// Stop the event broker daemon and remove pane-lifecycle hooks
+    Off,
+    /// Show daemon PID, broker socket health, and hook installation status
+    Status,
+}
+
+#[derive(Subcommand, Debug)]
 pub enum SidebarAction {
     /// Ensure the sidebar is running
     On {
@@ -1134,6 +1185,10 @@ fn parse_skill_name(name: &str) -> std::result::Result<String, String> {
     }
 }
 
+fn explicit_switch(on: bool, off: bool) -> Option<bool> {
+    (on || off).then_some(on)
+}
+
 fn is_headless_add(cmd: &Commands) -> bool {
     matches!(cmd, Commands::Add { headless: true, .. })
 }
@@ -1180,12 +1235,10 @@ fn should_announce_remotes(cmd: &Commands) -> bool {
     )
 }
 
-// --- Public Entry Point ---
 pub fn run() -> Result<()> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(mut e) => {
-            // Filter hidden (underscore-prefixed) commands from "similar subcommands" suggestions.
             // Workaround for https://github.com/clap-rs/clap/issues/4853
             if e.kind() == ErrorKind::InvalidSubcommand {
                 let visible = e
@@ -1212,44 +1265,31 @@ pub fn run() -> Result<()> {
         }
     };
 
-    // Node verbs speak JSON to another workmux; they must not load config,
-    // prompt, or check for updates.
     let cli = match cli.command {
         Commands::Node(args) => return command::node::run(args),
         command => Cli { command },
     };
 
-    // Extract config override early so the side-effect loads (nerdfont, update
-    // check) respect the user's explicit --config choice.
     let config_override = match &cli.command {
         Commands::Add { config, .. } => config.as_deref(),
         Commands::Open { config, .. } => config.as_deref(),
         _ => None,
     };
 
-    // Always initialize nerdfont setting for prefix consistency across commands.
-    // Only prompt interactively for commands that display icons.
-    // If config fails to load, skip the nerdfont wizard -- it will be shown on
-    // the next successful run and the real error surfaces when the command loads
-    // config with `?`.
     let (cfg, config_ok) = match config::Config::load_with_override(None, config_override) {
         Ok(cfg) => (cfg, true),
         Err(_) => (config::Config::default(), false),
     };
     let has_pua = nerdfont::config_has_pua(&cfg);
     let nerdfont_enabled = if cfg.nerdfont.is_some() || has_pua {
-        // Already configured or PUA detected
         cfg.nerdfont.unwrap_or(has_pua)
     } else if config_ok && should_prompt_nerdfont(&cli.command) {
-        // Prompt user (returns None in non-interactive mode)
         nerdfont::check_and_prompt(&cfg)?.unwrap_or(false)
     } else {
         false
     };
     nerdfont::init(Some(nerdfont_enabled), has_pua);
 
-    // Check agent status tracking setup after nerdfont.
-    // Uses a separate gate to avoid double-prompting when running `workmux setup`.
     if config_ok
         && should_prompt_status_setup(&cli.command)
         && let Err(e) = crate::agent_setup::prompt_wizard()
@@ -1257,8 +1297,6 @@ pub fn run() -> Result<()> {
         tracing::debug!(?e, "status setup wizard failed");
     }
 
-    // Background update check: reads local cache, optionally shows a notice,
-    // and spawns a background process to refresh the cache if stale.
     if should_check_update(&cli.command) {
         command::update::check_and_notify(&cfg);
     }
@@ -1534,11 +1572,16 @@ pub fn run() -> Result<()> {
         Commands::Exec { run_dir } => command::exec::run(&run_dir),
         Commands::SyncFiles { all } => command::sync_files::run(all),
         Commands::Init => crate::config::Config::init(),
-        Commands::Setup { hooks, skills } => command::setup::run(hooks, skills),
+        Commands::Setup { hooks, skills, yes } => command::setup::run(hooks, skills, yes),
         Commands::Uninstall { dry_run } => command::uninstall::run(dry_run),
         Commands::Docs => command::docs::run(),
         Commands::Changelog => command::changelog::run(),
         Commands::Update => command::update::run(),
+        Commands::Daemon { action } => match action {
+            DaemonAction::On => command::daemon::on(),
+            DaemonAction::Off => command::daemon::off(),
+            DaemonAction::Status => command::daemon::status(),
+        },
         Commands::Sidebar {
             session,
             appearance,
@@ -1609,6 +1652,27 @@ pub fn run() -> Result<()> {
         Commands::SidebarReflow { window } => command::sidebar::reflow(window.as_deref()),
         Commands::SidebarReflowAll { exclude } => command::sidebar::reflow_all(exclude.as_deref()),
         Commands::SidebarDaemon => command::sidebar::run_daemon(),
+        Commands::EmitEvent {
+            kind,
+            pane_id,
+            pane_pid,
+            window_id,
+            session,
+            command,
+            exit_status,
+            signal,
+            boot_id,
+        } => command::sidebar::emit_event(command::sidebar::EmitEventArgs {
+            kind,
+            pane_id,
+            pane_pid,
+            window_id,
+            session,
+            command,
+            exit_status,
+            signal,
+            boot_id,
+        }),
         Commands::Dashboard {
             preview_size,
             diff,
@@ -1628,7 +1692,9 @@ pub fn run() -> Result<()> {
             new,
             name,
             codemaxxing,
+            no_codemaxxing,
             dry_run,
+            focus,
         } => command::orchestrator::run(command::orchestrator::OrchestratorRunOptions {
             harness,
             model,
@@ -1636,8 +1702,9 @@ pub fn run() -> Result<()> {
             dir,
             new,
             name,
-            codemaxxing,
+            codemaxxing: explicit_switch(codemaxxing, no_codemaxxing),
             dry_run,
+            focus,
         }),
         Commands::Costs {
             by,
@@ -1647,6 +1714,9 @@ pub fn run() -> Result<()> {
         } => command::costs::run(by, window, json, foreman),
         Commands::Codemaxxing(args) => command::codemaxxing::run(args),
         Commands::Foreman(args) => command::foreman::run(args),
+        Commands::Board(args) => command::board::run(args),
+        Commands::Failover(args) => command::failover::run(args),
+        Commands::Repos(args) => command::repos::run(args),
         Commands::Config(args) => command::config::run(args),
         Commands::Claude { command } => match command {
             ClaudeCommands::Prune => prune_claude_config(),
@@ -1729,14 +1799,10 @@ fn generate_completions(shell: Shell) {
     let mut cmd = Cli::command();
     let name = cmd.get_name().to_string();
 
-    // Generate base completions
     let mut buf = Vec::new();
     generate(shell, &mut cmd, &name, &mut buf);
     let base_script = String::from_utf8_lossy(&buf);
 
-    // Append dynamic branch completion for each shell
-    // Note: PowerShell and Elvish are not supported because clap_complete generates
-    // anonymous completers that can't be wrapped without breaking standard completions.
     match shell {
         Shell::Zsh => {
             let base = prepare_zsh_base(&base_script, &name);
@@ -1771,9 +1837,6 @@ fn prepare_zsh_base(script: &str, name: &str) -> String {
 
     let script = script.replace(&fn_prefix, &base_fn_prefix);
 
-    // Strip the autoload/eval detection block clap appends at the end.
-    // After renaming it registers _workmux_base, which conflicts with our
-    // dynamic wrapper's own registration.
     let funcstack_block = format!(
         "\nif [ \"$funcstack[1]\" = \"{base_fn_prefix}\" ]; then\n    \
          {base_fn_prefix} \"$@\"\nelse\n    \
@@ -1823,6 +1886,28 @@ mod tests {
             Some((None, true))
         );
         assert_eq!(action(&["workmux", "orchestrator", "--new", "kill"]), None);
+    }
+
+    #[test]
+    fn orchestrator_codemaxxing_is_on_off_or_left_to_the_project() {
+        let choice = |flags: &[&str]| {
+            let args = ["workmux", "orchestrator"].iter().chain(flags);
+            let command = Cli::try_parse_from(args).map(|cli| cli.command);
+            let Ok(Commands::Orchestrator {
+                codemaxxing,
+                no_codemaxxing,
+                ..
+            }) = command
+            else {
+                return None;
+            };
+            Some(explicit_switch(codemaxxing, no_codemaxxing))
+        };
+
+        assert_eq!(choice(&[]), Some(None));
+        assert_eq!(choice(&["--codemaxxing"]), Some(Some(true)));
+        assert_eq!(choice(&["--no-codemaxxing"]), Some(Some(false)));
+        assert_eq!(choice(&["--codemaxxing", "--no-codemaxxing"]), None);
     }
 
     #[test]
@@ -2147,16 +2232,13 @@ mod tests {
         );
         let result = prepare_zsh_base(input, "workmux");
 
-        // Function identifiers are renamed
         assert!(result.contains("_workmux_base()"));
         assert!(result.contains("_workmux_base_commands"));
         assert!(!result.contains("_workmux()"));
 
-        // Bare "workmux" in #compdef and _describe strings is preserved
         assert!(result.contains("#compdef workmux"));
         assert!(result.contains("'workmux commands'"));
 
-        // funcstack block is stripped
         assert!(!result.contains("funcstack"));
         assert!(!result.contains("compdef _workmux_base"));
     }
@@ -2177,7 +2259,6 @@ mod tests {
         );
         let result = prepare_zsh_base(input, "workmux");
 
-        // State names and curcontext use bare "workmux" (no underscore), unchanged
         assert!(result.contains("->workmux"));
         assert!(result.contains("workmux-command-"));
     }
@@ -2201,20 +2282,15 @@ mod tests {
 
         let result = prepare_zsh_base(&base_script, &name);
 
-        // Main function is renamed
         assert!(result.contains("_workmux_base()"));
         assert!(!result.contains("\n_workmux()"));
 
-        // Helpers are renamed
         assert!(result.contains("_workmux_base_commands"));
 
-        // #compdef header preserved
         assert!(result.starts_with("#compdef workmux\n"));
 
-        // _describe strings preserved
         assert!(result.contains("'workmux commands'"));
 
-        // funcstack block stripped
         assert!(!result.contains("funcstack"));
     }
 
@@ -2235,15 +2311,12 @@ mod tests {
     fn zsh_full_output_has_no_stale_workmux_functions() {
         let output = generate_full_zsh_completions();
 
-        // The only _workmux() definition should be the dynamic wrapper.
-        // There must be no clap-generated _workmux() left (it was renamed).
         let workmux_fn_count = output.matches("\n_workmux()").count();
         assert_eq!(
             workmux_fn_count, 1,
             "Expected exactly one _workmux() definition (the dynamic wrapper)"
         );
 
-        // The wrapper must call _workmux_base, not itself
         let wrapper_section: &str = output
             .split("\n_workmux()")
             .nth(1)
@@ -2258,13 +2331,9 @@ mod tests {
     fn zsh_full_output_no_file_fallback_for_handle_commands() {
         let output = generate_full_zsh_completions();
 
-        // The dynamic wrapper's case branches for handle commands should
-        // call _workmux_handles, not _workmux_base (which has _default).
-        // Extract the case block from the wrapper.
         let wrapper_start = output.find("\n_workmux()").expect("_workmux() not found");
         let wrapper = &output[wrapper_start..];
 
-        // The handle commands should appear in the case pattern
         for cmd in ["open", "remove", "close", "merge", "rebase"] {
             assert!(wrapper.contains(cmd), "Wrapper should handle {cmd}");
         }
@@ -2282,25 +2351,21 @@ mod tests {
     fn zsh_full_output_autoload_and_eval_compatible() {
         let output = generate_full_zsh_completions();
 
-        // Must start with #compdef for fpath autoloading
         assert!(
             output.starts_with("#compdef workmux\n"),
             "Must start with #compdef for fpath autoloading"
         );
 
-        // Must have funcstack detection for autoload/eval compatibility
         assert!(
             output.contains(r#""$funcstack[1]" = "_workmux""#),
             "Must have funcstack check for autoload detection"
         );
 
-        // Must have compdef registration for eval case
         assert!(
             output.contains("compdef _workmux workmux"),
             "Must register _workmux via compdef for eval case"
         );
 
-        // Must NOT have compdef for _workmux_base (that was stripped)
         assert!(
             !output.contains("compdef _workmux_base"),
             "Must not register _workmux_base directly"
@@ -2317,11 +2382,9 @@ mod tests {
         let dynamic = include_str!("scripts/completions/bash_dynamic.bash");
         let output = format!("{base_script}{dynamic}");
 
-        // Bash uses _workmux directly (no _base rename)
         assert!(output.contains("_workmux()"));
         assert!(!output.contains("_workmux_base"));
 
-        // Dynamic wrapper registered
         assert!(output.contains("complete -F _workmux_dynamic"));
     }
 
@@ -2335,11 +2398,9 @@ mod tests {
         let dynamic = include_str!("scripts/completions/fish_dynamic.fish");
         let output = format!("{base_script}{dynamic}");
 
-        // Fish uses workmux directly (no _base rename)
         assert!(output.contains("__fish_workmux"));
         assert!(!output.contains("workmux_base"));
 
-        // Dynamic completions registered
         assert!(output.contains("__workmux_handles"));
         assert!(output.contains("__workmux_git_branches"));
     }

@@ -1,11 +1,8 @@
-//! Keymap definitions for dashboard contexts.
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::actions::Action;
 use crate::config::InputExitKey;
 
-/// Context for key handling - determines which keymap is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Context {
     DashboardNormal,
@@ -20,7 +17,6 @@ pub enum Context {
     Comment,
 }
 
-/// Map a key event to an action for the given context.
 pub fn action_for_key(ctx: Context, key: KeyEvent, exit_key: InputExitKey) -> Option<Action> {
     match ctx {
         Context::DashboardNormal => dashboard_normal_key(key),
@@ -71,7 +67,6 @@ fn dashboard_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('O') => Some(Action::OpenPrChecks),
         KeyCode::Char('n') => Some(Action::LaunchOrchestrator),
         KeyCode::Char('b') => Some(Action::ShowBaseBranchPicker),
-        // Act only while the remote servers footer tip is on screen.
         KeyCode::Char('g') => Some(Action::OpenRemoteGuide),
         KeyCode::Char('x') => Some(Action::DismissRemoteTip),
         KeyCode::Char('X') => Some(Action::KillSelected),
@@ -206,7 +201,6 @@ fn dashboard_input_key(key: KeyEvent, exit_key: InputExitKey) -> Option<Action> 
     }
 }
 
-/// tmux key name for a char, prefixing `C-` / `M-` for Ctrl / Alt.
 pub(crate) fn modified_char(c: char, modifiers: KeyModifiers) -> String {
     let mut name = String::new();
     if modifiers.contains(KeyModifiers::CONTROL) {
@@ -286,7 +280,6 @@ fn comment_key(key: KeyEvent) -> Option<Action> {
     }
 }
 
-/// Get help rows for a context: (key, description) pairs.
 pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static str)> {
     let rows = match ctx {
         Context::DashboardNormal => vec![
@@ -314,10 +307,10 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("R", "Sweep cleanup"),
             ("/", "Filter agents"),
             ("T", "Cycle theme"),
-            (
-                "C",
-                "Toggle codemaxxing (project, or orchestrator on its row)",
-            ),
+            ("C", "Toggle project or orchestrator codemaxxing"),
+            ("⚡", "Project codemaxxing: agents skip prompts"),
+            ("⚡ on/off", "Orchestrator codemaxxing: unattended run"),
+            ("Status ⚡", "Agent was started with codemaxxing"),
             ("W", "Web panel"),
             ("F", "Foreman controls"),
             (":", "Command palette"),
@@ -346,7 +339,8 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("p", "Switch project"),
             ("/", "Filter worktrees"),
             ("T", "Cycle theme"),
-            ("C", "Toggle codemaxxing"),
+            ("C", "Toggle project codemaxxing"),
+            ("⚡", "Project codemaxxing: agents skip prompts"),
             ("W", "Web panel"),
             (":", "Command palette"),
             ("1-9", "Quick select"),

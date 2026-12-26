@@ -1,15 +1,9 @@
-//! Lima configuration YAML generation.
-
 use anyhow::Result;
 use serde_yaml::Value;
 
 use super::mounts::Mount;
 use crate::config::SandboxConfig;
 
-/// Generate the shell commands to install a specific agent in a Lima VM.
-///
-/// Each agent has different install requirements mirroring the container
-/// Dockerfiles. Unknown agents get a no-op comment.
 fn lima_install_script_for_agent(agent: &str) -> String {
     match agent {
         "claude" => r#"# Install Claude Code CLI
@@ -88,10 +82,6 @@ sudo ln -sfn "$BUN_INSTALL/bin/omp" /usr/local/bin/omp
     }
 }
 
-/// Generate Lima configuration YAML.
-///
-/// The `agent` parameter determines which CLI tool is installed during
-/// provisioning (e.g. "claude", "codex", "gemini", "opencode").
 pub fn generate_lima_config(
     _instance_name: &str,
     mounts: &[Mount],
@@ -101,8 +91,6 @@ pub fn generate_lima_config(
 ) -> Result<String> {
     let mut config = serde_yaml::Mapping::new();
 
-    // Use custom image if configured, otherwise default to minimal Debian 13
-    // Debian genericcloud images are ~330MB vs Ubuntu's ~600MB
     let arch = std::env::consts::ARCH;
     let image_arch = if arch == "aarch64" || arch == "arm64" {
         "aarch64"
@@ -125,12 +113,10 @@ pub fn generate_lima_config(
 
     config.insert("images".into(), vec![Value::Mapping(image_config)].into());
 
-    // Use VZ backend on macOS (fastest), QEMU on Linux
     #[cfg(target_os = "macos")]
     {
         config.insert("vmType".into(), "vz".into());
 
-        // Enable Rosetta for x86 binaries on ARM (use new nested format)
         if arch == "aarch64" || arch == "arm64" {
             let mut rosetta = serde_yaml::Mapping::new();
             rosetta.insert("enabled".into(), true.into());
@@ -151,7 +137,6 @@ pub fn generate_lima_config(
         config.insert("vmType".into(), "qemu".into());
     }
 
-    // Resource allocation
     config.insert(
         "cpus".into(),
         Value::Number(sandbox_config.lima.cpus().into()),
@@ -159,13 +144,11 @@ pub fn generate_lima_config(
     config.insert("memory".into(), sandbox_config.lima.memory().into());
     config.insert("disk".into(), sandbox_config.lima.disk().into());
 
-    // CRITICAL: Disable containerd (saves 30-40 seconds boot time)
     let mut containerd = serde_yaml::Mapping::new();
     containerd.insert("system".into(), false.into());
     containerd.insert("user".into(), false.into());
     config.insert("containerd".into(), containerd.into());
 
-    // Generate mounts
     let mount_list: Vec<Value> = mounts
         .iter()
         .map(|m| {
@@ -188,7 +171,6 @@ pub fn generate_lima_config(
         .collect();
     config.insert("mounts".into(), mount_list.into());
 
-    // Provision scripts (run on first VM creation only)
     let mut provisions = Vec::new();
 
     if !sandbox_config.lima.skip_default_provision() {
@@ -210,7 +192,6 @@ PROFILESCRIPT
 
         let agent_install = lima_install_script_for_agent(agent);
 
-        // Only install Nix/Devbox when the project actually needs it
         let nix_devbox_install = if needs_nix {
             r#"
 # Install Nix via Determinate Systems installer (needs root for /nix)
@@ -336,7 +317,6 @@ mod tests {
         let yaml =
             generate_lima_config("test-vm", &mounts, &sandbox_config, "claude", true).unwrap();
 
-        // Basic sanity checks
         assert!(yaml.contains("images:"));
         assert!(yaml.contains("mounts:"));
         assert!(yaml.contains("/Users/test/code"));
@@ -352,23 +332,19 @@ mod tests {
         let sandbox_config = SandboxConfig::default();
         let yaml = generate_test_yaml(&sandbox_config, "claude", true);
 
-        // System provision installs dependencies
         assert!(yaml.contains("mode: system"));
         assert!(yaml.contains("apt-get install"));
         assert!(yaml.contains("curl"));
         assert!(yaml.contains("git"));
         assert!(yaml.contains("xz-utils"));
 
-        // User provision installs Claude Code and workmux
         assert!(yaml.contains("mode: user"));
         assert!(yaml.contains("claude.ai/install.sh"));
         assert!(yaml.contains("workmux/main/scripts/install.sh"));
 
-        // User provision installs Nix and Devbox
         assert!(yaml.contains("install.determinate.systems/nix"));
         assert!(yaml.contains("get.jetify.com/devbox"));
 
-        // User provision symlinks Claude config from state directory
         assert!(
             yaml.contains(r#"ln -sfn "$HOME/.workmux-state/.claude.json" "$HOME/.claude.json""#)
         );
@@ -421,7 +397,6 @@ mod tests {
             image["location"].as_str().unwrap(),
             "file:///Users/me/.lima/images/workmux-golden.qcow2"
         );
-        // Custom images should not have arch set (user provides arch-appropriate image)
         assert!(image["arch"].is_null());
     }
 
@@ -490,7 +465,6 @@ mod tests {
     fn test_generate_lima_config_extra_mounts() {
         let mounts = vec![
             Mount::rw(PathBuf::from("/tmp/project")),
-            // Simulate an extra mount: read-only with different guest path
             Mount {
                 host_path: PathBuf::from("/tmp/notes"),
                 guest_path: PathBuf::from("/mnt/notes"),
@@ -506,13 +480,11 @@ mod tests {
         let mount_list = parsed["mounts"].as_sequence().unwrap();
         assert_eq!(mount_list.len(), 2);
 
-        // First mount: read-write, same host/guest
         let m0 = &mount_list[0];
         assert_eq!(m0["location"].as_str().unwrap(), "/tmp/project");
         assert!(m0["writable"].as_bool().unwrap());
         assert!(m0["mountPoint"].is_null());
 
-        // Second mount: read-only, different guest path
         let m1 = &mount_list[1];
         assert_eq!(m1["location"].as_str().unwrap(), "/tmp/notes");
         assert!(!m1["writable"].as_bool().unwrap());
@@ -526,13 +498,11 @@ mod tests {
         let yaml =
             generate_lima_config("test-vm", &mounts, &sandbox_config, "codex", true).unwrap();
 
-        // Should install codex, not claude
         assert!(yaml.contains("codex"));
         assert!(yaml.contains("openai/codex/releases"));
         assert!(!yaml.contains("claude.ai/install.sh"));
         assert!(!yaml.contains(".claude.json"));
 
-        // Common infrastructure should still be present
         assert!(yaml.contains("workmux/main/scripts/install.sh"));
         assert!(yaml.contains("install.determinate.systems/nix"));
         assert!(yaml.contains("get.jetify.com/devbox"));
@@ -545,7 +515,6 @@ mod tests {
         let yaml =
             generate_lima_config("test-vm", &mounts, &sandbox_config, "gemini", true).unwrap();
 
-        // Should install Node.js and Gemini CLI
         assert!(yaml.contains("nodesource.com"));
         assert!(yaml.contains("@google/gemini-cli"));
         assert!(!yaml.contains("claude.ai/install.sh"));
@@ -599,11 +568,9 @@ mod tests {
         let yaml = generate_lima_config("test-vm", &mounts, &sandbox_config, "custom-agent", true)
             .unwrap();
 
-        // Should have a comment about no built-in script
         assert!(yaml.contains("No built-in install script for agent: custom-agent"));
         assert!(!yaml.contains("claude.ai/install.sh"));
 
-        // Common infrastructure should still be present
         assert!(yaml.contains("workmux/main/scripts/install.sh"));
     }
 
@@ -614,7 +581,6 @@ mod tests {
         let yaml =
             generate_lima_config("test-vm", &mounts, &sandbox_config, "claude", true).unwrap();
 
-        // Claude agent should include config symlink
         assert!(
             yaml.contains(r#"ln -sfn "$HOME/.workmux-state/.claude.json" "$HOME/.claude.json""#)
         );
@@ -627,11 +593,9 @@ mod tests {
         let yaml =
             generate_lima_config("test-vm", &mounts, &sandbox_config, "claude", false).unwrap();
 
-        // Should NOT install Nix or Devbox
         assert!(!yaml.contains("install.determinate.systems/nix"));
         assert!(!yaml.contains("get.jetify.com/devbox"));
 
-        // Should still install agent and workmux
         assert!(yaml.contains("claude.ai/install.sh"));
         assert!(yaml.contains("workmux/main/scripts/install.sh"));
     }

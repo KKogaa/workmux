@@ -7,8 +7,6 @@ use crate::cmd::Cmd;
 use super::GitStatus;
 use super::branch::get_default_branch_in;
 
-/// Create a git command that won't contend for index.lock.
-/// Background monitoring should never block the user's git operations.
 fn bg_git<'a>() -> Cmd<'a> {
     Cmd::new("git").arg("--no-optional-locks")
 }
@@ -30,7 +28,6 @@ pub fn has_missing_admin_dir(worktree_path: &Path) -> bool {
     linked_worktree_admin_dir(worktree_path).is_some_and(|gitdir| !gitdir.is_dir())
 }
 
-/// Check if the worktree has uncommitted changes
 pub fn has_uncommitted_changes(worktree_path: &Path) -> Result<bool> {
     let output = bg_git()
         .workdir(worktree_path)
@@ -40,15 +37,12 @@ pub fn has_uncommitted_changes(worktree_path: &Path) -> Result<bool> {
     Ok(!output.is_empty())
 }
 
-/// Check if the worktree has tracked changes (staged or modified)
-/// This excludes untracked files
 pub fn has_tracked_changes(worktree_path: &Path) -> Result<bool> {
     let output = bg_git()
         .workdir(worktree_path)
         .args(&["status", "--porcelain"])
         .run_and_capture_stdout()?;
 
-    // Filter out untracked files (lines starting with "??")
     for line in output.lines() {
         if !line.starts_with("??") && !line.is_empty() {
             return Ok(true);
@@ -57,14 +51,12 @@ pub fn has_tracked_changes(worktree_path: &Path) -> Result<bool> {
     Ok(false)
 }
 
-/// Check if the worktree has untracked files
 pub fn has_untracked_files(worktree_path: &Path) -> Result<bool> {
     let output = bg_git()
         .workdir(worktree_path)
         .args(&["status", "--porcelain"])
         .run_and_capture_stdout()?;
 
-    // Look for untracked files (lines starting with "??")
     for line in output.lines() {
         if line.starts_with("??") {
             return Ok(true);
@@ -73,15 +65,11 @@ pub fn has_untracked_files(worktree_path: &Path) -> Result<bool> {
     Ok(false)
 }
 
-/// Untracked, non-ignored paths of the whole worktree as absolute paths, even when
-/// `worktree_path` is a subdirectory. A nested repository or worktree is listed once, as
-/// its directory.
 pub fn untracked_paths(worktree_path: &Path) -> Result<Vec<std::path::PathBuf>> {
     let top_level = bg_git()
         .workdir(worktree_path)
         .args(&["rev-parse", "--show-toplevel"])
         .run_and_capture_stdout()?;
-    // Porcelain paths are relative to the top level, whatever the cwd.
     let output = bg_git()
         .workdir(worktree_path)
         .args(&["status", "--porcelain=v1", "-z", "--untracked-files=normal"])
@@ -116,31 +104,25 @@ fn git_diff_has_changes(worktree_path: &Path, args: &[&str]) -> Result<bool> {
     }
 }
 
-/// Check if the worktree has staged changes
 pub fn has_staged_changes(worktree_path: &Path) -> Result<bool> {
     git_diff_has_changes(worktree_path, &["diff", "--cached", "--quiet"])
 }
 
-/// Check if the worktree has unstaged changes
 pub fn has_unstaged_changes(worktree_path: &Path) -> Result<bool> {
     git_diff_has_changes(worktree_path, &["diff", "--quiet"])
 }
 
-/// Count lines in a file, treating it like git (text files only).
-/// Returns 0 for binary files or errors.
 fn count_lines(path: &Path) -> std::io::Result<usize> {
     use std::fs::File;
 
     let mut file = File::open(path)?;
 
-    // Check for binary content (heuristic: null byte in first 8KB)
     let mut buffer = [0; 8192];
     let n = file.read(&mut buffer)?;
     if buffer[..n].contains(&0) {
         return Ok(0);
     }
 
-    // Reset file position to start
     file.seek(SeekFrom::Start(0))?;
 
     let mut count = 0;
@@ -156,7 +138,6 @@ fn count_lines(path: &Path) -> std::io::Result<usize> {
         last_byte = Some(buf[n - 1]);
     }
 
-    // If file ends with non-newline character, count that as a line (like git)
     if let Some(b) = last_byte
         && b != b'\n'
     {
@@ -167,7 +148,6 @@ fn count_lines(path: &Path) -> std::io::Result<usize> {
 }
 
 fn parse_numstat(output: &[u8]) -> (usize, usize) {
-    // Git quotes unusual names without -z; only the first two tab fields matter.
     output.split(|b| *b == b'\n').fold((0, 0), |(a, r), line| {
         let mut fields = line.split(|b| *b == b'\t');
         let number = |field: Option<&[u8]>| {
@@ -307,7 +287,6 @@ fn observe_status(bytes: &[u8]) -> Result<Observation> {
     Ok(observation)
 }
 
-/// Bookmark recorded for a jj workspace, whose worktree is always detached.
 fn workspace_bookmark(root: &Path) -> Option<String> {
     let handle = root.file_name()?.to_str()?;
     let key = format!("workmux.worktree.{handle}.{}", crate::jj::BOOKMARK_META_KEY);
@@ -362,14 +341,11 @@ fn discover_base(path: &Path, branch: &str, main: Option<&str>) -> (String, bool
     }
 }
 
-/// Check if a rebase is in progress by looking for rebase state directories in the git dir.
-/// For linked worktrees, resolves the actual gitdir from the `.git` file.
 fn is_rebasing(worktree_path: &Path) -> bool {
     let dot_git = worktree_path.join(".git");
     let git_dir = if dot_git.is_dir() {
         dot_git
     } else if dot_git.is_file() {
-        // Linked worktree: .git is a file containing "gitdir: /path/to/real/gitdir"
         let content = std::fs::read_to_string(&dot_git).unwrap_or_default();
         match content.strip_prefix("gitdir: ") {
             Some(gitdir) => {
@@ -386,8 +362,6 @@ fn is_rebasing(worktree_path: &Path) -> bool {
         return false;
     };
 
-    // Interactive rebase: rebase-merge/
-    // Non-interactive rebase or git am: rebase-apply/
     git_dir.join("rebase-merge").is_dir() || git_dir.join("rebase-apply").is_dir()
 }
 
@@ -411,14 +385,10 @@ fn resolve_commits(path: &Path, base_branch: &str) -> Option<(String, String)> {
     (lines.next().is_none() && valid(&head) && valid(&base)).then_some((head, base))
 }
 
-/// Get git status for a worktree (ahead/behind, conflicts, dirty state, diff stats).
-/// This is designed for dashboard display and prioritizes speed over completeness.
-/// Uses `git status --porcelain=v2 --branch` to get most info in a single command.
 pub fn get_git_status(worktree_path: &Path, main_branch: Option<&str>) -> GitStatus {
     collect_status(worktree_path, main_branch, None, std::time::Instant::now())
 }
 
-/// Collect fresh working-tree status while reusing successful committed computations.
 pub fn get_git_status_cached(
     path: &Path,
     main_branch: Option<&str>,
@@ -719,7 +689,6 @@ mod tests {
         assert_eq!(oracle(path, &mut cache).uncommitted_added, 1);
         std::fs::write(path.join("nested/file"), "base\ncommitted\none\ntwo\n").unwrap();
         assert_eq!(oracle(path, &mut cache).uncommitted_added, 2);
-        // Plain status may rewrite index stat data; it is not an attribute change.
         git(path, &["status", "--porcelain"]);
         oracle(path, &mut cache);
         assert_eq!(
@@ -848,7 +817,6 @@ mod tests {
             cache.entries[&path.canonicalize().unwrap()].observed_at,
             old
         );
-        // A previously absent include can appear without modifying its parent config.
         let absent = path.join(".git/new-include");
         git(
             path,
@@ -874,8 +842,6 @@ mod tests {
         let repo = repo();
         let path = repo.path();
         let mut cache = GitStatusCache::default();
-        // An ignored attribute file in a directory with no tracked attributes is
-        // not in either the attribute index or status inventory.
         git(path, &["rm", "nested/.gitattributes"]);
         git(path, &["commit", "-qm", "remove attributes"]);
         std::fs::write(path.join(".git/info/exclude"), ".gitattributes\n").unwrap();
@@ -1107,7 +1073,6 @@ mod tests {
                 &["commit", "-qm", "large committed comparison"],
             );
         }
-        // Include ignored build-tree noise without traversing it for attributes.
         for root in &roots {
             std::fs::write(root.path().join(".git/info/exclude"), "target/\n").unwrap();
             std::fs::create_dir(root.path().join("target")).unwrap();

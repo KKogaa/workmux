@@ -1,5 +1,24 @@
-const CACHE = "workmux-shell-v1";
-const SHELL = ["/", "/app.css", "/app.js", "/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/icon-512.png"];
+const CACHE = "workmux-shell-v3";
+const SHELL = [
+  "/",
+  "/app.css",
+  "/app.js",
+  "/format.js",
+  "/agents-view.js",
+  "/foremen-view.js",
+  "/quota-view.js",
+  "/agent-detail.js",
+  "/markdown.js",
+  "/manifest.webmanifest",
+  "/icon.svg",
+  "/icon-192.png",
+  "/icon-512.png",
+];
+
+const deleteOldCaches = async () => {
+  const names = await caches.keys();
+  await Promise.all(names.filter((name) => name !== CACHE).map((name) => caches.delete(name)));
+};
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
@@ -7,7 +26,7 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(deleteOldCaches().then(() => self.clients.claim()));
 });
 
 self.addEventListener("fetch", (event) => {

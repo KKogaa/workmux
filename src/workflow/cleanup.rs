@@ -10,7 +10,6 @@ use crate::multiplexer::{Multiplexer, WindowTarget, util::prefixed};
 use crate::{cmd, git};
 use tracing::{debug, info, warn};
 
-// Re-export for use by other modules in the workflow
 pub use git::get_worktree_mode;
 
 use super::context::WorkflowContext;
@@ -21,9 +20,6 @@ const TARGET_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const TARGET_CLOSE_RETRIES: u32 = 20;
 const DEFERRED_TARGET_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Find all windows matching the base handle pattern (including duplicates).
-/// Matches: {prefix}{handle} and {prefix}{handle}-{N}
-/// Run pre-remove hooks with environment variables set.
 fn run_pre_remove_hooks(
     context: &WorkflowContext,
     handle: &str,
@@ -53,8 +49,6 @@ fn run_pre_remove_hooks(
             ("WM_PROJECT_ROOT", project_root_str.as_ref()),
         ];
         for command in pre_remove_hooks {
-            // Run the hook with the worktree path as the working directory.
-            // This allows for relative paths like `node_modules` in the command.
             cmd::shell_command_with_env_output(
                 context.config.hook_shell.as_deref(),
                 command,
@@ -68,9 +62,6 @@ fn run_pre_remove_hooks(
     Ok(())
 }
 
-/// Remove prompt files from temp dir matching the branch name.
-/// Handles both legacy fixed names and timestamped names:
-/// workmux-prompt-{name}.md and workmux-prompt-{name}-{timestamp}.md
 fn cleanup_prompt_files(branch_name: &str) {
     let temp_dir = std::env::temp_dir();
     let prefix = format!("workmux-prompt-{}", branch_name);
@@ -99,7 +90,6 @@ fn prepare_destructive_cleanup(
     no_hooks: bool,
     show_hook_output: bool,
 ) -> Result<()> {
-    // Hooks observe the live worktree before prompt files or repository state disappear.
     if worktree_path.exists() && !no_hooks {
         run_pre_remove_hooks(
             context,
@@ -164,7 +154,6 @@ fn find_matching_window_targets(
         .collect())
 }
 
-/// Check if the current window/session matches the base handle pattern (including duplicates).
 fn is_inside_matching_target(
     mux: &dyn Multiplexer,
     prefix: &str,
@@ -219,7 +208,6 @@ fn is_inside_matching_target(
     }
 }
 
-/// Controls cleanup behavior for worktree resources.
 pub struct CleanupOptions {
     pub force: bool,
     pub keep_branch: bool,
@@ -342,8 +330,6 @@ fn quarantine_worktree(
     let pending =
         super::cleanup_retry::PendingCleanup::prepare(worktree_path, trash_path.clone(), expected)?;
 
-    // Identity is revalidated immediately before rename so path reuse cannot
-    // redirect destructive cleanup to a different worktree.
     let metadata = std::fs::symlink_metadata(worktree_path)
         .context("Failed to inspect worktree before quarantine")?;
     if metadata.file_type().is_symlink()
@@ -360,8 +346,6 @@ fn quarantine_worktree(
         }
     }
 
-    // Renaming frees the original path for reuse while processes holding the
-    // worktree as their CWD continue to refer to the quarantined directory.
     std::fs::rename(worktree_path, &trash_path).with_context(|| {
         format!(
             "Failed to rename worktree to quarantine path {}",
@@ -411,8 +395,6 @@ fn perform_destructive_cleanup(
         _ => None,
     };
     if let Some(admin_dir) = linked_admin_dir {
-        // A linked-worktree lock prevents pruning. Removing it before quarantine
-        // leaves the original worktree path available if the operation fails.
         let locked_file = admin_dir.join("locked");
         match std::fs::remove_file(&locked_file) {
             Ok(()) => debug!(path = %locked_file.display(), "cleanup:removed worktree lock"),
@@ -432,10 +414,6 @@ fn perform_destructive_cleanup(
         .map(|expected| quarantine_worktree(worktree_path, expected.directory, expected.repository))
         .transpose()?;
 
-    // The original worktree path is absent after quarantine, allowing Git to
-    // discard its linked-worktree registration. These Git operations use the
-    // protected execution path that pins repository identity and clears
-    // ambient Git overrides.
     git::prune_worktrees_in(git_common_dir).context("Failed to prune worktrees")?;
     if expected.is_none() && git::worktree_registration_exists_in(worktree_path, git_common_dir)? {
         anyhow::bail!(
@@ -474,9 +452,6 @@ fn perform_destructive_cleanup(
     Ok(())
 }
 
-/// Centralized function to clean up tmux and git resources.
-/// `branch_name` is used for git operations (branch deletion).
-/// `handle` is used for tmux operations (window/session lookup/kill).
 pub fn cleanup(
     context: &WorkflowContext,
     branch_name: &str,
@@ -574,7 +549,6 @@ fn cleanup_impl(
         });
     }
 
-    // Determine if this worktree was created as a session or window
     let workdir = Some(context.execution_dir.as_path());
     let mode = git::get_worktree_mode_opt_in(handle, workdir).unwrap_or(MuxMode::Window);
     let target_name = if mode == MuxMode::Session {
@@ -604,14 +578,10 @@ fn cleanup_impl(
         mode = kind,
         "cleanup:start"
     );
-    // Change the CWD to main worktree before any destructive operations.
-    // This prevents "Unable to read current working directory" errors when the command
-    // is run from within the worktree being deleted.
     context.chdir_to_main_worktree()?;
 
     let mux_running = context.mux.is_running().unwrap_or(false);
 
-    // Check if we're running inside ANY matching target (original or duplicate)
     let current_matching_target = if mux_running {
         is_inside_matching_target(
             context.mux.as_ref(),
@@ -704,8 +674,6 @@ fn cleanup_impl(
             "cleanup:running inside matching target, deferring destructive cleanup",
         );
 
-        // Find and kill all OTHER matching windows (not the current one)
-        // Note: Sessions don't have duplicates like windows, so skip for session mode
         if mux_running && !is_session_mode {
             let matching_windows = find_matching_window_targets(
                 context.mux.as_ref(),
@@ -784,10 +752,8 @@ fn cleanup_impl(
             perform_fs_git_cleanup()?;
         }
     } else {
-        // Not running inside any matching target, so kill it first
         if mux_running {
             if is_session_mode {
-                // For session mode, kill the session directly
                 let session_name = prefixed(&context.prefix, &target_name);
                 if context.mux.session_exists(&session_name)? {
                     if let Err(e) = context.mux.kill_session(&session_name) {
@@ -800,7 +766,6 @@ fn cleanup_impl(
                     }
                 }
             } else {
-                // For window mode, find and kill all matching windows (including duplicates)
                 let matching_windows = find_matching_window_targets(
                     context.mux.as_ref(),
                     &context.prefix,
@@ -840,7 +805,6 @@ fn cleanup_impl(
                 }
             }
         }
-        // Targets close before hooks so hook subprocesses cannot keep them alive.
         prepare_destructive_cleanup(
             context,
             handle,
@@ -916,7 +880,6 @@ fn spawn_deferred_cleanup_worker(
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // The worker must survive closure of the terminal target that started it.
         unsafe {
             command.pre_exec(|| {
                 if libc::setsid() == -1 {
@@ -934,7 +897,6 @@ fn spawn_deferred_cleanup_worker(
     })
 }
 
-/// Wait for the source target to close, then perform deferred destructive cleanup.
 pub fn run_deferred_cleanup_worker(
     cleanup: DeferredCleanup,
     mode: MuxMode,
@@ -1010,12 +972,6 @@ fn run_deferred_cleanup_worker_inner(
     )
 }
 
-/// Navigate to the target branch window and close the source window.
-/// Handles both cases: running inside the source window (async) and outside (sync).
-/// `target_window_name` is the window name of the merge target.
-/// `source_handle` is the window name of the branch being merged/removed.
-/// `default_session` is the configured session to prefer in session mode when
-/// no workmux-managed session exists for the destination branch.
 pub fn navigate_to_target_and_close(
     mux: &dyn Multiplexer,
     prefix: &str,
@@ -1060,9 +1016,6 @@ pub fn navigate_to_target_and_close(
                 .and_then(|id| mux.shell_close_window_by_id_guard_cmd(id).ok())
                 .or_else(|| MuxHandle::shell_kill_window_target_cmd(mux, target).ok()),
             SourceTarget::Session { id, .. } => id.as_deref().and_then(|id| {
-                // A managed session for the destination branch wins; otherwise
-                // fall back to the configured session before the client's own
-                // previous session.
                 let preferred = (target_exists && target_mode == MuxMode::Session)
                     .then_some(target_full.as_str())
                     .or(default_session);
@@ -1104,17 +1057,13 @@ pub fn navigate_to_target_and_close(
     let delay = Duration::from_millis(WINDOW_CLOSE_DELAY_MS);
     let delay_secs = format!("{:.3}", delay.as_secs_f64());
     let switch_or_select = if mode == MuxMode::Session && mux.session_close_handles_navigation() {
-        // The backend guards preferred navigation and handles fallback relocation.
         String::new()
     } else if !target_exists && mode == MuxMode::Session {
-        // Return the client to its previous session instead of letting the
-        // multiplexer choose an arbitrary destination when the source closes.
         mux.shell_switch_to_last_session_cmd()
             .ok()
             .map(|cmd| format!("{}; ", cmd))
             .unwrap_or_default()
     } else if target_exists && cleanup_result.source_target_is_active {
-        // Move the active client before closing the source target it displays.
         select_target_cmd
             .as_ref()
             .map(|cmd| format!("{}; ", cmd))
@@ -1131,8 +1080,6 @@ pub fn navigate_to_target_and_close(
         kind, "navigate_to_target_and_close:nav_and_kill_script"
     );
 
-    // Start the worker before scheduling source closure so it retains the
-    // trusted executable image and observes the complete target lifecycle.
     let mut worker = cleanup_result
         .deferred_cleanup
         .as_ref()

@@ -1,13 +1,5 @@
-//! Shared helper functions for agent display name extraction.
-//!
-//! These are used by both the dashboard and sidebar to derive human-readable
-//! names from agent pane metadata.
-
 use std::path::Path;
 
-/// Extract the worktree name from a window or session name.
-/// Checks window_name first (window mode), then session_name (session mode).
-/// Returns (worktree_name, is_main) where is_main indicates if this is the main worktree.
 pub fn extract_worktree_name(
     session_name: &str,
     window_name: &str,
@@ -15,19 +7,14 @@ pub fn extract_worktree_name(
     path: &Path,
 ) -> (String, bool) {
     if let Some(stripped) = window_name.strip_prefix(window_prefix) {
-        // Window mode: worktree name is in the window name
         (stripped.to_string(), false)
     } else if let Some(stripped) = session_name.strip_prefix(window_prefix) {
-        // Session mode: worktree name is in the session name
         (stripped.to_string(), false)
     } else {
-        // Non-workmux agent: derive from filesystem path
         derive_worktree_name_from_path(path)
     }
 }
 
-/// Derive a worktree name from a filesystem path by matching known worktree
-/// directory patterns. Pure string/path-component parsing, no filesystem I/O.
 fn derive_worktree_name_from_path(path: &Path) -> (String, bool) {
     let components: Vec<_> = path
         .components()
@@ -35,14 +22,12 @@ fn derive_worktree_name_from_path(path: &Path) -> (String, bool) {
         .collect();
 
     for (i, comp) in components.iter().enumerate().rev() {
-        // Pattern: project__worktrees/<name>[/...]
         if comp.ends_with("__worktrees")
             && let Some(&name) = components.get(i + 1)
         {
             return (name.to_string(), false);
         }
 
-        // Pattern: project/.worktrees/<name>[/...]
         if *comp == ".worktrees"
             && let Some(&name) = components.get(i + 1)
         {
@@ -53,12 +38,8 @@ fn derive_worktree_name_from_path(path: &Path) -> (String, bool) {
     ("main".to_string(), true)
 }
 
-/// Extract project name from a worktree path.
-/// Finds the git root (where .git is a directory) or falls back to pattern matching.
 pub fn extract_project_name(path: &Path) -> String {
-    // Walk up the path to find the git root or worktrees pattern
     for ancestor in path.ancestors() {
-        // Check if this is the git root (where .git is a directory, not a file)
         let git_path = ancestor.join(".git");
         if git_path.is_dir()
             && let Some(name) = ancestor.file_name()
@@ -66,7 +47,6 @@ pub fn extract_project_name(path: &Path) -> String {
             return name.to_string_lossy().to_string();
         }
 
-        // Fallback: check for sibling pattern (project__worktrees/)
         if let Some(name) = ancestor.file_name() {
             let name_str = name.to_string_lossy();
             if name_str.ends_with("__worktrees") {
@@ -78,13 +58,11 @@ pub fn extract_project_name(path: &Path) -> String {
         }
     }
 
-    // Fallback: use the directory name (for non-worktree projects)
     path.file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| path.to_string_lossy().to_string())
 }
 
-/// Source of a sidebar label, used internally by `resolve_labels`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LabelSource {
     Worktree,
@@ -93,21 +71,6 @@ enum LabelSource {
     Project,
 }
 
-/// Resolve the sidebar's primary and secondary labels for a single row.
-///
-/// Walks a candidate chain (`worktree → window → session → project`) and takes
-/// the first meaningful entry as the primary label and the next as the
-/// secondary. The worktree must always remain visible: when demoted (not
-/// primary), it is appended to the secondary line as `"<secondary> · <worktree>"`
-/// (or stands alone when no other secondary exists).
-///
-/// The pane title is intentionally not in the chain. It has its own dedicated
-/// third line in the renderer, and promoting it to primary/secondary caused
-/// duplication and made the first line jump around as the agent's task changed.
-///
-/// `window_cmd` is the foreground command of the agent's pane; if `None` (non-tmux
-/// backends), the window name is never promoted because we have no way to detect
-/// auto-tracking vs a sticky user-set name.
 pub fn resolve_labels(
     project: &str,
     session: &str,
@@ -142,10 +105,6 @@ pub fn resolve_labels(
         None => (LabelSource::Project, project.to_string()),
     };
 
-    // Worktree-primary contract: per the plan, the common feature-branch case
-    // keeps project as secondary regardless of other meaningful candidates.
-    // When worktree is demoted, fall through to the next candidate in the chain
-    // and append the worktree so it never disappears.
     let secondary = if primary_src == LabelSource::Worktree {
         if !project.is_empty() && project != worktree {
             project.to_string()
@@ -172,10 +131,7 @@ pub fn resolve_labels(
     (primary_text, secondary)
 }
 
-/// Generic window names that should never be promoted as a primary label,
-/// regardless of whether they happen to differ from `pane_current_command`.
 /// Covers default shells (POSIX + alternatives + Windows), the literal
-/// "default", and tmux's common defaults.
 fn is_generic_window_name(name: &str) -> bool {
     matches!(
         name,
@@ -213,13 +169,9 @@ fn is_window_meaningful(window: &str, cmd: Option<&str>) -> bool {
     if window.is_empty() {
         return false;
     }
-    // Block generic shell/default names even when they differ from pane_current_command.
-    // E.g., a pane running `node` with window name `zsh` should not promote `zsh`.
     if is_generic_window_name(window) {
         return false;
     }
-    // tmux's #{automatic_rename} flag is unreliable; comparing window_name against
-    // pane_current_command is the only signal that survives across versions.
     window != cmd
 }
 
@@ -241,11 +193,6 @@ fn is_session_meaningful(session: &str, project: &str) -> bool {
     true
 }
 
-/// Clean up a pane title for use as a label, returning `None` if it's noise.
-///
-/// Strips leading status-icon characters and OpenCode prefixes, then filters out
-/// shell names, the generic "Claude Code" title, and any title that duplicates
-/// the worktree or project name.
 pub fn sanitize_pane_title<'a>(
     raw: Option<&'a str>,
     worktree: &str,
@@ -284,7 +231,109 @@ pub fn sanitize_pane_title<'a>(
     Some(title)
 }
 
-/// Strip repeated OpenCode title prefixes used for terminal title metadata.
+pub fn is_injected_pane_title(line: &str, post_create: &[String]) -> bool {
+    let line = line.trim();
+    line.contains("_wm_v") || post_create.iter().any(|hook| hook.trim() == line)
+}
+
+pub fn format_pane_title(
+    role: Option<&str>,
+    branch_or_handle: &str,
+    window_name: &str,
+    is_orchestrator: bool,
+) -> String {
+    let role = role.map(str::trim).filter(|r| !r.is_empty());
+    let candidate = if !branch_or_handle.trim().is_empty() {
+        branch_or_handle.trim()
+    } else {
+        window_name.trim()
+    };
+
+    let raw = if let Some((tag, slug)) = parse_ref_tag(candidate, window_name.trim()) {
+        let mut head = match role {
+            Some(r) => format!("{r} · {tag}"),
+            None => tag,
+        };
+        if !slug.is_empty() {
+            head.push(' ');
+            head.push_str(&slug);
+        }
+        head
+    } else if is_orchestrator && !window_name.trim().is_empty() {
+        window_name.trim().to_string()
+    } else {
+        candidate.to_string()
+    };
+
+    let cleaned = raw.replace("_wm_v", "");
+    truncate_chars(&cleaned, 48)
+}
+
+fn parse_ref_tag(branch_or_handle: &str, window_name: &str) -> Option<(String, String)> {
+    parse_ref_from_name(branch_or_handle).or_else(|| parse_ref_from_name(window_name))
+}
+
+fn parse_ref_from_name(name: &str) -> Option<(String, String)> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+
+    if let Some((digits, rest)) = strip_prefixed_digits(name, &["pr"]) {
+        return Some((format!("PR #{digits}"), humanize_slug(rest)));
+    }
+
+    let prefixes = [
+        "feat", "fix", "chore", "refactor", "docs", "test", "perf", "plan", "dev",
+    ];
+    if let Some((digits, rest)) = strip_prefixed_digits(name, &prefixes) {
+        return Some((format!("#{digits}"), humanize_slug(rest)));
+    }
+
+    None
+}
+
+fn strip_prefixed_digits<'a>(name: &'a str, prefixes: &[&str]) -> Option<(&'a str, &'a str)> {
+    prefixes
+        .iter()
+        .find_map(|prefix| strip_single_prefix_digits(name, prefix))
+}
+
+fn strip_single_prefix_digits<'a>(name: &'a str, prefix: &str) -> Option<(&'a str, &'a str)> {
+    let rest = name.strip_prefix(prefix)?;
+    let after_prefix = rest.strip_prefix('/').or_else(|| rest.strip_prefix('-'))?;
+    let digit_len = after_prefix
+        .bytes()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if digit_len == 0 {
+        return None;
+    }
+    let (digits, tail) = after_prefix.split_at(digit_len);
+    if let Some(first) = tail.chars().next()
+        && !matches!(first, '-' | '_' | '/')
+    {
+        return None;
+    }
+    Some((digits, tail.trim_start_matches(['-', '_', '/'])))
+}
+
+fn humanize_slug(rest: &str) -> String {
+    rest.split(['-', '_', '/'])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let truncated: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{}…", truncated.trim_end())
+}
+
 pub fn strip_oc_title_prefix(mut title: &str) -> &str {
     while let Some((prefix, rest)) = title.split_once('|') {
         if prefix.trim() != "OC" {
@@ -351,7 +400,6 @@ mod tests {
 
     #[test]
     fn test_extract_worktree_name_path_fallback_nested_cwd() {
-        // Agent cwd is a subdirectory of the worktree
         let path = Path::new("/home/user/myproject__worktrees/fix-bug/src/lib");
         let (name, is_main) = extract_worktree_name("0", "zsh", "workmux:", path);
         assert_eq!(name, "fix-bug");
@@ -380,7 +428,6 @@ mod tests {
 
     #[test]
     fn test_extract_project_name_git_root() {
-        // Test custom worktree_dir inside repo (e.g., .worktrees)
         let temp = tempfile::TempDir::new().unwrap();
         let project_dir = temp.path().join("myproject");
         std::fs::create_dir_all(project_dir.join(".git")).unwrap();
@@ -392,14 +439,11 @@ mod tests {
 
     #[test]
     fn test_extract_project_name_git_file_skipped() {
-        // Worktrees have .git as a file, not directory - should be skipped
         let temp = tempfile::TempDir::new().unwrap();
         let project_dir = temp.path().join("myproject");
         let worktree_dir = project_dir.join(".worktrees").join("fix-bug");
         std::fs::create_dir_all(&worktree_dir).unwrap();
-        // Create .git as a file (like real worktrees do)
         std::fs::write(worktree_dir.join(".git"), "gitdir: /somewhere/else").unwrap();
-        // Create actual git root
         std::fs::create_dir_all(project_dir.join(".git")).unwrap();
 
         assert_eq!(extract_project_name(&worktree_dir), "myproject");
@@ -407,7 +451,6 @@ mod tests {
 
     #[test]
     fn resolve_labels_feature_branch_keeps_worktree_primary() {
-        // Common case: feature-branch worktree, project as secondary.
         let (primary, secondary) = resolve_labels("api", "api", "fix-auth", "zsh", Some("zsh"));
         assert_eq!(primary, "fix-auth");
         assert_eq!(secondary, "api");
@@ -415,7 +458,6 @@ mod tests {
 
     #[test]
     fn resolve_labels_promotes_sticky_window_on_main_worktree() {
-        // Multiple agents on `main` with sticky tmux window names.
         let (primary, secondary) =
             resolve_labels("api", "api", "main", "db-migration", Some("sleep"));
         assert_eq!(primary, "db-migration");
@@ -424,7 +466,6 @@ mod tests {
 
     #[test]
     fn resolve_labels_promotes_session_when_window_auto_tracks() {
-        // Session-per-project: session name carries identity, window auto-tracks shell.
         let (primary, secondary) =
             resolve_labels("monorepo", "frontend-refactor", "main", "zsh", Some("zsh"));
         assert_eq!(primary, "frontend-refactor");
@@ -433,7 +474,6 @@ mod tests {
 
     #[test]
     fn resolve_labels_falls_back_to_project_when_nothing_else_meaningful() {
-        // Numeric session, auto-tracked window, main worktree → project wins.
         let (primary, secondary) = resolve_labels("api", "0", "main", "zsh", Some("zsh"));
         assert_eq!(primary, "api");
         assert_eq!(secondary, "main");
@@ -441,7 +481,6 @@ mod tests {
 
     #[test]
     fn resolve_labels_window_never_promoted_without_cmd() {
-        // Non-tmux backends pass None for window_cmd; window must not be promoted.
         let (primary, secondary) = resolve_labels("api", "api", "main", "looks-meaningful", None);
         assert_eq!(primary, "api");
         assert_eq!(secondary, "main");
@@ -479,7 +518,6 @@ mod tests {
 
     #[test]
     fn resolve_labels_window_zsh_not_promoted_when_pane_runs_node() {
-        // Generic window names are blocklisted even when they differ from cmd.
         let (primary, secondary) = resolve_labels("api", "0", "main", "zsh", Some("node"));
         assert_eq!(primary, "api");
         assert_eq!(secondary, "main");
@@ -509,7 +547,6 @@ mod tests {
 
     #[test]
     fn resolve_labels_trims_whitespace_in_predicates() {
-        // Whitespace-padded generic values must not bypass meaningfulness checks.
         let (primary, _) = resolve_labels("api", " default ", "main", " zsh ", Some("zsh"));
         assert_eq!(primary, "api");
 
@@ -531,5 +568,69 @@ mod tests {
             strip_oc_title_prefix("Claude Code | Investigating..."),
             "Claude Code | Investigating..."
         );
+    }
+
+    #[test]
+    fn test_is_injected_pane_title() {
+        assert!(is_injected_pane_title(
+            "for _wm_v in ; do; case $_wm_v in",
+            &[]
+        ));
+        assert!(is_injected_pane_title(
+            "  pnpm install  ",
+            &["pnpm install".to_string()]
+        ));
+        assert!(!is_injected_pane_title("developer · #168 dashboard", &[]));
+    }
+
+    #[test]
+    fn test_format_pane_title_issue_and_pr() {
+        assert_eq!(
+            format_pane_title(
+                Some("developer"),
+                "feat/165-projects-config",
+                "feat-165",
+                false
+            ),
+            "developer · #165 projects config"
+        );
+        assert_eq!(
+            format_pane_title(Some("planner"), "plan/168-dashboard", "plan-168", false),
+            "planner · #168 dashboard"
+        );
+        assert_eq!(format_pane_title(None, "dev-163", "dev-163", false), "#163");
+        assert_eq!(
+            format_pane_title(Some("reviewer"), "pr-167-headless-daemon", "pr-167", false),
+            "reviewer · PR #167 headless daemon"
+        );
+        assert_eq!(
+            format_pane_title(Some("developer"), "2026-12-22-notes", "2026-12-22", false),
+            "2026-12-22-notes"
+        );
+        assert_eq!(
+            format_pane_title(
+                Some("orchestrator"),
+                "main",
+                "orchestrator-foreman-11",
+                true
+            ),
+            "orchestrator-foreman-11"
+        );
+        assert!(
+            !format_pane_title(Some("developer"), "for _wm_v in ; do", "win", false)
+                .contains("_wm_v")
+        );
+    }
+
+    #[test]
+    fn test_format_pane_title_truncates_to_48_chars() {
+        let title = format_pane_title(
+            Some("developer"),
+            "feat/168-this-is-a-very-long-branch-name-that-exceeds-the-title-limit",
+            "win",
+            false,
+        );
+        assert!(title.chars().count() <= 48);
+        assert!(title.ends_with('…'));
     }
 }

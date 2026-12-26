@@ -22,18 +22,13 @@ use std::io::{IsTerminal, Read};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 
-// Re-export the arg types that are used by the CLI
 use super::args::PlacementArgs;
 pub use super::args::{MultiArgs, PromptArgs, RescueArgs, SetupFlags};
 
-/// Variable name exposed to templates for stdin input lines
 const STDIN_INPUT_VAR: &str = "input";
 
-/// Maximum stdin size to read (10MB) to prevent OOM from infinite streams
 const STDIN_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
-/// Validate plain agent executables on the host. Shell expressions and relative
-/// paths depend on the pane shell and worktree environment.
 fn validate_agent_executable(config: &config::Config) -> Result<()> {
     if config.sandbox.is_enabled() {
         return Ok(());
@@ -62,10 +57,6 @@ fn validate_agent_executable(config: &config::Config) -> Result<()> {
     Ok(())
 }
 
-/// Generate a branch name from prompt text using LLM with spinner feedback.
-///
-/// This helper consolidates the duplicate branch name generation logic that was
-/// previously duplicated in both `run()` and `create_worktrees_from_specs()`.
 fn generate_branch_name_with_spinner(
     prompt_text: Option<&str>,
     config: &config::Config,
@@ -78,7 +69,6 @@ fn generate_branch_name_with_spinner(
         .as_ref()
         .and_then(|c| c.system_prompt.as_deref());
 
-    // Resolve effective command: explicit config > agent profile > None (llm fallback)
     let config_command = config
         .auto_name
         .as_ref()
@@ -100,7 +90,6 @@ fn generate_branch_name_with_spinner(
         "resolved auto-name command"
     );
 
-    // Extract program name from effective command for spinner message
     let program_name = effective_command
         .and_then(|cmd| cmd.split_whitespace().next())
         .unwrap_or("llm");
@@ -114,7 +103,6 @@ fn generate_branch_name_with_spinner(
     Ok(generated)
 }
 
-/// Check for and read lines from stdin if available.
 fn read_stdin_lines() -> Result<Vec<String>> {
     let stdin = std::io::stdin();
     if stdin.is_terminal() || !stdin_has_data(&stdin)? {
@@ -156,8 +144,6 @@ fn stdin_has_data(_stdin: &std::io::Stdin) -> Result<bool> {
     Ok(true)
 }
 
-/// Check preconditions for the add command (git repo and multiplexer session).
-/// Returns Ok(()) if all preconditions are met, or an error listing all failures.
 fn is_jj_repo() -> Result<bool> {
     crate::jj::detect(&git::get_main_worktree_root()?, &git::get_git_common_dir()?)
 }
@@ -181,7 +167,6 @@ fn check_preconditions(headless: bool) -> Result<()> {
         errors.push(format!("{}.", crate::jj::not_a_git_repository_error(&cwd)));
     }
 
-    // Add blank line before suggestions
     errors.push("".to_string());
 
     if !is_mux_running {
@@ -194,7 +179,6 @@ fn check_preconditions(headless: bool) -> Result<()> {
     Err(anyhow!(errors.join("\n")))
 }
 
-/// Resolve a named layout by replacing `config.panes` with the layout's panes.
 fn resolve_layout(config: &mut config::Config, layout_name: &str) -> Result<()> {
     let layouts = config.layouts.as_ref().ok_or_else(|| {
         anyhow!(
@@ -216,7 +200,7 @@ fn resolve_layout(config: &mut config::Config, layout_name: &str) -> Result<()> 
         )
     })?;
     config.panes = Some(layout.panes.clone());
-    config.windows = None; // Layout overrides session windows
+    config.windows = None;
     Ok(())
 }
 
@@ -312,8 +296,6 @@ fn run_headless(
         );
     }
     let handle = crate::naming::derive_handle(branch_name, name, &context.config)?;
-    // A PR checkout targets the PR's base branch, so the configured base
-    // branch does not apply.
     let configured_base = if base.is_none() && pr_checkout.is_none() {
         workflow::resolve_configured_base_branch(&context.config, &context.execution_dir)?
     } else {
@@ -383,11 +365,6 @@ fn run_headless(
     Ok(())
 }
 
-/// The remote a new agent goes to, if any, decided before anything is
-/// created.
-///
-/// Inside a sandbox guest, placement is decided by the host that serves the
-/// RPC request, so the guest's own config is never consulted.
 pub fn check_placement(
     config: &config::Config,
     placement: &PlacementArgs,
@@ -404,7 +381,6 @@ pub fn check_placement(
     }
 }
 
-/// Refuse options a remote agent cannot honour.
 fn check_remote_options(spec: &RemoteSpec, options: &[(bool, &str)]) -> Result<()> {
     if let Some((_, option)) = options.iter().find(|(set, _)| *set) {
         bail!(
@@ -501,8 +477,6 @@ pub fn run(
         );
     }
 
-    // Inside a sandbox guest, route through RPC to the host supervisor; an
-    // agent on a node without a sandbox asks the node directly.
     if crate::sandbox::guest::is_sandbox_guest()
         || crate::remote::node::spawn::session_parent().is_some()
     {
@@ -542,22 +516,21 @@ pub fn run(
         );
     }
 
-    // Creation requires both git and a running multiplexer. A dry run only reads
-    // repository and configuration state.
     if !dry_run {
         check_preconditions(false)?;
     }
 
-    // Extract sandbox override before consuming setup flags
     let sandbox_override = setup.sandbox;
 
-    // Load config early to determine mode
     let mut initial_config = config::Config::load_with_override(
         multi.agent.first().map(|s| s.as_str()),
         config_override,
     )?;
 
-    // Resolve fork source if --fork is set
+    if !dry_run && !headless {
+        crate::command::daemon::ensure_if_configured(&initial_config);
+    }
+
     let fork_source = if let Some(ref fork_arg) = fork {
         let agent_name = initial_config.agent.as_deref().unwrap_or("claude");
         let forker =
@@ -568,10 +541,8 @@ pub fn run(
                 )
             })?;
 
-        // Use worktree root (not cwd) so subdirectory invocation works correctly
         let source_path = git::get_repo_root()?;
         let session = if fork_arg.is_empty() {
-            // --fork without value: use most recent
             forker
                 .find_latest_conversation(&source_path)?
                 .ok_or_else(|| {
@@ -582,7 +553,6 @@ pub fn run(
                     )
                 })?
         } else {
-            // --fork=<session-id>: find specific session
             forker
                 .find_conversation(&source_path, fork_arg)?
                 .ok_or_else(|| {
@@ -601,12 +571,10 @@ pub fn run(
         check_remote_options(spec, &[(mode == MuxMode::Session, "Session mode")])?;
     }
 
-    // Validate layout early to fail fast before any LLM calls
     if let Some(layout_name) = &layout {
         resolve_layout(&mut initial_config, layout_name)?;
     }
 
-    // Construct setup options from flags
     let mut options = SetupOptions::new(!setup.no_hooks, !setup.no_file_ops, !setup.no_pane_cmds);
     options.focus_window = !setup.background;
     options.open_if_exists = setup.open_if_exists;
@@ -628,7 +596,6 @@ pub fn run(
         options.resume_mode = crate::multiplexer::types::ResumeMode::Continue;
     }
 
-    // If using --auto-name and config has auto_name.background = true, run in background
     if auto_name && options.focus_window {
         let config = config::Config::load_with_override(
             multi.agent.first().map(|s| s.as_str()),
@@ -644,7 +611,6 @@ pub fn run(
         }
     }
 
-    // Detect stdin input early
     let stdin_lines = read_stdin_lines()?;
     let has_stdin = !stdin_lines.is_empty();
     if rescue.with_changes {
@@ -654,24 +620,18 @@ pub fn run(
                  piped from stdin"
             );
         }
-        // Fail before the prompt editor or branch-name generation runs.
         preflight_change_transfer(&rescue, if auto_name { None } else { branch_name })?;
     }
 
-    // Determine if we're in explicit multi-worktree mode (before loading prompt)
     let is_explicit_multi =
         has_stdin || multi.foreach.is_some() || multi.count.is_some() || multi.agent.len() > 1;
 
-    // Handle auto-name: load prompt first, generate branch name
-    // In multi-worktree mode with auto-name, we defer LLM generation to the loop
     let mut checkout_ref = None;
     let mut pr_base_branch: Option<String> = None;
     let (final_branch_name, preloaded_prompt, remote_branch_for_pr, deferred_auto_name) =
         if auto_name {
-            // Use editor if no prompt source specified, otherwise use provided source
             let use_editor = prompt_args.prompt.is_none() && prompt_args.prompt_file.is_none();
 
-            // Cannot use interactive editor when stdin is piped (editor can't read terminal)
             if has_stdin && (prompt_args.prompt_editor || use_editor) {
                 return Err(anyhow!(
                     "Cannot use interactive prompt editor when piping input from stdin.\n\
@@ -686,16 +646,12 @@ pub fn run(
             })?
             .ok_or_else(|| anyhow!("Prompt is required for --auto-name"))?;
 
-            // Check if we need to defer auto-name generation to the loop
-            // This happens when we have multi-worktree mode OR frontmatter foreach
             let prompt_doc_preview = parse_prompt_with_frontmatter(&prompt, true)?;
             let has_frontmatter_foreach = prompt_doc_preview.meta.foreach.is_some();
 
             if is_explicit_multi || has_frontmatter_foreach {
-                // Defer LLM generation - use placeholder branch name
                 ("deferred".to_string(), Some(prompt), None, true)
             } else {
-                // Single worktree mode - generate branch name now
                 let prompt_text = prompt.read_content()?;
                 let config = config::Config::load_with_override(
                     multi.agent.first().map(|s| s.as_str()),
@@ -716,7 +672,6 @@ pub fn run(
             pr_base_branch = result.base_branch;
             (result.local_branch, None, Some(result.remote_branch), false)
         } else {
-            // Normal flow: use provided branch name
             (
                 branch_name
                     .expect("branch_name required when --pr and --auto-name not provided")
@@ -727,7 +682,6 @@ pub fn run(
             )
         };
 
-    // Use the determined branch name and override base if from PR
     let branch_name = &final_branch_name;
     let cli_base = if remote_branch_for_pr.is_some() {
         None
@@ -735,14 +689,12 @@ pub fn run(
         base
     };
 
-    // Validate --with-changes compatibility
     if rescue.with_changes && multi.agent.len() > 1 {
         return Err(anyhow!(
             "--with-changes cannot be used with multiple --agent flags. Use zero or one --agent."
         ));
     }
 
-    // Validate --name compatibility with multi-worktree generation
     let has_multi_worktree = multi.agent.len() > 1
         || multi.count.is_some_and(|c| c > 1)
         || multi.foreach.is_some()
@@ -777,7 +729,6 @@ pub fn run(
         options.window_session_name = parent_session;
     }
 
-    // Validate multi-worktree arguments
     if multi.count.is_some() && multi.agent.len() > 1 {
         return Err(anyhow!(
             "--count can only be used with zero or one --agent, but {} were provided",
@@ -785,7 +736,6 @@ pub fn run(
         ));
     }
 
-    // A remote agent's executable lives on the remote.
     if remote.is_none() && !setup.no_pane_cmds && !sandbox_override && !dry_run {
         for agent in &multi.agent {
             let config = config::Config::load_with_override(Some(agent), config_override)?;
@@ -793,7 +743,6 @@ pub fn run(
         }
     }
 
-    // Use preloaded prompt (from auto-name) OR load it now (standard flow)
     let prompt_template = if let Some(p) = preloaded_prompt {
         Some(p)
     } else {
@@ -804,9 +753,7 @@ pub fn run(
         })?
     };
 
-    // Parse prompt document to extract frontmatter (if applicable)
     let prompt_doc = if let Some(ref prompt_src) = prompt_template {
-        // Account for implicit editor usage triggered by auto_name
         let implicit_editor =
             auto_name && prompt_args.prompt.is_none() && prompt_args.prompt_file.is_none();
         let from_editor_or_file = prompt_args.prompt_editor
@@ -839,21 +786,13 @@ pub fn run(
         ));
     }
 
-    // Create template environment
     let env = create_template_env();
 
-    // Detect explicit remote branches and extract their base names. Generated names
-    // always identify local branches, even when their first component names a remote.
-    // Only pass CLI --base to detect_remote_branch; config base_branch should not
-    // interfere with remote/fork branch detection.
     let (remote_branch, template_base_name) = if let Some(ref pr_remote) = remote_branch_for_pr {
         (Some(pr_remote.clone()), branch_name.to_string())
     } else if auto_name || rescue.with_changes {
-        // Moved changes always start from the current HEAD, never from a remote branch.
         (None, branch_name.to_string())
     } else if dry_run || is_jj_repo()? {
-        // jj repositories reject remote branches when creating the workspace,
-        // so detect them without fetching.
         detect_remote_branch_dry_run(branch_name, cli_base)?
     } else {
         detect_remote_branch(branch_name, cli_base)?
@@ -871,11 +810,9 @@ pub fn run(
         cli_base
     };
 
-    // Determine effective foreach matrix
     let effective_foreach_rows =
         determine_foreach_matrix(&multi, prompt_doc.as_ref(), stdin_lines)?;
 
-    // Generate worktree specifications
     let specs = generate_worktree_specs(
         &template_base_name,
         &multi.agent,
@@ -898,8 +835,6 @@ pub fn run(
     let prompt_template_enabled =
         effective_foreach_rows.is_some() || multi.count.is_some() || multi.agent.len() > 1;
 
-    // Validate prompt template variables before proceeding to create worktrees.
-    // We use the context from the first spec (variable schema is consistent across specs).
     if prompt_template_enabled
         && let Some(doc) = &prompt_doc
         && let Some(first_spec) = specs.first()
@@ -908,11 +843,9 @@ pub fn run(
             .context("Prompt template uses undefined variables")?;
     }
 
-    // Determine prompt_file_only from CLI flag or config
     let prompt_file_only =
         prompt_args.prompt_file_only || initial_config.prompt_file_only.unwrap_or(false);
 
-    // Create worktrees from specs
     let mut plan = CreationPlan {
         specs: &specs,
         resolved_base,
@@ -939,8 +872,6 @@ pub fn run(
     plan.execute()
 }
 
-/// Check that `--with-changes` has something to move and, when the branch name is already
-/// known, that the branch is new. `create` repeats the branch check authoritatively.
 fn preflight_change_transfer(rescue: &RescueArgs, branch_name: Option<&str>) -> Result<()> {
     let source = std::env::current_dir().context("Failed to get current directory")?;
     let has_tracked = git::has_tracked_changes(&source)?;
@@ -962,8 +893,6 @@ fn preflight_change_transfer(rescue: &RescueArgs, branch_name: Option<&str>) -> 
     Ok(())
 }
 
-/// Whether the source worktree still has changes after a transfer. Worktrees that workmux
-/// keeps inside the repository directory (e.g. `.worktrees/`) are not changes.
 fn source_has_unmoved_changes(
     source: &std::path::Path,
     worktree_base: &std::path::Path,
@@ -979,9 +908,7 @@ fn source_has_unmoved_changes(
         .any(|path| !path.starts_with(&worktree_base)))
 }
 
-/// Describe what `--with-changes` moves, for the dry-run plan.
 fn describe_transfer(rescue: &RescueArgs) -> &'static str {
-    // --patch conflicts with --include-untracked at the CLI.
     match (rescue.patch, rescue.include_untracked) {
         (true, _) => "selected hunks",
         (false, true) => "tracked changes and untracked files",
@@ -989,8 +916,6 @@ fn describe_transfer(rescue: &RescueArgs) -> &'static str {
     }
 }
 
-/// Determine the effective foreach matrix from CLI, stdin, or frontmatter.
-/// Priority: CLI --foreach > stdin > frontmatter foreach
 fn determine_foreach_matrix(
     multi: &MultiArgs,
     prompt_doc: Option<&PromptDocument>,
@@ -999,13 +924,10 @@ fn determine_foreach_matrix(
     let has_stdin = !stdin_lines.is_empty();
     let has_frontmatter_foreach = prompt_doc.and_then(|d| d.meta.foreach.as_ref()).is_some();
 
-    // Stdin conflicts with --foreach
     if has_stdin && multi.foreach.is_some() {
         return Err(anyhow!("Cannot use --foreach when piping input from stdin"));
     }
 
-    // Handle stdin input - converts lines to matrix
-    // Supports both plain text (becomes {{ input }}) and JSON lines (each key becomes a variable)
     if has_stdin {
         if has_frontmatter_foreach {
             eprintln!("Warning: stdin input overrides prompt frontmatter 'foreach'");
@@ -1016,21 +938,17 @@ fn determine_foreach_matrix(
             .map(|line| {
                 let mut map = BTreeMap::new();
 
-                // Always set {{ input }} to the raw line
                 map.insert(STDIN_INPUT_VAR.to_string(), line.clone());
 
-                // Try to parse as JSON if it looks like an object
                 if line.starts_with('{')
                     && let Ok(Value::Object(obj)) = serde_json::from_str(&line)
                 {
                     for (k, v) in obj {
-                        // Convert JSON values to strings
                         let val_str = match v {
                             Value::String(s) => s,
                             Value::Null => String::new(),
                             other => other.to_string(),
                         };
-                        // JSON keys can overwrite {{ input }} if explicitly provided
                         map.insert(k, val_str);
                     }
                 }
@@ -1042,7 +960,6 @@ fn determine_foreach_matrix(
         return Ok(Some(rows));
     }
 
-    // Fall back to existing CLI/frontmatter logic
     match (
         &multi.foreach,
         prompt_doc.and_then(|d| d.meta.foreach.as_ref()),
@@ -1057,10 +974,8 @@ fn determine_foreach_matrix(
     }
 }
 
-/// Polling interval for checking window status in worker pool mode
 const WORKER_POOL_POLL_MS: u64 = 250;
 
-/// Encapsulates all parameters needed for worktree creation.
 struct CreationPlan<'a> {
     specs: &'a [WorktreeSpec],
     resolved_base: Option<&'a str>,
@@ -1082,12 +997,10 @@ struct CreationPlan<'a> {
     fork_source: Option<crate::workflow::types::ForkSource>,
     config_override: Option<&'a std::path::Path>,
     remote: Option<&'a RemoteSpec>,
-    /// `--with-changes`: move uncommitted changes from the current worktree
     rescue: Option<&'a RescueArgs>,
 }
 
 impl<'a> CreationPlan<'a> {
-    /// Execute the creation plan, creating all worktrees according to the specs.
     fn execute(&mut self) -> Result<()> {
         self.create_worktrees()
     }
@@ -1101,26 +1014,20 @@ impl<'a> CreationPlan<'a> {
             }
         }
 
-        // Create backend once for all specs
         let mux = create_backend(detect_backend());
 
-        // Track targets for --wait (all created windows/sessions)
         let mut created_targets = Vec::new();
         let mut targeted_waits = Vec::new();
-        // Track currently active targets for --max-concurrent
         let mut active_targets: Vec<String> = Vec::new();
         let mut active_in_parent: Vec<WindowTarget> = Vec::new();
         let mode = self.options.mode;
         let mode_override = self.mode_override;
 
         for (i, spec) in self.specs.iter().enumerate() {
-            // Concurrency control: wait for a slot if at limit
             if let Some(limit) = self.max_concurrent {
                 let limit = limit as usize;
-                // Only enter polling loop if we're at capacity
                 if active_targets.len() + active_in_parent.len() >= limit {
                     loop {
-                        // Filter to only targets that still exist
                         if mode == MuxMode::Session {
                             let live_sessions = mux.get_all_session_names()?;
                             active_targets.retain(|t| live_sessions.contains(t));
@@ -1141,7 +1048,6 @@ impl<'a> CreationPlan<'a> {
                     }
                 }
             }
-            // Load config for this specific agent to ensure correct agent resolution
             let (mut config, config_location) =
                 config::Config::load_with_location(spec.agent.as_deref(), self.config_override)?;
             if self.sandbox_override {
@@ -1151,12 +1057,10 @@ impl<'a> CreationPlan<'a> {
                 crate::sandbox::notice::show_once();
             }
 
-            // Resolve layout: replace top-level panes with layout's panes
             if let Some(layout_name) = self.layout {
                 resolve_layout(&mut config, layout_name)?;
             }
 
-            // Render prompt first (needed for deferred auto-name)
             let rendered_prompt = if let Some(doc) = self.prompt_doc {
                 if self.prompt_template_enabled {
                     Some(
@@ -1172,7 +1076,6 @@ impl<'a> CreationPlan<'a> {
                 None
             };
 
-            // If auto-name was deferred, run it now using the rendered prompt
             let final_branch_name = if self.deferred_auto_name {
                 generate_branch_name_with_spinner(rendered_prompt.as_deref(), &config)?
             } else {
@@ -1194,15 +1097,11 @@ impl<'a> CreationPlan<'a> {
                 );
             }
 
-            // Derive handle from branch name, optional explicit name, and config
-            // For single specs, explicit_name overrides; for multi-specs, it's None (disallowed)
             let handle =
                 crate::naming::derive_handle(&final_branch_name, self.explicit_name, &config)?;
 
             let prompt_for_spec = rendered_prompt.map(Prompt::Inline);
 
-            // For multi-worktree, re-resolve fork source for earlier specs;
-            // last spec takes ownership to avoid unnecessary re-resolution.
             let fork_for_spec = if i == self.specs.len() - 1 {
                 self.fork_source.take()
             } else if let Some(ref fork) = self.fork_source {
@@ -1221,10 +1120,8 @@ impl<'a> CreationPlan<'a> {
                 None
             };
 
-            // Create a WorkflowContext for this spec's config (reuse shared mux)
             let location = config_location.clone();
             let context = workflow::WorkflowContext::new(config, mux.clone(), config_location)?;
-            // Moved changes are relative to the current HEAD, so a configured base is ignored.
             let configured_base = if self.resolved_base.is_none()
                 && self.remote_branch.is_none()
                 && self.rescue.is_none()
@@ -1371,7 +1268,6 @@ impl<'a> CreationPlan<'a> {
                 }
             }
 
-            // Track for concurrency control
             if self.max_concurrent.is_some() {
                 match parent_target {
                     Some(target) => active_in_parent.push(target),
@@ -1395,7 +1291,6 @@ impl<'a> CreationPlan<'a> {
             if self.rescue.is_some() {
                 let source = &context.execution_dir;
                 println!("✓ Moved uncommitted changes from {}", source.display());
-                // Report what is actually left: --patch and a missing -u leave changes behind.
                 let worktree_base = context.worktree_base_dir()?;
                 if source_has_unmoved_changes(source, &worktree_base)? {
                     println!("  Changes that were not moved remain in the original worktree");
@@ -1414,7 +1309,6 @@ impl<'a> CreationPlan<'a> {
 
         if self.wait && !created_targets.is_empty() {
             if mode == MuxMode::Session {
-                // For sessions, wait for each one to close
                 for session_name in &created_targets {
                     mux.wait_until_session_closed(session_name)?;
                 }
@@ -1547,10 +1441,6 @@ fn print_dry_run(
     Ok(())
 }
 
-/// Route `workmux add` through SpawnAgent RPC when running inside a sandbox.
-///
-/// Only a subset of `add` flags are supported over RPC. Unsupported flags
-/// are explicitly rejected with a clear error rather than silently ignored.
 #[allow(clippy::too_many_arguments)]
 fn run_add_via_rpc(
     branch_name: Option<&str>,
@@ -1568,7 +1458,6 @@ fn run_add_via_rpc(
     use crate::sandbox::rpc::{RpcClient, RpcRequest, RpcResponse};
     use crate::workflow::prompt_loader::{PromptLoadArgs, load_prompt};
 
-    // --- Validate: reject unsupported flags explicitly ---
     if base.is_some() {
         bail!("--base is not supported from inside a sandbox");
     }
@@ -1611,7 +1500,6 @@ fn run_add_via_rpc(
         bail!("--meta is not supported from inside a sandbox");
     }
 
-    // --- Resolve prompt via existing loader (handles -p, -P, -e) ---
     let prompt_content = load_prompt(&PromptLoadArgs {
         prompt_editor: prompt_args.prompt_editor,
         prompt_inline: prompt_args.prompt.as_deref(),
@@ -1626,7 +1514,6 @@ fn run_add_via_rpc(
         None => None,
     };
 
-    // --- Build RPC request ---
     let rpc_branch = if auto_name {
         None
     } else {
@@ -1750,7 +1637,6 @@ mod change_transfer_tests {
         assert!(source_has_unmoved_changes(&repo, &base).unwrap());
         run_git(&repo, &["checkout", "--", "README.md"]);
 
-        // Run from a subdirectory: untracked files at the root still count.
         let sub = repo.join("sub");
         std::fs::create_dir(&sub).unwrap();
         std::fs::write(sub.join("kept.txt"), "kept\n").unwrap();

@@ -1,5 +1,3 @@
-//! Shared dashboard geometry for rendering and mouse hit-testing.
-
 use ratatui::layout::{Constraint, Layout, Rect};
 
 use super::actions::Action;
@@ -7,6 +5,44 @@ use super::app::{App, DashboardTab};
 use crate::config::DashboardLayout;
 
 pub const TABLE_HEADER_HEIGHT: u16 = 1;
+
+const TWO_LINE_BELOW_WIDTH: u16 = 80;
+
+pub(super) fn agent_row_height(table_width: u16) -> u16 {
+    if table_width < TWO_LINE_BELOW_WIDTH {
+        2
+    } else {
+        1
+    }
+}
+
+pub(super) struct RowLines<'a> {
+    pub offset: usize,
+    pub row_height: u16,
+    pub headings: &'a [usize],
+}
+
+impl RowLines<'_> {
+    fn height(&self, display: usize) -> usize {
+        if self.headings.contains(&display) {
+            1
+        } else {
+            usize::from(self.row_height)
+        }
+    }
+
+    pub fn line_of(&self, display: usize) -> Option<usize> {
+        (display >= self.offset).then(|| (self.offset..display).map(|row| self.height(row)).sum())
+    }
+
+    pub fn row_at(&self, line: usize, count: usize) -> Option<usize> {
+        let mut end = 0;
+        (self.offset..count).find(|row| {
+            end += self.height(*row);
+            line < end
+        })
+    }
+}
 
 pub(super) fn dashboard_outer_areas(area: Rect) -> std::rc::Rc<[Rect]> {
     Layout::vertical([
@@ -17,7 +53,6 @@ pub(super) fn dashboard_outer_areas(area: Rect) -> std::rc::Rc<[Rect]> {
     .split(area)
 }
 
-/// Return the table and optional preview rectangles, independent of tab.
 pub(super) fn dashboard_content_areas(
     content: Rect,
     supports_preview: bool,
@@ -56,29 +91,18 @@ pub(super) fn split_foreman_row(content: Rect, lines: u16) -> (Rect, Rect) {
     (row, rest)
 }
 
-/// Width of the right-pinned `? Help` hint in the footer.
 pub(super) const FOOTER_HELP_WIDTH: u16 = 7;
 
-/// Width of the remote servers footer tip: `New: remote servers  g Guide  x Hide │ `.
 pub(super) const REMOTE_TIP_WIDTH: u16 = 39;
-/// Tip columns that open the guide: the feature name and `g Guide`.
 pub(super) const REMOTE_TIP_GUIDE_COLUMNS: std::ops::Range<u16> = 5..28;
-/// Tip columns that hide the tip: `x Hide`.
 pub(super) const REMOTE_TIP_HIDE_COLUMNS: std::ops::Range<u16> = 30..36;
 
-/// Agents footer layout while the remote servers tip is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RemoteTipFooter {
-    /// Which key hints stay, by index into the agents footer.
     pub keep: Vec<bool>,
-    /// The tip, just left of `? Help`.
     pub tip: Rect,
 }
 
-/// Fit the remote servers tip into the agents footer, whose key hints are
-/// `hint_widths` columns wide. Lower-priority hints give way until the rest
-/// fit before the tip; `None` when the footer is too narrow even with only
-/// `q Quit` left.
 pub(super) fn remote_tip_footer(
     footer: Rect,
     hint_widths: &[u16],
@@ -101,16 +125,12 @@ pub(super) fn remote_tip_footer(
     Some(RemoteTipFooter { keep, tip })
 }
 
-/// Agents footer hints the tip may displace, lowest priority first: the
-/// `commands` leading hints from last to first, then the active filter and
-/// Worktrees. `q Quit`, the last hint, always stays.
 fn agent_hint_drop_order(hint_count: usize, commands: usize) -> Vec<usize> {
     let mut order: Vec<usize> = (0..commands.min(hint_count)).rev().collect();
     order.extend(commands..hint_count.saturating_sub(1));
     order
 }
 
-/// How many leading footer hints are commands rather than filter, tab or quit.
 pub(super) fn agent_footer_command_count(hints: &[AgentFooterHint]) -> usize {
     hints
         .iter()
@@ -123,8 +143,6 @@ pub(super) fn agent_footer_command_count(hints: &[AgentFooterHint]) -> usize {
         .count()
 }
 
-/// Width of the rendered key hints: two leading spaces, then the kept hints
-/// separated by ` │ `.
 pub(super) fn footer_hints_width(widths: &[u16], keep: &[bool]) -> u16 {
     let kept: Vec<u16> = widths
         .iter()
@@ -188,7 +206,7 @@ impl AgentFooterHint {
 pub(super) struct AgentFooterState<'a> {
     pub can_approve: bool,
     pub can_merge: bool,
-    pub codemaxxing: bool,
+    pub codemaxxing: (&'static str, bool),
     pub web_running: bool,
     pub foreman: bool,
     pub filter_text: &'a str,
@@ -202,9 +220,9 @@ pub(super) fn agent_footer_hints(app: &App) -> Vec<AgentFooterHint> {
     agent_footer_hints_for(AgentFooterState {
         can_approve: app.selected_agent_can_approve(),
         can_merge: app.selected_agent_can_merge(),
-        codemaxxing: app.selection_codemaxxing(),
+        codemaxxing: app.selected_codemaxxing_switch(),
         web_running: app.web_running,
-        foreman: app.foreman_target.is_some(),
+        foreman: true,
         filter_text: app.filter_text.as_str(),
         next_tab: (next_tab != DashboardTab::Agents).then(|| next_tab.label()),
         selected_recoverable: app.selected_recoverable().is_some(),
@@ -261,6 +279,7 @@ fn live_footer_commands(
     state: &AgentFooterState<'_>,
     tail: Vec<AgentFooterHint>,
 ) -> Vec<AgentFooterHint> {
+    let (codemaxxing_label, codemaxxing_on) = state.codemaxxing;
     let mut items = vec![AgentFooterHint::cmd("i", "Input", Action::EnterInputMode)];
     if state.can_approve {
         items.push(AgentFooterHint::cmd(
@@ -278,8 +297,8 @@ fn live_footer_commands(
         AgentFooterHint::cmd("n", "Orchestrator", Action::LaunchOrchestrator),
         AgentFooterHint::toggle(
             "C",
-            "Codemaxxing",
-            state.codemaxxing,
+            codemaxxing_label,
+            codemaxxing_on,
             FooterToggleTone::Warning,
             Action::ToggleCodemaxxing,
         ),
@@ -300,13 +319,33 @@ fn live_footer_commands(
 mod tests {
     use super::*;
 
-    /// Widths of the agents footer hints, in footer order.
+    #[test]
+    fn two_line_rows_map_screen_lines_around_one_line_headings() {
+        let lines = RowLines {
+            offset: 1,
+            row_height: 2,
+            headings: &[2],
+        };
+        let tops: Vec<_> = (0..5).map(|row| lines.line_of(row)).collect();
+        assert_eq!(tops, [None, Some(0), Some(2), Some(3), Some(5)]);
+        let rows: Vec<_> = (0..8).map(|line| lines.row_at(line, 5)).collect();
+        assert_eq!(
+            rows,
+            [1, 1, 2, 3, 3, 4, 4]
+                .map(Some)
+                .into_iter()
+                .chain([None])
+                .collect::<Vec<_>>()
+        );
+        assert_eq!([79, 80].map(agent_row_height), [2, 1]);
+    }
+
     const AGENT_HINTS: [(&str, u16); 9] = [
         ("i Input", 7),
         ("d Diff", 6),
         ("o PR", 4),
         ("n Orchestrator", 14),
-        ("C Codemaxxing (off)", 19),
+        ("C Project codemaxxing (off)", 27),
         ("W Web (off)", 11),
         ("X Kill", 6),
         ("Tab Worktrees", 13),
@@ -325,7 +364,7 @@ mod tests {
         agent_footer_hints_for(AgentFooterState {
             can_approve: false,
             can_merge: false,
-            codemaxxing: false,
+            codemaxxing: ("Project codemaxxing", false),
             web_running: false,
             foreman: false,
             filter_text: "",
@@ -366,7 +405,7 @@ mod tests {
             agent_footer_hints_for(AgentFooterState {
                 can_approve: false,
                 can_merge: false,
-                codemaxxing: false,
+                codemaxxing: ("Project codemaxxing", false),
                 web_running: false,
                 foreman,
                 filter_text: "",
@@ -430,7 +469,6 @@ mod tests {
 
     #[test]
     fn very_narrow_footers_omit_the_tip() {
-        // `q Quit` alone takes 8 columns, then a space, the tip and help.
         let smallest = 8 + 1 + REMOTE_TIP_WIDTH + FOOTER_HELP_WIDTH;
         assert_eq!(kept(&fit(smallest).unwrap()), ["q Quit"]);
         assert_eq!(fit(smallest - 1), None);

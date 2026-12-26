@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -7,23 +8,41 @@ use time::{OffsetDateTime, PrimitiveDateTime};
 
 use crate::command::codemaxxing;
 use crate::command::foreman_breaker;
+use crate::command::foreman_overview;
 use crate::command::foreman_policy::{self, Cycle, MuxHost, Policy};
 use crate::command::foreman_store::{
     Action, ConfigSnapshot, InFlight, Record, SCHEMA_VERSION, State, Store, Window, now,
 };
 use crate::command::foreman_tend::Tend;
-use crate::config::{Config, ForemanConfig};
+use crate::command::foreman_watchdog;
+use crate::command::foreman_watchdog_timer;
+use crate::config::{self, Config, ForemanConfig};
 use crate::costs;
-use crate::multiplexer::{CreateWindowParams, create_backend, detect_backend};
+use crate::events::{EventEnvelope, Subscription, SubscriptionItem, Topic, subscribe};
+use crate::multiplexer::{
+    CreateWindowInSessionParams, CreateWindowParams, create_backend, detect_backend,
+};
 use crate::notifications::{ForemanNotifier, local_offset};
+use crate::repos::{self, RepoSource};
 use crate::{git, shell, xdg};
 
-const WINDOW_NAME: &str = "foreman";
+pub(crate) const WINDOW_NAME: &str = "foreman";
 const HANDOVER_POLLS: u32 = 200;
 const STATUS_DECISIONS: usize = 5;
+const SUBSCRIBED_TOPICS: &[Topic] = &[
+    Topic::AgentStatus,
+    Topic::PaneLifecycle,
+    Topic::Foreman,
+    Topic::GitPr,
+];
+const INITIAL_RECONNECT_BACKOFF: Duration = Duration::from_millis(250);
+const MAX_RECONNECT_BACKOFF: Duration = Duration::from_secs(30);
 
 #[derive(Args, Debug)]
 pub struct ForemanArgs {
+    /// Target repository path or known name (defaults to the current git repo)
+    #[arg(long, global = true, value_name = "PATH|NAME")]
+    pub repo: Option<String>,
     #[command(subcommand)]
     pub action: ForemanAction,
 }
@@ -37,7 +56,14 @@ pub enum ForemanAction {
         objective: Option<String>,
     },
     /// Show the state, cycle and last decisions
-    Status,
+    Status {
+        /// Show every repo: records, and repos with agents but no foreman
+        #[arg(long)]
+        all: bool,
+        /// With --all, print the rows as JSON
+        #[arg(long, requires = "all")]
+        json: bool,
+    },
     /// Run no more cycles until `resume`; orchestrators keep running
     Pause,
     /// Undo `pause`
@@ -49,19 +75,45 @@ pub enum ForemanAction {
     },
     /// End the loop and close its window; orchestrators and workers keep running
     Stop,
+    /// Restore the tmux server and every foreman whose record says running
+    Watchdog {
+        #[command(subcommand)]
+        action: Option<WatchdogAction>,
+    },
     /// The loop process inside the foreman window
     #[command(hide = true)]
     Run { state_dir: PathBuf },
 }
 
+#[derive(Subcommand, Debug)]
+pub enum WatchdogAction {
+    /// Install and enable the systemd user timer that runs the watchdog
+    Install,
+    /// Stop, disable and remove the systemd user timer
+    Uninstall,
+    /// Show the watchdog timer and linger status
+    Status,
+}
+
 pub fn run(args: ForemanArgs) -> Result<()> {
+    if let ForemanAction::Watchdog { action } = args.action {
+        return match action {
+            None => foreman_watchdog::run(),
+            Some(WatchdogAction::Install) => foreman_watchdog_timer::install(),
+            Some(WatchdogAction::Uninstall) => foreman_watchdog_timer::uninstall(),
+            Some(WatchdogAction::Status) => foreman_watchdog_timer::status(),
+        };
+    }
     if let ForemanAction::Run { state_dir } = args.action {
         let store = Store::at(state_dir);
         let record = store.load()?.context("the foreman record is gone")?;
-        let config = Config::load(None)?;
+        let config = Config::load_with_location_from(Path::new(&record.repo), None)?.0;
+        let codemaxxing_on = config::global_codemaxxing_enabled()
+            || config::project_codemaxxing_enabled(Path::new(&record.repo));
         let cycle = Cycle {
             policy: Policy::new(&config.foreman),
             breaker: config.foreman.breaker.clone(),
+            thrash: config.foreman.thrash.clone(),
             host: &MuxHost {
                 repo: record.repo.clone(),
             },
@@ -69,7 +121,9 @@ pub fn run(args: ForemanArgs) -> Result<()> {
             window: config.foreman.window(),
             clock: &local_time,
             idle_after: config.foreman.idle_after(),
+            codemaxxing_on,
         };
+        crate::command::daemon::ensure_if_configured(&config);
         let notifier = ForemanNotifier::new(
             config.notifications.ntfy,
             config.foreman.digest_at(),
@@ -77,16 +131,30 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         );
         return serve(&store, &cycle, notifier);
     }
-    let repo = git::get_main_worktree_root()?;
-    let store = Store::for_repo(&xdg::state_dir()?, &repo);
+    if let ForemanAction::Status { all: true, json } = args.action {
+        println!("{}", status_all(&xdg::state_dir()?, json)?);
+        return Ok(());
+    }
+    let state_dir = xdg::state_dir()?;
+    let repo = match args.repo.as_deref() {
+        Some(query) => {
+            let config = Config::load(None)?;
+            repos::resolve_repo(query, &state_dir, &config.repos)?
+        }
+        None => git::get_main_worktree_root()?,
+    };
+    let store = Store::for_repo(&state_dir, &repo);
     let message = match args.action {
         ForemanAction::Start { objective } => run_start(&store, &repo, objective)?,
-        ForemanAction::Status => status(&store, &repo)?,
+        ForemanAction::Status { .. } => status(&store, &repo)?,
         ForemanAction::Pause => pause(&store)?,
         ForemanAction::Resume => resume(&store)?,
         ForemanAction::Unpark { item } => unpark_item(&store, &repo, &item)?,
-        ForemanAction::Stop => stop(&store, &Config::load(None)?.foreman)?,
-        ForemanAction::Run { .. } => bail!("handled above"),
+        ForemanAction::Stop => {
+            let foreman_cfg = Config::load_with_location_from(&repo, None)?.0.foreman;
+            stop(&store, &foreman_cfg)?
+        }
+        ForemanAction::Watchdog { .. } | ForemanAction::Run { .. } => bail!("handled above"),
     };
     println!("{message}");
     Ok(())
@@ -98,63 +166,165 @@ struct StartRequest<'a> {
     config: ForemanConfig,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RestartOutcome {
+    Restarted,
+    Skipped,
+}
+
 pub(crate) fn run_start(store: &Store, repo: &Path, objective: Option<String>) -> Result<String> {
+    let mux = create_backend(detect_backend());
+    run_start_with_mux(store, repo, objective, mux.as_ref(), None, false).map(|(_, msg)| msg)
+}
+
+/// `workmux foreman start --repo <repo>` with the foreman window opened in
+/// `session` instead of the session the caller happens to be in.
+pub(crate) fn start_in_session(
+    store: &Store,
+    repo: &Path,
+    objective: Option<String>,
+    mux: &dyn crate::multiplexer::Multiplexer,
+    session: &str,
+) -> Result<String> {
+    run_start_with_mux(store, repo, objective, mux, Some(session), false).map(|(_, msg)| msg)
+}
+
+pub(crate) fn restart_if_running(
+    store: &Store,
+    repo: &Path,
+    mux: &dyn crate::multiplexer::Multiplexer,
+) -> Result<()> {
+    restart_if_running_outcome(store, repo, mux).map(drop)
+}
+
+pub(crate) fn restart_if_running_outcome(
+    store: &Store,
+    repo: &Path,
+    mux: &dyn crate::multiplexer::Multiplexer,
+) -> Result<RestartOutcome> {
+    run_start_with_mux(store, repo, None, mux, None, true).map(|(outcome, _)| outcome)
+}
+
+fn run_start_with_mux(
+    store: &Store,
+    repo: &Path,
+    objective: Option<String>,
+    mux: &dyn crate::multiplexer::Multiplexer,
+    session: Option<&str>,
+    only_if_running: bool,
+) -> Result<(RestartOutcome, String)> {
+    if let Ok(state_dir) = xdg::state_dir() {
+        repos::remember(&state_dir, repo, RepoSource::Foreman);
+    }
     let request = StartRequest {
         repo,
         objective,
-        config: Config::load(None)?.foreman,
+        config: Config::load_with_location_from(repo, None)?.0.foreman,
     };
-    let mux = create_backend(detect_backend());
     if !mux.is_running().unwrap_or(false) {
         bail!("No {} server running.", mux.name());
     }
     let exe = std::env::current_exe().context("Failed to locate the workmux binary")?;
-    // `exec` so that the window closes when the loop ends.
     let command = format!(
         "exec {} foreman run {}",
         shell::shell_quote(&exe.to_string_lossy()),
         shell::shell_quote(&store.dir().to_string_lossy()),
     );
-    start(store, request, codemaxxing::exposed_items, || {
-        let pane_id = mux
-            .create_window(CreateWindowParams {
-                prefix: "",
-                name: WINDOW_NAME,
-                cwd: repo,
-                after_window: None,
+    let codemaxxing_on =
+        config::global_codemaxxing_enabled() || config::project_codemaxxing_enabled(repo);
+    start_with_mode(
+        store,
+        request,
+        || codemaxxing::exposed_items_in(repo),
+        || {
+            let created = match session {
+                Some(session_name) => mux.create_window_in_session(CreateWindowInSessionParams {
+                    session_name,
+                    name: Some(WINDOW_NAME),
+                    cwd: repo,
+                }),
+                None => mux.create_window(CreateWindowParams {
+                    prefix: "",
+                    name: WINDOW_NAME,
+                    cwd: repo,
+                    after_window: None,
+                }),
+            };
+            let pane_id = created.context("Failed to create the foreman window")?;
+            mux.send_keys(&pane_id, &command)
+                .context("Failed to launch the foreman loop")?;
+            Ok(Window {
+                name: WINDOW_NAME.to_string(),
+                session: session
+                    .map(str::to_string)
+                    .or_else(|| mux.current_session()),
+                pane_id,
             })
-            .context("Failed to create the foreman window")?;
-        mux.send_keys(&pane_id, &command)
-            .context("Failed to launch the foreman loop")?;
-        Ok(Window {
-            name: WINDOW_NAME.to_string(),
-            session: mux.current_session(),
-            pane_id,
-        })
-    })
+        },
+        only_if_running,
+        codemaxxing_on,
+    )
 }
 
+#[cfg(test)]
 fn start(
     store: &Store,
     request: StartRequest<'_>,
     exposed: impl FnOnce() -> Result<Vec<String>>,
     launch: impl FnOnce() -> Result<Window>,
 ) -> Result<String> {
+    start_with_mode(store, request, exposed, launch, false, false).map(|(_, msg)| msg)
+}
+
+fn start_with_mode(
+    store: &Store,
+    request: StartRequest<'_>,
+    exposed: impl FnOnce() -> Result<Vec<String>>,
+    launch: impl FnOnce() -> Result<Window>,
+    only_if_running: bool,
+    codemaxxing_on: bool,
+) -> Result<(RestartOutcome, String)> {
     store.ensure_writable()?;
     let _record = store.lock_record()?;
     let previous = store.load()?;
+    if only_if_running
+        && !previous
+            .as_ref()
+            .is_some_and(|record| record.state == State::Running)
+    {
+        return Ok((
+            RestartOutcome::Skipped,
+            "foreman is not running; leaving it as is".to_string(),
+        ));
+    }
     if store.loop_alive()? {
+        if only_if_running {
+            return Ok((
+                RestartOutcome::Skipped,
+                "foreman is already running".to_string(),
+            ));
+        }
         let window = previous.and_then(|record| record.window);
         let window = window.map_or_else(|| format!("'{WINDOW_NAME}'"), |w| w.to_string());
         bail!("foreman is already running for this repository in window {window}");
     }
     let exposed = exposed()?;
-    if !exposed.is_empty() {
-        bail!(
-            "codemaxxing audit found exposed items not listed in codemaxxing.accept:\n  {}",
-            exposed.join("\n  ")
-        );
-    }
+    let audit_warning = if !exposed.is_empty() {
+        if codemaxxing_on {
+            let list = exposed.join(", ");
+            eprintln!(
+                "warning: codemaxxing audit found exposed items not listed in codemaxxing.accept: {list}"
+            );
+            Some(list)
+        } else {
+            bail!(
+                "codemaxxing audit found exposed items not listed in codemaxxing.accept:\n  {}",
+                exposed.join("\n  ")
+            );
+        }
+    } else {
+        None
+    };
 
     let recovered = previous.is_some();
     let mut record = match previous {
@@ -175,11 +345,17 @@ fn start(
         record.breaker.failure_streak = 0;
     }
     record.window = None;
-    let reason = if recovered {
+    if only_if_running {
+        record.logged_window_opening = None;
+    }
+    let mut reason = if recovered {
         format!("continued from cycle {}", record.cycle)
     } else {
         "new loop".to_string()
     };
+    if let Some(warning) = audit_warning {
+        reason = format!("{reason} (audit warnings: {warning})");
+    }
     store.record_decision(&mut record, Action::Start, &reason)?;
 
     let window = launch()?;
@@ -193,7 +369,10 @@ fn start(
     } else {
         ""
     };
-    Ok(format!("foreman started in window {window}{paused}"))
+    Ok((
+        RestartOutcome::Restarted,
+        format!("foreman started in window {window}{paused}"),
+    ))
 }
 
 fn snapshot(config: &ForemanConfig) -> ConfigSnapshot {
@@ -283,7 +462,6 @@ fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
             State::Paused => return Ok(Boundary::Waiting),
             State::Running => {}
         }
-        // A policy pause that ran out makes the cycle due at once.
         let due = match &record.paused_until {
             Some(pause) => !foreman_policy::sleeping(pause),
             None => due,
@@ -296,7 +474,12 @@ fn boundary(store: &Store, due: bool, cycle: &Cycle<'_>) -> Result<Boundary> {
         if let Some(opens) = cycle.window.opens_after(at) {
             foreman_policy::log_outside_window_once(store, &mut record, cycle.window, opens)?;
             adopt(cycle, &mut record);
-            cycle.tend(store, &mut record, Tend::Unanswered)?;
+            cycle.tend(
+                store,
+                &mut record,
+                Tend::Unanswered,
+                &foreman_policy::OrchestratorSpec::default(),
+            )?;
             drop(_record);
             cycle.observe(&record);
             let interval = Duration::from_secs(record.config.cycle_interval_secs);
@@ -323,25 +506,129 @@ fn adopt(cycle: &Cycle<'_>, record: &mut Record) {
     }
 }
 
+struct EventWaiter {
+    instance_id: Option<String>,
+    sub: Option<Subscription>,
+    last_seq: HashMap<Topic, u64>,
+    backoff: Duration,
+    next_reconnect_at: Instant,
+    logged_disconnect: bool,
+}
+
+impl EventWaiter {
+    fn new(instance_id: Option<String>) -> Self {
+        Self {
+            instance_id,
+            sub: None,
+            last_seq: HashMap::new(),
+            backoff: INITIAL_RECONNECT_BACKOFF,
+            next_reconnect_at: Instant::now(),
+            logged_disconnect: false,
+        }
+    }
+
+    fn wait(&mut self, timeout: Duration, poll: Duration) {
+        if timeout.is_zero() {
+            return;
+        }
+        let fallback = poll.min(timeout);
+        let Some(instance_id) = self.instance_id.as_deref() else {
+            std::thread::sleep(fallback);
+            return;
+        };
+        if self.sub.is_none() {
+            if Instant::now() < self.next_reconnect_at {
+                std::thread::sleep(fallback);
+                return;
+            }
+            match subscribe(instance_id, SUBSCRIBED_TOPICS, &self.last_seq) {
+                Ok(sub) => {
+                    self.sub = Some(sub);
+                    self.backoff = INITIAL_RECONNECT_BACKOFF;
+                    self.logged_disconnect = false;
+                }
+                Err(error) => {
+                    self.on_disconnect(Some(&error));
+                    std::thread::sleep(fallback);
+                    return;
+                }
+            }
+        }
+        let Some(sub) = self.sub.as_mut() else {
+            std::thread::sleep(fallback);
+            return;
+        };
+        match sub.recv_timeout(timeout) {
+            SubscriptionItem::Event(event) => self.record_event(&event),
+            SubscriptionItem::ResyncRequired {
+                topic,
+                earliest_seq,
+            } => {
+                self.record_resync(topic, earliest_seq);
+                std::thread::sleep(fallback);
+            }
+            SubscriptionItem::Timeout => {}
+            SubscriptionItem::Disconnected => {
+                self.sub = None;
+                self.on_disconnect(None);
+                std::thread::sleep(fallback);
+            }
+        }
+    }
+
+    fn record_event(&mut self, event: &EventEnvelope) {
+        let entry = self.last_seq.entry(event.topic).or_insert(0);
+        if event.seq > *entry {
+            *entry = event.seq;
+        }
+    }
+
+    fn record_resync(&mut self, topic: Topic, earliest_seq: u64) {
+        let target = earliest_seq.saturating_sub(1);
+        let entry = self.last_seq.entry(topic).or_insert(0);
+        if target > *entry {
+            *entry = target;
+        }
+    }
+
+    fn on_disconnect(&mut self, error: Option<&std::io::Error>) {
+        if !self.logged_disconnect {
+            match error {
+                Some(err) => {
+                    tracing::warn!(%err, "event broker unreachable; falling back to polling")
+                }
+                None => tracing::warn!("event broker disconnected; falling back to polling"),
+            }
+            self.logged_disconnect = true;
+        }
+        self.next_reconnect_at = Instant::now() + self.backoff;
+        self.backoff = self.backoff.saturating_mul(2).min(MAX_RECONNECT_BACKOFF);
+    }
+}
+
 fn serve(store: &Store, cycle: &Cycle<'_>, mut notifier: Option<ForemanNotifier>) -> Result<()> {
     let _alive = store.lock_loop()?;
     notifier
         .iter()
         .for_each(|notifier| notifier.skip_history_on_first_use(store));
+    let mut waiter = EventWaiter::new(store.event_instance());
     let mut next_due = Instant::now();
     std::iter::repeat_with(|| -> Result<bool> {
-        let reached = boundary(store, Instant::now() >= next_due, cycle)?;
+        let due = Instant::now() >= next_due;
+        let reached = boundary(store, due, cycle)?;
         notifier
             .iter_mut()
             .for_each(|notifier| notifier.after_boundary(store));
-        match reached {
+        let timeout = match reached {
             Boundary::Stop => return Ok(true),
             Boundary::Closed { next_in } | Boundary::Ran { next_in } => {
-                next_due = Instant::now() + next_in
+                next_due = Instant::now() + next_in;
+                next_in
             }
-            Boundary::Waiting => {}
-        }
-        std::thread::sleep(cycle.poll);
+            Boundary::Waiting if due => cycle.poll,
+            Boundary::Waiting => next_due.saturating_duration_since(Instant::now()),
+        };
+        waiter.wait(timeout, cycle.poll);
         Ok(false)
     })
     .find(|stopped| !matches!(stopped, Ok(false)))
@@ -382,6 +669,7 @@ pub(crate) fn resume(store: &Store) -> Result<String> {
         }
         if record.state == State::Paused {
             record.breaker.failure_streak = 0;
+            record.breaker.cycles_without_merge = 0;
         }
         record.state = State::Running;
         record.paused_at = None;
@@ -409,6 +697,12 @@ fn unpark(store: &Store, item: &str, release: impl Fn(&InFlight)) -> Result<Stri
             bail!("{item} is not parked");
         }
         store.save(record)?;
+        store.publish_state_event(
+            record,
+            "unpark",
+            Some(item.to_string()),
+            &format!("unparked {item}"),
+        );
         tracked
             .iter()
             .filter(|flight| !record.in_flight.contains(flight))
@@ -435,6 +729,15 @@ fn stop(store: &Store, config: &ForemanConfig) -> Result<String> {
         bail!("foreman was told to stop but its loop is still running");
     }
     Ok("foreman stopped".to_string())
+}
+
+fn status_all(state_dir: &Path, json: bool) -> Result<String> {
+    let mux = create_backend(detect_backend());
+    let agents = foreman_overview::agent_repos(mux.as_ref(), &mut Default::default())?;
+    let rows = foreman_overview::rows(state_dir, &agents, &|record| {
+        foreman_watchdog::window_live(mux.as_ref(), record)
+    })?;
+    foreman_overview::report(&rows, json)
 }
 
 fn status(store: &Store, repo: &Path) -> Result<String> {

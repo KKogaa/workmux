@@ -1,5 +1,8 @@
 use std::collections::BTreeSet;
 
+use anyhow::{Result, bail};
+
+use crate::codemaxxing_guards;
 use crate::config::Config;
 use crate::multiplexer::{agent, util};
 
@@ -16,7 +19,6 @@ pub const DEFAULT_DENY_PATTERNS: &[&str] = &[
     "CARGO_REGISTRY_TOKEN",
 ];
 
-/// Resolved deny and allow glob patterns for scrubbing codemaxxed pane environments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvScrubPolicy {
     pub deny: Vec<String>,
@@ -24,7 +26,6 @@ pub struct EnvScrubPolicy {
 }
 
 impl EnvScrubPolicy {
-    /// Whether `var_name` would be unset by this policy.
     pub fn should_scrub(&self, var_name: &str) -> bool {
         let denied = self
             .deny
@@ -42,7 +43,6 @@ impl EnvScrubPolicy {
     }
 }
 
-/// Resolve the effective environment scrub policy from `config`.
 pub fn resolve_policy(config: &Config) -> EnvScrubPolicy {
     let env_cfg = config.codemaxxing.as_ref().map(|c| &c.env);
     let deny = env_cfg.and_then(|e| e.deny.clone()).unwrap_or_else(|| {
@@ -57,13 +57,10 @@ pub fn resolve_policy(config: &Config) -> EnvScrubPolicy {
     EnvScrubPolicy { deny, allow }
 }
 
-/// Whether `var_name` would be scrubbed when launching a codemaxxed pane under `config`.
 pub fn would_scrub(var_name: &str, config: &Config) -> bool {
     resolve_policy(config).should_scrub(var_name)
 }
 
-/// Default allowed environment variables derived from the configured harnesses' auth vars
-/// and explicit env overrides.
 fn default_allow_vars(config: &Config) -> Vec<String> {
     let mut allowed = BTreeSet::new();
 
@@ -105,7 +102,6 @@ fn default_allow_vars(config: &Config) -> Vec<String> {
 }
 
 /// Build a POSIX shell snippet that unsets every environment variable matching `policy.deny`
-/// unless matched by `policy.allow`. Returns `None` when no non-empty deny patterns exist.
 fn scrub_shell_snippet(policy: &EnvScrubPolicy) -> Option<String> {
     let deny_expr: String = policy
         .deny
@@ -137,14 +133,36 @@ fn scrub_shell_snippet(policy: &EnvScrubPolicy) -> Option<String> {
     ))
 }
 
-/// Wrap `command` so denied environment variables are unset in the pane launch command.
-pub fn wrap_command(command: &str, config: &Config, shell: &str) -> String {
-    let policy = resolve_policy(config);
-    let Some(snippet) = scrub_shell_snippet(&policy) else {
-        return command.to_string();
+pub fn wrap_command(command: &str, config: &Config, shell: &str) -> Result<String> {
+    wrap_command_keeping(command, config, shell, &[])
+}
+
+fn launch_prelude(config: &Config, extra_allow: &[&str]) -> Result<Option<String>> {
+    let mut policy = resolve_policy(config);
+    policy
+        .allow
+        .extend(extra_allow.iter().map(|v| (*v).to_string()));
+    let parts: Vec<String> = [
+        scrub_shell_snippet(&policy),
+        codemaxxing_guards::prelude(config)?,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    Ok((!parts.is_empty()).then(|| parts.join("; ")))
+}
+
+pub fn wrap_command_keeping(
+    command: &str,
+    config: &Config,
+    shell: &str,
+    extra_allow: &[&str],
+) -> Result<String> {
+    let Some(snippet) = launch_prelude(config, extra_allow)? else {
+        return Ok(command.to_string());
     };
 
-    if util::is_posix_shell(shell) {
+    Ok(if util::is_posix_shell(shell) {
         if let Some(rest) = command.strip_prefix(' ') {
             format!(" {snippet}; {rest}")
         } else {
@@ -158,17 +176,28 @@ pub fn wrap_command(command: &str, config: &Config, shell: &str) -> String {
         } else {
             wrapped
         }
-    }
+    })
 }
 
-/// Command to scrub an interactive bare shell pane (no configured command) in a codemaxxed window.
-pub fn bare_pane_scrub_command(config: &Config, shell: &str) -> Option<String> {
+pub fn bare_pane_scrub_command_keeping(
+    config: &Config,
+    shell: &str,
+    extra_allow: &[&str],
+) -> Result<Option<String>> {
     if !util::is_posix_shell(shell) {
-        return None;
+        if codemaxxing_guards::prelude(config)?.is_some() {
+            bail!(
+                "pane guards can't be set in a {shell} pane; use a POSIX shell as the default shell"
+            );
+        }
+        return Ok(None);
     }
-    let policy = resolve_policy(config);
-    let snippet = scrub_shell_snippet(&policy)?;
-    Some(format!(" {snippet}; printf '\\033[H\\033[2J\\033[3J'"))
+    let Some(snippet) = launch_prelude(config, extra_allow)? else {
+        return Ok(None);
+    };
+    Ok(Some(format!(
+        " {snippet}; printf '\\033[H\\033[2J\\033[3J'"
+    )))
 }
 
 fn glob_matches(pattern: &str, text: &str) -> bool {
@@ -287,8 +316,15 @@ mod tests {
             deny: Some(Vec::new()),
             allow: None,
         });
-        assert_eq!(wrap_command("claude", &config, "/bin/bash"), "claude");
-        assert!(bare_pane_scrub_command(&config, "/bin/bash").is_none());
+        assert_eq!(
+            wrap_command("claude", &config, "/bin/bash").unwrap(),
+            "claude"
+        );
+        assert!(
+            bare_pane_scrub_command_keeping(&config, "/bin/bash", &[])
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -302,7 +338,7 @@ mod tests {
             allow: Some(vec!["ANTHROPIC_AUTH_TOKEN".to_string()]),
         });
 
-        let cmd = wrap_command("env", &config, "/bin/sh");
+        let cmd = wrap_command("env", &config, "/bin/sh").unwrap();
         let output = Command::new("/bin/sh")
             .arg("-c")
             .arg(&cmd)
@@ -333,7 +369,7 @@ mod tests {
     #[test]
     fn non_posix_shell_wraps_in_sh_c() {
         let config = Config::default();
-        let wrapped = wrap_command("claude --yolo", &config, "/usr/bin/fish");
+        let wrapped = wrap_command("claude --yolo", &config, "/usr/bin/fish").unwrap();
         assert!(wrapped.starts_with("sh -c '"));
         assert!(wrapped.contains("unset"));
         assert!(wrapped.contains("claude --yolo"));
@@ -342,8 +378,38 @@ mod tests {
     #[test]
     fn wrap_command_preserves_leading_history_space() {
         let config = Config::default();
-        let wrapped = wrap_command(" claude --yolo", &config, "/bin/bash");
+        let wrapped = wrap_command(" claude --yolo", &config, "/bin/bash").unwrap();
         assert!(wrapped.starts_with(" for _wm_v"));
         assert!(wrapped.ends_with("; claude --yolo"));
+    }
+
+    #[test]
+    fn wrap_command_keeping_preserves_gh_token_only_when_allowed() {
+        let config = Config::default();
+        let scrubbed_cmd = wrap_command_keeping("env", &config, "/bin/sh", &[]).unwrap();
+        let kept_cmd = wrap_command_keeping("env", &config, "/bin/sh", &["GH_TOKEN"]).unwrap();
+
+        let run_env = |cmd: &str| -> BTreeSet<String> {
+            let output = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(cmd)
+                .env("GH_TOKEN", "fake-gh-val")
+                .env("OTHER_TOKEN", "fake-other-val")
+                .output()
+                .expect("sh should run");
+            assert!(output.status.success());
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| line.split_once('=').map(|(k, _)| k.to_string()))
+                .collect()
+        };
+
+        let scrubbed_keys = run_env(&scrubbed_cmd);
+        assert!(!scrubbed_keys.contains("GH_TOKEN"));
+        assert!(!scrubbed_keys.contains("OTHER_TOKEN"));
+
+        let kept_keys = run_env(&kept_cmd);
+        assert!(kept_keys.contains("GH_TOKEN"));
+        assert!(!kept_keys.contains("OTHER_TOKEN"));
     }
 }

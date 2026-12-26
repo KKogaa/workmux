@@ -1,5 +1,3 @@
-//! Docker/Podman container sandbox implementation.
-
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -8,10 +6,8 @@ use anyhow::{Context, Result};
 use crate::config::{SandboxConfig, SandboxRuntime};
 use crate::state::StateStore;
 
-/// Default image registry prefix.
 pub const DEFAULT_IMAGE_REGISTRY: &str = "ghcr.io/raine/workmux-sandbox";
 
-/// Embedded Dockerfiles for each agent.
 pub const DOCKERFILE_BASE: &str = include_str!("../../docker/Dockerfile.base");
 pub const DOCKERFILE_CLAUDE: &str = include_str!("../../docker/Dockerfile.claude");
 pub const DOCKERFILE_CODEX: &str = include_str!("../../docker/Dockerfile.codex");
@@ -20,10 +16,8 @@ pub const DOCKERFILE_OPENCODE: &str = include_str!("../../docker/Dockerfile.open
 pub const DOCKERFILE_PI: &str = include_str!("../../docker/Dockerfile.pi");
 pub const DOCKERFILE_OMP: &str = include_str!("../../docker/Dockerfile.omp");
 
-/// Known agents that have pre-built images.
 pub const KNOWN_AGENTS: &[&str] = &["claude", "codex", "gemini", "opencode", "pi", "omp"];
 
-/// Get the agent-specific Dockerfile content, or None for unknown agents.
 pub fn dockerfile_for_agent(agent: &str) -> Option<&'static str> {
     match agent {
         "claude" => Some(DOCKERFILE_CLAUDE),
@@ -36,16 +30,8 @@ pub fn dockerfile_for_agent(agent: &str) -> Option<&'static str> {
     }
 }
 
-/// Sandbox-specific config paths on host.
-///
-/// Two layouts exist:
-/// - `config_file` (~/.claude-sandbox.json): direct file mount for Docker/Podman
-/// - `config_dir` (~/.claude-sandbox-config/): directory mount for Apple Container,
-///   which only supports directory mounts via virtiofs
 pub struct SandboxPaths {
-    /// ~/.claude-sandbox.json - used by Docker/Podman (file mount)
     pub config_file: PathBuf,
-    /// ~/.claude-sandbox-config/ - used by Apple Container (directory mount)
     pub config_dir: PathBuf,
 }
 
@@ -62,17 +48,14 @@ impl SandboxPaths {
     }
 }
 
-/// Ensure sandbox config files exist on host.
 pub fn ensure_sandbox_config_dirs() -> Result<SandboxPaths> {
     let paths = SandboxPaths::new().context("Could not determine home directory")?;
 
-    // Docker/Podman: seed single file
     if !paths.config_file.exists() {
         std::fs::write(&paths.config_file, CLAUDE_ONBOARDING_JSON)
             .with_context(|| format!("Failed to create {}", paths.config_file.display()))?;
     }
 
-    // Apple Container: seed directory with claude.json
     std::fs::create_dir_all(&paths.config_dir)
         .with_context(|| format!("Failed to create {}", paths.config_dir.display()))?;
     let dir_file = paths.config_dir.join("claude.json");
@@ -84,7 +67,6 @@ pub fn ensure_sandbox_config_dirs() -> Result<SandboxPaths> {
     Ok(paths)
 }
 
-/// Build the sandbox Docker image locally (two-stage: base + agent).
 pub fn build_image(config: &SandboxConfig, agent: &str) -> Result<()> {
     let runtime = config.runtime().binary_name();
 
@@ -96,7 +78,6 @@ pub fn build_image(config: &SandboxConfig, agent: &str) -> Result<()> {
         )
     })?;
 
-    // Stage 1: Build base image (use localhost/ prefix for Podman compatibility)
     let base_tag = "localhost/workmux-sandbox-base";
     println!("Building base image...");
 
@@ -115,7 +96,6 @@ pub fn build_image(config: &SandboxConfig, agent: &str) -> Result<()> {
         anyhow::bail!("Failed to build base image");
     }
 
-    // Stage 2: Build agent image on top of local base
     let image = config.resolved_image(agent);
     println!("Building {} image...", agent);
 
@@ -146,7 +126,6 @@ pub fn build_image(config: &SandboxConfig, agent: &str) -> Result<()> {
     Ok(())
 }
 
-/// Pull the sandbox image from the registry.
 pub fn pull_image(config: &SandboxConfig, image: &str) -> Result<()> {
     let runtime = config.runtime();
 
@@ -162,20 +141,12 @@ pub fn pull_image(config: &SandboxConfig, image: &str) -> Result<()> {
     Ok(())
 }
 
-/// Ensure the container image is ready to run.
-///
-/// - If the image is missing and it's an official image, pull it automatically.
-/// - If the image exists but is stale (per freshness cache), pull the update.
-///   If the update pull fails, warn and continue with the local image.
-/// - For custom (non-official) images, only check existence.
-/// - Kicks off a background freshness cache update for the next run.
 pub fn ensure_image_ready(config: &SandboxConfig, image: &str) -> Result<()> {
     let runtime = config.runtime();
     let runtime_bin = runtime.binary_name();
     let runtime_display = runtime.display_name();
     let is_official = crate::sandbox::freshness::is_official_image(image);
 
-    // Check if image exists locally
     let exists = Command::new(runtime_bin)
         .args(["image", "inspect", image])
         .stdout(std::process::Stdio::null())
@@ -201,7 +172,6 @@ pub fn ensure_image_ready(config: &SandboxConfig, image: &str) -> Result<()> {
         }
     }
 
-    // Image exists. For official images, check if it's stale.
     if is_official {
         let stale = crate::sandbox::freshness::cached_is_stale(image, runtime);
         if stale == Some(true) {
@@ -215,12 +185,10 @@ pub fn ensure_image_ready(config: &SandboxConfig, image: &str) -> Result<()> {
                         "warning: failed to update sandbox image: {}; continuing with local image",
                         e
                     );
-                    // Still refresh cache in background so next run retries
                     crate::sandbox::freshness::check_in_background(image.to_string(), runtime);
                 }
             }
         } else {
-            // Not known stale: refresh cache in background for next run
             crate::sandbox::freshness::check_in_background(image.to_string(), runtime);
         }
     }
@@ -232,7 +200,6 @@ fn apple_container_supports_read_only_path(help: &str) -> bool {
     help.contains("--read-only-path")
 }
 
-/// Validate that the selected runtime can enforce the Git metadata mount boundary.
 pub fn validate_git_metadata_boundary(runtime: SandboxRuntime) -> Result<()> {
     if runtime != SandboxRuntime::AppleContainer {
         return Ok(());
@@ -254,15 +221,6 @@ pub fn validate_git_metadata_boundary(runtime: SandboxRuntime) -> Result<()> {
     Ok(())
 }
 
-/// Build the argument list for a `docker run` command.
-///
-/// Returns the full arg vector (excluding the runtime binary name itself).
-/// Used by the sandbox supervisor to run containers with RPC connection details.
-///
-/// Callers must:
-/// - Prepend the runtime binary name (docker/podman)
-/// - Call `ensure_sandbox_config_dirs()` before this function if config mounts are needed
-/// - Use `Command::args()` (not string joining) since args are not shell-quoted
 #[allow(clippy::too_many_arguments)]
 pub fn build_docker_run_args(
     command: &str,
@@ -501,7 +459,6 @@ fn ensure_policy_file(path: &Path) -> Result<()> {
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
-/// Reject hook layouts whose executable policy can be changed outside the protected directory.
 fn validate_git_hooks(common_dir: &Path) -> Result<()> {
     let hooks = common_dir.join("hooks");
     if hooks.exists() {
@@ -720,10 +677,6 @@ fn validate_oci_runtime_support(runtime: SandboxRuntime, podman_remote: bool) ->
     Ok(())
 }
 
-/// Per-worktree, arch-keyed directory for pi's managed fd/rg binaries, so the
-/// guest's Linux downloads never clobber the host's Mach-O binaries through
-/// the agent directory mount. The cache key includes a hash of the canonical
-/// worktree path so two projects with the same basename don't share a cache.
 fn pi_bin_overlay(worktree_root: &Path, state_root: Option<&Path>) -> Result<PathBuf> {
     let canonical = worktree_root
         .canonicalize()
@@ -745,10 +698,6 @@ fn pi_bin_overlay(worktree_root: &Path, state_root: Option<&Path>) -> Result<Pat
     crate::sandbox::pi::pi_bin_overlay_dir(&state_dir)
 }
 
-/// Push the env and mounts that give `agent` its home inside the container:
-/// `HOME=/tmp`, the agent's credential and config directories, and its
-/// container-specific config. Returns whether the command must first link
-/// Claude's config file (runtimes without file mounts).
 pub(crate) fn push_agent_home(
     args: &mut Vec<String>,
     config: &SandboxConfig,
@@ -759,19 +708,11 @@ pub(crate) fn push_agent_home(
     args.push("--env".to_string());
     args.push("HOME=/tmp".to_string());
 
-    // Codex refuses to create helper binaries when CODEX_HOME is under a
-    // temporary directory (i.e. /tmp). Setting CODEX_HOME to a non-temp path
-    // avoids this while keeping HOME=/tmp like the other agents.
     if agent == "codex" {
         args.push("--env".to_string());
         args.push("CODEX_HOME=/home/user/.codex".to_string());
     }
 
-    // Agent-specific credential mounts
-    // Claude uses ~/.claude-sandbox-config/claude.json for container-specific config.
-    // Apple Container only supports directory mounts, so we mount the directory
-    // and the caller symlinks the file inside the container.
-    // Docker/Podman can mount the file directly.
     let needs_claude_config_symlink = if agent == "claude"
         && let Some(paths) = SandboxPaths::new()
     {
@@ -796,7 +737,6 @@ pub(crate) fn push_agent_home(
         false
     };
 
-    // Mount agent config directory
     if let Some(config_dir) = config.resolved_agent_config_dir(agent)
         && let Some(target) = agent_config_target(agent)
     {
@@ -808,15 +748,11 @@ pub(crate) fn push_agent_home(
             target
         ));
 
-        // The runtime creates /tmp/.local for the opencode mount as root, and
-        // opencode creates ~/.local/state/opencode at startup.
         if agent == "opencode" && runtime != SandboxRuntime::AppleContainer {
             args.push("--mount".to_string());
             args.push("type=tmpfs,destination=/tmp/.local/state".to_string());
         }
 
-        // Pi stores managed fd/rg binaries under bin/; keep the guest's
-        // downloads out of the host's directory.
         if let Some(overlay) = pi_bin_overlay {
             args.push("--mount".to_string());
             args.push(format!(
@@ -826,9 +762,6 @@ pub(crate) fn push_agent_home(
         }
     }
 
-    // Mount opencode global config directory (~/.config/opencode/) read-only.
-    // This is separate from the data directory (~/.local/share/opencode/) and
-    // contains opencode.json, plugins, and global MCP definitions.
     if agent == "opencode"
         && let Some(cfg_dir) = crate::agent_setup::opencode::opencode_config_dir()
         && cfg_dir.is_dir()
@@ -845,8 +778,6 @@ pub(crate) fn push_agent_home(
     needs_claude_config_symlink
 }
 
-/// Where an agent's config directory is mounted in the container, or `None`
-/// for agents whose config directory workmux doesn't mount.
 fn agent_config_target(agent: &str) -> Option<&'static str> {
     match agent {
         "claude" => Some("/tmp/.claude"),
@@ -884,13 +815,8 @@ fn build_docker_run_args_inner(
 
     let mut args = Vec::new();
 
-    // Base command (no runtime name -- caller prepends that)
     args.push("run".to_string());
 
-    // Optional VM/sandboxed OCI runtime. Apple Container manages its own VM
-    // and has no `--runtime` concept. Remote Podman does not expose its local
-    // engine's `--runtime` flag, so reject the setting instead of silently
-    // running under a different isolation boundary.
     if let Some(oci_runtime) = config.container.oci_runtime()
         && runtime != SandboxRuntime::AppleContainer
     {
@@ -902,10 +828,6 @@ fn build_docker_run_args_inner(
     args.push("--rm".to_string());
     args.push("-it".to_string());
 
-    // Resource limits: user config overrides runtime default.
-    // Apple Container VMs default to 1 GB RAM which is too low for most workloads.
-    // Docker/Podman use host resources directly, so these are only passed when
-    // explicitly configured (or when the runtime provides a default).
     if let Some(mem) = config
         .container
         .memory
@@ -921,16 +843,11 @@ fn build_docker_run_args_inner(
         args.push(cpus.to_string());
     }
 
-    // On Linux Docker Engine (not Desktop), host.docker.internal doesn't resolve
-    // unless we explicitly add it. The special "host-gateway" value maps to the
-    // host's gateway IP. This is a harmless no-op on Docker Desktop.
-
     if runtime.needs_add_host() {
         args.push("--add-host".to_string());
         args.push("host.docker.internal:host-gateway".to_string());
     }
 
-    // Host hardware access: global-only in config, not supported on Apple Container.
     let devices = config.container.devices();
     let group_add = config.container.group_add();
     if (!devices.is_empty() || !group_add.is_empty()) && runtime == SandboxRuntime::AppleContainer {
@@ -944,12 +861,6 @@ fn build_docker_run_args_inner(
         args.push(dev.to_arg());
     }
 
-    // Extra capabilities / security options (global-only). Applied in both
-    // network modes. Primary use: docker-in-docker under `oci_runtime: kata`,
-    // where `--privileged` cannot be used and the guest VM remains the isolation
-    // boundary. Permissive values weaken host-kernel container isolation when
-    // used without a VM-based OCI runtime. Apple Container doesn't accept
-    // Docker/Podman `--cap-add`/`--security-opt`, so they're omitted there.
     if runtime != SandboxRuntime::AppleContainer {
         if config.container.cap_add().iter().any(|cap| {
             matches!(
@@ -971,15 +882,11 @@ fn build_docker_run_args_inner(
         }
     }
 
-    // Rootless Podman remaps UIDs. keep-id maps the host user to the same UID
-    // inside the container so bind-mounted files remain accessible to that UID.
     if runtime.needs_userns_keep_id() {
         args.push("--userns=keep-id".to_string());
     }
 
     if network_deny {
-        // Docker-compatible runtimes start as root for firewall setup before
-        // network-init.sh drops privileges to the bind-mount owner.
         if runtime.needs_deny_mode_caps() {
             args.push("--user".to_string());
             args.push("0:0".to_string());
@@ -989,15 +896,11 @@ fn build_docker_run_args_inner(
         args.push(format!("WM_TARGET_UID={}", uid));
         args.push("--env".to_string());
         args.push(format!("WM_TARGET_GID={}", gid));
-        // Supplementary groups are applied inside the container by setpriv
-        // (see docker/Dockerfile.base). The root process drops privileges after
-        // firewall setup, so setpriv receives the complete supplementary list.
         if !group_add.is_empty() {
             args.push("--env".to_string());
             args.push(format!("WM_EXTRA_GIDS={}", group_add.join(",")));
         }
     } else {
-        // Normal mode runs as the host user directly.
         args.push("--user".to_string());
         args.push(format!("{}:{}", uid, gid));
         for g in group_add {
@@ -1006,20 +909,12 @@ fn build_docker_run_args_inner(
         }
     }
 
-    // Mirror mount worktree
     args.push("--mount".to_string());
     args.push(format!(
         "type=bind,source={},target={}",
         worktree_root_str, worktree_root_str
     ));
 
-    // Git worktree mounts: .git directory + main worktree (for symlink resolution)
-    //
-    // `.git` in a linked worktree is a file like `gitdir: <path>`. `<path>` is
-    // absolute by default but can be relative when the worktree was created
-    // with `git worktree add --relative-paths` (git 2.48+), in which case it
-    // is resolved against the worktree root. Emitting a relative path into
-    // `--mount` would produce bogus mount specs.
     let mut main_worktree_path: Option<PathBuf> = None;
     let git_path = worktree_root.join(".git");
     if git_path.is_file()
@@ -1035,8 +930,6 @@ fn build_docker_run_args_inner(
             }
         };
         if let Some(main_git) = gitdir_path.ancestors().nth(2) {
-            // The main worktree is present only as a symlink target. The nested
-            // common directory mount provides the Git data that guest commands update.
             if let Some(main_worktree) = main_git.parent() {
                 args.push("--mount".to_string());
                 args.push(format!(
@@ -1064,14 +957,6 @@ fn build_docker_run_args_inner(
 
     add_git_metadata_boundary(&mut args, runtime, worktree_root, state_root)?;
 
-    // Mask configured files out of the worktree mounts by bind-mounting
-    // /dev/null over them. Must come AFTER the worktree AND main-worktree
-    // mounts so the /dev/null mounts win even for aliased paths (a file in
-    // the current worktree that is a symlink into the main worktree).
-    //
-    // Missing files are skipped -- bind-mounting over a nonexistent target
-    // would fail and kill the container. Paths that escape the worktree are
-    // rejected to prevent a malicious project config from masking host files.
     let excluded = config.container.excluded_files();
     if !excluded.is_empty() {
         if !runtime.supports_file_mounts() {
@@ -1096,10 +981,6 @@ fn build_docker_run_args_inner(
                 );
                 continue;
             }
-            // Mask the path under the current worktree AND, if applicable,
-            // under the main worktree (which workmux also bind-mounts for
-            // symlink resolution). Without the second mount, a symlinked
-            // secret would still be readable via the main-worktree alias.
             let mut candidates = vec![worktree_root.join(rel_path)];
             if let Some(ref main) = main_worktree_path {
                 let main_candidate = main.join(rel_path);
@@ -1137,7 +1018,6 @@ fn build_docker_run_args_inner(
         }
     }
 
-    // Bind-mount shim directory if host-exec is configured
     if let Some(shim_dir) = shim_host_dir {
         args.push("--mount".to_string());
         args.push(format!(
@@ -1146,7 +1026,6 @@ fn build_docker_run_args_inner(
         ));
     }
 
-    // Extra mounts from config
     let extra_mounts = config.extra_mounts();
     let git_identity = crate::git::RepositoryIdentity::discover(worktree_root).ok();
     for mount in extra_mounts {
@@ -1204,7 +1083,6 @@ fn build_docker_run_args_inner(
     let needs_claude_config_symlink =
         push_agent_home(&mut args, config, agent, runtime, pi_bin_overlay.as_deref());
 
-    // Terminal vars
     for term_var in ["TERM", "COLORTERM"] {
         if std::env::var(term_var).is_ok() {
             args.push("--env".to_string());
@@ -1212,7 +1090,6 @@ fn build_docker_run_args_inner(
         }
     }
 
-    // Env passthrough
     for var in config.env_passthrough() {
         if std::env::var(var).is_ok() {
             args.push("--env".to_string());
@@ -1220,20 +1097,16 @@ fn build_docker_run_args_inner(
         }
     }
 
-    // Explicit env vars from config
     for (key, value) in config.env_vars() {
         args.push("--env".to_string());
         args.push(format!("{}={}", key, value));
     }
 
-    // Extra env vars (RPC connection details)
     for (key, value) in extra_envs {
         args.push("--env".to_string());
         args.push(format!("{}={}", key, value));
     }
 
-    // Include $HOME/.local/bin so runtime-installed tools are found (HOME=/tmp).
-    // Prepend shim directory when host-exec is configured.
     let sbin = if network_deny { ":/usr/sbin:/sbin" } else { "" };
     let path = if shim_host_dir.is_some() {
         format!("/tmp/.workmux-shims/bin:/tmp/.local/bin:/usr/local/bin:/usr/bin:/bin{sbin}")
@@ -1243,14 +1116,8 @@ fn build_docker_run_args_inner(
     args.push("--env".to_string());
     args.push(format!("PATH={}", path));
 
-    // Image
     args.push(image.to_string());
 
-    // Command
-    // No shell quoting needed -- callers use Command::args() which handles escaping
-    //
-    // For Apple Container with Claude, we symlink the config file from the
-    // mounted directory since Apple Container doesn't support file mounts.
     let wrapped_command = if needs_claude_config_symlink {
         format!(
             "ln -sf /tmp/.claude-sandbox-config/claude.json /tmp/.claude.json; {}",
@@ -1261,8 +1128,6 @@ fn build_docker_run_args_inner(
     };
 
     if network_deny {
-        // In deny mode, wrap command with network-init.sh which sets up
-        // iptables firewall rules and then drops privileges via setpriv.
         args.push("network-init.sh".to_string());
         args.push("sh".to_string());
         args.push("-c".to_string());
@@ -1276,14 +1141,6 @@ fn build_docker_run_args_inner(
     Ok(args)
 }
 
-/// Docker/Podman run flags specific to network deny mode.
-///
-/// Returns flags needed to run a container with iptables support: CAP_NET_ADMIN
-/// for firewall setup and no-new-privileges to prevent privilege escalation
-/// after the init script drops to the target user.
-///
-/// Used by BOTH the preflight probe and the actual container launch to ensure
-/// they always match.
 pub fn deny_mode_run_flags() -> Vec<String> {
     vec![
         "--cap-add=NET_ADMIN".into(),
@@ -1294,23 +1151,14 @@ pub fn deny_mode_run_flags() -> Vec<String> {
 
 use crate::shell::shell_escape;
 
-/// Shell words that start the sandbox supervisor, resolved through `PATH`.
 const DEFAULT_SUPERVISOR: &str = "workmux sandbox run";
 
-/// Wrap a command to run inside a Docker/Podman container via the sandbox supervisor.
-///
-/// Generates a `workmux sandbox run` command that starts an RPC server, then
-/// runs the command inside a container with RPC connection details as env vars.
-/// `supervisor` replaces the default `workmux sandbox run` words, already
-/// shell-quoted, for callers that must pin a specific binary.
 pub fn wrap_for_container(
     command: &str,
     supervisor: Option<&str>,
     worktree_root: &Path,
     pane_cwd: &Path,
 ) -> Result<String> {
-    // Strip the leading history-prevention space before passing the command to
-    // the sandbox supervisor.
     let command = command.strip_prefix(' ').unwrap_or(command);
 
     let mut parts = format!(
@@ -1319,7 +1167,6 @@ pub fn wrap_for_container(
         shell_escape(&pane_cwd.to_string_lossy()),
     );
 
-    // Only add --worktree-root when it differs from pane_cwd
     if worktree_root != pane_cwd {
         parts.push_str(&format!(
             " --worktree-root '{}'",
@@ -1329,17 +1176,10 @@ pub fn wrap_for_container(
 
     parts.push_str(&format!(" -- '{}'", shell_escape(command)));
 
-    // Prefix with space to prevent shell history entry.
     Ok(format!(" {}", parts))
 }
 
-/// Stop any running containers associated with a worktree handle.
-///
-/// Uses the state store to find registered containers instead of running
-/// `docker ps`. This avoids spawning docker commands for users who don't
-/// use containers.
 pub fn stop_containers_for_handle(handle: &str) {
-    // Check state store for registered containers
     let store = match StateStore::new() {
         Ok(s) => s,
         Err(_) => return,
@@ -1352,7 +1192,6 @@ pub fn stop_containers_for_handle(handle: &str) {
 
     tracing::debug!(?containers, handle, "stopping containers for worktree");
 
-    // Group containers by runtime so we issue separate stop commands per binary
     let mut by_runtime: std::collections::HashMap<SandboxRuntime, Vec<String>> =
         std::collections::HashMap::new();
     for (name, runtime) in &containers {
@@ -1368,7 +1207,6 @@ pub fn stop_containers_for_handle(handle: &str) {
             .output();
     }
 
-    // Unregister containers from state store
     for (name, _) in containers {
         store.unregister_container(handle, &name);
     }
@@ -1821,9 +1659,6 @@ mod tests {
 
     #[test]
     fn test_oci_runtime_omitted_on_apple_container() {
-        // Apple Container has no `--runtime` concept and would misread the
-        // value (e.g. treat `kata` as an Apple-native plugin), so a globally
-        // configured oci_runtime must be dropped rather than passed through.
         let config = sandbox_config(SandboxRuntime::AppleContainer, |c| {
             c.oci_runtime = Some("kata".to_string());
         });
@@ -1837,8 +1672,6 @@ mod tests {
 
     #[test]
     fn test_cap_add_and_security_opt_omitted_on_apple_container() {
-        // Apple Container does not accept Docker/Podman `--cap-add` /
-        // `--security-opt`; they must be dropped rather than passed through.
         let config = sandbox_config(SandboxRuntime::AppleContainer, |c| {
             c.cap_add = Some(vec!["ALL".to_string()]);
             c.security_opt = Some(vec!["seccomp=unconfined".to_string()]);
@@ -1903,9 +1736,6 @@ mod tests {
 
     #[test]
     fn test_excluded_files_errors_on_apple_container() {
-        // Apple Container cannot honor excluded_files (no file-level mounts).
-        // Silently skipping would leave secrets readable inside the sandbox
-        // without the user noticing, so we hard-fail instead.
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join(".env"), "SECRET=1").unwrap();
 
@@ -1925,31 +1755,22 @@ mod tests {
 
     #[test]
     fn test_excluded_files_masks_main_worktree_alias() {
-        // When the current worktree has a `.git` gitlink pointing into a main
-        // repo's worktrees/<name>/ directory, workmux bind-mounts both the
-        // current worktree and the main worktree. A secret reachable via the
-        // main-worktree mount (e.g. a symlink from current worktree -> main)
-        // must be masked on both paths.
         let tmp = tempfile::tempdir().unwrap();
         let main = tmp.path().join("main");
         let wt = tmp.path().join("wt1");
         std::fs::create_dir_all(&main).unwrap();
         std::fs::create_dir_all(&wt).unwrap();
 
-        // Build a plausible main/.git/worktrees/wt1 layout.
         let main_git = main.join(".git");
         let wt1_git_dir = main_git.join("worktrees").join("wt1");
         std::fs::create_dir_all(&wt1_git_dir).unwrap();
 
-        // Current worktree's .git is a gitlink file pointing at the main
-        // repo's worktree dir, matching real git behavior.
         std::fs::write(
             wt.join(".git"),
             format!("gitdir: {}\n", wt1_git_dir.display()),
         )
         .unwrap();
 
-        // Secret lives only in the main worktree.
         std::fs::write(main.join(".env"), "SECRET=1").unwrap();
 
         let config = test_sandbox_config(vec![".env".to_string()]);
@@ -1971,10 +1792,6 @@ mod tests {
 
     #[test]
     fn test_excluded_files_masks_main_worktree_alias_with_relative_gitdir() {
-        // `git worktree add --relative-paths` (git 2.48+) writes a `.git` file
-        // with a RELATIVE `gitdir:` pointer. Workmux must resolve it against
-        // the worktree root; otherwise the main-worktree mount and the alias
-        // masking would be emitted with relative `--mount` paths.
         let tmp = tempfile::tempdir().unwrap();
         let main = tmp.path().join("main");
         let wt = tmp.path().join("wt1");
@@ -1983,7 +1800,6 @@ mod tests {
         let wt1_git_dir = main.join(".git").join("worktrees").join("wt1");
         std::fs::create_dir_all(&wt1_git_dir).unwrap();
 
-        // Mirror git's output under --relative-paths exactly.
         std::fs::write(wt.join(".git"), "gitdir: ../main/.git/worktrees/wt1\n").unwrap();
 
         std::fs::write(main.join(".env"), "SECRET=1").unwrap();
@@ -1992,8 +1808,6 @@ mod tests {
 
         let args = test_build_args(&wt, &config);
 
-        // The joined path preserves `..`, but critically it is absolute
-        // (anchored at the worktree root) so Docker can resolve it.
         let resolved_main_env = wt.join("../main/.env");
         let expected = format!(
             "type=bind,source=/dev/null,target={},readonly",
@@ -2005,7 +1819,6 @@ mod tests {
             args
         );
 
-        // Regression: no `--mount` arg must start with a relative path.
         let mount_args: Vec<&String> = args
             .iter()
             .enumerate()
@@ -2034,10 +1847,6 @@ mod tests {
 
     #[test]
     fn test_excluded_files_directory_warns_not_missing() {
-        // An entry that is a directory on disk must not be reported as
-        // "does not exist on disk" -- that would mislead users into thinking
-        // they had a typo. Behavior: no mount emitted, and (verified by
-        // inspection) the dedicated directory warning is chosen.
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join(".aws")).unwrap();
 
@@ -2054,8 +1863,6 @@ mod tests {
 
     #[test]
     fn test_excluded_files_allows_safe_dotted_names() {
-        // Paths like "foo..bar" and "my..env" contain ".." but are NOT parent
-        // traversal components, so they must be accepted.
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("my..env"), "SECRET=1").unwrap();
         std::fs::write(tmp.path().join("foo..bar"), "SECRET=2").unwrap();
@@ -2087,8 +1894,6 @@ mod tests {
     #[test]
     fn test_excluded_files_rejects_escape_paths() {
         let tmp = tempfile::tempdir().unwrap();
-        // Create the target of the attempted escape so is_file() would succeed
-        // if the path-safety check weren't applied.
         let outside = tmp.path().parent().unwrap().join("outside-secret");
         let _ = std::fs::write(&outside, "SECRET=1");
 
@@ -2166,7 +1971,6 @@ mod tests {
         assert!(result.starts_with(" workmux sandbox run"));
         assert!(result.contains("'/tmp/project'"));
         assert!(result.contains("-- 'claude'"));
-        // Should NOT contain --worktree-root when paths are equal
         assert!(!result.contains("--worktree-root"));
     }
 
@@ -2246,9 +2050,7 @@ mod tests {
         .unwrap();
 
         let args_str = args.join(" ");
-        // Shim dir should be bind-mounted
         assert!(args_str.contains(".workmux-shims/bin"));
-        // PATH should include shim dir first
         let path_arg = args.iter().find(|a| a.starts_with("PATH=")).unwrap();
         assert!(path_arg.starts_with("PATH=/tmp/.workmux-shims/bin:"));
     }
@@ -2317,7 +2119,6 @@ mod tests {
 
         let args_str = args.join(" ");
         assert!(args_str.contains("type=bind,source=/tmp/data,target=/mnt/data"));
-        // Readonly stays absent.
         assert!(!args_str.contains("/tmp/data,target=/mnt/data,readonly"));
     }
 
@@ -2426,8 +2227,6 @@ mod tests {
         )));
     }
 
-    // --- Network deny mode tests ---
-
     #[test]
     fn test_build_args_network_deny_has_cap_net_admin() {
         let args = test_build_deny_args();
@@ -2458,7 +2257,6 @@ mod tests {
     fn test_build_args_network_deny_wraps_with_network_init() {
         let args = test_build_deny_args();
 
-        // Command should be: image network-init.sh sh -c <command>
         let image_idx = args.iter().position(|a| a == "test-image:latest").unwrap();
         assert_eq!(args[image_idx + 1], "network-init.sh");
         assert_eq!(args[image_idx + 2], "sh");
@@ -2505,10 +2303,8 @@ mod tests {
         let config = make_config();
         let args = test_build_args(Path::new("/tmp/project"), &config);
 
-        // Allow mode should have --user and no --cap-add
         assert!(args.contains(&"--user".to_string()));
         assert!(!args.contains(&"--cap-add=NET_ADMIN".to_string()));
-        // Command should not include network-init.sh
         let image_idx = args.iter().position(|a| a == "test-image:latest").unwrap();
         assert_eq!(args[image_idx + 1], "sh");
     }
@@ -2526,9 +2322,7 @@ mod tests {
         let config = sandbox_config(SandboxRuntime::AppleContainer, |_| {});
         let args = test_build_run_args(&config, false);
 
-        // Should NOT have Docker's --add-host
         assert!(!args.contains(&"--add-host".to_string()));
-        // Should NOT have Podman's --userns=keep-id
         assert!(!args.contains(&"--userns=keep-id".to_string()));
     }
 
@@ -2537,11 +2331,9 @@ mod tests {
         let config = sandbox_config(SandboxRuntime::AppleContainer, |_| {});
         let args = test_build_run_args(&config, true);
 
-        // Apple Container handles isolation without Docker/Podman run flags.
         assert!(!args.contains(&"--cap-add=NET_ADMIN".to_string()));
         assert!(!args.contains(&"--security-opt".to_string()));
         assert!(!args.contains(&"--user".to_string()));
-        // UID/GID env vars supply the network-init.sh privilege-drop target.
         assert!(args.iter().any(|a| a.starts_with("WM_TARGET_UID=")));
         assert!(args.iter().any(|a| a.starts_with("WM_TARGET_GID=")));
     }
@@ -2552,7 +2344,6 @@ mod tests {
         let args = test_build_run_args(&config, false);
 
         assert_flag_eq(&args, "--memory", "16G");
-        // No --cpus unless explicitly configured
         assert!(!args.contains(&"--cpus".to_string()));
     }
 
@@ -2573,7 +2364,6 @@ mod tests {
         let config = make_config();
         let args = test_build_args(Path::new("/tmp/project"), &config);
 
-        // Docker should NOT get --memory or --cpus by default
         assert!(!args.contains(&"--memory".to_string()));
         assert!(!args.contains(&"--cpus".to_string()));
     }
@@ -2685,13 +2475,11 @@ mod tests {
         let args = test_build_run_args_for_agent_with_state("pi", &config, tmp.path());
 
         let args_str = args.join(" ");
-        // Pi agent should mount ~/.pi/agent to /tmp/.pi/agent
         assert!(
             args_str.contains("/tmp/.pi/agent"),
             "pi agent config mount missing: {}",
             args_str
         );
-        // Claude-specific mounts stay absent.
         assert!(
             !args_str.contains("/tmp/.claude.json"),
             "no claude mount expected for pi"
@@ -2770,7 +2558,6 @@ mod tests {
         )
         .unwrap();
 
-        // Find indices of the parent and bin mount entries.
         let parent_idx = args
             .iter()
             .position(|a| a.contains("target=/tmp/.pi/agent") && !a.contains("/tmp/.pi/agent/bin"))
@@ -2792,7 +2579,6 @@ mod tests {
             "bin overlay source should contain arch key: {}",
             bin_arg
         );
-        // The per-worktree handle excludes the container name PID suffix.
         assert!(
             !bin_arg.contains(&format!("-{}", std::process::id())),
             "bin overlay path must not contain PID: {}",

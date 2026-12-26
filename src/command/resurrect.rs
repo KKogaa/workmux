@@ -47,10 +47,11 @@ pub fn run(dry_run: bool, all: bool) -> Result<()> {
     }
 
     let orchestrators = to_restore.iter().filter(|c| is_orchestrator(c)).count();
+    let foremen = to_restore.iter().filter(|c| is_foreman(c)).count();
     if dry_run {
         println!(
             "\nDry run: would restore {}",
-            count_phrase(to_restore.len(), orchestrators)
+            count_phrase(to_restore.len(), orchestrators, foremen)
         );
         return Ok(());
     }
@@ -70,7 +71,7 @@ pub fn run(dry_run: bool, all: bool) -> Result<()> {
         }
     }
 
-    let noun = if orchestrators == 0 {
+    let noun = if orchestrators == 0 && foremen == 0 {
         "worktree(s)"
     } else {
         "item(s)"
@@ -105,14 +106,26 @@ fn is_orchestrator(candidate: &ResurrectCandidate) -> bool {
     matches!(candidate.target, ResurrectTarget::Orchestrator { .. })
 }
 
-fn count_phrase(total: usize, orchestrators: usize) -> String {
-    if orchestrators == 0 {
+fn is_foreman(candidate: &ResurrectCandidate) -> bool {
+    matches!(candidate.target, ResurrectTarget::Foreman { .. })
+}
+
+fn count_phrase(total: usize, orchestrators: usize, foremen: usize) -> String {
+    if orchestrators == 0 && foremen == 0 {
         return format!("{total} worktree(s)");
     }
-    format!(
-        "{total} item(s) ({orchestrators} orchestrator(s), {} worktree(s))",
-        total - orchestrators
-    )
+    let worktrees = total - orchestrators - foremen;
+    let mut parts = Vec::new();
+    if orchestrators > 0 {
+        parts.push(format!("{orchestrators} orchestrator(s)"));
+    }
+    if foremen > 0 {
+        parts.push(format!("{foremen} foreman(s)"));
+    }
+    if worktrees > 0 {
+        parts.push(format!("{worktrees} worktree(s)"));
+    }
+    format!("{total} item(s) ({})", parts.join(", "))
 }
 
 fn status(action: &ResurrectAction) -> &'static str {
@@ -152,7 +165,6 @@ fn print_plan(plan: &ResurrectPlan, all: bool) {
     }
 }
 
-/// Forget remote workspaces that were removed or whose agents stopped.
 fn consume_ended(store: &StateStore, plan: &ResurrectPlan) {
     let ended = plan
         .candidates

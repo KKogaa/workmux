@@ -1,10 +1,3 @@
-//! Laptop records of remote workspaces, under
-//! `~/.local/state/workmux/remote/<name>/workspaces/<ws-id>.json`.
-//!
-//! A record is the laptop's handle on a node workspace: it exists from the
-//! first provisioning call until the node acknowledges removal, whether or
-//! not a local window is attached. Nothing here prunes records on its own.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -24,7 +17,6 @@ const RECORD_VERSION: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceState {
-    /// Created on the laptop; the node may not have finished provisioning.
     Provisioning,
     Ready,
 }
@@ -32,48 +24,37 @@ pub enum WorkspaceState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionRecord {
     pub ex_id: String,
-    /// Indices of the configured panes with a remote session.
     pub panes: Vec<usize>,
-    /// Pinned node binary that started the execution; attaching uses it, so
-    /// a laptop upgrade does not strand running agents.
     pub node_bin: String,
 }
 
-/// How far bringing the workspace's work to the laptop got.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum Homecoming {
-    /// A local copy of `snapshot` is being made at `local_path`; anything
-    /// there belongs to this transfer. `created_branch`: the local branch
-    /// did not exist before.
     Hydrating {
         snapshot: Snapshot,
         created_branch: bool,
     },
-    /// Merging the local copy stopped on conflicts for the user to resolve
-    /// there.
     Conflicted {
         snapshot: Snapshot,
         created_branch: bool,
     },
-    /// `snapshot` is merged; only the remote workspace is left to remove.
-    Merged { snapshot: Snapshot },
-    /// `snapshot` is a local worktree now; only the remote workspace is left
-    /// to remove.
-    Pulled { snapshot: Snapshot },
+    Merged {
+        snapshot: Snapshot,
+    },
+    Pulled {
+        snapshot: Snapshot,
+    },
 }
 
 impl Homecoming {
-    /// Whether only the removal of the remote workspace is left.
     pub fn cleanup_pending(&self) -> bool {
         matches!(self, Self::Merged { .. } | Self::Pulled { .. })
     }
 }
 
-/// A pane of the workspace's window, as the node laid out its sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LayoutPane {
-    /// Index in the configured pane list.
     pub index: usize,
     pub pane: PaneConfig,
 }
@@ -84,36 +65,25 @@ pub struct WorkspaceRecord {
     pub ws_id: String,
     pub remote: String,
     pub project_id: String,
-    /// Canonical main worktree of the local repository.
     pub project_root: PathBuf,
     pub handle: String,
     pub branch: String,
     pub base_sha: String,
-    /// The ref the base was resolved from, for display.
     pub base_label: Option<String>,
-    /// Full local window name.
     pub window_name: String,
-    /// Explicit local parent session, retained when reopening the relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_session: Option<String>,
-    /// Worktree path on the node, once known.
     pub remote_worktree: Option<String>,
     pub state: WorkspaceState,
     pub layout: Vec<LayoutPane>,
     pub execution: Option<ExecutionRecord>,
     pub created_at: u64,
-    /// When the node last answered a lifecycle call for this workspace.
     pub observed_at: u64,
-    /// Where a local worktree of the handle would live. Remote agents show
-    /// under this path, so views group and name them like local ones.
     pub local_path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub homecoming: Option<Homecoming>,
-    /// Project repository path on the node, once an export reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_repo: Option<String>,
-    /// Adopted from the node while no multiplexer could take its window;
-    /// a later adoption pass opens it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub window_pending: bool,
 }
@@ -158,15 +128,12 @@ impl WorkspaceRecord {
         }
     }
 
-    /// Whether only the removal of the remote workspace is left.
     pub fn cleanup_pending(&self) -> bool {
         self.homecoming
             .as_ref()
             .is_some_and(Homecoming::cleanup_pending)
     }
 
-    /// The recorded base when it is another local branch, which a local
-    /// worktree of the branch would have stored as its base.
     pub fn base_label_branch(&self) -> Option<&str> {
         let dir = Some(self.project_root.as_path());
         self.base_label.as_deref().filter(|base| {
@@ -174,9 +141,6 @@ impl WorkspaceRecord {
         })
     }
 
-    /// The branch the workspace's work merges into: its recorded base when
-    /// that is another local branch, else the base the local branch has
-    /// stored, else the default branch.
     pub fn base_branch(&self) -> String {
         let dir = Some(self.project_root.as_path());
         self.base_label_branch()
@@ -187,7 +151,6 @@ impl WorkspaceRecord {
             })
     }
 
-    /// Record that the node just answered for this workspace.
     pub fn observed(&mut self) {
         self.observed_at = now();
     }
@@ -206,8 +169,6 @@ impl WorkspaceRecord {
             let _ = fs::remove_file(diff_path(&self.remote, &self.ws_id, mode)?);
         }
         let _ = set_sent_turn(&self.remote, &self.ws_id, None);
-        // Publish the tombstone before deleting the record, so a failed
-        // write cannot leave a removed workspace eligible for adoption.
         forget(&self.remote, &self.ws_id)?;
         let path = record_path(&root()?, &self.remote, &self.ws_id);
         match fs::remove_file(&path) {
@@ -225,9 +186,6 @@ fn forgotten_path(remote: &str, ws_id: &str) -> Result<PathBuf> {
     Ok(remote_dir(remote)?.join("forgotten").join(ws_id))
 }
 
-/// Remember that `ws_id` was deleted. Workspace IDs are not reused, and
-/// in-flight readers can still adopt an old observation after a newer one
-/// no longer lists it, so the tombstone must outlive those observations.
 fn forget(remote: &str, ws_id: &str) -> Result<()> {
     let path = forgotten_path(remote, ws_id)?;
     if let Some(dir) = path.parent() {
@@ -237,13 +195,11 @@ fn forget(remote: &str, ws_id: &str) -> Result<()> {
         .with_context(|| format!("Failed to write {}", path.display()))
 }
 
-/// When the laptop deleted its record of `ws_id` on `remote`, if it did.
 pub fn forgotten_at(remote: &str, ws_id: &str) -> Option<u64> {
     let text = fs::read_to_string(forgotten_path(remote, ws_id).ok()?).ok()?;
     text.trim().parse().ok()
 }
 
-/// Where the diff of workspace `ws_id` last fetched from `remote` is kept.
 pub fn diff_path(remote: &str, ws_id: &str, mode: DiffMode) -> Result<PathBuf> {
     let mode = match mode {
         DiffMode::Wip => "wip",
@@ -254,26 +210,19 @@ pub fn diff_path(remote: &str, ws_id: &str, mode: DiffMode) -> Result<PathBuf> {
         .join(format!("{ws_id}-{mode}.json")))
 }
 
-/// The pane a `send` typed into and the state its agent was in just
-/// before, as the node reported them: the turn the send starts shows only
-/// in later states of that pane, which is what `wait` holds out for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SentTurn {
     pub ex_id: String,
     pub pane: usize,
-    /// The agent's state on the node clock; `sent_at` on the laptop's.
     #[serde(flatten)]
     pub fence: TurnFence,
 }
 
 impl SentTurn {
-    /// Whether `agent` is a state of the turn the send started.
     pub fn admits(&self, agent: &ObservedAgent) -> bool {
         self.fence.admits(agent.status, agent.status_ts)
     }
 
-    /// Whether the send is too old, at laptop time `now`, to hold `wait`
-    /// back any longer.
     pub fn lapsed(&self, now: u64) -> bool {
         self.fence.lapsed(now)
     }
@@ -285,14 +234,11 @@ fn sent_path(remote: &str, ws_id: &str) -> Result<PathBuf> {
         .join(format!("{ws_id}.json")))
 }
 
-/// The last turn sent to workspace `ws_id` on `remote`, if the node
-/// reported the agent's state for it.
 pub fn sent_turn(remote: &str, ws_id: &str) -> Option<SentTurn> {
     let bytes = fs::read(sent_path(remote, ws_id).ok()?).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Record `turn` as the last turn sent to `ws_id`, or forget the last one.
 pub fn set_sent_turn(remote: &str, ws_id: &str, turn: Option<&SentTurn>) -> Result<()> {
     let path = sent_path(remote, ws_id)?;
     let Some(turn) = turn else {
@@ -319,13 +265,10 @@ fn root() -> Result<PathBuf> {
     Ok(crate::xdg::state_dir()?.join("remote"))
 }
 
-/// Directory of the laptop's files about remote `name`.
 pub fn remote_dir(name: &str) -> Result<PathBuf> {
     Ok(root()?.join(name))
 }
 
-/// Lock file `file` of remote `name`, created if missing and not locked
-/// yet.
 pub fn lock_file(name: &str, file: &str) -> Result<fs::File> {
     let dir = remote_dir(name)?;
     fs::create_dir_all(&dir).with_context(|| format!("Failed to create {}", dir.display()))?;
@@ -344,7 +287,6 @@ fn record_path(root: &Path, remote: &str, ws_id: &str) -> PathBuf {
         .join(format!("{ws_id}.json"))
 }
 
-/// Every readable record; empty when no remote workspace was ever created.
 pub fn all() -> Vec<WorkspaceRecord> {
     let Ok(root) = root() else {
         return Vec::new();
@@ -381,7 +323,6 @@ fn records_in(root: &Path) -> Vec<WorkspaceRecord> {
     records
 }
 
-/// Records of the repository whose main worktree is `project_root`.
 pub fn for_project(project_root: &Path) -> Vec<WorkspaceRecord> {
     let project_root = crate::util::canon_or_self(project_root);
     all()
@@ -390,8 +331,6 @@ pub fn for_project(project_root: &Path) -> Vec<WorkspaceRecord> {
         .collect()
 }
 
-/// The workspace named `name`: by handle first, then by branch, the way
-/// local worktrees resolve.
 fn pick(records: Vec<WorkspaceRecord>, name: &str) -> Option<WorkspaceRecord> {
     let mut by_branch = None;
     for record in records {
@@ -405,9 +344,6 @@ fn pick(records: Vec<WorkspaceRecord>, name: &str) -> Option<WorkspaceRecord> {
     by_branch
 }
 
-/// The remote workspace of this repository that already uses `handle` or
-/// `branch`, preferring the one named `handle`. A branch belongs to one
-/// workspace, local or remote, so names resolve to a single place.
 pub fn claimed(project_root: &Path, handle: &str, branch: &str) -> Option<WorkspaceRecord> {
     let records = for_project(project_root);
     let by_handle = records.iter().find(|record| record.handle == handle);
@@ -416,7 +352,6 @@ pub fn claimed(project_root: &Path, handle: &str, branch: &str) -> Option<Worksp
         .cloned()
 }
 
-/// The workspace on `remote` whose current execution is `ex_id`.
 pub fn by_execution(remote: &str, ex_id: &str) -> Option<WorkspaceRecord> {
     all().into_iter().find(|record| {
         record.remote == remote
@@ -427,23 +362,17 @@ pub fn by_execution(remote: &str, ex_id: &str) -> Option<WorkspaceRecord> {
     })
 }
 
-/// The remote workspace named `name` in the current repository, if any.
-///
-/// Costs nothing unless a remote workspace was created at some point.
 pub fn find_here(name: &str) -> Option<WorkspaceRecord> {
     let root = root().ok()?;
     if !root.is_dir() {
         return None;
     }
     let project_root = crate::git::get_main_worktree_root().ok()?;
-    // A pulled workspace's handle belongs to its local worktree.
     let records = for_project(&project_root)
         .into_iter()
         .filter(|record| !matches!(record.homecoming, Some(Homecoming::Pulled { .. })))
         .collect();
     let record = pick(records, name)?;
-    // Handles outrank branches: a local worktree named `name` wins over a
-    // remote workspace that only matched by branch.
     if record.handle != name && local_handle_exists(&project_root, name) {
         return None;
     }
@@ -458,8 +387,6 @@ fn local_handle_exists(project_root: &Path, name: &str) -> bool {
     })
 }
 
-/// Refuse a command that only works on local worktrees when `name` is a
-/// remote workspace.
 pub fn reject_remote_handle(name: &str, command: &str) -> Result<()> {
     match find_here(name) {
         Some(record) => Err(anyhow!(
@@ -472,7 +399,6 @@ pub fn reject_remote_handle(name: &str, command: &str) -> Result<()> {
     }
 }
 
-/// A fresh workspace (`w`) or execution (`x`) id.
 pub fn new_id(prefix: char) -> String {
     let mut bytes = [0u8; 6];
     getrandom::fill(&mut bytes).expect("failed to get random bytes");
@@ -480,8 +406,6 @@ pub fn new_id(prefix: char) -> String {
     format!("{prefix}{hex}")
 }
 
-/// Stable id of a repository on every node: its directory name for humans
-/// and a hash of where it lives and where it comes from.
 pub fn project_id(main_worktree: &Path, origin_url: Option<&str>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(main_worktree.as_os_str().as_encoded_bytes());
@@ -496,7 +420,6 @@ pub fn project_id(main_worktree: &Path, origin_url: Option<&str>) -> String {
     format!("{name}-{}", &hash[..12])
 }
 
-/// [`project_id`] of the repository whose main worktree is `main_worktree`.
 pub fn project_id_of(main_worktree: &Path) -> String {
     let origin = crate::git::get_remote_url_in("origin", Some(main_worktree)).ok();
     project_id(main_worktree, origin.as_deref())

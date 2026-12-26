@@ -1,6 +1,9 @@
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::collections::HashMap;
+use std::io::Write;
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use percent_encoding::percent_decode_str;
@@ -10,17 +13,30 @@ use sha2::{Digest, Sha256};
 use super::agents::{AgentSource, KeyOutcome, WebKey};
 use super::assets;
 use super::auth::{self, SessionToken};
-use super::foreman::{self, Control, Outcome, Target};
+use super::foreman::{self, Control, ForemanView, Outcome, StartForeman, Target};
 use super::http::{self, Rejected, Reply, Request};
+use super::nesting::{self, TitleSource};
+use super::pr::PrSource;
 use super::settings::WebConfig;
 use super::start::{StartError, StartRequest};
 use crate::agent_error::{self, AgentErrorKind};
+use crate::events::{EventEnvelope, SubscriptionItem, Topic, subscribe};
+
+const SSE_TOPICS: &[Topic] = &[
+    Topic::AgentStatus,
+    Topic::PaneLifecycle,
+    Topic::Foreman,
+    Topic::GitPr,
+];
 
 pub struct App {
     pub token: SessionToken,
     pub agents: Box<dyn AgentSource>,
     pub settings: WebConfig,
     pub state_dir: PathBuf,
+    pub titles: Box<dyn TitleSource>,
+    pub prs: Box<dyn PrSource>,
+    pub event_instance: Option<String>,
 }
 
 pub fn bind(port: u16) -> Result<TcpListener> {
@@ -35,8 +51,9 @@ pub fn local_port(listener: &TcpListener) -> Result<u16> {
 pub fn spawn(listener: TcpListener, app: Arc<App>) {
     std::thread::spawn(move || {
         let open = Arc::new(());
+        let sse_open = Arc::new(AtomicUsize::new(0));
         listener.incoming().for_each(|accepted| match accepted {
-            Ok(stream) => dispatch(stream, &app, &open),
+            Ok(stream) => dispatch(stream, &app, &open, &sse_open),
             Err(error) => {
                 tracing::warn!(%error, "web: failed to accept a connection");
                 std::thread::sleep(app.settings.request_timeout());
@@ -45,33 +62,155 @@ pub fn spawn(listener: TcpListener, app: Arc<App>) {
     });
 }
 
-fn dispatch(stream: TcpStream, app: &Arc<App>, open: &Arc<()>) {
+fn dispatch(stream: TcpStream, app: &Arc<App>, open: &Arc<()>, sse_open: &Arc<AtomicUsize>) {
     if Arc::strong_count(open) > app.settings.max_connections() {
         return;
     }
-    let (app, slot) = (app.clone(), open.clone());
+    let (app, slot, sse_open) = (app.clone(), open.clone(), sse_open.clone());
     std::thread::spawn(move || {
-        handle(&app, &stream);
+        handle(&app, &stream, &sse_open);
         drop(slot);
     });
 }
 
-fn handle(app: &App, stream: &TcpStream) {
-    let reply = match http::read_request(stream, &app.settings) {
-        Ok(request) => route(app, &request),
-        Err(Rejected::Malformed) => failure(400, "malformed request"),
-        Err(Rejected::TooLarge) => failure(413, "request too large"),
+fn handle(app: &App, stream: &TcpStream, sse_open: &Arc<AtomicUsize>) {
+    let request = match http::read_request(stream, &app.settings) {
+        Ok(request) => request,
+        Err(Rejected::Malformed) => {
+            send_reply(stream, failure(400, "malformed request"), &app.settings);
+            return;
+        }
+        Err(Rejected::TooLarge) => {
+            send_reply(stream, failure(413, "request too large"), &app.settings);
+            return;
+        }
         Err(Rejected::Gone(error)) => {
             tracing::debug!(%error, "web: no request");
             return;
         }
     };
+    let (path, _) = request.url.split_once('?').unwrap_or((&request.url, ""));
+    if request.method == "GET" && path == "/api/events" {
+        if !is_authorized(app, &request) {
+            send_reply(
+                stream,
+                failure(401, "missing or invalid token"),
+                &app.settings,
+            );
+        } else {
+            stream_events(app, stream, sse_open);
+        }
+        return;
+    }
+    let reply = route(app, &request);
+    send_reply(stream, reply, &app.settings);
+}
+
+fn send_reply(stream: &TcpStream, reply: Reply, settings: &WebConfig) {
     let reply = reply
         .with_header("X-Content-Type-Options", "nosniff")
         .with_header("Referrer-Policy", "no-referrer");
-    if let Err(error) = http::respond(stream, reply, &app.settings) {
+    if let Err(error) = http::respond(stream, reply, settings) {
         tracing::debug!(%error, "web: client went away");
     }
+}
+
+struct SseSlot<'a> {
+    counter: &'a AtomicUsize,
+}
+
+impl<'a> SseSlot<'a> {
+    fn try_acquire(counter: &'a AtomicUsize, limit: usize) -> Option<Self> {
+        counter
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |current| {
+                (current < limit).then_some(current + 1)
+            })
+            .ok()
+            .map(|_| Self { counter })
+    }
+}
+
+impl Drop for SseSlot<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn format_sse_event(event: &EventEnvelope) -> Option<String> {
+    let data = serde_json::to_string(event).ok()?;
+    Some(format!(
+        "id: {}\nevent: {}\ndata: {data}\n\n",
+        event.seq,
+        event.topic.as_str()
+    ))
+}
+
+fn format_sse_resync(topic: Topic, earliest_seq: u64) -> String {
+    format!(
+        "event: resync\ndata: {{\"topic\":\"{}\",\"earliest_seq\":{earliest_seq}}}\n\n",
+        topic.as_str()
+    )
+}
+
+fn stream_events(app: &App, mut stream: &TcpStream, sse_open: &AtomicUsize) {
+    let Some(_slot) = SseSlot::try_acquire(sse_open, app.settings.sse_max_clients()) else {
+        send_reply(
+            stream,
+            failure(503, "too many event stream clients"),
+            &app.settings,
+        );
+        return;
+    };
+    let Some(instance_id) = app.event_instance.as_deref() else {
+        send_reply(
+            stream,
+            failure(503, "event broker unavailable"),
+            &app.settings,
+        );
+        return;
+    };
+    let Ok(mut sub) = subscribe(instance_id, SSE_TOPICS, &HashMap::new()) else {
+        send_reply(
+            stream,
+            failure(503, "event broker unavailable"),
+            &app.settings,
+        );
+        return;
+    };
+    let _ = stream.set_write_timeout(Some(app.settings.request_timeout()));
+    let head = concat!(
+        "HTTP/1.1 200 OK\r\n",
+        "Content-Type: text/event-stream\r\n",
+        "Cache-Control: no-cache\r\n",
+        "Connection: close\r\n",
+        "X-Accel-Buffering: no\r\n",
+        "X-Content-Type-Options: nosniff\r\n",
+        "Referrer-Policy: no-referrer\r\n",
+        "\r\n",
+        ": connected\n\n"
+    );
+    if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
+        return;
+    }
+    let heartbeat = app.settings.sse_heartbeat();
+    loop {
+        let frame = match sub.recv_timeout(heartbeat) {
+            SubscriptionItem::Event(event) => match format_sse_event(&event) {
+                Some(frame) => frame,
+                None => continue,
+            },
+            SubscriptionItem::ResyncRequired {
+                topic,
+                earliest_seq,
+            } => format_sse_resync(topic, earliest_seq),
+            SubscriptionItem::Timeout => ": keepalive\n\n".to_string(),
+            SubscriptionItem::Disconnected => break,
+        };
+        if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
+            break;
+        }
+    }
+    let _ = stream.shutdown(Shutdown::Write);
 }
 
 fn route(app: &App, request: &Request) -> Reply {
@@ -87,11 +226,15 @@ fn route(app: &App, request: &Request) -> Reply {
         ("GET", "/auth") => pair_by_link(app, request, query),
         ("POST", "/auth") => pair_by_form(app, request),
         ("GET", "/api/agents") => agent_list(app, request),
+        ("GET", _) if path.starts_with("/api/agents/") && path.ends_with("/messages") => {
+            agent_messages(app, path, query)
+        }
         ("GET", _) if path.starts_with("/api/agents/") => agent_output(app, request, path, query),
         ("GET", "/api/foreman") => foreman_status(app, request),
         ("GET", "/api/start-options") => start_options(app),
         ("GET", _) => asset(path),
         ("POST", _) if path.starts_with("/api/agents/") => agent_input(app, request, path),
+        ("POST", "/api/foreman/start") => start_foreman(app, request),
         ("POST", _) if path.starts_with("/api/foreman/") => foreman_control(app, request, path),
         ("POST", "/api/orchestrators") => start_orchestrator(app, request),
         _ => failure(404, "not found"),
@@ -208,6 +351,24 @@ fn agent_output(app: &App, request: &Request, path: &str, query: &str) -> Reply 
     }
 }
 
+fn agent_messages(app: &App, path: &str, query: &str) -> Reply {
+    let Some(segment) = path
+        .strip_prefix("/api/agents/")
+        .and_then(|rest| rest.strip_suffix("/messages"))
+    else {
+        return failure(404, "not found");
+    };
+    let Ok(pane_id) = percent_decode_str(segment).decode_utf8() else {
+        return failure(400, "bad pane id encoding");
+    };
+    let after = query_param(query, "after").unwrap_or("");
+    match app.agents.messages(&pane_id, after) {
+        Ok(Some(response)) => json(200, &response),
+        Ok(None) => failure(404, "no such agent"),
+        Err(error) => unavailable(error),
+    }
+}
+
 fn agent_input(app: &App, request: &Request, path: &str) -> Reply {
     let Some((segment, action)) = path
         .strip_prefix("/api/agents/")
@@ -289,16 +450,45 @@ fn no_foreman() -> Reply {
 }
 
 fn foreman_status(app: &App, request: &Request) -> Reply {
+    let rows = match app.agents.foreman_rows() {
+        Ok(rows) => rows,
+        Err(error) => return unreadable(error),
+    };
     match foreman::list(&app.state_dir) {
-        Ok(foremen) if foremen.is_empty() => no_foreman(),
-        Ok(foremen) => {
+        Ok(listing) if listing.foremen.is_empty() && rows.is_empty() => no_foreman(),
+        Ok(mut listing) => {
+            nest(app, &mut listing.foremen);
             let body = serde_json::json!({
-                "foremen": foremen,
+                "rows": rows,
+                "foremen": listing.foremen,
+                "warnings": listing.warnings,
                 "timeout_ms": app.settings.input_timeout_ms(),
             });
             versioned(request, &body, &body)
         }
         Err(error) => unreadable(error),
+    }
+}
+
+fn nest(app: &App, foremen: &mut [ForemanView]) {
+    let agents = app
+        .agents
+        .list()
+        .map(|list| list.agents)
+        .unwrap_or_default();
+    let runs = crate::xdg::state_dir()
+        .ok()
+        .and_then(|dir| Some(dir.parent()?.join("dotagents/run-facts.jsonl")))
+        .map(|path| nesting::read_runs(&path))
+        .unwrap_or_default();
+    for foreman in foremen {
+        foreman.items = nesting::items(
+            foreman.in_flight(),
+            &agents,
+            &runs,
+            app.titles.as_ref(),
+            app.prs.as_ref(),
+        );
     }
 }
 
@@ -336,7 +526,7 @@ fn start_orchestrator(app: &App, request: &Request) -> Reply {
     let Ok(start) = serde_json::from_slice::<StartRequest>(&request.body) else {
         return failure(
             400,
-            "expected {\"place\", \"harness\", \"model\", \"effort\"?, \"codemaxxing\", \"new\"}",
+            "expected {\"place\", \"harness\", \"model\", \"effort\"?, \"codemaxxing\"?, \"new\"?}",
         );
     };
     match app.agents.start_orchestrator(&start) {
@@ -344,6 +534,20 @@ fn start_orchestrator(app: &App, request: &Request) -> Reply {
         Err(StartError::Invalid(message)) => failure(400, &message),
         Err(StartError::Failed(error)) => {
             tracing::warn!(error = %format!("{error:#}"), "web: failed to start an orchestrator");
+            failure(409, &format!("{error:#}"))
+        }
+    }
+}
+
+fn start_foreman(app: &App, request: &Request) -> Reply {
+    let Ok(start) = serde_json::from_slice::<StartForeman>(&request.body) else {
+        return failure(400, "expected {\"place\", \"objective\"?}");
+    };
+    match app.agents.start_foreman(&start) {
+        Ok(message) => json(200, &serde_json::json!({"ok": true, "message": message})),
+        Err(StartError::Invalid(message)) => failure(400, &message),
+        Err(StartError::Failed(error)) => {
+            tracing::warn!(error = %format!("{error:#}"), "web: failed to start the foreman");
             failure(409, &format!("{error:#}"))
         }
     }
@@ -372,11 +576,34 @@ mod tests {
         Action, ConfigSnapshot, InFlight, PolicyPause, Record, State, Store, Window,
     };
     use crate::web::agents::{AgentListResponse, AgentOutputResponse, InputTiming};
+    use crate::web::conversation::MessagesResponse;
     use crate::web::start::{Place, StartOptions, Started};
+
+    struct NoTitles;
+
+    impl TitleSource for NoTitles {
+        fn title(&self, _repo: &str, _issue: u64) -> Option<String> {
+            None
+        }
+    }
+
+    struct NoPrs;
+
+    impl PrSource for NoPrs {
+        fn pr(
+            &self,
+            _repo: &str,
+            _issue: u64,
+            _branches: &[String],
+        ) -> Option<crate::web::pr::PrView> {
+            None
+        }
+    }
 
     #[derive(Default)]
     struct FakeAgents {
         inputs: Arc<Mutex<Vec<String>>>,
+        rows: Vec<crate::command::foreman_overview::Row>,
     }
 
     impl FakeAgents {
@@ -386,6 +613,10 @@ mod tests {
     }
 
     impl AgentSource for FakeAgents {
+        fn foreman_rows(&self) -> Result<Vec<crate::command::foreman_overview::Row>> {
+            Ok(self.rows.clone())
+        }
+
         fn list(&self) -> Result<AgentListResponse> {
             Ok(AgentListResponse {
                 generated_at: 1,
@@ -402,6 +633,11 @@ mod tests {
                 dialog: None,
                 input: InputTiming::from(&WebConfig::default()),
             }))
+        }
+
+        fn messages(&self, pane_id: &str, after: &str) -> Result<Option<MessagesResponse>> {
+            self.record(format!("messages {pane_id} after={after}"));
+            Ok((pane_id == "%42").then(MessagesResponse::pane))
         }
 
         fn send_prompt(&self, pane_id: &str, text: &str) -> Result<bool> {
@@ -433,6 +669,7 @@ mod tests {
                     session: "main".to_string(),
                     dir: PathBuf::from("/code/app"),
                     label: "main · app".to_string(),
+                    codemaxxing: false,
                     orchestrators: Vec::new(),
                 }],
                 harnesses: Vec::new(),
@@ -453,6 +690,24 @@ mod tests {
                 _ => Err(StartError::Invalid("unknown place".to_string())),
             }
         }
+
+        fn start_foreman(&self, request: &StartForeman) -> Result<String, StartError> {
+            self.record(format!(
+                "foreman {} {}",
+                request.place,
+                request.objective.as_deref().unwrap_or("-")
+            ));
+            match request.place.as_str() {
+                "p1" => Ok("foreman started in window 'foreman'".to_string()),
+                "busy" => Err(StartError::Failed(anyhow::anyhow!(
+                    "foreman is already running for this repository"
+                ))),
+                "bare" if request.objective.is_none() => {
+                    Err(StartError::Invalid("an objective is required".to_string()))
+                }
+                _ => Err(StartError::Invalid("unknown place".to_string())),
+            }
+        }
     }
 
     struct Running {
@@ -468,9 +723,28 @@ mod tests {
         }
 
         fn with(settings: WebConfig) -> Self {
+            Self::build(settings, Vec::new())
+        }
+
+        fn build(settings: WebConfig, rows: Vec<crate::command::foreman_overview::Row>) -> Self {
+            Self::build_with_events(settings, rows, None)
+        }
+
+        fn with_events(settings: WebConfig, event_instance: Option<String>) -> Self {
+            Self::build_with_events(settings, Vec::new(), event_instance)
+        }
+
+        fn build_with_events(
+            settings: WebConfig,
+            rows: Vec<crate::command::foreman_overview::Row>,
+            event_instance: Option<String>,
+        ) -> Self {
             let listener = bind(0).unwrap();
             let token = SessionToken::generate().unwrap();
-            let agents = FakeAgents::default();
+            let agents = FakeAgents {
+                rows,
+                ..FakeAgents::default()
+            };
             let state_dir = TempDir::new().unwrap();
             let state_path = state_dir.path().to_path_buf();
             let running = Self {
@@ -484,6 +758,9 @@ mod tests {
                 agents: Box::new(agents),
                 settings,
                 state_dir: state_path,
+                titles: Box::new(NoTitles),
+                prs: Box::new(NoPrs),
+                event_instance,
             };
             spawn(listener, Arc::new(app));
             running
@@ -593,7 +870,13 @@ mod tests {
             ("/", "text/html"),
             ("/app.css", "text/css"),
             ("/app.js", "text/javascript"),
+            ("/format.js", "text/javascript"),
+            ("/agents-view.js", "text/javascript"),
+            ("/foremen-view.js", "text/javascript"),
+            ("/quota-view.js", "text/javascript"),
+            ("/agent-detail.js", "text/javascript"),
             ("/manifest.webmanifest", "application/manifest+json"),
+            ("/markdown.js", "text/javascript"),
             ("/sw.js", "text/javascript"),
             ("/icon-192.png", "image/png"),
             ("/icon-512.png", "image/png"),
@@ -615,7 +898,12 @@ mod tests {
     #[test]
     fn every_api_route_requires_the_token() {
         let server = Running::start();
-        for path in ["/api/agents", "/api/agents/%2542/output", "/api/other"] {
+        for path in [
+            "/api/agents",
+            "/api/agents/%2542/output",
+            "/api/events",
+            "/api/other",
+        ] {
             let reply = server.send("GET", path, "Authorization: Bearer wrong\r\n", "");
 
             assert_eq!(status(&reply), "401", "{path}");
@@ -773,6 +1061,24 @@ mod tests {
     }
 
     #[test]
+    fn messages_are_token_protected_and_pass_the_cursor() {
+        let server = Running::start();
+
+        let denied = server.send("GET", "/api/agents/%2542/messages", "", "");
+        let reply = server.get("/api/agents/%2542/messages?after=12");
+
+        assert_eq!(status(&denied), "401");
+        assert_eq!(status(&reply), "200");
+        assert!(reply.contains(r#""source":"pane""#));
+        assert_eq!(
+            server.inputs.lock().unwrap().as_slice(),
+            ["messages %42 after=12"]
+        );
+        assert_eq!(status(&server.get("/api/agents/%257/messages")), "404");
+        assert_eq!(status(&server.get("/api/agents/%FF/messages")), "400");
+    }
+
+    #[test]
     fn output_decodes_pane_ids_and_clamps_lines() {
         let server = Running::start();
         let cases = [
@@ -869,6 +1175,105 @@ mod tests {
         let decisions = shown["decisions"].as_array().unwrap();
         assert_eq!(decisions.len(), 20);
         assert_eq!(decisions[19]["reason"], "tick 24");
+        assert_eq!(decisions[19]["label"], "checked in");
+        assert!(shown["summary"]["waiting_on"].is_string());
+    }
+
+    fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+
+    fn sibling(store: &Store, suffix: &str) -> PathBuf {
+        let name = store.dir().file_name().unwrap().to_string_lossy();
+        store.dir().with_file_name(format!("{name}{suffix}"))
+    }
+
+    #[test]
+    fn a_backup_copy_of_a_foreman_is_not_listed() {
+        let server = Running::start();
+        let store = foreman(&server, "/src/workmux");
+        let backup = sibling(&store, ".bak-2026-12-19");
+        copy_dir(store.dir(), &backup);
+        let mut stopped = Store::at(backup.clone()).load().unwrap().unwrap();
+        stopped.state = State::Stopped;
+        Store::at(backup.clone()).save(&stopped).unwrap();
+
+        let reply = server.get("/api/foreman");
+
+        let shown = body(&reply);
+        assert_eq!(shown["foremen"].as_array().unwrap().len(), 1);
+        assert_eq!(shown["foremen"][0]["state"], "running");
+        assert_eq!(shown["warnings"], serde_json::json!([]));
+        assert!(backup.join("record.json").exists());
+    }
+
+    #[test]
+    fn directories_that_are_not_foremen_are_skipped() {
+        let server = Running::start();
+        let store = foreman(&server, "/src/a");
+        let root = store.dir().parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(root.join("empty-4ca055736785")).unwrap();
+        copy_dir(store.dir(), &root.join("not-a-slug"));
+        let locked = root.join("locked-4ca055736785");
+        std::fs::create_dir_all(&locked).unwrap();
+        let record = locked.join("record.json");
+        std::fs::write(&record, "{}").unwrap();
+        std::fs::set_permissions(&record, std::os::unix::fs::PermissionsExt::from_mode(0o000))
+            .unwrap();
+
+        let reply = server.get("/api/foreman");
+
+        assert_eq!(status(&reply), "200");
+        assert_eq!(body(&reply)["foremen"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn two_foremen_for_one_repo_show_the_newest_and_warn_about_the_other() {
+        let server = Running::start();
+        let store = foreman(&server, "/src/a");
+        let other = server.state_dir.path().join("foreman/a-aaaaaaaaaaaa");
+        copy_dir(store.dir(), &other);
+        let mut older = Store::at(other).load().unwrap().unwrap();
+        older.updated_at = "2025-01-01T00:00:00Z".to_string();
+        older.loop_id = "older".to_string();
+        Store::at(server.state_dir.path().join("foreman/a-aaaaaaaaaaaa"))
+            .save(&older)
+            .unwrap();
+
+        let shown = body(&server.get("/api/foreman"));
+
+        let foremen = shown["foremen"].as_array().unwrap();
+        assert_eq!(foremen.len(), 1);
+        assert_eq!(foremen[0]["loop_id"], "id-/src/a");
+        let warnings = shown["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].as_str().unwrap().contains("a-aaaaaaaaaaaa"));
+    }
+
+    #[test]
+    fn foreman_status_lists_repos_that_never_had_a_foreman() {
+        use crate::command::foreman_overview::{Row, RowState};
+        let row = Row {
+            repo: "/src/bare".into(),
+            state: RowState::NeverStarted,
+            window_live: false,
+            cycle: None,
+            last_decision: None,
+            orchestrator_without_foreman: true,
+        };
+        let server = Running::build(WebConfig::default(), vec![row]);
+
+        let reply = server.get("/api/foreman");
+
+        assert_eq!(status(&reply), "200");
+        let shown = body(&reply);
+        assert_eq!(shown["rows"][0]["state"], "never_started");
+        assert_eq!(shown["rows"][0]["orchestrator_without_foreman"], true);
+        assert_eq!(shown["foremen"], serde_json::json!([]));
     }
 
     #[test]
@@ -1015,6 +1420,8 @@ mod tests {
         let started = post(START);
         assert_eq!(status(&started), "200");
         assert_eq!(body(&started)["pane_id"], "%5");
+        let without_switch = START.replace(r#""codemaxxing":false,"#, "");
+        assert_eq!(status(&post(&without_switch)), "200");
         assert_eq!(status(&post(&START.replace("p1", "elsewhere"))), "400");
         assert_eq!(status(&post(&START.replace("p1", "gone"))), "409");
         assert!(post(&START.replace("p1", "gone")).contains("session main is gone"));
@@ -1046,5 +1453,231 @@ mod tests {
             assert_eq!(status(&reply), "403", "{foreign}");
         }
         assert!(inputs.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn starting_the_foreman_answers_for_what_the_start_did() {
+        let server = Running::start();
+        let post = |body: &str| server.post("/api/foreman/start", body);
+
+        let started = post(r#"{"place":"p1","objective":"ship it"}"#);
+        assert_eq!(status(&started), "200");
+        assert!(started.contains("foreman started"));
+        assert_eq!(status(&post(r#"{"place":"busy"}"#)), "409");
+        assert!(post(r#"{"place":"busy"}"#).contains("already running"));
+        assert_eq!(status(&post(r#"{"place":"bare"}"#)), "400");
+        assert_eq!(status(&post(r#"{"place":"elsewhere"}"#)), "400");
+        for malformed in ["", "{}", "not json", r#"{"place":1}"#] {
+            assert_eq!(status(&post(malformed)), "400", "{malformed}");
+        }
+    }
+
+    #[test]
+    fn starting_the_foreman_requires_the_token_and_the_same_origin() {
+        let server = Running::start();
+        let inputs = server.inputs.clone();
+        let start = r#"{"place":"p1","objective":"x"}"#;
+
+        assert_eq!(
+            status(&server.send("POST", "/api/foreman/start", "", start)),
+            "401"
+        );
+        let bearer = format!("Authorization: Bearer {}\r\n", server.token);
+        for foreign in [
+            "Origin: http://evil.example\r\n",
+            "Sec-Fetch-Site: cross-site\r\n",
+        ] {
+            let headers = format!("{bearer}{foreign}");
+            let reply = server.send("POST", "/api/foreman/start", &headers, start);
+            assert_eq!(status(&reply), "403", "{foreign}");
+        }
+        assert!(inputs.lock().unwrap().is_empty());
+    }
+
+    fn open_sse(server: &Running) -> TcpStream {
+        let mut stream = server.connect();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        write!(
+            stream,
+            "GET /api/events HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\n\r\n",
+            server.token
+        )
+        .unwrap();
+        stream
+    }
+
+    fn read_until_contains(stream: &mut TcpStream, needle: &str) -> String {
+        read_until_all(stream, &[needle])
+    }
+
+    fn read_until_all(stream: &mut TcpStream, needles: &[&str]) -> String {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let deadline = Instant::now() + Duration::from_secs(3);
+        for _ in 0..64 {
+            if Instant::now() >= deadline {
+                break;
+            }
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf);
+                    if needles.iter().all(|needle| text.contains(needle)) {
+                        return text.into_owned();
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break;
+                }
+                Err(error) => panic!("unexpected read error: {error}"),
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    #[test]
+    fn events_returns_503_when_no_broker_is_available() {
+        let server = Running::with_events(WebConfig::default(), None);
+        assert_eq!(status(&server.get("/api/events")), "503");
+
+        let missing = Running::with_events(
+            WebConfig::default(),
+            Some("workmux-sse-missing-broker-test".to_string()),
+        );
+        assert_eq!(status(&missing.get("/api/events")), "503");
+    }
+
+    #[test]
+    fn events_streams_subscribed_topics_and_heartbeats() {
+        let log_dir = TempDir::new().unwrap();
+        let instance_id = format!(
+            "workmux-sse-stream-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        );
+        let sock_path = crate::events::socket_path(&instance_id);
+        let _ = std::fs::remove_file(&sock_path);
+        let broker = crate::events::EventBroker::bind(
+            &sock_path,
+            log_dir.path(),
+            crate::events::DEFAULT_MAX_LOG_BYTES,
+        )
+        .unwrap();
+        let server = Running::with_events(
+            WebConfig {
+                sse_heartbeat_secs: Some(1),
+                ..WebConfig::default()
+            },
+            Some(instance_id),
+        );
+
+        let mut stream = open_sse(&server);
+        let head = read_until_contains(&mut stream, ": connected\n\n");
+        assert_eq!(status(&head), "200", "{head}");
+        assert!(
+            header_value(&head, "Content-Type").starts_with("text/event-stream"),
+            "{head}"
+        );
+
+        broker.publish(crate::events::EventEnvelope::new(
+            crate::events::Topic::CostsRuns,
+            "run",
+            None,
+            serde_json::json!({"ignored": true}),
+        ));
+        broker.publish(crate::events::EventEnvelope::new(
+            crate::events::Topic::Foreman,
+            "decision",
+            None,
+            serde_json::json!({"state": "running"}),
+        ));
+        broker.publish(crate::events::EventEnvelope::new(
+            crate::events::Topic::AgentStatus,
+            "status-changed",
+            None,
+            serde_json::json!({"status": "working"}),
+        ));
+
+        let received = read_until_all(
+            &mut stream,
+            &[
+                "event: foreman\n",
+                "event: agent-status\n",
+                ": keepalive\n\n",
+            ],
+        );
+        assert!(received.contains("event: foreman\n"), "{received}");
+        assert!(received.contains("event: agent-status\n"), "{received}");
+        assert!(received.contains("data: {"), "{received}");
+        assert!(!received.contains("event: costs-runs\n"), "{received}");
+        assert!(received.contains(": keepalive\n\n"), "{received}");
+
+        drop(stream);
+        drop(broker);
+    }
+
+    #[test]
+    fn events_enforces_bounded_concurrent_client_limit() {
+        let log_dir = TempDir::new().unwrap();
+        let instance_id = format!(
+            "workmux-sse-limit-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        );
+        let sock_path = crate::events::socket_path(&instance_id);
+        let _ = std::fs::remove_file(&sock_path);
+        let _broker = crate::events::EventBroker::bind(
+            &sock_path,
+            log_dir.path(),
+            crate::events::DEFAULT_MAX_LOG_BYTES,
+        )
+        .unwrap();
+        let server = Running::with_events(
+            WebConfig {
+                sse_max_clients: Some(2),
+                sse_heartbeat_secs: Some(1),
+                ..WebConfig::default()
+            },
+            Some(instance_id),
+        );
+
+        let mut first = open_sse(&server);
+        assert_eq!(
+            status(&read_until_contains(&mut first, ": connected\n\n")),
+            "200"
+        );
+        let mut second = open_sse(&server);
+        assert_eq!(
+            status(&read_until_contains(&mut second, ": connected\n\n")),
+            "200"
+        );
+        assert_eq!(status(&server.get("/api/events")), "503");
+
+        drop(first);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let reopened = (0..64).find_map(|_| {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            let mut candidate = open_sse(&server);
+            let head = read_until_contains(&mut candidate, "\r\n\r\n");
+            if status(&head) == "200" {
+                return Some(candidate);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            None
+        });
+        assert!(reopened.is_some(), "slot was not released after disconnect");
+
+        drop(reopened);
+        drop(second);
     }
 }

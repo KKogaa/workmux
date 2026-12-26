@@ -11,9 +11,6 @@ pub enum Prompt {
 }
 
 impl Prompt {
-    /// Read the prompt content as a string.
-    /// For Inline prompts, returns the string directly.
-    /// For FromFile prompts, reads the file content.
     pub fn read_content(&self) -> Result<String> {
         match self {
             Prompt::Inline(s) => Ok(s.clone()),
@@ -35,17 +32,13 @@ pub struct PromptDocument {
     pub meta: PromptMetadata,
 }
 
-/// Split frontmatter from markdown content.
-/// Returns (Some(frontmatter_yaml), body) if frontmatter exists, or (None, content) if not.
 fn split_frontmatter(content: &str) -> (Option<String>, &str) {
     let lines: Vec<&str> = content.lines().collect();
 
-    // Check if content starts with "---"
     if lines.is_empty() || lines[0].trim() != "---" {
         return (None, content);
     }
 
-    // Find the closing "---" or "..."
     let closing_idx = lines.iter().skip(1).position(|line| {
         let trimmed = line.trim();
         trimmed == "---" || trimmed == "..."
@@ -53,10 +46,8 @@ fn split_frontmatter(content: &str) -> (Option<String>, &str) {
 
     match closing_idx {
         Some(idx) => {
-            // closing_idx is relative to skip(1), so actual index is idx + 1
             let actual_idx = idx + 1;
             let frontmatter = lines[1..actual_idx].join("\n");
-            // Body starts after the closing fence
             let body_start = lines
                 .iter()
                 .take(actual_idx + 1)
@@ -65,16 +56,11 @@ fn split_frontmatter(content: &str) -> (Option<String>, &str) {
             let body = &content[body_start.min(content.len())..];
             (Some(frontmatter), body)
         }
-        None => {
-            // No closing fence found, treat entire content as body
-            (None, content)
-        }
+        None => (None, content),
     }
 }
 
-/// Parse a prompt document, extracting frontmatter metadata and body.
 pub fn parse_prompt_document(prompt: &Prompt) -> Result<PromptDocument> {
-    // Store the file content to avoid dangling reference
     let content_storage: String;
     let content = match prompt {
         Prompt::Inline(text) => text.as_str(),
@@ -99,8 +85,6 @@ pub fn parse_prompt_document(prompt: &Prompt) -> Result<PromptDocument> {
     })
 }
 
-/// Convert frontmatter foreach (BTreeMap<String, Vec<String>>) to matrix rows.
-/// Validates that all value lists have equal length (zip constraint).
 pub fn foreach_from_frontmatter(
     foreach_map: &BTreeMap<String, Vec<String>>,
 ) -> Result<Vec<BTreeMap<String, String>>> {
@@ -110,7 +94,6 @@ pub fn foreach_from_frontmatter(
         ));
     }
 
-    // Get the first list length as reference
     let expected_len = foreach_map.values().next().unwrap().len();
 
     if expected_len == 0 {
@@ -119,7 +102,6 @@ pub fn foreach_from_frontmatter(
         ));
     }
 
-    // Validate all lists have the same length
     for (key, values) in foreach_map.iter() {
         if values.len() != expected_len {
             return Err(anyhow::anyhow!(
@@ -131,7 +113,6 @@ pub fn foreach_from_frontmatter(
         }
     }
 
-    // Zip values by index to create row dictionaries
     let mut rows = Vec::with_capacity(expected_len);
     for idx in 0..expected_len {
         let mut row = BTreeMap::new();

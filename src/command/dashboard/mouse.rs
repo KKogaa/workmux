@@ -11,10 +11,11 @@ use super::app::{
 };
 use super::layout::{
     AgentFooterHint, FOOTER_HELP_WIDTH, REMOTE_TIP_GUIDE_COLUMNS, REMOTE_TIP_HIDE_COLUMNS,
-    RemoteTipFooter, TABLE_HEADER_HEIGHT, agent_footer_command_count, agent_footer_hints,
-    dashboard_content_areas, dashboard_outer_areas, remote_tip_footer, split_foreman_row,
+    RemoteTipFooter, RowLines, TABLE_HEADER_HEIGHT, agent_footer_command_count, agent_footer_hints,
+    agent_row_height, dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
+    split_foreman_row,
 };
-use super::ui::foreman_lines;
+use super::ui::foreman_stack_height;
 use crate::config::DashboardLayout;
 
 const SCROLL_LINES: usize = 3;
@@ -468,15 +469,14 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
             layout: app.config.dashboard.layout.unwrap_or_default(),
             offset,
             count,
-            foreman_lines: app.foreman_row.as_ref().map_or(0, |row| {
-                let width = dashboard_outer_areas(area)[1].width;
-                foreman_lines(row, &app.palette, width).len() as u16
-            }),
+            heading_rows: app.layout.heading_rows(),
+            foreman_lines: foreman_stack_height(app, dashboard_outer_areas(area)[1]),
+            foreman_multi: !app.is_single_default_foreman_view(),
+            foreman_visible_count: app.visible_foreman_entries().len(),
         },
         (column, row),
     );
     match target {
-        // Agent rows are offset by the group headings between them.
         MouseTarget::Row(display) if app.active_tab == DashboardTab::Agents => app
             .layout
             .agent_at(display, app.total_agent_rows())
@@ -496,7 +496,10 @@ struct SurfaceLayout {
     layout: DashboardLayout,
     offset: usize,
     count: usize,
+    heading_rows: Vec<usize>,
     foreman_lines: u16,
+    foreman_multi: bool,
+    foreman_visible_count: usize,
 }
 
 fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> MouseTarget {
@@ -541,6 +544,14 @@ fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> Mo
     };
     let (foreman_area, content) = split_foreman_row(outer[1], lines);
     if lines > 0 && contains(foreman_area, column, row) {
+        if surface.foreman_multi {
+            let idx = usize::from(row - foreman_area.y);
+            let capped = surface.foreman_visible_count > usize::from(lines);
+            if capped && idx + 1 >= usize::from(lines) {
+                return MouseTarget::Action(Action::OpenForeman);
+            }
+            return MouseTarget::Action(Action::OpenForemanRepo(idx));
+        }
         return MouseTarget::Action(Action::OpenForeman);
     }
     let (table_area, preview_area) = dashboard_content_areas(
@@ -558,8 +569,16 @@ fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> Mo
             };
         let body_y = table_area.y.saturating_add(body_offset);
         if row >= body_y {
-            let index = surface.offset + usize::from(row - body_y);
-            if index < surface.count {
+            let lines = RowLines {
+                offset: surface.offset,
+                row_height: if surface.active_tab == DashboardTab::Agents {
+                    agent_row_height(table_area.width)
+                } else {
+                    1
+                },
+                headings: &surface.heading_rows,
+            };
+            if let Some(index) = lines.row_at(usize::from(row - body_y), surface.count) {
                 return MouseTarget::Row(index);
             }
         }
@@ -627,8 +646,6 @@ fn dashboard_footer_target(app: &App, column: u16) -> MouseTarget {
     }
 }
 
-/// Whether the agents footer is in the state that draws the remote servers
-/// tip, if it has room for it.
 fn remote_tip_may_show(app: &App) -> bool {
     app.show_remote_tip
         && app.active_tab == DashboardTab::Agents
@@ -638,8 +655,6 @@ fn remote_tip_may_show(app: &App) -> bool {
         && app.status_message.is_none()
 }
 
-/// The agents footer layout with the remote servers tip, while it is on
-/// screen.
 pub(super) fn visible_remote_tip_footer(app: &App) -> Option<RemoteTipFooter> {
     if !remote_tip_may_show(app) {
         return None;
@@ -649,8 +664,6 @@ pub(super) fn visible_remote_tip_footer(app: &App) -> Option<RemoteTipFooter> {
     remote_tip_footer(footer, &item_widths(&agent_footer_items(app)), commands)
 }
 
-/// Hit-test an agents footer that shows the remote servers tip when it fits,
-/// in place of the hints it displaces.
 fn agent_footer_target_with_tip(
     footer: Rect,
     items: Vec<FooterItem>,
@@ -724,11 +737,8 @@ fn agent_footer_items_from(hints: Vec<AgentFooterHint>) -> Vec<FooterItem> {
 }
 
 fn worktree_footer_items(app: &App) -> Vec<FooterItem> {
-    let codemaxxing = if app.selection_codemaxxing() {
-        "on"
-    } else {
-        "off"
-    };
+    let (codemaxxing, on) = app.selected_codemaxxing_switch();
+    let state = if on { "on" } else { "off" };
     let mut items = vec![
         FooterItem::action("a Add", Action::AddWorktree),
         FooterItem::action("r Remove", Action::RemoveSelectedWorktree),
@@ -736,7 +746,7 @@ fn worktree_footer_items(app: &App) -> Vec<FooterItem> {
         FooterItem::action("c Close", Action::CloseSelectedWorktreeWindow),
         FooterItem::action("o PR", Action::OpenPr),
         FooterItem::action(
-            format!("C Codemaxxing ({codemaxxing})"),
+            format!("C {codemaxxing} ({state})"),
             Action::ToggleCodemaxxing,
         ),
         web_footer_item(app.web_running),
@@ -1012,7 +1022,10 @@ mod tests {
             layout: DashboardLayout::Stacked,
             offset: 0,
             count: 20,
+            heading_rows: Vec::new(),
             foreman_lines: 0,
+            foreman_multi: false,
+            foreman_visible_count: 0,
         };
         assert_eq!(
             dashboard_surface_target(&surface, (3, 0)),
@@ -1045,7 +1058,10 @@ mod tests {
             layout: DashboardLayout::Stacked,
             offset: 0,
             count: 5,
+            heading_rows: Vec::new(),
             foreman_lines: 2,
+            foreman_multi: false,
+            foreman_visible_count: 1,
         };
         let first_row = dashboard_outer_areas(surface.area)[1].y + TABLE_HEADER_HEIGHT;
 
@@ -1067,6 +1083,39 @@ mod tests {
     }
 
     #[test]
+    fn clicking_multi_repo_foreman_rows_targets_each_repo_and_overflow() {
+        let surface = SurfaceLayout {
+            area: Rect::new(0, 0, 80, 24),
+            active_tab: DashboardTab::Agents,
+            has_worktrees_tab: false,
+            has_usage_tab: false,
+            has_costs_tab: false,
+            supports_preview: true,
+            preview_size: 40,
+            layout: DashboardLayout::Stacked,
+            offset: 0,
+            count: 5,
+            heading_rows: Vec::new(),
+            foreman_lines: 4,
+            foreman_multi: true,
+            foreman_visible_count: 6,
+        };
+        let foreman_y = dashboard_outer_areas(surface.area)[1].y;
+        assert_eq!(
+            dashboard_surface_target(&surface, (3, foreman_y)),
+            MouseTarget::Action(Action::OpenForemanRepo(0))
+        );
+        assert_eq!(
+            dashboard_surface_target(&surface, (3, foreman_y + 2)),
+            MouseTarget::Action(Action::OpenForemanRepo(2))
+        );
+        assert_eq!(
+            dashboard_surface_target(&surface, (3, foreman_y + 3)),
+            MouseTarget::Action(Action::OpenForeman)
+        );
+    }
+
+    #[test]
     fn dashboard_tabs_and_visible_rows_are_hit_tested() {
         let surface = SurfaceLayout {
             area: Rect::new(0, 0, 100, 24),
@@ -1079,7 +1128,10 @@ mod tests {
             layout: DashboardLayout::Stacked,
             offset: 7,
             count: 20,
+            heading_rows: Vec::new(),
             foreman_lines: 0,
+            foreman_multi: false,
+            foreman_visible_count: 0,
         };
 
         assert_eq!(
@@ -1102,6 +1154,7 @@ mod tests {
         let with_usage = SurfaceLayout {
             has_worktrees_tab: true,
             has_usage_tab: true,
+            heading_rows: Vec::new(),
             ..surface
         };
         assert_eq!(
@@ -1118,6 +1171,7 @@ mod tests {
         );
         let with_costs = SurfaceLayout {
             has_costs_tab: true,
+            heading_rows: Vec::new(),
             ..surface
         };
         assert_eq!(
@@ -1128,6 +1182,7 @@ mod tests {
             has_worktrees_tab: true,
             has_usage_tab: true,
             has_costs_tab: true,
+            heading_rows: Vec::new(),
             ..surface
         };
         assert_eq!(
@@ -1142,6 +1197,7 @@ mod tests {
         let on_costs = SurfaceLayout {
             active_tab: DashboardTab::Costs,
             has_costs_tab: true,
+            heading_rows: Vec::new(),
             ..surface
         };
         assert_eq!(
@@ -1176,7 +1232,10 @@ mod tests {
             layout: DashboardLayout::Stacked,
             offset: 0,
             count: 10,
+            heading_rows: Vec::new(),
             foreman_lines: 0,
+            foreman_multi: false,
+            foreman_visible_count: 0,
         };
 
         assert_eq!(
@@ -1198,7 +1257,10 @@ mod tests {
             layout: DashboardLayout::SideBySide,
             offset: 7,
             count: 30,
+            heading_rows: Vec::new(),
             foreman_lines: 0,
+            foreman_multi: false,
+            foreman_visible_count: 0,
         };
         assert_eq!(
             dashboard_surface_target(&surface, (20, 3)),
@@ -1210,10 +1272,11 @@ mod tests {
         );
         assert_eq!(
             dashboard_surface_target(&surface, (70, 20)),
-            MouseTarget::Row(24)
+            MouseTarget::Row(15)
         );
         let no_preview = SurfaceLayout {
             supports_preview: false,
+            heading_rows: Vec::new(),
             ..surface
         };
         assert_eq!(
@@ -1255,14 +1318,13 @@ mod tests {
 
     use crate::command::dashboard::layout::REMOTE_TIP_WIDTH;
 
-    /// The agents footer hints as the dashboard lists them with no filter.
     fn agent_items() -> Vec<FooterItem> {
         vec![
             FooterItem::action("i Input", Action::EnterInputMode),
             FooterItem::action("d Diff", Action::LoadWipDiff),
             FooterItem::action("o PR", Action::OpenPr),
             FooterItem::action("n Orchestrator", Action::LaunchOrchestrator),
-            FooterItem::action("C Codemaxxing (off)", Action::ToggleCodemaxxing),
+            FooterItem::action("C Project codemaxxing (off)", Action::ToggleCodemaxxing),
             FooterItem::action("W Web (off)", Action::ToggleWebPanel),
             FooterItem::action("X Kill", Action::KillSelected),
             FooterItem::action("Tab Worktrees", Action::SwitchTab),
@@ -1299,14 +1361,11 @@ mod tests {
 
     #[test]
     fn hints_beside_the_tip_follow_the_compact_footer() {
-        // At 80 columns only `Tab Worktrees │ q Quit` stay beside the tip,
-        // so they move left into the space of the dropped hints.
         assert_eq!(tip_target(80, 2), MouseTarget::Action(Action::SwitchTab));
         assert_eq!(
             tip_target(80, 2 + 13 + 3),
             MouseTarget::Action(Action::Quit)
         );
-        // At 120 columns Codemaxxing, Web and Kill give way; Tab follows Orchestrator.
         let tab = 2 + 7 + 3 + 6 + 3 + 4 + 3 + 14 + 3;
         assert_eq!(tip_target(120, tab), MouseTarget::Action(Action::SwitchTab));
     }
@@ -1314,7 +1373,6 @@ mod tests {
     #[test]
     fn clicking_codemaxxing_footer_item_dispatches_toggle() {
         let items = agent_items();
-        // Leading 2 spaces + 4 items before Codemaxxing, each separated by ` │ ` (3 cols).
         let codemaxxing_start = 2 + 7 + 3 + 6 + 3 + 4 + 3 + 14 + 3;
         assert_eq!(
             footer_target_at(2, codemaxxing_start, &items),
@@ -1323,7 +1381,7 @@ mod tests {
         assert_eq!(
             footer_target_at(
                 2,
-                codemaxxing_start + "C Codemaxxing (off)".len() as u16 - 1,
+                codemaxxing_start + "C Project codemaxxing (off)".len() as u16 - 1,
                 &items
             ),
             MouseTarget::Action(Action::ToggleCodemaxxing)
@@ -1335,7 +1393,7 @@ mod tests {
             FooterItem::action("R Sweep", Action::StartSweep),
             FooterItem::action("c Close", Action::CloseSelectedWorktreeWindow),
             FooterItem::action("o PR", Action::OpenPr),
-            FooterItem::action("C Codemaxxing (on)", Action::ToggleCodemaxxing),
+            FooterItem::action("C Project codemaxxing (on)", Action::ToggleCodemaxxing),
             FooterItem::action("p Project", Action::ShowProjectPicker),
             FooterItem::action("Tab Agents", Action::SwitchTab),
             FooterItem::action("q Quit", Action::Quit),
@@ -1461,7 +1519,7 @@ mod tests {
                     ("d Diff", Action::LoadWipDiff),
                     ("o PR", Action::OpenPr),
                     ("n Orchestrator", Action::LaunchOrchestrator),
-                    ("C Codemaxxing (off)", Action::ToggleCodemaxxing),
+                    ("C Project codemaxxing (off)", Action::ToggleCodemaxxing),
                     ("W Web (off)", Action::ToggleWebPanel),
                     ("X Kill", Action::KillSelected),
                     ("Tab Worktrees", Action::SwitchTab),
@@ -1477,7 +1535,7 @@ mod tests {
                     ("d Diff", Action::LoadWipDiff),
                     ("o PR", Action::OpenPr),
                     ("n Orchestrator", Action::LaunchOrchestrator),
-                    ("C Codemaxxing (off)", Action::ToggleCodemaxxing),
+                    ("C Project codemaxxing (off)", Action::ToggleCodemaxxing),
                     ("W Web (off)", Action::ToggleWebPanel),
                     ("X Kill", Action::KillSelected),
                     ("Tab Worktrees", Action::SwitchTab),
@@ -1493,7 +1551,7 @@ mod tests {
                     ("d Diff", Action::LoadWipDiff),
                     ("o PR", Action::OpenPr),
                     ("n Orchestrator", Action::LaunchOrchestrator),
-                    ("C Codemaxxing (off)", Action::ToggleCodemaxxing),
+                    ("C Project codemaxxing (off)", Action::ToggleCodemaxxing),
                     ("W Web (off)", Action::ToggleWebPanel),
                     ("X Kill", Action::KillSelected),
                     ("Tab Worktrees", Action::SwitchTab),
@@ -1506,7 +1564,7 @@ mod tests {
             let hints = agent_footer_hints_for(AgentFooterState {
                 can_approve,
                 can_merge,
-                codemaxxing: false,
+                codemaxxing: ("Project codemaxxing", false),
                 web_running: false,
                 foreman: false,
                 filter_text: "",
@@ -1550,7 +1608,7 @@ mod tests {
         let items = agent_footer_items_from(agent_footer_hints_for(AgentFooterState {
             can_approve: true,
             can_merge: true,
-            codemaxxing: false,
+            codemaxxing: ("Project codemaxxing", false),
             web_running: false,
             foreman: false,
             filter_text: "",
@@ -1584,7 +1642,7 @@ mod tests {
         let items = agent_footer_items_from(agent_footer_hints_for(AgentFooterState {
             can_approve: false,
             can_merge: false,
-            codemaxxing: false,
+            codemaxxing: ("Project codemaxxing", false),
             web_running: false,
             foreman: false,
             filter_text: "",

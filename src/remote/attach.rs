@@ -1,14 +1,3 @@
-//! `workmux remote attach <name> <ex-id> --pane <i>`: relay one remote
-//! session into the local pane this runs in.
-//!
-//! Each connection is a dedicated ssh on a fresh PTY running `node attach`.
-//! Keystrokes are forwarded only while a connection is live and has shown
-//! output; anything typed in between is dropped, never replayed late. When
-//! the connection is lost, the relay draws a status line on the bottom row
-//! and reconnects with backoff. A session that ended closes the pane.
-//! After the machine sleeps, the relay reconnects at once instead of waiting
-//! for ssh to notice that the old connection died.
-
 use std::fs::File;
 use std::io::{IsTerminal, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -38,38 +27,23 @@ use crate::multiplexer::{Multiplexer, RemoteRef};
 use crate::state::{PromptUpdate, RemoteUpdate};
 
 const FIRST_RETRY: Duration = Duration::from_secs(1);
-/// How often the relay looks at the remote's observation.
 const MIRROR_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_RETRY: Duration = Duration::from_secs(30);
-/// An attachment or stream that lasted this long resets the backoff.
 pub(super) const STABLE: Duration = Duration::from_secs(30);
-/// A wall-clock gap this long between two turns of the relay loop, which
-/// turns at least every [`MIRROR_INTERVAL`], means the machine slept or the
-/// process was suspended. The monotonic clock stops during sleep, so the
-/// wall clock is what shows it.
 const WAKE_GAP: Duration = Duration::from_secs(10);
 
-/// Undo terminal input modes the remote tmux enabled: mouse reporting,
-/// bracketed paste and focus events, and show the cursor.
 const RESET_MODES: &str =
     "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1015l\x1b[?2004l\x1b[?1004l\x1b[?25h";
 
-/// How a connection ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ending {
-    /// The remote session is gone: its program exited.
     SessionGone,
-    /// The remote client was detached; the session still runs.
     Detached,
-    /// ssh could not authenticate or verify the host.
     AuthFailed(String),
-    /// The connection failed or dropped.
     TransportLost(String),
-    /// `node attach` itself failed.
     RemoteError(String),
 }
 
-/// Map a finished connection to an [`Ending`].
 pub fn classify(status: Option<i32>, stderr: &[u8], ssh_failure: Option<SshFailure>) -> Ending {
     if let Some(SshFailure { kind, message }) = ssh_failure {
         return match kind {
@@ -93,13 +67,10 @@ pub fn classify(status: Option<i32>, stderr: &[u8], ssh_failure: Option<SshFailu
     }
 }
 
-/// Whether the wall clock moved far enough between two loop turns to mean
-/// the relay was asleep. A clock set backwards is not a wake.
 fn woke(last: SystemTime, now: SystemTime) -> bool {
     now.duration_since(last).is_ok_and(|gap| gap >= WAKE_GAP)
 }
 
-/// Seconds to wait before retry number `attempt` (0-based).
 pub fn backoff(attempt: u32) -> Duration {
     FIRST_RETRY
         .checked_mul(1u32.checked_shl(attempt).unwrap_or(u32::MAX))
@@ -107,8 +78,6 @@ pub fn backoff(attempt: u32) -> Duration {
         .min(MAX_RETRY)
 }
 
-/// The bottom status line while not attached: state and keys first, so a
-/// narrow pane still shows them, then the detail.
 pub fn status_text(name: &str, ending: &Ending, retry_in: Option<Duration>) -> String {
     let (state, detail) = match ending {
         Ending::SessionGone => ("session ended", None),
@@ -150,9 +119,6 @@ pub fn run(config: &Config, name: &str, ex_id: &str, pane: usize) -> Result<()> 
     relay.run().map(|_| ())
 }
 
-/// Relay session `slot` of `ex_id` on `node` into this terminal, which must
-/// be one, until the session ends ([`Left::SessionEnded`]) or the user
-/// leaves the relay.
 pub fn relay_session(
     node: Node,
     ex_id: &str,
@@ -165,32 +131,20 @@ pub fn relay_session(
     relay.run()
 }
 
-/// Why a relay stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Left {
-    /// The remote session ended.
     SessionEnded,
-    /// The user closed the relay, or its terminal went away; the session
-    /// may still run.
     Relay,
 }
 
-/// What a relay does about the observation of its remote pane.
 #[derive(Debug, PartialEq)]
 enum Mirror {
-    /// Disconnected, not observed yet, or unchanged.
     Nothing,
-    /// The node's status changed: show it.
     Status(ObservedAgent),
-    /// Only the title, kind or prompt changed; the icon stays as it is, so
-    /// a focus acknowledgement survives.
     Metadata(ObservedAgent),
-    /// No agent runs in the pane any more.
     Clear,
 }
 
-/// Compare the observed pane with what was last mirrored (`None` before
-/// the first observation).
 fn mirror_step(shown: Option<&Option<ObservedAgent>>, observed: Option<&ObservedPane>) -> Mirror {
     let Some(observed) = observed else {
         return Mirror::Nothing;
@@ -211,9 +165,6 @@ fn mirror_step(shown: Option<&Option<ObservedAgent>>, observed: Option<&Observed
     }
 }
 
-/// Register local pane `pane_id` as relaying pane `pane` of execution
-/// `ex_id` of `record`, with no status. Views and `workmux shell` find the
-/// workspace of a window through these registrations.
 pub(super) fn register(
     mux: &dyn Multiplexer,
     pane_id: &str,
@@ -240,9 +191,6 @@ pub(super) fn register(
     );
 }
 
-/// Shows the remote agent's state on the local pane the relay runs in,
-/// through the same path as local status hooks. It converges on the
-/// latest observation instead of replaying transitions.
 struct StatusMirror {
     config: Config,
     mux: Arc<dyn Multiplexer>,
@@ -254,8 +202,6 @@ struct StatusMirror {
 }
 
 impl StatusMirror {
-    /// Register the local pane as relaying the remote pane, with no status,
-    /// and start observing the remote. `None` outside a multiplexer pane.
     fn start(config: &Config, record: &WorkspaceRecord, ex_id: &str, pane: usize) -> Option<Self> {
         let mux = crate::multiplexer::create_backend(crate::multiplexer::detect_backend());
         let pane_id = mux.current_pane_id()?;
@@ -296,7 +242,6 @@ impl StatusMirror {
         }
     }
 
-    /// Mirror the current observation, at most once a second.
     fn tick(&mut self) {
         if self
             .checked
@@ -393,13 +338,9 @@ enum State {
     },
 }
 
-/// Where keystrokes go.
 enum Input {
-    /// To the event loop, which only looks for `r` and `q`.
     Dropped,
-    /// Connection `generation` has not shown output yet; still dropped.
     Pending(u64),
-    /// To the live connection.
     Forwarded(Arc<File>),
 }
 
@@ -412,7 +353,6 @@ struct Connection {
 struct Relay {
     node: Node,
     ex_id: String,
-    /// The session's slot: a pane index or a shell.
     slot: String,
     events: Sender<Event>,
     receiver: Receiver<Event>,
@@ -420,10 +360,7 @@ struct Relay {
     generation: u64,
     attempt: u32,
     status: Option<StatusMirror>,
-    /// The row of the last painted status line, cleared when a resize
-    /// moves the bottom row away from it.
     painted_row: Option<u16>,
-    /// Termination caught while a shell's open RPC was in flight.
     canceled: Option<Arc<AtomicBool>>,
 }
 
@@ -468,10 +405,6 @@ impl Relay {
                 Err(RecvTimeoutError::Disconnected) => return Ok(Left::Relay),
             };
             let now = SystemTime::now();
-            // A connection that slept with the machine usually died with its
-            // network, but ssh only notices after its keepalives time out.
-            // Attaching again repaints the current screen right away. States
-            // waiting on the user, such as detached, stay as they are.
             let retrying = match &state {
                 State::Waiting { retry_at, .. } => retry_at.is_some(),
                 State::Connecting | State::Attached { .. } => true,
@@ -499,7 +432,6 @@ impl Relay {
                 }
                 Some(Event::Output(generation)) if generation == self.generation => {
                     if matches!(state, State::Connecting) {
-                        // The remote client repaints the whole screen.
                         self.painted_row = None;
                         state = State::Attached {
                             since: Instant::now(),
@@ -600,15 +532,10 @@ impl Relay {
         ));
     }
 
-    /// Start a connection on a fresh PTY sized like this terminal.
     fn connect(&mut self) -> Result<Connection> {
         self.generation += 1;
         tracing::info!(ex_id = %self.ex_id, slot = %self.slot, attempt = self.attempt, "remote attach connecting");
         let generation = self.generation;
-        // The remote tmux client restores this cursor when it leaves and
-        // prints its exit message there. Left wherever the last one ended,
-        // the messages creep down until they scroll the screen, carrying
-        // painted status lines up with them.
         write_out("\x1b[r\x1b[H");
         let size = window_size(libc::STDOUT_FILENO);
         let (master, slave) = open_pty(&size)?;
@@ -667,8 +594,6 @@ impl Relay {
         })
     }
 
-    /// Forward keystrokes while attached; otherwise hand them to the event
-    /// loop, which only looks for `r` and `q`.
     fn read_input(&self) {
         let events = self.events.clone();
         let target = self.input.clone();
@@ -737,7 +662,6 @@ fn write_out(text: &str) {
     let _ = stdout.flush();
 }
 
-/// Copy connection `generation`'s output to the terminal.
 fn copy_output(
     mut reader: impl Read,
     mut out: impl Write,
@@ -752,8 +676,6 @@ fn copy_output(
         match reader.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                // Forward keystrokes before the screen shows, so whatever is
-                // typed after seeing it gets through.
                 if !announced {
                     let mut input = input.lock().unwrap();
                     if matches!(*input, Input::Pending(pending) if pending == generation) {
@@ -773,7 +695,6 @@ fn copy_output(
     }
 }
 
-/// Drop keystrokes the terminal has queued but nobody read yet.
 fn flush_input() {
     // SAFETY: tcflush on our own stdin.
     unsafe {
@@ -799,7 +720,6 @@ fn set_window_size(fd: RawFd, size: &libc::winsize) {
     }
 }
 
-/// A new PTY pair; the master is close-on-exec so ssh only gets the slave.
 fn open_pty(size: &libc::winsize) -> Result<(OwnedFd, OwnedFd)> {
     // SAFETY: standard posix_openpt sequence; every descriptor is owned.
     unsafe {
@@ -827,7 +747,6 @@ fn open_pty(size: &libc::winsize) -> Result<(OwnedFd, OwnedFd)> {
     }
 }
 
-/// Raw mode on the terminal for the guard's lifetime.
 struct RawMode;
 
 impl RawMode {
@@ -921,24 +840,19 @@ mod tests {
     fn mirror_applies_changes_once() {
         use crate::multiplexer::AgentStatus::{Done, Working};
         let working = agent(Working, 10, "a");
-        // Not observed: nothing to mirror.
         assert_eq!(mirror_step(None, None), Mirror::Nothing);
-        // First observation shows the agent.
         let pane = observed(Some(working.clone()));
         assert_eq!(
             mirror_step(None, Some(&pane)),
             Mirror::Status(working.clone())
         );
-        // Unchanged: an acknowledged icon is not re-armed.
         let shown = Some(working.clone());
         assert_eq!(mirror_step(Some(&shown), Some(&pane)), Mirror::Nothing);
-        // Title only.
         let retitled = agent(Working, 10, "b");
         assert_eq!(
             mirror_step(Some(&shown), Some(&observed(Some(retitled.clone())))),
             Mirror::Metadata(retitled)
         );
-        // New transition, including the same status again later.
         let done = agent(Done, 20, "a");
         assert_eq!(
             mirror_step(Some(&shown), Some(&observed(Some(done.clone())))),
@@ -949,7 +863,6 @@ mod tests {
             mirror_step(Some(&shown), Some(&observed(Some(again.clone())))),
             Mirror::Status(again)
         );
-        // The agent exited, once.
         assert_eq!(
             mirror_step(Some(&shown), Some(&observed(None))),
             Mirror::Clear
@@ -993,8 +906,6 @@ mod tests {
         assert_eq!(text, " box: detached · r reconnect · q close ");
     }
 
-    /// A terminal that notes, at each write, whether keystrokes go to the
-    /// connection.
     struct Terminal<'a> {
         input: &'a Mutex<Input>,
         forwarded: Vec<bool>,
@@ -1032,8 +943,6 @@ mod tests {
 
     #[test]
     fn a_replaced_connection_never_takes_the_keys() {
-        // Waking from sleep connects again without joining the old output
-        // thread, so its first output can arrive after the new connect.
         let input = Mutex::new(Input::Pending(2));
         let (events, _received) = mpsc::channel();
         copy_output(&b"old"[..], Vec::new(), &input, master(), 1, &events);
@@ -1055,7 +964,6 @@ mod tests {
 
     #[test]
     fn each_screen_write_is_flushed() {
-        // Like stdout, this holds output back until a newline or a flush.
         let mut terminal = std::io::LineWriter::new(Vec::new());
         let input = Mutex::new(Input::Pending(1));
         let (events, _received) = mpsc::channel();

@@ -1,8 +1,3 @@
-//! Filesystem-based state storage for workmux agents.
-//!
-//! This module provides persistent state storage that works across all
-//! terminal multiplexer backends (tmux, WezTerm, Zellij).
-
 pub mod run;
 pub mod sent;
 pub mod store;
@@ -23,57 +18,31 @@ pub use types::{
     AgentState, GlobalSettings, LastDoneCycleState, OrchestratorStateMeta, PaneKey, RuntimeState,
 };
 
-/// How a state write changes the agent's latest user prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptUpdate {
-    /// Preserve the stored prompt.
     Keep,
-    /// Replace the stored prompt.
     Set(String),
-    /// Remove the stored prompt.
     Clear,
 }
 
-/// What a local attach pane's state takes from its remote agent.
 #[derive(Debug, Clone)]
 pub struct RemoteUpdate {
     pub at: RemoteRef,
-    /// Display path of the remote workspace.
     pub workdir: std::path::PathBuf,
-    /// The node's status timestamp, on the laptop clock.
     pub status_ts: Option<u64>,
     pub title: Option<String>,
     pub agent_kind: Option<String>,
     pub detail: Option<String>,
 }
 
-/// A status change committed to the state store by one write.
-///
-/// Produced only when an explicit status differs from the status stored for
-/// the same agent incarnation, or is the first status that incarnation
-/// reports. Concurrent identical reports therefore yield one transition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusTransition {
     pub pane_key: PaneKey,
-    /// Status stored for the same agent incarnation before the write.
     pub previous: Option<AgentStatus>,
     pub status: AgentStatus,
-    /// Token stored with the new status; see [`AgentState::status_token`].
     pub token: String,
 }
 
-/// Persist an agent state update to the StateStore.
-///
-/// For tmux, merges state from the same pane process and server lifecycle so
-/// partial updates don't wipe other fields. Other backends merge by pane key:
-/// - If `status` is Some, updates the agent's status. If None, preserves existing.
-/// - If `title_override` is Some, uses it. If None, preserves existing stored title,
-///   falling back to the live pane title.
-/// - If `agent_session_id` is Some, uses it. If None, preserves the existing binding.
-/// - `prompt` keeps, replaces or removes the stored prompt.
-///
-/// Logs warnings on failure without propagating errors (best-effort persistence).
-/// Returns the status transition the write committed, if any.
 pub fn persist_agent_update(
     mux: &dyn Multiplexer,
     pane_id: &str,
@@ -102,8 +71,6 @@ pub fn persist_agent_update(
     )
 }
 
-/// Persist the state of a local pane relaying a remote agent. `status`
-/// `None` keeps the stored status, as for [`persist_agent_update`].
 pub fn persist_remote_update(
     mux: &dyn Multiplexer,
     pane_id: &str,
@@ -124,7 +91,6 @@ pub fn persist_remote_update(
     );
 }
 
-/// Register a local pane relaying a remote workspace pane, with no status.
 pub fn persist_remote_registration(mux: &dyn Multiplexer, pane_id: &str, update: RemoteUpdate) {
     persist_agent_snapshot(
         mux,
@@ -139,11 +105,6 @@ pub fn persist_remote_registration(mux: &dyn Multiplexer, pane_id: &str, update:
     );
 }
 
-/// Register a live agent pane without assigning it an activity status.
-///
-/// Registration snapshots only live pane data, preventing state from an
-/// unrelated agent process in the same pane from leaking into this record. A
-/// hook-provided session ID binds later pane-less events to this registration.
 pub fn persist_agent_registration(
     mux: &dyn Multiplexer,
     pane_id: &str,
@@ -163,8 +124,6 @@ pub fn persist_agent_registration(
     );
 }
 
-/// Persist a just-launched orchestrator so it survives a crash that happens
-/// before its first status hook.
 pub fn persist_orchestrator_registration(mux: &dyn Multiplexer, pane_id: &str) {
     persist_agent_snapshot(
         mux,
@@ -179,17 +138,6 @@ pub fn persist_orchestrator_registration(mux: &dyn Multiplexer, pane_id: &str) {
     );
 }
 
-/// Clear an agent's persisted status without deleting its state record.
-///
-/// An explicit clear is not a status transition, so the pane identity and
-/// metadata (PID, command, title, agent session, kind) are preserved. Only the
-/// status fields are reset for the exact pane key, so other panes and other
-/// multiplexer instances keep their stored status.
-///
-/// `clear_prompt` also removes the stored prompt.
-///
-/// Logs warnings on failure without propagating errors (best-effort
-/// persistence).
 pub fn clear_agent_status(mux: &dyn Multiplexer, pane_id: &str, clear_prompt: bool) {
     let Ok(store) = StateStore::new() else {
         return;
@@ -225,11 +173,9 @@ fn persist_agent_snapshot(
         pane_id: pane_id.to_string(),
     };
     let result = (|| -> anyhow::Result<Option<StatusTransition>> {
-        // Persistence is best-effort: unrelated writers must not keep a hook
-        // retrying forever, and rejected snapshots must never be applied.
         const MAX_SNAPSHOT_ATTEMPTS: usize = 3;
         for _ in 0..MAX_SNAPSHOT_ATTEMPTS {
-            let generation = store.agent_generation()?;
+            let (expected_revision, expected_boot) = store.pane_revision(&pane_key)?;
             let snapshot = match mux.get_live_pane_snapshot(pane_id) {
                 Ok(Some(snapshot)) => snapshot,
                 Ok(None) => {
@@ -241,26 +187,29 @@ fn persist_agent_snapshot(
                     return Ok(None);
                 }
             };
-            // `None` from the store means another writer won the generation:
-            // retry. `Some(None)` is a committed write without a transition.
-            if let Some(transition) = store.with_agent_generation(generation, |store| {
-                Ok(persist_agent_snapshot_locked(
-                    store,
-                    pane_key.clone(),
-                    snapshot,
-                    status,
-                    title_override.clone(),
-                    agent_session_id.clone(),
-                    prompt.clone(),
-                    preserve_existing,
-                    remote.clone(),
-                    mux.pane_label(pane_id),
-                    mux.pane_parent(pane_id),
-                    mux.pane_codemaxxing(pane_id),
-                    mux.pane_orchestrator_meta(pane_id),
-                    waiting_reason.clone(),
-                ))
-            })? {
+            if let Some(transition) = store.with_pane_revision(
+                &pane_key,
+                expected_revision.as_ref(),
+                expected_boot.as_deref(),
+                |store| {
+                    Ok(persist_agent_snapshot_locked(
+                        store,
+                        pane_key.clone(),
+                        snapshot,
+                        status,
+                        title_override.clone(),
+                        agent_session_id.clone(),
+                        prompt.clone(),
+                        preserve_existing,
+                        remote.clone(),
+                        mux.pane_label(pane_id),
+                        mux.pane_parent(pane_id),
+                        mux.pane_codemaxxing(pane_id),
+                        mux.pane_orchestrator_meta(pane_id),
+                        waiting_reason.clone(),
+                    ))
+                },
+            )? {
                 return Ok(transition);
             }
         }
@@ -320,8 +269,6 @@ fn persist_agent_snapshot_locked(
         return None;
     }
 
-    // tmux pane PIDs and server lifecycles form a stable process identity.
-    // Other backends retain their established pane-key merge behavior.
     let existing = preserve_existing
         .then(|| {
             store.get_agent(&pane_key).ok().flatten().filter(|state| {
@@ -338,19 +285,16 @@ fn persist_agent_snapshot_locked(
         })
         .flatten();
 
-    // Resolve status: explicit update wins, otherwise preserve existing
     let final_status = status.or(existing.as_ref().and_then(|e| e.status));
 
     let previous_status = existing.as_ref().and_then(|state| state.status);
 
-    // A remote agent's transitions happened on the node, at its timestamp.
     let transition_ts = remote
         .as_ref()
         .and_then(|update| update.status_ts)
         .filter(|_| status.is_some())
         .unwrap_or(now);
 
-    // Preserve existing status_ts if status hasn't changed (avoids resetting timer)
     let status_ts = match final_status {
         None => None,
         Some(_) if remote.is_some() && status.is_some() => Some(transition_ts),
@@ -360,8 +304,6 @@ fn persist_agent_snapshot_locked(
         Some(_) => Some(now),
     };
 
-    // An explicit status opens a new transition when it changes the status
-    // of this incarnation or is the incarnation's first report.
     let transition = status.filter(|status| previous_status != Some(*status));
     let status_token = match transition {
         Some(_) => Some(new_status_token()),
@@ -381,7 +323,6 @@ fn persist_agent_snapshot_locked(
         transition_ts,
     );
 
-    // Capture existing agent_kind before `existing` is consumed below.
     let existing_agent_kind = existing.as_ref().and_then(|e| e.agent_kind.clone());
     let label = live_label.or_else(|| existing.as_ref().and_then(|e| e.label.clone()));
     let parent = live_parent.or_else(|| existing.as_ref().and_then(|e| e.parent.clone()));
@@ -409,29 +350,18 @@ fn persist_agent_snapshot_locked(
         )
     });
 
-    // Snapshot the live title for classification before the resolved
-    // `pane_title` consumes `live_info.title`.
     let live_title_for_classify = live_info.title.clone();
 
     let existing_remote = existing.as_ref().and_then(|state| state.remote.clone());
     let existing_workdir = existing.as_ref().map(|state| state.workdir.clone());
 
-    // Resolve title: explicit override wins, then existing stored title, then live
     let remote_title = remote.as_ref().and_then(|update| update.title.clone());
     let pane_title = title_override
         .or(remote_title)
         .or_else(|| existing.as_ref().and_then(|state| state.pane_title.clone()))
         .or(live_info.title);
 
-    // Classify the agent kind once and lock it in. The classifier sees the
-    // *live* title (not the merged `pane_title` above, which prefers the
-    // stored value): a stale stored title would otherwise re-confirm the
-    // previous identity even after the foreground command has changed.
-    // Reconcile clears entries when it observes a foreground command change.
-    // This path does not use the command as process identity because a status
-    // hook can temporarily become the pane's foreground command.
     let agent_kind = match &remote {
-        // The pane's foreground is the relay; the node knows the agent.
         Some(update) => update.agent_kind.clone().or(existing_agent_kind),
         None => merge_agent_kind(
             classify_agent_kind(
@@ -480,11 +410,33 @@ fn persist_agent_snapshot_locked(
         return None;
     }
     let committed = StatusTransition {
-        pane_key: state.pane_key,
+        pane_key: state.pane_key.clone(),
         previous: previous_status,
         status: transition?,
         token: state.status_token?,
     };
+    let instance_id = &state.pane_key.instance;
+    if let Ok(payload) = serde_json::to_value(crate::events::AgentStatusPayload {
+        pane_key: state.pane_key.clone(),
+        status: committed.status.name().to_string(),
+        previous: committed.previous.map(|s| s.name().to_string()),
+        token: committed.token.clone(),
+        workdir: state.workdir.to_string_lossy().into_owned(),
+        agent_kind: state.agent_kind.clone(),
+        label: state.label.clone(),
+        waiting_reason: state.waiting_reason.clone(),
+    }) {
+        crate::events::publish_best_effort(
+            instance_id,
+            store.base_path(),
+            crate::events::EventEnvelope::new(
+                crate::events::Topic::AgentStatus,
+                "status-changed",
+                state.boot_id.clone(),
+                payload,
+            ),
+        );
+    }
     if state.remote.is_none() {
         crate::costs::record_run_status_at_best_effort(
             store.base_path(),
@@ -493,20 +445,34 @@ fn persist_agent_snapshot_locked(
             state.agent_kind.as_deref().or(Some(&state.command)),
             state.label.as_deref(),
         );
-        crate::costs::record_status_event_at_best_effort(
+        if let Some(run_id) = crate::costs::record_status_event_at_best_effort(
             store.base_path(),
             &state.workdir,
             committed.previous,
             committed.status,
-        );
+        ) && let Ok(payload) = serde_json::to_value(crate::events::CostsRunsPayload {
+            run_id,
+            workdir: state.workdir.to_string_lossy().into_owned(),
+            from: committed.previous.map(|s| s.name().to_string()),
+            to: committed.status.name().to_string(),
+        }) {
+            crate::events::publish_best_effort(
+                instance_id,
+                store.base_path(),
+                crate::events::EventEnvelope::new(
+                    crate::events::Topic::CostsRuns,
+                    "status",
+                    state.boot_id.clone(),
+                    payload,
+                ),
+            );
+        }
     }
     Some(committed)
 }
 
 fn new_status_token() -> String {
     let mut bytes = [0u8; 16];
-    // A token only needs to differ from earlier ones for the same pane; the
-    // clock keeps it unique if the system RNG is unavailable.
     if getrandom::fill(&mut bytes).is_err() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -517,8 +483,6 @@ fn new_status_token() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// `existing` is already limited to the same agent process, so a kept prompt
-/// never crosses into a new agent in a reused pane.
 fn resolve_prompt(update: PromptUpdate, existing: Option<&AgentState>) -> Option<String> {
     match update {
         PromptUpdate::Keep => existing.and_then(|state| state.prompt.clone()),
@@ -544,13 +508,6 @@ fn resolve_activity_ts(
     }
 }
 
-/// Merge a freshly classified agent kind with the previously cached one.
-///
-/// Locks in the first definitive answer: once `existing` is `Some(_)`, that
-/// value is preserved. This guards against title drift (a non-agent process
-/// printing a substring like "Vibe" or "◇" into the pane title and stealing
-/// the cached identity). Pane reuse is handled separately by reconcile,
-/// which removes the stored entry when `pane_current_command` changes.
 fn merge_agent_kind(new: Option<String>, existing: Option<String>) -> Option<String> {
     existing.or(new)
 }
@@ -762,7 +719,6 @@ mod tests {
         assert_ne!(waiting.token, working.token);
         assert_eq!(stored_token(&store), Some(waiting.token.clone()));
 
-        // A repeated report keeps the transition and its token.
         assert_eq!(report(&store, 7, AgentStatus::Waiting), None);
         assert_eq!(stored_token(&store), Some(waiting.token.clone()));
 
@@ -822,7 +778,6 @@ mod tests {
         report_waiting(&store, Some("ship it?"));
         assert_eq!(stored_reason(&store).as_deref(), Some("ship it?"));
 
-        // A metadata write keeps the question while the agent still waits.
         persist_agent_snapshot_locked(
             &store,
             default_pane_key(),
@@ -841,7 +796,6 @@ mod tests {
         );
         assert_eq!(stored_reason(&store).as_deref(), Some("ship it?"));
 
-        // A permission prompt records waiting without a question.
         report_waiting(&store, None);
         assert_eq!(stored_reason(&store), None);
 
@@ -1017,7 +971,6 @@ mod tests {
 
     #[test]
     fn prompt_is_not_inherited_without_matching_state() {
-        // Registration and pane reuse pass no existing state.
         assert_eq!(resolve_prompt(PromptUpdate::Keep, None), None);
     }
 
@@ -1029,8 +982,6 @@ mod tests {
 
     #[test]
     fn merge_preserves_existing_against_drift() {
-        // Existing was correctly classified; a later tick whose title drifted
-        // into another agent's fingerprint must not overwrite it.
         let merged = merge_agent_kind(Some("vibe".into()), Some("claude".into()));
         assert_eq!(merged, Some("claude".into()));
     }

@@ -30,17 +30,13 @@ fi
 
 repo_root=$(git rev-parse --show-toplevel)
 remote_dir="src/$handle"
-# Local directory name derived from the host, safe for any ssh destination.
 host_dir=$(printf '%s' "$host" | tr -c 'A-Za-z0-9._-' '_')
 out_dir="$repo_root/target/remote-dev/$host_dir"
 
 echo "Syncing $repo_root to $host:~/$remote_dir..."
 ssh -- "$host" "mkdir -p $remote_dir"
-# --delete keeps the remote tree identical to the local one; excluded paths
-# (including the remote target/ build cache) are left alone.
 rsync -az --delete \
   --exclude /target \
-  --exclude /docs/node_modules \
   --exclude /tests/venv \
   --exclude /.git \
   --exclude /history \

@@ -1,6 +1,3 @@
-//! One foreman cycle: ask the policy command what to do and enforce its answer.
-//! The JSON contract (v1) is documented in docs/src/content/docs/reference/commands/foreman.md.
-
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, Write};
@@ -24,8 +21,8 @@ use crate::command::foreman_store::{
 };
 use crate::command::foreman_tend::Tend;
 use crate::command::foreman_window::RunWindow;
-use crate::command::{orchestrator, orchestrator_lifecycle};
-use crate::config::{BreakerConfig, Config, ForemanConfig};
+use crate::command::{capture, orchestrator, orchestrator_lifecycle};
+use crate::config::{BreakerConfig, Config, ForemanConfig, ThrashConfig};
 use crate::costs;
 use crate::multiplexer::{AgentStatus, Multiplexer, create_backend, detect_backend};
 use crate::state::StateStore;
@@ -33,6 +30,7 @@ use crate::state::StateStore;
 const STDERR_LINES: usize = 5;
 const STDERR_BYTES: u64 = 2000;
 const MAX_POLICY_ERRORS: u32 = 3;
+const THRASH_CAPTURE_LINES: u16 = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -42,10 +40,20 @@ pub enum OrchestratorState {
     Gone,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OrchestratorSpec {
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 pub struct Launched {
     pub window: String,
     pub pane_id: String,
     pub orchestrator_id: Option<String>,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -63,19 +71,15 @@ pub struct Idle {
     pub loop_id: Option<String>,
 }
 
-/// What a cycle needs from the terminal multiplexer.
 pub trait Host {
     fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState>;
-    /// Foreman no longer tracks `orchestrator`: nothing would see it end.
     fn release(&self, orchestrator: &InFlight);
     fn server_started_at(&self) -> Result<i64>;
     fn running(&self) -> Result<Vec<Running>>;
     fn max_orchestrators(&self) -> Result<usize>;
     fn idle(&self, secs: u64) -> Result<Vec<Idle>>;
     fn prune_after(&self) -> Option<u64>;
-    /// Give the orchestrator in `pane_id` the id its workers know it by.
     fn relink(&self, pane_id: &str, orchestrator_id: &str) -> Result<()>;
-    /// Start a codemaxxed orchestrator that begins with the prompt in `prompt_file`.
     fn dispatch(
         &self,
         cycle: u64,
@@ -83,9 +87,10 @@ pub trait Host {
         loop_id: &str,
         prompt_file: &Path,
         orchestrator_id: Option<&str>,
+        spec: &OrchestratorSpec,
     ) -> Result<Launched>;
-    /// Close the loop's orchestrator of `orchestrator` if it still runs; its workers keep running.
     fn close(&self, orchestrator: &InFlight, loop_id: &str) -> Result<()>;
+    fn capture(&self, orchestrator: &InFlight) -> Result<Option<String>>;
 }
 
 pub struct MuxHost {
@@ -124,7 +129,7 @@ impl Host for MuxHost {
     }
 
     fn running(&self) -> Result<Vec<Running>> {
-        let config = Config::load(None)?;
+        let config = Config::load_with_location_from(&self.repo, None)?.0;
         let mux = create_backend(detect_backend());
         let base = config.orchestrator.window_name();
         let live = orchestrator::find_running_orchestrators(mux.as_ref(), base, None)?;
@@ -141,7 +146,7 @@ impl Host for MuxHost {
     }
 
     fn idle(&self, secs: u64) -> Result<Vec<Idle>> {
-        let config = Config::load(None)?;
+        let config = Config::load_with_location_from(&self.repo, None)?.0;
         let mux = create_backend(detect_backend());
         let worker_links = mux.orchestrator_window_ids();
         if worker_links.is_empty() {
@@ -172,7 +177,8 @@ impl Host for MuxHost {
     }
 
     fn prune_after(&self) -> Option<u64> {
-        Config::load(None)
+        Config::load_with_location_from(&self.repo, None)
+            .map(|(config, _)| config)
             .inspect_err(|error| tracing::warn!(%error, "failed to load the prune age"))
             .ok()?
             .orchestrator
@@ -192,8 +198,16 @@ impl Host for MuxHost {
         Ok(())
     }
 
+    fn capture(&self, orchestrator: &InFlight) -> Result<Option<String>> {
+        let mux = create_backend(detect_backend());
+        capture::capture_output(mux.as_ref(), &orchestrator.window, THRASH_CAPTURE_LINES).map(Some)
+    }
+
     fn max_orchestrators(&self) -> Result<usize> {
-        Ok(Config::load(None)?.foreman.max_orchestrators())
+        Ok(Config::load_with_location_from(&self.repo, None)?
+            .0
+            .foreman
+            .max_orchestrators())
     }
 
     fn dispatch(
@@ -203,14 +217,24 @@ impl Host for MuxHost {
         loop_id: &str,
         prompt_file: &Path,
         orchestrator_id: Option<&str>,
+        spec: &OrchestratorSpec,
     ) -> Result<Launched> {
-        let config = Config::load(None)?;
+        let config = Config::load_with_location_from(&self.repo, None)?.0;
         let mux = create_backend(detect_backend());
-        let (mut selection, _) =
-            orchestrator::resolve_selection(&config.orchestrator, None, None, None)?;
+        let (mut selection, _) = match spec.harness.as_deref() {
+            Some(harness) => orchestrator::resolve_selection(
+                &config.orchestrator,
+                Some(workmux_harness_name(harness)),
+                spec.model.as_deref(),
+                spec.effort.as_deref(),
+            )?,
+            None => orchestrator::resolve_selection(&config.orchestrator, None, None, None)?,
+        };
+        if spec.harness.is_some() && spec.effort.is_none() {
+            selection.effort = None;
+        }
         selection.codemaxxing = true;
         let wanted = format!("{}-foreman-{cycle}", config.orchestrator.window_name());
-        // A window just opened still runs a shell, so it is taken without counting as running.
         let taken: Vec<_> = mux
             .get_all_live_pane_info()?
             .into_iter()
@@ -246,9 +270,9 @@ impl Host for MuxHost {
         costs::record_run_start_best_effort(costs::RunStartInput::loop_orchestrator(
             costs::RunMetaOverrides {
                 agent: Some(orchestrator::ORCHESTRATOR_LABEL.to_string()),
-                harness: Some(selection.harness),
-                model: Some(selection.model),
-                effort: selection.effort,
+                harness: Some(selection.harness.clone()),
+                model: Some(selection.model.clone()),
+                effort: selection.effort.clone(),
                 run_id: Some(run_id),
                 parent_run_id: Some(loop_id.to_string()),
             },
@@ -267,8 +291,36 @@ impl Host for MuxHost {
             window: window_name,
             orchestrator_id: mux.pane_orchestrator_id(&pane_id),
             pane_id,
+            harness: Some(selection.harness),
+            model: Some(selection.model),
+            effort: selection.effort,
         })
     }
+}
+
+fn workmux_harness_name(name: &str) -> &str {
+    match name {
+        "claude-code" => "claude",
+        other => other,
+    }
+}
+
+pub(super) fn format_launch_tag(
+    harness: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Option<String> {
+    let harness = harness.filter(|s| !s.is_empty())?;
+    let mut tag = harness.to_string();
+    if let Some(model) = model.filter(|s| !s.is_empty()) {
+        tag.push(' ');
+        tag.push_str(model);
+    }
+    if let Some(effort) = effort.filter(|s| !s.is_empty()) {
+        tag.push('/');
+        tag.push_str(effort);
+    }
+    Some(tag)
 }
 
 fn done_panes(mux: &dyn Multiplexer) -> Result<HashSet<String>> {
@@ -315,6 +367,10 @@ struct LiveOrchestrator<'a> {
     item: &'a str,
     started_at: &'a str,
     state: OrchestratorState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    harness: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<&'a str>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -324,10 +380,33 @@ struct Answer {
     verdict: Verdict,
     reason: String,
     #[serde(default)]
+    harness: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
     outcomes: Vec<Outcome>,
     #[serde(default)]
     unpark: Vec<String>,
     policy_state: Option<Map<String, Value>>,
+}
+
+impl Answer {
+    fn orchestrator_spec(&self) -> OrchestratorSpec {
+        let non_empty = |value: &Option<String>| {
+            value
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        OrchestratorSpec {
+            harness: non_empty(&self.harness),
+            model: non_empty(&self.model),
+            effort: non_empty(&self.effort),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -413,7 +492,10 @@ impl Policy {
         }
     }
 
-    /// `None` when `cancelled` turned true while the command ran.
+    pub fn with(command: String, timeout: Duration) -> Self {
+        Self { command, timeout }
+    }
+
     fn ask(
         &self,
         repo: &Path,
@@ -421,10 +503,24 @@ impl Policy {
         poll: Duration,
         cancelled: impl Fn() -> bool,
     ) -> Result<Option<Answer>> {
+        let Some((answer, mut stderr)) = self.run(repo, input, poll, cancelled)? else {
+            return Ok(None);
+        };
+        parse_answer(&answer)
+            .map_err(|error| anyhow!("{error:#}{}", tail(&mut stderr).unwrap_or_default()))
+            .map(Some)
+    }
+
+    pub fn run(
+        &self,
+        repo: &Path,
+        input: &[u8],
+        poll: Duration,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<(Vec<u8>, File)>> {
         let mut stdin = tempfile::tempfile()?;
         stdin.write_all(input)?;
         stdin.rewind()?;
-        // Files, not pipes: a grandchild holding a pipe open would outlive the timeout.
         let mut stdout = tempfile::tempfile()?;
         let mut stderr = tempfile::tempfile()?;
         let mut child = Command::new("sh")
@@ -447,7 +543,6 @@ impl Policy {
         .find_map(Result::transpose)
         .context("the policy wait ended early")??;
         let Some(status) = ended else {
-            // The group may already be gone; either way the child is reaped below.
             let _ = killpg(group, Signal::SIGKILL);
             child.wait()?;
             if cancelled() {
@@ -465,14 +560,11 @@ impl Policy {
         let mut answer = Vec::new();
         stdout.rewind()?;
         stdout.read_to_end(&mut answer)?;
-        parse_answer(&answer)
-            .map_err(|error| anyhow!("{error:#}{}", tail(&mut stderr).unwrap_or_default()))
-            .map(Some)
+        Ok(Some((answer, stderr)))
     }
 }
 
-/// The last lines of stderr, as a suffix for a log reason.
-fn tail(stderr: &mut File) -> Result<String> {
+pub(crate) fn tail(stderr: &mut File) -> Result<String> {
     let length = stderr.metadata()?.len();
     stderr.seek(std::io::SeekFrom::Start(
         length.saturating_sub(STDERR_BYTES),
@@ -492,20 +584,20 @@ fn tail(stderr: &mut File) -> Result<String> {
 pub struct Cycle<'a> {
     pub policy: Policy,
     pub breaker: BreakerConfig,
+    pub thrash: ThrashConfig,
     pub host: &'a dyn Host,
     pub poll: Duration,
     pub window: RunWindow,
     pub clock: &'a dyn Fn() -> PrimitiveDateTime,
     pub idle_after: Duration,
+    pub codemaxxing_on: bool,
 }
 
 impl Cycle<'_> {
-    /// Run the cycle `record` was just advanced to and return the time until the next one.
-    /// The record lock is not held while the policy runs.
     pub fn run(&self, store: &Store, record: &Record) -> Result<Duration> {
         let interval = Duration::from_secs(record.config.cycle_interval_secs);
-        let input = match self.input(record) {
-            Ok(input) => input,
+        let (input, captures) = match self.input(record) {
+            Ok(data) => data,
             Err(error) => {
                 let reason = format!("could not check the orchestrators: {error:#}");
                 return self
@@ -519,12 +611,17 @@ impl Cycle<'_> {
         match self.policy.ask(&record.repo, &input, self.poll, stopped) {
             Ok(None) => Ok(interval),
             Ok(Some(answer)) => self
-                .enforce(store, |record| self.apply(store, record, answer))
+                .enforce(store, |record| self.apply(store, record, answer, &captures))
                 .map(|_| interval),
             Err(error) => self
                 .enforce(store, |record| {
-                    let errors = policy_error(store, record, &error)?;
-                    self.tend(store, record, Tend::Unanswered)?;
+                    let errors = policy_error(store, record, &error, self.codemaxxing_on)?;
+                    self.tend(
+                        store,
+                        record,
+                        Tend::Unanswered,
+                        &OrchestratorSpec::default(),
+                    )?;
                     Ok(errors)
                 })
                 .map(|errors| interval.saturating_mul(1 << errors.unwrap_or_default())),
@@ -539,7 +636,6 @@ impl Cycle<'_> {
         }
     }
 
-    /// Change the reloaded record, unless foreman was stopped in the meantime.
     fn enforce<T>(
         &self,
         store: &Store,
@@ -553,16 +649,37 @@ impl Cycle<'_> {
         change(&mut record).map(Some)
     }
 
-    fn input(&self, record: &Record) -> Result<Vec<u8>> {
+    fn input(&self, record: &Record) -> Result<(Vec<u8>, BTreeMap<String, String>)> {
+        let mut captures = BTreeMap::new();
         let mut orchestrators = record
             .in_flight
             .iter()
             .map(|flight| {
+                let state = self.host.state(flight)?;
+                if state == OrchestratorState::Running
+                    && !foreman_breaker::is_parked(record, &flight.item)
+                {
+                    match self.host.capture(flight) {
+                        Ok(Some(output)) => {
+                            captures.insert(flight.item.clone(), output);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                item = flight.item,
+                                %error,
+                                "failed to capture orchestrator output for thrash detection"
+                            );
+                        }
+                    }
+                }
                 Ok(LiveOrchestrator {
                     window: &flight.window,
                     item: &flight.item,
                     started_at: &flight.started_at,
-                    state: self.host.state(flight)?,
+                    state,
+                    harness: flight.harness.as_deref(),
+                    model: flight.model.as_deref(),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -575,8 +692,10 @@ impl Cycle<'_> {
             item: "",
             started_at: "",
             state: live.state,
+            harness: None,
+            model: None,
         }));
-        Ok(serde_json::to_vec(&Input {
+        let bytes = serde_json::to_vec(&Input {
             v: SCHEMA_VERSION,
             loop_id: &record.loop_id,
             objective: &record.objective,
@@ -587,11 +706,19 @@ impl Cycle<'_> {
             parked: &record.parked,
             attempts: &record.attempts,
             policy_state: &record.policy_state,
-        })?)
+        })?;
+        Ok((bytes, captures))
     }
 
-    fn apply(&self, store: &Store, record: &mut Record, answer: Answer) -> Result<()> {
+    fn apply(
+        &self,
+        store: &Store,
+        record: &mut Record,
+        answer: Answer,
+        captures: &BTreeMap<String, String>,
+    ) -> Result<()> {
         record.policy_errors = 0;
+        let spec = answer.orchestrator_spec();
         self.close_ended(store, record, &answer.outcomes)?;
         let tracked = record.in_flight.clone();
         let applied: Vec<(&Outcome, Action)> = answer
@@ -599,6 +726,7 @@ impl Cycle<'_> {
             .iter()
             .filter_map(|outcome| Some((outcome, record_outcome(record, outcome)?)))
             .collect();
+        let merged_this_cycle = applied.iter().any(|(_, action)| *action == Action::Merged);
         self.park_gated(store, record, &answer.outcomes)?;
         for item in &answer.unpark {
             foreman_breaker::unpark_and_release(record, item);
@@ -607,10 +735,19 @@ impl Cycle<'_> {
             .iter()
             .filter(|flight| !record.in_flight.contains(flight))
             .for_each(|flight| self.host.release(flight));
-        foreman_breaker::trip(store, record, &self.breaker)?;
         if let Some(policy_state) = answer.policy_state {
             record.policy_state = policy_state;
         }
+        self.check_same_output(store, record, captures)?;
+        foreman_breaker::trip(store, record, &self.breaker, self.codemaxxing_on)?;
+        foreman_breaker::check_stalled(
+            store,
+            record,
+            &self.thrash,
+            merged_this_cycle,
+            self.codemaxxing_on,
+        )?;
+        foreman_breaker::check_quota_per_merge(store, record, &self.thrash, self.codemaxxing_on)?;
         let mut reason = answer.reason;
         let summary = log_outcomes(store, record, applied)?;
         if !summary.is_empty() {
@@ -620,20 +757,46 @@ impl Cycle<'_> {
             Verdict::PauseUntil { .. } => Tend::KillIdle,
             _ => Tend::KillIdleAndRevive,
         };
-        self.tend(store, record, tend)?;
+        self.tend(store, record, tend, &spec)?;
         match answer.verdict {
             Verdict::Idle => log(store, record, Action::Idle, None, &reason),
             Verdict::PauseUntil { until } => {
                 let logged = format!("until {until}: {reason}");
                 let pause = PolicyPause { until, reason };
-                // A time already past would make every boundary due; wait the interval.
                 record.paused_until = Some(pause).filter(sleeping);
                 log(store, record, Action::PauseUntil, None, &logged)
             }
             Verdict::Dispatch { item, prompt } => {
-                self.dispatch_unless_refused(store, record, item, &prompt, &reason)
+                self.dispatch_unless_refused(store, record, item, &prompt, &reason, &spec)
             }
         }
+    }
+
+    fn check_same_output(
+        &self,
+        store: &Store,
+        record: &mut Record,
+        captures: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        let threshold = self.thrash.same_output();
+        for flight in record.in_flight.clone() {
+            if foreman_breaker::is_parked(record, &flight.item) {
+                continue;
+            }
+            let Some(output) = captures.get(&flight.item) else {
+                continue;
+            };
+            if foreman_breaker::observe_output(record, &flight.item, output, threshold) {
+                log(
+                    store,
+                    record,
+                    Action::Failed,
+                    Some(flight.item),
+                    "same-output",
+                )?;
+            }
+        }
+        Ok(())
     }
 
     fn close_ended(&self, store: &Store, record: &mut Record, outcomes: &[Outcome]) -> Result<()> {
@@ -666,7 +829,6 @@ impl Cycle<'_> {
         }
     }
 
-    /// An orchestrator whose turn goes on is left to finish; a later report closes it.
     fn park_gated(&self, store: &Store, record: &mut Record, outcomes: &[Outcome]) -> Result<()> {
         for outcome in outcomes {
             if !matches!(outcome.result, OutcomeResult::Gated) {
@@ -680,6 +842,20 @@ impl Cycle<'_> {
             else {
                 continue;
             };
+            if self.codemaxxing_on {
+                let reason = format!(
+                    "codemaxxing auto-decision: continue without parking ({})",
+                    outcome.detail
+                );
+                log(
+                    store,
+                    record,
+                    Action::Gated,
+                    Some(outcome.item.clone()),
+                    &reason,
+                )?;
+                continue;
+            }
             foreman_breaker::park_gated(store, record, &outcome.item, &outcome.detail)?;
             let closed = self.close_unless_running(&flight, &record.loop_id);
             if let Err(error) = closed {
@@ -698,6 +874,7 @@ impl Cycle<'_> {
         item: String,
         prompt: &str,
         reason: &str,
+        spec: &OrchestratorSpec,
     ) -> Result<()> {
         if let Some(why) = refusal(record, &item) {
             let logged = format!("refused: {why} ({reason})");
@@ -707,7 +884,7 @@ impl Cycle<'_> {
             return Ok(());
         }
         match self.held_by_cap(record) {
-            Ok(None) => self.dispatch(store, record, item, prompt, reason),
+            Ok(None) => self.dispatch(store, record, item, prompt, reason, spec),
             Ok(Some((action, why))) => {
                 let logged = format!("{why}{reason}");
                 log(store, record, action, Some(item), &logged)
@@ -725,7 +902,6 @@ impl Cycle<'_> {
             return Ok(Some((Action::WouldDispatch, String::new())));
         }
         let running = self.host.running()?;
-        // Just launched ones still run a shell, so `running` does not list them yet.
         let starting = record
             .in_flight
             .iter()
@@ -747,8 +923,8 @@ impl Cycle<'_> {
         item: String,
         prompt: &str,
         reason: &str,
+        spec: &OrchestratorSpec,
     ) -> Result<()> {
-        // Recorded before the launch, so a crash in between cannot dispatch the item twice.
         let prompt_file = write_prompt(store, record.cycle, prompt);
         record.in_flight.push(InFlight {
             item: item.clone(),
@@ -758,8 +934,14 @@ impl Cycle<'_> {
         });
         store.save(record)?;
         let launched = prompt_file.and_then(|file| {
-            self.host
-                .dispatch(record.cycle, &record.repo, &record.loop_id, &file, None)
+            self.host.dispatch(
+                record.cycle,
+                &record.repo,
+                &record.loop_id,
+                &file,
+                None,
+                spec,
+            )
         });
         match launched {
             Ok(launched) => {
@@ -767,8 +949,12 @@ impl Cycle<'_> {
                     flight.window = launched.window;
                     flight.pane_id = launched.pane_id;
                     flight.orchestrator_id = launched.orchestrator_id;
+                    flight.harness = launched.harness;
+                    flight.model = launched.model;
+                    flight.effort = launched.effort;
                     flight.launched_cycle = record.cycle;
                 }
+                foreman_breaker::record_dispatch(record);
                 log(store, record, Action::Dispatch, Some(item), reason)
             }
             Err(error) => {
@@ -791,7 +977,6 @@ fn is_in_flight(record: &Record, window: &str, loop_id: Option<&str>) -> bool {
         && record.in_flight.iter().any(|f| f.window == window)
 }
 
-/// Whether the orchestrator in `window` holds one of the loop's slots.
 pub fn is_owned(record: &Record, window: &str, loop_id: Option<&str>) -> bool {
     loop_id == Some(record.loop_id.as_str()) || is_in_flight(record, window, loop_id)
 }
@@ -844,8 +1029,12 @@ fn log_outcomes(
         .collect()
 }
 
-/// Log the failure, pausing foreman at the third in a row. Returns the count.
-fn policy_error(store: &Store, record: &mut Record, error: &anyhow::Error) -> Result<u32> {
+fn policy_error(
+    store: &Store,
+    record: &mut Record,
+    error: &anyhow::Error,
+    codemaxxing_on: bool,
+) -> Result<u32> {
     record.policy_errors += 1;
     let errors = record.policy_errors;
     log(
@@ -859,16 +1048,26 @@ fn policy_error(store: &Store, record: &mut Record, error: &anyhow::Error) -> Re
         return Ok(errors);
     }
     if record.state == State::Running {
+        if codemaxxing_on {
+            record.policy_errors = 0;
+            log(
+                store,
+                record,
+                Action::Idle,
+                None,
+                "codemaxxing auto-decision: reset policy error streak and retry",
+            )?;
+            return Ok(0);
+        }
         record.state = State::Paused;
         record.paused_at = Some(now()?);
         let reason = format!("{errors} policy errors in a row");
         log(store, record, Action::Paused, None, &reason)?;
     }
-    // Paused now: `resume` should not be followed by a backed-off wait.
     Ok(0)
 }
 
-pub(super) fn log(
+pub(crate) fn log(
     store: &Store,
     record: &mut Record,
     action: Action,
@@ -894,7 +1093,6 @@ pub fn log_outside_window_once(
     log(store, record, Action::OutsideWindow, None, &reason)
 }
 
-/// Whether the policy asked foreman to sleep past this moment.
 pub fn sleeping(pause: &PolicyPause) -> bool {
     OffsetDateTime::parse(&pause.until, &Rfc3339)
         .is_ok_and(|until| OffsetDateTime::now_utc() < until)

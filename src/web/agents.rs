@@ -1,26 +1,34 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use crossterm::event::KeyModifiers;
 use serde::{Deserialize, Serialize};
 
+use super::conversation::{self, MessagesResponse};
+use super::nesting::issue_of_branch;
 use super::reflow::join_wrapped;
-use crate::agent_display::{extract_project_name, extract_worktree_name};
+use crate::agent_display::{extract_project_name, extract_worktree_name, sanitize_pane_title};
 use crate::agent_error::{AgentError, AgentErrorKind};
 use crate::agent_staleness::is_stale;
 use crate::command::agent_scope::retain_workmux_agents;
 use crate::command::capture::capture_output_joined;
 use crate::command::dashboard::keymap::modified_char;
+use crate::command::foreman_overview as overview;
+use crate::command::foreman_watchdog;
 use crate::command::send::send_text_now;
 use crate::config::Config;
 use crate::dialog::{self, Choice, Dialog};
+use crate::multiplexer::conversation::ClaudeForker;
 use crate::multiplexer::{
     AgentPane, AgentStatus, Multiplexer, create_backend, detect_backend_strict,
 };
 use crate::remote;
-use crate::state::StateStore;
+use crate::state::{PaneKey, StateStore};
 use crate::web::foreman;
+use crate::web::foreman::StartForeman;
 use crate::web::settings::WebConfig;
 use crate::web::start::{self, StartError, StartOptions, StartRequest, Started};
 
@@ -57,6 +65,10 @@ pub struct AgentCard {
     pub stale: bool,
     pub elapsed_secs: Option<u64>,
     pub title: Option<String>,
+    pub role: Option<&'static str>,
+    pub item: Option<String>,
+    pub runtime: Option<String>,
+    pub summary: Option<String>,
     pub waiting_reason: Option<String>,
     pub codemaxxing: bool,
     pub remote_name: Option<String>,
@@ -94,7 +106,6 @@ impl From<Dialog> for DialogInfo {
     }
 }
 
-/// The keys the panel may press.
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum WebKey {
@@ -130,10 +141,8 @@ pub enum WebKey {
 }
 
 pub enum KeyOutcome {
-    /// The tmux names of the keys pressed.
     Sent(Vec<String>),
     NoAgent,
-    /// A remote agent with no local pane to press keys in.
     Detached,
 }
 
@@ -151,7 +160,6 @@ pub trait AgentSource: Send + Sync {
 
     fn output(&self, pane_id: &str, lines: u16) -> Result<Option<AgentOutputResponse>>;
 
-    /// `false` if no listed agent runs in `pane_id`.
     fn send_prompt(&self, pane_id: &str, text: &str) -> Result<bool>;
 
     /// `Yes`, `No` and the digits are refused unless `seen` is the id of the open
@@ -161,16 +169,31 @@ pub trait AgentSource: Send + Sync {
     fn start_options(&self) -> Result<StartOptions>;
 
     fn start_orchestrator(&self, request: &StartRequest) -> Result<Started, StartError>;
+
+    fn start_foreman(&self, request: &StartForeman) -> Result<String, StartError>;
+
+    fn foreman_rows(&self) -> Result<Vec<overview::Row>> {
+        Ok(Vec::new())
+    }
+
+    fn messages(&self, _pane_id: &str, _after: &str) -> Result<Option<MessagesResponse>> {
+        Ok(None)
+    }
 }
 
 pub struct LiveAgents {
     config: Config,
     state_dir: PathBuf,
+    main_roots: Mutex<HashMap<PathBuf, PathBuf>>,
 }
 
 impl LiveAgents {
     pub fn new(config: Config, state_dir: PathBuf) -> Self {
-        Self { config, state_dir }
+        Self {
+            config,
+            state_dir,
+            main_roots: Mutex::default(),
+        }
     }
 
     fn places(&self, mux: &dyn Multiplexer) -> Result<Vec<start::Place>> {
@@ -200,6 +223,20 @@ impl LiveAgents {
 }
 
 impl AgentSource for LiveAgents {
+    fn foreman_rows(&self) -> Result<Vec<overview::Row>> {
+        let mux = create_backend(detect_backend_strict()?);
+        let repos = {
+            let mut roots = self
+                .main_roots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            overview::agent_repos(mux.as_ref(), &mut roots)?
+        };
+        overview::rows(&self.state_dir, &repos, &|record| {
+            foreman_watchdog::window_live(mux.as_ref(), record)
+        })
+    }
+
     fn list(&self) -> Result<AgentListResponse> {
         let mux = create_backend(detect_backend_strict()?);
         let agents = self.load(mux.as_ref())?;
@@ -227,14 +264,31 @@ impl AgentSource for LiveAgents {
         }))
     }
 
+    fn messages(&self, pane_id: &str, after: &str) -> Result<Option<MessagesResponse>> {
+        let mux = create_backend(detect_backend_strict()?);
+        let agents = self.load(mux.as_ref())?;
+        let Some(agent) = listed(&agents, pane_id) else {
+            return Ok(None);
+        };
+        let local_claude = agent.agent_kind.as_deref() == Some("claude") && agent.remote.is_none();
+        if !local_claude {
+            return Ok(Some(MessagesResponse::pane()));
+        }
+        let session_id = recorded_session_id(mux.as_ref(), pane_id)?;
+        Ok(Some(conversation::session_messages(
+            &ClaudeForker::new(),
+            &agent.path,
+            session_id.as_deref(),
+            after,
+        )))
+    }
+
     fn send_prompt(&self, pane_id: &str, text: &str) -> Result<bool> {
         let mux = create_backend(detect_backend_strict()?);
         let agents = self.load(mux.as_ref())?;
         let Some(agent) = listed(&agents, pane_id) else {
             return Ok(false);
         };
-        // agy reports a dialog as a waiting reason, which the send would take
-        // for a question that typed input answers.
         if dialog::read(mux.as_ref(), agent).is_some() {
             return Err(AgentError::error(
                 AgentErrorKind::Waiting,
@@ -281,9 +335,24 @@ impl AgentSource for LiveAgents {
         let places = self.places(mux.as_ref()).map_err(StartError::Failed)?;
         start::start(mux.as_ref(), &self.config, &places, request)
     }
+
+    fn start_foreman(&self, request: &StartForeman) -> Result<String, StartError> {
+        let mux = create_backend(detect_backend_strict().map_err(StartError::Failed)?);
+        let places = self.places(mux.as_ref()).map_err(StartError::Failed)?;
+        foreman::start(mux.as_ref(), &self.state_dir, &places, request)
+    }
 }
 
-/// `waiting` without a reason means a dialog is open.
+fn recorded_session_id(mux: &dyn Multiplexer, pane_id: &str) -> Result<Option<String>> {
+    let key = PaneKey {
+        backend: mux.name().to_string(),
+        instance: mux.resolve_instance_id()?,
+        pane_id: pane_id.to_string(),
+    };
+    let state = StateStore::open_read_only()?.get_agent(&key)?;
+    Ok(state.and_then(|state| state.agent_session_id))
+}
+
 fn is_blocked(agent: &AgentPane) -> bool {
     agent.status == Some(AgentStatus::Waiting) && agent.waiting_reason.is_none()
 }
@@ -326,8 +395,6 @@ fn key_sequence(key: WebKey, dialog: Option<&Dialog>, blocked: bool) -> Vec<Stri
     }
     let names: &[&str] = match key {
         WebKey::Yes => &["y", "Enter"],
-        // Enter would accept a dialog's highlighted option, so never press it
-        // to say no to one that could not be read.
         WebKey::No if dialog.is_some() || blocked => &["Escape"],
         WebKey::No => &["n", "Enter"],
         WebKey::CtrlC => return vec![modified_char('c', KeyModifiers::CONTROL)],
@@ -439,6 +506,17 @@ fn card(agent: &AgentPane, config: &Config, stale: bool, now: u64) -> AgentCard 
             .0,
         ),
     };
+    let role = role_of(agent, config.orchestrator.window_name());
+    let item = issue_of_branch(&worktree).map(|issue| format!("#{issue}"));
+    let summary = summary_line(
+        agent
+            .waiting_reason
+            .as_deref()
+            .or(agent.pane_title.as_deref()),
+        &worktree,
+        &project,
+        config.post_create.as_deref().unwrap_or_default(),
+    );
     AgentCard {
         pane_id: agent.pane_id.clone(),
         project,
@@ -450,11 +528,45 @@ fn card(agent: &AgentPane, config: &Config, stale: bool, now: u64) -> AgentCard 
         stale,
         elapsed_secs: agent.status_ts.map(|ts| now.saturating_sub(ts)),
         title: agent.pane_title.clone(),
+        role,
+        item,
+        runtime: agent.label.clone().or_else(|| agent.agent_kind.clone()),
+        summary,
         waiting_reason: agent.waiting_reason.clone(),
         codemaxxing: agent.codemaxxing,
         remote_name: agent.remote.as_ref().map(|r| r.at.remote.clone()),
         can_send_keys: agent.remote.as_ref().is_none_or(|r| r.attached),
     }
+}
+
+fn role_of(agent: &AgentPane, orchestrator_window: &str) -> Option<&'static str> {
+    if agent.window_name.starts_with(orchestrator_window) {
+        Some("orchestrator")
+    } else if agent.window_name.contains("review") {
+        Some("reviewer")
+    } else if agent.parent.is_some() {
+        Some("worker")
+    } else {
+        None
+    }
+}
+
+fn injected_by_workmux(line: &str, post_create: &[String]) -> bool {
+    crate::agent_display::is_injected_pane_title(line, post_create)
+}
+
+fn summary_line(
+    raw: Option<&str>,
+    worktree: &str,
+    project: &str,
+    post_create: &[String],
+) -> Option<String> {
+    let title = sanitize_pane_title(raw, worktree, project)?;
+    if injected_by_workmux(title, post_create) {
+        return None;
+    }
+    let text = title.lines().take(2).collect::<Vec<_>>().join("\n");
+    Some(text)
 }
 
 fn collapse_blank_runs(text: &str, max_run: usize) -> String {
@@ -488,6 +600,53 @@ mod tests {
             "status_ts": ts,
         }))
         .unwrap()
+    }
+
+    fn summary(raw: &str) -> Option<String> {
+        summary_line(Some(raw), "feature", "app", &["bun install".to_string()])
+    }
+
+    #[test]
+    fn a_status_text_is_the_summary_cut_to_two_lines() {
+        assert_eq!(
+            summary("Fixing the cache\nstep 2\nstep 3").as_deref(),
+            Some("Fixing the cache\nstep 2")
+        );
+    }
+
+    #[test]
+    fn commands_workmux_injected_are_never_the_summary() {
+        let scrub = "for _wm_v in $(awk 'BEGIN{}'); do unset \"$_wm_v\"; done; unset _wm_v";
+        assert_eq!(summary(scrub), None);
+        assert_eq!(summary(" bun install "), None);
+        assert_eq!(summary("zsh"), None);
+        assert_eq!(summary_line(None, "feature", "app", &[]), None);
+    }
+
+    #[test]
+    fn a_card_names_role_item_and_runtime() {
+        let mut worker = agent("%1", Some("working"), 90);
+        worker.label = Some("claude · sonnet/high".to_string());
+        worker.pane_title = Some("bun install".to_string());
+        worker.parent = Some(crate::multiplexer::types::OrchestratorRef {
+            id: "@1".to_string(),
+            name: "orchestrator".to_string(),
+        });
+        let config = Config {
+            post_create: Some(vec!["bun install".to_string()]),
+            ..Config::default()
+        };
+        let mut feature = worker.clone();
+        feature.path = "/code/app__worktrees/feat-128-cards".into();
+        feature.window_name = "wm-feat-128-cards".to_string();
+        let shown = card(&feature, &config, false, 100);
+        assert_eq!(shown.role, Some("worker"));
+        assert_eq!(shown.item.as_deref(), Some("#128"));
+        assert_eq!(shown.runtime.as_deref(), Some("claude · sonnet/high"));
+        assert_eq!(shown.summary, None);
+        let mut lead = agent("%2", None, 90);
+        lead.window_name = "orchestrator-2".to_string();
+        assert_eq!(card(&lead, &config, false, 100).role, Some("orchestrator"));
     }
 
     #[test]

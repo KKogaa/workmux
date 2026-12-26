@@ -4,8 +4,6 @@ use crate::config::Config;
 use crate::multiplexer::{create_backend, detect_backend};
 use crate::remote::cache::{self, WorkspaceRecord};
 
-/// `workmux shell [name]`: a shell in a remote workspace. Without a name,
-/// the workspace whose window this runs in.
 pub fn run(name: Option<&str>, host: bool) -> Result<()> {
     if crate::remote::node::operation::in_session() {
         bail!("this pane is already on the server, in the workspace's worktree");
@@ -33,8 +31,6 @@ fn named(name: &str) -> Result<WorkspaceRecord> {
     bail!("no remote workspace named '{name}'; `workmux list` shows this repository's workspaces")
 }
 
-/// The remote workspace with a relay pane in the current window, such as
-/// the window a fresh split was made in.
 fn current_window() -> Option<WorkspaceRecord> {
     let records = cache::all();
     if records.is_empty() {

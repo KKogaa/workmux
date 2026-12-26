@@ -1,5 +1,3 @@
-//! Snapshot data types and builder for daemon-to-client communication.
-
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -25,7 +23,6 @@ pub(crate) struct CheckPathEntry {
     pub summary: CheckSummary,
 }
 
-/// A complete sidebar state snapshot, pushed from daemon to clients.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SidebarSnapshot {
     pub position: SidebarPosition,
@@ -37,68 +34,46 @@ pub struct SidebarSnapshot {
     pub active_windows: HashSet<(String, String)>,
     #[serde(default)]
     pub active_pane_ids: HashSet<String>,
-    /// Number of panes per window (used by clients to detect last-pane condition).
     #[serde(default)]
     pub window_pane_counts: HashMap<String, usize>,
-    /// Git status per worktree path (computed by daemon background worker).
     #[serde(default)]
     pub git_statuses: HashMap<PathBuf, GitStatus>,
-    /// PR summary per worktree path (computed by daemon background worker).
     #[serde(default)]
     pub pr_statuses: HashMap<PathBuf, PrSummary>,
-    /// GitHub check summary per worktree path (computed by daemon background worker).
     #[serde(default)]
     pub check_statuses: HashMap<PathBuf, CheckSummary>,
-    /// Pane IDs of agents detected as interrupted (working but no pane output change).
     #[serde(default)]
     pub interrupted_pane_ids: HashSet<String>,
-    /// Pane IDs of agents manually marked as sleeping by the user.
     #[serde(default)]
     pub sleeping_pane_ids: HashSet<String>,
-    /// Grouping the daemon ordered `agents` with, if any. Clients render the
-    /// grouping the daemon sorted by rather than re-deriving it from config.
     #[serde(default)]
     pub group_by: Option<SidebarGroupBy>,
-    /// Group labels whose stale agents the user expanded. Shared through tmux
-    /// so every sidebar pane shows the same thing.
     #[serde(default)]
     pub expanded_groups: Vec<String>,
-    /// Pane IDs the daemon judged stale. Published so clients, the pane list
-    /// behind `jump` and `{idx}` all fold the same agents away.
     #[serde(default)]
     pub stale_pane_ids: HashSet<String>,
-    /// Whether stale agents fold. Published rather than read per client: the
-    /// daemon's pane list decides which agents `jump` can reach, so a client
-    /// that folded differently would number rows the list does not carry.
     #[serde(default)]
     pub collapse_stale: bool,
-    /// Stale timeout selected by the daemon for this snapshot.
     #[serde(default = "default_stale_threshold_secs")]
     pub stale_threshold_secs: u64,
     pub agents: Vec<AgentPane>,
     #[serde(default)]
     pub codemaxxing_projects: HashSet<String>,
-    /// Increments whenever the daemon reloads the merged config.
-    /// Clients use this to trigger their own per-project config reload.
     #[serde(default)]
     pub config_version: u64,
 }
 
-/// Label used when an agent's group cannot be named.
 pub const UNKNOWN_GROUP_LABEL: &str = "(unknown)";
 
-/// Seconds of inactivity after which an agent counts as stale for ordering.
 pub const STALE_THRESHOLD_SECS: u64 = crate::config::DEFAULT_STALE_AFTER_SECS;
 
 fn default_stale_threshold_secs() -> u64 {
     STALE_THRESHOLD_SECS
 }
 
-/// The group an agent belongs to under the given grouping mode.
 pub fn group_label(agent: &AgentPane, group_by: SidebarGroupBy) -> String {
     let raw = match group_by {
         SidebarGroupBy::Project => extract_project_name(&agent.path),
-        // A remote agent no local pane relays is in no session.
         SidebarGroupBy::Session => match &agent.remote {
             Some(remote) if agent.session.is_empty() => format!("@{}", remote.at.remote),
             _ => agent.session.clone(),
@@ -112,8 +87,6 @@ pub fn group_label(agent: &AgentPane, group_by: SidebarGroupBy) -> String {
     }
 }
 
-/// Alphabetical group ordering: case-insensitive, with the raw label breaking
-/// ties so labels differing only in case keep a deterministic order.
 fn group_sort_key(agent: &AgentPane, group_by: Option<SidebarGroupBy>) -> (String, String) {
     match group_by {
         Some(mode) => {
@@ -124,7 +97,6 @@ fn group_sort_key(agent: &AgentPane, group_by: Option<SidebarGroupBy>) -> (Strin
     }
 }
 
-/// Numeric pane id for stable ordering across tmux, Zellij, and numeric IDs.
 fn pane_num(agent: &AgentPane) -> u64 {
     agent
         .pane_id
@@ -161,12 +133,6 @@ impl StalenessContext<'_> {
     }
 }
 
-/// Attention category for `SidebarSort::Priority`, lower is more urgent.
-///
-/// Waiting and done agents stay actionable no matter how long they have
-/// waited. Working agents demote only when interruption detection says they
-/// stopped progressing; unknown agents demote on activity age. Sleeping
-/// overrides every other status.
 fn priority_category(agent: &AgentPane, now: u64, staleness: &StalenessContext<'_>) -> u8 {
     if staleness.sleeping.contains(&agent.pane_id) {
         return 5;
@@ -191,9 +157,6 @@ fn priority_category(agent: &AgentPane, now: u64, staleness: &StalenessContext<'
     }
 }
 
-/// Labels of the groups holding no live work. They sort below every other
-/// group, so a project that is entirely asleep stops sitting between projects
-/// that are not.
 fn dormant_groups(
     agents: &[AgentPane],
     group_by: Option<SidebarGroupBy>,
@@ -216,10 +179,6 @@ fn dormant_groups(
     all
 }
 
-/// Order agents for publication: groups alphabetically, then the configured
-/// ordering within each group. Grouping only prefixes the key, so an agent can
-/// never leave its group. Ordering stays with the daemon so the published pane
-/// list, `{idx}` and `workmux sidebar jump` agree with what clients draw.
 fn order_agents(
     agents: &mut [AgentPane],
     group_by: Option<SidebarGroupBy>,
@@ -233,9 +192,6 @@ fn order_agents(
     } else {
         HashSet::new()
     };
-    // With collapsing, staleness also ranks inside a group so the stale agents
-    // form one contiguous tail that a single toggle row can stand for, whatever
-    // the configured sort does.
     let group_sort_key = |agent: &AgentPane| {
         let (lower, label) = group_sort_key(agent, group_by);
         let stale = sink_dormant_groups && staleness.is_stale(agent, now);
@@ -258,8 +214,6 @@ fn order_agents(
                 pane_num(a),
             )
         }),
-        // Stable window order: session, then window index (unresolved last).
-        // Sleeping agents keep their place; stability is the point.
         SidebarSort::Window => agents.sort_by_cached_key(|a| {
             (
                 group_sort_key(a),
@@ -271,23 +225,11 @@ fn order_agents(
     }
 }
 
-/// Whether an agent can be reached by `workmux sidebar next|prev|jump <N>`.
-///
-/// A grouped sidebar sorts each group's stale agents into a tail and offers to
-/// fold it away, so it already treats them as work nobody is waiting on:
-/// jumping skips them there, folded or not. A flat list makes no such
-/// distinction, so every agent it shows keeps its number.
-///
-/// The pane list behind those commands and the numbers the rows carry answer
-/// the same question, or a hotkey lands somewhere other than the row wearing
-/// its number.
 pub fn is_jump_target(snapshot: &SidebarSnapshot, agent: &AgentPane) -> bool {
-    // A remote agent no local pane relays has no pane to switch to.
     !crate::remote::agents::is_detached(agent)
         && (snapshot.group_by.is_none() || !snapshot.stale_pane_ids.contains(&agent.pane_id))
 }
 
-/// Inputs for one snapshot build.
 #[derive(Default)]
 pub(crate) struct SnapshotInputs {
     pub agents: Vec<AgentPane>,
@@ -302,8 +244,6 @@ pub(crate) struct SnapshotInputs {
     pub filter_mode: SidebarFilterMode,
     pub sort: SidebarSort,
     pub group_by: Option<SidebarGroupBy>,
-    /// Sink groups holding no live work below the rest, matching the client's
-    /// collapsed rendering of stale agents.
     pub collapse_stale: bool,
     pub stale_threshold_secs: Option<u64>,
     pub expanded_groups: Vec<String>,
@@ -315,7 +255,6 @@ pub(crate) struct SnapshotInputs {
     pub interrupted_pane_ids: HashSet<String>,
 }
 
-/// Build a snapshot from reconciled agents and tmux state.
 pub(crate) fn build_snapshot(input: SnapshotInputs) -> SidebarSnapshot {
     let SnapshotInputs {
         mut agents,
@@ -344,7 +283,6 @@ pub(crate) fn build_snapshot(input: SnapshotInputs) -> SidebarSnapshot {
     let done_icon = status_icons.done();
     let waiting_icon = status_icons.waiting();
 
-    // Suppress Done/Waiting when tmux's auto-clear hook has already cleared
     for agent in &mut agents {
         if let Some(observed) = tmux_statuses.get(&agent.pane_id) {
             match agent.status {
@@ -359,8 +297,6 @@ pub(crate) fn build_snapshot(input: SnapshotInputs) -> SidebarSnapshot {
         }
     }
 
-    // Populate window_id and window_index from the tmux state lookup
-    // (before sorting: window sort reads the freshly stamped index)
     for agent in &mut agents {
         if let Some(wid) = pane_window_ids.get(&agent.pane_id) {
             agent.window_id = wid.clone();
@@ -396,7 +332,6 @@ pub(crate) fn build_snapshot(input: SnapshotInputs) -> SidebarSnapshot {
     };
     order_agents(&mut agents, group_by, sort, now, &staleness, collapse_stale);
 
-    // Prune sleeping set to only include live agents
     let live_sleeping: HashSet<String> = sleeping_pane_ids
         .iter()
         .filter(|id| agents.iter().any(|a| &a.pane_id == *id))
@@ -552,7 +487,6 @@ mod tests {
         })
     }
 
-    /// Agent in project `project`, pane `%n`, with `age` seconds since activity.
     fn grouped_agent(project: &str, session: &str, pane: u32, age: u64, now: u64) -> AgentPane {
         let mut a = agent(&format!("/tmp/{project}__worktrees/w{pane}"));
         a.session = session.to_string();
@@ -582,9 +516,6 @@ mod tests {
         assert!(is_jump_target(&snapshot, &live));
         assert!(!is_jump_target(&snapshot, &idle));
 
-        // While grouped, staleness decides on its own: showing the agent, by
-        // expanding its group, turning folding off, or drawing the top bar,
-        // does not make it worth a hotkey.
         snapshot.expanded_groups = vec!["api".to_string()];
         assert!(!is_jump_target(&snapshot, &idle));
         snapshot.collapse_stale = false;
@@ -592,8 +523,6 @@ mod tests {
         snapshot.position = SidebarPosition::Top;
         assert!(!is_jump_target(&snapshot, &idle));
 
-        // A flat list has no stale tail and no fold, so it numbers everything
-        // it draws.
         snapshot.group_by = None;
         assert!(is_jump_target(&snapshot, &idle));
         assert!(is_jump_target(&snapshot, &live));
@@ -635,7 +564,6 @@ mod tests {
         }
     }
 
-    /// Fixture spanning two projects and two sessions with mixed statuses.
     fn grouping_fixture(now: u64) -> Vec<AgentPane> {
         let mut waiting_old = grouped_agent("mobile", "beta", 1, 10_000, now);
         waiting_old.status = Some(AgentStatus::Waiting);
@@ -731,7 +659,6 @@ mod tests {
 
     #[test]
     fn waiting_and_done_stay_actionable_regardless_of_age() {
-        // %1 has waited 10000s, %5 worked 1s ago: waiting still leads.
         let order = ordered(NOW, None, SidebarSort::Priority, &[], &[]);
         assert_eq!(order[0], "%1");
         assert_eq!(order[1], "%3");
@@ -764,7 +691,6 @@ mod tests {
 
     #[test]
     fn sleeping_sinks_to_the_bottom_of_its_own_group() {
-        // %3 (api) asleep: last within api, never below the mobile group.
         let order = ordered(
             NOW,
             Some(SidebarGroupBy::Project),
@@ -774,7 +700,6 @@ mod tests {
         );
         assert_eq!(order, ["%5", "%2", "%3", "%1", "%4"]);
 
-        // Ungrouped, the same agent sinks to the bottom of the whole list.
         let order = ordered(NOW, None, SidebarSort::Priority, &["%3"], &[]);
         assert_eq!(order, ["%1", "%5", "%2", "%4", "%3"]);
     }
@@ -816,8 +741,6 @@ mod tests {
 
     #[test]
     fn groups_with_no_live_work_sort_below_the_rest() {
-        // "alpha" holds one agent that has been quiet for hours, "zed" one
-        // that is working, so alphabetical order alone would bury the live one.
         let mut working = grouped_agent("zed", "s", 2, 5, NOW);
         working.status = Some(AgentStatus::Working);
         let quiet = grouped_agent("alpha", "s", 1, 10_000, NOW);
@@ -839,7 +762,6 @@ mod tests {
         );
         assert_eq!(order(&agents), ["%2", "%1"]);
 
-        // Without collapsing, groups stay strictly alphabetical.
         let mut agents = vec![quiet, working];
         order_agents(
             &mut agents,
@@ -1003,7 +925,6 @@ mod tests {
         });
         assert_eq!(snapshot.agents[0].window_index, Some(4));
 
-        // A pane missing from the lookup clears any stale index.
         let mut stale = agent("/repo");
         stale.window_index = Some(9);
         let snapshot =
@@ -1015,7 +936,7 @@ mod tests {
     fn window_sort_orders_by_index_not_recency() {
         let mut a = agent("/repo/a");
         a.pane_id = "%1".to_string();
-        a.status_ts = Some(1); // oldest — recency sort would put it last
+        a.status_ts = Some(1);
         let mut b = agent("/repo/b");
         b.pane_id = "%2".to_string();
         b.status_ts = Some(999);
@@ -1030,7 +951,7 @@ mod tests {
             ..Default::default()
         });
         let order: Vec<_> = snapshot.agents.iter().map(|a| a.pane_id.clone()).collect();
-        assert_eq!(order, vec!["%1", "%2", "%3"]); // idx 2, idx 7, unresolved
+        assert_eq!(order, vec!["%1", "%2", "%3"]);
     }
 
     #[test]

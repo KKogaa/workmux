@@ -1,5 +1,3 @@
-//! GitLab merge request metadata and checkout preparation through glab.
-
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use std::process::Command;
@@ -15,7 +13,6 @@ pub struct Repository {
 }
 
 impl Repository {
-    /// Parse web, scp-style SSH, and ssh:// Git remotes, preserving nested namespaces.
     pub fn parse(url: &str) -> Result<Self> {
         let (authority, path, scheme) = if let Some(rest) = url.strip_prefix("https://") {
             let (host, path) = rest.split_once('/').context("Missing project path")?;
@@ -26,7 +23,6 @@ impl Repository {
         } else if let Some(rest) = url.strip_prefix("ssh://") {
             let (host, path) = rest.split_once('/').context("Missing project path")?;
             let host = host.rsplit('@').next().unwrap_or(host);
-            // The SSH port is independent of the GitLab web/API port.
             (host.split(':').next().unwrap_or(host), path, "https")
         } else {
             let (user_host, path) = url
@@ -96,8 +92,6 @@ struct Project {
     http_url_to_repo: String,
 }
 
-/// A private origin-only repository lets glab resolve SSH aliases and configured
-/// API hosts without selecting another remote or changing the user's repository.
 struct GlabContext {
     directory: tempfile::TempDir,
 }
@@ -146,12 +140,6 @@ impl GlabContext {
     }
 }
 
-/// Isolate glab from the user's GitLab host selection and disable prompts.
-///
-/// `NO_PROMPT` is removed rather than set: newer glab versions print a
-/// deprecation warning for it on stdout, which corrupts the JSON output.
-/// `GLAB_NO_PROMPT` covers newer glab, and `PROMPT_DISABLED` covers versions
-/// that predate it, without triggering the warning.
 fn configure_glab_env(command: &mut Command) {
     command
         .env_remove("GITLAB_REPO")
@@ -264,8 +252,6 @@ pub fn resolve(
             mr.source_branch.clone()
         }
     });
-    // The merge request target branch lives in the target project, which is
-    // the one behind `origin`; the head may come from a different fork remote.
     let base_branch = mr
         .target_branch
         .as_deref()

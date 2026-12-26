@@ -1,8 +1,3 @@
-//! Provisioning stream: one gzip member containing a big-endian u32 JSON
-//! length, that JSON metadata, then file bodies in entry order. File sizes
-//! live in the metadata. No filesystem changes are applied until EOF and the
-//! gzip checksum have been verified.
-
 use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 
@@ -12,7 +7,6 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use super::protocol::{FileEntry, FileEntryKind};
 
-/// Combined uncompressed size of copies and missing symlink sources.
 pub const TRANSFER_LIMIT: u64 = 64 * 1024 * 1024;
 const METADATA_LIMIT: usize = 8 * 1024 * 1024;
 
@@ -71,8 +65,6 @@ pub fn write_files<'a>(
     Ok(())
 }
 
-/// Bodies are staged under numeric names, never paths supplied by the sender.
-/// The returned guard must outlive every use of the entries' source paths.
 pub fn read_files<'a, R: BufRead>(
     reader: &mut GzDecoder<R>,
     entries: impl Iterator<Item = &'a mut FileEntry>,
@@ -95,7 +87,6 @@ pub fn read_files<'a, R: BufRead>(
             );
         }
     }
-    // Reading past the final body validates the gzip trailer, including CRC.
     ensure!(reader.read(&mut [0])? == 0, "unexpected file bytes");
     ensure!(
         reader.get_mut().fill_buf()?.is_empty(),
@@ -143,7 +134,6 @@ mod tests {
         }
         let entries = [file, entry("empty", 0)];
         let mut writer = encoder(Vec::new(), &entries).unwrap();
-        // The empty entry also needs an actual source on the sending side.
         write_files(&mut writer, entries[..1].iter()).unwrap();
         let valid = writer.finish().unwrap();
         let (decoded, _stage) = decode(&valid).unwrap();
@@ -172,7 +162,6 @@ mod tests {
         for size in [TRANSFER_LIMIT + 1, u64::MAX] {
             assert!(decode(&stream(&[entry("large", size)], &[])).is_err());
         }
-        // The limit is shared by all entries, not a per-file allowance.
         let entries = [entry("a", TRANSFER_LIMIT), entry("b", 1)];
         let mut writer = encoder(Vec::new(), &entries).unwrap();
         io::copy(&mut io::repeat(0).take(TRANSFER_LIMIT), &mut writer).unwrap();

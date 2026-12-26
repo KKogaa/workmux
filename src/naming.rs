@@ -3,15 +3,6 @@ use slug::slugify;
 
 use crate::config::Config;
 
-/// Derives the "handle" (worktree dir name + tmux window base name)
-/// from the branch name, optional explicit override, and config.
-///
-/// The handle is always slugified to ensure filesystem/tmux compatibility.
-///
-/// Priority:
-/// 1. Explicit name (--name flag) - bypasses all config (including prefix)
-/// 2. Config-based derivation: worktree_naming strategy + worktree_prefix
-/// 3. Branch name as-is (default fallback)
 pub fn derive_handle(
     branch_name: &str,
     explicit_name: Option<&str>,
@@ -20,10 +11,8 @@ pub fn derive_handle(
     let handle = if let Some(name) = explicit_name {
         derive_target_name(name)?
     } else {
-        // Apply naming strategy
         let derived = config.worktree_naming.derive_name(branch_name);
 
-        // Apply prefix if configured
         let with_prefix = if let Some(ref prefix) = config.worktree_prefix {
             format!("{}{}", prefix, derived)
         } else {
@@ -60,13 +49,11 @@ pub fn validate_parent_session(name: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
-/// Validates that a handle is safe for filesystem and tmux use.
 fn validate_handle(handle: &str) -> Result<()> {
     if handle.is_empty() {
         bail!("Handle cannot be empty");
     }
 
-    // Slugify should have removed these, but double check for safety
     if handle.contains("..") || handle.starts_with('/') {
         bail!("Handle cannot contain path traversal");
     }
@@ -109,8 +96,6 @@ mod tests {
         }
     }
 
-    // === Explicit name tests (bypass all config) ===
-
     #[test]
     fn derive_handle_explicit_name() {
         let result =
@@ -133,16 +118,14 @@ mod tests {
     #[test]
     fn derive_handle_explicit_name_bypasses_prefix() {
         let result = derive_handle("branch", Some("custom"), &config_with_prefix("web-")).unwrap();
-        assert_eq!(result, "custom"); // NOT web-custom
+        assert_eq!(result, "custom");
     }
 
     #[test]
     fn derive_handle_explicit_name_bypasses_basename() {
         let result = derive_handle("prj/feature", Some("custom"), &config_with_basename()).unwrap();
-        assert_eq!(result, "custom"); // NOT feature
+        assert_eq!(result, "custom");
     }
-
-    // === Default (full) strategy tests ===
 
     #[test]
     fn derive_handle_branch_name_slugified() {
@@ -161,8 +144,6 @@ mod tests {
         let result = derive_handle("feature/auth/oauth", None, &default_config()).unwrap();
         assert_eq!(result, "feature-auth-oauth");
     }
-
-    // === Basename strategy tests ===
 
     #[test]
     fn derive_handle_basename_extracts_last_segment() {
@@ -188,8 +169,6 @@ mod tests {
         assert_eq!(result, "feature");
     }
 
-    // === Prefix tests ===
-
     #[test]
     fn derive_handle_prefix_applied() {
         let result = derive_handle("feature", None, &config_with_prefix("web-")).unwrap();
@@ -201,8 +180,6 @@ mod tests {
         let result = derive_handle("prj/feature", None, &config_with_prefix("api-")).unwrap();
         assert_eq!(result, "api-prj-feature");
     }
-
-    // === Combined basename + prefix tests ===
 
     #[test]
     fn derive_handle_basename_and_prefix() {
@@ -221,8 +198,6 @@ mod tests {
             derive_handle("feature", None, &config_with_basename_and_prefix("api-")).unwrap();
         assert_eq!(result, "api-feature");
     }
-
-    // === Error cases ===
 
     #[test]
     fn derive_handle_empty_explicit_name_fails() {
@@ -270,8 +245,6 @@ mod tests {
         let result = validate_handle("feature-123");
         assert!(result.is_ok());
     }
-
-    // === WorktreeNaming::derive_name tests ===
 
     #[test]
     fn worktree_naming_full_preserves_branch() {
