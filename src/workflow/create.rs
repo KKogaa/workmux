@@ -888,6 +888,7 @@ pub(crate) mod tests {
         pub(crate) live_panes: Mutex<HashMap<String, LivePaneInfo>>,
         pub(crate) killed_windows: Mutex<Vec<WindowTarget>>,
         pub(crate) killed_panes: Mutex<Vec<String>>,
+        pub(crate) sent_keys: Mutex<Vec<String>>,
         pub(crate) fail_send_keys: AtomicBool,
     }
 
@@ -1105,13 +1106,18 @@ pub(crate) mod tests {
 
         fn kill_pane(&self, pane_id: &str) -> Result<()> {
             self.killed_panes.lock().unwrap().push(pane_id.to_string());
+            let mut chat = self.chat.lock().unwrap();
+            if chat.as_ref().is_some_and(|c| c.pane_id == pane_id) {
+                *chat = None;
+            }
             Ok(())
         }
 
-        fn send_keys(&self, _pane_id: &str, _command: &str) -> Result<()> {
+        fn send_keys(&self, _pane_id: &str, command: &str) -> Result<()> {
             if self.fail_send_keys.load(Ordering::SeqCst) {
                 anyhow::bail!("send-keys failed");
             }
+            self.sent_keys.lock().unwrap().push(command.to_string());
             Ok(())
         }
 
