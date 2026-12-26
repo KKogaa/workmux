@@ -613,6 +613,10 @@ pub trait Multiplexer: Send + Sync {
         true
     }
 
+    fn pane_screen_mode(&self, _pane_id: &str) -> PaneScreenMode {
+        PaneScreenMode::default()
+    }
+
     fn send_text_fragment(&self, pane_id: &str, text: &str) -> Result<()>;
 
     fn send_enter(&self, pane_id: &str) -> Result<()>;

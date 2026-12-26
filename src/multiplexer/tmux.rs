@@ -1789,6 +1789,19 @@ impl Multiplexer for TmuxBackend {
         self.tmux_cmd(&["send-keys", "-t", pane_id, key])
     }
 
+    fn pane_screen_mode(&self, pane_id: &str) -> PaneScreenMode {
+        self.tmux_query(&[
+            "display-message",
+            "-t",
+            pane_id,
+            "-p",
+            "#{alternate_on} #{mouse_any_flag} #{mouse_sgr_flag}",
+        ])
+        .ok()
+        .map(|output| parse_pane_screen_mode(&output))
+        .unwrap_or_default()
+    }
+
     fn paste_text(&self, pane_id: &str, content: &str) -> Result<()> {
         self.load_buffer(content)?;
         self.tmux_cmd(&["paste-buffer", "-t", pane_id, "-p", "-d"])
@@ -2053,11 +2066,55 @@ fn parse_codemaxxing_orchestrators(output: &str) -> HashSet<String> {
         .collect()
 }
 
+fn parse_pane_screen_mode(output: &str) -> PaneScreenMode {
+    let mut parts = output.split_whitespace();
+    let alternate_screen = parts.next() == Some("1");
+    let mouse_any = parts.next() == Some("1");
+    let mouse_sgr = parts.next() == Some("1");
+    PaneScreenMode {
+        alternate_screen,
+        mouse_sgr: alternate_screen && mouse_any && mouse_sgr,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const LIVE_PANE_LINE: &str = "%7\t12345\tnode\t/repo\tWorking\tmain\twork\t$1\t@2\t4";
+
+    #[test]
+    fn parses_pane_screen_mode_flags() {
+        assert_eq!(
+            parse_pane_screen_mode("1 1 1\n"),
+            PaneScreenMode {
+                alternate_screen: true,
+                mouse_sgr: true,
+            }
+        );
+        assert_eq!(
+            parse_pane_screen_mode("1 0 1\n"),
+            PaneScreenMode {
+                alternate_screen: true,
+                mouse_sgr: false,
+            }
+        );
+        assert_eq!(
+            parse_pane_screen_mode("1 1 0\n"),
+            PaneScreenMode {
+                alternate_screen: true,
+                mouse_sgr: false,
+            }
+        );
+        assert_eq!(
+            parse_pane_screen_mode("0 1 1\n"),
+            PaneScreenMode {
+                alternate_screen: false,
+                mouse_sgr: false,
+            }
+        );
+        assert_eq!(parse_pane_screen_mode(""), PaneScreenMode::default());
+    }
 
     #[test]
     fn run_shell_preserves_literal_tmux_formats() {

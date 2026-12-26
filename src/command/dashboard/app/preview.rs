@@ -93,8 +93,7 @@ impl App {
 
     pub fn scroll_preview_lines(&mut self, delta: isize) {
         if self.active_tab == DashboardTab::Chat {
-            let height = self.chat.frame.1;
-            self.chat.scroll = scrolled(self.chat.scroll, self.chat.line_count, height, delta);
+            self.scroll_chat_lines(delta);
         } else {
             self.preview_scroll = scrolled(
                 self.preview_scroll,
@@ -103,6 +102,15 @@ impl App {
                 delta,
             );
         }
+    }
+
+    pub(super) fn scroll_local(
+        current: Option<u16>,
+        line_count: u16,
+        height: u16,
+        delta: isize,
+    ) -> Option<u16> {
+        scrolled(current, line_count, height, delta)
     }
 
     pub fn scroll_preview_up(&mut self, visible_height: u16, total_lines: u16) {

@@ -304,6 +304,12 @@ pub struct LivePaneInfo {
     pub window_index: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PaneScreenMode {
+    pub alternate_screen: bool,
+    pub mouse_sgr: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatPane {
     pub pane_id: String,
