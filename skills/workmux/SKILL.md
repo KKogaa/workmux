@@ -262,11 +262,12 @@ workmux costs --by model      # recorded runs and token/cost totals (--json, --w
 workmux reap-agents           # list agent processes over 24h old; --force exits them
 workmux web --detach          # mobile panel of running agents (web status, web stop)
 workmux orchestrator          # start or report an orchestrator here (kill to stop it)
+workmux chat                  # start or report the one chat session (tmux only)
 workmux foreman status        # supervisor loop: start, status, pause, resume, stop
 workmux repos list            # known repositories (scan, add, rm, focus, unfocus)
 ```
 
-Run `orchestrator`, `foreman`, `web`, `resurrect` without `--dry-run` and
+Run `orchestrator`, `chat`, `foreman`, `web`, `resurrect` without `--dry-run` and
 `reap-agents --force` only when the user asks for it.
 
 ### Other commands

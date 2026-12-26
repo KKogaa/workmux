@@ -874,6 +874,9 @@ enum Commands {
         tab: Option<command::dashboard::DashboardTab>,
     },
 
+    /// Start the chat session in the background, or report the one already running
+    Chat,
+
     /// Start an orchestrator in the current directory, or report the one already running
     #[command(args_conflicts_with_subcommands = true)]
     Orchestrator {
@@ -1679,6 +1682,7 @@ pub fn run() -> Result<()> {
             session,
             tab,
         } => command::dashboard::run(preview_size, diff, session, tab),
+        Commands::Chat => command::chat::run(),
         Commands::Orchestrator {
             action: Some(OrchestratorAction::Kill { name }),
             ..

@@ -4,6 +4,7 @@ pub mod args;
 pub mod board;
 pub mod capture;
 pub mod changelog;
+pub mod chat;
 pub mod clipboard_read;
 pub mod close;
 pub mod codemaxxing;

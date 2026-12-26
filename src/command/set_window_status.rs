@@ -147,8 +147,12 @@ pub fn register_agent() -> Result<()> {
 /// not create. Backends without window ownership are never skipped.
 fn skips_unowned_pane(workmux_only: bool, mux: &dyn Multiplexer, pane_id: &str) -> bool {
     should_skip_pane(workmux_only, mux.supports_window_ownership(), || {
-        mux.pane_window_owned(pane_id)
+        workmux_opened_pane(mux, pane_id)
     })
+}
+
+fn workmux_opened_pane(mux: &dyn Multiplexer, pane_id: &str) -> bool {
+    mux.pane_window_owned(pane_id) || mux.pane_is_chat(pane_id)
 }
 
 fn should_skip_pane(
@@ -1366,6 +1370,15 @@ mod tests {
     #[test]
     fn workmux_only_runs_hook_in_owned_window() {
         assert!(!should_skip_pane(true, true, || true));
+    }
+
+    #[test]
+    fn the_chat_pane_counts_as_opened_by_workmux() {
+        let mux = crate::workflow::create::tests::TestMux::default();
+        assert!(!workmux_opened_pane(&mux, "%1"));
+        mux.set_pane_chat("%1", None).unwrap();
+        assert!(workmux_opened_pane(&mux, "%1"));
+        assert!(!workmux_opened_pane(&mux, "%2"));
     }
 
     #[test]

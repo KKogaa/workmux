@@ -320,6 +320,20 @@ pub trait Multiplexer: Send + Sync {
         HashSet::new()
     }
 
+    fn set_pane_chat(&self, pane_id: &str, session_id: Option<&str>) -> Result<()> {
+        let _ = (pane_id, session_id);
+        anyhow::bail!("The chat is not supported on {}", self.name())
+    }
+
+    fn chat_pane(&self) -> Result<Option<ChatPane>> {
+        Ok(None)
+    }
+
+    fn pane_is_chat(&self, pane_id: &str) -> bool {
+        let _ = pane_id;
+        false
+    }
+
     fn pane_has_workmux_token(&self, pane_id: &str) -> bool {
         let _ = pane_id;
         false

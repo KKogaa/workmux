@@ -12,6 +12,8 @@ use super::handshake::TmuxHandshake;
 use super::types::*;
 use super::{Multiplexer, PaneHandshake, submit, util};
 
+const CHAT_WITHOUT_SESSION_ID: &str = "1";
+
 #[derive(Clone, Debug, Default)]
 pub struct TmuxBackend {
     socket_path: Option<String>,
@@ -1204,6 +1206,39 @@ impl Multiplexer for TmuxBackend {
         ])
         .ok()
         .is_some_and(|output| output.trim() == "1")
+    }
+
+    fn set_pane_chat(&self, pane_id: &str, session_id: Option<&str>) -> Result<()> {
+        self.tmux_cmd(&[
+            "set-option",
+            "-p",
+            "-t",
+            pane_id,
+            "@workmux_chat",
+            session_id.unwrap_or(CHAT_WITHOUT_SESSION_ID),
+        ])
+    }
+
+    fn chat_pane(&self) -> Result<Option<ChatPane>> {
+        let output = self.tmux_query(&[
+            "list-panes",
+            "-a",
+            "-F",
+            "#{?pane_dead,,#{pane_id} #{@workmux_chat}}",
+        ])?;
+        Ok(output
+            .lines()
+            .filter_map(|line| line.trim().split_once(' '))
+            .next()
+            .map(|(pane_id, mark)| ChatPane {
+                pane_id: pane_id.to_string(),
+                session_id: (mark != CHAT_WITHOUT_SESSION_ID).then(|| mark.to_string()),
+            }))
+    }
+
+    fn pane_is_chat(&self, pane_id: &str) -> bool {
+        self.tmux_query(&["display-message", "-t", pane_id, "-p", "#{@workmux_chat}"])
+            .map_or(true, |mark| !mark.trim().is_empty())
     }
 
     fn set_orchestrator_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {

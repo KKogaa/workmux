@@ -867,12 +867,12 @@ pub(crate) mod tests {
         CreateSessionParams, CreateWindowInSessionParams, CreateWindowParams, LivePaneInfo,
         PaneSetupOptions, PaneSetupResult,
     };
-    use crate::multiplexer::{Multiplexer, OrchestratorRef, PaneHandshake, WindowTarget};
+    use crate::multiplexer::{ChatPane, Multiplexer, OrchestratorRef, PaneHandshake, WindowTarget};
     use crate::test_support;
     use crate::workflow::ChangeTransfer;
     use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -882,10 +882,13 @@ pub(crate) mod tests {
         pub(crate) orchestrator_ids: Mutex<HashMap<String, String>>,
         pub(crate) orchestrator_codemaxxing: Mutex<HashSet<String>>,
         pub(crate) pane_codemaxxing: Mutex<HashSet<String>>,
+        pub(crate) chat: Mutex<Option<ChatPane>>,
         pub(crate) owned_panes: Mutex<HashSet<String>>,
         pub(crate) parents: Mutex<HashMap<String, OrchestratorRef>>,
         pub(crate) live_panes: Mutex<HashMap<String, LivePaneInfo>>,
         pub(crate) killed_windows: Mutex<Vec<WindowTarget>>,
+        pub(crate) killed_panes: Mutex<Vec<String>>,
+        pub(crate) fail_send_keys: AtomicBool,
     }
 
     impl TestMux {
@@ -1058,6 +1061,23 @@ pub(crate) mod tests {
             self.pane_codemaxxing.lock().unwrap().contains(pane_id)
         }
 
+        fn set_pane_chat(&self, pane_id: &str, session_id: Option<&str>) -> Result<()> {
+            *self.chat.lock().unwrap() = Some(ChatPane {
+                pane_id: pane_id.to_string(),
+                session_id: session_id.map(str::to_string),
+            });
+            Ok(())
+        }
+
+        fn chat_pane(&self) -> Result<Option<ChatPane>> {
+            Ok(self.chat.lock().unwrap().clone())
+        }
+
+        fn pane_is_chat(&self, pane_id: &str) -> bool {
+            let chat = self.chat.lock().unwrap();
+            chat.as_ref().is_some_and(|chat| chat.pane_id == pane_id)
+        }
+
         fn set_orchestrator_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
             let key = self
                 .orchestrator_ids
@@ -1079,7 +1099,19 @@ pub(crate) mod tests {
             self.orchestrator_codemaxxing.lock().unwrap().clone()
         }
 
-        fn kill_pane(&self, _pane_id: &str) -> Result<()> {
+        fn pane_window_owned(&self, pane_id: &str) -> bool {
+            self.owned_panes.lock().unwrap().contains(pane_id)
+        }
+
+        fn kill_pane(&self, pane_id: &str) -> Result<()> {
+            self.killed_panes.lock().unwrap().push(pane_id.to_string());
+            Ok(())
+        }
+
+        fn send_keys(&self, _pane_id: &str, _command: &str) -> Result<()> {
+            if self.fail_send_keys.load(Ordering::SeqCst) {
+                anyhow::bail!("send-keys failed");
+            }
             Ok(())
         }
 
