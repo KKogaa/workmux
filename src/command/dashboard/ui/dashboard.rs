@@ -379,12 +379,27 @@ enum TableColumn {
     Prompt,
 }
 
+type CodemaxxingMark = (&'static str, bool);
+
+fn orchestrator_mark(own: bool, project: bool) -> Option<CodemaxxingMark> {
+    match (own, project) {
+        (true, _) => Some((" ⚡ on", true)),
+        (false, true) => Some((" ⚡ off", false)),
+        (false, false) => None,
+    }
+}
+
+fn mark_text(mark: Option<CodemaxxingMark>) -> &'static str {
+    mark.map_or("", |(text, _)| text)
+}
+
 struct AgentRowData {
     jump_key: String,
     project: String,
     worktree_display: String,
     worktree_base: String,
     worktree_suffix: String,
+    codemaxxing_mark: Option<CodemaxxingMark>,
     origin_is_foreman: bool,
     origin_repo: Option<String>,
     main_checkout: bool,
@@ -729,7 +744,10 @@ fn short_role(role: &str) -> String {
 
 fn truncate_worktrees(row_data: &mut [AgentRowData], width: u16) {
     for row in row_data {
-        let room = usize::from(width).saturating_sub(row.worktree_suffix.chars().count());
+        let mark_width = mark_text(row.codemaxxing_mark).width();
+        let room = usize::from(width)
+            .saturating_sub(row.worktree_suffix.chars().count())
+            .saturating_sub(mark_width);
         row.worktree_base = truncate(&row.worktree_base, room.max(1));
     }
 }
@@ -747,18 +765,20 @@ fn agent_cell(
         TableColumn::Project => Cell::from(row.project.clone()),
         TableColumn::Worktree => {
             let worktree_style = format::make_row_style(row.is_current, row.is_main, palette);
-            let worktree_line = if row.worktree_suffix.is_empty() {
-                Line::from(Span::styled(row.worktree_base.clone(), worktree_style))
-            } else {
-                Line::from(vec![
-                    Span::styled(row.worktree_base.clone(), worktree_style),
-                    Span::styled(
-                        row.worktree_suffix.clone(),
-                        Style::default().fg(palette.dimmed),
-                    ),
-                ])
-            };
-            Cell::from(worktree_line)
+            let dimmed = Style::default().fg(palette.dimmed);
+            let mut spans = vec![
+                Span::styled(row.worktree_base.clone(), worktree_style),
+                Span::styled(row.worktree_suffix.clone(), dimmed),
+            ];
+            spans.extend(row.codemaxxing_mark.map(|(text, on)| {
+                let style = if on {
+                    dimmed.fg(palette.warning)
+                } else {
+                    dimmed
+                };
+                Span::styled(text, style)
+            }));
+            Cell::from(Line::from(spans))
         }
         TableColumn::Origin => origin_cell(row, palette, fit),
         TableColumn::Machine => Cell::from(row.machine.clone()),
@@ -1050,6 +1070,7 @@ fn recoverable_row(
         worktree_display: candidate.handle.clone(),
         worktree_base: truncate(&candidate.handle, 25),
         worktree_suffix: String::new(),
+        codemaxxing_mark: None,
         origin_is_foreman: false,
         origin_repo: None,
         main_checkout: false,
@@ -1127,7 +1148,8 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             };
 
             let project_name = App::extract_project_name(agent);
-            let project = if app.is_project_codemaxxing(&agent.path) {
+            let project_codemaxxing = app.is_project_codemaxxing(&agent.path);
+            let project = if project_codemaxxing {
                 format!("{project_name} ⚡")
             } else {
                 project_name
@@ -1135,13 +1157,12 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             let (worktree_name, raw_is_main) = app.extract_worktree_name(agent);
             let is_orch = is_orchestrator_row(app, agent);
             let is_main_checkout = app.is_main_checkout(&agent.path) || raw_is_main;
-            let (worktree_name, is_main) = if app.layout.headers.contains(&agent.pane_id) {
-                let name = if app.is_orchestrator_codemaxxing(&agent.pane_id) {
-                    format!("{} ⚡", agent.window_name)
-                } else {
-                    agent.window_name.clone()
-                };
-                (name, false)
+            let is_header = app.layout.headers.contains(&agent.pane_id);
+            let codemaxxing_mark = is_header
+                .then(|| app.is_orchestrator_codemaxxing(&agent.pane_id))
+                .and_then(|own| orchestrator_mark(own, project_codemaxxing));
+            let (worktree_name, is_main) = if is_header {
+                (agent.window_name.clone(), false)
             } else if app.layout.members.contains(&agent.pane_id) {
                 (format!("└ {worktree_name}"), raw_is_main)
             } else {
@@ -1156,10 +1177,13 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                     agent.path == *cwd
                 }
             });
-            let worktree_display = format!("{}{}", worktree_name, pane_suffix);
+            let mark = mark_text(codemaxxing_mark);
+            let worktree_display = format!("{worktree_name}{pane_suffix}{mark}");
             let worktree_base = truncate(
                 &worktree_name,
-                25usize.saturating_sub(pane_suffix.chars().count()),
+                25usize
+                    .saturating_sub(pane_suffix.chars().count())
+                    .saturating_sub(mark.width()),
             );
             let worktree_suffix = pane_suffix;
             let title = agent_title(agent, now);
@@ -1215,6 +1239,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                 worktree_display,
                 worktree_base,
                 worktree_suffix,
+                codemaxxing_mark,
                 origin_is_foreman,
                 origin_repo,
                 main_checkout,
@@ -1986,8 +2011,8 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
     let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
     let pipe_style = Style::default().fg(p.border);
 
-    let codemaxxing_on = app.selection_codemaxxing();
-    let codemaxxing = if codemaxxing_on { "on" } else { "off" };
+    let (codemaxxing, codemaxxing_on) = app.selected_codemaxxing_switch();
+    let codemaxxing_state = if codemaxxing_on { "on" } else { "off" };
     let codemaxxing_style = Style::default().fg(p.warning);
 
     let mut items: Vec<Vec<Span<'static>>> = vec![
@@ -1998,8 +2023,8 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
         footer_cmd("o", "PR", dimmed, bold_text),
         footer_toggle(
             "C",
-            "Codemaxxing",
             codemaxxing,
+            codemaxxing_state,
             codemaxxing_on,
             dimmed,
             bold_text,
@@ -2259,6 +2284,7 @@ mod tests {
             worktree_display: "wt".to_string(),
             worktree_base: "wt".to_string(),
             worktree_suffix: String::new(),
+            codemaxxing_mark: None,
             origin_is_foreman: true,
             main_checkout: false,
             model_guess: false,
@@ -2502,7 +2528,7 @@ mod tests {
         let hints = agent_footer_hints_for(AgentFooterState {
             can_approve: true,
             can_merge: true,
-            codemaxxing: true,
+            codemaxxing: ("Project codemaxxing", true),
             web_running: true,
             foreman: true,
             filter_text: "auth",
@@ -3310,6 +3336,67 @@ mod tests {
         app.terminal_area = Rect::new(0, 0, FRAME_WIDTH, height);
         terminal.draw(|f| render_dashboard(f, app)).unwrap();
         buffer_lines(&terminal)
+    }
+
+    fn codemaxxing_project_app() -> App {
+        let mut app = dashboard_app();
+        app.layout.headers.insert("%1".to_string());
+        let paths: Vec<_> = app.agents.iter().map(|agent| agent.path.clone()).collect();
+        app.codemaxxing_projects = paths.into_iter().map(|path| (path, true)).collect();
+        app
+    }
+
+    fn table_lines(app: &mut App, width: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, TABLE_ROWS)).unwrap();
+        terminal.draw(|f| render_table(f, app, f.area())).unwrap();
+        buffer_lines(&terminal)
+    }
+
+    #[test]
+    fn orchestrator_mark_shows_its_own_switch_when_either_is_on() {
+        assert_eq!(orchestrator_mark(true, true), Some((" ⚡ on", true)));
+        assert_eq!(orchestrator_mark(true, false), Some((" ⚡ on", true)));
+        assert_eq!(orchestrator_mark(false, true), Some((" ⚡ off", false)));
+        assert_eq!(orchestrator_mark(false, false), None);
+    }
+
+    #[test]
+    fn an_attended_orchestrator_in_a_codemaxxing_project_is_marked_off() {
+        let assert_marked_off = |name: &str, width: u16| {
+            let mut app = codemaxxing_project_app();
+            app.agents[0].window_name = name.to_string();
+            let lines = table_lines(&mut app, width);
+            let row = agent_lines(&lines, width, 0);
+            assert!(row.contains("orch"), "{width}: {row:?}");
+            assert!(row.contains("⚡  off"), "{width}: {row:?}");
+            assert!(!agent_lines(&lines, width, 1).contains("off"), "{width}");
+        };
+        for width in [60, 80, 160] {
+            assert_marked_off("orchestrator", width);
+            assert_marked_off("orchestrator-with-a-very-long-window-name", width);
+        }
+    }
+
+    #[test]
+    fn the_footer_names_the_switch_that_c_changes() {
+        let label = |app: &App| {
+            let hints = agent_footer_hints(app);
+            hints.iter().find(|hint| hint.key == "C").unwrap().text()
+        };
+        let mut app = codemaxxing_project_app();
+        app.table_state.select(Some(0));
+        assert_eq!(label(&app), "C Orchestrator codemaxxing (off)");
+        app.table_state.select(Some(1));
+        assert_eq!(label(&app), "C Project codemaxxing (on)");
+
+        app.active_tab = DashboardTab::Worktrees;
+        app.current_worktree = Some("/tmp/acme".into());
+        let mut terminal = Terminal::new(TestBackend::new(200, 1)).unwrap();
+        terminal
+            .draw(|f| render_worktree_footer_normal(f, &app, f.area()))
+            .unwrap();
+        let footer = &buffer_lines(&terminal)[0];
+        assert!(footer.contains("C Project codemaxxing (on)"), "{footer:?}");
     }
 
     fn grouped_app(agents: usize) -> App {

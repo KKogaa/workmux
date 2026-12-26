@@ -46,15 +46,20 @@ pub struct OrchestratorPicker {
     pub default_harness: String,
     pub default_model: Option<String>,
     pub codemaxxing: bool,
+    pub codemaxxing_from_project: bool,
     pub error: Option<String>,
 }
 
 impl OrchestratorPicker {
-    pub fn from_config(config: &OrchestratorConfig) -> Self {
-        Self::from_config_with_probe(config, is_command_on_path)
+    pub fn from_config(config: &OrchestratorConfig, project_codemaxxing: bool) -> Self {
+        Self::from_config_with_probe(config, project_codemaxxing, is_command_on_path)
     }
 
-    pub fn from_config_with_probe<F>(config: &OrchestratorConfig, mut probe: F) -> Self
+    pub fn from_config_with_probe<F>(
+        config: &OrchestratorConfig,
+        project_codemaxxing: bool,
+        mut probe: F,
+    ) -> Self
     where
         F: FnMut(&str) -> bool,
     {
@@ -98,7 +103,8 @@ impl OrchestratorPicker {
             effort_cursor,
             default_harness,
             default_model,
-            codemaxxing: false,
+            codemaxxing: project_codemaxxing,
+            codemaxxing_from_project: true,
             error: None,
         };
         picker.reset_model_selection();
@@ -193,6 +199,7 @@ impl OrchestratorPicker {
 
     pub fn toggle_codemaxxing(&mut self) {
         self.codemaxxing = !self.codemaxxing;
+        self.codemaxxing_from_project = false;
     }
 
     pub fn cancel(&mut self) -> PickerOutcome {
@@ -287,7 +294,7 @@ mod tests {
     #[test]
     fn enter_three_times_starts_default_claude_sonnet_high() {
         let cfg = OrchestratorConfig::default();
-        let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, |_| true);
+        let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, false, |_| true);
 
         assert_eq!(picker.step, PickerStep::Harness);
         assert_eq!(picker.selected_harness().unwrap().name, "claude");
@@ -314,7 +321,7 @@ mod tests {
     #[test]
     fn effort_step_is_skipped_when_harness_has_no_effort_flag() {
         let cfg = OrchestratorConfig::default();
-        let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, |_| true);
+        let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, false, |_| true);
 
         picker.move_up();
         assert_eq!(picker.selected_harness().unwrap().name, "opencode");
@@ -336,7 +343,7 @@ mod tests {
     #[test]
     fn model_step_accepts_free_text() {
         let cfg = OrchestratorConfig::default();
-        let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, |_| true);
+        let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, false, |_| true);
 
         picker.confirm();
         for ch in "claude-opus-4-6".chars() {
@@ -358,30 +365,43 @@ mod tests {
         );
     }
 
-    #[test]
-    fn codemaxxing_toggle_reaches_confirmed_selection() {
-        let cfg = OrchestratorConfig::default();
-        let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, |_| true);
+    fn confirmed_codemaxxing(mut picker: OrchestratorPicker) -> bool {
+        let outcomes = [picker.confirm(), picker.confirm(), picker.confirm()];
+        let confirmed = outcomes.into_iter().find_map(|outcome| match outcome {
+            PickerOutcome::Confirmed(selection) => Some(selection.codemaxxing),
+            _ => None,
+        });
+        confirmed.unwrap()
+    }
 
-        picker.toggle_codemaxxing();
-        assert!(picker.codemaxxing);
-        picker.confirm();
-        picker.confirm();
-        assert_eq!(
-            picker.confirm(),
-            PickerOutcome::Confirmed(OrchestratorSelection {
-                harness: "claude".to_string(),
-                model: "sonnet".to_string(),
-                effort: Some("high".to_string()),
-                codemaxxing: true,
-            })
-        );
+    #[test]
+    fn codemaxxing_starts_at_the_project_setting_and_tab_flips_it() {
+        let cfg = OrchestratorConfig::default();
+        let assert_default_then_flip = |picker: OrchestratorPicker, project: bool| {
+            assert!(picker.codemaxxing_from_project);
+            let mut flipped = picker.clone();
+            flipped.toggle_codemaxxing();
+            assert!(!flipped.codemaxxing_from_project);
+
+            assert_eq!(confirmed_codemaxxing(picker), project);
+            assert_eq!(confirmed_codemaxxing(flipped), !project);
+        };
+        for project in [true, false] {
+            let with_effort = OrchestratorPicker::from_config_with_probe(&cfg, project, |_| true);
+            let mut without_effort = with_effort.clone();
+            without_effort.move_up();
+            assert!(!without_effort.selected_harness().unwrap().has_effort);
+
+            assert_default_then_flip(with_effort, project);
+            assert_default_then_flip(without_effort, project);
+        }
     }
 
     #[test]
     fn unavailable_harness_cannot_be_confirmed() {
         let cfg = OrchestratorConfig::default();
-        let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, |cmd| cmd != "claude");
+        let mut picker =
+            OrchestratorPicker::from_config_with_probe(&cfg, false, |cmd| cmd != "claude");
 
         assert!(!picker.selected_harness().unwrap().installed);
         assert_eq!(picker.confirm(), PickerOutcome::Pending);
@@ -398,7 +418,7 @@ mod tests {
     #[test]
     fn cancel_returns_cancelled_from_any_step() {
         let cfg = OrchestratorConfig::default();
-        let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, |_| true);
+        let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, false, |_| true);
         assert_eq!(picker.cancel(), PickerOutcome::Cancelled);
         picker.confirm();
         assert_eq!(picker.step, PickerStep::Model);
@@ -411,7 +431,7 @@ mod tests {
         cfg.default.harness = Some("claude".to_string());
         cfg.default.model = Some("claude-opus-4-6".to_string());
 
-        let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, |_| true);
+        let mut picker = OrchestratorPicker::from_config_with_probe(&cfg, false, |_| true);
         picker.confirm();
         assert_eq!(picker.step, PickerStep::Model);
         assert_eq!(picker.model_input, "claude-opus-4-6");

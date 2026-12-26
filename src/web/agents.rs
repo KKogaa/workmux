@@ -26,7 +26,7 @@ use crate::multiplexer::{
     AgentPane, AgentStatus, Multiplexer, create_backend, detect_backend_strict,
 };
 use crate::remote;
-use crate::state::StateStore;
+use crate::state::{PaneKey, StateStore};
 use crate::web::foreman;
 use crate::web::foreman::StartForeman;
 use crate::web::settings::WebConfig;
@@ -272,11 +272,16 @@ impl AgentSource for LiveAgents {
             return Ok(None);
         };
         let local_claude = agent.agent_kind.as_deref() == Some("claude") && agent.remote.is_none();
-        Ok(Some(if local_claude {
-            conversation::messages(&ClaudeForker::new(), &agent.path, after)
-        } else {
-            MessagesResponse::pane()
-        }))
+        if !local_claude {
+            return Ok(Some(MessagesResponse::pane()));
+        }
+        let session_id = recorded_session_id(mux.as_ref(), pane_id)?;
+        Ok(Some(conversation::session_messages(
+            &ClaudeForker::new(),
+            &agent.path,
+            session_id.as_deref(),
+            after,
+        )))
     }
 
     fn send_prompt(&self, pane_id: &str, text: &str) -> Result<bool> {
@@ -342,6 +347,16 @@ impl AgentSource for LiveAgents {
         let places = self.places(mux.as_ref()).map_err(StartError::Failed)?;
         foreman::start(mux.as_ref(), &self.state_dir, &places, request)
     }
+}
+
+fn recorded_session_id(mux: &dyn Multiplexer, pane_id: &str) -> Result<Option<String>> {
+    let key = PaneKey {
+        backend: mux.name().to_string(),
+        instance: mux.resolve_instance_id()?,
+        pane_id: pane_id.to_string(),
+    };
+    let state = StateStore::open_read_only()?.get_agent(&key)?;
+    Ok(state.and_then(|state| state.agent_session_id))
 }
 
 fn is_blocked(agent: &AgentPane) -> bool {

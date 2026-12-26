@@ -907,9 +907,13 @@ enum Commands {
         #[arg(long)]
         name: Option<String>,
 
-        /// Enable codemaxxing for this orchestrator and every agent it adds
-        #[arg(long)]
+        /// Turn codemaxxing on for this orchestrator and every agent it adds (a new one follows the project by default)
+        #[arg(long, conflicts_with = "no_codemaxxing")]
         codemaxxing: bool,
+
+        /// Turn codemaxxing off for this orchestrator, even when the project has it on
+        #[arg(long)]
+        no_codemaxxing: bool,
 
         /// Print the resolved window, directory, and command without changing tmux
         #[arg(long)]
@@ -1182,6 +1186,10 @@ fn parse_skill_name(name: &str) -> std::result::Result<String, String> {
     } else {
         Err("a skill name has only letters, digits, '-', '_', and ':'".to_string())
     }
+}
+
+fn explicit_switch(on: bool, off: bool) -> Option<bool> {
+    (on || off).then_some(on)
 }
 
 fn is_headless_add(cmd: &Commands) -> bool {
@@ -1688,6 +1696,7 @@ pub fn run() -> Result<()> {
             new,
             name,
             codemaxxing,
+            no_codemaxxing,
             dry_run,
             focus,
         } => command::orchestrator::run(command::orchestrator::OrchestratorRunOptions {
@@ -1697,7 +1706,7 @@ pub fn run() -> Result<()> {
             dir,
             new,
             name,
-            codemaxxing,
+            codemaxxing: explicit_switch(codemaxxing, no_codemaxxing),
             dry_run,
             focus,
         }),
@@ -1881,6 +1890,28 @@ mod tests {
             Some((None, true))
         );
         assert_eq!(action(&["workmux", "orchestrator", "--new", "kill"]), None);
+    }
+
+    #[test]
+    fn orchestrator_codemaxxing_is_on_off_or_left_to_the_project() {
+        let choice = |flags: &[&str]| {
+            let args = ["workmux", "orchestrator"].iter().chain(flags);
+            let command = Cli::try_parse_from(args).map(|cli| cli.command);
+            let Ok(Commands::Orchestrator {
+                codemaxxing,
+                no_codemaxxing,
+                ..
+            }) = command
+            else {
+                return None;
+            };
+            Some(explicit_switch(codemaxxing, no_codemaxxing))
+        };
+
+        assert_eq!(choice(&[]), Some(None));
+        assert_eq!(choice(&["--codemaxxing"]), Some(Some(true)));
+        assert_eq!(choice(&["--no-codemaxxing"]), Some(Some(false)));
+        assert_eq!(choice(&["--codemaxxing", "--no-codemaxxing"]), None);
     }
 
     #[test]

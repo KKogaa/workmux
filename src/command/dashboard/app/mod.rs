@@ -171,7 +171,7 @@ pub struct App {
     pending_broker_refreshes: super::events::RefreshBatch,
     pub(in crate::command::dashboard) main_roots: HashMap<PathBuf, PathBuf>,
     repo_keys: HashMap<PathBuf, PathBuf>,
-    codemaxxing_projects: HashMap<PathBuf, bool>,
+    pub(in crate::command::dashboard) codemaxxing_projects: HashMap<PathBuf, bool>,
     codemaxxing_orchestrators: HashSet<String>,
     pub spinner_frame: u8,
     pub show_help: bool,
@@ -1038,12 +1038,9 @@ impl App {
         )
     }
 
-    pub fn selection_codemaxxing(&self) -> bool {
-        match self.codemaxxing_target() {
-            Ok(CodemaxxingTarget::Orchestrator { enabled, .. })
-            | Ok(CodemaxxingTarget::Project { enabled, .. }) => enabled,
-            Err(_) => false,
-        }
+    pub fn selected_codemaxxing_switch(&self) -> (&'static str, bool) {
+        self.codemaxxing_target()
+            .map_or(("Codemaxxing", false), |target| target.switch())
     }
 
     pub fn toggle_codemaxxing(&mut self) {
@@ -1091,9 +1088,9 @@ impl App {
             .map(|report| report.summary());
         Ok(with_apply_summary(
             if next {
-                format!("⚡ Codemaxxing ON for {window}")
+                format!("⚡ Orchestrator codemaxxing ON for {window}")
             } else {
-                format!("Codemaxxing OFF for {window}")
+                format!("Orchestrator codemaxxing OFF for {window}")
             },
             summary,
             next,
@@ -1115,9 +1112,9 @@ impl App {
             .map(|report| report.summary());
         Ok(with_apply_summary(
             if next {
-                format!("⚡ Codemaxxing ON for {project}")
+                format!("⚡ Project codemaxxing ON for {project}")
             } else {
-                format!("Codemaxxing OFF for {project}")
+                format!("Project codemaxxing OFF for {project}")
             },
             summary,
             next,
@@ -1192,6 +1189,15 @@ enum CodemaxxingTarget {
         path: PathBuf,
         enabled: bool,
     },
+}
+
+impl CodemaxxingTarget {
+    fn switch(&self) -> (&'static str, bool) {
+        match self {
+            Self::Orchestrator { enabled, .. } => ("Orchestrator codemaxxing", *enabled),
+            Self::Project { enabled, .. } => ("Project codemaxxing", *enabled),
+        }
+    }
 }
 
 fn with_apply_summary(head: String, summary: Option<String>, enabled: bool) -> String {

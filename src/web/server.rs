@@ -524,7 +524,7 @@ fn start_orchestrator(app: &App, request: &Request) -> Reply {
     let Ok(start) = serde_json::from_slice::<StartRequest>(&request.body) else {
         return failure(
             400,
-            "expected {\"place\", \"harness\", \"model\", \"effort\"?, \"codemaxxing\", \"new\"}",
+            "expected {\"place\", \"harness\", \"model\", \"effort\"?, \"codemaxxing\"?, \"new\"?}",
         );
     };
     match app.agents.start_orchestrator(&start) {
@@ -668,6 +668,7 @@ mod tests {
                     session: "main".to_string(),
                     dir: PathBuf::from("/code/app"),
                     label: "main · app".to_string(),
+                    codemaxxing: false,
                     orchestrators: Vec::new(),
                 }],
                 harnesses: Vec::new(),
@@ -1412,6 +1413,8 @@ mod tests {
         let started = post(START);
         assert_eq!(status(&started), "200");
         assert_eq!(body(&started)["pane_id"], "%5");
+        let without_switch = START.replace(r#""codemaxxing":false,"#, "");
+        assert_eq!(status(&post(&without_switch)), "200");
         assert_eq!(status(&post(&START.replace("p1", "elsewhere"))), "400");
         assert_eq!(status(&post(&START.replace("p1", "gone"))), "409");
         assert!(post(&START.replace("p1", "gone")).contains("session main is gone"));

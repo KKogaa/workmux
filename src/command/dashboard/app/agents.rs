@@ -953,10 +953,20 @@ impl App {
         self.pending_orchestrator_list = Some(OrchestratorList::new(entries));
     }
 
+    fn orchestrator_dir(&self) -> Option<PathBuf> {
+        self.current_worktree
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+    }
+
     fn open_orchestrator_picker(&mut self) {
+        let project_codemaxxing = self
+            .orchestrator_dir()
+            .is_some_and(|dir| crate::codemaxxing::orchestrator_default(self.mux.as_ref(), &dir));
         self.pending_orchestrator_picker = Some(
             super::super::orchestrator_picker::OrchestratorPicker::from_config(
                 &self.config.orchestrator,
+                project_codemaxxing,
             ),
         );
     }
@@ -1057,11 +1067,7 @@ impl App {
             start_orchestrator,
         };
 
-        let Some(dir) = self
-            .current_worktree
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-        else {
+        let Some(dir) = self.orchestrator_dir() else {
             self.status_message = Some((
                 "Failed to start orchestrator: could not determine working directory".to_string(),
                 std::time::Instant::now(),

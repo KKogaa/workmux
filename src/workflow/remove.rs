@@ -193,6 +193,36 @@ mod tests {
     use crate::test_support;
 
     #[test]
+    fn remove_keeps_everything_when_dirty_or_the_pre_remove_hook_fails() {
+        const TEST_NAME: &str = "workflow::remove::tests::remove_keeps_everything_when_dirty_or_the_pre_remove_hook_fails";
+        if !test_support::is_isolated_child(TEST_NAME) {
+            test_support::run_in_temp_repo(TEST_NAME);
+            return;
+        }
+
+        println!("{}", test_support::ISOLATED_TEST_CANARY);
+        let repo = std::env::current_dir().unwrap();
+        let worktree = test_support::add_headless_worktree(&repo, "feature");
+        let config = Config {
+            pre_remove: Some(vec!["false".to_string()]),
+            ..Config::default()
+        };
+        let ctx = WorkflowContext::new_in(&repo, config, create_backend(BackendType::Tmux), None)
+            .unwrap();
+
+        std::fs::write(worktree.join("unsaved"), "work").unwrap();
+        let dirty = remove("feature", false, false, &ctx).err().unwrap();
+        assert!(format!("{dirty:#}").contains("uncommitted changes"));
+
+        std::fs::remove_file(worktree.join("unsaved")).unwrap();
+        let hook = remove("feature", false, false, &ctx).err().unwrap();
+        assert!(format!("{hook:#}").contains("pre-remove"));
+
+        assert!(worktree.exists());
+        assert!(git::branch_exists_in("feature", Some(&repo)).unwrap());
+    }
+
+    #[test]
     fn remove_uses_context_repository_not_process_cwd() {
         const TEST_NAME: &str =
             "workflow::remove::tests::remove_uses_context_repository_not_process_cwd";

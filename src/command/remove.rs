@@ -659,3 +659,42 @@ fn remove_worktree(
 
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{self, run_git};
+
+    #[test]
+    fn unmerged_and_dirty_worktrees_are_not_removed_silently() {
+        const TEST_NAME: &str =
+            "command::remove::tests::unmerged_and_dirty_worktrees_are_not_removed_silently";
+        if !test_support::is_isolated_child(TEST_NAME) {
+            test_support::run_in_temp_repo(TEST_NAME);
+            return;
+        }
+
+        println!("{}", test_support::ISOLATED_TEST_CANARY);
+        let repo = std::env::current_dir().unwrap();
+        test_support::add_headless_worktree(&repo, "merged");
+        let dirty = test_support::add_headless_worktree(&repo, "dirty");
+        let unmerged = test_support::add_headless_worktree(&repo, "unmerged");
+        std::fs::write(dirty.join("unsaved"), "work").unwrap();
+        run_git(&unmerged, &["commit", "--allow-empty", "-m", "ahead"]);
+
+        assert_eq!(is_unmerged("unmerged").unwrap().as_deref(), Some("main"));
+        assert_eq!(is_unmerged("merged").unwrap(), None);
+
+        let plan = collect_bulk_removal_plan(&BulkRemovalMode::All, false, false, true).unwrap();
+        let removable: Vec<&str> = plan.to_remove.iter().map(|w| w.branch.as_str()).collect();
+        assert_eq!(removable, ["merged"]);
+        assert_eq!(
+            split_skipped_worktrees(&plan.skipped, BulkSkipReason::Uncommitted),
+            ["dirty"]
+        );
+        assert_eq!(
+            split_skipped_worktrees(&plan.skipped, BulkSkipReason::Unmerged),
+            ["unmerged"]
+        );
+    }
+}

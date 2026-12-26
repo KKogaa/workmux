@@ -512,6 +512,7 @@ const showStartStep = (step) => {
 const chooseHarnessAndModel = (place) => {
   startState.place = place;
   $("start-where").textContent = place.label;
+  $("start-codemaxxing").checked = place.codemaxxing;
   showStartStep("choices");
 };
 
@@ -573,7 +574,6 @@ const openStart = async () => {
   const names = harnesses.map((h) => h.name);
   setOptions($("start-harness"), names, names.includes(saved.harness) ? saved.harness : startState.options.default_harness);
   fillModels(saved);
-  $("start-codemaxxing").checked = false;
   showStartStep("place");
   $("start-place").hidden = false;
 };
