@@ -1873,6 +1873,11 @@ Useful for monitoring multiple parallel agents and talking to them.
 
 ![workmux dashboard](https://raw.githubusercontent.com/raine/workmux/refs/heads/main/meta/dashboard.webp)
 
+With a fleet running, the Agents tab groups workers under their orchestrators
+and shows each agent's status, role, model and time:
+
+![Agents tab with workers grouped under their orchestrators](meta/dashboard-agents.webp)
+
 #### Keybindings
 
 | Key       | Action                                  |
