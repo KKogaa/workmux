@@ -33,6 +33,24 @@ pub fn decide_turn_end(
     }
 }
 
+pub fn decide_limit(
+    patterns: &[String],
+    config: &TurnEndConfig,
+    hook_message: Option<&str>,
+    capture: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let prose = hook_message
+        .filter(|message| !message.trim().is_empty())
+        .map(|message| {
+            let lines: Vec<String> = prose_lines(message).into_iter().map(|l| l.text).collect();
+            lines.join("\n")
+        });
+    match prose {
+        Some(prose) => find_reason(&prose, &compile(patterns), config),
+        None => decide_turn_end(patterns, config, None, capture),
+    }
+}
+
 pub fn asks_human(message: &str, config: &TurnEndConfig) -> Option<String> {
     let lines = prose_lines(message);
     let closing = lines.last().filter(|line| ends_in_question(&line.prose));
@@ -383,6 +401,77 @@ mod tests {
 
         assert_eq!(
             decide(&patterns, Some("Task finished successfully."), || None),
+            None
+        );
+    }
+
+    #[test]
+    fn built_in_limit_patterns_ignore_prose_and_quoted_mentions() {
+        let patterns = LimitsConfig::default().patterns();
+        let messages = [
+            r#"The menu sets the pool only from "third-party" followed by "quota" or "usage limit"."#,
+            r#"quota" or "usage limit"."#,
+            "Fixed: a worker that only mentions a quota limit is no longer marked.",
+            r#""You've hit your limit" is now matched only as a harness message."#,
+            "`Rate limit exceeded` errors are retried.",
+            "> Quota exceeded",
+            "- Too many requests: covered by a test.",
+            "Rate limit exceeded handling was added to the client.",
+            "HTTP 429 responses are now retried.",
+            "The API can answer RESOURCE_EXHAUSTED when busy.",
+            "Out of usage data, the panel shows a dash.",
+        ];
+
+        for message in messages {
+            assert_eq!(
+                decide(&patterns, Some(message), || None),
+                None,
+                "false positive: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn built_in_limit_patterns_match_harness_decorations() {
+        let patterns = LimitsConfig::default().patterns();
+        let lines = [
+            "⎿  You've hit your limit · resets 3pm",
+            "■ You've hit your usage limit. Upgrade to Pro or try again later.",
+            "You're out of extra usage · resets 3am",
+            "You exceeded your current quota, please check your plan and billing details.",
+            "API Error: 429 {\"error\":{\"message\":\"Too many requests\"}}",
+            "stream error: exceeded retry limit, last status: 429 Too Many Requests",
+            "Quota exceeded for quota metric 'requests' and limit 'per minute'",
+            "429 Too Many Requests",
+            r#"■ exceeded retry limit, last status: 429 Too Many Requests"#,
+            r#"■ unexpected status 429 Too Many Requests: {"error":{}}"#,
+            r#"Request failed: 429 Too Many Requests"#,
+            r#"AI_APICallError: Too Many Requests"#,
+            r#"APIError: Rate limit exceeded"#,
+            r#"You have exhausted your capacity on this model. Your quota will reset after 8h."#,
+            r#"⚡ You have reached your daily gemini-2.5-pro quota limit."#,
+            r#"ℹ You have reached your daily quota limit."#,
+            r#"⚠ Model quota limit exceeded."#,
+            r#"⚠ Baseline model quota reached"#,
+            r#"402 You have exceeded your monthly quota."#,
+        ];
+
+        for line in lines {
+            let capture = format!("{line}\n────────\n❯ \n────────");
+            assert!(
+                decide(&patterns, None, || Some(capture)).is_some(),
+                "did not recognize: {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn limit_messages_in_a_fenced_block_are_ignored() {
+        let patterns = LimitsConfig::default().patterns();
+        let message = "The harness prints:\n```\nQuota exceeded\n```\nThat is now handled.";
+        let config = TurnEndConfig::default();
+        assert_eq!(
+            decide_limit(&patterns, &config, Some(message), || None),
             None
         );
     }

@@ -100,10 +100,13 @@ impl LimitsConfig {
 
     pub fn patterns(&self) -> Vec<String> {
         self.patterns.clone().unwrap_or_else(|| {
-            DEFAULT_LIMIT_PATTERNS
+            let openings = DEFAULT_LIMIT_OPENINGS
                 .iter()
-                .map(|pattern| (*pattern).to_string())
-                .collect()
+                .map(|body| format!("{LIMIT_PREFIX}(?:{body})"));
+            let phrases = DEFAULT_LIMIT_PHRASES
+                .iter()
+                .map(|body| format!("{LIMIT_PREFIX}(?:{body}){LIMIT_END}"));
+            openings.chain(phrases).collect()
         })
     }
 }
@@ -136,17 +139,35 @@ impl TurnEndConfig {
     }
 }
 
-const DEFAULT_LIMIT_PATTERNS: &[&str] = &[
-    r"(?i)usage limit reached for",
-    r"(?i)rate limit reached for requests?",
-    r"(?i)(?:you(?:'|’)ve|you have) (?:hit|reached) your (?:(?:\d+[- ]hour |usage ))?limit",
-    r"(?i)out of (?:extra )?usage",
-    r"(?i)(?:too many requests|HTTP\s*429\b)",
-    r"(?i)(?:quota.*(?:exceeded|exhausted|reached|limit)|(?:exceeded|exhausted|reached).*quota)",
-    r"(?i)(?:exceeded|exhausted).*premium request allowance",
-    r"(?i)(?:premium )?requests? (?:limit|allowance) (?:reached|exceeded|exhausted)",
-    r"(?i)resource[_ ]exhausted",
-    r"(?i)rate limit exceeded",
+/// What a harness puts before its own limit message. Quotes, backticks, list
+/// markers and ordinary words are left out, so prose that mentions a limit
+/// does not match.
+const LIMIT_PREFIX: &str = r"(?i)^[⎿■▪✕✖✗✘×⚠!●⏺✦ℹ⚡│┃\[\s\x{fe0f}]*(?:(?:(?:api|stream) |\w+)?error:.*?|(?:http )?(?:status )?(?:402|429):? |resource[_ ]exhausted(?: \(code 429\))?:? )?";
+
+/// Punctuation or the line end, for phrases that also open ordinary sentences.
+const LIMIT_END: &str = r#"(?:$|\s*[.,:;!·∙|()\[\]{}—–-]|"[,}\]]| for\b)"#;
+
+/// Limit messages specific enough to need no terminator.
+const DEFAULT_LIMIT_OPENINGS: &[&str] = &[
+    r"usage limit reached for",
+    r"rate limit reached for requests?",
+    r"you(?:(?:'|’)ve| have)? (?:hit|reached|exceeded|exhausted) your (?:[\w.-]+ ){0,3}(?:limit|quota|allowance)",
+    r"exceeded retry limit, last status: 429",
+    r"(?:unexpected status|request failed:) 429 too many requests",
+    r"you have exhausted your capacity on this model",
+    r"(?:baseline )?model quota (?:limit )?(?:reached|exceeded)",
+];
+
+const DEFAULT_LIMIT_PHRASES: &[&str] = &[
+    r"(?:you(?:(?:'|’)re| are) )?out of (?:extra )?usage",
+    r"too many requests",
+    r"HTTP\s*429",
+    r"(?:(?:your|the|individual|daily|monthly|api) ){0,2}quota (?:limit )?(?:(?:is|was|has been) )?(?:exceeded|exhausted|reached)",
+    r"(?:exceeded|exhausted|reached) (?:your |the )?(?:current )?quota",
+    r"resource has been exhausted",
+    r"(?:premium )?requests? (?:limit|allowance) (?:reached|exceeded|exhausted)",
+    r"resource[_ ]exhausted",
+    r"rate limit exceeded",
 ];
 
 #[cfg(test)]

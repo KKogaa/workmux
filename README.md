@@ -2800,6 +2800,21 @@ in `~/.config/workmux/config.yaml`.
 > get past string patterns. Keep production credentials out of the agent's
 > environment and keep Claude's own settings `deny` rules.
 
+### Usage limit detection
+
+A finished turn whose last lines are a harness limit message is marked `check`.
+The built-in patterns match only at the start of a line (after the harness's
+symbols or an `error:` label), so a sentence that mentions a quota or a limit
+does not count. Fenced code blocks in the agent's final message are skipped, by
+your own patterns too. `limits.patterns` replaces the built-in list and is matched
+anywhere in a line:
+
+```yaml
+limits:
+  enabled: true
+  patterns: ['(?i)usage limit reached']
+```
+
 ### Enabling globally
 
 ```bash
