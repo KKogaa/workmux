@@ -713,6 +713,17 @@ mod tests {
     }
 
     #[test]
+    fn waiting_for_a_chat_whose_pane_is_gone_says_it_exited() {
+        let error =
+            wait_until_harness_drawn(&TestMux::default(), &Config::default(), "%1").unwrap_err();
+
+        assert!(
+            error.to_string().ends_with("exited while starting."),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn looking_for_a_running_chat_never_starts_one() {
         let dir = tempfile::tempdir().unwrap();
         let store = StateStore::with_path(dir.path().to_path_buf()).unwrap();

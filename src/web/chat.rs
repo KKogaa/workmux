@@ -16,7 +16,7 @@ use crate::turn_end::input_box;
 const UNSENT: &str = "Not sent. The dashboard has unsent text in this chat. \
                       Send or clear it there, then try again.";
 const UNREADABLE: &str = "Not sent. Could not read the chat's input box. \
-                          Check the chat in the dashboard, then try again.";
+                          Send it from the dashboard instead.";
 
 #[derive(Serialize, Clone, Default)]
 pub struct ChatStatus {

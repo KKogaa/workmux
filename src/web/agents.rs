@@ -680,6 +680,7 @@ fn collapse_blank_runs(text: &str, max_run: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workflow::create::tests::TestMux;
 
     fn agent(pane_id: &str, status: Option<&str>, ts: u64) -> AgentPane {
         serde_json::from_value(serde_json::json!({
@@ -695,6 +696,19 @@ mod tests {
 
     fn summary(raw: &str) -> Option<String> {
         summary_line(Some(raw), "feature", "app", &["bun install".to_string()])
+    }
+
+    #[test]
+    fn a_message_is_not_typed_into_a_chat_that_shows_a_dialog() {
+        let home = tempfile::tempdir().unwrap();
+        let live = LiveAgents::new(Config::default(), home.path().to_path_buf());
+        let chat = agent("%1", Some("waiting"), 0);
+
+        let error = live
+            .type_into_chat(&TestMux::default(), &chat, "merge it")
+            .unwrap_err();
+
+        assert_eq!(error.to_string(), waiting_on_dialog("%1").to_string());
     }
 
     #[test]
