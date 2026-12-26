@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::super::app::{App, PendingKind, RowContextKind};
 use super::super::keymap::{Context, help_rows};
+use super::graph::StarShape;
 use super::popup::{centered_rect, popup_block, render_popup};
 use super::theme::ThemePalette;
 
@@ -308,7 +309,26 @@ pub fn render_help(f: &mut Frame, app: &App) {
     let title = context_title(ctx);
     let keybindings = help_rows(ctx, app.config.dashboard.input_exit_key());
 
-    let row_count = keybindings.len() as u16;
+    let shapes: Vec<(&str, &str, Style)> = if ctx == Context::GraphNormal {
+        let style = |shape: StarShape| Style::default().fg(shape.color(app));
+        let spawn = (
+            "1 2 3",
+            "spawn order",
+            Style::default().fg(app.palette.dimmed),
+        );
+        std::iter::once(("", "", Style::default()))
+            .chain(
+                StarShape::ALL
+                    .into_iter()
+                    .map(|shape| (shape.mark(), shape.word(), style(shape))),
+            )
+            .chain(std::iter::once(spawn))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let row_count = (keybindings.len() + shapes.len()) as u16;
     let height = row_count + 5;
     let longest = keybindings.iter().map(|(_, desc)| desc.width()).max();
     let width =
@@ -337,6 +357,17 @@ pub fn render_help(f: &mut Frame, app: &App) {
             Cell::from(Line::from(vec![
                 Span::styled(" · ", Style::default().fg(palette.help_muted)),
                 Span::styled(desc, Style::default().fg(palette.text)),
+            ])),
+        ])
+    }));
+
+    rows.extend(shapes.into_iter().map(|(mark, word, style)| {
+        let separator = if word.is_empty() { "" } else { " · " };
+        Row::new(vec![
+            Cell::from(Span::styled(format!(" {mark:>8}"), style)),
+            Cell::from(Line::from(vec![
+                Span::styled(separator, Style::default().fg(palette.help_muted)),
+                Span::styled(word, Style::default().fg(palette.text)),
             ])),
         ])
     }));

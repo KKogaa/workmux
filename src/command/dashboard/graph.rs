@@ -39,6 +39,25 @@ pub enum Child<'a> {
     Ended(&'a EndedRun),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Running(usize),
+    Ended(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Spawned {
+    slot: Slot,
+    number: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Spawns {
+    pub count: usize,
+    pub first: Option<u64>,
+    pub last: Option<u64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Root {
     pub id: NodeId,
@@ -50,6 +69,8 @@ pub struct Root {
     pub children: Vec<Named>,
     pub ended: Vec<EndedRun>,
     pub ended_at: Option<u64>,
+    pub spawns: Spawns,
+    order: Vec<Spawned>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -124,6 +145,8 @@ pub fn build(
             children: named(group.members),
             ended: Vec::new(),
             ended_at: None,
+            spawns: Spawns::default(),
+            order: Vec::new(),
         };
         if window.running {
             live.push(root);
@@ -145,6 +168,8 @@ pub fn build(
                 children: named(members),
                 ended: Vec::new(),
                 ended_at: None,
+                spawns: Spawns::default(),
+                order: Vec::new(),
             }),
     );
     live.sort_by_cached_key(|root| (root.project.to_lowercase(), root.name.to_lowercase()));
@@ -163,9 +188,13 @@ pub fn build(
             children: named(split.unowned),
             ended: Vec::new(),
             ended_at: None,
+            spawns: Spawns::default(),
+            order: Vec::new(),
         });
     }
-    Tree { roots }
+    let mut tree = Tree { roots };
+    tree.order_by_start(|_| None);
+    tree
 }
 
 impl Tree {
@@ -179,6 +208,7 @@ impl Tree {
             RootKind::Ended => (1, String::new(), root.name.to_lowercase()),
             RootKind::NoOrchestrator => (2, String::new(), String::new()),
         });
+        self.order_by_start(|_| None);
     }
 
     pub fn date_ended_roots(&mut self, history: &RunHistory) {
@@ -210,6 +240,24 @@ impl Tree {
             }
         };
         self.roots[index].ended.push(run.clone());
+    }
+
+    /// Puts every orchestrator's agents, running and ended, in the order they started.
+    pub fn order_by_start(&mut self, started: impl Fn(&AgentPane) -> Option<u64>) {
+        self.roots
+            .iter_mut()
+            .for_each(|root| root.order_by_start(&started));
+    }
+
+    /// Drops ended agents, leaving the spawn numbers of the others as they were.
+    pub fn hide_ended(&mut self) {
+        self.roots.iter_mut().for_each(|root| {
+            root.order
+                .retain(|spawned| matches!(spawned.slot, Slot::Running(_)));
+            root.ended.clear();
+        });
+        self.roots
+            .retain(|root| root.kind == RootKind::Live || !root.children.is_empty());
     }
 
     pub fn set_open_runs(&mut self, open_run: impl Fn(&AgentPane) -> Option<String>) {
@@ -247,7 +295,10 @@ impl Tree {
     pub fn agent(&self, row: Row) -> Option<&AgentPane> {
         let root = &self.roots[row.root];
         match row.child {
-            Some(child) => root.children.get(child).map(|child| &child.agent),
+            Some(child) => match root.child(child) {
+                Child::Running(child) => Some(&child.agent),
+                Child::Ended(_) => None,
+            },
             None => root.agent.as_ref(),
         }
     }
@@ -308,10 +359,9 @@ impl Tree {
             {
                 return Some(Row { root, child: None });
             }
-            let child = node
-                .children
-                .iter()
-                .position(|child| child.agent.pane_id == pane_id)?;
+            let child = (0..node.child_count()).position(|child| {
+                matches!(node.child(child), Child::Running(child) if child.agent.pane_id == pane_id)
+            })?;
             Some(Row {
                 root,
                 child: Some(child),
@@ -356,18 +406,61 @@ impl Root {
             children: Vec::new(),
             ended: Vec::new(),
             ended_at: None,
+            spawns: Spawns::default(),
+            order: Vec::new(),
         }
+    }
+
+    fn order_by_start(&mut self, started: impl Fn(&AgentPane) -> Option<u64>) {
+        let numbered = self.kind != RootKind::NoOrchestrator;
+        let running = self.children.iter().enumerate().map(|(index, child)| {
+            let start = numbered.then(|| started(&child.agent)).flatten();
+            (start, child.name.to_lowercase(), Slot::Running(index))
+        });
+        let ended = self.ended.iter().enumerate().map(|(index, run)| {
+            let start = Some(run.started_at).filter(|start| numbered && *start > 0);
+            (start, run.name.to_lowercase(), Slot::Ended(index))
+        });
+        let mut entries: Vec<_> = running.chain(ended).collect();
+        if numbered {
+            entries.sort_by_cached_key(|(start, name, _)| (start.is_none(), *start, name.clone()));
+        }
+        let starts = entries.iter().filter_map(|(start, _, _)| *start);
+        self.spawns = Spawns {
+            count: entries.len(),
+            first: starts.clone().min(),
+            last: starts.max(),
+        };
+        self.order = entries
+            .into_iter()
+            .zip(1..)
+            .map(|((start, _, slot), place)| Spawned {
+                slot,
+                number: start.map(|_| place),
+            })
+            .collect();
     }
 
     pub fn child_count(&self) -> usize {
-        self.children.len() + self.ended.len()
+        self.order.len()
     }
 
     pub fn child(&self, index: usize) -> Child<'_> {
-        match self.children.get(index) {
-            Some(child) => Child::Running(child),
-            None => Child::Ended(&self.ended[index - self.children.len()]),
+        match self.order[index].slot {
+            Slot::Running(child) => Child::Running(&self.children[child]),
+            Slot::Ended(run) => Child::Ended(&self.ended[run]),
         }
+    }
+
+    /// The agent's place among everything its orchestrator spawned, from 1.
+    pub fn number(&self, index: usize) -> Option<usize> {
+        self.order[index].number
+    }
+
+    /// The run's place among this orchestrator's ended agents, by end time.
+    pub fn end_place(&self, run: &EndedRun) -> usize {
+        let before = |other: &&EndedRun| (other.ended_at, &other.id) < (run.ended_at, &run.id);
+        self.ended.iter().filter(before).count() + 1
     }
 
     pub fn needs(&self) -> Needs {
@@ -717,9 +810,9 @@ mod tests {
             drawn(&tree, &HashSet::new(), None),
             [
                 "lead",
-                "- running",
-                "- by-parent ended",
                 "- ancient ended",
+                "- by-parent ended",
+                "- running",
                 "gone",
                 "- fresh ended",
                 "No orchestrator",

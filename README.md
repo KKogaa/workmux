@@ -1920,19 +1920,33 @@ to the agent without leaving the dashboard.
 
 #### Graph tab
 
-The **Graph** tab draws each orchestrator with the agents it spawned, across
-projects, with the selected node's task, model and branch in a panel below. An
-orchestrator whose pane is gone is marked `ended`, and agents started without one
-are grouped under **No orchestrator**. In the Agents tab, `v` opens the selected
-agent's tree here. Open the dashboard on it with `workmux dashboard --tab graph`.
+The **Graph** tab draws each orchestrator as a star with the agents it spawned
+around it, across projects, with the selected node's task, model and branch in a
+panel below. An orchestrator whose pane is gone is marked `ended`, and agents
+started without one are listed under **No orchestrator**. In the Agents tab, `v`
+opens the selected agent's star here. Open the dashboard on it with
+`workmux dashboard --tab graph`.
 
-Ended agents stay as dimmed rows: under a running orchestrator for as long as the
+Agents sit on the ring in the order they started, the oldest at the lower left,
+clockwise to the newest, each with its spawn number. A node's shape and color are
+its status: `●` working, `◆` waiting, `▲` check, `✓` done, `◌` idle, `○` ended.
+The details panel says an agent's place in that order, when it started, and for an
+ended one how long it ran and the order it ended in.
+
+A star that does not fit on screen, or is folded, is a chip in the row above the
+stars. A ring with more agents than it can hold shows the newest ones and the
+selected one, and counts the rest as `+N earlier` and `+N later`. Under 60
+columns, or with too few rows for a star, the tab is a tree with one row per node
+in the same order.
+
+Ended agents stay, dimmed: under a running orchestrator for as long as the
 run ledger holds them, elsewhere for 24 hours. `f` hides or shows them, and the
 dashboard remembers the choice.
 
-`/` keeps only the nodes whose name, role, project or task contains the text,
-ignoring case, each under its orchestrator. Folded trees open while the filter is
-on. `Enter` keeps the filter and gives the keys back, and `Esc` clears it.
+`/` matches the nodes whose name, role, project or task contains the text,
+ignoring case. In the stars the others become unlabelled dots; in the tree only
+the matches are listed, each under its orchestrator. Folded trees open while the
+filter is on. `Enter` keeps the filter and gives the keys back, and `Esc` clears it.
 
 | Key       | Action                                |
 | --------- | ------------------------------------- |

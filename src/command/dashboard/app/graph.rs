@@ -51,6 +51,8 @@ pub struct GraphState {
     pub save_show_ended: Option<fn(bool)>,
     pub offset: usize,
     pub page: usize,
+    /// The first row of star slots on screen.
+    pub star_row: usize,
 }
 
 impl GraphState {
@@ -274,14 +276,16 @@ impl App {
         );
         let runs = self.runs_cache.index();
         tree.set_open_runs(|agent| runs.open_run(&agent.path).map(str::to_string));
-        if !self.graph.hide_ended {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            tree.add_ended(self.runs_cache.history(), &self.orchestrator_windows, now);
-        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        tree.add_ended(self.runs_cache.history(), &self.orchestrator_windows, now);
         tree.date_ended_roots(self.runs_cache.history());
+        tree.order_by_start(|agent| self.run_started.get(&agent.pane_id).copied());
+        if self.graph.hide_ended {
+            tree.hide_ended();
+        }
         let matched = self.graph_matches(&tree);
         self.graph.replace(tree, matched);
     }
