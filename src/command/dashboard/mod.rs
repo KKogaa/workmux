@@ -378,8 +378,7 @@ fn handle_terminal_event(
     }
 
     if app.chat.confirm_new {
-        app.chat.confirm_new = false;
-        if key.code == crossterm::event::KeyCode::Char('y') {
+        if app.chat.confirm_new_chat(key.code) {
             app.start_chat(true);
         }
         return;

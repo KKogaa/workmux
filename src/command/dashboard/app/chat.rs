@@ -1,6 +1,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ratatui::crossterm::event::KeyCode;
+
+use super::super::ansi::strip_ansi_escapes;
 use super::App;
 use super::preview::PREVIEW_LINES;
 use super::types::{AppEvent, DashboardTab};
@@ -98,6 +101,12 @@ impl ChatTab {
         }
     }
 
+    /// Closes the New chat popup; true when the answer was yes.
+    pub fn confirm_new_chat(&mut self, key: KeyCode) -> bool {
+        self.confirm_new = false;
+        key == KeyCode::Char('y')
+    }
+
     fn take_resize(&mut self) -> Option<(String, (u16, u16))> {
         let wanted = (self.pane_id()?.to_string(), self.frame);
         if self.frame.0 == 0 || self.frame.1 == 0 || self.sized.as_ref() == Some(&wanted) {
@@ -106,6 +115,26 @@ impl ChatTab {
         self.sized = Some(wanted.clone());
         Some(wanted)
     }
+}
+
+enum Readiness {
+    Ready,
+    Gone,
+    Waiting,
+}
+
+/// False when the pane went away. A harness still not ready at the deadline is shown as it is.
+fn wait_until_ready(mut probe: impl FnMut() -> Readiness, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    // lint-allow(unbounded-loop): ends at the deadline
+    while Instant::now() < deadline {
+        match probe() {
+            Readiness::Ready => break,
+            Readiness::Gone => return false,
+            Readiness::Waiting => std::thread::sleep(READY_POLL),
+        }
+    }
+    true
 }
 
 fn start_and_wait(
@@ -124,17 +153,19 @@ fn start_and_wait(
     let found = started.outcome == ChatOutcome::Found;
     if !found {
         let _ = mux.resize_window(&started.pane_id, size.0, size.1);
-        let deadline = Instant::now() + READY_TIMEOUT;
-        // lint-allow(unbounded-loop): ends at the deadline
-        while Instant::now() < deadline {
-            match mux.get_live_pane_info(&started.pane_id) {
-                Ok(Some(info)) if !is_shell(info.current_command.as_deref()) => break,
-                Ok(None) => {
-                    let name = chat::harness_display_name(config.chat.harness());
-                    return Err(format!("{name} exited while starting."));
-                }
-                _ => std::thread::sleep(READY_POLL),
+        let probe = || match mux.get_live_pane_info(&started.pane_id) {
+            Ok(None) => Readiness::Gone,
+            Ok(Some(info))
+                if !is_shell(info.current_command.as_deref())
+                    && harness_has_drawn(mux.capture_pane_joined(&started.pane_id, 0)) =>
+            {
+                Readiness::Ready
             }
+            _ => Readiness::Waiting,
+        };
+        if !wait_until_ready(probe, READY_TIMEOUT) {
+            let name = chat::harness_display_name(config.chat.harness());
+            return Err(format!("{name} exited while starting."));
         }
     }
     Ok(ChatReady {
@@ -144,8 +175,29 @@ fn start_and_wait(
     })
 }
 
+// The command changes before the harness paints, and until then the screen
+// ends with the shell's echo of the launch command.
+fn harness_has_drawn(screen: Option<String>) -> bool {
+    let screen = strip_ansi_escapes(&screen.unwrap_or_default());
+    let after_launch = screen
+        .lines()
+        .rev()
+        .take_while(|line| !line.contains("exec env "));
+    after_launch.into_iter().any(|line| !line.trim().is_empty())
+}
+
 fn is_shell(command: Option<&str>) -> bool {
     command.is_none_or(|command| SHELLS.contains(&command.trim_start_matches('-')))
+}
+
+// The key names are tmux's; other multiplexers would type the unknown ones as text.
+fn input_key(mux: &str, key: &str) -> Option<String> {
+    match key {
+        _ if mux == "tmux" => Some(chat_key(key)),
+        "M-Enter" => Some("Enter".to_string()),
+        "BTab" | "PPage" | "NPage" | "Home" | "End" | "DC" => None,
+        _ => Some(key.to_string()),
+    }
 }
 
 /// tmux reads an argument ending in `;` as the end of the command.
@@ -243,8 +295,9 @@ impl App {
     }
 
     pub fn send_key_to_input(&mut self, key: &str) {
-        if let Some(pane_id) = self.input_target() {
-            let _ = self.mux.send_key(pane_id, &chat_key(key));
+        let key = input_key(self.mux.name(), key);
+        if let Some((pane_id, key)) = self.input_target().zip(key) {
+            let _ = self.mux.send_key(pane_id, &key);
         }
         if self.active_tab == DashboardTab::Chat {
             self.follow_chat_bottom();
@@ -284,6 +337,63 @@ mod tests {
             not_resumed: None,
             take_input,
         })
+    }
+
+    #[test]
+    fn a_screen_is_drawn_only_once_something_follows_the_launch_command() {
+        let drawn = |screen: &str| harness_has_drawn(Some(screen.to_string()));
+        let echoed = "exec env claude --model opus\n$ exec env claude --model opus\n";
+
+        assert!(!drawn(echoed));
+        assert!(!drawn(&format!("{echoed}\n\n")));
+        assert!(!drawn("\n\n"));
+        assert!(!harness_has_drawn(None));
+        assert!(drawn(&format!("{echoed}Welcome\n")));
+        assert!(drawn("Welcome\n"));
+    }
+
+    #[test]
+    fn the_wait_ends_when_the_harness_is_ready_gone_or_too_slow() {
+        let timeout = Duration::from_secs(1);
+        let mut probes = 0;
+
+        assert!(wait_until_ready(
+            || {
+                probes += 1;
+                match probes {
+                    1 => Readiness::Waiting,
+                    _ => Readiness::Ready,
+                }
+            },
+            timeout
+        ));
+        assert_eq!(probes, 2);
+        assert!(!wait_until_ready(|| Readiness::Gone, timeout));
+        assert!(wait_until_ready(
+            || Readiness::Waiting,
+            Duration::from_millis(1)
+        ));
+    }
+
+    #[test]
+    fn only_yes_starts_a_new_chat_and_any_answer_closes_the_popup() {
+        let mut tab = ChatTab {
+            confirm_new: true,
+            ..ChatTab::default()
+        };
+
+        assert!(!tab.confirm_new_chat(KeyCode::Char('n')));
+        assert!(!tab.confirm_new);
+        assert!(tab.confirm_new_chat(KeyCode::Char('y')));
+    }
+
+    #[test]
+    fn only_tmux_gets_tmux_key_names() {
+        assert_eq!(input_key("tmux", ";").as_deref(), Some("\\;"));
+        assert_eq!(input_key("tmux", "PPage").as_deref(), Some("PPage"));
+        assert_eq!(input_key("wezterm", ";").as_deref(), Some(";"));
+        assert_eq!(input_key("wezterm", "M-Enter").as_deref(), Some("Enter"));
+        assert_eq!(input_key("wezterm", "PPage"), None);
     }
 
     fn running(pane_id: &str) -> ChatTab {
