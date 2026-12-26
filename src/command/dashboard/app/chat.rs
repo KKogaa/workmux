@@ -9,7 +9,7 @@ use super::preview::PREVIEW_LINES;
 use super::types::{AppEvent, DashboardTab};
 use crate::command::chat::{self, ChatOutcome};
 use crate::config::{Config, InputExitKey};
-use crate::multiplexer::Multiplexer;
+use crate::multiplexer::{Multiplexer, PaneScreenMode};
 
 // lint-allow(hardcoded-limit): a harness that is itself a shell script never leaves the shell
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -49,6 +49,7 @@ pub struct ChatTab {
     pub line_count: u16,
     pub frame: (u16, u16),
     pub confirm_new: bool,
+    pub screen_mode: PaneScreenMode,
     sized: Option<(String, (u16, u16))>,
 }
 
@@ -83,6 +84,7 @@ impl ChatTab {
         self.notice = None;
         self.screen = None;
         self.scroll = None;
+        self.screen_mode = PaneScreenMode::default();
     }
 
     fn follow(&mut self, found: Option<String>, harness: &str) {
@@ -97,6 +99,7 @@ impl ChatTab {
                     reason: format!("{harness} exited, or its window was closed."),
                 };
                 self.screen = None;
+                self.screen_mode = PaneScreenMode::default();
             }
         }
     }
@@ -278,9 +281,14 @@ impl App {
         }
         match self.chat.pane_id() {
             Some(pane_id) => {
-                self.chat.screen = capture_keeping_layout(self.mux.as_ref(), pane_id);
+                let pane_id = pane_id.to_string();
+                self.chat.screen = capture_keeping_layout(self.mux.as_ref(), &pane_id);
+                self.chat.screen_mode = self.mux.pane_screen_mode(&pane_id);
             }
-            None => self.input_mode = false,
+            None => {
+                self.input_mode = false;
+                self.chat.screen_mode = PaneScreenMode::default();
+            }
         }
     }
 
@@ -292,6 +300,47 @@ impl App {
         self.agents
             .get(selected)
             .map(|agent| agent.pane_id.as_str())
+    }
+
+    pub fn scroll_chat_lines(&mut self, delta: isize) {
+        if self.forward_scroll(ChatScroll::Lines(delta)) {
+            return;
+        }
+        let height = self.chat.frame.1;
+        self.chat.scroll =
+            Self::scroll_local(self.chat.scroll, self.chat.line_count, height, delta);
+    }
+
+    pub fn scroll_chat_page(&mut self, down: bool) {
+        if self.forward_scroll(ChatScroll::Page(down)) {
+            return;
+        }
+        let height = self.chat.frame.1;
+        let page = (height / 2).max(1) as isize;
+        let delta = if down { page } else { -page };
+        self.chat.scroll =
+            Self::scroll_local(self.chat.scroll, self.chat.line_count, height, delta);
+    }
+
+    fn forward_scroll(&mut self, scroll: ChatScroll) -> bool {
+        let Some(command) = chat_scroll_command(self.chat.screen_mode, self.chat.frame, scroll)
+        else {
+            return self.chat.screen_mode.alternate_screen;
+        };
+        let Some(pane_id) = self.chat.pane_id().map(str::to_string) else {
+            return false;
+        };
+        match command {
+            ForwardedScroll::Key(key) => {
+                let _ = self.mux.send_key(&pane_id, key);
+            }
+            ForwardedScroll::Text(seq) => {
+                let _ = self.mux.send_text_fragment(&pane_id, &seq);
+            }
+        }
+        self.follow_chat_bottom();
+        self.refresh_chat();
+        true
     }
 
     pub fn send_key_to_input(&mut self, key: &str) {
@@ -312,6 +361,54 @@ impl App {
         if let Some(pane_id) = self.input_target() {
             let _ = self.mux.paste_text(pane_id, text);
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChatScroll {
+    Lines(isize),
+    Page(bool),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ForwardedScroll {
+    Key(&'static str),
+    Text(String),
+}
+
+fn sgr_wheel_sequence(down: bool, col: u16, row: u16, count: usize) -> String {
+    let button = if down { 65 } else { 64 };
+    let col = col.max(1);
+    let row = row.max(1);
+    format!("\x1b[<{button};{col};{row}M").repeat(count)
+}
+
+fn chat_scroll_command(
+    mode: PaneScreenMode,
+    frame: (u16, u16),
+    scroll: ChatScroll,
+) -> Option<ForwardedScroll> {
+    if !mode.alternate_screen {
+        return None;
+    }
+    match scroll {
+        ChatScroll::Page(down) => Some(ForwardedScroll::Key(if down { "NPage" } else { "PPage" })),
+        ChatScroll::Lines(0) => None,
+        ChatScroll::Lines(delta) if mode.mouse_sgr => {
+            let col = (frame.0 / 2).max(1);
+            let row = (frame.1 / 2).max(1);
+            Some(ForwardedScroll::Text(sgr_wheel_sequence(
+                delta > 0,
+                col,
+                row,
+                delta.unsigned_abs(),
+            )))
+        }
+        ChatScroll::Lines(delta) => Some(ForwardedScroll::Key(if delta > 0 {
+            "NPage"
+        } else {
+            "PPage"
+        })),
     }
 }
 
@@ -512,5 +609,93 @@ mod tests {
             exit_key_for(DashboardTab::Chat, InputExitKey::Ctrl('g')),
             InputExitKey::Ctrl('g')
         );
+    }
+
+    #[test]
+    fn normal_scrollback_pane_does_not_forward_scroll() {
+        let mode = PaneScreenMode::default();
+        assert_eq!(
+            chat_scroll_command(mode, (80, 24), ChatScroll::Lines(-3)),
+            None
+        );
+        assert_eq!(
+            chat_scroll_command(mode, (80, 24), ChatScroll::Lines(1)),
+            None
+        );
+        assert_eq!(
+            chat_scroll_command(mode, (80, 24), ChatScroll::Page(false)),
+            None
+        );
+        assert_eq!(
+            chat_scroll_command(mode, (80, 24), ChatScroll::Page(true)),
+            None
+        );
+    }
+
+    #[test]
+    fn alternate_screen_with_sgr_mouse_forwards_wheel_and_page_keys() {
+        let mode = PaneScreenMode {
+            alternate_screen: true,
+            mouse_sgr: true,
+        };
+        assert_eq!(
+            chat_scroll_command(mode, (80, 24), ChatScroll::Lines(-3)),
+            Some(ForwardedScroll::Text("\x1b[<64;40;12M".repeat(3)))
+        );
+        assert_eq!(
+            chat_scroll_command(mode, (80, 24), ChatScroll::Lines(1)),
+            Some(ForwardedScroll::Text("\x1b[<65;40;12M".to_string()))
+        );
+        assert_eq!(
+            chat_scroll_command(mode, (80, 24), ChatScroll::Lines(0)),
+            None
+        );
+        assert_eq!(
+            chat_scroll_command(mode, (0, 0), ChatScroll::Lines(-1)),
+            Some(ForwardedScroll::Text("\x1b[<64;1;1M".to_string()))
+        );
+        assert_eq!(
+            chat_scroll_command(mode, (80, 24), ChatScroll::Page(false)),
+            Some(ForwardedScroll::Key("PPage"))
+        );
+        assert_eq!(
+            chat_scroll_command(mode, (80, 24), ChatScroll::Page(true)),
+            Some(ForwardedScroll::Key("NPage"))
+        );
+    }
+
+    #[test]
+    fn alternate_screen_without_sgr_mouse_falls_back_to_page_keys() {
+        let mode = PaneScreenMode {
+            alternate_screen: true,
+            mouse_sgr: false,
+        };
+        assert_eq!(
+            chat_scroll_command(mode, (80, 24), ChatScroll::Lines(-3)),
+            Some(ForwardedScroll::Key("PPage"))
+        );
+        assert_eq!(
+            chat_scroll_command(mode, (80, 24), ChatScroll::Lines(1)),
+            Some(ForwardedScroll::Key("NPage"))
+        );
+    }
+
+    #[test]
+    fn ending_or_switching_chat_resets_screen_mode() {
+        let mut tab = running("%1");
+        tab.screen_mode = PaneScreenMode {
+            alternate_screen: true,
+            mouse_sgr: true,
+        };
+
+        tab.follow(None, "Claude");
+        assert_eq!(tab.screen_mode, PaneScreenMode::default());
+
+        tab.screen_mode = PaneScreenMode {
+            alternate_screen: true,
+            mouse_sgr: true,
+        };
+        tab.show("%2".into());
+        assert_eq!(tab.screen_mode, PaneScreenMode::default());
     }
 }

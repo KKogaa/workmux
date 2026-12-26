@@ -578,15 +578,12 @@ fn scroll_active_view(app: &mut App, direction: ScrollDirection) {
         ViewMode::Dashboard if app.active_tab == DashboardTab::Costs => {
             scroll_costs_view(&mut app.costs, direction);
         }
-        ViewMode::Dashboard if app.active_tab == DashboardTab::Chat => {
-            let page = (app.chat.frame.1 / 2).max(1) as isize;
-            app.scroll_preview_lines(match direction {
-                ScrollDirection::Up => -1,
-                ScrollDirection::Down => 1,
-                ScrollDirection::PageUp => -page,
-                ScrollDirection::PageDown => page,
-            });
-        }
+        ViewMode::Dashboard if app.active_tab == DashboardTab::Chat => match direction {
+            ScrollDirection::Up => app.scroll_chat_lines(-1),
+            ScrollDirection::Down => app.scroll_chat_lines(1),
+            ScrollDirection::PageUp => app.scroll_chat_page(false),
+            ScrollDirection::PageDown => app.scroll_chat_page(true),
+        },
         ViewMode::Dashboard => {}
     }
 }
