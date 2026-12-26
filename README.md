@@ -2030,10 +2030,12 @@ tmux switch-client -t workmux-chat                         # Open it from inside
 tmux attach -t workmux-chat                                # Open it from outside tmux
 ```
 
-The chat always asks before it uses a tool: codemaxxing never applies to it, and
-flags that skip approval are dropped from the harness `extra_args`. Rules in the
-agent's own settings still apply. It is not listed with your agents, does not
-count toward the orchestrator cap, and is never pruned, cleaned up or offered by
+The chat asks before it uses a tool: codemaxxing never applies to it, and the
+known skip-permissions flags are dropped from the harness `extra_args`. Allow
+rules you pass there (such as `--allowedTools`) or keep in the agent's own
+settings still apply, and so does any flag inside a wrapper script used as the
+harness `command`. The chat is not listed with your agents, does not count toward
+the orchestrator cap, and is never pruned, cleaned up or offered by
 `workmux resurrect`. It closes when you exit the agent.
 
 Choose the harness and model in the global config (ignored in project

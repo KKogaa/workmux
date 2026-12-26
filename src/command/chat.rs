@@ -6,7 +6,7 @@ use nix::fcntl::{Flock, FlockArg};
 
 use crate::command::orchestrator::{build_command, is_command_on_path, resolve_selection};
 use crate::config::{Config, OrchestratorHarnessConfig};
-use crate::multiplexer::agent::{AgentProfile, resolve_profile_with_type};
+use crate::multiplexer::agent::{AgentProfile, PROFILES, resolve_profile_with_type};
 use crate::multiplexer::{
     ChatPane, CreateSessionParams, CreateWindowInSessionParams, Multiplexer, create_backend,
     detect_backend,
@@ -160,7 +160,8 @@ fn prepare_launch(config: &Config) -> Result<Launch> {
         Some(config.chat.harness()),
         config.chat.model(),
         None,
-    )?;
+    )
+    .context("Cannot start the chat; check chat.harness and chat.model in the global config")?;
     if !is_command_on_path(&harness.command) {
         bail!(
             "Chat harness '{}' command '{}' is not installed (not found on PATH)",
@@ -194,7 +195,18 @@ fn prepare_launch(config: &Config) -> Result<Launch> {
     })
 }
 
-fn asking_args(profile: &dyn AgentProfile, args: &[String]) -> Vec<String> {
+fn asking_args(profile: &'static dyn AgentProfile, args: &[String]) -> Vec<String> {
+    let profiles = if profile.name() == "default" {
+        PROFILES
+    } else {
+        &[profile]
+    };
+    profiles.iter().fold(args.to_vec(), |args, known| {
+        without_approval_flags(*known, &args)
+    })
+}
+
+fn without_approval_flags(profile: &dyn AgentProfile, args: &[String]) -> Vec<String> {
     let skip = profile.skip_permissions_flag();
     let aliases = skip.map_or(&[][..], |flag| profile.flag_aliases(flag));
     let args = skip
@@ -250,7 +262,12 @@ fn new_session_id() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::multiplexer::BackendType;
     use crate::workflow::create::tests::TestMux;
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
 
     fn config_with(command: &str, extra_args: &[&str]) -> Config {
         let mut config = Config::default();
@@ -322,10 +339,62 @@ mod tests {
             ("vibe", &["--agent", "auto-approve"], &[]),
             ("vibe", &["--agent=auto-approve"], &[]),
             ("vibe", &["--agent", "docs"], &["--agent", "docs"]),
+            (
+                "claude-work",
+                &["--dangerously-skip-permissions", "--yolo", "--verbose"],
+                &["--verbose"],
+            ),
         ];
         for (harness, args, expected) in cases {
             assert_eq!(asking(harness, args), *expected, "{harness} {args:?}");
         }
+    }
+
+    #[test]
+    fn ensure_waits_for_a_start_in_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::with_path(dir.path().to_path_buf()).unwrap();
+        let mux = TestMux::default();
+        let config = config_with("sh", &[]);
+        let lock = lock_start(store.base_path()).unwrap();
+        let (done, result) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                done.send(ensure_in(&mux, &config, &store, dir.path()))
+                    .unwrap()
+            });
+            assert!(result.recv_timeout(Duration::from_millis(100)).is_err());
+            mux.set_pane_chat("%9", None).unwrap();
+            drop(lock);
+            let chat = result.recv().unwrap().unwrap();
+            assert_eq!(
+                (chat.pane_id.as_str(), chat.outcome),
+                ("%9", ChatOutcome::Found)
+            );
+        });
+    }
+
+    #[test]
+    fn a_failed_launch_removes_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::with_path(dir.path().to_path_buf()).unwrap();
+        let mux = TestMux::default();
+        mux.fail_send_keys.store(true, Ordering::SeqCst);
+
+        let error = ensure_in(&mux, &config_with("sh", &[]), &store, dir.path()).unwrap_err();
+
+        assert_eq!(error.to_string(), "Failed to launch the chat command");
+        assert_eq!(*mux.killed_panes.lock().unwrap(), ["pane-1"]);
+    }
+
+    #[test]
+    fn other_backends_are_refused_by_name() {
+        let mux = create_backend(BackendType::Kitty);
+        let error = ensure(mux.as_ref(), &Config::default()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "workmux chat needs tmux, but this is kitty"
+        );
     }
 
     #[test]

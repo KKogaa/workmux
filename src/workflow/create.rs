@@ -872,7 +872,7 @@ pub(crate) mod tests {
     use crate::workflow::ChangeTransfer;
     use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -887,6 +887,8 @@ pub(crate) mod tests {
         pub(crate) parents: Mutex<HashMap<String, OrchestratorRef>>,
         pub(crate) live_panes: Mutex<HashMap<String, LivePaneInfo>>,
         pub(crate) killed_windows: Mutex<Vec<WindowTarget>>,
+        pub(crate) killed_panes: Mutex<Vec<String>>,
+        pub(crate) fail_send_keys: AtomicBool,
     }
 
     impl TestMux {
@@ -1097,7 +1099,19 @@ pub(crate) mod tests {
             self.orchestrator_codemaxxing.lock().unwrap().clone()
         }
 
-        fn kill_pane(&self, _pane_id: &str) -> Result<()> {
+        fn pane_window_owned(&self, pane_id: &str) -> bool {
+            self.owned_panes.lock().unwrap().contains(pane_id)
+        }
+
+        fn kill_pane(&self, pane_id: &str) -> Result<()> {
+            self.killed_panes.lock().unwrap().push(pane_id.to_string());
+            Ok(())
+        }
+
+        fn send_keys(&self, _pane_id: &str, _command: &str) -> Result<()> {
+            if self.fail_send_keys.load(Ordering::SeqCst) {
+                anyhow::bail!("send-keys failed");
+            }
             Ok(())
         }
 

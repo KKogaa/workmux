@@ -455,7 +455,7 @@ impl AgentProfile for DefaultProfile {
     }
 }
 
-static PROFILES: &[&dyn AgentProfile] = &[
+pub(crate) static PROFILES: &[&dyn AgentProfile] = &[
     &ClaudeProfile,
     &GeminiProfile,
     &CopilotProfile,

@@ -1220,7 +1220,12 @@ impl Multiplexer for TmuxBackend {
     }
 
     fn chat_pane(&self) -> Result<Option<ChatPane>> {
-        let output = self.tmux_query(&["list-panes", "-a", "-F", "#{pane_id} #{@workmux_chat}"])?;
+        let output = self.tmux_query(&[
+            "list-panes",
+            "-a",
+            "-F",
+            "#{?pane_dead,,#{pane_id} #{@workmux_chat}}",
+        ])?;
         Ok(output
             .lines()
             .filter_map(|line| line.trim().split_once(' '))
