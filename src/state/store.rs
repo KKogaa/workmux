@@ -376,6 +376,10 @@ impl StateStore {
         Ok(Self { base_path: base })
     }
 
+    pub(crate) fn open_read_only_at(base_path: PathBuf) -> Self {
+        Self { base_path }
+    }
+
     #[cfg(test)]
     pub fn with_path(base_path: PathBuf) -> Result<Self> {
         fs::create_dir_all(&base_path)?;
@@ -1575,6 +1579,7 @@ impl StateStore {
                                     &state.workdir,
                                     crate::costs::now_unix_secs(),
                                     state.status.map(crate::multiplexer::AgentStatus::name),
+                                    state.pane_title.as_deref(),
                                 );
                             }
                             self.delete_agent(&state.pane_key)?;
@@ -1602,6 +1607,7 @@ impl StateStore {
                                     &state.workdir,
                                     crate::costs::now_unix_secs(),
                                     state.status.map(crate::multiplexer::AgentStatus::name),
+                                    state.pane_title.as_deref(),
                                 );
                             }
                             self.delete_agent(&state.pane_key)?;
@@ -1636,6 +1642,7 @@ impl StateStore {
                                     &state.workdir,
                                     crate::costs::now_unix_secs(),
                                     state.status.map(crate::multiplexer::AgentStatus::name),
+                                    state.pane_title.as_deref(),
                                 );
                             }
                             self.delete_agent(&state.pane_key)?;

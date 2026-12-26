@@ -38,6 +38,7 @@ fn spawn(
             parent_run_id: parent.map(str::to_string),
             ..Default::default()
         },
+        spawned_by: None,
         started_at: 100,
     };
     let input = ledger

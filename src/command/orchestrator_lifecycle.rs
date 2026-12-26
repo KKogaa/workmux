@@ -84,6 +84,7 @@ pub fn kill(mux: &dyn Multiplexer, store: &StateStore, pane_id: &str) -> Result<
             &agent.workdir,
             now,
             agent.status.map(AgentStatus::name),
+            agent.pane_title.as_deref(),
         );
     }
 
@@ -276,11 +277,14 @@ mod tests {
                 label: None,
                 agent_command: None,
                 overrides: Default::default(),
+                spawned_by: None,
                 started_at: 1,
             })
             .unwrap();
         let workdir = dir.path().to_str().unwrap();
-        store.upsert_agent(&state("%1", workdir)).unwrap();
+        let mut own = state("%1", workdir);
+        own.pane_title = Some("Running the fleet".into());
+        store.upsert_agent(&own).unwrap();
         store.upsert_agent(&state("%2", "/worker")).unwrap();
         let mux = TestMux::default();
         mux.live_panes.lock().unwrap().extend([
@@ -301,6 +305,7 @@ mod tests {
             .collect();
         assert_eq!(left, ["%2"]);
         let runs = ledger.load().unwrap();
+        assert_eq!(runs[0].title.as_deref(), Some("Running the fleet"));
         assert!(runs[0].ended_at.is_some(), "{runs:?}");
         assert_eq!(mux.focus_calls.load(Ordering::SeqCst), 0);
     }

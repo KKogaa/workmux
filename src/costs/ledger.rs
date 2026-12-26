@@ -9,11 +9,11 @@ use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use crate::agent_display::extract_project_name;
+use crate::agent_display::{extract_project_name, is_injected_pane_title, strip_oc_title_prefix};
 use crate::config::Config;
 use crate::git;
-use crate::multiplexer::RUN_ID_ENV;
-use crate::state::AgentState;
+use crate::multiplexer::{OrchestratorRef, RUN_ID_ENV};
+use crate::state::{AgentState, StateStore};
 use crate::util::{normalize_path, write_atomic};
 use crate::workflow::find_worktree_root;
 
@@ -22,6 +22,9 @@ use super::parse::{
     RunMetaOverrides, normalize_harness, parse_iso8601_secs, parse_label_meta, resolve_run_meta,
 };
 use super::source::{CostReport, CostWindow, run_cost_command};
+
+// lint-allow(hardcoded-limit): the length is part of the ledger's record format
+const MAX_TITLE_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RunUsage {
@@ -66,6 +69,10 @@ pub struct RunRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawned_by: Option<OrchestratorRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_source: Option<EndSource>,
     #[serde(flatten)]
     pub usage: Option<RunUsage>,
@@ -90,6 +97,7 @@ pub struct RunStartInput {
     pub label: Option<String>,
     pub agent_command: Option<String>,
     pub overrides: RunMetaOverrides,
+    pub spawned_by: Option<OrchestratorRef>,
     pub started_at: u64,
 }
 
@@ -105,6 +113,7 @@ impl RunStartInput {
             label: None,
             agent_command: None,
             overrides: meta,
+            spawned_by: None,
             started_at: now_unix_secs(),
         }
     }
@@ -202,6 +211,8 @@ impl RunLedger {
             started_at: input.started_at,
             ended_at: None,
             last_status: None,
+            spawned_by: input.spawned_by,
+            title: None,
             end_source: None,
             usage: None,
         };
@@ -290,11 +301,22 @@ impl RunLedger {
         Ok(changed)
     }
 
+    #[cfg(test)]
     pub fn record_end(
         &self,
         workdir: &Path,
         ended_at: u64,
         final_status: Option<&str>,
+    ) -> Result<bool> {
+        self.record_end_with_title(workdir, ended_at, final_status, None)
+    }
+
+    pub fn record_end_with_title(
+        &self,
+        workdir: &Path,
+        ended_at: u64,
+        final_status: Option<&str>,
+        pane_title: Option<&str>,
     ) -> Result<bool> {
         let _lock = LedgerLock::acquire(&self.base_path)?;
         let mut runs = read_runs_file(&self.runs_path())?;
@@ -307,6 +329,11 @@ impl RunLedger {
         run.ended_at = Some(ended_at.max(run.started_at));
         if let Some(status) = final_status {
             run.last_status = Some(status.to_string());
+        }
+        if let Some(title) =
+            pane_title.and_then(|raw| run_title(raw, &configured_post_create(workdir)))
+        {
+            run.title = Some(title);
         }
         write_runs_file(&self.runs_path(), &runs)?;
         Ok(true)
@@ -431,7 +458,14 @@ pub fn record_run_end_best_effort(workdir: &Path, final_status: Option<&str>) {
     }
     match RunLedger::open_default() {
         Ok(ledger) => {
-            record_run_end_at_best_effort(&ledger.base_path, workdir, now_unix_secs(), final_status)
+            let title = stored_pane_title(&ledger.base_path, workdir);
+            record_run_end_at_best_effort(
+                &ledger.base_path,
+                workdir,
+                now_unix_secs(),
+                final_status,
+                title.as_deref(),
+            )
         }
         Err(error) => warn!(%error, "failed to record run end in ledger"),
     }
@@ -443,9 +477,17 @@ pub fn record_run_removed_best_effort(workdir: &Path) {
         return;
     }
     match RunLedger::open_default() {
-        Ok(ledger) => end_removed_run(&ledger, workdir, now_unix_secs(), None, || {
-            configured_cost_report(workdir)
-        }),
+        Ok(ledger) => {
+            let title = stored_pane_title(&ledger.base_path, workdir);
+            end_removed_run(
+                &ledger,
+                workdir,
+                now_unix_secs(),
+                None,
+                title.as_deref(),
+                || configured_cost_report(workdir),
+            )
+        }
         Err(error) => warn!(%error, "failed to record run end in ledger"),
     }
 }
@@ -479,9 +521,10 @@ pub fn record_run_end_at_best_effort(
     workdir: &Path,
     ended_at: u64,
     final_status: Option<&str>,
+    pane_title: Option<&str>,
 ) {
     let ledger = RunLedger::at(state_base.to_path_buf());
-    if let Err(error) = ledger.record_end(workdir, ended_at, final_status) {
+    if let Err(error) = ledger.record_end_with_title(workdir, ended_at, final_status, pane_title) {
         warn!(%error, "failed to record run end in ledger");
     }
 }
@@ -491,10 +534,11 @@ fn end_removed_run(
     workdir: &Path,
     ended_at: u64,
     final_status: Option<&str>,
+    pane_title: Option<&str>,
     cost_report: impl FnOnce() -> Option<CostReport>,
 ) {
     let awaits_usage = ledger
-        .record_end(workdir, ended_at, final_status)
+        .record_end_with_title(workdir, ended_at, final_status, pane_title)
         .and_then(|_| ledger.awaits_usage(workdir));
     match awaits_usage {
         Ok(true) => {}
@@ -510,6 +554,47 @@ fn end_removed_run(
     if let Err(error) = ledger.record_usage(workdir, &report) {
         warn!(%error, "failed to record run cost in ledger");
     }
+}
+
+fn run_title(raw: &str, post_create: &[String]) -> Option<String> {
+    let line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    if is_injected_pane_title(line, post_create) {
+        return None;
+    }
+    let printable: String = strip_oc_title_prefix(line)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let title: String = printable.trim().chars().take(MAX_TITLE_CHARS).collect();
+    Some(title.trim_end().to_string()).filter(|title| !title.is_empty())
+}
+
+fn stored_pane_title(state_base: &Path, workdir: &Path) -> Option<String> {
+    let runs = RunLedger::at(state_base.to_path_buf()).load().ok()?;
+    let index = find_open_run_index(&runs, &canonical_ledger_path(workdir))?;
+    let agents = StateStore::open_read_only_at(state_base.to_path_buf())
+        .list_all_agents()
+        .inspect_err(|error| warn!(%error, "failed to read agent state for the run title"))
+        .ok()?;
+    agents
+        .into_iter()
+        .filter(|agent| agent.remote.is_none())
+        .filter(|agent| {
+            find_open_run_index(&runs, &canonical_ledger_path(&agent.workdir)) == Some(index)
+        })
+        .max_by_key(|agent| agent.updated_ts)
+        .and_then(|agent| agent.pane_title)
+}
+
+fn configured_post_create(workdir: &Path) -> Vec<String> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    Config::load_with_location_from(workdir, None)
+        .inspect_err(|error| warn!(%error, "failed to load config for the run title"))
+        .ok()
+        .and_then(|(config, _)| config.post_create)
+        .unwrap_or_default()
 }
 
 fn lacks_usage(run: &RunRecord, canon_workdir: &Path) -> bool {
@@ -735,6 +820,8 @@ fn import_fleet_route_workers(path: &Path, runs: &mut Vec<RunRecord>) {
             started_at,
             ended_at: None,
             last_status: None,
+            spawned_by: None,
+            title: None,
             end_source: None,
             usage: None,
         });
@@ -819,6 +906,8 @@ fn import_live_agents(live_agents: &[AgentState], runs: &mut Vec<RunRecord>) {
             started_at,
             ended_at: None,
             last_status: status,
+            spawned_by: None,
+            title: None,
             end_source: None,
             usage: None,
         });
@@ -897,6 +986,7 @@ mod tests {
                 label: Some("developer · sonnet/medium".into()),
                 agent_command: Some("claude --model sonnet --effort medium".into()),
                 overrides: RunMetaOverrides::default(),
+                spawned_by: None,
                 started_at: 1000,
             })
             .unwrap();
@@ -925,6 +1015,7 @@ mod tests {
                 label: Some("reviewer · opus/high".into()),
                 agent_command: Some("claude --model opus --effort high".into()),
                 overrides: RunMetaOverrides::default(),
+                spawned_by: None,
                 started_at: 2000,
             })
             .unwrap();
@@ -1045,6 +1136,7 @@ mod tests {
                 parent_run_id: Some("parent-1".into()),
                 ..Default::default()
             },
+            spawned_by: None,
             started_at: 1_700_000_000,
         };
 
@@ -1074,9 +1166,125 @@ mod tests {
                 label: None,
                 agent_command: Some(harness.into()),
                 overrides: RunMetaOverrides::default(),
+                spawned_by: None,
                 started_at: 1000,
             })
             .unwrap();
+    }
+
+    fn run_input(worktree: &Path, spawned_by: Option<OrchestratorRef>) -> RunStartInput {
+        RunStartInput {
+            id: None,
+            project: "repo".into(),
+            repo: None,
+            worktree_path: worktree.into(),
+            branch: "feat/a".into(),
+            handle: None,
+            label: None,
+            agent_command: None,
+            overrides: RunMetaOverrides::default(),
+            spawned_by,
+            started_at: 1000,
+        }
+    }
+
+    #[test]
+    fn record_start_keeps_the_spawner_and_omits_the_key_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+        let boss = OrchestratorRef {
+            id: "abc".into(),
+            name: "fleet-main".into(),
+        };
+
+        ledger
+            .record_start(run_input(&dir.path().join("a"), Some(boss.clone())))
+            .unwrap();
+        ledger
+            .record_start(run_input(&dir.path().join("b"), None))
+            .unwrap();
+
+        assert_eq!(ledger.load().unwrap()[0].spawned_by, Some(boss));
+        let written = fs::read_to_string(ledger.runs_path()).unwrap();
+        assert!(!written.lines().nth(1).unwrap().contains("spawned_by"));
+    }
+
+    #[test]
+    fn old_lines_parse_and_gain_no_key_on_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+        let wt = dir.path().join("wt");
+        let line = serde_json::json!({
+            "id": "old", "project": "repo", "worktree_path": wt,
+            "branch": "feat/a", "started_at": 1000,
+        });
+        fs::write(ledger.runs_path(), format!("{line}\n")).unwrap();
+
+        assert!(ledger.record_end(&wt, 2000, None).unwrap());
+
+        let runs = ledger.load().unwrap();
+        assert_eq!((&runs[0].spawned_by, &runs[0].title), (&None, &None));
+        let written = fs::read_to_string(ledger.runs_path()).unwrap();
+        assert!(!written.contains("spawned_by") && !written.contains("title"));
+    }
+
+    #[test]
+    fn run_title_is_one_cleaned_line_of_bounded_length() {
+        let hooks = ["bun install".to_string()];
+        assert_eq!(
+            run_title("\n OC | Fix\tthe cache \nmore", &hooks).as_deref(),
+            Some("Fix the cache")
+        );
+        let long = run_title(&"é".repeat(250), &hooks).unwrap();
+        assert_eq!(long, "é".repeat(MAX_TITLE_CHARS));
+        for dropped in ["", "  \n ", "bun install", "export _wm_v=1", "OC | "] {
+            assert_eq!(run_title(dropped, &hooks), None, "{dropped:?}");
+        }
+    }
+
+    #[test]
+    fn a_saved_title_survives_later_ends_of_the_same_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+        let wt = dir.path().join("wt");
+        ledger.record_start(run_input(&wt, None)).unwrap();
+
+        assert!(
+            ledger
+                .record_end_with_title(&wt, 2000, None, Some("Fix the cache"))
+                .unwrap()
+        );
+        assert!(!ledger.record_end(&wt, 3000, Some("done")).unwrap());
+        assert_eq!(ledger.reconcile(4000).unwrap(), 0);
+
+        assert_eq!(
+            ledger.load().unwrap()[0].title.as_deref(),
+            Some("Fix the cache")
+        );
+    }
+
+    #[test]
+    fn stored_pane_title_is_the_newest_local_one_of_that_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+        let store = StateStore::with_path(dir.path().to_path_buf()).unwrap();
+        let wt = dir.path().join("wt");
+        ledger.record_start(run_input(&wt, None)).unwrap();
+        assert_eq!(stored_pane_title(dir.path(), &wt), None);
+
+        for (pane_id, workdir, updated_ts, title) in [
+            ("%1", wt.clone(), 1, "older"),
+            ("%2", wt.join("src"), 2, "newer"),
+            ("%3", dir.path().join("other"), 3, "elsewhere"),
+        ] {
+            let mut agent = sample_agent(workdir, None, None);
+            agent.pane_key.pane_id = pane_id.into();
+            agent.updated_ts = updated_ts;
+            agent.pane_title = Some(title.into());
+            store.upsert_agent(&agent).unwrap();
+        }
+
+        assert_eq!(stored_pane_title(dir.path(), &wt).as_deref(), Some("newer"));
     }
 
     #[test]
@@ -1222,6 +1430,7 @@ mod tests {
                 label: None,
                 agent_command: None,
                 overrides: RunMetaOverrides::default(),
+                spawned_by: None,
                 started_at: 1000,
             })
             .unwrap();
@@ -1248,11 +1457,12 @@ mod tests {
                 label: None,
                 agent_command: None,
                 overrides: RunMetaOverrides::default(),
+                spawned_by: None,
                 started_at: 3000,
             })
             .unwrap();
 
-        end_removed_run(&ledger, &wt, 4000, None, || {
+        end_removed_run(&ledger, &wt, 4000, None, None, || {
             assert_eq!(ledger.load().unwrap()[1].ended_at, Some(4000));
             LedgerLock::acquire(dir.path()).unwrap();
             None
@@ -1311,7 +1521,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (ledger, wt) = ended_run(dir.path());
 
-        end_removed_run(&ledger, &wt, 4000, None, || {
+        end_removed_run(&ledger, &wt, 4000, None, None, || {
             Some(report_with_cost(&wt, "1.5"))
         });
 
@@ -1323,7 +1533,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (ledger, wt) = ended_run(dir.path());
 
-        record_run_end_at_best_effort(dir.path(), &wt, 4000, None);
+        record_run_end_at_best_effort(dir.path(), &wt, 4000, None, None);
 
         assert_eq!(ledger.load().unwrap()[0].usage, None);
     }
@@ -1343,6 +1553,7 @@ mod tests {
                 label: None,
                 agent_command: None,
                 overrides: RunMetaOverrides::default(),
+                spawned_by: None,
                 started_at: 3000,
             })
             .unwrap();
@@ -1355,7 +1566,7 @@ mod tests {
         early.last_at = early.first_at.clone();
         report.entries.push(early);
 
-        end_removed_run(&ledger, &wt, 4000, None, || Some(report));
+        end_removed_run(&ledger, &wt, 4000, None, None, || Some(report));
 
         let runs = ledger.load().unwrap();
         assert!(runs.iter().all(|run| run.usage.is_none()));

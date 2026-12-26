@@ -401,6 +401,7 @@ pub fn setup_environment(
         label: options.label.clone(),
         agent_command: recorded_agent_cmd,
         overrides: options.run_meta.clone(),
+        spawned_by: options.parent.clone(),
         started_at: crate::costs::now_unix_secs(),
     });
 
