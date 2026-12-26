@@ -931,6 +931,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 "v",
                 Action::Graph(GraphCommand::ToggleTree),
             ),
+            (
+                "Show or hide ended agents",
+                "f",
+                Action::Graph(GraphCommand::ToggleFinished),
+            ),
             ("Fold all", "H", Action::Graph(GraphCommand::FoldAll)),
             ("Unfold all", "L", Action::Graph(GraphCommand::UnfoldAll)),
             ("Cycle theme", "T", Action::CycleColorScheme),

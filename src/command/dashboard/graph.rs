@@ -1,13 +1,18 @@
 use std::collections::HashSet;
 
-use crate::multiplexer::{AgentPane, AgentStatus};
+use crate::multiplexer::{AgentPane, AgentStatus, OrchestratorRef};
 
 use super::grouping::{self, OrchestratorWindow};
+use super::run_history::{EndedRun, RunHistory};
+
+// lint-allow(hardcoded-limit): the story fixes how long an ended agent with no live orchestrator stays listed
+pub const ENDED_KEPT_SECS: u64 = 24 * 60 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum NodeId {
     Orchestrator(String),
     Agent(String),
+    Run(String),
     NoOrchestrator,
 }
 
@@ -23,6 +28,13 @@ pub struct Named {
     pub name: String,
     pub project: String,
     pub agent: AgentPane,
+    pub open_run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Child<'a> {
+    Running(&'a Named),
+    Ended(&'a EndedRun),
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +46,8 @@ pub struct Root {
     pub window_id: Option<String>,
     pub agent: Option<AgentPane>,
     pub children: Vec<Named>,
+    pub ended: Vec<EndedRun>,
+    pub ended_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -71,6 +85,7 @@ pub fn build(
                     name,
                     project,
                     agent,
+                    open_run_id: None,
                 }
             })
             .collect();
@@ -105,6 +120,8 @@ pub fn build(
             window_id: window.id.clone(),
             agent: group.header,
             children: named(group.members),
+            ended: Vec::new(),
+            ended_at: None,
         };
         if window.running {
             live.push(root);
@@ -124,6 +141,8 @@ pub fn build(
                 window_id: Some(id),
                 agent: None,
                 children: named(members),
+                ended: Vec::new(),
+                ended_at: None,
             }),
     );
     live.sort_by_cached_key(|root| (root.project.to_lowercase(), root.name.to_lowercase()));
@@ -140,16 +159,85 @@ pub fn build(
             window_id: None,
             agent: None,
             children: named(split.unowned),
+            ended: Vec::new(),
+            ended_at: None,
         });
     }
     Tree { roots }
 }
 
 impl Tree {
+    pub fn add_ended(&mut self, history: &RunHistory, windows: &[OrchestratorWindow], now: u64) {
+        history
+            .ended
+            .iter()
+            .for_each(|run| self.add_run(run, windows, now));
+        self.roots.sort_by_cached_key(|root| match root.kind {
+            RootKind::Live => (0, root.project.to_lowercase(), root.name.to_lowercase()),
+            RootKind::Ended => (1, String::new(), root.name.to_lowercase()),
+            RootKind::NoOrchestrator => (2, String::new(), String::new()),
+        });
+    }
+
+    pub fn date_ended_roots(&mut self, history: &RunHistory) {
+        self.roots
+            .iter_mut()
+            .filter(|root| root.kind == RootKind::Ended)
+            .for_each(|root| root.ended_at = history.ended_by_handle.get(&root.name).copied());
+    }
+
+    fn add_run(&mut self, run: &EndedRun, windows: &[OrchestratorWindow], now: u64) {
+        let spawner = run.spawned_by.as_ref();
+        let live = spawner.is_some_and(|by| {
+            windows
+                .iter()
+                .any(|window| window.running && window.id.as_deref() == Some(by.id.as_str()))
+        });
+        if !live && now.saturating_sub(run.ended_at) > ENDED_KEPT_SECS {
+            return;
+        }
+        let name = spawner.map(|by| &by.name).or(run.parent_name.as_ref());
+        let position = self.roots.iter().position(|root| root.takes(spawner, name));
+        let owned_by_another_session = live && position.is_none();
+        let index = match position {
+            Some(index) => index,
+            None if owned_by_another_session => return,
+            None => {
+                self.roots.push(Root::for_ended_run(spawner, name));
+                self.roots.len() - 1
+            }
+        };
+        self.roots[index].ended.push(run.clone());
+    }
+
+    pub fn set_open_runs(&mut self, open_run: impl Fn(&AgentPane) -> Option<String>) {
+        self.roots
+            .iter_mut()
+            .flat_map(|root| root.children.iter_mut())
+            .for_each(|child| child.open_run_id = open_run(&child.agent));
+    }
+
+    pub fn ended_row_for(&self, old: &Tree, selected: &NodeId) -> Option<NodeId> {
+        let NodeId::Agent(pane_id) = selected else {
+            return None;
+        };
+        let run = old
+            .roots
+            .iter()
+            .flat_map(|root| &root.children)
+            .find(|child| &child.agent.pane_id == pane_id)?
+            .open_run_id
+            .as_ref()?;
+        Some(NodeId::Run(run.clone()))
+    }
+
     pub fn id(&self, row: Row) -> NodeId {
         let root = &self.roots[row.root];
         match row.child {
-            Some(child) => NodeId::Agent(root.children[child].agent.pane_id.clone()),
+            Some(child) => match root.child(child) {
+                Child::Running(child) => NodeId::Agent(child.agent.pane_id.clone()),
+                Child::Ended(run) => NodeId::Run(run.id.clone()),
+            },
             None => root.id.clone(),
         }
     }
@@ -157,7 +245,7 @@ impl Tree {
     pub fn agent(&self, row: Row) -> Option<&AgentPane> {
         let root = &self.roots[row.root];
         match row.child {
-            Some(child) => Some(&root.children[child].agent),
+            Some(child) => root.children.get(child).map(|child| &child.agent),
             None => root.agent.as_ref(),
         }
     }
@@ -171,7 +259,7 @@ impl Tree {
                 let shown = if folded.contains(&root.id) {
                     0
                 } else {
-                    root.children.len()
+                    root.child_count()
                 };
                 std::iter::once(None)
                     .chain((0..shown).map(Some))
@@ -202,6 +290,55 @@ impl Tree {
 }
 
 impl Root {
+    fn takes(&self, spawner: Option<&OrchestratorRef>, name: Option<&String>) -> bool {
+        if let Some(by) = spawner {
+            return self.id == NodeId::Orchestrator(by.id.clone());
+        }
+        match name {
+            Some(name) => self.kind != RootKind::NoOrchestrator && &self.name == name,
+            None => self.kind == RootKind::NoOrchestrator,
+        }
+    }
+
+    fn for_ended_run(spawner: Option<&OrchestratorRef>, name: Option<&String>) -> Self {
+        let (id, kind, label) = match name {
+            Some(name) => (
+                NodeId::Orchestrator(
+                    spawner.map_or_else(|| format!("name:{name}"), |by| by.id.clone()),
+                ),
+                RootKind::Ended,
+                name.clone(),
+            ),
+            None => (
+                NodeId::NoOrchestrator,
+                RootKind::NoOrchestrator,
+                "No orchestrator".to_string(),
+            ),
+        };
+        Self {
+            id,
+            kind,
+            name: label,
+            project: String::new(),
+            window_id: spawner.map(|by| by.id.clone()),
+            agent: None,
+            children: Vec::new(),
+            ended: Vec::new(),
+            ended_at: None,
+        }
+    }
+
+    pub fn child_count(&self) -> usize {
+        self.children.len() + self.ended.len()
+    }
+
+    pub fn child(&self, index: usize) -> Child<'_> {
+        match self.children.get(index) {
+            Some(child) => Child::Running(child),
+            None => Child::Ended(&self.ended[index - self.children.len()]),
+        }
+    }
+
     pub fn needs(&self) -> Needs {
         let count = |status| {
             self.children
@@ -252,7 +389,7 @@ pub fn first_task<'a>(candidates: impl IntoIterator<Item = Option<&'a str>>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::multiplexer::OrchestratorRef;
+    use std::collections::HashMap;
 
     fn agent(pane_id: &str, name: &str, parent: Option<(&str, &str)>) -> AgentPane {
         AgentPane {
@@ -312,7 +449,10 @@ mod tests {
             .map(|row| {
                 let root = &tree.roots[row.root];
                 match row.child {
-                    Some(child) => format!("- {}", root.children[child].name),
+                    Some(child) => match root.child(child) {
+                        Child::Running(child) => format!("- {}", child.name),
+                        Child::Ended(run) => format!("- {} ended", run.name),
+                    },
                     None => root.name.clone(),
                 }
             })
@@ -485,5 +625,76 @@ mod tests {
         assert_eq!(chain(Some("  "), Some("feat: retry"), None), "feat: retry");
         assert_eq!(chain(None, None, Some("Do the thing")), "Do the thing");
         assert_eq!(chain(None, None, None), "fix-branch");
+    }
+
+    fn ended_run(id: &str, spawner: Option<(&str, &str)>, ended_at: u64) -> EndedRun {
+        EndedRun {
+            id: id.to_string(),
+            name: id.to_string(),
+            project: "acme".to_string(),
+            branch: format!("feat/{id}"),
+            task: String::new(),
+            role: None,
+            model: None,
+            effort: None,
+            last_status: None,
+            started_at: 0,
+            ended_at,
+            spawned_by: spawner.map(|(id, name)| OrchestratorRef {
+                id: id.to_string(),
+                name: name.to_string(),
+            }),
+            parent_name: None,
+        }
+    }
+
+    #[test]
+    fn ended_runs_outlive_a_day_only_under_a_live_orchestrator() {
+        let windows = [window("@1", "lead", "%1", true)];
+        let running_windows = [
+            window("@1", "lead", "%1", true),
+            window("@8", "other-session", "%8", true),
+        ];
+        let mut tree = tree(
+            vec![
+                agent("%1", "lead", None),
+                agent("%2", "running", Some(("@1", "lead"))),
+            ],
+            &windows,
+        );
+        let now = 10 * ENDED_KEPT_SECS;
+        let day_ago = now - ENDED_KEPT_SECS;
+        let mut by_parent = ended_run("by-parent", None, day_ago);
+        by_parent.parent_name = Some("lead".to_string());
+        let history = RunHistory {
+            ended: vec![
+                ended_run("fresh", Some(("@7", "gone")), now),
+                by_parent,
+                ended_run("alone", None, day_ago),
+                ended_run("expired", Some(("@7", "gone")), day_ago - 1),
+                ended_run("stale-alone", None, day_ago - 1),
+                ended_run("ancient", Some(("@1", "lead")), 1),
+                ended_run("elsewhere", Some(("@8", "other-session")), 1),
+            ],
+            ended_by_handle: HashMap::from([("gone".to_string(), now - 5)]),
+        };
+
+        tree.add_ended(&history, &running_windows, now);
+        tree.date_ended_roots(&history);
+
+        assert_eq!(
+            drawn(&tree, &HashSet::new(), None),
+            [
+                "lead",
+                "- running",
+                "- by-parent ended",
+                "- ancient ended",
+                "gone",
+                "- fresh ended",
+                "No orchestrator",
+                "- alone ended",
+            ]
+        );
+        assert_eq!(tree.roots[1].ended_at, Some(now - 5));
     }
 }
