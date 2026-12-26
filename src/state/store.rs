@@ -24,6 +24,9 @@ struct AgentStateLock {
     _lock: Flock<File>,
 }
 
+// lint-allow(hardcoded-limit): only stops endless retries, nobody needs to tune it
+const MAX_OBSERVE_ATTEMPTS: usize = 3;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileRevision {
     dev: u64,
@@ -176,14 +179,13 @@ fn unambiguous_pane_key_from_filename(filename: &str) -> Option<PaneKey> {
 }
 
 impl AgentStateLock {
-    fn acquire(base_path: &Path) -> Result<Self> {
-        let path = base_path.join("agent-state.lock");
+    fn acquire(path: &Path) -> Result<Self> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&path)
+            .open(path)
             .with_context(|| format!("Failed to open agent state lock: {}", path.display()))?;
         let lock = Flock::lock(file, FlockArg::LockExclusive)
             .map_err(|(_file, errno)| errno)
@@ -415,8 +417,50 @@ impl StateStore {
     }
 
     fn with_agent_read_lock<T>(&self, operation: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
-        let _lock = AgentStateLock::acquire(&self.base_path)?;
+        let _lock = AgentStateLock::acquire(&self.base_path.join("agent-state.lock"))?;
         operation(self)
+    }
+
+    fn pane_lock_path(&self, key: &PaneKey) -> PathBuf {
+        self.base_path
+            .join("pane-locks")
+            .join(key.to_filename())
+            .with_extension("lock")
+    }
+
+    fn lock_pane(&self, key: &PaneKey) -> Result<AgentStateLock> {
+        let path = self.pane_lock_path(key);
+        let dir = path.parent().expect("pane lock path has a parent");
+        fs::create_dir_all(dir).with_context(|| format!("Failed to create {}", dir.display()))?;
+        AgentStateLock::acquire(&path)
+    }
+
+    /// Commits what `observe` saw of a pane, unless the stored state changed meanwhile.
+    ///
+    /// Observers of one pane queue on its own lock, so they never invalidate each other.
+    /// `observe` runs without the global lock: a slow backend must not block other panes.
+    pub(crate) fn update_observed_pane<O, T>(
+        &self,
+        key: &PaneKey,
+        observe: impl Fn() -> Result<Option<O>>,
+        commit: impl Fn(&Self, O) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let _pane_lock = self.lock_pane(key)?;
+        for _ in 0..MAX_OBSERVE_ATTEMPTS {
+            let (revision, boot) = self.pane_revision(key)?;
+            let Some(observed) = observe()? else {
+                return Ok(None);
+            };
+            let committed =
+                self.with_pane_revision(key, revision.as_ref(), boot.as_deref(), |store| {
+                    commit(store, observed)
+                })?;
+            if committed.is_some() {
+                return Ok(committed);
+            }
+        }
+        warn!(pane_id = %key.pane_id, "agent state changed during every snapshot attempt, skipping state persist");
+        Ok(None)
     }
 
     fn agent_generation_locked(&self) -> Result<u64> {
@@ -453,10 +497,7 @@ impl StateStore {
         }
     }
 
-    pub(crate) fn pane_revision(
-        &self,
-        key: &PaneKey,
-    ) -> Result<(Option<FileRevision>, Option<String>)> {
+    fn pane_revision(&self, key: &PaneKey) -> Result<(Option<FileRevision>, Option<String>)> {
         self.with_agent_read_lock(|store| {
             Ok((
                 store.pane_revision_locked(key)?,
@@ -471,7 +512,7 @@ impl StateStore {
             .last_compacted_boot)
     }
 
-    pub(crate) fn with_pane_revision<T>(
+    fn with_pane_revision<T>(
         &self,
         key: &PaneKey,
         expected: Option<&FileRevision>,
@@ -763,6 +804,7 @@ impl StateStore {
 
     fn delete_agent_locked(&self, key: &PaneKey) -> Result<()> {
         let _ = fs::remove_file(self.sent_path(key));
+        let _ = fs::remove_file(self.pane_lock_path(key));
         let path = self.agent_path(key);
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
@@ -1977,6 +2019,127 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn concurrent_observers_of_one_pane_all_commit() {
+        const WRITERS: usize = MAX_OBSERVE_ATTEMPTS * 3;
+        let (store, _dir) = test_store();
+        let key = tmux_pane_key("%1");
+        let start = std::sync::Barrier::new(WRITERS);
+
+        let committed = std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..WRITERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        store
+                            .update_observed_pane(
+                                &key,
+                                || {
+                                    std::thread::sleep(std::time::Duration::from_millis(5));
+                                    Ok(Some(()))
+                                },
+                                |store, ()| {
+                                    let mut state = store
+                                        .get_agent(&key)?
+                                        .unwrap_or_else(|| test_agent_state(key.clone()));
+                                    state.pane_pid += 1;
+                                    store.upsert_agent_locked(&state)
+                                },
+                            )
+                            .unwrap()
+                    })
+                })
+                .collect();
+            writers
+                .into_iter()
+                .filter_map(|writer| writer.join().unwrap())
+                .count()
+        });
+
+        assert_eq!(committed, WRITERS);
+        let first_pid = test_agent_state(key.clone()).pane_pid;
+        assert_eq!(
+            store.get_agent(&key).unwrap().unwrap().pane_pid,
+            first_pid + WRITERS as u32
+        );
+    }
+
+    #[test]
+    fn stale_observation_is_taken_again_instead_of_overwriting_a_newer_write() {
+        let (store, _dir) = test_store();
+        let key = tmux_pane_key("%1");
+        let observations = std::cell::Cell::new(0);
+
+        let committed = store
+            .update_observed_pane(
+                &key,
+                || {
+                    observations.set(observations.get() + 1);
+                    if observations.get() == 1 {
+                        store.upsert_agent(&test_agent_state(key.clone()))?;
+                    }
+                    Ok(Some(observations.get()))
+                },
+                |_, observed| Ok(observed),
+            )
+            .unwrap();
+
+        assert_eq!(committed, Some(2));
+    }
+
+    #[test]
+    fn observing_gives_up_when_every_attempt_conflicts() {
+        let (store, _dir) = test_store();
+        let key = tmux_pane_key("%1");
+        let observations = std::cell::Cell::new(0);
+
+        let committed = store
+            .update_observed_pane(
+                &key,
+                || {
+                    observations.set(observations.get() + 1);
+                    store.upsert_agent(&test_agent_state(key.clone()))?;
+                    Ok(Some(()))
+                },
+                |_, ()| -> Result<()> { panic!("must not commit a stale observation") },
+            )
+            .unwrap();
+
+        assert_eq!(committed, None);
+        assert_eq!(observations.get(), MAX_OBSERVE_ATTEMPTS);
+    }
+
+    #[test]
+    fn observing_one_pane_does_not_block_another() {
+        let (store, _dir) = test_store();
+        let slow = tmux_pane_key("%1");
+        let other = tmux_pane_key("%2");
+
+        let committed = store
+            .update_observed_pane(
+                &slow,
+                || store.update_observed_pane(&other, || Ok(Some(())), |_, ()| Ok("other")),
+                |_, observed| Ok(observed),
+            )
+            .unwrap();
+
+        assert_eq!(committed, Some("other"));
+    }
+
+    #[test]
+    fn deleting_an_agent_removes_its_pane_lock() {
+        let (store, _dir) = test_store();
+        let key = tmux_pane_key("%1");
+        store
+            .update_observed_pane(&key, || Ok(Some(())), |_, ()| Ok(()))
+            .unwrap();
+        assert!(store.pane_lock_path(&key).exists());
+
+        store.delete_agent(&key).unwrap();
+
+        assert!(!store.pane_lock_path(&key).exists());
     }
 
     #[test]
