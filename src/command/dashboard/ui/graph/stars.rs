@@ -1115,8 +1115,6 @@ impl Star {
     }
 }
 
-/// Cuts a name to `width` cells, keeping its last word when enough is left
-/// before it.
 /// The hub's size in dots, by the nodes on its ring.
 fn hub_radius(nodes: usize, focus: bool, ry: u16) -> f64 {
     let radius = match nodes {
@@ -1129,6 +1127,8 @@ fn hub_radius(nodes: usize, focus: bool, ry: u16) -> f64 {
     radius + grown
 }
 
+/// Cuts a name to `width` cells, keeping its last word when enough is left
+/// before it.
 fn cut_name(name: &str, width: usize) -> String {
     if name.width() <= width {
         return name.to_string();
