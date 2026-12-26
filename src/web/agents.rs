@@ -20,7 +20,7 @@ use crate::command::foreman_overview as overview;
 use crate::command::foreman_watchdog;
 use crate::command::send::send_text_now;
 use crate::config::Config;
-use crate::dialog::{self, Dialog};
+use crate::dialog::{self, Choice, Dialog};
 use crate::multiplexer::conversation::ClaudeForker;
 use crate::multiplexer::{
     AgentPane, AgentStatus, Multiplexer, create_backend, detect_backend_strict,
@@ -87,17 +87,21 @@ pub struct AgentOutputResponse {
 
 #[derive(Serialize, Clone)]
 pub struct DialogInfo {
+    pub id: String,
     pub question: String,
     pub detail: Vec<String>,
     pub yes_key: String,
+    pub options: Vec<Choice>,
 }
 
 impl From<Dialog> for DialogInfo {
     fn from(dialog: Dialog) -> Self {
         Self {
+            id: dialog.id(),
             question: dialog.question,
             detail: dialog.detail,
             yes_key: dialog.yes_key,
+            options: dialog.options,
         }
     }
 }
@@ -136,12 +140,6 @@ pub enum WebKey {
     D9,
 }
 
-#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
-pub struct SeenDialog {
-    pub question: String,
-    pub detail: Vec<String>,
-}
-
 pub enum KeyOutcome {
     Sent(Vec<String>),
     NoAgent,
@@ -164,8 +162,9 @@ pub trait AgentSource: Send + Sync {
 
     fn send_prompt(&self, pane_id: &str, text: &str) -> Result<bool>;
 
-    fn send_key(&self, pane_id: &str, key: WebKey, seen: Option<&SeenDialog>)
-    -> Result<KeyOutcome>;
+    /// `Yes`, `No` and the digits are refused unless `seen` is the id of the open
+    /// dialog, and a digit also unless it is one of that dialog's options.
+    fn send_key(&self, pane_id: &str, key: WebKey, seen: Option<&str>) -> Result<KeyOutcome>;
 
     fn start_options(&self) -> Result<StartOptions>;
 
@@ -300,12 +299,7 @@ impl AgentSource for LiveAgents {
         Ok(true)
     }
 
-    fn send_key(
-        &self,
-        pane_id: &str,
-        key: WebKey,
-        seen: Option<&SeenDialog>,
-    ) -> Result<KeyOutcome> {
+    fn send_key(&self, pane_id: &str, key: WebKey, seen: Option<&str>) -> Result<KeyOutcome> {
         let mux = create_backend(detect_backend_strict()?);
         let agents = self.load(mux.as_ref())?;
         let Some(agent) = listed(&agents, pane_id) else {
@@ -314,9 +308,9 @@ impl AgentSource for LiveAgents {
         if remote::agents::is_detached(agent) {
             return Ok(KeyOutcome::Detached);
         }
-        let answers = matches!(key, WebKey::Yes | WebKey::No);
-        let dialog = answers.then(|| dialog::read(mux.as_ref(), agent)).flatten();
-        if answers && !was_seen(dialog.as_ref(), seen) {
+        let checked = answers_dialog(key);
+        let dialog = checked.then(|| dialog::read(mux.as_ref(), agent)).flatten();
+        if checked && !may_press(key, dialog.as_ref(), seen) {
             return Err(AgentError::error(
                 AgentErrorKind::Waiting,
                 format!("the dialog in pane {pane_id} changed; check it and answer again"),
@@ -363,9 +357,36 @@ fn is_blocked(agent: &AgentPane) -> bool {
     agent.status == Some(AgentStatus::Waiting) && agent.waiting_reason.is_none()
 }
 
-fn was_seen(open: Option<&Dialog>, seen: Option<&SeenDialog>) -> bool {
-    open.map(|dialog| (&dialog.question, &dialog.detail))
-        == seen.map(|dialog| (&dialog.question, &dialog.detail))
+fn answers_dialog(key: WebKey) -> bool {
+    matches!(key, WebKey::Yes | WebKey::No) || digit(key).is_some()
+}
+
+fn digit(key: WebKey) -> Option<&'static str> {
+    let digits = [
+        (WebKey::D1, "1"),
+        (WebKey::D2, "2"),
+        (WebKey::D3, "3"),
+        (WebKey::D4, "4"),
+        (WebKey::D5, "5"),
+        (WebKey::D6, "6"),
+        (WebKey::D7, "7"),
+        (WebKey::D8, "8"),
+        (WebKey::D9, "9"),
+    ];
+    digits.iter().find(|(k, _)| *k == key).map(|(_, d)| *d)
+}
+
+/// A digit is an option of the open dialog; `Yes` and `No` may also answer a
+/// prompt with no dialog. Either way the caller must have seen this dialog.
+fn may_press(key: WebKey, open: Option<&Dialog>, seen: Option<&str>) -> bool {
+    if open.map(Dialog::id).as_deref() != seen {
+        return false;
+    }
+    match (digit(key), open) {
+        (Some(pressed), Some(dialog)) => dialog.options.iter().any(|o| o.key == pressed),
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
 }
 
 fn key_sequence(key: WebKey, dialog: Option<&Dialog>, blocked: bool) -> Vec<String> {
@@ -726,20 +747,41 @@ mod tests {
     #[test]
     fn only_the_dialog_on_screen_can_be_answered() {
         let open = dialog::parse(dialog::tests::CLAUDE_DIALOG).unwrap();
-        let shown = SeenDialog {
-            question: open.question.clone(),
-            detail: open.detail.clone(),
-        };
-        let other = SeenDialog {
-            detail: vec!["rm -rf build".to_string()],
-            ..shown.clone()
-        };
+        let shown = open.id();
+        let other = dialog::parse(
+            &dialog::tests::CLAUDE_DIALOG.replace("touch probe-file.txt", "rm -rf build"),
+        )
+        .unwrap()
+        .id();
 
-        assert!(was_seen(Some(&open), Some(&shown)));
-        assert!(was_seen(None, None));
-        assert!(!was_seen(Some(&open), Some(&other)));
-        assert!(!was_seen(Some(&open), None));
-        assert!(!was_seen(None, Some(&shown)));
+        for key in [WebKey::Yes, WebKey::No, WebKey::D1] {
+            assert!(may_press(key, Some(&open), Some(&shown)));
+            assert!(!may_press(key, Some(&open), Some(&other)));
+            assert!(!may_press(key, Some(&open), None));
+            assert!(!may_press(key, None, Some(&shown)));
+        }
+        assert!(may_press(WebKey::Yes, None, None));
+        assert!(may_press(WebKey::No, None, None));
+    }
+
+    #[test]
+    fn a_digit_must_be_an_option_of_the_open_dialog() {
+        let open = dialog::parse(dialog::tests::CLAUDE_DIALOG).unwrap();
+        let shown = open.id();
+
+        for key in [WebKey::D1, WebKey::D2, WebKey::D3, WebKey::D4] {
+            assert!(may_press(key, Some(&open), Some(&shown)));
+        }
+        for key in [WebKey::D5, WebKey::D9] {
+            assert!(!may_press(key, Some(&open), Some(&shown)));
+        }
+        assert!(!may_press(WebKey::D1, None, None));
+    }
+
+    #[test]
+    fn other_keys_need_no_dialog() {
+        assert!(!answers_dialog(WebKey::Enter));
+        assert!(!answers_dialog(WebKey::CtrlC));
     }
 
     #[test]

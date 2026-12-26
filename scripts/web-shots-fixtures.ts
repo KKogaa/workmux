@@ -222,7 +222,19 @@ const approvalMessages = [
   message(10, 'assistant', 'tool', '\n{\n  "plan": "Add a stacking rule"\n}', 'ExitPlanMode'),
 ];
 
-const dialog = { question: 'Do you want to proceed?', detail: ['Bash command', 'touch probe-file.txt'], yes_key: '1' };
+const dialog = {
+  id: 'a1',
+  question: 'Do you want to proceed?',
+  detail: ['Bash command', 'touch probe-file.txt'],
+  yes_key: '1',
+  options: [
+    { key: '1', label: 'Yes' },
+    { key: '2', label: "Yes, and don't ask again for touch commands in /code/shop/.worktrees/coupons" },
+    { key: '3', label: 'No, and tell Claude what to do differently (esc)' },
+  ],
+};
+
+const longDialog = { ...dialog, id: 'a2', detail: ['Bash command', ...Array.from({ length: 12 }, (_, index) => `  touch probe-file-${index}.txt`)] };
 
 const output = (fields: object = {}) => ({
   pane_id: '%1',
@@ -270,6 +282,7 @@ export const scenarios: Record<string, () => Scenario> = {
     }),
   'agent-worker-compacted': () => scenario(),
   'agent-dialog': () => scenario({ output: output({ status: 'waiting', waiting_reason: 'permission', dialog }) }),
+  'agent-dialog-long': () => scenario({ output: output({ status: 'waiting', waiting_reason: 'permission', dialog: longDialog }) }),
   'shared-worktree': () => scenario({ agents: [...fourAgents, agent(5, { worktree: 'coupons', role: 'reviewer' }), agent(6, { status: 'done' })] }),
   'agent-question': () => scenario({ output: output({ status: 'waiting' }), messages: askingMessages }),
   'agent-approval': () => scenario({ output: output({ status: 'waiting' }), messages: approvalMessages }),
@@ -296,6 +309,8 @@ export const shots: Shot[] = [
   { name: 'many-and-long-foremen', scenario: 'many-and-long', hash: '#tab=foremen' },
   { name: 'agent-worker-compacted', scenario: 'agent-worker-compacted', hash: '#agent=%251' },
   { name: 'agent-dialog', scenario: 'agent-dialog', hash: '#agent=%251' },
+  { name: 'agent-dialog-long', scenario: 'agent-dialog-long', hash: '#agent=%251' },
+  { name: 'agent-dialog-long-expanded', scenario: 'agent-dialog-long', hash: '#agent=%251', tap: ['#dialog-more'] },
   { name: 'shared-worktree-agents', scenario: 'shared-worktree', hash: '#tab=agents' },
   { name: 'agent-question', scenario: 'agent-question', hash: '#agent=%251' },
   { name: 'agent-approval', scenario: 'agent-approval', hash: '#agent=%251' },

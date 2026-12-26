@@ -189,7 +189,7 @@ const enableActions = () => {
   const agent = state.list?.agents.find((a) => a.pane_id === paneFromHash());
   const noKeys = agent?.can_send_keys === false;
   const busy = state.sending || !state.input || Boolean(state.offline);
-  for (const button of $("keys").querySelectorAll("[data-key]")) button.disabled = busy || noKeys;
+  for (const button of document.querySelectorAll("#keys [data-key], #choices button")) button.disabled = busy || noKeys;
   $("send").disabled = busy;
 };
 
@@ -214,6 +214,7 @@ async function post(pane, action, payload) {
       unpair();
       return false;
     }
+    if (response.status === 409) refreshSoon();
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
       throw new Error(body.error ?? response.statusText);
@@ -456,6 +457,13 @@ const pressKey = (event) => {
   post(paneFromHash(), "key", { key, dialog });
 };
 $("keys").addEventListener("click", pressKey);
+
+$("choices").addEventListener("click", (event) => {
+  const { choice } = event.target.dataset;
+  const dialog = detailView.shownDialog();
+  if (!choice || !dialog) return;
+  post(paneFromHash(), "key", { key: choice, dialog });
+});
 
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
