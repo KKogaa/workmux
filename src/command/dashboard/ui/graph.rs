@@ -1,0 +1,664 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Paragraph},
+};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::multiplexer::{AgentPane, AgentStatus};
+use crate::util::format_compact_age;
+
+use super::super::actions::Action;
+use super::super::app::{App, GraphCommand};
+use super::super::graph::{Named, NodeId, Root, RootKind, Row, Tree};
+use super::super::layout::FOOTER_HELP_WIDTH;
+use super::super::spinner::SPINNER_FRAMES;
+use super::dashboard::{footer_cmd, render_pinned_footer};
+
+const MIN_WIDTH: u16 = 40;
+const MIN_HEIGHT: u16 = 10;
+const DETAILS_HEIGHT: u16 = 6;
+const DETAILS_FROM_HEIGHT: u16 = 14;
+const STATUS_WIDTH: usize = 5;
+const AGE_WIDTH: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Columns {
+    name: usize,
+    role: Option<usize>,
+    project: Option<usize>,
+    age: bool,
+}
+
+fn columns(width: u16) -> Columns {
+    let (name, role, project, age) = match width {
+        120.. => (28, Some(13), Some(10), true),
+        100.. => (26, Some(9), Some(10), true),
+        80.. => (24, Some(9), None, true),
+        60.. => (22, None, None, true),
+        _ => (19, None, None, false),
+    };
+    Columns {
+        name,
+        role,
+        project,
+        age,
+    }
+}
+
+fn fit(text: &str, width: usize) -> String {
+    let mut out = cut(text, width);
+    let used = out.width();
+    out.extend(std::iter::repeat_n(' ', width.saturating_sub(used)));
+    out
+}
+
+fn cut(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_string();
+    }
+    let mut used = 0;
+    let mut out: String = text
+        .chars()
+        .take_while(|c| {
+            used += c.width().unwrap_or(0);
+            used < width
+        })
+        .collect();
+    if width > 0 {
+        out.push('…');
+    }
+    out
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+pub(super) fn render_graph(f: &mut Frame, app: &mut App, area: Rect) {
+    let pane = f.area();
+    let text = Style::default().fg(app.palette.text);
+    let dimmed = Style::default().fg(app.palette.dimmed);
+    if pane.width < MIN_WIDTH || pane.height < MIN_HEIGHT {
+        let lines = vec![
+            Line::styled(format!("Graph needs {MIN_WIDTH}x{MIN_HEIGHT}."), text),
+            Line::styled(
+                format!("This pane is {}x{}.", pane.width, pane.height),
+                text,
+            ),
+        ];
+        f.render_widget(Paragraph::new(lines), area);
+        return;
+    }
+    let message = match &app.graph.tree {
+        None => {
+            let spinner = SPINNER_FRAMES[app.spinner_frame as usize];
+            Some(Line::styled(format!("Loading agents... {spinner}"), text))
+        }
+        Some(tree) if tree.roots.is_empty() => Some(Line::styled("No agents are running.", dimmed)),
+        Some(_) => None,
+    };
+    if let Some(message) = message {
+        f.render_widget(Paragraph::new(message), area);
+        return;
+    }
+
+    let details_height = if area.height < DETAILS_FROM_HEIGHT {
+        0
+    } else {
+        DETAILS_HEIGHT
+    };
+    let tree_area = Rect {
+        height: area.height - details_height,
+        ..area
+    };
+    render_tree(f, app, tree_area);
+    if details_height > 0 {
+        let details_area = Rect {
+            y: tree_area.bottom(),
+            height: details_height,
+            ..area
+        };
+        render_details(f, app, details_area);
+    }
+}
+
+fn render_tree(f: &mut Frame, app: &mut App, area: Rect) {
+    let rows = app.graph.rows();
+    let others = other_trees(app);
+    let note_height = if others.is_some() { 2 } else { 0 };
+    let page = usize::from(area.height.saturating_sub(note_height)).max(1);
+    app.graph.page = page;
+    let selected = app.graph.selected_index().unwrap_or(0);
+    let offset = app
+        .graph
+        .offset
+        .min(rows.len().saturating_sub(page))
+        .min(selected)
+        .max((selected + 1).saturating_sub(page));
+    app.graph.offset = offset;
+
+    let Some(tree) = &app.graph.tree else {
+        return;
+    };
+    let columns = columns(f.area().width);
+    let now = now_secs();
+    let shown = rows.iter().enumerate().skip(offset).take(page);
+    let mut drawn = 0;
+    for (y, (index, row)) in (area.y..area.bottom()).zip(shown) {
+        let line = tree_line(app, tree, *row, columns, area.width.into(), now);
+        let mut paragraph = Paragraph::new(line);
+        if index == selected {
+            paragraph = paragraph.style(Style::default().bg(app.palette.highlight_row_bg));
+        }
+        f.render_widget(
+            paragraph,
+            Rect {
+                y,
+                height: 1,
+                ..area
+            },
+        );
+        drawn += 1;
+    }
+
+    if let Some((agents, trees)) = others {
+        let y = area.y + drawn + 1;
+        if y < area.bottom() {
+            let agents = count(agents, "agent");
+            let trees = count(trees, "other tree");
+            let note = format!("{agents} in {trees}. Esc shows all.");
+            let dimmed = Style::default().fg(app.palette.dimmed);
+            f.render_widget(
+                Paragraph::new(Line::styled(note, dimmed)),
+                Rect {
+                    y,
+                    height: 1,
+                    ..area
+                },
+            );
+        }
+    }
+}
+
+fn count(number: usize, noun: &str) -> String {
+    let plural = if number == 1 { "" } else { "s" };
+    format!("{number} {noun}{plural}")
+}
+
+fn other_trees(app: &App) -> Option<(usize, usize)> {
+    let only = app.graph.only.as_ref()?;
+    let roots = &app.graph.tree.as_ref()?.roots;
+    let others = roots.iter().filter(|root| &root.id != only);
+    let trees = others.clone().count();
+    let agents = others.map(|root| root.children.len()).sum();
+    (trees > 0).then_some((agents, trees))
+}
+
+struct Cells<'a> {
+    connector: &'static str,
+    name: &'a str,
+    suffix: String,
+    name_style: Style,
+    agent: Option<&'a AgentPane>,
+    status: Vec<(String, Style)>,
+    role: String,
+    project: &'a str,
+    task: Vec<Span<'static>>,
+    dimmed: bool,
+}
+
+fn root_cells<'a>(app: &App, root: &'a Root) -> Cells<'a> {
+    let text = Style::default().fg(app.palette.text);
+    let dimmed = Style::default().fg(app.palette.dimmed);
+    let folded = app.graph.folded.contains(&root.id) && !root.children.is_empty();
+    let ended = root.kind == RootKind::Ended;
+    let mut task = Vec::new();
+    if folded {
+        task = needs_spans(app, root);
+    }
+    let status = match (&root.agent, root.kind) {
+        (Some(agent), _) => app.get_status_display(agent),
+        (None, RootKind::Ended) => vec![("ended".to_string(), dimmed)],
+        _ => Vec::new(),
+    };
+    match (&root.agent, root.kind) {
+        (Some(agent), _) => task.push(Span::styled(app.graph_task(agent), text)),
+        (None, RootKind::Live) => task.push(Span::styled("not reporting yet", dimmed)),
+        _ => {}
+    }
+    Cells {
+        connector: "",
+        name: &root.name,
+        suffix: if folded {
+            format!(" +{}", root.children.len())
+        } else {
+            String::new()
+        },
+        name_style: text.add_modifier(Modifier::BOLD),
+        agent: root.agent.as_ref(),
+        status,
+        role: match root.kind {
+            RootKind::NoOrchestrator => String::new(),
+            _ => "orch".to_string(),
+        },
+        project: &root.project,
+        task,
+        dimmed: ended,
+    }
+}
+
+fn child_cells<'a>(app: &App, child: &'a Named, last: bool) -> Cells<'a> {
+    let text = Style::default().fg(app.palette.text);
+    let meta = app.row_meta.get(&child.agent.pane_id);
+    Cells {
+        connector: if last { "└─ " } else { "├─ " },
+        name: &child.name,
+        suffix: String::new(),
+        name_style: text,
+        agent: Some(&child.agent),
+        status: app.get_status_display(&child.agent),
+        role: meta.and_then(|meta| meta.role.clone()).unwrap_or_default(),
+        project: &child.project,
+        task: vec![Span::styled(app.graph_task(&child.agent), text)],
+        dimmed: false,
+    }
+}
+
+fn needs_spans(app: &App, root: &Root) -> Vec<Span<'static>> {
+    let needs = root.needs();
+    let mut spans: Vec<Span<'static>> = [
+        (needs.waiting, "waiting", app.palette.accent),
+        (needs.check, "check", app.palette.warning),
+    ]
+    .into_iter()
+    .filter(|(number, _, _)| *number > 0)
+    .flat_map(|(number, word, color)| {
+        [
+            Span::raw(", "),
+            Span::styled(format!("{number} {word}"), Style::default().fg(color)),
+        ]
+    })
+    .skip(1)
+    .collect();
+    if !spans.is_empty() {
+        spans.push(Span::raw(" · "));
+    }
+    spans
+}
+
+fn tree_line(
+    app: &App,
+    tree: &Tree,
+    row: Row,
+    columns: Columns,
+    width: usize,
+    now: u64,
+) -> Line<'static> {
+    let root = &tree.roots[row.root];
+    let cells = match row.child {
+        Some(child) => child_cells(app, &root.children[child], child + 1 == root.children.len()),
+        None => root_cells(app, root),
+    };
+    let dimmed = Style::default().fg(app.palette.dimmed);
+    let dim = cells.dimmed || cells.agent.is_some_and(|agent| app.is_stale(agent));
+    let paint = |style: Style| {
+        if dim {
+            style.fg(app.palette.dimmed)
+        } else {
+            style
+        }
+    };
+    let text = paint(Style::default().fg(app.palette.text));
+
+    let name_room = columns
+        .name
+        .saturating_sub(cells.connector.width() + cells.suffix.width());
+    let name = cut(cells.name, name_room);
+    let used = cells.connector.width() + name.width() + cells.suffix.width();
+    let mut spans = vec![
+        Span::styled(cells.connector, Style::default().fg(app.palette.border)),
+        Span::styled(name, paint(cells.name_style)),
+        Span::styled(cells.suffix, text),
+        Span::raw(" ".repeat(columns.name.saturating_sub(used) + 1)),
+    ];
+
+    let mut status_used = 0;
+    for (part, style) in cells.status {
+        let part = cut(&part, STATUS_WIDTH - status_used);
+        status_used += part.width();
+        spans.push(Span::styled(part, paint(style)));
+    }
+    spans.push(Span::raw(" ".repeat(STATUS_WIDTH - status_used + 1)));
+
+    if let Some(role) = columns.role {
+        spans.push(Span::styled(fit(&cells.role, role), text));
+        spans.push(Span::raw(" "));
+    }
+    if let Some(project) = columns.project {
+        spans.push(Span::styled(fit(cells.project, project), text));
+        spans.push(Span::raw(" "));
+    }
+    if columns.age {
+        let age = cells
+            .agent
+            .and_then(|agent| agent.status_ts)
+            .map(|since| format_compact_age(now.saturating_sub(since)))
+            .unwrap_or_default();
+        spans.push(Span::styled(format!("{age:>AGE_WIDTH$}"), text));
+    }
+    spans.push(Span::raw("  "));
+
+    let taken: usize = spans.iter().map(Span::width).sum();
+    let mut room = width.saturating_sub(taken);
+    for span in cells.task {
+        let part = cut(&span.content, room);
+        room -= part.width().min(room);
+        let style = if dim { dimmed } else { span.style };
+        spans.push(Span::styled(part, style));
+    }
+    Line::from(spans)
+}
+
+fn render_details(f: &mut Frame, app: &App, area: Rect) {
+    let (Some(tree), Some(row), Some(index)) = (
+        &app.graph.tree,
+        app.graph.selected_row(),
+        app.graph.selected_index(),
+    ) else {
+        return;
+    };
+    let root = &tree.roots[row.root];
+    let (name, lines) = match row.child {
+        Some(child) => {
+            let child = &root.children[child];
+            (&child.name, child_details(app, root, child))
+        }
+        None => (&root.name, root_details(app, root)),
+    };
+    let palette = &app.palette;
+    let title_style = Style::default()
+        .fg(palette.header)
+        .add_modifier(Modifier::BOLD);
+    let position = format!(" {}/{} ", index + 1, app.graph.rows().len());
+    let title_room = usize::from(area.width).saturating_sub(position.width() + 4);
+    let block = Block::bordered()
+        .border_style(Style::default().fg(palette.border))
+        .title(Span::styled(
+            format!(" {} ", cut(name, title_room)),
+            title_style,
+        ))
+        .title_top(Line::styled(position, Style::default().fg(palette.dimmed)).right_aligned());
+    let inner = block.inner(area);
+    let inner = Rect {
+        x: inner.x + 1,
+        width: inner.width.saturating_sub(2),
+        ..inner
+    };
+    f.render_widget(block, area);
+    let lines: Vec<Line> = lines
+        .into_iter()
+        .map(|line| cut_line(line, inner.width.into()))
+        .collect();
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+fn cut_line(line: Line<'static>, width: usize) -> Line<'static> {
+    let mut room = width;
+    let mut whole = true;
+    let spans: Vec<Span<'static>> = line
+        .spans
+        .into_iter()
+        .map_while(|span| {
+            if !whole {
+                return None;
+            }
+            whole = span.width() <= room;
+            let part = cut(&span.content, room);
+            room -= part.width().min(room);
+            Some(Span::styled(part, span.style))
+        })
+        .collect();
+    Line::from(spans)
+}
+
+fn child_details(app: &App, root: &Root, child: &Named) -> Vec<Line<'static>> {
+    let dimmed = Style::default().fg(app.palette.dimmed);
+    let text = Style::default().fg(app.palette.text);
+    let role = app
+        .row_meta
+        .get(&child.agent.pane_id)
+        .and_then(|meta| meta.role.clone());
+    let spawned_by = (root.kind != RootKind::NoOrchestrator).then(|| {
+        vec![
+            Span::styled("Spawned by ", dimmed),
+            Span::styled(root.name.clone(), text),
+        ]
+    });
+    let started = app.run_started.get(&child.agent.pane_id).map(|started| {
+        let age = format_compact_age(now_secs().saturating_sub(*started));
+        vec![
+            Span::styled("started ", dimmed),
+            Span::styled(format!("{age} ago"), text),
+        ]
+    });
+    vec![
+        status_line(app, &child.agent),
+        task_line(app, &child.agent),
+        facts_line(app, &child.agent, role, &child.project, false),
+        joined(app, spawned_by.into_iter().chain(started)),
+    ]
+}
+
+fn root_details(app: &App, root: &Root) -> Vec<Line<'static>> {
+    let dimmed = Style::default().fg(app.palette.dimmed);
+    let text = Style::default().fg(app.palette.text);
+    let spawned = vec![
+        Span::styled("Spawned ", dimmed),
+        Span::styled(format!("{} running", root.children.len()), text),
+    ];
+    if root.id == NodeId::NoOrchestrator {
+        return vec![Line::styled(
+            format!(
+                "{} started without an orchestrator",
+                count(root.children.len(), "agent")
+            ),
+            text,
+        )];
+    }
+    let Some(agent) = &root.agent else {
+        let state = match root.kind {
+            RootKind::Ended => "ended",
+            _ => "not reporting yet",
+        };
+        return vec![
+            Line::styled(state, dimmed),
+            Line::default(),
+            Line::default(),
+            Line::from(spawned),
+        ];
+    };
+    let codemaxxing = root
+        .window_id
+        .as_deref()
+        .is_some_and(|id| app.orchestrator_codemaxxing(id));
+    let foreman = app
+        .row_meta
+        .get(&agent.pane_id)
+        .is_some_and(|meta| meta.origin.is_foreman())
+        .then(|| vec![Span::styled("started by foreman", text)]);
+    vec![
+        status_line(app, agent),
+        task_line(app, agent),
+        facts_line(
+            app,
+            agent,
+            Some("orchestrator".to_string()),
+            &root.project,
+            codemaxxing,
+        ),
+        joined(app, std::iter::once(spawned).chain(foreman)),
+    ]
+}
+
+fn joined(app: &App, parts: impl IntoIterator<Item = Vec<Span<'static>>>) -> Line<'static> {
+    let dimmed = Style::default().fg(app.palette.dimmed);
+    let spans: Vec<Span<'static>> = parts
+        .into_iter()
+        .flat_map(|part| std::iter::once(Span::styled(" · ", dimmed)).chain(part))
+        .skip(1)
+        .collect();
+    Line::from(spans)
+}
+
+fn status_line(app: &App, agent: &AgentPane) -> Line<'static> {
+    let style = app
+        .get_status_display(agent)
+        .first()
+        .map(|(_, style)| *style)
+        .unwrap_or_default();
+    let idle = crate::command::orchestrator_lifecycle::is_idle(
+        agent,
+        app.config.orchestrator.window_name(),
+    );
+    let word = match agent.status {
+        _ if idle => "idle",
+        Some(AgentStatus::Working) => "working",
+        Some(AgentStatus::Waiting) => "waiting",
+        Some(AgentStatus::Check) => "check",
+        Some(AgentStatus::Done) => "done",
+        None => "no status",
+    };
+    let now = now_secs();
+    let age = |since: Option<u64>| since.map(|ts| format_compact_age(now.saturating_sub(ts)));
+    let mut line = word.to_string();
+    if app.is_stale(agent) {
+        if let Some(age) = age(agent.activity_ts()) {
+            line = format!("{word} · no update for {age}");
+        }
+    } else if let Some(age) = age(agent.status_ts) {
+        line = format!("{word} {age}");
+    }
+    if matches!(
+        agent.status,
+        Some(AgentStatus::Waiting | AgentStatus::Check)
+    ) && let Some(reason) = &agent.waiting_reason
+    {
+        line = format!("{line} · {reason}");
+    }
+    Line::styled(line, style)
+}
+
+fn task_line(app: &App, agent: &AgentPane) -> Line<'static> {
+    Line::from(vec![
+        Span::styled("Task  ", Style::default().fg(app.palette.dimmed)),
+        Span::styled(app.graph_task(agent), Style::default().fg(app.palette.text)),
+    ])
+}
+
+fn facts_line(
+    app: &App,
+    agent: &AgentPane,
+    role: Option<String>,
+    project: &str,
+    codemaxxing: bool,
+) -> Line<'static> {
+    let text = Style::default().fg(app.palette.text);
+    let effort = app
+        .row_meta
+        .get(&agent.pane_id)
+        .and_then(|meta| meta.effort.as_deref());
+    let model = app.model_label(agent).map(|label| match effort {
+        Some(effort) => format!("{}/{effort}", label.name),
+        None => label.name,
+    });
+    let branch = app
+        .git_statuses
+        .get(&agent.path)
+        .and_then(|status| status.branch.clone());
+    let pr = app
+        .get_pr_for_agent(agent)
+        .map(|pr| format!("PR #{}", pr.number));
+    let codemaxxing = (codemaxxing || agent.codemaxxing).then(|| "⚡ codemaxxing".to_string());
+    let facts = [
+        role,
+        model,
+        Some(project.to_string()),
+        branch,
+        pr,
+        codemaxxing,
+    ];
+    joined(
+        app,
+        facts
+            .into_iter()
+            .flatten()
+            .filter(|fact| !fact.is_empty())
+            .map(|fact| vec![Span::styled(fact, text)]),
+    )
+}
+
+pub struct FooterHint {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub action: Option<Action>,
+}
+
+impl FooterHint {
+    pub fn text(&self) -> String {
+        format!("{} {}", self.key, self.label)
+    }
+}
+
+pub fn footer_hints(app: &App, width: u16) -> Vec<FooterHint> {
+    let hint = |key, label, command: Option<GraphCommand>| FooterHint {
+        key,
+        label,
+        action: command.map(Action::Graph),
+    };
+    let one_tree = app.graph.only.is_some();
+    let hints = [
+        one_tree.then(|| hint("Esc", "All trees", Some(GraphCommand::ShowAll))),
+        Some(hint("j/k", "Move", None)),
+        Some(hint("h/l", "Fold", None)),
+        Some(hint("Enter", "Open", Some(GraphCommand::Open))),
+        (!one_tree).then(|| hint("v", "This tree", Some(GraphCommand::ToggleTree))),
+    ];
+    let room = usize::from(width.saturating_sub(FOOTER_HELP_WIDTH));
+    let mut used = 2;
+    hints
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .take_while(|(index, hint)| {
+            used += hint.text().width() + if *index > 0 { 3 } else { 0 };
+            used <= room
+        })
+        .map(|(_, hint)| hint)
+        .collect()
+}
+
+pub(super) fn render_graph_footer(f: &mut Frame, app: &App, area: Rect) {
+    let p = &app.palette;
+    let dimmed = Style::default().fg(p.dimmed);
+    let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
+    let items: Vec<_> = footer_hints(app, area.width)
+        .iter()
+        .map(|hint| footer_cmd(hint.key, hint.label, dimmed, bold_text))
+        .collect();
+    render_pinned_footer(
+        f,
+        area,
+        &items,
+        dimmed,
+        bold_text,
+        Style::default().fg(p.border),
+    );
+}

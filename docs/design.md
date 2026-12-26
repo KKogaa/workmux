@@ -12,6 +12,7 @@ For seeing many agents at once. The tabs, in order:
 | Screen | What it shows | What matters most |
 |---|---|---|
 | Agents | A row per agent, workers under their orchestrator, with a live preview of the selected one. Foreman lines go above the table | Which agent needs you, and answering it without leaving the dashboard |
+| Graph | Every orchestrator with the agents it spawned, across projects | Who spawned what, and what each one is doing |
 | Worktrees | A row per worktree with its git, PR and agent status, plus details and the git log of the selected one | What is unfinished and what can be removed. A removal says what is lost |
 | Usage | Quota left in each pool, or the output of the configured command | Which pools are free, which are blocked and when the next one opens |
 | Costs | Total for the chosen period, a table by run, task, project and more, and the detail of the selected row | What was spent, and on what |

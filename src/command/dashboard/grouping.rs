@@ -105,9 +105,9 @@ pub fn orchestrator_windows(
     windows
 }
 
-struct Group {
-    header: Option<AgentPane>,
-    members: Vec<AgentPane>,
+pub(super) struct Group {
+    pub header: Option<AgentPane>,
+    pub members: Vec<AgentPane>,
 }
 
 impl Group {
@@ -172,10 +172,10 @@ impl Grouped {
 }
 
 #[derive(Default)]
-struct Split {
-    groups: Vec<Group>,
-    orphans: BTreeMap<String, (String, Vec<AgentPane>)>,
-    unowned: Vec<AgentPane>,
+pub(super) struct Split {
+    pub by_window: Vec<Group>,
+    pub orphans_by_parent: BTreeMap<String, (String, Vec<AgentPane>)>,
+    pub unowned: Vec<AgentPane>,
 }
 
 fn header_of(window: &OrchestratorWindow, candidates: &[AgentPane]) -> Option<AgentPane> {
@@ -189,7 +189,7 @@ fn header_of(window: &OrchestratorWindow, candidates: &[AgentPane]) -> Option<Ag
         .cloned()
 }
 
-fn split(
+pub(super) fn split(
     visible: Vec<AgentPane>,
     candidates: &[AgentPane],
     windows: &[OrchestratorWindow],
@@ -206,7 +206,7 @@ fn split(
         .collect();
 
     let mut split = Split {
-        groups: windows
+        by_window: windows
             .iter()
             .map(|window| Group {
                 header: header_of(window, candidates),
@@ -217,7 +217,7 @@ fn split(
     };
     for agent in visible {
         if let Some(&index) = window_of.get(agent.pane_id.as_str()) {
-            split.groups[index].add_own_pane(agent);
+            split.by_window[index].add_own_pane(agent);
             continue;
         }
         let Some(parent) = agent.parent.clone() else {
@@ -225,11 +225,11 @@ fn split(
             continue;
         };
         if let Some(&index) = window_by_id.get(parent.id.as_str()) {
-            split.groups[index].members.push(agent);
+            split.by_window[index].members.push(agent);
             continue;
         }
         split
-            .orphans
+            .orphans_by_parent
             .entry(parent.id)
             .or_insert_with(|| (parent.name, Vec::new()))
             .1
@@ -246,10 +246,10 @@ pub fn group(
 ) -> (Vec<AgentPane>, Layout) {
     let split = split(visible, candidates, windows);
     let mut out = Grouped::default();
-    for (window, group) in windows.iter().zip(split.groups) {
+    for (window, group) in windows.iter().zip(split.by_window) {
         out.window_group(window, group, &keeps_empty);
     }
-    out.orphan_groups(split.orphans);
+    out.orphan_groups(split.orphans_by_parent);
     let grouped = !out.agents.is_empty() || !out.layout.headings.is_empty();
     if grouped && !split.unowned.is_empty() {
         out.heading(Heading::NoOrchestrator);

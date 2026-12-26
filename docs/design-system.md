@@ -46,10 +46,11 @@ Bold marks what is active or what to press. The `DIM` modifier covers everything
 ### Layout
 
 - **Tab header**, 2 rows: two spaces, labels separated by ` │ `, then a full-width `─` rule. The
-  active tab is `header` bold, the others `dimmed`. Order: Agents, Worktrees, Usage, Costs. A tab
-  that is off or has no source is left out.
+  active tab is `header` bold, the others `dimmed`. Tabs run Agents, Graph,
+  Worktrees, Usage, Costs, Chat. A tab that is off or has no source is left out.
 - **Content**: the rest. Agents, Worktrees and Costs split it into a table and a preview, stacked or
-  side by side. Usage uses all of it.
+  side by side. Usage uses all of it. Graph is a tree with a six-row details panel under it. The
+  panel is left out when fewer than 14 rows remain.
 - **Footer**, 1 row.
 - Below 80 columns a table row takes two lines and columns are hidden. The header says how many.
 
@@ -68,6 +69,7 @@ Bold marks what is active or what to press. The `DIM` modifier covers everything
 | Codemaxxing mark | `⚡` after a project name: the project switch is on. After an orchestrator name: `⚡ on` in `warning`, or `⚡ off` in `dimmed` when only its project is on; nothing when both are off. The mark is never cut by a long name |
 | Input mode footer | `INPUT MODE` in `success` bold, what typing does, exit key in `keycap` |
 | Spinner | `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` |
+| Tree | One row per node, no border, no header row. A child starts with `├─ `, the last child with `└─ `, in `border`. Top-level names are `text` bold. A folded node shows `+N` after its name. A tree row is always one line: columns are dropped as the width shrinks, and the dropped values stay in the details panel |
 
 Square corners mean part of the screen. Rounded corners mean on top of it.
 
@@ -76,6 +78,9 @@ Square corners mean part of the screen. Rounded corners mean on top of it.
 `Tab` goes to the next tab only. `i` or `Enter` starts input mode, `?` opens help, `:` the command
 palette, `q` quits. In input mode, typed text, `Enter`, `Backspace`, `Tab` and the arrows go to the
 agent. Shift+Tab, Page Up, Page Down, Home, End and Delete are dropped today.
+`h` and `l` fold and unfold a tree node. `v` shows one orchestrator's tree in Graph; `Esc` shows
+all trees again.
+
 `dashboard.input_exit_key` leaves input mode. It is `Esc` by default, so `Esc` never reaches the
 agent, except in Chat (see [design.md](design.md)).
 
@@ -88,6 +93,8 @@ agent, except in Chat (see [design.md](design.md)).
 | Error | The reason in `danger`, where the content would be, and the key that helps |
 | Result of an action | A message in `text` that takes the footer's place for a moment |
 | Disconnected or stale | The same content, `dimmed` |
+| Ended (the agent's pane is gone) | The row in `dimmed`, and the word "ended" where the status icon would be |
+| Too small | One line in `text` that names the size needed and the size there is |
 
 ## Web panel
 

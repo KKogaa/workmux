@@ -196,6 +196,11 @@ impl RunsIndex {
         index
     }
 
+    pub fn started_at(&self, worktree_path: &Path) -> Option<u64> {
+        let key = canonical_or_raw(worktree_path);
+        self.by_worktree.get(&key).map(|(started, _)| *started)
+    }
+
     pub fn lookup(
         &self,
         worktree_path: &Path,

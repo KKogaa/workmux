@@ -5,6 +5,7 @@ mod background;
 mod chat;
 pub(super) mod costs;
 mod events;
+mod graph;
 mod preview;
 pub(super) mod quota;
 mod resurrect;
@@ -13,6 +14,7 @@ pub(super) mod usage;
 mod worktrees;
 
 pub use chat::{ChatTab, ChatView};
+pub use graph::{GraphCommand, GraphState};
 pub use types::*;
 
 use anyhow::Result;
@@ -129,6 +131,8 @@ pub struct App {
     orchestrator_candidates: Vec<AgentPane>,
     pub row_meta: HashMap<String, super::row_meta::AgentRowMeta>,
     runs_cache: super::row_meta::CachedRunsIndex,
+    pub run_started: HashMap<String, u64>,
+    pub graph: GraphState,
     pub session_models: super::session_model::SessionModels,
     pub layout: grouping::Layout,
     live_panes: HashMap<String, LivePaneInfo>,
@@ -311,6 +315,8 @@ impl App {
             orchestrator_candidates: Vec::new(),
             row_meta: HashMap::new(),
             runs_cache: super::row_meta::CachedRunsIndex::default(),
+            run_started: HashMap::new(),
+            graph: GraphState::default(),
             session_models: super::session_model::SessionModels::default(),
             layout: grouping::Layout::default(),
             live_panes: HashMap::new(),
@@ -715,6 +721,14 @@ impl App {
 
         let mut parent_origins: HashMap<String, super::row_meta::Origin> = HashMap::new();
         let mut next_meta: HashMap<String, AgentRowMeta> = HashMap::new();
+        self.run_started = self
+            .all_agents
+            .iter()
+            .filter_map(|agent| {
+                let started = runs_index?.started_at(&agent.path)?;
+                Some((agent.pane_id.clone(), started))
+            })
+            .collect();
 
         for agent in &self.all_agents {
             let orch_window = orch_window_by_pane.get(agent.pane_id.as_str()).copied();
@@ -1147,6 +1161,7 @@ impl App {
                         Context::WorktreeNormal
                     }
                 }
+                DashboardTab::Graph => Context::GraphNormal,
                 DashboardTab::Usage => Context::UsageNormal,
                 DashboardTab::Costs => Context::CostsNormal,
                 DashboardTab::Chat => {
@@ -1254,7 +1269,9 @@ fn resolve_codemaxxing_target(
             is_orchestrator_on,
             is_project_on,
         ),
-        DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => Err(""),
+        DashboardTab::Graph | DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {
+            Err("")
+        }
     }
 }
 

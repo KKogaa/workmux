@@ -1,6 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::actions::Action;
+use super::app::GraphCommand;
 use crate::config::InputExitKey;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,6 +13,7 @@ pub enum Context {
     WorktreeFilter,
     UsageNormal,
     CostsNormal,
+    GraphNormal,
     ChatNormal,
     DiffNormal,
     Patch,
@@ -27,6 +29,7 @@ pub fn action_for_key(ctx: Context, key: KeyEvent, exit_key: InputExitKey) -> Op
         Context::WorktreeFilter => dashboard_filter_key(key),
         Context::UsageNormal => usage_normal_key(key),
         Context::CostsNormal => costs_normal_key(key),
+        Context::GraphNormal => graph_normal_key(key),
         Context::ChatNormal => chat_normal_key(key),
         Context::DiffNormal => diff_normal_key(key),
         Context::Patch => patch_key(key),
@@ -60,6 +63,7 @@ fn dashboard_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('+') | KeyCode::Char('=') => Some(Action::IncreasePreviewSize),
         KeyCode::Char('-') | KeyCode::Char('_') => Some(Action::DecreasePreviewSize),
         KeyCode::Char('d') => Some(Action::LoadWipDiff),
+        KeyCode::Char('v') => Some(Action::ViewInGraph),
         KeyCode::Char('c') => Some(Action::SendCommitDashboard),
         KeyCode::Char('m') => Some(Action::TriggerMergeDashboard),
         KeyCode::Char('T') => Some(Action::CycleColorScheme),
@@ -174,6 +178,38 @@ fn costs_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('g') => Some(Action::CycleCostsGroupBy),
         KeyCode::Char('w') => Some(Action::CycleCostsWindow),
         KeyCode::Char('r') => Some(Action::RefreshCosts),
+        KeyCode::Char('T') => Some(Action::CycleColorScheme),
+        KeyCode::Char('W') => Some(Action::ToggleWebPanel),
+        KeyCode::Char(':') => Some(Action::ShowCommandPalette),
+        _ => None,
+    }
+}
+
+fn graph_normal_key(key: KeyEvent) -> Option<Action> {
+    let graph = |command| Some(Action::Graph(command));
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Char('?') => Some(Action::ShowHelp),
+        KeyCode::Char('q') => Some(Action::Quit),
+        KeyCode::Char('c') if ctrl => Some(Action::Quit),
+        KeyCode::Tab => Some(Action::SwitchTab),
+        KeyCode::Char('n') if ctrl => graph(GraphCommand::Next),
+        KeyCode::Char('p') if ctrl => graph(GraphCommand::Previous),
+        KeyCode::Char('d') if ctrl => graph(GraphCommand::PageDown),
+        KeyCode::Char('u') if ctrl => graph(GraphCommand::PageUp),
+        KeyCode::Char('j') | KeyCode::Down => graph(GraphCommand::Next),
+        KeyCode::Char('k') | KeyCode::Up => graph(GraphCommand::Previous),
+        KeyCode::PageDown => graph(GraphCommand::PageDown),
+        KeyCode::PageUp => graph(GraphCommand::PageUp),
+        KeyCode::Home => graph(GraphCommand::First),
+        KeyCode::End => graph(GraphCommand::Last),
+        KeyCode::Char('h') => graph(GraphCommand::Fold),
+        KeyCode::Char('l') => graph(GraphCommand::Unfold),
+        KeyCode::Char('H') => graph(GraphCommand::FoldAll),
+        KeyCode::Char('L') => graph(GraphCommand::UnfoldAll),
+        KeyCode::Enter => graph(GraphCommand::Open),
+        KeyCode::Char('v') => graph(GraphCommand::ToggleTree),
+        KeyCode::Esc => graph(GraphCommand::ShowAll),
         KeyCode::Char('T') => Some(Action::CycleColorScheme),
         KeyCode::Char('W') => Some(Action::ToggleWebPanel),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
@@ -329,6 +365,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("Ctrl+u/d", "Scroll preview"),
             ("+/-", "Resize preview"),
             ("d", "View diff"),
+            ("v", "View in graph"),
             ("c", "Commit changes"),
             ("m", "Merge branch"),
             ("b", "Change base branch"),
@@ -389,6 +426,22 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("PgUp/PgDn", "Scroll page"),
             ("r", "Refresh now"),
             ("Tab", "Switch to agents"),
+            ("T", "Cycle theme"),
+            ("W", "Web panel"),
+            (":", "Command palette"),
+        ],
+        Context::GraphNormal => vec![
+            ("?", "Show help"),
+            ("q", "Quit"),
+            ("j/k/C-n/C-p", "Navigate up/down"),
+            ("Ctrl+d/u", "Page down/up"),
+            ("Home/End", "First/last row"),
+            ("Tab", "Switch view"),
+            ("h/l", "Fold/unfold"),
+            ("H/L", "Fold/unfold all"),
+            ("Enter", "Open in agents"),
+            ("v", "Show this tree only"),
+            ("Esc", "Show all trees"),
             ("T", "Cycle theme"),
             ("W", "Web panel"),
             (":", "Command palette"),
@@ -501,6 +554,7 @@ mod tests {
             worktree_normal_key,
             usage_normal_key,
             costs_normal_key,
+            graph_normal_key,
         ] {
             assert_eq!(normal_key(key), Some(Action::ToggleWebPanel));
         }
@@ -639,6 +693,7 @@ mod tests {
         assert!(!help_rows(Context::WorktreeFilter, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::UsageNormal, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::CostsNormal, InputExitKey::default()).is_empty());
+        assert!(!help_rows(Context::GraphNormal, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::DiffNormal, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::Patch, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::Comment, InputExitKey::default()).is_empty());
@@ -654,6 +709,7 @@ mod tests {
             Context::WorktreeFilter,
             Context::UsageNormal,
             Context::CostsNormal,
+            Context::GraphNormal,
             Context::ChatNormal,
             Context::DiffNormal,
             Context::Patch,
@@ -681,6 +737,7 @@ mod tests {
             Context::WorktreeNormal,
             Context::UsageNormal,
             Context::CostsNormal,
+            Context::GraphNormal,
         ] {
             for key in [q, ctrl_c] {
                 assert_eq!(
@@ -701,6 +758,10 @@ mod tests {
             (Context::WorktreeNormal, None),
             (Context::UsageNormal, None),
             (Context::CostsNormal, None),
+            (
+                Context::GraphNormal,
+                Some(Action::Graph(GraphCommand::ShowAll)),
+            ),
             (Context::DashboardInput, Some(Action::ExitInputMode)),
             (Context::DashboardFilter, Some(Action::ClearFilter)),
             (Context::WorktreeFilter, Some(Action::ClearFilter)),
