@@ -54,7 +54,6 @@ impl ClaudeForker {
             .collect()
     }
 
-    #[cfg(test)]
     pub fn with_config_dir(config_dir: PathBuf) -> Self {
         Self { config_dir }
     }
