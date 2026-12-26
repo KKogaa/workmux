@@ -14,7 +14,7 @@ use crate::util::{format_compact_age, format_elapsed_secs};
 
 use super::super::actions::Action;
 use super::super::app::{App, GraphCommand};
-use super::super::graph::{Child, Named, NodeId, Root, RootKind, Row, Tree};
+use super::super::graph::{Child, Named, NodeId, ORCHESTRATOR_ROLE, Root, RootKind, Row, Tree};
 use super::super::layout::FOOTER_HELP_WIDTH;
 use super::super::run_history::EndedRun;
 use super::super::spinner::SPINNER_FRAMES;
@@ -104,6 +104,12 @@ pub(super) fn render_graph(f: &mut Frame, app: &mut App, area: Rect) {
             Some(Line::styled(format!("Loading agents... {spinner}"), text))
         }
         Some(tree) if tree.roots.is_empty() => Some(Line::styled(empty_message(app), dimmed)),
+        Some(_) if app.graph.matched.is_some() && app.graph.rows().is_empty() => {
+            Some(Line::styled(
+                format!("No agent matches \"{}\".", app.graph.filter),
+                dimmed,
+            ))
+        }
         Some(_) => None,
     };
     if let Some(message) = message {
@@ -181,7 +187,8 @@ fn render_tree(f: &mut Frame, app: &mut App, area: Rect) {
     let shown = rows.iter().enumerate().skip(offset).take(page);
     let mut drawn = 0;
     for (y, (index, row)) in (area.y..area.bottom()).zip(shown) {
-        let line = tree_line(app, tree, *row, columns, area.width.into(), now);
+        let last = rows.get(index + 1).is_none_or(|next| next.child.is_none());
+        let line = tree_line(app, tree, *row, last, columns, area.width.into(), now);
         let mut paragraph = Paragraph::new(line);
         if index == selected {
             paragraph = paragraph.style(Style::default().bg(app.palette.highlight_row_bg));
@@ -238,6 +245,9 @@ fn count(number: usize, noun: &str) -> String {
 }
 
 fn other_trees(app: &App) -> Option<(usize, usize)> {
+    if app.graph.matched.is_some() {
+        return None;
+    }
     let only = app.graph.only.as_ref()?;
     let roots = &app.graph.tree.as_ref()?.roots;
     let others = roots.iter().filter(|root| &root.id != only);
@@ -263,7 +273,9 @@ struct Cells<'a> {
 fn root_cells<'a>(app: &App, root: &'a Root) -> Cells<'a> {
     let text = Style::default().fg(app.palette.text);
     let dimmed = Style::default().fg(app.palette.dimmed);
-    let folded = app.graph.folded.contains(&root.id) && root.child_count() > 0;
+    let folded = app.graph.matched.is_none()
+        && app.graph.folded.contains(&root.id)
+        && root.child_count() > 0;
     let ended = root.kind == RootKind::Ended;
     let mut task = Vec::new();
     if folded {
@@ -296,7 +308,7 @@ fn root_cells<'a>(app: &App, root: &'a Root) -> Cells<'a> {
         status,
         role: match root.kind {
             RootKind::NoOrchestrator => String::new(),
-            _ => "orch".to_string(),
+            _ => ORCHESTRATOR_ROLE.to_string(),
         },
         project: &root.project,
         task,
@@ -365,19 +377,17 @@ fn tree_line(
     app: &App,
     tree: &Tree,
     row: Row,
+    last: bool,
     columns: Columns,
     width: usize,
     now: u64,
 ) -> Line<'static> {
     let root = &tree.roots[row.root];
     let cells = match row.child {
-        Some(index) => {
-            let last = index + 1 == root.child_count();
-            match root.child(index) {
-                Child::Running(child) => child_cells(app, child, last),
-                Child::Ended(run) => ended_cells(app, run, last),
-            }
-        }
+        Some(index) => match root.child(index) {
+            Child::Running(child) => child_cells(app, child, last),
+            Child::Ended(run) => ended_cells(app, run, last),
+        },
         None => root_cells(app, root),
     };
     let dimmed = Style::default().fg(app.palette.dimmed);
@@ -738,7 +748,7 @@ fn facts_line(
 
 pub struct FooterHint {
     pub key: &'static str,
-    pub label: &'static str,
+    pub label: String,
     pub action: Option<Action>,
 }
 
@@ -749,24 +759,29 @@ impl FooterHint {
 }
 
 pub fn footer_hints(app: &App, width: u16) -> Vec<FooterHint> {
-    let hint = |key, label, command: Option<GraphCommand>| FooterHint {
+    let item = |key, label: &str, action| FooterHint {
         key,
-        label,
-        action: command.map(Action::Graph),
+        label: label.to_string(),
+        action,
+    };
+    let hint = |key, label: &str, command: Option<GraphCommand>| {
+        item(key, label, command.map(Action::Graph))
     };
     let one_tree = app.graph.only.is_some();
-    let empty = app
+    let filtered = !app.graph.filter.is_empty();
+    let no_agents = app
         .graph
         .tree
         .as_ref()
         .is_some_and(|tree| tree.roots.is_empty());
+    let empty = no_agents || (filtered && app.graph.rows().is_empty());
     let finished = if app.graph.hide_ended {
         "Finished: off"
     } else {
         "Finished: on"
     };
     let on_tree = [
-        one_tree.then(|| hint("Esc", "All trees", Some(GraphCommand::ShowAll))),
+        (one_tree && !filtered).then(|| hint("Esc", "All trees", Some(GraphCommand::ShowAll))),
         Some(hint("j/k", "Move", None)),
         Some(hint("h/l", "Fold", None)),
         Some(hint("Enter", "Open", Some(GraphCommand::Open))),
@@ -775,13 +790,19 @@ pub fn footer_hints(app: &App, width: u16) -> Vec<FooterHint> {
     let retry = app
         .ledger_error()
         .map(|_| hint("r", "Retry", Some(GraphCommand::Retry)));
-    let hints = std::iter::once(retry)
+    let clear = filtered.then(|| item("Esc", "Clear", Some(Action::ClearFilter)));
+    let finished = hint("f", finished, Some(GraphCommand::ToggleFinished));
+    let filter_label = if filtered {
+        &app.graph.filter
+    } else {
+        "Filter"
+    };
+    let filter =
+        (filtered || !no_agents).then(|| item("/", filter_label, Some(Action::EnterFilterMode)));
+    let hints = [clear, retry]
+        .into_iter()
         .chain(on_tree.into_iter().filter(|_| !empty))
-        .chain(std::iter::once(Some(hint(
-            "f",
-            finished,
-            Some(GraphCommand::ToggleFinished),
-        ))));
+        .chain([Some(finished), filter]);
     let room = usize::from(width.saturating_sub(FOOTER_HELP_WIDTH));
     let mut used = 2;
     hints
@@ -801,7 +822,7 @@ pub(super) fn render_graph_footer(f: &mut Frame, app: &App, area: Rect) {
     let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
     let items: Vec<_> = footer_hints(app, area.width)
         .iter()
-        .map(|hint| footer_cmd(hint.key, hint.label, dimmed, bold_text))
+        .map(|hint| footer_cmd(hint.key, &hint.label, dimmed, bold_text))
         .collect();
     render_pinned_footer(
         f,

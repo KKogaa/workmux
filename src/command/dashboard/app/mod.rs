@@ -14,7 +14,7 @@ pub(super) mod usage;
 mod worktrees;
 
 pub use chat::{ChatTab, ChatView};
-pub use graph::{GraphCommand, GraphState};
+pub use graph::{FilterEdit, GraphCommand, GraphState};
 pub use types::*;
 
 use anyhow::Result;
@@ -1165,7 +1165,13 @@ impl App {
                         Context::WorktreeNormal
                     }
                 }
-                DashboardTab::Graph => Context::GraphNormal,
+                DashboardTab::Graph => {
+                    if self.graph.filter_active {
+                        Context::GraphFilter
+                    } else {
+                        Context::GraphNormal
+                    }
+                }
                 DashboardTab::Usage => Context::UsageNormal,
                 DashboardTab::Costs => Context::CostsNormal,
                 DashboardTab::Chat => {

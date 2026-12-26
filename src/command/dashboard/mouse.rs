@@ -652,6 +652,13 @@ fn dashboard_footer_target(app: &App, column: u16) -> MouseTarget {
                 UnicodeWidthStr::width(app.worktree_filter_text.as_str()),
             );
         }
+        DashboardTab::Graph if app.graph.filter_active => {
+            return filter_footer_target(
+                app.terminal_area.x,
+                column,
+                UnicodeWidthStr::width(app.graph.filter.as_str()),
+            );
+        }
         _ => {}
     }
 

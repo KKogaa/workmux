@@ -1,13 +1,17 @@
 use std::path::PathBuf;
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 use unicode_width::UnicodeWidthStr;
 
-use crate::command::dashboard::app::{App, DashboardTab, GraphCommand};
+use crate::command::dashboard::actions::apply_action;
+use crate::command::dashboard::app::{App, DashboardTab, FilterEdit, GraphCommand};
 use crate::command::dashboard::graph::NodeId;
 use crate::command::dashboard::grouping::OrchestratorWindow;
+use crate::command::dashboard::keymap::action_for_key;
 use crate::command::dashboard::row_meta::CachedRunsIndex;
 use crate::command::dashboard::ui::render_dashboard;
+use crate::config::InputExitKey;
 use crate::costs::RunRecord;
 use crate::multiplexer::{AgentPane, AgentStatus, OrchestratorRef};
 use crate::workflow::create::tests::TestMux;
@@ -482,4 +486,152 @@ fn an_unreadable_ledger_keeps_the_running_agents_and_offers_a_retry() {
         "Ended agents not shown: cannot read runs.jsonl (permission denied). r retries",
     );
     assert!(lines[23].trim_start().starts_with("r Retry │ j/k Move"));
+}
+
+fn press(app: &mut App, code: KeyCode) {
+    let key = KeyEvent::new(code, KeyModifiers::NONE);
+    let action = action_for_key(app.keymap_context(), key, InputExitKey::default());
+    if let Some(action) = action {
+        apply_action(app, action);
+    }
+}
+
+fn type_filter(app: &mut App, text: &str) {
+    app.graph_filter(FilterEdit::Start);
+    text.chars()
+        .for_each(|c| app.graph_filter(FilterEdit::Push(c)));
+}
+
+fn shown(app: &App) -> Vec<NodeId> {
+    let tree = app.graph.tree.as_ref().unwrap();
+    app.graph.rows().iter().map(|row| tree.id(*row)).collect()
+}
+
+fn root_id(window: &str) -> NodeId {
+    NodeId::Orchestrator(window.to_string())
+}
+
+fn pane_id(pane: &str) -> NodeId {
+    NodeId::Agent(pane.to_string())
+}
+
+#[test]
+fn a_filter_keeps_matching_nodes_and_their_orchestrator_row() {
+    let mut app = graph_app();
+    draw(&mut app, 120, 30);
+    type_filter(&mut app, "REVIEW");
+
+    assert_eq!(shown(&app), [root_id("@1"), pane_id("%3")]);
+    assert_eq!(app.graph.selected, Some(pane_id("%3")));
+    let lines = draw(&mut app, 120, 30);
+    line(&lines, "└─ review-206");
+    assert!(lines[29].contains("REVIEW"), "{}", lines[29]);
+}
+
+#[test]
+fn a_filter_reads_role_project_and_task() {
+    let mut app = with_history(&[record("r1", "split-config", "@1", HOUR)], None);
+    draw(&mut app, 120, 30);
+
+    type_filter(&mut app, "developer");
+    assert_eq!(shown(&app), [root_id("@1"), NodeId::Run("r1".to_string())]);
+
+    app.graph_filter(FilterEdit::Clear);
+    type_filter(&mut app, "finish split");
+    assert_eq!(shown(&app), [root_id("@1"), NodeId::Run("r1".to_string())]);
+
+    app.graph_filter(FilterEdit::Clear);
+    type_filter(&mut app, "webapp");
+    assert!(shown(&app).contains(&pane_id("%6")));
+}
+
+#[test]
+fn a_match_in_a_folded_node_shows_until_the_filter_is_cleared() {
+    let mut app = graph_app();
+    app.graph.folded.insert(root_id("@1"));
+    type_filter(&mut app, "design");
+    assert_eq!(shown(&app), [root_id("@1"), pane_id("%2")]);
+    assert!(!draw(&mut app, 120, 30).join("\n").contains("webapp-orch +"));
+
+    app.graph_command(GraphCommand::UnfoldAll);
+    app.graph_command(GraphCommand::ShowAll);
+
+    assert!(app.graph.folded.contains(&root_id("@1")));
+    assert!(!shown(&app).contains(&pane_id("%2")));
+    assert_eq!(app.graph.selected, Some(root_id("@1")));
+}
+
+#[test]
+fn folding_keys_do_not_change_folds_while_filtering() {
+    let mut app = graph_app();
+    type_filter(&mut app, "webapp-orch");
+    app.graph_filter(FilterEdit::Accept);
+
+    app.graph_command(GraphCommand::Fold);
+    app.graph_command(GraphCommand::FoldAll);
+    app.graph_command(GraphCommand::Unfold);
+
+    assert!(app.graph.folded.is_empty());
+    assert_eq!(app.graph.selected, Some(root_id("@1")));
+}
+
+#[test]
+fn a_selection_that_still_matches_is_kept_and_clearing_keeps_it() {
+    let mut app = graph_app();
+    app.graph.selected = Some(pane_id("%3"));
+    type_filter(&mut app, "wm-");
+    app.graph_filter(FilterEdit::Clear);
+    assert_eq!(app.graph.selected, Some(pane_id("%3")));
+
+    type_filter(&mut app, "review");
+    app.graph_filter(FilterEdit::Clear);
+    assert_eq!(app.graph.selected, Some(pane_id("%3")));
+}
+
+#[test]
+fn text_that_matches_nothing_says_so_and_keeps_the_selection() {
+    let mut app = graph_app();
+    app.graph.selected = Some(pane_id("%3"));
+    type_filter(&mut app, "zebra");
+    app.graph_filter(FilterEdit::Accept);
+
+    let lines = draw(&mut app, 80, 24);
+    line(&lines, "No agent matches \"zebra\".");
+    assert!(lines[23].trim_start().starts_with("Esc Clear"));
+
+    app.apply_filters();
+    app.graph_command(GraphCommand::ShowAll);
+    assert_eq!(app.graph.selected, Some(pane_id("%3")));
+}
+
+#[test]
+fn in_one_tree_the_first_esc_clears_the_filter_and_the_second_shows_all() {
+    let mut app = graph_app();
+    app.graph.selected = Some(pane_id("%2"));
+    app.graph_command(GraphCommand::ToggleTree);
+    type_filter(&mut app, "wm-solo");
+    app.graph_filter(FilterEdit::Accept);
+    assert!(shown(&app).is_empty());
+
+    app.graph_command(GraphCommand::ShowAll);
+    assert!(app.graph.filter.is_empty());
+    assert_eq!(app.graph.only, Some(root_id("@1")));
+    app.graph_command(GraphCommand::ShowAll);
+    assert_eq!(app.graph.only, None);
+}
+
+#[test]
+fn command_keys_type_while_filtering_and_enter_gives_them_back() {
+    let mut app = graph_app();
+    press(&mut app, KeyCode::Char('/'));
+    "hvq"
+        .chars()
+        .for_each(|c| press(&mut app, KeyCode::Char(c)));
+    assert_eq!(app.graph.filter, "hvq");
+    assert!(!app.should_quit);
+
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.graph.filter, "hvq");
+    press(&mut app, KeyCode::Char('v'));
+    assert_eq!(app.graph.filter, "hvq");
 }

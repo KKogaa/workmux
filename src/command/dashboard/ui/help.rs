@@ -21,7 +21,7 @@ fn context_title(ctx: Context) -> &'static str {
     match ctx {
         Context::DashboardNormal => "Dashboard",
         Context::DashboardInput => "Input Mode",
-        Context::DashboardFilter | Context::WorktreeFilter => "Filter",
+        Context::DashboardFilter | Context::WorktreeFilter | Context::GraphFilter => "Filter",
         Context::WorktreeNormal => "Worktrees",
         Context::GraphNormal => "Graph",
         Context::UsageNormal => "Usage",

@@ -4,7 +4,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::multiplexer::AgentPane;
 use crate::util::format_compact_age;
 
-use super::super::graph::{self, Child, NodeId, RootKind, Row, Tree, first_task, keep_selection};
+use super::super::graph::{
+    self, Child, NodeId, ORCHESTRATOR_ROLE, RootKind, Row, Tree, first_task, keep_selection,
+};
 use super::super::ui::clean_pane_title;
 use super::{App, DashboardTab};
 
@@ -27,12 +29,24 @@ pub enum GraphCommand {
     Retry,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterEdit {
+    Start,
+    Push(char),
+    Pop,
+    Accept,
+    Clear,
+}
+
 #[derive(Debug, Default)]
 pub struct GraphState {
     pub tree: Option<Tree>,
     pub selected: Option<NodeId>,
     pub folded: HashSet<NodeId>,
     pub only: Option<NodeId>,
+    pub filter: String,
+    pub filter_active: bool,
+    pub matched: Option<HashSet<NodeId>>,
     pub hide_ended: bool,
     pub save_show_ended: Option<fn(bool)>,
     pub offset: usize,
@@ -43,7 +57,7 @@ impl GraphState {
     pub fn rows(&self) -> Vec<Row> {
         self.tree
             .as_ref()
-            .map(|tree| tree.rows(&self.folded, self.only.as_ref()))
+            .map(|tree| tree.rows(&self.folded, self.only.as_ref(), self.matched.as_ref()))
             .unwrap_or_default()
     }
 
@@ -64,7 +78,7 @@ impl GraphState {
         self.rows().get(index).copied()
     }
 
-    pub fn replace(&mut self, tree: Tree) {
+    pub fn replace(&mut self, tree: Tree, matched: Option<HashSet<NodeId>>) {
         let rows = self.rows();
         let before: Vec<(NodeId, Option<NodeId>)> = self
             .tree
@@ -91,8 +105,10 @@ impl GraphState {
             .zip(self.selected.as_ref())
             .and_then(|(old, selected)| tree.ended_row_for(old, selected));
         self.tree = Some(tree);
+        self.matched = matched;
         let after = self.ids(&self.rows());
         self.selected = match &self.selected {
+            Some(selected) if self.matched.is_some() && after.is_empty() => Some(selected.clone()),
             Some(selected) => ended_row
                 .filter(|ended| !after.contains(selected) && after.contains(ended))
                 .or_else(|| keep_selection(&before, selected, &after)),
@@ -101,6 +117,38 @@ impl GraphState {
         if let (Some(was_at), Some(now_at)) = (was_at, self.selected_index()) {
             self.offset = (self.offset + now_at).saturating_sub(was_at);
         }
+    }
+
+    fn set_matched(&mut self, matched: Option<HashSet<NodeId>>) {
+        let was_filtered = self.matched.is_some();
+        self.matched = matched;
+        match &self.matched {
+            Some(matched) => {
+                let kept = self.selected.as_ref();
+                if !kept.is_some_and(|selected| matched.contains(selected)) {
+                    let first = self.ids(&self.rows()).into_iter();
+                    let first = first.filter(|id| matched.contains(id)).take(1).last();
+                    self.selected = first.or_else(|| self.selected.take());
+                }
+            }
+            None if was_filtered => self.leave_folded_child(),
+            None => {}
+        }
+    }
+
+    fn leave_folded_child(&mut self) {
+        if self.selected_index().is_some() {
+            return;
+        }
+        let (Some(tree), Some(selected)) = (&self.tree, &self.selected) else {
+            return;
+        };
+        let parent = tree
+            .rows(&HashSet::new(), None, None)
+            .into_iter()
+            .find(|row| &tree.id(*row) == selected)
+            .map(|row| tree.roots[row.root].id.clone());
+        self.selected = parent.or_else(|| self.selected.take());
     }
 
     fn select_index(&mut self, index: usize) {
@@ -133,7 +181,7 @@ impl GraphState {
         };
         if is_child {
             self.selected = Some(root);
-        } else if children > 0 {
+        } else if children > 0 && self.matched.is_none() {
             self.folded.insert(root);
         }
     }
@@ -142,12 +190,21 @@ impl GraphState {
         let Some((root, children, is_child)) = self.selected_node() else {
             return;
         };
-        if !is_child && !self.folded.remove(&root) && children > 0 {
+        let opened = self.matched.is_none() && self.folded.remove(&root);
+        if !is_child && !opened && children > 0 && self.next_row_is_child() {
             self.step(true, 1);
         }
     }
 
+    fn next_row_is_child(&self) -> bool {
+        let next = self.selected_index().map_or(0, |index| index + 1);
+        self.rows().get(next).is_some_and(|row| row.child.is_some())
+    }
+
     fn fold_all(&mut self) {
+        if self.matched.is_some() {
+            return;
+        }
         let root = self.selected_node().map(|(root, _, _)| root);
         let Some(tree) = &self.tree else {
             return;
@@ -157,7 +214,16 @@ impl GraphState {
         self.selected = root;
     }
 
+    fn unfold_all(&mut self) {
+        if self.matched.is_none() {
+            self.folded.clear();
+        }
+    }
+
     fn toggle_fold(&mut self, id: NodeId) {
+        if self.matched.is_some() {
+            return;
+        }
         if self.folded.remove(&id) {
             return;
         }
@@ -182,6 +248,9 @@ impl GraphState {
         self.only = (root.kind != RootKind::NoOrchestrator).then(|| root.id.clone());
         self.selected = Some(tree.id(row));
         self.folded.remove(&root.id);
+        self.filter.clear();
+        self.filter_active = false;
+        self.matched = None;
         self.offset = 0;
     }
 }
@@ -213,7 +282,64 @@ impl App {
             tree.add_ended(self.runs_cache.history(), &self.orchestrator_windows, now);
         }
         tree.date_ended_roots(self.runs_cache.history());
-        self.graph.replace(tree);
+        let matched = self.graph_matches(&tree);
+        self.graph.replace(tree, matched);
+    }
+
+    fn graph_matches(&self, tree: &Tree) -> Option<HashSet<NodeId>> {
+        (!self.graph.filter.is_empty())
+            .then(|| tree.matching(&self.graph.filter, |row| self.graph_fields(tree, row)))
+    }
+
+    fn graph_fields(&self, tree: &Tree, row: Row) -> Vec<String> {
+        let root = &tree.roots[row.root];
+        let task = |agent: Option<&AgentPane>| {
+            agent
+                .map(|agent| self.graph_task(agent))
+                .unwrap_or_default()
+        };
+        match row.child.map(|child| root.child(child)) {
+            Some(Child::Running(child)) => vec![
+                child.name.clone(),
+                self.row_meta
+                    .get(&child.agent.pane_id)
+                    .and_then(|meta| meta.role.clone())
+                    .unwrap_or_default(),
+                child.project.clone(),
+                task(Some(&child.agent)),
+            ],
+            Some(Child::Ended(run)) => vec![
+                run.name.clone(),
+                run.role.clone().unwrap_or_default(),
+                run.project.clone(),
+                run.task.clone(),
+            ],
+            None if root.kind == RootKind::NoOrchestrator => Vec::new(),
+            None => vec![
+                root.name.clone(),
+                ORCHESTRATOR_ROLE.to_string(),
+                root.project.clone(),
+                task(root.agent.as_ref()),
+            ],
+        }
+    }
+
+    pub fn graph_filter(&mut self, edit: FilterEdit) {
+        match edit {
+            FilterEdit::Start => self.graph.filter_active = true,
+            FilterEdit::Accept => self.graph.filter_active = false,
+            FilterEdit::Push(c) => self.graph.filter.push(c),
+            FilterEdit::Pop => {
+                self.graph.filter.pop();
+            }
+            FilterEdit::Clear => {
+                self.graph.filter_active = false;
+                self.graph.filter.clear();
+            }
+        }
+        let tree = self.graph.tree.as_ref();
+        let matched = tree.and_then(|tree| self.graph_matches(tree));
+        self.graph.set_matched(matched);
     }
 
     pub fn ledger_error(&self) -> Option<&str> {
@@ -259,8 +385,11 @@ impl App {
             GraphCommand::Fold => graph.fold(),
             GraphCommand::Unfold => graph.unfold(),
             GraphCommand::FoldAll => graph.fold_all(),
-            GraphCommand::UnfoldAll => graph.folded.clear(),
+            GraphCommand::UnfoldAll => graph.unfold_all(),
             GraphCommand::ToggleTree => graph.toggle_tree(),
+            GraphCommand::ShowAll if !graph.filter.is_empty() => {
+                self.graph_filter(FilterEdit::Clear)
+            }
             GraphCommand::ShowAll => graph.only = None,
             GraphCommand::Open => self.open_from_graph(),
             GraphCommand::ToggleFinished => {
