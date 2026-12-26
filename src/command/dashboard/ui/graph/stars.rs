@@ -695,26 +695,23 @@ fn ring_places(count: usize, room: usize, selected: Option<usize>) -> Vec<Place>
         return (0..count).map(Place::Agent).collect();
     }
     let newest = count + 1 - room;
-    match selected {
-        Some(selected) if selected < newest => {
-            if selected + 1 < room {
-                (0..room - 1)
-                    .map(Place::Agent)
-                    .chain([Place::Later(count + 1 - room)])
-                    .collect()
-            } else {
-                let shown = selected..selected + room - 2;
-                let later = count - shown.end;
-                std::iter::once(Place::Earlier(selected))
-                    .chain(shown.map(Place::Agent))
-                    .chain([Place::Later(later)])
-                    .collect()
-            }
-        }
-        _ => std::iter::once(Place::Earlier(newest))
+    let Some(selected) = selected.filter(|selected| *selected < newest) else {
+        return std::iter::once(Place::Earlier(newest))
             .chain((newest..count).map(Place::Agent))
-            .collect(),
+            .collect();
+    };
+    if selected + 1 < room {
+        return (0..room - 1)
+            .map(Place::Agent)
+            .chain([Place::Later(newest)])
+            .collect();
     }
+    let shown = selected..selected + room - 2;
+    let later = count - shown.end;
+    std::iter::once(Place::Earlier(selected))
+        .chain(shown.map(Place::Agent))
+        .chain([Place::Later(later)])
+        .collect()
 }
 
 /// The degrees a ring of `count` places spans.

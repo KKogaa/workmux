@@ -482,16 +482,7 @@ fn render_details(f: &mut Frame, app: &App, area: Rect) {
     };
     let root = &tree.roots[row.root];
     let (name, lines) = match row.child {
-        Some(child) => {
-            let place = root.number(child).map(|number| {
-                let place = format!("{} of {}", ordinal(number), root.spawns.count);
-                vec![Span::styled(place, Style::default().fg(app.palette.text))]
-            });
-            match root.child(child) {
-                Child::Running(child) => (&child.name, child_details(app, root, child, place)),
-                Child::Ended(run) => (&run.name, ended_details(app, root, run, place)),
-            }
-        }
+        Some(child) => child_panel(app, root, child),
         None => (&root.name, root_details(app, root)),
     };
     let palette = &app.palette;
@@ -519,6 +510,18 @@ fn render_details(f: &mut Frame, app: &App, area: Rect) {
         .map(|line| cut_line(line, inner.width.into()))
         .collect();
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The title and lines of an agent's details, running or ended.
+fn child_panel<'a>(app: &App, root: &'a Root, child: usize) -> (&'a String, Vec<Line<'static>>) {
+    let place = root.number(child).map(|number| {
+        let place = format!("{} of {}", ordinal(number), root.spawns.count);
+        vec![Span::styled(place, Style::default().fg(app.palette.text))]
+    });
+    match root.child(child) {
+        Child::Running(child) => (&child.name, child_details(app, root, child, place)),
+        Child::Ended(run) => (&run.name, ended_details(app, root, run, place)),
+    }
 }
 
 fn cut_line(line: Line<'static>, width: usize) -> Line<'static> {
