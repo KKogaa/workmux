@@ -25,6 +25,7 @@ fn context_title(ctx: Context) -> &'static str {
         Context::WorktreeNormal => "Worktrees",
         Context::UsageNormal => "Usage",
         Context::CostsNormal => "Costs",
+        Context::ChatNormal => "Chat",
         Context::DiffNormal => "Diff View",
         Context::Patch => "Patch Mode",
         Context::Comment => "Comment",

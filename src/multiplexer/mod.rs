@@ -325,6 +325,11 @@ pub trait Multiplexer: Send + Sync {
         anyhow::bail!("The chat is not supported on {}", self.name())
     }
 
+    fn resize_window(&self, pane_id: &str, cols: u16, rows: u16) -> Result<()> {
+        let _ = (pane_id, cols, rows);
+        Ok(())
+    }
+
     fn chat_pane(&self) -> Result<Option<ChatPane>> {
         Ok(None)
     }

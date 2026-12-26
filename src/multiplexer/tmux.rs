@@ -1780,6 +1780,11 @@ impl Multiplexer for TmuxBackend {
         self.tmux_cmd(&["send-keys", "-t", pane_id, "Enter"])
     }
 
+    fn resize_window(&self, pane_id: &str, cols: u16, rows: u16) -> Result<()> {
+        let (cols, rows) = (cols.to_string(), rows.to_string());
+        self.tmux_cmd(&["resize-window", "-t", pane_id, "-x", &cols, "-y", &rows])
+    }
+
     fn send_key(&self, pane_id: &str, key: &str) -> Result<()> {
         self.tmux_cmd(&["send-keys", "-t", pane_id, key])
     }

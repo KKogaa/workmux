@@ -12,6 +12,7 @@ pub enum Context {
     WorktreeFilter,
     UsageNormal,
     CostsNormal,
+    ChatNormal,
     DiffNormal,
     Patch,
     Comment,
@@ -26,6 +27,7 @@ pub fn action_for_key(ctx: Context, key: KeyEvent, exit_key: InputExitKey) -> Op
         Context::WorktreeFilter => dashboard_filter_key(key),
         Context::UsageNormal => usage_normal_key(key),
         Context::CostsNormal => costs_normal_key(key),
+        Context::ChatNormal => chat_normal_key(key),
         Context::DiffNormal => diff_normal_key(key),
         Context::Patch => patch_key(key),
         Context::Comment => comment_key(key),
@@ -179,6 +181,32 @@ fn costs_normal_key(key: KeyEvent) -> Option<Action> {
     }
 }
 
+fn chat_normal_key(key: KeyEvent) -> Option<Action> {
+    match key.code {
+        KeyCode::Char('?') => Some(Action::ShowHelp),
+        KeyCode::Char('q') => Some(Action::Quit),
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Action::Quit),
+        KeyCode::Tab => Some(Action::SwitchTab),
+        KeyCode::Enter | KeyCode::Char('i') => Some(Action::EnterInputMode),
+        KeyCode::Char('n') => Some(Action::NewChat),
+        KeyCode::Char('r') => Some(Action::RetryChat),
+        KeyCode::Char('j') | KeyCode::Down => Some(Action::ScrollDown),
+        KeyCode::Char('k') | KeyCode::Up => Some(Action::ScrollUp),
+        KeyCode::PageDown => Some(Action::ScrollPageDown),
+        KeyCode::PageUp => Some(Action::ScrollPageUp),
+        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Some(Action::ScrollPageDown)
+        }
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Some(Action::ScrollPageUp)
+        }
+        KeyCode::Char('T') => Some(Action::CycleColorScheme),
+        KeyCode::Char('W') => Some(Action::ToggleWebPanel),
+        KeyCode::Char(':') => Some(Action::ShowCommandPalette),
+        _ => None,
+    }
+}
+
 fn dashboard_input_key(key: KeyEvent, exit_key: InputExitKey) -> Option<Action> {
     let (code, modifiers) = match exit_key {
         InputExitKey::Escape => (KeyCode::Esc, KeyModifiers::NONE),
@@ -189,6 +217,9 @@ fn dashboard_input_key(key: KeyEvent, exit_key: InputExitKey) -> Option<Action> 
     }
     match key.code {
         KeyCode::Esc => Some(Action::SendKey("Escape".to_string())),
+        KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+            Some(Action::SendKey("M-Enter".to_string()))
+        }
         KeyCode::Enter => Some(Action::SendKey("Enter".to_string())),
         KeyCode::Backspace => Some(Action::SendKey("BSpace".to_string())),
         KeyCode::Tab => Some(Action::SendKey("Tab".to_string())),
@@ -196,6 +227,12 @@ fn dashboard_input_key(key: KeyEvent, exit_key: InputExitKey) -> Option<Action> 
         KeyCode::Down => Some(Action::SendKey("Down".to_string())),
         KeyCode::Left => Some(Action::SendKey("Left".to_string())),
         KeyCode::Right => Some(Action::SendKey("Right".to_string())),
+        KeyCode::BackTab => Some(Action::SendKey("BTab".to_string())),
+        KeyCode::PageUp => Some(Action::SendKey("PPage".to_string())),
+        KeyCode::PageDown => Some(Action::SendKey("NPage".to_string())),
+        KeyCode::Home => Some(Action::SendKey("Home".to_string())),
+        KeyCode::End => Some(Action::SendKey("End".to_string())),
+        KeyCode::Delete => Some(Action::SendKey("DC".to_string())),
         KeyCode::Char(c) => Some(Action::SendKey(modified_char(c, key.modifiers))),
         _ => None,
     }
@@ -364,6 +401,19 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("g", "Cycle grouping"),
             ("w", "Cycle time window"),
             ("r", "Refresh now"),
+            ("Tab", "Switch view"),
+            ("T", "Cycle theme"),
+            ("W", "Web panel"),
+            (":", "Command palette"),
+        ],
+        Context::ChatNormal => vec![
+            ("?", "Show help"),
+            ("q", "Quit"),
+            ("Enter/i", "Type to the chat"),
+            ("n", "New chat"),
+            ("r", "Try again after the chat failed or ended"),
+            ("j/k", "Scroll line"),
+            ("PgUp/PgDn", "Scroll page"),
             ("Tab", "Switch view"),
             ("T", "Cycle theme"),
             ("W", "Web panel"),
@@ -604,6 +654,7 @@ mod tests {
             Context::WorktreeFilter,
             Context::UsageNormal,
             Context::CostsNormal,
+            Context::ChatNormal,
             Context::DiffNormal,
             Context::Patch,
             Context::Comment,
@@ -702,6 +753,30 @@ mod tests {
             Context::DashboardFilter,
         ] {
             assert_ne!(action(context), Some(Action::OpenForeman));
+        }
+    }
+
+    #[test]
+    fn input_mode_passes_the_keys_a_chat_needs() {
+        for (code, modifiers, name) in [
+            (KeyCode::BackTab, KeyModifiers::SHIFT, "BTab"),
+            (KeyCode::PageUp, KeyModifiers::NONE, "PPage"),
+            (KeyCode::PageDown, KeyModifiers::NONE, "NPage"),
+            (KeyCode::Home, KeyModifiers::NONE, "Home"),
+            (KeyCode::End, KeyModifiers::NONE, "End"),
+            (KeyCode::Delete, KeyModifiers::NONE, "DC"),
+            (KeyCode::Enter, KeyModifiers::ALT, "M-Enter"),
+            (KeyCode::Esc, KeyModifiers::NONE, "Escape"),
+        ] {
+            assert_eq!(
+                action_for_key(
+                    Context::DashboardInput,
+                    KeyEvent::new(code, modifiers),
+                    InputExitKey::Ctrl('q'),
+                ),
+                Some(Action::SendKey(name.to_string())),
+                "{name}"
+            );
         }
     }
 

@@ -3,7 +3,7 @@ use std::time::Duration;
 use super::super::ansi::strip_ansi_escapes;
 use super::super::settings::save_preview_size;
 use super::App;
-use super::types::AppEvent;
+use super::types::{AppEvent, DashboardTab};
 
 pub const PREVIEW_LINES: u16 = 200;
 
@@ -32,6 +32,10 @@ impl App {
 
     pub fn refresh_preview(&mut self) {
         if !self.mux.supports_preview() {
+            return;
+        }
+        if self.active_tab == DashboardTab::Chat {
+            self.refresh_chat();
             return;
         }
         self.preview = self
@@ -88,14 +92,17 @@ impl App {
     }
 
     pub fn scroll_preview_lines(&mut self, delta: isize) {
-        let max_scroll = self.preview_line_count.saturating_sub(self.preview_height);
-        let current = self.preview_scroll.unwrap_or(max_scroll);
-        let next = if delta < 0 {
-            current.saturating_sub(delta.unsigned_abs() as u16)
+        if self.active_tab == DashboardTab::Chat {
+            let height = self.chat.frame.1;
+            self.chat.scroll = scrolled(self.chat.scroll, self.chat.line_count, height, delta);
         } else {
-            current.saturating_add(delta as u16).min(max_scroll)
-        };
-        self.preview_scroll = (next < max_scroll).then_some(next);
+            self.preview_scroll = scrolled(
+                self.preview_scroll,
+                self.preview_line_count,
+                self.preview_height,
+                delta,
+            );
+        }
     }
 
     pub fn scroll_preview_up(&mut self, visible_height: u16, total_lines: u16) {
@@ -128,6 +135,17 @@ impl App {
     }
 }
 
+fn scrolled(current: Option<u16>, line_count: u16, height: u16, delta: isize) -> Option<u16> {
+    let max_scroll = line_count.saturating_sub(height);
+    let current = current.unwrap_or(max_scroll);
+    let next = if delta < 0 {
+        current.saturating_sub(delta.unsigned_abs() as u16)
+    } else {
+        current.saturating_add(delta as u16).min(max_scroll)
+    };
+    (next < max_scroll).then_some(next)
+}
+
 pub(super) fn collapse_blank_runs(capture: &str) -> String {
     let lines: Vec<&str> = capture.split_inclusive('\n').collect();
     lines
@@ -152,6 +170,13 @@ fn is_blank(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolling_back_to_the_bottom_follows_new_output_again() {
+        assert_eq!(scrolled(None, 100, 20, -5), Some(75));
+        assert_eq!(scrolled(Some(75), 100, 20, 5), None);
+        assert_eq!(scrolled(None, 10, 20, -5), None);
+    }
 
     #[test]
     fn collapses_the_gap_above_a_pinned_input_box() {

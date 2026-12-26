@@ -32,6 +32,7 @@ pub enum AppEvent {
     ReposDiscovered(Vec<PathBuf>),
     SweepComplete(Result<SweepOutcome, String>),
     RemotePreview(String, Result<String, String>),
+    ChatStarted(Result<super::chat::ChatReady, String>),
     RemoteDiff(
         String,
         bool,
@@ -60,25 +61,42 @@ pub enum DashboardTab {
     Worktrees,
     Usage,
     Costs,
+    Chat,
 }
 
 impl DashboardTab {
-    pub fn next(self, has_usage: bool, has_costs: bool) -> Self {
+    pub fn next(self, has_usage: bool, has_costs: bool, has_chat: bool) -> Self {
+        let after_costs = if has_chat {
+            DashboardTab::Chat
+        } else {
+            DashboardTab::Agents
+        };
+        let after_usage = if has_costs {
+            DashboardTab::Costs
+        } else {
+            after_costs
+        };
         match self {
             DashboardTab::Agents => DashboardTab::Worktrees,
             DashboardTab::Worktrees if has_usage => DashboardTab::Usage,
-            DashboardTab::Worktrees if has_costs => DashboardTab::Costs,
-            DashboardTab::Worktrees => DashboardTab::Agents,
-            DashboardTab::Usage if has_costs => DashboardTab::Costs,
-            DashboardTab::Usage | DashboardTab::Costs => DashboardTab::Agents,
+            DashboardTab::Worktrees => after_usage,
+            DashboardTab::Usage => after_usage,
+            DashboardTab::Costs => after_costs,
+            DashboardTab::Chat => DashboardTab::Agents,
         }
     }
 
     /// Like `next`, but skips Worktrees when that tab is hidden.
-    pub fn next_visible(self, has_worktrees: bool, has_usage: bool, has_costs: bool) -> Self {
-        let next = self.next(has_usage, has_costs);
+    pub fn next_visible(
+        self,
+        has_worktrees: bool,
+        has_usage: bool,
+        has_costs: bool,
+        has_chat: bool,
+    ) -> Self {
+        let next = self.next(has_usage, has_costs, has_chat);
         if next == DashboardTab::Worktrees && !has_worktrees {
-            next.next(has_usage, has_costs)
+            next.next(has_usage, has_costs, has_chat)
         } else {
             next
         }
@@ -90,6 +108,7 @@ impl DashboardTab {
             DashboardTab::Worktrees => "Worktrees",
             DashboardTab::Usage => "Usage",
             DashboardTab::Costs => "Costs",
+            DashboardTab::Chat => "Chat",
         }
     }
 }
@@ -665,49 +684,84 @@ mod removal_tests {
     #[test]
     fn dashboard_tab_cycles_with_and_without_usage_and_costs_tabs() {
         assert_eq!(
-            DashboardTab::Agents.next(false, false),
+            DashboardTab::Agents.next(false, false, false),
             DashboardTab::Worktrees
         );
         assert_eq!(
-            DashboardTab::Worktrees.next(false, false),
-            DashboardTab::Agents
-        );
-        assert_eq!(DashboardTab::Usage.next(false, false), DashboardTab::Agents);
-        assert_eq!(
-            DashboardTab::Agents.next_visible(false, false, false),
+            DashboardTab::Worktrees.next(false, false, false),
             DashboardTab::Agents
         );
         assert_eq!(
-            DashboardTab::Agents.next_visible(false, true, true),
+            DashboardTab::Usage.next(false, false, false),
+            DashboardTab::Agents
+        );
+        assert_eq!(
+            DashboardTab::Agents.next_visible(false, false, false, false),
+            DashboardTab::Agents
+        );
+        assert_eq!(
+            DashboardTab::Agents.next_visible(false, true, true, false),
             DashboardTab::Usage
         );
         assert_eq!(
-            DashboardTab::Agents.next_visible(false, false, true),
+            DashboardTab::Agents.next_visible(false, false, true, false),
             DashboardTab::Costs
         );
         assert_eq!(
-            DashboardTab::Agents.next_visible(true, false, false),
+            DashboardTab::Agents.next_visible(true, false, false, false),
             DashboardTab::Worktrees
         );
-        assert_eq!(DashboardTab::Costs.next(false, false), DashboardTab::Agents);
+        assert_eq!(
+            DashboardTab::Costs.next(false, false, false),
+            DashboardTab::Agents
+        );
 
         assert_eq!(
-            DashboardTab::Worktrees.next(true, false),
+            DashboardTab::Worktrees.next(true, false, false),
             DashboardTab::Usage
         );
-        assert_eq!(DashboardTab::Usage.next(true, false), DashboardTab::Agents);
+        assert_eq!(
+            DashboardTab::Usage.next(true, false, false),
+            DashboardTab::Agents
+        );
 
         assert_eq!(
-            DashboardTab::Worktrees.next(false, true),
+            DashboardTab::Worktrees.next(false, true, false),
             DashboardTab::Costs
         );
-        assert_eq!(DashboardTab::Costs.next(false, true), DashboardTab::Agents);
+        assert_eq!(
+            DashboardTab::Costs.next(false, true, false),
+            DashboardTab::Agents
+        );
 
         assert_eq!(
-            DashboardTab::Worktrees.next(true, true),
+            DashboardTab::Worktrees.next(true, true, false),
             DashboardTab::Usage
         );
-        assert_eq!(DashboardTab::Usage.next(true, true), DashboardTab::Costs);
-        assert_eq!(DashboardTab::Costs.next(true, true), DashboardTab::Agents);
+        assert_eq!(
+            DashboardTab::Usage.next(true, true, false),
+            DashboardTab::Costs
+        );
+        assert_eq!(
+            DashboardTab::Costs.next(true, true, false),
+            DashboardTab::Agents
+        );
+
+        assert_eq!(
+            DashboardTab::Costs.next(true, true, true),
+            DashboardTab::Chat
+        );
+        assert_eq!(
+            DashboardTab::Chat.next(true, true, true),
+            DashboardTab::Agents
+        );
+        assert_eq!(
+            DashboardTab::Usage.next(true, false, true),
+            DashboardTab::Chat
+        );
+        assert_eq!(
+            DashboardTab::Worktrees.next(false, false, true),
+            DashboardTab::Chat
+        );
     }
 }

@@ -153,7 +153,7 @@ fn confirm_replace(config: &Config) -> Result<bool> {
     ))
 }
 
-fn harness_display_name(harness: &str) -> String {
+pub fn harness_display_name(harness: &str) -> String {
     let mut chars = harness.chars();
     match chars.next() {
         Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),

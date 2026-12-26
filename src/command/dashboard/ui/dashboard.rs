@@ -17,15 +17,17 @@ use crate::agent_display::strip_oc_title_prefix;
 use crate::config::AgentColumn;
 use crate::multiplexer::{AgentPane, AgentStatus};
 
+use super::super::actions::Action;
 use super::super::app::usage::{TOKTOP_LABEL, UsageSource, UsageState, format_elapsed_since};
 use super::super::app::{App, DashboardTab};
 use super::super::grouping;
 use super::super::layout::{
     AgentFooterHint, FOOTER_HELP_WIDTH, FooterToggleTone, RowLines, TABLE_HEADER_HEIGHT,
-    agent_footer_command_count, agent_footer_hints, agent_row_height, dashboard_content_areas,
-    dashboard_outer_areas, remote_tip_footer, split_foreman_row,
+    agent_footer_command_count, agent_footer_hints, agent_row_height, chat_footer_hints,
+    dashboard_content_areas, dashboard_outer_areas, remote_tip_footer, split_foreman_row,
 };
 use super::super::spinner::SPINNER_FRAMES;
+use super::chat::render_chat;
 use super::costs::{render_costs_preview, render_costs_table};
 use super::details::render_details;
 use super::foreman::{foreman_stack_height, render_foreman_stack};
@@ -40,6 +42,7 @@ fn tab_header_spans(
     has_worktrees_tab: bool,
     has_usage_tab: bool,
     has_costs_tab: bool,
+    has_chat_tab: bool,
     palette: &ThemePalette,
 ) -> Vec<Span<'static>> {
     let active_style = Style::default()
@@ -74,6 +77,10 @@ fn tab_header_spans(
         spans.push(Span::styled(" \u{2502} ", pipe_style));
         spans.push(Span::styled("Costs", tab_style(DashboardTab::Costs)));
     }
+    if has_chat_tab {
+        spans.push(Span::styled(" \u{2502} ", pipe_style));
+        spans.push(Span::styled("Chat", tab_style(DashboardTab::Chat)));
+    }
     spans
 }
 
@@ -84,6 +91,7 @@ fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
         app.has_worktrees_tab(),
         app.has_usage_tab(),
         app.has_costs_tab(),
+        app.has_chat_tab(),
         &app.palette,
     );
     let rule = Line::from(Span::styled(
@@ -91,7 +99,11 @@ fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
         rule_style,
     ));
 
-    if app.show_sidebar_tip {
+    // lint-allow(hardcoded-limit): the width of the tip's own text
+    let tip_width = 32u16;
+    let tabs_width = Line::from(tabs_spans.clone()).width();
+
+    if app.show_sidebar_tip && tabs_width + usize::from(tip_width) <= usize::from(area.width) {
         let tip_new = Style::default().fg(app.palette.header);
         let tip_text = Style::default().fg(app.palette.text);
         let tip_accent = Style::default().fg(app.palette.accent);
@@ -100,7 +112,6 @@ fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
             Span::styled("Check out ", tip_text),
             Span::styled("workmux sidebar ", tip_accent),
         ]);
-        let tip_width = 32u16;
         let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(tip_width)])
             .split(Rect::new(area.x, area.y, area.width, 1));
         f.render_widget(Paragraph::new(Line::from(tabs_spans)), cols[0]);
@@ -314,6 +325,7 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
             }
         }
         DashboardTab::Usage => render_usage_panel(f, app, outer[1]),
+        DashboardTab::Chat => render_chat(f, app, outer[1]),
         DashboardTab::Costs => {
             render_costs_table(f, app, table_area);
             if let Some(preview) = preview_area {
@@ -352,6 +364,7 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
             }
             DashboardTab::Usage => render_usage_footer_normal(f, app, footer_area),
             DashboardTab::Costs => render_costs_footer_normal(f, app, footer_area),
+            DashboardTab::Chat => render_chat_footer(f, app, footer_area),
         }
     }
     if remote_tip_drawn {
@@ -1639,7 +1652,7 @@ fn render_preview(f: &mut Frame, app: &mut App, area: Rect) {
     app.preview_line_count = render_preview_text(f, area, block, text, &mut app.preview_scroll);
 }
 
-fn render_preview_text(
+pub(super) fn render_preview_text(
     f: &mut Frame,
     area: Rect,
     block: Block,
@@ -1836,7 +1849,7 @@ fn render_footer_input<'a>(app: &'a App) -> Paragraph<'a> {
         ),
         Span::raw(" \u{2014} type to send keys to agent  "),
         Span::styled(
-            app.config.dashboard.input_exit_key().to_string(),
+            app.input_exit_key().to_string(),
             Style::default().fg(app.palette.keycap),
         ),
         Span::raw(" exit"),
@@ -2045,6 +2058,26 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
     items.push(footer_cmd("Tab", next_tab, dimmed, bold_text));
     items.push(footer_cmd("q", "Quit", dimmed, bold_text));
 
+    render_pinned_footer(f, area, &items, dimmed, bold_text, pipe_style);
+}
+
+fn render_chat_footer(f: &mut Frame, app: &App, area: Rect) {
+    if app.input_mode {
+        f.render_widget(render_footer_input(app), area);
+        return;
+    }
+    let p = &app.palette;
+    let dimmed = Style::default().fg(p.dimmed);
+    let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
+    let pipe_style = Style::default().fg(p.border);
+    let next_tab = app.next_tab_from(DashboardTab::Chat).label();
+    let items: Vec<_> = chat_footer_hints(&app.chat.view, next_tab, app.web_running, area.width)
+        .into_iter()
+        .map(|hint| match hint.action {
+            Action::ToggleWebPanel => footer_web(app, dimmed, bold_text),
+            _ => footer_cmd(hint.key, &hint.label, dimmed, bold_text),
+        })
+        .collect();
     render_pinned_footer(f, area, &items, dimmed, bold_text, pipe_style);
 }
 
@@ -2319,7 +2352,8 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
         terminal
             .draw(|f| {
-                let spans = tab_header_spans(active, has_worktrees, has_usage, has_costs, &palette);
+                let spans =
+                    tab_header_spans(active, has_worktrees, has_usage, has_costs, false, &palette);
                 f.render_widget(Paragraph::new(Line::from(spans)), f.area());
             })
             .unwrap();

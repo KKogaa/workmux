@@ -663,22 +663,6 @@ impl App {
         self.apply_filters();
     }
 
-    pub fn send_key_to_selected(&self, key: &str) {
-        if let Some(selected) = self.table_state.selected()
-            && let Some(agent) = self.agents.get(selected)
-        {
-            let _ = self.mux.send_key(&agent.pane_id, key);
-        }
-    }
-
-    pub fn paste_text_to_selected(&self, text: &str) {
-        if let Some(selected) = self.table_state.selected()
-            && let Some(agent) = self.agents.get(selected)
-        {
-            let _ = self.mux.paste_text(&agent.pane_id, text);
-        }
-    }
-
     pub fn model_label(&self, agent: &AgentPane) -> Option<ModelLabel> {
         if let Some(name) = self.session_models.model(&agent.pane_id) {
             return Some(ModelLabel { name, guess: false });
@@ -856,7 +840,7 @@ impl App {
                 .and_then(|i| self.worktrees.get(i))
                 .and_then(|wt| wt.pr_info.clone()),
             DashboardTab::Usage => None,
-            DashboardTab::Costs => None,
+            DashboardTab::Costs | DashboardTab::Chat => None,
         };
 
         match pr {

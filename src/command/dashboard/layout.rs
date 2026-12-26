@@ -1,7 +1,7 @@
 use ratatui::layout::{Constraint, Layout, Rect};
 
 use super::actions::Action;
-use super::app::{App, DashboardTab};
+use super::app::{App, ChatView, DashboardTab};
 use crate::config::DashboardLayout;
 
 pub const TABLE_HEADER_HEIGHT: u16 = 1;
@@ -96,6 +96,61 @@ pub(super) const FOOTER_HELP_WIDTH: u16 = 7;
 pub(super) const REMOTE_TIP_WIDTH: u16 = 39;
 pub(super) const REMOTE_TIP_GUIDE_COLUMNS: std::ops::Range<u16> = 5..28;
 pub(super) const REMOTE_TIP_HIDE_COLUMNS: std::ops::Range<u16> = 30..36;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ChatFooterHint {
+    pub key: &'static str,
+    pub label: String,
+    pub action: Action,
+}
+
+impl ChatFooterHint {
+    fn new(key: &'static str, label: impl Into<String>, action: Action) -> Self {
+        Self {
+            key,
+            label: label.into(),
+            action,
+        }
+    }
+
+    pub fn text(&self) -> String {
+        format!("{} {}", self.key, self.label)
+    }
+}
+
+pub(super) fn chat_footer_hints(
+    view: &ChatView,
+    next_tab: &str,
+    web_running: bool,
+    width: u16,
+) -> Vec<ChatFooterHint> {
+    let mut hints = match view {
+        ChatView::Running { .. } => vec![
+            ChatFooterHint::new("i", "Input", Action::EnterInputMode),
+            ChatFooterHint::new("n", "New chat", Action::NewChat),
+        ],
+        ChatView::Failed { .. } => {
+            vec![ChatFooterHint::new("r", "Try again", Action::RetryChat)]
+        }
+        ChatView::Ended { .. } => {
+            vec![ChatFooterHint::new("r", "Start again", Action::RetryChat)]
+        }
+        ChatView::Closed | ChatView::Starting => Vec::new(),
+    };
+    let web = if web_running { "Web (on)" } else { "Web (off)" };
+    hints.extend([
+        ChatFooterHint::new("W", web, Action::ToggleWebPanel),
+        ChatFooterHint::new("Tab", next_tab, Action::SwitchTab),
+        ChatFooterHint::new("q", "Quit", Action::Quit),
+    ]);
+    let text: usize = hints.iter().map(|hint| hint.text().len()).sum();
+    let (indent, divider) = (2, 3);
+    let needed = indent + text + divider * (hints.len() - 1) + usize::from(FOOTER_HELP_WIDTH);
+    if needed > usize::from(width) {
+        hints.retain(|hint| hint.action != Action::ToggleWebPanel);
+    }
+    hints
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RemoteTipFooter {
@@ -318,6 +373,49 @@ fn live_footer_commands(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn footer(view: &ChatView, width: u16) -> Vec<String> {
+        chat_footer_hints(view, "Agents", false, width)
+            .iter()
+            .map(ChatFooterHint::text)
+            .collect()
+    }
+
+    #[test]
+    fn the_chat_footer_offers_what_the_chat_can_do_now() {
+        let running = ChatView::Running {
+            pane_id: "%1".into(),
+        };
+        let failed = ChatView::Failed { reason: "x".into() };
+
+        assert_eq!(
+            footer(&running, 100),
+            [
+                "i Input",
+                "n New chat",
+                "W Web (off)",
+                "Tab Agents",
+                "q Quit"
+            ]
+        );
+        assert_eq!(
+            footer(&ChatView::Starting, 100),
+            ["W Web (off)", "Tab Agents", "q Quit"]
+        );
+        assert_eq!(footer(&failed, 100)[0], "r Try again");
+    }
+
+    #[test]
+    fn a_narrow_chat_footer_drops_web_so_quit_fits() {
+        let running = ChatView::Running {
+            pane_id: "%1".into(),
+        };
+
+        assert_eq!(
+            footer(&running, 58),
+            ["i Input", "n New chat", "Tab Agents", "q Quit"]
+        );
+    }
 
     #[test]
     fn two_line_rows_map_screen_lines_around_one_line_headings() {
