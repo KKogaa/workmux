@@ -1188,11 +1188,12 @@ impl StateStore {
     }
 
     pub fn set_codemaxxing_override(&self, project_root: PathBuf, enabled: bool) -> Result<()> {
-        let _lock = AgentStateLock::acquire(&self.base_path)?;
-        let mut overrides = self.codemaxxing_overrides()?;
-        overrides.insert(project_root, enabled);
-        let content = serde_json::to_string_pretty(&overrides)?;
-        write_atomic(&self.codemaxxing_path(), content.as_bytes())
+        self.with_agent_read_lock(|store| {
+            let mut overrides = store.codemaxxing_overrides()?;
+            overrides.insert(project_root, enabled);
+            let content = serde_json::to_string_pretty(&overrides)?;
+            write_atomic(&store.codemaxxing_path(), content.as_bytes())
+        })
     }
 
     pub fn register_container(
