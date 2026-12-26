@@ -1,4 +1,6 @@
-use super::app::{App, CommandPaletteState, DashboardTab, GraphCommand, PaletteCommand, ViewMode};
+use super::app::{
+    App, CommandPaletteState, DashboardTab, FilterEdit, GraphCommand, PaletteCommand, ViewMode,
+};
 use super::diff_ops::DiffOps;
 use super::keymap::Context;
 
@@ -371,10 +373,8 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             match app.active_tab {
                 DashboardTab::Agents => app.filter_active = true,
                 DashboardTab::Worktrees => app.worktree_filter_active = true,
-                DashboardTab::Graph
-                | DashboardTab::Usage
-                | DashboardTab::Costs
-                | DashboardTab::Chat => {}
+                DashboardTab::Graph => app.graph_filter(FilterEdit::Start),
+                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
             }
             false
         }
@@ -382,10 +382,8 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             match app.active_tab {
                 DashboardTab::Agents => app.filter_active = false,
                 DashboardTab::Worktrees => app.worktree_filter_active = false,
-                DashboardTab::Graph
-                | DashboardTab::Usage
-                | DashboardTab::Costs
-                | DashboardTab::Chat => {}
+                DashboardTab::Graph => app.graph_filter(FilterEdit::Accept),
+                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
             }
             false
         }
@@ -401,10 +399,8 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.worktree_filter_text.clear();
                     app.trigger_worktree_refetch();
                 }
-                DashboardTab::Graph
-                | DashboardTab::Usage
-                | DashboardTab::Costs
-                | DashboardTab::Chat => {}
+                DashboardTab::Graph => app.graph_filter(FilterEdit::Clear),
+                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
             }
             false
         }
@@ -418,10 +414,8 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.worktree_filter_text.push(c);
                     app.trigger_worktree_refetch();
                 }
-                DashboardTab::Graph
-                | DashboardTab::Usage
-                | DashboardTab::Costs
-                | DashboardTab::Chat => {}
+                DashboardTab::Graph => app.graph_filter(FilterEdit::Push(c)),
+                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
             }
             false
         }
@@ -435,10 +429,8 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.worktree_filter_text.pop();
                     app.trigger_worktree_refetch();
                 }
-                DashboardTab::Graph
-                | DashboardTab::Usage
-                | DashboardTab::Costs
-                | DashboardTab::Chat => {}
+                DashboardTab::Graph => app.graph_filter(FilterEdit::Pop),
+                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
             }
             false
         }

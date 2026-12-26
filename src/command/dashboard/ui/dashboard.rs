@@ -366,7 +366,16 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
                     render_worktree_footer_normal(f, app, footer_area);
                 }
             }
-            DashboardTab::Graph => render_graph_footer(f, app, footer_area),
+            DashboardTab::Graph => {
+                if app.graph.filter_active {
+                    f.render_widget(
+                        render_footer_filter_mode(app, app.graph.filter.as_str()),
+                        footer_area,
+                    );
+                } else {
+                    render_graph_footer(f, app, footer_area);
+                }
+            }
             DashboardTab::Usage => render_usage_footer_normal(f, app, footer_area),
             DashboardTab::Costs => render_costs_footer_normal(f, app, footer_area),
             DashboardTab::Chat => render_chat_footer(f, app, footer_area),

@@ -1930,6 +1930,10 @@ Ended agents stay as dimmed rows: under a running orchestrator for as long as th
 run ledger holds them, elsewhere for 24 hours. `f` hides or shows them, and the
 dashboard remembers the choice.
 
+`/` keeps only the nodes whose name, role, project or task contains the text,
+ignoring case, each under its orchestrator. Folded trees open while the filter is
+on. `Enter` keeps the filter and gives the keys back, and `Esc` clears it.
+
 | Key       | Action                                |
 | --------- | ------------------------------------- |
 | `j`/`k`   | Navigate up/down                      |
@@ -1938,8 +1942,9 @@ dashboard remembers the choice.
 | `Enter`   | Open the agent in the Agents tab      |
 | `v`       | Show only the selected tree           |
 | `f`       | Show or hide ended agents             |
+| `/`       | Filter by name, role, project or task |
 | `r`       | Read the run ledger again             |
-| `Esc`     | Show all trees again                  |
+| `Esc`     | Clear the filter, then show all trees |
 
 #### Chat tab
 

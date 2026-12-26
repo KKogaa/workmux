@@ -8,6 +8,8 @@ use super::run_history::{EndedRun, RunHistory};
 // lint-allow(hardcoded-limit): the story fixes how long an ended agent with no live orchestrator stays listed
 pub const ENDED_KEPT_SECS: u64 = 24 * 60 * 60;
 
+pub const ORCHESTRATOR_ROLE: &str = "orch";
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum NodeId {
     Orchestrator(String),
@@ -250,19 +252,48 @@ impl Tree {
         }
     }
 
-    pub fn rows(&self, folded: &HashSet<NodeId>, only: Option<&NodeId>) -> Vec<Row> {
+    pub fn matching(&self, text: &str, fields: impl Fn(Row) -> Vec<String>) -> HashSet<NodeId> {
+        let needle = text.to_lowercase();
+        self.rows(&HashSet::new(), None, None)
+            .into_iter()
+            .filter(|row| {
+                fields(*row)
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(&needle))
+            })
+            .map(|row| self.id(row))
+            .collect()
+    }
+
+    pub fn rows(
+        &self,
+        folded: &HashSet<NodeId>,
+        only: Option<&NodeId>,
+        matched: Option<&HashSet<NodeId>>,
+    ) -> Vec<Row> {
         self.roots
             .iter()
             .enumerate()
             .filter(|(_, root)| only.is_none_or(|only| &root.id == only))
             .flat_map(|(index, root)| {
-                let shown = if folded.contains(&root.id) {
+                let is_match = move |child| {
+                    let id = self.id(Row { root: index, child });
+                    matched.is_none_or(|matched| matched.contains(&id))
+                };
+                let count = if matched.is_none() && folded.contains(&root.id) {
                     0
                 } else {
                     root.child_count()
                 };
-                std::iter::once(None)
-                    .chain((0..shown).map(Some))
+                let children: Vec<Option<usize>> = (0..count)
+                    .map(Some)
+                    .filter(|child| is_match(*child))
+                    .collect();
+                let shown = !children.is_empty() || is_match(None);
+                shown
+                    .then_some(None)
+                    .into_iter()
+                    .chain(children)
                     .map(move |child| Row { root: index, child })
             })
             .collect()
@@ -444,7 +475,7 @@ mod tests {
     }
 
     fn drawn(tree: &Tree, folded: &HashSet<NodeId>, only: Option<&NodeId>) -> Vec<String> {
-        tree.rows(folded, only)
+        tree.rows(folded, only, None)
             .into_iter()
             .map(|row| {
                 let root = &tree.roots[row.root];
