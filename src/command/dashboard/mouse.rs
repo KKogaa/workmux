@@ -6,8 +6,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::actions::{Action, apply_action, kill_label};
 use super::app::{
-    App, DashboardTab, MouseRowClick, MouseRowId, PaletteCommand, RowContextKind, RowContextMenu,
-    ViewMode,
+    App, DashboardTab, GraphCommand, MouseRowClick, MouseRowId, PaletteCommand, RowContextKind,
+    RowContextMenu, ViewMode,
 };
 use super::layout::{
     AgentFooterHint, FOOTER_HELP_WIDTH, REMOTE_TIP_GUIDE_COLUMNS, REMOTE_TIP_HIDE_COLUMNS,
@@ -15,7 +15,7 @@ use super::layout::{
     agent_row_height, chat_footer_hints, dashboard_content_areas, dashboard_outer_areas,
     remote_tip_footer, split_foreman_row,
 };
-use super::ui::foreman_stack_height;
+use super::ui::{foreman_stack_height, graph_footer_hints};
 use crate::config::DashboardLayout;
 
 const SCROLL_LINES: usize = 3;
@@ -146,7 +146,9 @@ fn open_row_context(app: &mut App, target: MouseTarget, column: u16, row: u16) -
             app.select_worktree(index);
             (RowContextKind::Worktree, worktree_context_commands())
         }
-        DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => return false,
+        DashboardTab::Graph | DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {
+            return false;
+        }
     };
     app.last_mouse_row_click = None;
     app.pending_row_context = Some(RowContextMenu {
@@ -285,7 +287,7 @@ fn activate_target(app: &mut App, target: MouseTarget) -> bool {
                 }
                 DashboardTab::Worktrees => app.select_worktree(index),
                 DashboardTab::Costs => app.select_costs_row(index),
-                DashboardTab::Usage | DashboardTab::Chat => {}
+                DashboardTab::Graph | DashboardTab::Usage | DashboardTab::Chat => {}
             }
             false
         }
@@ -329,7 +331,7 @@ fn row_id(app: &App, index: usize) -> Option<MouseRowId> {
             .worktrees
             .get(index)
             .map(|worktree| MouseRowId::Worktree(worktree.path.clone())),
-        DashboardTab::Usage | DashboardTab::Chat => None,
+        DashboardTab::Graph | DashboardTab::Usage | DashboardTab::Chat => None,
         DashboardTab::Costs => (index < app.costs.row_count()).then_some(MouseRowId::Cost(index)),
     }
 }
@@ -398,6 +400,11 @@ fn scroll_target(app: &mut App, target: MouseTarget, down: bool) -> bool {
                         app.select_worktree(index);
                     }
                 }
+                DashboardTab::Graph => app.graph_command(if down {
+                    GraphCommand::Next
+                } else {
+                    GraphCommand::Previous
+                }),
                 DashboardTab::Usage => app.usage.scroll_by(down, SCROLL_LINES),
                 DashboardTab::Chat => {}
                 DashboardTab::Costs => {
@@ -450,13 +457,13 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
     let offset = match app.active_tab {
         DashboardTab::Agents => app.table_state.offset(),
         DashboardTab::Worktrees => app.worktree_table_state.offset(),
-        DashboardTab::Usage | DashboardTab::Chat => 0,
+        DashboardTab::Graph | DashboardTab::Usage | DashboardTab::Chat => 0,
         DashboardTab::Costs => app.costs.table_state.offset(),
     };
     let count = match app.active_tab {
         DashboardTab::Agents => app.layout.display_len(app.total_agent_rows()),
         DashboardTab::Worktrees => app.worktrees.len(),
-        DashboardTab::Usage | DashboardTab::Chat => 0,
+        DashboardTab::Graph | DashboardTab::Usage | DashboardTab::Chat => 0,
         DashboardTab::Costs => app.costs.row_count(),
     };
     let target = dashboard_surface_target(
@@ -514,7 +521,10 @@ fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> Mo
         if (area.x + 2..area.x + 8).contains(&column) {
             return MouseTarget::Tab(DashboardTab::Agents);
         }
-        let mut next_start = area.x + 11;
+        if (area.x + 11..area.x + 16).contains(&column) {
+            return MouseTarget::Tab(DashboardTab::Graph);
+        }
+        let mut next_start = area.x + 19;
         if surface.has_worktrees_tab {
             if (next_start..next_start + 9).contains(&column) {
                 return MouseTarget::Tab(DashboardTab::Worktrees);
@@ -544,6 +554,10 @@ fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> Mo
         } else {
             MouseTarget::None
         };
+    }
+
+    if surface.active_tab == DashboardTab::Graph {
+        return MouseTarget::None;
     }
 
     if surface.active_tab == DashboardTab::Usage {
@@ -650,6 +664,9 @@ fn dashboard_footer_target(app: &App, column: u16) -> MouseTarget {
         DashboardTab::Agents => footer_target_at(footer.x + 2, column, &agent_footer_items(app)),
         DashboardTab::Worktrees => {
             footer_target_at(footer.x + 2, column, &worktree_footer_items(app))
+        }
+        DashboardTab::Graph => {
+            footer_target_at(footer.x + 2, column, &graph_footer_items(app, footer))
         }
         DashboardTab::Usage => footer_target_at(
             footer.x + 2,
@@ -807,6 +824,16 @@ fn chat_footer_items(app: &App, footer: Rect) -> Vec<FooterItem> {
     chat_footer_hints(&app.chat.view, next_tab, app.web_running, footer.width)
         .into_iter()
         .map(|hint| FooterItem::action(hint.text(), hint.action))
+        .collect()
+}
+
+fn graph_footer_items(app: &App, footer: Rect) -> Vec<FooterItem> {
+    graph_footer_hints(app, footer.width)
+        .into_iter()
+        .map(|hint| match hint.action.clone() {
+            Some(action) => FooterItem::action(hint.text(), action),
+            None => FooterItem::label(hint.text()),
+        })
         .collect()
 }
 
@@ -1062,14 +1089,18 @@ mod tests {
         );
         assert_eq!(
             dashboard_surface_target(&surface, (12, 0)),
-            MouseTarget::Tab(DashboardTab::Usage)
+            MouseTarget::Tab(DashboardTab::Graph)
         );
         assert_eq!(
             dashboard_surface_target(&surface, (20, 0)),
+            MouseTarget::Tab(DashboardTab::Usage)
+        );
+        assert_eq!(
+            dashboard_surface_target(&surface, (28, 0)),
             MouseTarget::Tab(DashboardTab::Costs)
         );
         assert_eq!(
-            dashboard_surface_target(&surface, (24, 0)),
+            dashboard_surface_target(&surface, (34, 0)),
             MouseTarget::None
         );
     }
@@ -1172,10 +1203,14 @@ mod tests {
         );
         assert_eq!(
             dashboard_surface_target(&surface, (12, 0)),
+            MouseTarget::Tab(DashboardTab::Graph)
+        );
+        assert_eq!(
+            dashboard_surface_target(&surface, (20, 0)),
             MouseTarget::Tab(DashboardTab::Worktrees)
         );
         assert_eq!(
-            dashboard_surface_target(&surface, (24, 0)),
+            dashboard_surface_target(&surface, (32, 0)),
             MouseTarget::None
         );
         assert_eq!(
@@ -1190,15 +1225,15 @@ mod tests {
             ..surface
         };
         assert_eq!(
-            dashboard_surface_target(&with_usage, (23, 0)),
+            dashboard_surface_target(&with_usage, (31, 0)),
             MouseTarget::Tab(DashboardTab::Usage)
         );
         assert_eq!(
-            dashboard_surface_target(&with_usage, (27, 0)),
+            dashboard_surface_target(&with_usage, (35, 0)),
             MouseTarget::Tab(DashboardTab::Usage)
         );
         assert_eq!(
-            dashboard_surface_target(&with_usage, (28, 0)),
+            dashboard_surface_target(&with_usage, (36, 0)),
             MouseTarget::None
         );
         let with_costs = SurfaceLayout {
@@ -1208,7 +1243,7 @@ mod tests {
             ..surface
         };
         assert_eq!(
-            dashboard_surface_target(&with_costs, (23, 0)),
+            dashboard_surface_target(&with_costs, (31, 0)),
             MouseTarget::Tab(DashboardTab::Costs)
         );
         let with_both = SurfaceLayout {
@@ -1220,11 +1255,11 @@ mod tests {
             ..surface
         };
         assert_eq!(
-            dashboard_surface_target(&with_both, (31, 0)),
+            dashboard_surface_target(&with_both, (39, 0)),
             MouseTarget::Tab(DashboardTab::Costs)
         );
         assert_eq!(
-            dashboard_surface_target(&with_both, (35, 0)),
+            dashboard_surface_target(&with_both, (43, 0)),
             MouseTarget::Tab(DashboardTab::Costs)
         );
 

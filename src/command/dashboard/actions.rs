@@ -1,4 +1,4 @@
-use super::app::{App, CommandPaletteState, DashboardTab, PaletteCommand, ViewMode};
+use super::app::{App, CommandPaletteState, DashboardTab, GraphCommand, PaletteCommand, ViewMode};
 use super::diff_ops::DiffOps;
 use super::keymap::Context;
 
@@ -96,6 +96,9 @@ pub enum Action {
     ShowCommandPalette,
     NewChat,
     RetryChat,
+
+    Graph(GraphCommand),
+    ViewInGraph,
 }
 
 pub fn apply_action(app: &mut App, action: Action) -> bool {
@@ -133,7 +136,8 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             | Action::RemoveSelectedWorktree
             | Action::ShowBaseBranchPicker
             | Action::OpenPr
-            | Action::OpenPrChecks => {
+            | Action::OpenPrChecks
+            | Action::ViewInGraph => {
                 app.report_not_running();
                 return false;
             }
@@ -175,7 +179,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                         app.should_quit = true;
                     }
                 }
-                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {
+                DashboardTab::Graph
+                | DashboardTab::Usage
+                | DashboardTab::Costs
+                | DashboardTab::Chat => {
                     app.should_quit = true;
                 }
             }
@@ -364,7 +371,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             match app.active_tab {
                 DashboardTab::Agents => app.filter_active = true,
                 DashboardTab::Worktrees => app.worktree_filter_active = true,
-                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
+                DashboardTab::Graph
+                | DashboardTab::Usage
+                | DashboardTab::Costs
+                | DashboardTab::Chat => {}
             }
             false
         }
@@ -372,7 +382,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             match app.active_tab {
                 DashboardTab::Agents => app.filter_active = false,
                 DashboardTab::Worktrees => app.worktree_filter_active = false,
-                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
+                DashboardTab::Graph
+                | DashboardTab::Usage
+                | DashboardTab::Costs
+                | DashboardTab::Chat => {}
             }
             false
         }
@@ -388,7 +401,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.worktree_filter_text.clear();
                     app.trigger_worktree_refetch();
                 }
-                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
+                DashboardTab::Graph
+                | DashboardTab::Usage
+                | DashboardTab::Costs
+                | DashboardTab::Chat => {}
             }
             false
         }
@@ -402,7 +418,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.worktree_filter_text.push(c);
                     app.trigger_worktree_refetch();
                 }
-                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
+                DashboardTab::Graph
+                | DashboardTab::Usage
+                | DashboardTab::Costs
+                | DashboardTab::Chat => {}
             }
             false
         }
@@ -416,7 +435,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.worktree_filter_text.pop();
                     app.trigger_worktree_refetch();
                 }
-                DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {}
+                DashboardTab::Graph
+                | DashboardTab::Usage
+                | DashboardTab::Costs
+                | DashboardTab::Chat => {}
             }
             false
         }
@@ -427,6 +449,14 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             true
         }
 
+        Action::Graph(command) => {
+            app.graph_command(command);
+            false
+        }
+        Action::ViewInGraph => {
+            app.view_in_graph();
+            false
+        }
         Action::NewChat => {
             app.chat.confirm_new = app.chat.pane_id().is_some();
             false
@@ -627,6 +657,7 @@ pub(super) fn kill_label(is_orchestrator: bool) -> &'static str {
 fn switch_label(next: DashboardTab) -> &'static str {
     match next {
         DashboardTab::Agents => "Switch to agents",
+        DashboardTab::Graph => "Switch to graph",
         DashboardTab::Worktrees => "Switch to worktrees",
         DashboardTab::Usage => "Switch to usage",
         DashboardTab::Costs => "Switch to costs",
@@ -676,9 +707,14 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     action: Action::Quit,
                 },
                 PaletteCommand {
-                    label: "Switch to worktrees",
+                    label: switch_label(app.next_tab_from(DashboardTab::Agents)),
                     key_hint: "Tab",
                     action: Action::SwitchTab,
+                },
+                PaletteCommand {
+                    label: "View in graph",
+                    key_hint: "v",
+                    action: Action::ViewInGraph,
                 },
                 PaletteCommand {
                     label: "View diff",
@@ -881,6 +917,32 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 action: Action::ToggleCodemaxxing,
             },
         ],
+        Context::GraphNormal => [
+            ("Show help", "?", Action::ShowHelp),
+            ("Quit", "q", Action::Quit),
+            (
+                switch_label(app.next_tab_from(DashboardTab::Graph)),
+                "Tab",
+                Action::SwitchTab,
+            ),
+            ("Open in agents", "Enter", Action::Graph(GraphCommand::Open)),
+            (
+                "Show this tree only",
+                "v",
+                Action::Graph(GraphCommand::ToggleTree),
+            ),
+            ("Fold all", "H", Action::Graph(GraphCommand::FoldAll)),
+            ("Unfold all", "L", Action::Graph(GraphCommand::UnfoldAll)),
+            ("Cycle theme", "T", Action::CycleColorScheme),
+            ("Toggle web panel", "W", Action::ToggleWebPanel),
+        ]
+        .into_iter()
+        .map(|(label, key_hint, action)| PaletteCommand {
+            label,
+            key_hint,
+            action,
+        })
+        .collect(),
         Context::UsageNormal => vec![
             PaletteCommand {
                 label: "Show help",

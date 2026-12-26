@@ -5,6 +5,7 @@ mod details;
 mod diff;
 mod foreman;
 mod format;
+mod graph;
 mod help;
 mod popup;
 mod quota;
@@ -29,9 +30,11 @@ fn dim_buffer(f: &mut Frame) {
     }
 }
 
+pub(super) use self::dashboard::clean_pane_title;
 pub use self::dashboard::render_dashboard;
 pub use self::diff::render_diff_view;
 pub(super) use self::foreman::foreman_stack_height;
+pub(super) use self::graph::footer_hints as graph_footer_hints;
 pub use self::help::{
     render_add_worktree, render_base_picker, render_command_palette, render_confirm_approve,
     render_confirm_kill, render_confirm_remove, render_confirm_resurrect_all, render_help,

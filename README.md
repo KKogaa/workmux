@@ -1884,6 +1884,7 @@ Useful for monitoring multiple parallel agents and talking to them.
 | `n`       | Start or select fleet orchestrator      |
 | `s`       | Cycle sort mode                         |
 | `/`       | Filter agents by name                   |
+| `v`       | View the selected agent in the Graph tab |
 | `C`       | Toggle codemaxxing: the orchestrator's on its row, the project's elsewhere |
 | `Ctrl+u`  | Scroll preview up                       |
 | `Ctrl+d`  | Scroll preview down                     |
@@ -1899,8 +1900,8 @@ to agents through the preview pane.
 
 #### Mouse controls
 
-The dashboard captures mouse input while it is open. Click the **Agents** and
-**Worktrees** tabs to switch views, click a table row to select it, and
+The dashboard captures mouse input while it is open. Click the **Agents**,
+**Graph** and **Worktrees** tabs to switch views, click a table row to select it, and
 double-click an agent row to enter input mode. Right-click a row to open
 its action menu, then click an action or use `j`/`k` and `Enter`. Click a footer
 command to run it. Use the mouse wheel over a table to change the selection
@@ -1916,6 +1917,23 @@ The bottom half shows a live preview of the selected agent's terminal output.
 The preview auto-scrolls to show the latest output, but you can scroll through
 history with `Ctrl+u`/`Ctrl+d`. Press `Enter` or `i` to enter input mode and type directly
 to the agent without leaving the dashboard.
+
+#### Graph tab
+
+The **Graph** tab draws each orchestrator with the agents it spawned, across
+projects, with the selected node's task, model and branch in a panel below. An
+orchestrator whose pane is gone is marked `ended`, and agents started without one
+are grouped under **No orchestrator**. In the Agents tab, `v` opens the selected
+agent's tree here. Open the dashboard on it with `workmux dashboard --tab graph`.
+
+| Key       | Action                                |
+| --------- | ------------------------------------- |
+| `j`/`k`   | Navigate up/down                      |
+| `h`/`l`   | Fold or unfold a tree                 |
+| `H`/`L`   | Fold or unfold every tree             |
+| `Enter`   | Open the agent in the Agents tab      |
+| `v`       | Show only the selected tree           |
+| `Esc`     | Show all trees again                  |
 
 #### Chat tab
 

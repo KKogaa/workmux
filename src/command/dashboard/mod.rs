@@ -8,6 +8,7 @@ mod diff_render;
 mod events;
 mod foreman_panel;
 mod foreman_row;
+mod graph;
 mod grouping;
 pub(crate) mod keymap;
 mod layout;

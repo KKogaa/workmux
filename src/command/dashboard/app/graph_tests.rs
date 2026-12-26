@@ -1,0 +1,338 @@
+use std::path::PathBuf;
+
+use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+use unicode_width::UnicodeWidthStr;
+
+use crate::command::dashboard::app::{App, DashboardTab, GraphCommand};
+use crate::command::dashboard::graph::NodeId;
+use crate::command::dashboard::grouping::OrchestratorWindow;
+use crate::command::dashboard::ui::render_dashboard;
+use crate::multiplexer::{AgentPane, AgentStatus, OrchestratorRef};
+use crate::workflow::create::tests::TestMux;
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn agent(pane_id: &str, window_name: &str, path: &str, parent: Option<&str>) -> AgentPane {
+    AgentPane {
+        session: "acme".to_string(),
+        window_name: window_name.to_string(),
+        pane_id: pane_id.to_string(),
+        window_id: pane_id.replace('%', "@"),
+        window_index: Some(1),
+        path: PathBuf::from(path),
+        pane_title: Some("Add retries to the nightly export job".to_string()),
+        status: Some(AgentStatus::Working),
+        status_ts: Some(now() - 312),
+        activity_ts: Some(now()),
+        updated_ts: Some(now()),
+        window_cmd: None,
+        agent_command: None,
+        agent_kind: Some("claude".to_string()),
+        label: None,
+        codemaxxing: false,
+        prompt: None,
+        waiting_reason: None,
+        parent: parent.map(|window| OrchestratorRef {
+            id: window.to_string(),
+            name: window.to_string(),
+        }),
+        remote: None,
+    }
+}
+
+fn window(id: &str, name: &str, pane: &str, running: bool) -> OrchestratorWindow {
+    OrchestratorWindow {
+        id: Some(id.to_string()),
+        name: name.to_string(),
+        session: "acme".to_string(),
+        panes: vec![pane.to_string()],
+        running,
+    }
+}
+
+fn empty_app() -> App {
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut app = App::new(std::sync::Arc::new(TestMux::default()), false, tx).unwrap();
+    app.all_agents.clear();
+    app.orchestrator_candidates.clear();
+    app.orchestrator_windows.clear();
+    app.git_statuses.clear();
+    app.apply_filters();
+    app.active_tab = DashboardTab::Graph;
+    app
+}
+
+fn graph_app() -> App {
+    let mut app = empty_app();
+    let main = PathBuf::from("/tmp/webapp");
+    let mut agents = vec![
+        agent("%1", "webapp-orch", "/tmp/webapp", None),
+        agent("%5", "fleet-main", "/tmp/webapp", None),
+        agent(
+            "%2",
+            "wm-design",
+            "/tmp/webapp__worktrees/design",
+            Some("@1"),
+        ),
+        agent(
+            "%3",
+            "wm-review-206",
+            "/tmp/webapp__worktrees/review-206",
+            Some("@1"),
+        ),
+        agent(
+            "%4",
+            "wm-修正-ログイン画面の表示崩れを直す",
+            "/tmp/webapp__worktrees/修正-ログイン画面の表示崩れを直す",
+            Some("@5"),
+        ),
+        agent("%6", "wm-solo", "/tmp/webapp__worktrees/solo", None),
+    ];
+    agents[2].status = Some(AgentStatus::Waiting);
+    agents[2].waiting_reason = Some("Permission: run the migration".to_string());
+    agents[3].status = Some(AgentStatus::Check);
+    for agent in &agents {
+        app.main_roots.insert(agent.path.clone(), main.clone());
+    }
+    app.orchestrator_windows = vec![
+        window("@1", "webapp-orch", "%1", true),
+        window("@5", "fleet-main", "%5", true),
+        window("@9", "mobile-orch", "%9", false),
+    ];
+    agents.push(agent(
+        "%7",
+        "wm-orphan",
+        "/tmp/webapp__worktrees/orphan",
+        Some("@9"),
+    ));
+    app.main_roots
+        .insert(PathBuf::from("/tmp/webapp__worktrees/orphan"), main);
+    app.orchestrator_candidates = agents.clone();
+    app.all_agents = agents;
+    app.apply_filters();
+    app
+}
+
+fn draw(app: &mut App, width: u16, height: u16) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    app.terminal_area = Rect::new(0, 0, width, height);
+    terminal.draw(|f| render_dashboard(f, app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let lines: Vec<String> = (0..height)
+        .map(|y| {
+            let mut skip = 0;
+            (0..width)
+                .filter_map(|x| {
+                    if skip > 0 {
+                        skip -= 1;
+                        return None;
+                    }
+                    let symbol = buffer[(x, y)].symbol();
+                    skip = symbol.width().saturating_sub(1);
+                    Some(symbol)
+                })
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect();
+    println!("--- {width}x{height}\n{}", lines.join("\n"));
+    lines
+}
+
+fn line<'a>(lines: &'a [String], text: &str) -> &'a str {
+    lines
+        .iter()
+        .find(|line| line.contains(text))
+        .unwrap_or_else(|| panic!("no {text:?} in {lines:#?}"))
+}
+
+fn column(line: &str, text: &str) -> usize {
+    line[..line.find(text).unwrap()].width()
+}
+
+#[test]
+fn a_wide_frame_draws_the_tree_and_the_selected_nodes_details() {
+    let mut app = graph_app();
+    let lines = draw(&mut app, 120, 30);
+    let screen = lines.join("\n");
+    assert!(line(&lines, "Agents │").contains("Graph"));
+    for text in ["webapp-orch", "├─ design", "└─ review-206", "mobile-orch"] {
+        assert!(screen.contains(text), "{text}");
+    }
+    assert!(line(&lines, "mobile-orch").contains("ended"));
+    assert!(screen.contains("Task  Add retries"));
+    assert!(screen.contains("Spawned 1 running"));
+    assert!(screen.contains(" 1/"));
+    assert!(lines[29].contains("j/k Move │ h/l Fold │ Enter Open │ v This tree"));
+    assert!(lines[29].ends_with("? Help"));
+}
+
+#[test]
+fn columns_stay_aligned_under_a_wide_character_name() {
+    let mut app = graph_app();
+    for width in [120, 80, 60] {
+        let lines = draw(&mut app, width, 24);
+        let task = column(line(&lines, "├─ design"), "Add");
+        assert_eq!(column(line(&lines, "修正"), "Add"), task, "{width}");
+    }
+}
+
+#[test]
+fn narrow_frames_drop_columns_and_then_the_details_panel() {
+    let mut app = graph_app();
+    assert!(draw(&mut app, 80, 24).join("\n").contains("Task  "));
+    assert!(draw(&mut app, 60, 20).join("\n").contains("Task  "));
+    let lines = draw(&mut app, 40, 12);
+    assert!(!lines.join("\n").contains("Task  "));
+    assert!(line(&lines, "design").contains("Add"));
+}
+
+#[test]
+fn a_frame_too_small_names_both_sizes() {
+    let mut app = graph_app();
+    let screen = draw(&mut app, 36, 8).join("\n");
+    assert!(screen.contains("Graph needs 40x10."));
+    assert!(screen.contains("This pane is 36x8."));
+}
+
+#[test]
+fn loading_and_empty_say_so() {
+    let mut app = empty_app();
+    assert!(
+        draw(&mut app, 80, 24)
+            .join("\n")
+            .contains("No agents are running.")
+    );
+    app.graph.tree = None;
+    assert!(
+        draw(&mut app, 80, 24)
+            .join("\n")
+            .contains("Loading agents...")
+    );
+}
+
+#[test]
+fn a_folded_node_counts_its_children_and_what_they_need() {
+    let mut app = graph_app();
+    draw(&mut app, 120, 30);
+    app.graph.selected = Some(NodeId::Orchestrator("@1".to_string()));
+    app.graph_command(GraphCommand::Fold);
+    let lines = draw(&mut app, 120, 30);
+    let row = line(&lines, "webapp-orch +2");
+    assert!(row.contains("1 waiting, 1 check · "), "{row}");
+    assert!(!lines.join("\n").contains("├─ design"));
+}
+
+#[test]
+fn one_tree_view_counts_the_others_and_esc_brings_them_back() {
+    let mut app = graph_app();
+    draw(&mut app, 120, 30);
+    app.graph.selected = Some(NodeId::Agent("%2".to_string()));
+    app.graph_command(GraphCommand::ToggleTree);
+    let lines = draw(&mut app, 120, 30);
+    let screen = lines.join("\n");
+    assert!(screen.contains("3 agents in 3 other trees. Esc shows all."));
+    assert!(!screen.contains("fleet-main  "));
+    assert!(screen.contains("waiting 5m · Permission: run the migration"));
+    assert!(screen.contains("Spawned by webapp-orch"));
+    assert!(lines[29].trim_start().starts_with("Esc All trees"));
+    assert!(!lines[29].contains("This tree"));
+
+    app.graph_command(GraphCommand::ShowAll);
+    assert!(draw(&mut app, 120, 30).join("\n").contains("fleet-main"));
+}
+
+#[test]
+fn enter_opens_the_agent_in_the_agents_tab_and_v_comes_back() {
+    let mut app = graph_app();
+    app.graph.selected = Some(NodeId::Agent("%3".to_string()));
+    app.graph_command(GraphCommand::Open);
+    assert_eq!(app.active_tab, DashboardTab::Agents);
+    let selected = app.table_state.selected().unwrap();
+    assert_eq!(app.agents[selected].pane_id, "%3");
+
+    app.view_in_graph();
+    assert_eq!(app.active_tab, DashboardTab::Graph);
+    assert_eq!(app.graph.selected, Some(NodeId::Agent("%3".to_string())));
+    assert_eq!(app.graph.only, Some(NodeId::Orchestrator("@1".to_string())));
+}
+
+#[test]
+fn h_and_l_walk_the_tree_and_the_capitals_fold_every_one() {
+    let mut app = graph_app();
+    let root = NodeId::Orchestrator("@1".to_string());
+    let child = NodeId::Agent("%2".to_string());
+    app.graph.selected = Some(child.clone());
+
+    app.graph_command(GraphCommand::Fold);
+    assert_eq!(app.graph.selected, Some(root.clone()));
+    app.graph_command(GraphCommand::Unfold);
+    assert_eq!(app.graph.selected, Some(child));
+
+    app.graph_command(GraphCommand::FoldAll);
+    assert!(app.graph.rows().iter().all(|row| row.child.is_none()));
+    app.graph_command(GraphCommand::UnfoldAll);
+    assert!(app.graph.folded.is_empty());
+}
+
+#[test]
+fn movement_stops_at_both_ends() {
+    let mut app = graph_app();
+    let at = |app: &App| app.graph.selected_index().unwrap();
+    let last = app.graph.rows().len() - 1;
+    app.graph.page = 3;
+
+    app.graph_command(GraphCommand::First);
+    app.graph_command(GraphCommand::Previous);
+    assert_eq!(at(&app), 0);
+    app.graph_command(GraphCommand::Next);
+    assert_eq!(at(&app), 1);
+    app.graph_command(GraphCommand::PageDown);
+    assert_eq!(at(&app), 4);
+    app.graph_command(GraphCommand::PageUp);
+    assert_eq!(at(&app), 1);
+    app.graph_command(GraphCommand::Last);
+    app.graph_command(GraphCommand::Next);
+    assert_eq!(at(&app), last);
+}
+
+#[test]
+fn enter_on_no_orchestrator_folds_and_unfolds_it() {
+    let mut app = graph_app();
+    app.graph.selected = Some(NodeId::NoOrchestrator);
+
+    app.graph_command(GraphCommand::Open);
+    assert!(app.graph.folded.contains(&NodeId::NoOrchestrator));
+    app.graph_command(GraphCommand::Open);
+    assert!(app.graph.folded.is_empty());
+}
+
+#[test]
+fn enter_on_a_silent_orchestrator_says_it_is_not_reporting() {
+    let mut app = graph_app();
+    app.orchestrator_windows
+        .push(window("@8", "quiet-orch", "%8", true));
+    app.apply_filters();
+    app.graph.selected = Some(NodeId::Orchestrator("@8".to_string()));
+
+    app.graph_command(GraphCommand::Open);
+
+    let (message, _) = app.status_message.unwrap();
+    assert_eq!(message, "quiet-orch is not reporting yet. Nothing to open.");
+}
+
+#[test]
+fn enter_on_an_ended_orchestrator_says_there_is_nothing_to_open() {
+    let mut app = graph_app();
+    app.graph.selected = Some(NodeId::Orchestrator("@9".to_string()));
+    app.graph_command(GraphCommand::Open);
+    assert_eq!(app.active_tab, DashboardTab::Graph);
+    let (message, _) = app.status_message.unwrap();
+    assert_eq!(message, "mobile-orch ended. Nothing to open.");
+}

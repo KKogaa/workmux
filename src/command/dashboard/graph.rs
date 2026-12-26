@@ -1,0 +1,489 @@
+use std::collections::HashSet;
+
+use crate::multiplexer::{AgentPane, AgentStatus};
+
+use super::grouping::{self, OrchestratorWindow};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum NodeId {
+    Orchestrator(String),
+    Agent(String),
+    NoOrchestrator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootKind {
+    Live,
+    Ended,
+    NoOrchestrator,
+}
+
+#[derive(Debug, Clone)]
+pub struct Named {
+    pub name: String,
+    pub project: String,
+    pub agent: AgentPane,
+}
+
+#[derive(Debug, Clone)]
+pub struct Root {
+    pub id: NodeId,
+    pub kind: RootKind,
+    pub name: String,
+    pub project: String,
+    pub window_id: Option<String>,
+    pub agent: Option<AgentPane>,
+    pub children: Vec<Named>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Tree {
+    pub roots: Vec<Root>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub root: usize,
+    pub child: Option<usize>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Needs {
+    pub waiting: usize,
+    pub check: usize,
+}
+
+pub fn build(
+    agents: Vec<AgentPane>,
+    candidates: &[AgentPane],
+    windows: &[OrchestratorWindow],
+    describe: impl Fn(&AgentPane) -> (String, String),
+    lists_empty: impl Fn(&OrchestratorWindow) -> bool,
+) -> Tree {
+    let split = grouping::split(agents, candidates, windows);
+    let named = |mut members: Vec<AgentPane>| {
+        members.sort_by(|a, b| a.pane_id.cmp(&b.pane_id));
+        let mut named: Vec<Named> = members
+            .into_iter()
+            .map(|agent| {
+                let (name, project) = describe(&agent);
+                Named {
+                    name,
+                    project,
+                    agent,
+                }
+            })
+            .collect();
+        named.sort_by_cached_key(|child| child.name.to_lowercase());
+        named
+    };
+
+    let mut live = Vec::new();
+    let mut ended = Vec::new();
+    for (window, group) in windows.iter().zip(split.by_window) {
+        let listed_empty = window.running && lists_empty(window);
+        if group.members.is_empty() && !listed_empty {
+            continue;
+        }
+        let key = window
+            .id
+            .clone()
+            .unwrap_or_else(|| format!("{}:{}", window.session, window.name));
+        let root = Root {
+            id: NodeId::Orchestrator(key),
+            kind: if window.running {
+                RootKind::Live
+            } else {
+                RootKind::Ended
+            },
+            name: window.name.clone(),
+            project: group
+                .header
+                .as_ref()
+                .map(|agent| describe(agent).1)
+                .unwrap_or_default(),
+            window_id: window.id.clone(),
+            agent: group.header,
+            children: named(group.members),
+        };
+        if window.running {
+            live.push(root);
+        } else {
+            ended.push(root);
+        }
+    }
+    ended.extend(
+        split
+            .orphans_by_parent
+            .into_iter()
+            .map(|(id, (name, members))| Root {
+                id: NodeId::Orchestrator(id.clone()),
+                kind: RootKind::Ended,
+                name,
+                project: String::new(),
+                window_id: Some(id),
+                agent: None,
+                children: named(members),
+            }),
+    );
+    live.sort_by_cached_key(|root| (root.project.to_lowercase(), root.name.to_lowercase()));
+    ended.sort_by_cached_key(|root| root.name.to_lowercase());
+
+    let mut roots = live;
+    roots.extend(ended);
+    if !split.unowned.is_empty() {
+        roots.push(Root {
+            id: NodeId::NoOrchestrator,
+            kind: RootKind::NoOrchestrator,
+            name: "No orchestrator".to_string(),
+            project: String::new(),
+            window_id: None,
+            agent: None,
+            children: named(split.unowned),
+        });
+    }
+    Tree { roots }
+}
+
+impl Tree {
+    pub fn id(&self, row: Row) -> NodeId {
+        let root = &self.roots[row.root];
+        match row.child {
+            Some(child) => NodeId::Agent(root.children[child].agent.pane_id.clone()),
+            None => root.id.clone(),
+        }
+    }
+
+    pub fn agent(&self, row: Row) -> Option<&AgentPane> {
+        let root = &self.roots[row.root];
+        match row.child {
+            Some(child) => Some(&root.children[child].agent),
+            None => root.agent.as_ref(),
+        }
+    }
+
+    pub fn rows(&self, folded: &HashSet<NodeId>, only: Option<&NodeId>) -> Vec<Row> {
+        self.roots
+            .iter()
+            .enumerate()
+            .filter(|(_, root)| only.is_none_or(|only| &root.id == only))
+            .flat_map(|(index, root)| {
+                let shown = if folded.contains(&root.id) {
+                    0
+                } else {
+                    root.children.len()
+                };
+                std::iter::once(None)
+                    .chain((0..shown).map(Some))
+                    .map(move |child| Row { root: index, child })
+            })
+            .collect()
+    }
+
+    pub fn find_pane(&self, pane_id: &str) -> Option<Row> {
+        self.roots.iter().enumerate().find_map(|(root, node)| {
+            if node
+                .agent
+                .as_ref()
+                .is_some_and(|agent| agent.pane_id == pane_id)
+            {
+                return Some(Row { root, child: None });
+            }
+            let child = node
+                .children
+                .iter()
+                .position(|child| child.agent.pane_id == pane_id)?;
+            Some(Row {
+                root,
+                child: Some(child),
+            })
+        })
+    }
+}
+
+impl Root {
+    pub fn needs(&self) -> Needs {
+        let count = |status| {
+            self.children
+                .iter()
+                .filter(|child| child.agent.status == Some(status))
+                .count()
+        };
+        Needs {
+            waiting: count(AgentStatus::Waiting),
+            check: count(AgentStatus::Check),
+        }
+    }
+}
+
+pub fn keep_selection(
+    before: &[(NodeId, Option<NodeId>)],
+    selected: &NodeId,
+    after: &[NodeId],
+) -> Option<NodeId> {
+    let present: HashSet<&NodeId> = after.iter().collect();
+    if present.contains(selected) {
+        return Some(selected.clone());
+    }
+    let position = before.iter().position(|(id, _)| id == selected);
+    let near = position.and_then(|position| {
+        let parent = &before[position].1;
+        let sibling =
+            |(id, other): &&(NodeId, Option<NodeId>)| other == parent && present.contains(id);
+        before[position + 1..]
+            .iter()
+            .find(sibling)
+            .or_else(|| before[..position].iter().rev().find(sibling))
+            .map(|(id, _)| id.clone())
+            .or_else(|| parent.clone().filter(|parent| present.contains(parent)))
+    });
+    near.or_else(|| after.first().cloned())
+}
+
+pub fn first_task<'a>(candidates: impl IntoIterator<Item = Option<&'a str>>) -> String {
+    candidates
+        .into_iter()
+        .flatten()
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|text| !text.is_empty())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::multiplexer::OrchestratorRef;
+
+    fn agent(pane_id: &str, name: &str, parent: Option<(&str, &str)>) -> AgentPane {
+        AgentPane {
+            session: "acme".to_string(),
+            window_name: name.to_string(),
+            pane_id: pane_id.to_string(),
+            window_id: pane_id.replace('%', "@"),
+            window_index: Some(1),
+            path: "/repo/acme".into(),
+            pane_title: None,
+            status: Some(AgentStatus::Working),
+            status_ts: None,
+            activity_ts: None,
+            updated_ts: None,
+            window_cmd: None,
+            agent_command: None,
+            agent_kind: None,
+            label: None,
+            codemaxxing: false,
+            prompt: None,
+            waiting_reason: None,
+            parent: parent.map(|(id, name)| OrchestratorRef {
+                id: id.to_string(),
+                name: name.to_string(),
+            }),
+            remote: None,
+        }
+    }
+
+    fn window(id: &str, name: &str, pane: &str, running: bool) -> OrchestratorWindow {
+        OrchestratorWindow {
+            id: Some(id.to_string()),
+            name: name.to_string(),
+            session: "acme".to_string(),
+            panes: vec![pane.to_string()],
+            running,
+        }
+    }
+
+    fn tree(agents: Vec<AgentPane>, windows: &[OrchestratorWindow]) -> Tree {
+        let candidates = agents.clone();
+        build(
+            agents,
+            &candidates,
+            windows,
+            |agent| {
+                let project = agent.path.file_name().unwrap().to_string_lossy();
+                (agent.window_name.clone(), project.into_owned())
+            },
+            |_| true,
+        )
+    }
+
+    fn drawn(tree: &Tree, folded: &HashSet<NodeId>, only: Option<&NodeId>) -> Vec<String> {
+        tree.rows(folded, only)
+            .into_iter()
+            .map(|row| {
+                let root = &tree.roots[row.root];
+                match row.child {
+                    Some(child) => format!("- {}", root.children[child].name),
+                    None => root.name.clone(),
+                }
+            })
+            .collect()
+    }
+
+    fn fleet() -> (Vec<AgentPane>, Vec<OrchestratorWindow>) {
+        let fleet = Some(("o1", "fleet-main"));
+        let gone = Some(("o9", "mobile-orch"));
+        let mut far = agent("%3", "review-206", fleet);
+        far.path = "/repo/other".into();
+        let mut shop = agent("%5", "webapp-orch", None);
+        shop.path = "/repo/webapp".into();
+        let agents = vec![
+            agent("%9", "scratch", None),
+            agent("%1", "fleet-main", None),
+            far,
+            agent("%4", "handoff", gone),
+            agent("%2", "design", fleet),
+            shop,
+        ];
+        let windows = vec![
+            window("o2", "webapp-orch", "%5", true),
+            window("o3", "quiet-orch", "%7", true),
+            window("o1", "fleet-main", "%1", true),
+        ];
+        (agents, windows)
+    }
+
+    #[test]
+    fn agents_sit_under_who_spawned_them_in_a_fixed_order() {
+        let (agents, windows) = fleet();
+        let tree = tree(agents, &windows);
+
+        assert_eq!(
+            drawn(&tree, &HashSet::new(), None),
+            [
+                "quiet-orch",
+                "fleet-main",
+                "- design",
+                "- review-206",
+                "webapp-orch",
+                "mobile-orch",
+                "- handoff",
+                "No orchestrator",
+                "- scratch",
+            ]
+        );
+        let kinds: Vec<_> = tree.roots.iter().map(|root| root.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                RootKind::Live,
+                RootKind::Live,
+                RootKind::Live,
+                RootKind::Ended,
+                RootKind::NoOrchestrator
+            ]
+        );
+        assert!(tree.roots[0].agent.is_none());
+    }
+
+    #[test]
+    fn a_change_of_status_does_not_move_rows() {
+        let (mut agents, windows) = fleet();
+        let before = drawn(&tree(agents.clone(), &windows), &HashSet::new(), None);
+        for agent in &mut agents {
+            agent.status = Some(AgentStatus::Waiting);
+        }
+        agents.reverse();
+
+        let after = drawn(&tree(agents, &windows), &HashSet::new(), None);
+
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn an_empty_orchestrator_out_of_scope_is_left_out_though_its_pane_is_live() {
+        let windows = [window("o1", "fleet-main", "%1", true)];
+        let agents = vec![agent("%1", "fleet-main", None)];
+        let tree = build(
+            Vec::new(),
+            &agents,
+            &windows,
+            |agent| (agent.window_name.clone(), String::new()),
+            |_| false,
+        );
+
+        assert!(tree.roots.is_empty());
+    }
+
+    #[test]
+    fn a_dead_window_with_nothing_under_it_is_left_out() {
+        let windows = [window("o1", "fleet-main", "%1", false)];
+        assert!(tree(Vec::new(), &windows).roots.is_empty());
+
+        let child = agent("%2", "design", Some(("o1", "fleet-main")));
+        let tree = tree(vec![child], &windows);
+
+        assert_eq!(tree.roots[0].kind, RootKind::Ended);
+        assert_eq!(tree.roots[0].children.len(), 1);
+    }
+
+    #[test]
+    fn a_fold_hides_children_and_counts_the_ones_that_need_the_person() {
+        let (mut agents, windows) = fleet();
+        agents[2].status = Some(AgentStatus::Check);
+        agents[4].status = Some(AgentStatus::Waiting);
+        let tree = tree(agents, &windows);
+        let fleet = tree.roots[1].id.clone();
+
+        let folded = HashSet::from([fleet.clone()]);
+
+        assert_eq!(drawn(&tree, &folded, Some(&fleet)), ["fleet-main"]);
+        assert_eq!(
+            tree.roots[1].needs(),
+            Needs {
+                waiting: 1,
+                check: 1
+            }
+        );
+        assert_eq!(
+            tree.find_pane("%2"),
+            Some(Row {
+                root: 1,
+                child: Some(0)
+            })
+        );
+        assert_eq!(
+            tree.find_pane("%1"),
+            Some(Row {
+                root: 1,
+                child: None
+            })
+        );
+    }
+
+    #[test]
+    fn selection_moves_to_the_next_sibling_then_the_previous_then_the_parent() {
+        let id = |name: &str| NodeId::Agent(name.to_string());
+        let root = NodeId::Orchestrator("o".to_string());
+        let before = [
+            (root.clone(), None),
+            (id("a"), Some(root.clone())),
+            (id("b"), Some(root.clone())),
+            (id("c"), Some(root.clone())),
+        ];
+        let after = |names: &[&str]| {
+            let mut ids = vec![root.clone()];
+            ids.extend(names.iter().map(|name| id(name)));
+            ids
+        };
+
+        let kept = |names: &[&str]| keep_selection(&before, &id("b"), &after(names));
+
+        assert_eq!(kept(&["new", "a", "b", "c"]), Some(id("b")));
+        assert_eq!(kept(&["a", "c"]), Some(id("c")));
+        assert_eq!(kept(&["a"]), Some(id("a")));
+        assert_eq!(kept(&[]), Some(root.clone()));
+    }
+
+    #[test]
+    fn the_task_is_the_first_candidate_that_says_anything() {
+        let chain = |title, pr, prompt| first_task([title, pr, prompt, Some("fix-branch")]);
+
+        assert_eq!(
+            chain(Some("Ship  the\ngraph"), Some("pr"), None),
+            "Ship the graph"
+        );
+        assert_eq!(chain(Some("  "), Some("feat: retry"), None), "feat: retry");
+        assert_eq!(chain(None, None, Some("Do the thing")), "Do the thing");
+        assert_eq!(chain(None, None, None), "fix-branch");
+    }
+}

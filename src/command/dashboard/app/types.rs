@@ -58,6 +58,7 @@ use ratatui::layout::Rect;
 pub enum DashboardTab {
     #[default]
     Agents,
+    Graph,
     Worktrees,
     Usage,
     Costs,
@@ -77,7 +78,8 @@ impl DashboardTab {
             after_costs
         };
         match self {
-            DashboardTab::Agents => DashboardTab::Worktrees,
+            DashboardTab::Agents => DashboardTab::Graph,
+            DashboardTab::Graph => DashboardTab::Worktrees,
             DashboardTab::Worktrees if has_usage => DashboardTab::Usage,
             DashboardTab::Worktrees => after_usage,
             DashboardTab::Usage => after_usage,
@@ -105,6 +107,7 @@ impl DashboardTab {
     pub fn label(self) -> &'static str {
         match self {
             DashboardTab::Agents => "Agents",
+            DashboardTab::Graph => "Graph",
             DashboardTab::Worktrees => "Worktrees",
             DashboardTab::Usage => "Usage",
             DashboardTab::Costs => "Costs",
@@ -685,6 +688,10 @@ mod removal_tests {
     fn dashboard_tab_cycles_with_and_without_usage_and_costs_tabs() {
         assert_eq!(
             DashboardTab::Agents.next(false, false, false),
+            DashboardTab::Graph
+        );
+        assert_eq!(
+            DashboardTab::Graph.next(false, false, false),
             DashboardTab::Worktrees
         );
         assert_eq!(
@@ -697,18 +704,18 @@ mod removal_tests {
         );
         assert_eq!(
             DashboardTab::Agents.next_visible(false, false, false, false),
-            DashboardTab::Agents
+            DashboardTab::Graph
         );
         assert_eq!(
-            DashboardTab::Agents.next_visible(false, true, true, false),
+            DashboardTab::Graph.next_visible(false, true, true, false),
             DashboardTab::Usage
         );
         assert_eq!(
-            DashboardTab::Agents.next_visible(false, false, true, false),
+            DashboardTab::Graph.next_visible(false, false, true, false),
             DashboardTab::Costs
         );
         assert_eq!(
-            DashboardTab::Agents.next_visible(true, false, false, false),
+            DashboardTab::Graph.next_visible(true, false, false, false),
             DashboardTab::Worktrees
         );
         assert_eq!(

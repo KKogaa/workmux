@@ -33,6 +33,7 @@ use super::details::render_details;
 use super::foreman::{foreman_stack_height, render_foreman_stack};
 use super::format;
 use super::format::{format_git_status, format_pr_status, truncate};
+use super::graph::{render_graph, render_graph_footer};
 use super::quota::quota_lines;
 use super::theme::ThemePalette;
 use super::worktree::{render_worktree_preview, render_worktree_table};
@@ -61,6 +62,8 @@ fn tab_header_spans(
     let mut spans = vec![
         Span::raw("  "),
         Span::styled("Agents", tab_style(DashboardTab::Agents)),
+        Span::styled(" \u{2502} ", pipe_style),
+        Span::styled("Graph", tab_style(DashboardTab::Graph)),
     ];
     if has_worktrees_tab {
         spans.push(Span::styled(" \u{2502} ", pipe_style));
@@ -324,6 +327,7 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
                 render_worktree_preview(f, app, preview);
             }
         }
+        DashboardTab::Graph => render_graph(f, app, outer[1]),
         DashboardTab::Usage => render_usage_panel(f, app, outer[1]),
         DashboardTab::Chat => render_chat(f, app, outer[1]),
         DashboardTab::Costs => {
@@ -362,6 +366,7 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
                     render_worktree_footer_normal(f, app, footer_area);
                 }
             }
+            DashboardTab::Graph => render_graph_footer(f, app, footer_area),
             DashboardTab::Usage => render_usage_footer_normal(f, app, footer_area),
             DashboardTab::Costs => render_costs_footer_normal(f, app, footer_area),
             DashboardTab::Chat => render_chat_footer(f, app, footer_area),
@@ -856,7 +861,7 @@ fn time_line(row: &AgentRowData, palette: &ThemePalette, fit: ColumnFit) -> Line
     )
 }
 
-fn clean_pane_title(raw: Option<&str>) -> String {
+pub(in crate::command::dashboard) fn clean_pane_title(raw: Option<&str>) -> String {
     raw.filter(|t| !crate::agent_display::is_injected_pane_title(t, &[]))
         .map(|t| {
             let t = strip_oc_title_prefix(t);
@@ -1856,7 +1861,7 @@ fn render_footer_input<'a>(app: &'a App) -> Paragraph<'a> {
     ]))
 }
 
-fn footer_cmd(k: &str, l: &str, dimmed: Style, bold_text: Style) -> Vec<Span<'static>> {
+pub(super) fn footer_cmd(k: &str, l: &str, dimmed: Style, bold_text: Style) -> Vec<Span<'static>> {
     vec![
         Span::styled(k.to_string(), dimmed),
         Span::styled(format!(" {l}"), bold_text),
@@ -1893,7 +1898,7 @@ fn footer_web(app: &App, dimmed: Style, bold_text: Style) -> Vec<Span<'static>> 
     )
 }
 
-fn footer_pipe(pipe_style: Style) -> Span<'static> {
+pub(super) fn footer_pipe(pipe_style: Style) -> Span<'static> {
     Span::styled(" \u{2502} ", pipe_style)
 }
 
@@ -1922,7 +1927,7 @@ fn remote_tip_line(p: &ThemePalette) -> Line<'static> {
     Line::from(spans)
 }
 
-fn render_pinned_footer(
+pub(super) fn render_pinned_footer(
     f: &mut Frame,
     area: Rect,
     items: &[Vec<Span<'static>>],
@@ -2364,27 +2369,36 @@ mod tests {
     #[test]
     fn tab_header_omits_worktrees_when_hidden() {
         let hidden = render_header_row(60, DashboardTab::Agents, false, false, false);
-        assert_eq!(hidden, format!("  Agents{:52}", ""));
+        assert_eq!(hidden, format!("  Agents \u{2502} Graph{:44}", ""));
         let with_usage = render_header_row(60, DashboardTab::Agents, false, true, false);
-        assert_eq!(with_usage, format!("  Agents \u{2502} Usage{:44}", ""));
+        assert_eq!(
+            with_usage,
+            format!("  Agents \u{2502} Graph \u{2502} Usage{:36}", "")
+        );
     }
 
     #[test]
     fn tab_header_renders_only_tabs_with_and_without_usage() {
         let without = render_header_row(60, DashboardTab::Agents, true, false, false);
-        assert_eq!(without, format!("  Agents \u{2502} Worktrees{:40}", ""));
+        assert_eq!(
+            without,
+            format!("  Agents \u{2502} Graph \u{2502} Worktrees{:32}", "")
+        );
 
         let with = render_header_row(60, DashboardTab::Usage, true, true, false);
         assert_eq!(
             with,
-            format!("  Agents \u{2502} Worktrees \u{2502} Usage{:32}", "")
+            format!(
+                "  Agents \u{2502} Graph \u{2502} Worktrees \u{2502} Usage{:24}",
+                ""
+            )
         );
 
         let with_costs = render_header_row(60, DashboardTab::Costs, true, true, true);
         assert_eq!(
             with_costs,
             format!(
-                "  Agents \u{2502} Worktrees \u{2502} Usage \u{2502} Costs{:24}",
+                "  Agents \u{2502} Graph \u{2502} Worktrees \u{2502} Usage \u{2502} Costs{:16}",
                 ""
             )
         );
@@ -2392,7 +2406,10 @@ mod tests {
         let costs_only = render_header_row(60, DashboardTab::Costs, true, false, true);
         assert_eq!(
             costs_only,
-            format!("  Agents \u{2502} Worktrees \u{2502} Costs{:32}", "")
+            format!(
+                "  Agents \u{2502} Graph \u{2502} Worktrees \u{2502} Costs{:24}",
+                ""
+            )
         );
     }
 
