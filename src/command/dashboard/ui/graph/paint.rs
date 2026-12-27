@@ -39,7 +39,13 @@ pub fn paint(app: &App, layout: &Layout, area: Rect, buf: &mut Buffer) {
         now: now_secs(),
     };
     canvas.rails();
-    layout.places.iter().for_each(|place| canvas.node(place));
+    let on_screen = app.graph.offset..app.graph.offset + area.height as isize;
+    layout
+        .places
+        .iter()
+        .filter(|place| (place.y as isize) < on_screen.end)
+        .filter(|place| place.bottom() as isize > on_screen.start)
+        .for_each(|place| canvas.node(place));
     canvas.edges();
 }
 

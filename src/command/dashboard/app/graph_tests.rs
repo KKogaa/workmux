@@ -888,6 +888,36 @@ fn a_card_and_a_row_show_the_pull_request_or_else_the_role() {
 }
 
 #[test]
+fn failing_checks_have_a_number_only_when_it_is_certain() {
+    use crate::github::{CheckState, PrSummary};
+    let mut app = graph_app();
+    let path = PathBuf::from("/tmp/webapp__worktrees/design");
+    app.git_statuses.insert(
+        path.clone(),
+        crate::git::GitStatus {
+            branch: Some("feat/design".to_string()),
+            ..Default::default()
+        },
+    );
+    [(5, "#171 1 check failing"), (2, "#171 checks failing")]
+        .into_iter()
+        .for_each(|(passed, words)| {
+            let pr = PrSummary {
+                number: 171,
+                title: "feat: retry exports".to_string(),
+                state: "OPEN".to_string(),
+                is_draft: false,
+                checks: Some(CheckState::Failure { passed, total: 6 }),
+                check_meta: None,
+                url: None,
+                closing_issues: Vec::new(),
+            };
+            app.set_pr(&path, "feat/design", pr);
+            assert!(line(&draw(&mut app, 80, 45), "waiting 5m").contains(words));
+        });
+}
+
+#[test]
 fn a_wide_name_is_cut_and_leaves_the_columns_in_line() {
     let mut app = graph_app();
     app.graph_command(GraphCommand::Rows);
@@ -1010,6 +1040,19 @@ fn n_does_nothing_when_nobody_waits() {
 }
 
 #[test]
+fn an_agent_put_to_sleep_while_it_waits_no_longer_needs_you() {
+    let mut app = crowd(2, 2);
+    waits(&mut app, &[("%102", 5), ("%201", 3)]);
+    line(&draw(&mut app, 80, 24), "◆ 2 need you (n)");
+    app.sleeping_pane_ids.insert("%102".to_string());
+    let lines = draw(&mut app, 80, 24);
+    line(&lines, "◆ 1 need you (n)");
+    line(&lines, "stale");
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.graph.selected, Some(pane_id("%201")));
+}
+
+#[test]
 fn the_edge_lines_count_the_agents_out_of_view_and_who_waits_there() {
     let mut app = crowd(4, 4);
     waits(&mut app, &[("%401", 5), ("%402", 5)]);
@@ -1091,17 +1134,35 @@ fn the_selection_keeps_its_line_when_more_goes_above_it_than_was_scrolled() {
     assert_eq!(at(&app), before);
 }
 
+fn tree_columns(app: &App) -> Vec<Option<u16>> {
+    (1..=8)
+        .map(|o| column_of(app, &root_id(&format!("@{o}"))))
+        .collect()
+}
+
+fn stop(app: &mut App, orchestrator: usize) {
+    let pane = format!("%{orchestrator}00");
+    app.all_agents.retain(|agent| agent.pane_id != pane);
+    app.orchestrator_candidates = app.all_agents.clone();
+    app.orchestrator_windows[orchestrator - 1].running = false;
+    app.apply_filters();
+}
+
+const HALVES: [Option<u16>; 8] = [
+    Some(1),
+    Some(1),
+    Some(1),
+    Some(1),
+    Some(81),
+    Some(81),
+    Some(81),
+    Some(81),
+];
+
 #[test]
 fn a_tree_that_comes_or_goes_leaves_the_others_in_their_column() {
     let mut app = settled(160, 45);
-    let columns = |app: &App| -> Vec<Option<u16>> {
-        (1..=8)
-            .map(|o| column_of(app, &root_id(&format!("@{o}"))))
-            .collect()
-    };
-    let before = columns(&app);
-    let first_right = app.graph.layout.split.clone().unwrap();
-    assert_eq!(column_of(&app, &first_right), Some(81));
+    assert_eq!(tree_columns(&app), HALVES);
 
     app.all_agents
         .push(agent("%900", "aaa-orch", "/tmp/aaa", None));
@@ -1109,31 +1170,68 @@ fn a_tree_that_comes_or_goes_leaves_the_others_in_their_column() {
     app.orchestrator_windows
         .push(window("@9", "aaa-orch", "%900", true));
     app.apply_filters();
-    assert_eq!(columns(&app), before);
+    assert_eq!(tree_columns(&app), HALVES);
     assert!(app.graph.layout.of(&root_id("@9")).is_some());
 
-    let NodeId::Orchestrator(gone) = &first_right else {
-        panic!("{first_right:?}");
-    };
     app.orchestrator_windows
-        .retain(|window| window.id.as_ref() != Some(gone));
-    app.all_agents.retain(|agent| {
-        let id = agent.window_id.replace("00", "");
-        id != *gone
-            && agent
-                .parent
-                .as_ref()
-                .is_none_or(|parent| parent.id != *gone)
-    });
+        .retain(|window| window.id.as_deref() != Some("@5"));
+    app.all_agents
+        .retain(|agent| !agent.pane_id.starts_with("%5"));
     app.orchestrator_candidates = app.all_agents.clone();
     app.apply_filters();
-    assert!(app.graph.layout.of(&first_right).is_none());
-    let after = columns(&app);
-    before
-        .iter()
-        .zip(&after)
-        .filter(|(_, after)| after.is_some())
-        .for_each(|(before, after)| assert_eq!(before, after));
+    let mut after = HALVES;
+    after[4] = None;
+    assert_eq!(tree_columns(&app), after);
+}
+
+#[test]
+fn a_tree_that_moves_in_the_order_leaves_every_tree_in_its_column() {
+    let mut app = settled(160, 45);
+    let order = |app: &App| -> Vec<NodeId> {
+        let tree = app.graph.tree.as_ref().unwrap();
+        tree.roots.iter().map(|root| root.id.clone()).collect()
+    };
+    let before = order(&app);
+    [5, 1].into_iter().for_each(|orchestrator| {
+        stop(&mut app, orchestrator);
+        assert_ne!(order(&app), before);
+        assert_eq!(tree_columns(&app), HALVES);
+    });
+}
+
+#[test]
+fn only_a_change_of_what_is_shown_chooses_the_columns_again() {
+    let mut app = settled(160, 45);
+    (10..40).for_each(|a| {
+        let path = format!("/tmp/app__worktrees/late-{a}");
+        let late = agent(&format!("%1{a}"), &format!("late-{a}"), &path, Some("@1"));
+        app.all_agents.push(late);
+    });
+    waits(&mut app, &[("%602", 5)]);
+    assert_eq!(tree_columns(&app), HALVES);
+
+    app.graph_command(GraphCommand::Select(pane_id("%601")));
+    app.graph_command(GraphCommand::Unfold);
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.graph.selected, Some(pane_id("%602")));
+    assert_eq!(tree_columns(&app), HALVES);
+
+    app.graph_command(GraphCommand::Rows);
+    assert_ne!(tree_columns(&app), HALVES);
+}
+
+#[test]
+fn the_other_trees_fill_both_columns_when_the_one_on_show_goes_away() {
+    let mut app = settled(160, 45);
+    app.graph_command(GraphCommand::ToggleTree);
+    app.orchestrator_windows
+        .retain(|window| window.id.as_deref() != Some("@5"));
+    app.all_agents
+        .retain(|agent| !agent.pane_id.starts_with("%5"));
+    app.orchestrator_candidates = app.all_agents.clone();
+    app.apply_filters();
+    assert_eq!(app.graph.only, None);
+    assert!(tree_columns(&app).contains(&Some(81)));
 }
 
 #[test]

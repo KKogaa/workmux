@@ -101,12 +101,10 @@ pub fn pr_text(pr: &PrSummary, checks: Option<&CheckState>, density: Density) ->
         ("MERGED", _) => "merged".to_string(),
         ("CLOSED", _) => "closed".to_string(),
         (_, Some(CheckState::Failure { .. })) if is_short => "fail".to_string(),
-        (_, Some(CheckState::Failure { passed, total })) => {
-            format!(
-                "{} failing",
-                count(total.saturating_sub(*passed) as usize, "check")
-            )
+        (_, Some(CheckState::Failure { passed, total })) if total.saturating_sub(*passed) == 1 => {
+            "1 check failing".to_string()
         }
+        (_, Some(CheckState::Failure { .. })) => "checks failing".to_string(),
         _ if pr.is_draft => "draft".to_string(),
         (_, Some(CheckState::Pending { .. })) if is_short => "runs".to_string(),
         (_, Some(CheckState::Pending { .. })) => "checks running".to_string(),
@@ -163,7 +161,7 @@ pub fn lifeline(start: u64, end: Option<u64>, from: u64, now: u64, width: u16) -
 }
 
 pub fn need_you(app: &App) -> Option<String> {
-    let waiting = app.graph.waiting();
+    let waiting = app.graph_waiting();
     let selected = app.graph.selected.as_ref();
     let at = waiting.iter().position(|id| Some(id) == selected);
     let all = waiting.len();
@@ -284,7 +282,7 @@ pub fn needs<'a>(
         .map(|(status, shape)| {
             let number = agents
                 .clone()
-                .filter(|agent| agent.status == Some(status))
+                .filter(|agent| agent.status == Some(status) && !app.is_stale(agent))
                 .count();
             let style = Style::default()
                 .fg(shape.color(app))

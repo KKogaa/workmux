@@ -66,6 +66,16 @@ pub struct GraphState {
     pub view: (u16, u16),
 }
 
+#[derive(PartialEq)]
+struct Shown {
+    folded: HashSet<NodeId>,
+    open_stacks: HashSet<NodeId>,
+    only: Option<NodeId>,
+    matched: Option<HashSet<NodeId>>,
+    hide_ended: bool,
+    density: Density,
+}
+
 impl GraphState {
     fn selectable(&self) -> impl Iterator<Item = &Place> {
         self.layout
@@ -119,6 +129,17 @@ impl GraphState {
         self.layout = layout(tree, &lines, options);
     }
 
+    fn shown(&self) -> Shown {
+        Shown {
+            folded: self.folded.clone(),
+            open_stacks: self.open_stacks.clone(),
+            only: self.only.clone(),
+            matched: self.matched.clone(),
+            hide_ended: self.hide_ended,
+            density: self.density,
+        }
+    }
+
     pub fn arrange(&mut self) {
         self.relayout(Split::Choose);
         self.reveal();
@@ -144,16 +165,10 @@ impl GraphState {
             .collect();
         let was_at = self.selected_place().map(|place| place.y);
         let exists = |id: &NodeId| tree.roots.iter().any(|root| &root.id == id);
-        let from_split = places
-            .iter()
-            .skip_while(|place| Some(&place.id) != self.layout.split.as_ref());
-        let split = from_split
-            .map(|place| &place.id)
-            .find(|id| exists(id))
-            .cloned();
-        let is_first = places.is_empty();
-
+        let had_only = self.only.is_some();
         self.only = self.only.take().filter(exists);
+        let choose = places.is_empty() || (had_only && self.only.is_none());
+
         let ended_row = self
             .tree
             .as_ref()
@@ -164,9 +179,10 @@ impl GraphState {
         self.open_stacks.extend(stack);
         self.tree = Some(tree);
         self.matched = matched;
-        self.relayout(match is_first {
+        let drawn = std::mem::take(&mut self.layout);
+        self.relayout(match choose {
             true => Split::Choose,
-            false => Split::Keep(split.as_ref()),
+            false => Split::Keep(&drawn),
         });
 
         let after: Vec<NodeId> = self.selectable().map(|place| place.id.clone()).collect();
@@ -362,7 +378,7 @@ impl GraphState {
         }
     }
 
-    pub fn waiting(&self) -> Vec<NodeId> {
+    fn waiting(&self, is_stale: impl Fn(&AgentPane) -> bool) -> Vec<NodeId> {
         let mut waiting: Vec<(u64, NodeId)> = self
             .shown_roots()
             .flat_map(|root| {
@@ -375,7 +391,7 @@ impl GraphState {
                     .map(|agent| (agent, root.id.clone()))
                     .chain(agents)
             })
-            .filter(|(agent, _)| agent.status == Some(AgentStatus::Waiting))
+            .filter(|(agent, _)| agent.status == Some(AgentStatus::Waiting) && !is_stale(agent))
             .filter(|(_, id)| self.is_match(id))
             .map(|(agent, id)| (agent.status_ts.unwrap_or(u64::MAX), id))
             .collect();
@@ -383,8 +399,7 @@ impl GraphState {
         waiting.into_iter().map(|(_, id)| id).collect()
     }
 
-    fn next_waiting(&mut self) {
-        let waiting = self.waiting();
+    fn select_next(&mut self, waiting: Vec<NodeId>) {
         let current = waiting
             .iter()
             .position(|id| Some(id) == self.selected.as_ref());
@@ -392,14 +407,12 @@ impl GraphState {
         let Some(id) = waiting.into_iter().nth(next) else {
             return;
         };
-        if self.matched.is_none() {
-            let above: Vec<NodeId> = self.above(&id).collect();
-            above.iter().for_each(|id| {
-                self.folded.remove(id);
-            });
-        }
+        let above: HashSet<NodeId> = self.above(&id).collect();
         self.selected = Some(id);
-        self.relayout(Split::Choose);
+        if self.matched.is_none() && !self.folded.is_disjoint(&above) {
+            self.folded.retain(|folded| !above.contains(folded));
+            self.relayout(Split::Choose);
+        }
         self.center();
     }
 
@@ -633,18 +646,12 @@ impl App {
         ])
     }
 
+    pub fn graph_waiting(&self) -> Vec<NodeId> {
+        self.graph.waiting(|agent| self.is_stale(agent))
+    }
+
     pub fn graph_command(&mut self, command: GraphCommand) {
-        let changes_layout = !matches!(
-            command,
-            GraphCommand::Next
-                | GraphCommand::Previous
-                | GraphCommand::PageDown
-                | GraphCommand::PageUp
-                | GraphCommand::First
-                | GraphCommand::Last
-                | GraphCommand::NextWaiting
-                | GraphCommand::Retry
-        );
+        let before = self.graph.shown();
         let graph = &mut self.graph;
         match command {
             GraphCommand::Next => graph.step(true, 1),
@@ -673,10 +680,13 @@ impl App {
             GraphCommand::Retry => self.retry_ledger(),
             GraphCommand::Cards => graph.set_density(Density::Cards),
             GraphCommand::Rows => graph.set_density(Density::Rows),
-            GraphCommand::NextWaiting => graph.next_waiting(),
+            GraphCommand::NextWaiting => {
+                let waiting = self.graph_waiting();
+                self.graph.select_next(waiting);
+            }
             GraphCommand::Select(id) => graph.select(id),
         }
-        if changes_layout {
+        if self.graph.shown() != before {
             self.graph.arrange();
         } else {
             self.graph.reveal();

@@ -582,7 +582,7 @@ pub fn footer_hints(app: &App, width: u16) -> Vec<FooterHint> {
         .tree
         .as_ref()
         .is_some_and(|tree| tree.roots.is_empty());
-    let needs_you = !app.graph.waiting().is_empty();
+    let needs_you = !app.graph_waiting().is_empty();
     let empty = no_agents || (filtered && app.graph.rows().is_empty());
     let finished = if app.graph.hide_ended {
         "Finished: off"

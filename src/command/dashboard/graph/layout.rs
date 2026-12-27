@@ -22,7 +22,7 @@ pub enum Density {
 #[derive(Debug, Clone, Copy)]
 pub enum Split<'a> {
     Choose,
-    Keep(Option<&'a NodeId>),
+    Keep(&'a Layout),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -63,7 +63,6 @@ impl Place {
 pub struct Layout {
     pub places: Vec<Place>,
     pub height: u16,
-    pub split: Option<NodeId>,
 }
 
 impl Layout {
@@ -87,12 +86,10 @@ pub fn layout(tree: &Tree, lines: &[Line], options: Options) -> Layout {
         .chunk_by(|a, b| a.row.root == b.row.root)
         .map(|lines| block(tree, lines, options))
         .collect();
-    let split = split_at(&blocks, options);
-    let (left, right) = blocks.split_at(split);
-    let height = stacked(left).max(stacked(right));
-    let split = right.first().map(|block| block.places[0].id.clone());
+    let (left, right) = columns(blocks, options);
+    let height = stacked(&left).max(stacked(&right));
 
-    let placed = place(left, MARGIN).chain(place(right, ONE_COLUMN + MARGIN));
+    let placed = place(&left, MARGIN).chain(place(&right, ONE_COLUMN + MARGIN));
     let places = placed.fold(Vec::new(), |mut places: Vec<Place>, block| {
         let first = places.len();
         places.extend(block.into_iter().map(|place| Place {
@@ -101,24 +98,29 @@ pub fn layout(tree: &Tree, lines: &[Line], options: Options) -> Layout {
         }));
         places
     });
-    Layout {
-        places,
-        height,
-        split,
-    }
+    Layout { places, height }
 }
 
-fn split_at(blocks: &[Block], options: Options) -> usize {
+fn columns(mut blocks: Vec<Block>, options: Options) -> (Vec<Block>, Vec<Block>) {
     if options.width < TWO_COLUMNS {
-        return blocks.len();
+        return (blocks, Vec::new());
     }
     match options.split {
-        Split::Choose => (1..=blocks.len())
-            .min_by_key(|index| stacked(&blocks[..*index]).max(stacked(&blocks[*index..])))
-            .unwrap_or(0),
-        Split::Keep(id) => id
-            .and_then(|id| blocks.iter().position(|block| &block.places[0].id == id))
-            .unwrap_or(blocks.len()),
+        Split::Choose => {
+            let split = (1..=blocks.len())
+                .min_by_key(|index| stacked(&blocks[..*index]).max(stacked(&blocks[*index..])))
+                .unwrap_or(0);
+            let right = blocks.split_off(split);
+            (blocks, right)
+        }
+        Split::Keep(before) => {
+            let mut is_right = false;
+            blocks.into_iter().partition(|block| {
+                let place = before.of(&block.places[0].id);
+                is_right = place.map_or(is_right, |place| place.x > ONE_COLUMN);
+                !is_right
+            })
+        }
     }
 }
 
@@ -277,6 +279,10 @@ mod tests {
         roots.map(|place| (place.x, place.y)).collect()
     }
 
+    fn columns(layout: &Layout) -> Vec<u16> {
+        tops(layout).into_iter().map(|(x, _)| x).collect()
+    }
+
     #[test]
     fn trees_fill_one_column_at_80_and_two_at_160() {
         let tree = trees(&[2, 2, 2, 2]);
@@ -285,31 +291,27 @@ mod tests {
         let two = laid_out(&tree, &[], options(160, Density::Cards));
 
         assert_eq!(tops(&one), [(1, 0), (1, 7), (1, 14), (1, 21)]);
-        assert_eq!((one.height, one.split), (27, None));
+        assert_eq!(one.height, 27);
         assert_eq!(tops(&two), [(1, 0), (1, 7), (81, 0), (81, 7)]);
-        assert_eq!((two.height, two.split), (13, Some(root("o3"))));
+        assert_eq!(two.height, 13);
     }
 
     #[test]
     fn the_columns_break_where_the_taller_one_is_shortest() {
         let tree = trees(&[1, 1, 1, 6]);
         let two = laid_out(&tree, &[], options(160, Density::Cards));
-        assert_eq!(two.split, Some(root("o4")));
+        assert_eq!(columns(&two), [1, 1, 1, 81]);
     }
 
     #[test]
-    fn a_kept_break_stays_though_another_would_be_shorter() {
-        let tree = trees(&[1, 1, 1, 6]);
-        let kept = root("o2");
-        let keep = |split| Options {
-            split: Split::Keep(split),
+    fn kept_columns_stay_though_others_would_be_shorter_and_new_trees_follow_the_one_above() {
+        let before = laid_out(&trees(&[1, 1, 1, 6]), &[], options(160, Density::Cards));
+        let kept = Options {
+            split: Split::Keep(&before),
             ..options(160, Density::Cards)
         };
-        assert_eq!(
-            laid_out(&tree, &[], keep(Some(&kept))).split,
-            Some(root("o2"))
-        );
-        assert_eq!(laid_out(&tree, &[], keep(None)).split, None);
+        let after = laid_out(&trees(&[9, 9, 1, 1, 1]), &[], kept);
+        assert_eq!(columns(&after), [1, 1, 1, 81, 81]);
     }
 
     #[test]
