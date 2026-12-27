@@ -1,6 +1,7 @@
+mod shape;
 mod stars;
 
-pub use stars::legend as star_legend;
+pub use shape::legend as star_legend;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
