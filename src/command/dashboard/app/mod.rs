@@ -1302,6 +1302,7 @@ mod tests {
 
     fn test_agent(pane_id: &str, window: &str, path: &str) -> AgentPane {
         AgentPane {
+            name: None,
             parent: None,
             waiting_reason: None,
             label: None,

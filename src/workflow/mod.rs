@@ -18,9 +18,10 @@ mod setup;
 pub mod types;
 
 pub use agent_resolve::{
-    AgentProject, AgentTarget, ambiguous, find_worktree_root, match_agents_to_worktree,
-    resolve_agent_target, resolve_worktree_agent, resolve_worktree_agents,
-    resolve_worktree_agents_from_snapshot,
+    AgentProject, AgentTarget, NamedAgents, ambiguous, ambiguous_among, bare_agent_name,
+    find_worktree_root, load_named_agents, match_agents_to_worktree, resolve_agent_target,
+    resolve_exact_agent, resolve_target_agents_from_snapshot, resolve_worktree_agent,
+    worktree_selector,
 };
 pub use cleanup::run_deferred_cleanup_worker;
 pub use create::{create, create_headless, project_suffixed_handle};

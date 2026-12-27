@@ -172,6 +172,7 @@ mod tests {
 
     fn agent(pane_id: &str, updated_ts: Option<u64>, status_ts: Option<u64>) -> AgentPane {
         AgentPane {
+            name: None,
             parent: None,
             waiting_reason: None,
             label: None,

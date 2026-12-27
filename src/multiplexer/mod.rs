@@ -230,6 +230,15 @@ pub trait Multiplexer: Send + Sync {
         Ok(())
     }
 
+    fn set_pane_agent_name(&self, pane_id: &str, name: &str) -> Result<()> {
+        let _ = (pane_id, name);
+        Ok(())
+    }
+
+    fn agent_names(&self) -> HashMap<String, String> {
+        HashMap::new()
+    }
+
     fn set_window_role(&self, pane_id: &str, role: &str) -> Result<()> {
         let _ = (pane_id, role);
         Ok(())

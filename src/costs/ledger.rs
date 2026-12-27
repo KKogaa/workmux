@@ -939,6 +939,7 @@ mod tests {
         status: Option<AgentStatus>,
     ) -> AgentState {
         AgentState {
+            name: None,
             orchestrator: None,
             parent: None,
             pane_key: PaneKey {

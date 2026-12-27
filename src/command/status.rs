@@ -21,6 +21,7 @@ use crate::workflow;
 
 #[derive(Serialize)]
 struct StatusEntry {
+    name: Option<String>,
     worktree: String,
     branch: String,
     project: Option<String>,
@@ -50,6 +51,14 @@ struct StatusEntry {
     git: Option<GitInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     remote: Option<RemoteStatus>,
+}
+
+impl StatusEntry {
+    fn is_remote_pane(&self, pane: usize) -> bool {
+        self.remote
+            .as_ref()
+            .is_some_and(|remote| remote.pane == pane)
+    }
 }
 
 #[derive(Serialize)]
@@ -176,6 +185,25 @@ fn sessions_match_projects(entries: &[StatusEntry]) -> bool {
     entries.iter().all(|e| e.session == e.project)
 }
 
+fn worktree_cell(entry: &StatusEntry) -> String {
+    if let Some(remote) = &entry.remote {
+        let label = remote::agents::label(&entry.worktree, &remote.name);
+        return with_branch(label, &entry.worktree, &entry.branch);
+    }
+    let handle = entry
+        .name
+        .as_deref()
+        .map_or(entry.worktree.as_str(), workflow::bare_agent_name);
+    with_branch(handle.to_string(), handle, &entry.branch)
+}
+
+fn with_branch(label: String, handle: &str, branch: &str) -> String {
+    if branch == handle {
+        return label;
+    }
+    format!("{label} ({branch})")
+}
+
 fn status_label(status: Option<AgentStatus>) -> String {
     match status {
         Some(AgentStatus::Working) => "working".to_string(),
@@ -207,6 +235,7 @@ fn status_entry(
     git: Option<GitInfo>,
 ) -> StatusEntry {
     StatusEntry {
+        name: agent.name.clone(),
         worktree,
         branch,
         project,
@@ -326,6 +355,7 @@ fn compute_git_info(wt_path: &std::path::Path, branch: &str) -> Result<GitInfo> 
 
 pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Result<()> {
     let mux = create_backend(detect_backend_strict()?);
+    crate::state::ensure_agent_names(mux.as_ref());
     let store = StateStore::open_read_only()?;
     let mut report = match store.load_reconciled_agent_report(mux.as_ref()) {
         Ok(report) => report,
@@ -484,8 +514,13 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
                 remote_records.push(record);
                 continue;
             }
+            if let Some((record, pane)) = remote::agents::find_pane(name, &attached) {
+                let rows = remote_entries(&config, &[record], &observations, &attached, now);
+                entries.extend(rows.into_iter().filter(|entry| entry.is_remote_pane(pane)));
+                continue;
+            }
             let (wt_path, matching) =
-                match workflow::resolve_worktree_agents_from_snapshot(name, &agent_panes) {
+                match workflow::resolve_target_agents_from_snapshot(name, &agent_panes) {
                     Ok(resolved) => resolved,
                     Err(error) => {
                         target_errors.push(StatusTargetError {
@@ -580,15 +615,6 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
             let rows: Vec<StatusRow> = entries
                 .iter()
                 .map(|e| {
-                    let name = match &e.remote {
-                        Some(remote) => remote::agents::label(&e.worktree, &remote.name),
-                        None => e.worktree.clone(),
-                    };
-                    let worktree = if e.branch != e.worktree {
-                        format!("{name} ({})", e.branch)
-                    } else {
-                        name
-                    };
                     let status = match &e.remote {
                         Some(remote) if !remote.connected => {
                             format!("{} (disconnected)", e.status)
@@ -608,7 +634,7 @@ pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Resul
                     StatusRow {
                         project: e.project.clone().unwrap_or("-".to_string()),
                         session: e.session.clone().unwrap_or("-".to_string()),
-                        worktree,
+                        worktree: worktree_cell(e),
                         status,
                         elapsed: e
                             .elapsed_secs
@@ -732,6 +758,7 @@ mod tests {
 
     fn entry(project_path: &str) -> StatusEntry {
         StatusEntry {
+            name: None,
             label: None,
             codemaxxing: false,
             reason: None,
@@ -840,6 +867,45 @@ mod tests {
     }
 
     #[test]
+    fn name_is_always_in_the_json() {
+        let unnamed = serde_json::to_value(entry("/a")).unwrap();
+        assert_eq!(unnamed["name"], serde_json::Value::Null);
+
+        let named = serde_json::to_value(StatusEntry {
+            name: Some("shop:orchestrator-fixes".to_string()),
+            ..entry("/a")
+        })
+        .unwrap();
+        assert_eq!(named["name"], "shop:orchestrator-fixes");
+    }
+
+    #[test]
+    fn the_worktree_cell_shows_the_agent_name_and_branch() {
+        let cell = |name: Option<&str>, worktree: &str, branch: &str| {
+            worktree_cell(&StatusEntry {
+                name: name.map(str::to_string),
+                worktree: worktree.to_string(),
+                branch: branch.to_string(),
+                ..entry("/a")
+            })
+        };
+        assert_eq!(
+            cell(Some("shop:orchestrator-fixes"), "shop", "main"),
+            "orchestrator-fixes (main)"
+        );
+        assert_eq!(cell(Some("shop:feat-x"), "feat-x", "feat-x"), "feat-x");
+        assert_eq!(
+            cell(Some("shop:feat-x"), "feat-x", "feat/x"),
+            "feat-x (feat/x)"
+        );
+        assert_eq!(
+            cell(Some("shop:feat-x/2"), "feat-x", "feat-x"),
+            "feat-x/2 (feat-x)"
+        );
+        assert_eq!(cell(None, "feat-x", "feat/x"), "feat-x (feat/x)");
+    }
+
+    #[test]
     fn spans_projects_only_when_unscoped_or_mixed() {
         let same = [entry("/a"), entry("/a")];
         let mixed = [entry("/a"), entry("/b")];
@@ -867,6 +933,7 @@ mod tests {
     #[test]
     fn status_entry_drops_injected_wm_v_title() {
         let agent = AgentPane {
+            name: None,
             session: "proj".to_string(),
             window_name: "feat-168".to_string(),
             pane_id: "%1".to_string(),

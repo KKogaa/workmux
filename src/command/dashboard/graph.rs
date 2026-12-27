@@ -517,6 +517,7 @@ mod tests {
 
     fn agent(pane_id: &str, name: &str, parent: Option<(&str, &str)>) -> AgentPane {
         AgentPane {
+            name: None,
             session: "acme".to_string(),
             window_name: name.to_string(),
             pane_id: pane_id.to_string(),

@@ -1610,12 +1610,20 @@ api-work    1w   -      ✓    -         ~/project__worktrees/api-work
 Queries tracked agents in the current repository or in explicitly requested
 worktrees. Use `project:handle` to target a worktree in another project.
 
+Each agent has a name that stays the same while it runs: `project:handle` for a
+worktree's agent, and `project:window` for an orchestrator. If that name is
+taken, the next agent gets a numbered one, such as `project:handle/2`. `status`
+shows the names, and `send`, `capture`, `wait`, `run` and `status` accept them.
+Where one agent is needed, a target that matches several fails with
+`ambiguous_target` and lists them.
+
 - `--all`: Include tracked agents across every repository in the current
   multiplexer instance. This option conflicts with explicit worktree targets.
 - `--json`: Emit an observation object containing the selected multiplexer
   context, repository and target scope, state-file counts, the reconciled agent
   count before scope filtering, and the scoped `agents` array. Agent entries
-  include `project` and `project_path` when their Git repository can be resolved.
+  include `name` (null for an agent without one), `pane_id`, and `project` and
+  `project_path` when their Git repository can be resolved.
 - `--git`: Include staged, unstaged, and unmerged commit information.
 
 Automation must check the command exit status before interpreting an empty

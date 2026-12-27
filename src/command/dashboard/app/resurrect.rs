@@ -236,6 +236,7 @@ mod tests {
 
     fn live_agent(pane_id: &str) -> AgentPane {
         AgentPane {
+            name: None,
             parent: None,
             waiting_reason: None,
             label: None,

@@ -890,6 +890,8 @@ pub(crate) mod tests {
         pub(crate) killed_panes: Mutex<Vec<String>>,
         pub(crate) sent_keys: Mutex<Vec<String>>,
         pub(crate) fail_send_keys: AtomicBool,
+        pub(crate) agent_names: Mutex<HashMap<String, String>>,
+        pub(crate) orchestrator_meta: Mutex<HashMap<String, crate::state::OrchestratorStateMeta>>,
     }
 
     impl TestMux {
@@ -1020,12 +1022,35 @@ pub(crate) mod tests {
             self.record_focus()
         }
 
+        fn set_pane_agent_name(&self, pane_id: &str, name: &str) -> Result<()> {
+            self.agent_names
+                .lock()
+                .unwrap()
+                .insert(pane_id.to_string(), name.to_string());
+            Ok(())
+        }
+
+        fn agent_names(&self) -> HashMap<String, String> {
+            self.agent_names.lock().unwrap().clone()
+        }
+
+        fn server_boot_id(&self) -> Result<Option<String>> {
+            Ok(Some("boot".to_string()))
+        }
+
         fn set_window_orchestrator_id(&self, pane_id: &str, id: &str) -> Result<()> {
             self.orchestrator_ids
                 .lock()
                 .unwrap()
                 .insert(pane_id.to_string(), id.to_string());
             Ok(())
+        }
+
+        fn pane_orchestrator_meta(
+            &self,
+            pane_id: &str,
+        ) -> Option<crate::state::OrchestratorStateMeta> {
+            self.orchestrator_meta.lock().unwrap().get(pane_id).cloned()
         }
 
         fn pane_orchestrator_id(&self, pane_id: &str) -> Option<String> {

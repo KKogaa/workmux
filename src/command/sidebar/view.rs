@@ -309,6 +309,7 @@ mod tests {
 
     fn agent(id: &str, window: &str, session: &str, path: &str) -> AgentPane {
         AgentPane {
+            name: None,
             parent: None,
             waiting_reason: None,
             label: None,

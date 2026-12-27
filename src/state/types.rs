@@ -90,6 +90,9 @@ pub struct AgentState {
     pub agent_kind: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -126,6 +129,10 @@ impl AgentState {
 
     pub fn to_agent_pane(&self, session: String, window_name: String) -> AgentPane {
         AgentPane {
+            name: match &self.remote {
+                Some(at) => Some(crate::remote::agents::detached_pane_id(&at.ws_id, at.pane)),
+                None => self.name.clone(),
+            },
             session,
             window_name,
             pane_id: self.pane_key.pane_id.clone(),

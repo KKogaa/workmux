@@ -131,6 +131,7 @@ mod tests {
         updated_ts: u64,
     ) -> AgentState {
         AgentState {
+            name: None,
             orchestrator: None,
             parent: None,
             waiting_reason: None,

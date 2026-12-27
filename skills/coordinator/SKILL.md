@@ -21,6 +21,8 @@ monitor them, send instructions, and trigger merges.
   `wait`, `run`) can target agents in other projects. If a handle is not found
   locally, workmux searches all active agents globally. Use `project:handle`
   syntax to disambiguate when names collide across projects
+- **Agent name**: agents that share a worktree each have their own name, shown
+  by `workmux status` (`name` in `--json`). The same commands accept it
 - **Statuses**: `working` (processing), `waiting` (needs user input), `done`
   (finished). Set automatically by agent hooks. Agents typically go `working` ->
   `done`; `waiting` only occurs if the agent prompts for input
@@ -181,8 +183,9 @@ workmux send --wait --until working agent-a "fix the failing tests"
 
 `send` refuses an agent waiting on a dialog (`agent_waiting`, exit 3): look at
 it with `workmux capture` before answering it yourself. A worktree with several
-agents is refused too (`ambiguous_target`, exit 4); send to one of the listed
-pane IDs instead.
+agents is refused too (`ambiguous_target`, exit 4), by `wait` as well unless one
+of them was sent a prompt last; target one of the listed names instead, or its
+pane ID.
 
 Always invoke skills with `--skill`, never by typing `/name`: worktree agents
 may not be Claude Code, and other agents invoke skills differently. If `send`

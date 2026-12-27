@@ -1860,6 +1860,7 @@ mod tests {
 
     fn selection_agent(pane_id: &str, window_id: &str) -> AgentPane {
         AgentPane {
+            name: None,
             parent: None,
             waiting_reason: None,
             label: None,
@@ -2087,6 +2088,7 @@ mod grouping_tests {
 
     fn agent(pane: &str, project: &str, session: &str) -> AgentPane {
         AgentPane {
+            name: None,
             parent: None,
             waiting_reason: None,
             label: None,
@@ -2825,6 +2827,7 @@ mod filter_tests {
     fn host_agent_index_prefers_active_pane() {
         let agents = vec![
             AgentPane {
+                name: None,
                 parent: None,
                 waiting_reason: None,
                 label: None,
@@ -2847,6 +2850,7 @@ mod filter_tests {
                 remote: None,
             },
             AgentPane {
+                name: None,
                 parent: None,
                 waiting_reason: None,
                 label: None,

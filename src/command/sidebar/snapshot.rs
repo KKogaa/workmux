@@ -411,6 +411,7 @@ mod tests {
 
     fn agent(path: &str) -> AgentPane {
         AgentPane {
+            name: None,
             parent: None,
             waiting_reason: None,
             label: None,
