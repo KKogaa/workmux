@@ -2768,7 +2768,7 @@ appended to `<worktree>.codemaxxing.log` next to the worktree.
 | `cargo-publish`           | `cargo publish`                                       |
 | `git-force-push`          | `git push` with `--force`, `-f`, `--mirror` or `+ref` |
 | `git-push-default-branch` | pushes to `main`, `master` or the default branch      |
-| `read-env-file`           | reads of `.env*` files                                |
+| `read-env-file`           | reads of `.env*` files (allows `.env.example` and `.env.sample`, naming one in message text or a jq filter; refuses commands workmux can't parse) |
 | `read-ssh-key`            | reads of `.ssh` and SSH keys                          |
 | `read-cloud-credentials`  | cloud, registry, Git and Kubernetes credential files  |
 | `send-message`            | mail and chat send commands and MCP tools             |

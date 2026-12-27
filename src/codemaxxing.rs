@@ -10,6 +10,7 @@ use crate::multiplexer::{AgentPane, Multiplexer};
 use crate::state::StateStore;
 
 pub mod deny;
+mod shell_text;
 
 pub const HOOK_ALLOW_JSON: &str = r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#;
 
