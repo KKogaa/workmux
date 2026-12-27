@@ -27,7 +27,6 @@ pub struct Layout {
     pub links: Vec<(usize, usize)>,
     pub w: i32,
     pub h: i32,
-    pub compact: bool,
     pub stacked: bool,
 }
 
@@ -251,7 +250,6 @@ pub fn layout(teams: &[Team], o: &Options) -> Layout {
         links,
         w,
         h,
-        compact,
         stacked,
     }
 }

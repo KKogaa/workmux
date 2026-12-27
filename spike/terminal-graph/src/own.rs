@@ -207,7 +207,7 @@ impl App {
                     .map(move |(i, r)| (r.minutes, format!("{t}:{i}")))
             })
             .collect();
-        found.sort_by(|a, b| b.0.cmp(&a.0));
+        found.sort_by_key(|a| std::cmp::Reverse(a.0));
         found
     }
 
