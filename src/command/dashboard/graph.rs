@@ -748,12 +748,6 @@ impl Root {
     pub fn sibling_number(&self, index: usize) -> Option<usize> {
         self.order[index].sibling
     }
-
-    /// The run's place among this orchestrator's ended agents, by end time.
-    pub fn end_place(&self, run: &EndedRun) -> usize {
-        let before = |other: &&EndedRun| (other.ended_at, &other.id) < (run.ended_at, &run.id);
-        self.ended.iter().filter(before).count() + 1
-    }
 }
 
 pub fn keep_selection(

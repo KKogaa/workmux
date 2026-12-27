@@ -5,7 +5,7 @@ mod details;
 mod diff;
 mod foreman;
 mod format;
-mod graph;
+pub(crate) mod graph;
 mod help;
 mod popup;
 mod quota;

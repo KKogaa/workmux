@@ -80,7 +80,7 @@ half-typed text in the dashboard.
 
 A map of every orchestrator and the agents it spawned, in the web panel. It answers three questions, in
 this order: who needs you, what each agent is doing, and who spawned what and when. The terminal Graph
-tab draws the same trees as boxes, cards and rows (#219), see
+tab draws the same trees as boxes, cards and rows, with read-only details on `Space` (#219), see
 [design-system.md](design-system.md#terminal-dashboard).
 
 How you get there: a `Graph` tab after Agents, with the link `#tab=graph`. In the terminal Graph tab, `o`

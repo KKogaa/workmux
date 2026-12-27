@@ -12,10 +12,12 @@ use crate::command::dashboard::grouping::OrchestratorWindow;
 use crate::command::dashboard::keymap::action_for_key;
 use crate::command::dashboard::mouse::handle_mouse_event;
 use crate::command::dashboard::row_meta::CachedRunsIndex;
+use crate::command::dashboard::ui::graph::details::{Field, fields};
 use crate::command::dashboard::ui::render_dashboard;
 use crate::command::dashboard::ui::ui;
 use crate::config::InputExitKey;
 use crate::costs::RunRecord;
+use crate::dialog::tests::CLAUDE_DIALOG;
 use crate::multiplexer::{AgentPane, AgentStatus, OrchestratorRef};
 use crate::workflow::create::tests::TestMux;
 
@@ -219,8 +221,6 @@ fn one_tree_view_counts_the_others_and_esc_brings_them_back() {
         "1 of 1 need you (n) · 2 agents · 3 agents in 3 other trees",
     );
     assert!(!screen.contains("fleet-main"));
-    assert!(screen.contains("waiting 5m · Permission: run the migration"));
-    assert!(screen.contains("Spawned by webapp-orch"));
     assert!(lines[29].trim_start().starts_with("Esc All trees"));
     assert!(!lines[29].contains("This tree"));
 
@@ -360,27 +360,29 @@ fn an_ended_agent_is_a_row_with_its_details_and_nothing_to_open() {
     for text in ["developer", "ran 1h", "1"] {
         assert!(row.contains(text), "{text} in {row}");
     }
+    press(&mut app, KeyCode::Char(' '));
     let lines = draw(&mut app, 80, 24);
     for text in [
-        "ended 5h ago · last status done",
-        "Task  Finish split-config",
-        "developer · sonnet/medium · webapp · feat/split-config",
-        "Spawned by webapp-orch · 1st of 3 · ran 1h 12m · 1st to end",
+        "○ ended 5h ago · Finish split-config",
+        "Branch       feat/split-config",
+        "Agent        developer · sonnet/medium · webapp",
+        "Spawned by   webapp-orch · 1 of 3 · started",
+        "Ran          1h 12m, until",
     ] {
         line(&lines, text);
     }
     assert!(
-        lines[23].contains("n Need you │ v This tree"),
+        lines[23].contains("Space Close │ n Need you"),
         "{}",
         lines[23]
     );
+    press(&mut app, KeyCode::Char(' '));
 
     app.graph_command(GraphCommand::Open);
     let (message, _) = app.status_message.take().unwrap();
     assert_eq!(message, "split-config ended 5h ago. Nothing to open.");
 
     app.graph.selected = Some(NodeId::Orchestrator("@1".to_string()));
-    line(&draw(&mut app, 80, 24), "Spawned 2 running, 1 ended");
     app.graph_command(GraphCommand::Fold);
     let lines = draw(&mut app, 80, 15);
     let row = line(&lines, "webapp-orch");
@@ -692,16 +694,17 @@ fn crowd(orchestrators: usize, agents: usize) -> App {
 fn the_details_status_line_keeps_its_status_color() {
     let mut app = graph_app();
     app.graph.selected = Some(pane_id("%2"));
+    app.graph.details = true;
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     app.terminal_area = Rect::new(0, 0, 80, 24);
     terminal.draw(|f| render_dashboard(f, &mut app)).unwrap();
     let buffer = terminal.backend().buffer();
     let cell = (0..24)
         .find(|y| {
-            let row: String = (2..9).map(|x| buffer[(x, *y)].symbol()).collect();
+            let row: String = (4..11).map(|x| buffer[(x, *y)].symbol()).collect();
             row == "waiting"
         })
-        .map(|y| &buffer[(2, y)])
+        .map(|y| &buffer[(4, y)])
         .expect("a status line");
     assert_eq!(cell.fg, app.palette.accent);
 }
@@ -724,15 +727,14 @@ fn spawn_numbers_stay_when_ended_agents_are_hidden() {
 fn the_details_say_where_a_node_stands_in_the_spawn_order() {
     let mut app = crowd(1, 3);
     app.graph.selected = Some(pane_id("%102"));
-    line(
-        &draw(&mut app, 80, 24),
-        "Spawned by orch-1 · 2nd of 3 · started 58m ago",
-    );
+    press(&mut app, KeyCode::Char(' '));
+    let lines = draw(&mut app, 80, 24);
+    line(&lines, "Spawned by   orch-1 · 2 of 3 · started");
+    line(&lines, "58m ago");
     app.graph.selected = Some(root_id("@1"));
-    line(
-        &draw(&mut app, 80, 24),
-        "Spawned 3 running · first 59m ago, last 57m ago",
-    );
+    let lines = draw(&mut app, 160, 45);
+    line(&lines, "Agents in spawn order");
+    line(&lines, " 3 ● task-1-3");
 }
 
 #[test]
@@ -792,6 +794,8 @@ fn help_fits_the_whole_legend_in_an_80x24_frame() {
             "1 2 3 spawn order",
             "Home/End · First/last row",
             "+/- · Cards/rows",
+            "Space · Show/hide details",
+            "Esc · Close, clear, all trees",
             "n · Next agent that needs you",
             "/ · Filter by name, role, task",
             "q · Quit",
@@ -1330,4 +1334,243 @@ fn an_idle_graph_reads_no_pane_and_keeps_its_layout() {
     app.active_tab = DashboardTab::Agents;
     app.refresh_preview();
     assert_eq!(captures(), 1);
+}
+
+fn asking() -> (App, std::sync::Arc<TestMux>) {
+    let mux = std::sync::Arc::new(TestMux::default());
+    *mux.screen.lock().unwrap() = Some(CLAUDE_DIALOG.to_string());
+    let mut app = graph_app();
+    app.mux = mux.clone();
+    app.graph.selected = Some(pane_id("%2"));
+    draw(&mut app, 160, 45);
+    press(&mut app, KeyCode::Char(' '));
+    (app, mux)
+}
+
+fn selected_fields(app: &App) -> Vec<Field> {
+    fields(app, app.graph.selected_row().unwrap())
+}
+
+fn kinds(fields: &[Field]) -> Vec<&'static str> {
+    fields
+        .iter()
+        .map(|field| match field {
+            Field::State { .. } => "state",
+            Field::Task(_) => "task",
+            Field::Note(_) => "note",
+            Field::Ask { .. } => "ask",
+            Field::Pr(_) => "pr",
+            Field::Branch(_) => "branch",
+            Field::Agent(_) => "agent",
+            Field::Project(_) => "project",
+            Field::SpawnedBy(_) => "spawned by",
+            Field::Order(_) => "order",
+            Field::Started(_) => "started",
+            Field::Ended { .. } => "ended",
+            Field::Life(_) => "life",
+            Field::Agents(_) => "agents",
+        })
+        .collect()
+}
+
+fn kinds_of(app: &mut App, id: NodeId) -> Vec<&'static str> {
+    app.graph.selected = Some(id);
+    kinds(&selected_fields(app))
+}
+
+#[test]
+fn the_fields_of_a_node_follow_what_it_is() {
+    let mut app = graph_app();
+    app.run_started.insert("%1".to_string(), now() - HOUR);
+    app.run_started.insert("%2".to_string(), now() - 60);
+    app.apply_filters();
+    let waiting = [
+        "state",
+        "task",
+        "ask",
+        "pr",
+        "project",
+        "spawned by",
+        "order",
+        "started",
+        "life",
+    ];
+    assert_eq!(kinds_of(&mut app, pane_id("%2")), waiting);
+    assert_eq!(
+        kinds_of(&mut app, pane_id("%6")),
+        ["state", "task", "pr", "project"]
+    );
+    assert_eq!(
+        kinds_of(&mut app, root_id("@1")),
+        ["state", "task", "agent", "project", "started", "agents"]
+    );
+    let none = kinds_of(&mut app, NodeId::NoOrchestrator);
+    assert_eq!(none, ["note", "agents"]);
+
+    let mut app = ended_app();
+    app.graph.open_stacks.insert(stack_id("@1"));
+    app.graph.arrange();
+    let ended = [
+        "state",
+        "task",
+        "branch",
+        "agent",
+        "project",
+        "spawned by",
+        "order",
+        "started",
+        "ended",
+        "life",
+    ];
+    assert_eq!(kinds_of(&mut app, NodeId::Run("r1".to_string())), ended);
+}
+
+#[test]
+fn a_waiting_agent_shows_its_question_and_no_key_answers_it() {
+    let (mut app, mux) = asking();
+    let lines = draw(&mut app, 160, 45);
+    for text in [
+        "Do you want to proceed?",
+        "touch probe-file.txt",
+        "1 Yes",
+        "4 No",
+        "Enter opens the agent to answer.",
+    ] {
+        line(&lines, text);
+    }
+    let lines = draw(&mut app, 80, 24);
+    line(&lines, "1 Yes   2 Yes, and always allow");
+    line(&lines, "touch probe-file.txt");
+    assert!(!lines.join("\n").contains("Bash command"));
+
+    "1234y"
+        .chars()
+        .for_each(|key| press(&mut app, KeyCode::Char(key)));
+    assert!(mux.sent_keys.lock().unwrap().is_empty());
+    assert!(app.graph.details);
+    assert_eq!(app.graph.selected, Some(pane_id("%2")));
+}
+
+#[test]
+fn only_open_details_on_a_waiting_agent_read_its_pane() {
+    let (mut app, mux) = asking();
+    let captures = || mux.captures.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(captures(), 1);
+    app.refresh_preview();
+    assert_eq!(captures(), 2);
+    app.graph.selected = Some(pane_id("%3"));
+    app.refresh_preview();
+    press(&mut app, KeyCode::Char(' '));
+    app.graph.selected = Some(pane_id("%2"));
+    app.refresh_preview();
+    assert_eq!(captures(), 2);
+    assert_eq!(app.graph.dialog, None);
+}
+
+#[test]
+fn without_a_readable_dialog_the_details_show_the_waiting_reason() {
+    let mut app = graph_app();
+    app.graph.selected = Some(pane_id("%2"));
+    press(&mut app, KeyCode::Char(' '));
+    let ask = selected_fields(&app)
+        .into_iter()
+        .find(|field| matches!(field, Field::Ask { .. }));
+    assert_eq!(
+        ask,
+        Some(Field::Ask {
+            question: "Permission: run the migration".to_string(),
+            detail: Vec::new(),
+            options: Vec::new(),
+            is_waiting: true,
+        })
+    );
+}
+
+#[test]
+fn a_short_sheet_drops_the_last_details() {
+    let (mut app, _mux) = asking();
+    let tall = draw(&mut app, 80, 24).join("\n");
+    assert!(tall.contains("Spawned by   webapp-orch"));
+    let short = draw(&mut app, 80, 12).join("\n");
+    assert!(short.contains("Do you want to proceed?"));
+    assert!(!short.contains("Spawned by"));
+}
+
+#[test]
+fn the_details_draw_at_every_size() {
+    let (mut app, _mux) = asking();
+    let wide = draw(&mut app, 160, 45);
+    assert_eq!(column(line(&wide, "Esc closes"), "╰"), 112);
+    line(&wide, "╭ design ─");
+    let narrow = draw(&mut app, 80, 24);
+    assert_eq!(column(line(&narrow, "Esc closes"), "╰"), 0);
+    line(&narrow, "╭ design ─");
+    for (width, height) in [(60, 20), (40, 10)] {
+        line(&draw(&mut app, width, height), "Esc closes");
+    }
+    let small = draw(&mut app, 39, 10).join("\n");
+    assert!(small.contains("Graph needs 40x10."), "{small}");
+}
+
+#[test]
+fn the_panel_slides_the_graph_off_the_selected_tree() {
+    let mut app = crowd(2, 3);
+    draw(&mut app, 160, 45);
+    app.graph.selected = Some(root_id("@2"));
+    app.graph.arrange();
+    let height = app.graph.layout.height;
+    press(&mut app, KeyCode::Char(' '));
+    let lines = draw(&mut app, 160, 45);
+    let row = line(&lines, "task-2-1");
+    assert!(column(row, "task-2-1") < 112, "{row}");
+    assert_eq!(app.graph.layout.height, height);
+
+    click_on(&mut app, (160, 45), "task-2-2");
+    assert_eq!(app.graph.selected, Some(pane_id("%202")));
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), (130, 10));
+    assert_eq!(app.graph.selected, Some(pane_id("%202")));
+}
+
+#[test]
+fn esc_closes_the_details_then_clears_the_filter_then_shows_all_trees() {
+    let mut app = graph_app();
+    draw(&mut app, 80, 24);
+    app.graph.selected = Some(pane_id("%2"));
+    app.graph_command(GraphCommand::ToggleTree);
+    type_filter(&mut app, "design");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char(' '));
+    let footer = draw(&mut app, 80, 24)[23].clone();
+    assert!(footer.contains("Space Close"), "{footer}");
+    assert!(!footer.contains("Esc"), "{footer}");
+
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.graph.details);
+    assert_eq!(app.graph.filter, "design");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.graph.filter.is_empty());
+    assert!(app.graph.only.is_some());
+    press(&mut app, KeyCode::Esc);
+    assert!(app.graph.only.is_none());
+}
+
+#[test]
+fn a_running_agent_hangs_below_the_agent_that_spawned_it() {
+    let open = |id: &str, handle: &str, parent: Option<&str>| {
+        let mut run = record(id, handle, "@1", HOUR);
+        run.worktree_path = PathBuf::from(format!("/tmp/webapp__worktrees/{handle}"));
+        run.ended_at = None;
+        run.parent_run_id = parent.map(str::to_string);
+        run
+    };
+    let mut app = with_history(
+        &[
+            open("d", "design", None),
+            open("r", "review-206", Some("d")),
+        ],
+        None,
+    );
+    app.graph.selected = Some(pane_id("%3"));
+    let spawner = Field::SpawnedBy("design".to_string());
+    assert!(selected_fields(&app).contains(&spawner));
 }

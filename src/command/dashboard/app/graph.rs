@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::dialog::{self, Dialog};
 use crate::multiplexer::{AgentPane, AgentStatus};
 use crate::util::format_compact_age;
 
@@ -30,6 +31,7 @@ pub enum GraphCommand {
     Open,
     ToggleTree,
     ShowAll,
+    ToggleDetails,
     ToggleFinished,
     Retry,
     Cards,
@@ -56,6 +58,8 @@ pub struct GraphState {
     pub only: Option<NodeId>,
     pub filter: String,
     pub filter_active: bool,
+    pub details: bool,
+    pub dialog: Option<(String, Dialog)>,
     pub matched: Option<HashSet<NodeId>>,
     pub hide_ended: bool,
     pub save_show_ended: Option<fn(bool)>,
@@ -99,7 +103,7 @@ impl GraphState {
         self.selectable().position(|place| &place.id == selected)
     }
 
-    fn selected_place(&self) -> Option<&Place> {
+    pub fn selected_place(&self) -> Option<&Place> {
         self.selectable().nth(self.selected_index()?)
     }
 
@@ -665,6 +669,8 @@ impl App {
             GraphCommand::FoldAll => graph.fold_all(),
             GraphCommand::UnfoldAll => graph.unfold_all(),
             GraphCommand::ToggleTree => graph.toggle_tree(),
+            GraphCommand::ToggleDetails => graph.details = !graph.details,
+            GraphCommand::ShowAll if graph.details => graph.details = false,
             GraphCommand::ShowAll if !graph.filter.is_empty() => {
                 self.graph_filter(FilterEdit::Clear)
             }
@@ -691,6 +697,26 @@ impl App {
         } else {
             self.graph.reveal();
         }
+        if self.active_tab == DashboardTab::Graph {
+            self.read_graph_dialog();
+        }
+    }
+
+    pub(super) fn read_graph_dialog(&mut self) {
+        self.graph.dialog = self.graph_dialog();
+    }
+
+    fn graph_dialog(&self) -> Option<(String, Dialog)> {
+        if !self.graph.details {
+            return None;
+        }
+        let tree = self.graph.tree.as_ref()?;
+        let agent = tree.agent(self.graph.selected_row()?)?;
+        if agent.status != Some(AgentStatus::Waiting) || !dialog::supports(agent) {
+            return None;
+        }
+        let question = dialog::read(self.mux.as_ref(), agent)?;
+        Some((agent.pane_id.clone(), question))
     }
 
     fn open_from_graph(&mut self) {

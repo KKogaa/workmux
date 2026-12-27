@@ -26,16 +26,38 @@ const ROW_WITH_PR: u16 = 44;
 const FOLDED_MARKS: usize = 12;
 const FOLDED_MARKS_ROOM: u16 = 7;
 
-pub fn paint(app: &App, layout: &Layout, area: Rect, buf: &mut Buffer) {
+pub fn shift(app: &App, view_width: u16) -> u16 {
+    let Some(place) = app.graph.selected_place() else {
+        return 0;
+    };
+    let root = app
+        .graph
+        .layout
+        .places
+        .iter()
+        .find(|other| other.level == 0 && other.row.root == place.row.root);
+    let (start, end) = match root {
+        Some(root) if root.x > TREE_WIDTH => (root.x, root.x + TREE_WIDTH),
+        _ => (place.x, place.x + place.width),
+    };
+    end.saturating_sub(view_width).min(start)
+}
+
+pub fn paint(app: &App, layout: &Layout, view: Rect, width: u16, buf: &mut Buffer) {
     let Some(tree) = &app.graph.tree else {
         return;
     };
+    let shift = shift(app, view.width);
+    let area = Rect::new(0, 0, width.max(view.width + shift), view.height);
+    let mut whole = Buffer::empty(area);
+    let cells = move || (0..view.height).flat_map(move |y| (0..view.width).map(move |x| (x, y)));
+    cells().for_each(|(x, y)| whole[(x + shift, y)] = buf[(view.x + x, view.y + y)].clone());
     let mut canvas = Canvas {
         app,
         tree,
         layout,
         area,
-        buf,
+        buf: &mut whole,
         now: now_secs(),
     };
     canvas.rails();
@@ -46,6 +68,15 @@ pub fn paint(app: &App, layout: &Layout, area: Rect, buf: &mut Buffer) {
         .filter(|place| (place.y as isize) < on_screen.end)
         .filter(|place| place.bottom() as isize > on_screen.start)
         .for_each(|place| canvas.node(place));
+    cells().for_each(|(x, y)| buf[(view.x + x, view.y + y)] = whole[(x + shift, y)].clone());
+    let mut canvas = Canvas {
+        app,
+        tree,
+        layout,
+        area: view,
+        buf,
+        now: now_secs(),
+    };
     canvas.edges();
 }
 
