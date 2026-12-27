@@ -104,6 +104,9 @@ agent, except in Chat (see [design.md](design.md)).
 
 ## Web panel
 
+The Graph tab (#221) is designed and not built yet. Its rows here are marked `Graph`, and its screen is
+in [design.md](design.md#graph-on-the-web-221).
+
 ### Colors
 
 | Token | Value | Use | On `--bg` |
@@ -125,6 +128,23 @@ Literals in use without a variable. Reuse these values, don't add near copies:
 | `#0a0b10` | Conversation background, inline code |
 | `#151823` | Code block |
 | `#25407a` | The user's bubble |
+| `#262a38` | Graph: the dots of the background, 24px apart, and the border of an ended card |
+| `#2a2e3d` | Graph: the empty part of a lifeline, the border of the ended stack |
+| `#5a627c` | Graph: border of a card under the mouse |
+| `#cfe0ff` | Graph: the beads that move along a working agent's edge |
+
+Graph gives each project a hue, so that teams of one project look related. New tokens:
+
+| Token | Value | On `--card` |
+|---|---|---|
+| `--project-1` | `#b79bff` | 7.2:1 |
+| `--project-2` | `#f08bb4` | 7.2:1 |
+| `--project-3` | `#5cc9c0` | 8.4:1 |
+| `--project-4` | `#d6b27c` | 8.3:1 |
+
+A project's hue comes from a hash of its name, so it is the same on every visit. When two projects on
+screen get the same one, the later name takes the next free hue; past four projects, hues repeat. The
+hue is decoration: the project's name is always written on the card, and a hue never means a status.
 
 ### Type, spacing and shape
 
@@ -133,7 +153,9 @@ Literals in use without a variable. Reuse these values, don't add near copies:
 - Gap 0.5rem, page padding 0.75rem plus the safe area.
 - Radius: 8px controls, cards and dialogs; 14px bubbles; 999px pills; 6px code blocks; 4px inline
   code and bars.
-- Controls are at least 44px high.
+- Controls are at least 44px high. In Graph, ended rows and the ended stack are 36px, with 11px between
+  them.
+- Graph cards: 10px radius for an agent, 12px for an orchestrator.
 
 ### Components
 
@@ -150,6 +172,15 @@ Literals in use without a variable. Reuse these values, don't add near copies:
 | Tool call | Collapsed muted line, hidden until Tools is on |
 | Composer | Keys, a text field that grows to 30vh, Send |
 | New output | Pill over the conversation when the user has scrolled up |
+| Graph: orchestrator card | 190x86, on a phone 350 wide. Name in 16px 600 without its `orchestrator-` prefix, then a status shape and `project · status time`, then one small status shape per agent in spawn order. Border 45% project hue; background from 24% to 8% project hue over `--card`. Ended: `#151823`, dashed border, `--muted` text |
+| Graph: agent card | 268x70 on `--card`, on a phone 310 wide. Status shape at the left, name in 13.5px 600, spawn number at the top right in `--muted`. Second line: status and time in the status color, then `#418 checks pass`, or the role when there is no PR; failing checks in `--error`. A lifeline along the bottom. Waiting and check: border 60% and background 9% `--waiting` |
+| Graph: lifeline | A 3px bar for the orchestrator's life, from its start to now. The part when the agent ran is in the agent's status color |
+| Graph: ended stack | The ended agents of one orchestrator as one `5 ended` button that looks like stacked cards, with `aria-expanded`. Open, it reads `Hide 5 ended` and shows a 36px row for each: shape, name, `ran 42m`, spawn number, 2px lifeline |
+| Graph: edge | A 2px curve from orchestrator to agent, project hue to status color. Working: beads move along it. Ended: dashed. Selected: 3px. On a phone, a line down the left with a curved branch to each card |
+| Graph: toolbar | Over the graph: Filter, an Ended toggle, and `4 need you` in `--waiting`, hidden at zero |
+| Graph: zoom control | `+`, `-` and fit in one column at the bottom right. On a phone, fit only |
+| Graph: details | `--bg` with a `#343949` edge: 348px at the right, or on a phone a sheet from the bottom, up to 56% high, with 14px top corners |
+| Graph: details action | Full width, `--working` background, `#0a0b10` text. One per panel |
 
 An agent's screen is always, top to bottom: status and toggles, notice or question, conversation,
 error, keys, composer.
@@ -163,6 +194,10 @@ error, keys, composer.
 | Error | Text in `--error` next to the control that failed, with the server's reason |
 | Offline | Red pill, a notice with the reason, controls disabled |
 | Disabled | 50% opacity |
+| Graph: selected | 1px `--text` border with a 1px `--text` ring; the other teams at 34% opacity |
+| Graph: does not match the filter | 13% opacity, in the same place |
+| Graph: zoomed out below 58% | Cards keep only the shape and a larger name |
+| Graph: reduced motion | Beads stand still; cards and the view move without animation |
 
 ## Status colors
 
@@ -174,9 +209,9 @@ error, keys, composer.
 | Done | `success` | `--done` |
 | Idle | `dimmed` | `--muted` |
 
-Color never stands alone: the status is also written or has an icon. A node in Graph is one cell
-wide, so it takes a fixed shape and not the configured `status_icons`, which can be two cells wide:
-`●` working, `◆` waiting, `▲` check, `✓` done, `◌` idle, `○` ended.
+Color never stands alone: the status is also written or has an icon. A node in the terminal Graph is one
+cell wide, so it takes a fixed shape and not the configured `status_icons`, which can be two cells wide:
+`●` working, `◆` waiting, `▲` check, `✓` done, `◌` idle, `○` ended. The web Graph draws the same shapes.
 
 ## Inconsistencies
 
