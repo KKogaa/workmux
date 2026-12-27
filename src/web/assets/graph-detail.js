@@ -174,7 +174,7 @@ export const createGraphDetail = ({ root, openAgent, selectRun, close, act }) =>
   const askOptions = document.createElement("div");
   const answerError = line("p", "error", "");
   answerError.setAttribute("role", "alert");
-  askBox.append(askQuestion, askDetail, askOptions, answerError);
+  askBox.append(askQuestion, askDetail, askOptions);
 
   const openButton = line("button", "go main", "Open agent");
   openButton.type = "button";
@@ -205,6 +205,7 @@ export const createGraphDetail = ({ root, openAgent, selectRun, close, act }) =>
     stateRow,
     task,
     askBox,
+    answerError,
     openButton,
     promptForm,
     promptError,
@@ -226,8 +227,8 @@ export const createGraphDetail = ({ root, openAgent, selectRun, close, act }) =>
     target.hidden = !message;
   };
 
-  const setDisabled = (isDisabled) => {
-    for (const button of askOptions.children) button.disabled = isDisabled;
+  const setDisabled = (isDisabled, noKeys = false) => {
+    for (const button of askOptions.children) button.disabled = isDisabled || noKeys;
     promptInput.disabled = isDisabled;
     sendButton.disabled = isDisabled;
   };
@@ -252,7 +253,7 @@ export const createGraphDetail = ({ root, openAgent, selectRun, close, act }) =>
       return false;
     } finally {
       isBusy = false;
-      setDisabled(Boolean(lastOffline) || isBusy);
+      setDisabled(Boolean(lastOffline) || isBusy, currentRun?.can_send_keys === false);
     }
   };
 
@@ -377,7 +378,8 @@ export const createGraphDetail = ({ root, openAgent, selectRun, close, act }) =>
       promptInput.disabled = lastOffline || isBusy;
       sendButton.disabled = lastOffline || isBusy;
     }
-    promptError.hidden = promptForm.hidden || !promptError.textContent;
+    answerError.hidden = (!isGone && askBox.hidden) || !answerError.textContent;
+    promptError.hidden = (!isGone && promptForm.hidden) || !promptError.textContent;
 
     facts.replaceChildren(...factElements(run, team, now, selectRun));
 

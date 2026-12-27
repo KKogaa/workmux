@@ -131,7 +131,60 @@ describe('createGraphDetail', () => {
     await flush();
 
     const askBox = findOne(root, (el) => el.classes.includes('ask'))!;
-    expect(askBox.textContent).toContain('The question changed.');
+    expect(askBox.hidden).toBe(false);
+    expect(root.textContent).toContain('The question changed.');
+  });
+
+  test('404 on answer keeps error visible immediately and after redraw', async () => {
+    const { root, detail } = setupDetail(async () => {
+      throw new ActionError('This agent has exited.', 404);
+    });
+    const worker = run('ask', { status: 'waiting' });
+    const t = team('notes', [worker]);
+    detail.render(worker, t, { output: { dialog: DIALOG }, now: 1000 });
+
+    findOne(root, (el) => el.tag === 'button' && el.dataset.choice === '1')!.fire('click');
+    await flush();
+
+    const errorEl = findOne(root, (el) => el.classes.includes('error') && el.textContent === 'This agent has exited.');
+    expect(findOne(root, (el) => el.classes.includes('ask'))?.hidden).toBe(true);
+    expect(errorEl?.hidden).toBe(false);
+
+    detail.render(worker, t, { output: { dialog: DIALOG }, now: 1005 });
+    expect(errorEl?.hidden).toBe(false);
+  });
+
+  test('404 on prompt keeps error visible after redraw', async () => {
+    const { root, detail } = setupDetail(async () => {
+      throw new ActionError('This agent has exited.', 404);
+    });
+    const worker = run('build');
+    const t = team('notes', [worker]);
+    detail.render(worker, t, { now: 1000 });
+
+    const input = findOne(root, (el) => el.tag === 'input')!;
+    input.value = 'Hello';
+    findOne(root, (el) => el.tag === 'form')!.fire('submit');
+    await flush();
+
+    const errorEl = findOne(root, (el) => el.classes.includes('error') && el.textContent === 'This agent has exited.');
+    expect(findOne(root, (el) => el.tag === 'form')?.hidden).toBe(true);
+    expect(errorEl?.hidden).toBe(false);
+
+    detail.render(worker, t, { now: 1005 });
+    expect(errorEl?.hidden).toBe(false);
+  });
+
+  test('action completion keeps dialog buttons disabled when can_send_keys is false', async () => {
+    const { root, detail } = setupDetail(async () => {});
+    const worker = run('ask', { status: 'waiting', can_send_keys: false });
+    detail.render(worker, team('notes', [worker]), { output: { dialog: DIALOG }, now: 1000 });
+
+    const yes = findOne(root, (el) => el.tag === 'button' && el.dataset.choice === '1')!;
+    expect(yes.disabled).toBe(true);
+    yes.fire('click');
+    await flush();
+    expect(yes.disabled).toBe(true);
   });
 
   test('failed prompt keeps typed text and shows error under form', async () => {
