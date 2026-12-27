@@ -25,14 +25,21 @@ fn preferred_name(selector: &str, orchestrator: Option<&OrchestratorStateMeta>) 
     }
 }
 
+fn worktree_root(workdir: &Path) -> PathBuf {
+    find_worktree_root(workdir).unwrap_or_else(|| workdir.to_path_buf())
+}
+
+pub(super) fn is_same_worktree(left: &Path, right: &Path) -> bool {
+    worktree_root(left) == worktree_root(right)
+}
+
 fn selectors(workdirs: impl IntoIterator<Item = PathBuf>) -> HashMap<PathBuf, String> {
     let mut by_root: HashMap<PathBuf, String> = HashMap::new();
     workdirs
         .into_iter()
         .map(|workdir| {
-            let root = find_worktree_root(&workdir).unwrap_or_else(|| workdir.clone());
             let selector = by_root
-                .entry(root)
+                .entry(worktree_root(&workdir))
                 .or_insert_with(|| worktree_selector(&workdir))
                 .clone();
             (workdir, selector)
@@ -73,6 +80,9 @@ impl NameScope {
             selectors: HashMap::new(),
         };
         let agents = scope.live_agents(store)?;
+        if new_workdir.is_none() && agents.iter().all(|agent| agent.name.is_some()) {
+            return Ok(scope);
+        }
         scope.selectors = selectors(
             agents
                 .into_iter()
@@ -364,6 +374,45 @@ mod tests {
         );
         fleet.open_pane("%1", 1, &new);
         assert_eq!(fleet.report("%1", true).as_deref(), Some("shop:feat-x"));
+    }
+
+    #[test]
+    fn a_new_agent_in_a_reused_pane_is_named_after_its_own_worktree() {
+        let fleet = Fleet::new();
+        let worktree = fleet.worktree("feat-x");
+        let nested = worktree.join("src");
+        std::fs::create_dir_all(&nested).unwrap();
+        fleet.start("%1", 1, &fleet.repo);
+        fleet.start("%2", 2, &fleet.repo);
+
+        assert_eq!(
+            fleet.start("%2", 2, &fleet.repo).as_deref(),
+            Some("shop:shop/2")
+        );
+        assert_eq!(
+            fleet.start("%2", 2, &worktree).as_deref(),
+            Some("shop:feat-x")
+        );
+        assert_eq!(fleet.mux.agent_names()["%2"], "shop:feat-x");
+        assert_eq!(
+            fleet.start("%2", 2, &nested).as_deref(),
+            Some("shop:feat-x")
+        );
+    }
+
+    #[test]
+    fn worktrees_are_looked_up_only_when_an_agent_needs_a_name() {
+        let fleet = Fleet::new();
+        fleet.start("%1", 1, &fleet.repo);
+        let looked_up = || {
+            NameScope::observe(&fleet.store, &fleet.mux, fleet.mux.agent_names(), None)
+                .unwrap()
+                .selectors
+                .len()
+        };
+        assert_eq!(looked_up(), 0);
+        fleet.forget_name("%1");
+        assert_eq!(looked_up(), 1);
     }
 
     #[test]

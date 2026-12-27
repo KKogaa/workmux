@@ -587,8 +587,9 @@ enum Commands {
     /// Send a prompt or instruction to a running agent
     ///
     /// Nothing is sent to an agent waiting on a dialog, which the input
-    /// would answer, or to a worktree with several agents; target one of
-    /// those by its name, which `workmux status` lists, or its pane ID.
+    /// would answer, or to a worktree handle shared by several agents; target
+    /// one of those by its full name, which `workmux status` shows, or its
+    /// pane ID.
     /// Failures print a stable error name and exit with its code:
     /// agent_waiting (3), ambiguous_target (4), agent_not_found (5),
     /// send_stalled (6), agent_gone (7), agent_status_unknown (8),
@@ -691,9 +692,10 @@ enum Commands {
 
     /// Wait for agents to reach a target status
     ///
-    /// Each target waits for one agent. In a worktree with several agents,
-    /// that is the one last sent a prompt; if none was, the wait fails with
-    /// ambiguous_target (4) and lists their names.
+    /// Each target waits for one agent. A pane ID or a full agent name, as
+    /// `workmux status` shows it, waits for that agent. A worktree handle
+    /// shared by several agents waits for the one last sent a prompt; if none
+    /// was, the wait fails with ambiguous_target (4) and lists their names.
     Wait {
         /// Worktree names (supports cross-project with project:handle
         /// syntax), or agent names or pane IDs

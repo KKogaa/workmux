@@ -281,10 +281,8 @@ fn agent_by_full_name<'a>(
     name: &str,
     agent_panes: &'a [AgentPane],
 ) -> Result<Option<&'a AgentPane>> {
-    let Some(named) = agent_panes
-        .iter()
-        .find(|agent| agent.name.as_deref() == Some(name))
-    else {
+    let has_name = |agent: &&AgentPane| agent.name.as_deref() == Some(name);
+    let Some(named) = agent_panes.iter().find(has_name) else {
         return Ok(None);
     };
     let root = agent_root(named);
@@ -294,8 +292,10 @@ fn agent_by_full_name<'a>(
             && directory_name(&other) == bare_agent_name(name)
             && worktree_selector(&other) == name
     };
-    let mut candidates = vec![named];
-    candidates.extend(agent_panes.iter().filter(in_other_worktree));
+    let candidates: Vec<&AgentPane> = agent_panes
+        .iter()
+        .filter(|agent| has_name(agent) || in_other_worktree(agent))
+        .collect();
     if candidates.len() > 1 {
         return Err(ambiguous(name, candidates));
     }
@@ -623,6 +623,22 @@ mod tests {
         assert_eq!(resolved_pane("shop:feature", &panes), "%1");
         assert_eq!(resolved_pane("shop:feature/2", &panes), "%2");
         assert_eq!(resolved_pane("feature/2", &panes), "%2");
+    }
+
+    #[test]
+    fn a_name_held_by_two_agents_is_ambiguous() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("shop");
+        let panes = [
+            named(agent_at(&repo, ""), "%1", "shop:lead"),
+            named(agent_at(&repo, ""), "%2", "shop:lead"),
+        ];
+        assert_eq!(
+            ambiguity("shop:lead", &panes),
+            "'shop:lead' has 2 agents; target one by name or pane ID: \
+             shop:lead (%1), shop:lead (%2)"
+        );
+        assert_eq!(resolved_pane("%2", &panes), "%2");
     }
 
     #[test]

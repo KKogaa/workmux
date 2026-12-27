@@ -220,8 +220,10 @@ workmux run agent-a -b -- npm run build # run in background
 ```
 
 `send` refuses an agent waiting on a dialog (Enter would answer it) and a
-worktree with several agents; target one of those by the name that
-`workmux status` shows, or by its pane ID.
+worktree handle shared by several agents; target one of those by the full name
+that `workmux status` shows, or by its pane ID. The first agent of a worktree is
+named `project:handle`, so that target reaches it even when others share the
+worktree.
 
 Use `--skill <name>` rather than typing a skill command: agents invoke skills
 differently (`/merge` in Claude Code, `/skill:merge` in Pi, `$merge` in Codex),
@@ -251,8 +253,9 @@ A `workmux wait` for `done` exits 4 and prints the question when an agent ended
 its turn asking one: answer it with `workmux send`, then wait again.
 
 Each `workmux wait` target follows one agent, whatever other agents in its
-worktree do. In a worktree with several agents, that is the agent last sent to;
-if none was, `wait` fails with `ambiguous_target`. After a `send`, it counts only
+worktree do. A pane ID or a full agent name follows that agent. A worktree handle
+shared by several agents follows the one last sent to; if none was, `wait` fails
+with `ambiguous_target`. After a `send`, it counts only
 states of the turn the send started.
 
 ### Fork commands

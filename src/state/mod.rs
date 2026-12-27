@@ -14,7 +14,7 @@ use tracing::warn;
 use crate::agent_identity::classify_agent_kind;
 use crate::command::chat::is_chat_window;
 use crate::multiplexer::{AgentStatus, LivePaneSnapshot, Multiplexer, OrchestratorRef, RemoteRef};
-use agent_name::NameScope;
+use agent_name::{NameScope, is_same_worktree};
 
 pub use store::StateStore;
 pub(crate) use store::{AgentStateCache, AgentStateSource, ResurrectionAgentState};
@@ -202,6 +202,7 @@ impl ObservedName {
         mux: &dyn Multiplexer,
         pane_key: &PaneKey,
         snapshot: &LivePaneSnapshot,
+        is_registering: bool,
     ) -> Self {
         let pane = &snapshot.pane;
         let stored = store.get_agent(pane_key).ok().flatten().filter(|state| {
@@ -212,16 +213,20 @@ impl ObservedName {
         {
             return Self::default();
         }
+        let keeps_name = !is_registering
+            || stored
+                .as_ref()
+                .is_some_and(|state| is_same_worktree(&state.workdir, &pane.working_dir));
         let pane_names = mux.agent_names();
         let mirrored = pane_names.get(&pane_key.pane_id).cloned();
-        if let Some(name) = mirrored {
+        if let Some(name) = mirrored.filter(|_| keeps_name) {
             return Self {
                 known: Some(name),
                 mirrored: true,
                 scope: None,
             };
         }
-        if let Some(name) = stored.and_then(|state| state.name) {
+        if let Some(name) = stored.filter(|_| keeps_name).and_then(|state| state.name) {
             return Self {
                 known: Some(name),
                 ..Self::default()
@@ -316,7 +321,7 @@ fn persist_agent_snapshot_in(
         };
         let name = match &remote {
             Some(_) => ObservedName::default(),
-            None => ObservedName::observe(store, mux, &pane_key, &snapshot),
+            None => ObservedName::observe(store, mux, &pane_key, &snapshot, !preserve_existing),
         };
         Ok(Some(ObservedPane {
             snapshot,
