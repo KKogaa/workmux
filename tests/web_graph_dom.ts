@@ -66,6 +66,7 @@ export class FakeElement {
   }
 
   remove() {
+    if (this.contains(fakeDocument.activeElement)) fakeDocument.activeElement = fakeDocument.body;
     if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this);
     this.parent = null;
   }
@@ -79,8 +80,8 @@ export class FakeElement {
     return isMatch ? this : this.parent?.closest(selector) ?? null;
   }
 
-  matches() {
-    return false;
+  matches(selector: string) {
+    return selector === ':focus-visible' && fakeDocument.activeElement === this;
   }
 
   animate() {
@@ -101,6 +102,7 @@ export class FakeElement {
 
   focus() {
     fakeDocument.activeElement = this;
+    this.parent?.fire('focusin', { target: this });
   }
 
   blur() {

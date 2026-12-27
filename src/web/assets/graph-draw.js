@@ -147,7 +147,7 @@ const clock = (time) =>
 
 const whenText = ({ run, team }) => {
   if (run.started_at === null) return "";
-  if (run === team.orchestrator) return `${team.agents.length} agents, started ${clock(run.started_at)}`;
+  if (run === team.orchestrator) return `${team.agents.length} ${team.agents.length === 1 ? "agent" : "agents"}, started ${clock(run.started_at)}`;
   const order = team.orchestrator && run.spawn_number !== null ? `${run.spawn_number} of ${team.agents.length} · ` : "";
   return `${order}${clock(run.started_at)} to ${run.ended_at === null ? "now" : clock(run.ended_at)}`;
 };

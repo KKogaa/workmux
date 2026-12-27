@@ -105,7 +105,7 @@ which the running ones follow.
 
 | Action | Result |
 |---|---|
-| Drag, wheel, pinch, double click, the zoom control | Moves or zooms, from 25% to 220%, at the pointer. Fit shows everything again |
+| Drag, wheel, pinch, double click, the zoom control | Moves or zooms, from 25% to 220%, at the pointer. Fit shows everything again, and picks the number of columns again. A live update keeps it |
 | Select a card | Opens its details. Selecting the background or `Esc` closes them |
 | `4 need you` | Goes to the agent that has waited longest, then to the next one |
 | Filter | Matches name, role, project, task, PR number and status. The rest fades and stays in place |

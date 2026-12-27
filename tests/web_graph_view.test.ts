@@ -141,6 +141,7 @@ describe('a live update', () => {
     page.type('build');
     finishFrames();
     page.card('build').focus();
+    finishFrames();
     const [camera, element] = [page.camera(), page.card('build')];
 
     page.view.render(graph([team('new', [run('first')]), team('notes', [...TEAMS[0].agents, run('later')]), TEAMS[1]]));
@@ -152,6 +153,45 @@ describe('a live update', () => {
     expect(page.selected()).toEqual(['build']);
     expect(page.ids()).toContain('old');
     expect(page.card('later').classes).toContain('dim');
+  });
+
+  test('that moves the focused card leaves the view where it was dragged', () => {
+    const page = loaded();
+    page.card('verify').focus();
+    finishFrames();
+    ['+', '+', '+', '+'].forEach((key) => {
+      page.press(key);
+      finishFrames();
+    });
+    const camera = page.camera();
+
+    page.view.render(graph([...TEAMS].reverse()));
+    finishFrames();
+
+    expect(page.ids()[0]).toBe('maps-lead');
+    expect(page.document.activeElement).toBe(page.card('verify'));
+    expect(page.camera()).toBe(camera);
+  });
+
+  test('that hides the selected card lets go of it', () => {
+    const page = loaded();
+    page.part('ended').fire('click');
+    page.click('build');
+    page.view.render(graph([team('notes', [ended('build')]), TEAMS[1]]));
+    expect(page.selected()).toEqual([]);
+    expect(page.card('verify').classes).not.toContain('soft');
+  });
+
+  test('that adds teams keeps the columns until Fit', () => {
+    const page = loaded({}, [TEAMS[0]]);
+    const more = Array.from({ length: 9 }, (_, index) => team(`t${index}`, [run(`a${index}`), run(`b${index}`), run(`c${index}`)]));
+    page.view.render(graph([TEAMS[0], ...more]));
+    finishFrames();
+    const lefts = () => new Set(page.ids().filter((id) => id.endsWith('-lead')).map((id) => page.card(id).style.transform.split(',')[0]));
+    expect(lefts().size).toBe(1);
+    page.part('fit').fire('click');
+    finishFrames();
+    expect(lefts().size).toBeGreaterThan(1);
   });
 
   test('keeps a selected agent in sight when it ends', () => {

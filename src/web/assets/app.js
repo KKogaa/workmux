@@ -459,7 +459,8 @@ async function flushEventTopics() {
       return;
     }
     const tasks = [];
-    if (topics.has("agent-status") || topics.has("pane-lifecycle") || topics.has("git-pr")) {
+    const hasAgentNews = ["agent-status", "pane-lifecycle", "git-pr"].some((topic) => topics.has(topic));
+    if (hasAgentNews) {
       tasks.push(refreshList(), refreshChatStatus());
       if (onGraphTab()) tasks.push(refreshGraph());
     }
@@ -471,7 +472,7 @@ async function flushEventTopics() {
       if (generation !== state.generation || !state.paired) return;
       show("list");
       setPill("live", "live");
-      graphView.setConnection("");
+      if (hasAgentNews) graphView.setConnection("");
     }
   } catch (error) {
     if (generation !== state.generation || !state.paired) return;

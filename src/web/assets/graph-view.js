@@ -52,6 +52,7 @@ export const createGraphView = ({ root, openStart }) => {
     isBehind: false,
   };
   let slideFrame = 0;
+  let isSorting = false;
 
   const now = () => state.lostAt ?? Date.now() / 1000 + state.offset;
 
@@ -161,11 +162,13 @@ export const createGraphView = ({ root, openStart }) => {
 
   const sortElements = () => {
     const focused = document.activeElement;
+    isSorting = true;
     state.layout.cards.forEach(({ id }, index) => {
       const { element } = items.get(id);
       if (cards.children[index] !== element) cards.insertBefore(element, cards.children[index] ?? null);
     });
     if (cards.contains(focused) && focused !== document.activeElement) focused.focus({ preventScroll: true });
+    isSorting = false;
   };
 
   const addLink = ({ to }) => {
@@ -175,12 +178,18 @@ export const createGraphView = ({ root, openStart }) => {
     wires.append(link.element);
   };
 
-  const arrange = (isInstant = false) => {
+  const dropHiddenSelection = () => {
+    if (!state.selected || items.has(state.selected.id)) return;
+    state.selected = null;
+    mark();
+  };
+
+  const arrange = ({ isInstant = false, columns = state.layout.columns } = {}) => {
     state.layout = layoutGraph(state.teams, {
       width: stage.clientWidth,
       height: stage.clientHeight - 80,
       isPhone: isPhone(),
-      columns: isInstant ? 0 : state.layout.columns,
+      columns,
       openStacks,
       showEnded: state.showEnded,
     });
@@ -191,6 +200,13 @@ export const createGraphView = ({ root, openStart }) => {
     sortElements();
     draw();
     slide();
+    dropHiddenSelection();
+  };
+
+  const fitAll = () => {
+    if (!state.layout) return;
+    arrange({ columns: 0 });
+    fit();
   };
 
   const showNotices = () => {
@@ -215,7 +231,7 @@ export const createGraphView = ({ root, openStart }) => {
     if (!state.teams || !stage.clientWidth) return;
     state.isBehind = false;
     if (!needsFit()) return arrange();
-    arrange(true);
+    arrange({ isInstant: true, columns: 0 });
     if (!state.layout.cards.length) return;
     state.fitted = { width: stage.clientWidth, isPhone: isPhone() };
     fit(0);
@@ -249,16 +265,9 @@ export const createGraphView = ({ root, openStart }) => {
     showSelected();
   };
 
-  const dropHiddenSelection = () => {
-    if (!state.selected || items.has(state.selected.id)) return;
-    state.selected = null;
-    mark();
-  };
-
   const toggleStack = ({ team }) => {
     if (!openStacks.delete(team.id)) openStacks.add(team.id);
     arrange();
-    dropHiddenSelection();
   };
 
   const goTo = (run) => {
@@ -313,7 +322,7 @@ export const createGraphView = ({ root, openStart }) => {
     k: () => step(-1),
     ArrowUp: () => step(-1),
     "/": () => find.focus(),
-    0: () => fit(),
+    0: fitAll,
     "+": () => zoom(ZOOM_STEP),
     "=": () => zoom(ZOOM_STEP),
     "-": () => zoom(1 / ZOOM_STEP),
@@ -341,6 +350,7 @@ export const createGraphView = ({ root, openStart }) => {
   stage.addEventListener("pointerdown", hideHover);
 
   cards.addEventListener("focusin", ({ target }) => {
+    if (isSorting) return;
     const { card } = items.get(target.dataset.card);
     if (target.matches(":focus-visible")) camera.fly(reveal(camera.position(), card, area()));
   });
@@ -353,15 +363,13 @@ export const createGraphView = ({ root, openStart }) => {
   part("ended").addEventListener("click", () => {
     state.showEnded = !state.showEnded;
     part("ended").setAttribute("aria-pressed", String(state.showEnded));
-    if (!state.layout) return;
-    arrange();
-    dropHiddenSelection();
+    if (state.layout) arrange();
   });
   part("need").addEventListener("click", goToWaiting);
   part("start").addEventListener("click", openStart);
   part("in").addEventListener("click", () => zoom(ZOOM_STEP));
   part("out").addEventListener("click", () => zoom(1 / ZOOM_STEP));
-  part("fit").addEventListener("click", () => fit());
+  part("fit").addEventListener("click", fitAll);
   window.addEventListener("resize", update);
   setInterval(() => {
     if (state.layout && stage.clientWidth && state.lostAt === null) draw();
