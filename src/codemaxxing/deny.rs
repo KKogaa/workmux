@@ -525,7 +525,27 @@ mod tests {
             "cat .env.local",
             "cat .envrc",
             "cat .env/.env.example",
+            "cat .env/foo/.env.example",
             "git show HEAD:.env:.env.example",
+            "/tmp/.env/fleet-worker send w 'check .env'",
+            "bash <<'EOF'; echo ok\ncat .env\nEOF",
+            "cat <<'EOF' | sh; echo ok\ncat .env\nEOF",
+            "cat > x.sh <<'EOF'; echo ok\ncat .env\nEOF",
+            "cat > x.md <<'EOF'; echo ok; sh x.md\ncat .env\nEOF",
+            r#"echo 'cat .env' > x.md; echo "$(sh x.md)""#,
+            r#"git commit -m 'cat .env' && echo "$(sh -c "$(git log -1 --format=%B)")""#,
+            r#"echo "$(echo 'cat .env' > x.md)" "$(sh x.md)""#,
+            "x=v; printf -$x y .env; cat $y",
+            "printf -$(echo v) y .env; cat $y",
+            "printf -${x} y .env; cat $y",
+            "x=-v; printf ''$x y .env; cat $y",
+            r#"printf ""$x y .env; cat $y"#,
+            r#"printf ""$(echo -v) y .env; cat $y"#,
+            r#"printf """$x" y .env; cat $y"#,
+            "x=--pre=sh; echo 'cat .env' > x.md; rg $x cat x.md",
+            "x=--files0-from=x.md; printf '.env' > x.md; wc $x",
+            "x=-Osh; echo 'cat .env' > x.md; git grep $x cat x.md",
+            "x=--pathspec-from-file=x.md; echo '.env' > x.md; git add $x",
         ];
         for command in refused_bash {
             assert_eq!(
@@ -540,6 +560,10 @@ mod tests {
         );
         for (tool, input) in [
             ("Read", json!({ "file_path": "/repo/.env/.env.example" })),
+            (
+                "Read",
+                json!({ "file_path": "/repo/.env/foo/.env.example" }),
+            ),
             ("Read", json!({ "file_path": "/repo/.env.example.local" })),
             ("Glob", json!({ "pattern": ".env.example*" })),
             (

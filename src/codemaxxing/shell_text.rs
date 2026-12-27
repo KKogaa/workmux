@@ -11,7 +11,8 @@ fn is_template_with_seps(path: &str, seps: &[char], mentions: &dyn Fn(&str) -> b
         Some(idx) => (&path[..idx], &path[idx + 1..]),
         None => ("", path),
     };
-    matches!(name, ".env.example" | ".env.sample") && (prefix.is_empty() || !mentions(prefix))
+    matches!(name, ".env.example" | ".env.sample")
+        && (prefix.is_empty() || !prefix.split(seps).any(mentions))
 }
 
 pub(super) fn exposed_words(command: &str, mentions: &dyn Fn(&str) -> bool) -> Option<Vec<String>> {
@@ -78,6 +79,7 @@ struct Pipeline {
 type Script = Vec<Pipeline>;
 
 struct PendingHereDoc {
+    pipeline_idx: usize,
     cmd_idx: usize,
     delim: String,
     expand: bool,
@@ -178,8 +180,9 @@ impl<'a> Parser<'a> {
                 return Some(pipelines);
             }
 
+            let pipeline_idx = pipelines.len();
             let (pipeline, has_newline, closed_subshell) =
-                self.read_pipeline(in_subshell, &mut pending)?;
+                self.read_pipeline(in_subshell, pipeline_idx, &mut pending)?;
             if pipeline
                 .commands
                 .iter()
@@ -203,6 +206,7 @@ impl<'a> Parser<'a> {
     fn read_pipeline(
         &mut self,
         in_subshell: bool,
+        pipeline_idx: usize,
         pending: &mut Vec<PendingHereDoc>,
     ) -> Option<(Pipeline, bool, bool)> {
         let start = self.pos;
@@ -212,7 +216,7 @@ impl<'a> Parser<'a> {
 
         for _ in 0..=self.src.len() {
             let cmd_idx = commands.len();
-            let (cmd, sep) = self.read_command(in_subshell, cmd_idx, pending)?;
+            let (cmd, sep) = self.read_command(in_subshell, pipeline_idx, cmd_idx, pending)?;
             if !cmd.words.is_empty() || !cmd.redirects.is_empty() {
                 commands.push(cmd);
             } else if matches!(sep, PipeSep::Pipe) {
@@ -257,6 +261,7 @@ impl<'a> Parser<'a> {
     fn read_command(
         &mut self,
         in_subshell: bool,
+        pipeline_idx: usize,
         cmd_idx: usize,
         pending: &mut Vec<PendingHereDoc>,
     ) -> Option<(Command, PipeSep)> {
@@ -280,6 +285,7 @@ impl<'a> Parser<'a> {
                     if kind == RedirectKind::HereDoc {
                         let (delim, expand) = heredoc_delimiter(&target)?;
                         pending.push(PendingHereDoc {
+                            pipeline_idx,
                             cmd_idx,
                             delim,
                             expand,
@@ -450,13 +456,13 @@ impl<'a> Parser<'a> {
             if matches!(ch, '~' | '=') && !started {
                 exact = false;
             }
-            let first = !started;
+            let at_value_start = value.is_empty();
             started = true;
             match ch {
                 '\'' => self.read_single_quoted(&mut value)?,
                 '"' => {
                     let (has_exp, start_exp) =
-                        self.read_double_quoted(&mut value, &mut substitutions, first)?;
+                        self.read_double_quoted(&mut value, &mut substitutions)?;
                     if has_exp {
                         exact = false;
                     }
@@ -474,7 +480,7 @@ impl<'a> Parser<'a> {
                 '$' => {
                     self.read_dollar(&mut value, &mut substitutions)?;
                     exact = false;
-                    if first {
+                    if at_value_start {
                         starts_with_expansion = true;
                     }
                 }
@@ -520,42 +526,46 @@ impl<'a> Parser<'a> {
         &mut self,
         value: &mut String,
         substitutions: &mut Vec<Script>,
-        at_word_start: bool,
     ) -> Option<(bool, bool)> {
         self.bump();
         let mut has_exp = false;
         let mut start_exp = false;
-        let mut first = at_word_start;
 
         for _ in 0..=self.src.len() {
             let ch = self.bump()?;
             match ch {
                 '"' => return Some((has_exp, start_exp)),
                 '`' => return None,
-                '\\' => {
-                    let next = self.bump()?;
-                    match next {
-                        '\n' => return None,
-                        '$' | '`' | '"' | '\\' => value.push(next),
-                        other => {
-                            value.push('\\');
-                            value.push(other);
-                        }
-                    }
-                }
+                '\\' => self.read_double_quoted_escape(value)?,
                 '$' => {
+                    let at_value_start = value.is_empty();
                     self.pos -= 1;
                     self.read_dollar(value, substitutions)?;
                     has_exp = true;
-                    if first {
+                    if at_value_start {
                         start_exp = true;
                     }
                 }
                 other => value.push(other),
             }
-            first = false;
         }
         None
+    }
+
+    fn read_double_quoted_escape(&mut self, value: &mut String) -> Option<()> {
+        let next = self.bump()?;
+        match next {
+            '\n' => None,
+            '$' | '`' | '"' | '\\' => {
+                value.push(next);
+                Some(())
+            }
+            other => {
+                value.push('\\');
+                value.push(other);
+                Some(())
+            }
+        }
     }
 
     fn read_dollar(&mut self, value: &mut String, substitutions: &mut Vec<Script>) -> Option<()> {
@@ -620,11 +630,11 @@ impl<'a> Parser<'a> {
         pending: &mut Vec<PendingHereDoc>,
     ) -> Option<()> {
         let docs = std::mem::take(pending);
-        let pipeline = pipelines.last_mut()?;
         for doc in docs {
             let word = self.read_heredoc_body(&doc.delim, doc.expand)?;
-            let idx = doc.cmd_idx.min(pipeline.commands.len().saturating_sub(1));
-            pipeline.commands[idx].heredocs.push(word);
+            let pipeline = pipelines.get_mut(doc.pipeline_idx)?;
+            let cmd = pipeline.commands.get_mut(doc.cmd_idx)?;
+            cmd.heredocs.push(word);
         }
         Some(())
     }
@@ -779,7 +789,8 @@ impl<'a> Analyzer<'a> {
             if has_redirect_substitution(cmd) || has_refused_command_name(cmd) {
                 return None;
             }
-            match self.check_command(cmd, stage > 0) {
+            let prior_saved = self.saved_text || combined.sub_saved_text;
+            match self.check_command(cmd, stage > 0, prior_saved) {
                 Some(outcome) => combined.merge(outcome),
                 None => {
                     all_known = false;
@@ -820,7 +831,12 @@ impl<'a> Analyzer<'a> {
         self.exposed.extend(heredocs);
     }
 
-    fn check_command(&self, cmd: &Command, piped_in: bool) -> Option<CommandOutcome> {
+    fn check_command(
+        &self,
+        cmd: &Command,
+        piped_in: bool,
+        prior_saved: bool,
+    ) -> Option<CommandOutcome> {
         let first = cmd.words.first()?;
         if !first.is_literal() {
             return None;
@@ -835,41 +851,41 @@ impl<'a> Analyzer<'a> {
             });
 
         let mut outcome = match name {
-            "echo" => self.check_echo(cmd)?,
-            "printf" => self.check_printf(cmd)?,
+            "echo" => self.check_echo(cmd, prior_saved)?,
+            "printf" => self.check_printf(cmd, prior_saved)?,
             "cat" | "head" | "tail" | "cut" | "grep" | "ls" | "test" | "[" | "true" | "pwd"
             | "mkdir" | "cd" | "tr" | "diff" => self.check_plain_command(cmd)?,
             "rg" => self.check_rg(cmd)?,
             "wc" => self.check_wc(cmd)?,
             "sed" => self.check_sed(cmd)?,
-            "git" => self.check_git(cmd, reads_stdin)?,
-            "gh" => self.check_gh(cmd)?,
+            "git" => self.check_git(cmd, reads_stdin, prior_saved)?,
+            "gh" => self.check_gh(cmd, prior_saved)?,
             "jq" => self.check_jq(cmd)?,
-            "workmux" | "fleet-worker" => self.check_send(cmd)?,
-            _ if is_fleet_worker_path(name, self.mentions) => self.check_send(cmd)?,
+            "workmux" | "fleet-worker" => self.check_send(cmd, prior_saved)?,
+            _ if is_fleet_worker_path(name, self.mentions) => self.check_send(cmd, prior_saved)?,
             _ => return None,
         };
 
-        self.check_redirects(cmd, &mut outcome)?;
-        self.check_heredocs(cmd, &mut outcome)?;
+        self.check_redirects(cmd, prior_saved, &mut outcome)?;
+        self.check_heredocs(cmd, prior_saved, &mut outcome)?;
         Some(outcome)
     }
 
-    fn check_echo(&self, cmd: &Command) -> Option<CommandOutcome> {
+    fn check_echo(&self, cmd: &Command, prior_saved: bool) -> Option<CommandOutcome> {
         let mut outcome = CommandOutcome::default();
         for word in &cmd.words[1..] {
-            self.check_text_word(word, false, &mut outcome)?;
+            self.check_text_word(word, false, prior_saved, &mut outcome)?;
         }
         Some(outcome)
     }
 
-    fn check_printf(&self, cmd: &Command) -> Option<CommandOutcome> {
+    fn check_printf(&self, cmd: &Command, prior_saved: bool) -> Option<CommandOutcome> {
         if let Some(arg) = cmd.words.get(1)
-            && (arg.starts_with_expansion || arg.value.starts_with("-v"))
+            && (is_dynamic_option(arg) || arg.value.starts_with("-v"))
         {
             return None;
         }
-        self.check_echo(cmd)
+        self.check_echo(cmd, prior_saved)
     }
 
     fn check_plain_command(&self, cmd: &Command) -> Option<CommandOutcome> {
@@ -883,7 +899,10 @@ impl<'a> Analyzer<'a> {
     fn check_rg(&self, cmd: &Command) -> Option<CommandOutcome> {
         let mut outcome = CommandOutcome::default();
         for word in &cmd.words[1..] {
-            if word.value.starts_with("--pre") || word.value.starts_with("--hostname-bin") {
+            if is_dynamic_option(word)
+                || word.value.starts_with("--pre")
+                || word.value.starts_with("--hostname-bin")
+            {
                 return None;
             }
             self.check_non_text_word(word, &mut outcome)?;
@@ -894,7 +913,7 @@ impl<'a> Analyzer<'a> {
     fn check_wc(&self, cmd: &Command) -> Option<CommandOutcome> {
         let mut outcome = CommandOutcome::default();
         for word in &cmd.words[1..] {
-            if word.value.starts_with("--") && word.value != "--" {
+            if is_dynamic_option(word) || (word.value.starts_with("--") && word.value != "--") {
                 return None;
             }
             self.check_non_text_word(word, &mut outcome)?;
@@ -936,7 +955,12 @@ impl<'a> Analyzer<'a> {
         saw_script.then_some(outcome)
     }
 
-    fn check_git(&self, cmd: &Command, reads_stdin: bool) -> Option<CommandOutcome> {
+    fn check_git(
+        &self,
+        cmd: &Command,
+        reads_stdin: bool,
+        prior_saved: bool,
+    ) -> Option<CommandOutcome> {
         let mut idx = 1;
         let mut outcome = CommandOutcome::default();
 
@@ -965,6 +989,7 @@ impl<'a> Analyzer<'a> {
         self.check_git_args(
             &cmd.words[idx + 1..],
             is_commit,
+            prior_saved,
             &mut has_stdin_file,
             &mut outcome,
         )?;
@@ -978,6 +1003,7 @@ impl<'a> Analyzer<'a> {
         &self,
         args: &[Word],
         is_commit: bool,
+        prior_saved: bool,
         has_stdin_file: &mut bool,
         outcome: &mut CommandOutcome,
     ) -> Option<()> {
@@ -988,7 +1014,7 @@ impl<'a> Analyzer<'a> {
         for word in args {
             if expect_message {
                 expect_message = false;
-                self.check_text_word(word, false, outcome)?;
+                self.check_text_word(word, false, prior_saved, outcome)?;
                 continue;
             }
             if expect_file {
@@ -1003,9 +1029,7 @@ impl<'a> Analyzer<'a> {
                 after_dd = true;
                 continue;
             }
-            if is_commit
-                && (word.starts_with_expansion || (word.value.starts_with('-') && !word.exact))
-            {
+            if is_dynamic_option(word) {
                 return None;
             }
             if !after_dd && is_forbidden_git_option(&word.value) {
@@ -1016,7 +1040,7 @@ impl<'a> Analyzer<'a> {
                 continue;
             }
             if !after_dd && is_commit && word.value.starts_with("--message=") {
-                self.check_text_word(word, false, outcome)?;
+                self.check_text_word(word, false, prior_saved, outcome)?;
                 continue;
             }
             if !after_dd && is_commit && word.value == "--file" {
@@ -1034,7 +1058,9 @@ impl<'a> Analyzer<'a> {
             {
                 match classify_git_short_flag(&word.value, is_commit)? {
                     GitShortFlag::ExpectMessage => expect_message = true,
-                    GitShortFlag::InlineMessage => self.check_text_word(word, false, outcome)?,
+                    GitShortFlag::InlineMessage => {
+                        self.check_text_word(word, false, prior_saved, outcome)?
+                    }
                     GitShortFlag::ExpectFile => expect_file = true,
                     GitShortFlag::InlineFile(is_dash) => {
                         if is_dash {
@@ -1051,7 +1077,7 @@ impl<'a> Analyzer<'a> {
         Some(())
     }
 
-    fn check_gh(&self, cmd: &Command) -> Option<CommandOutcome> {
+    fn check_gh(&self, cmd: &Command, prior_saved: bool) -> Option<CommandOutcome> {
         let sub = cmd.words.get(1)?;
         if !sub.is_literal()
             || !matches!(sub.value.as_str(), "pr" | "issue" | "api" | "run" | "repo")
@@ -1068,7 +1094,7 @@ impl<'a> Analyzer<'a> {
 
         for word in &cmd.words[2..] {
             if let Some(kind) = pending.take() {
-                self.check_text_word(word, kind == GhTextKind::Jq, &mut outcome)?;
+                self.check_text_word(word, kind == GhTextKind::Jq, prior_saved, &mut outcome)?;
                 continue;
             }
             if !after_dd && word.value == "--" {
@@ -1077,7 +1103,7 @@ impl<'a> Analyzer<'a> {
             }
             if !after_dd && let Some((kind, inline)) = match_gh_text_flag(sub_name, &word.value) {
                 if inline {
-                    self.check_text_word(word, kind == GhTextKind::Jq, &mut outcome)?;
+                    self.check_text_word(word, kind == GhTextKind::Jq, prior_saved, &mut outcome)?;
                 } else {
                     pending = Some(kind);
                 }
@@ -1101,36 +1127,16 @@ impl<'a> Analyzer<'a> {
                 continue;
             }
             if !saw_filter {
-                if !after_dd && word.value == "--" {
-                    after_dd = true;
-                    continue;
-                }
-                if !after_dd && word.value.starts_with('-') && word.value.len() > 1 {
-                    if !word.exact || !word.substitutions.is_empty() {
-                        return None;
-                    }
-                    if matches!(word.value.as_str(), "--arg" | "--argjson") {
-                        skip_arg_pair = 2;
-                        continue;
-                    }
-                    if is_jq_flag_without_arg(&word.value) {
-                        continue;
-                    }
-                    return None;
-                }
-                if !word.exact || !word.substitutions.is_empty() {
-                    return None;
-                }
-                if word.value.contains("import") || word.value.contains("include") {
-                    return None;
-                }
-                saw_filter = true;
-                if (self.mentions)(&word.value) || (self.mentions)(&word.raw) {
-                    outcome.excused_jq = true;
-                }
+                self.parse_jq_pre_filter_word(
+                    word,
+                    &mut after_dd,
+                    &mut skip_arg_pair,
+                    &mut saw_filter,
+                    &mut outcome,
+                )?;
                 continue;
             }
-            if word.starts_with_expansion
+            if is_dynamic_option(word)
                 || word.value.starts_with("--from-file")
                 || is_jq_short_f_cluster(&word.value)
             {
@@ -1141,7 +1147,42 @@ impl<'a> Analyzer<'a> {
         saw_filter.then_some(outcome)
     }
 
-    fn check_send(&self, cmd: &Command) -> Option<CommandOutcome> {
+    fn parse_jq_pre_filter_word(
+        &self,
+        word: &Word,
+        after_dd: &mut bool,
+        skip_arg_pair: &mut usize,
+        saw_filter: &mut bool,
+        outcome: &mut CommandOutcome,
+    ) -> Option<()> {
+        if !*after_dd && word.value == "--" {
+            *after_dd = true;
+            return Some(());
+        }
+        if !*after_dd && word.value.starts_with('-') && word.value.len() > 1 {
+            if !word.exact || !word.substitutions.is_empty() {
+                return None;
+            }
+            if matches!(word.value.as_str(), "--arg" | "--argjson") {
+                *skip_arg_pair = 2;
+                return Some(());
+            }
+            return is_jq_flag_without_arg(&word.value).then_some(());
+        }
+        if !word.exact || !word.substitutions.is_empty() {
+            return None;
+        }
+        if word.value.contains("import") || word.value.contains("include") {
+            return None;
+        }
+        *saw_filter = true;
+        if (self.mentions)(&word.value) || (self.mentions)(&word.raw) {
+            outcome.excused_jq = true;
+        }
+        Some(())
+    }
+
+    fn check_send(&self, cmd: &Command, prior_saved: bool) -> Option<CommandOutcome> {
         let action = cmd.words.get(1)?;
         let target = cmd.words.get(2)?;
         let message = cmd.words.get(3)?;
@@ -1156,7 +1197,7 @@ impl<'a> Analyzer<'a> {
             ..CommandOutcome::default()
         };
         self.check_non_text_word(target, &mut outcome)?;
-        self.check_text_word(message, false, &mut outcome)?;
+        self.check_text_word(message, false, prior_saved, &mut outcome)?;
         for extra in &cmd.words[4..] {
             self.check_non_text_word(extra, &mut outcome)?;
         }
@@ -1167,6 +1208,7 @@ impl<'a> Analyzer<'a> {
         &self,
         word: &Word,
         is_jq: bool,
+        prior_saved: bool,
         outcome: &mut CommandOutcome,
     ) -> Option<()> {
         let excused_here = (self.mentions)(&word.raw) || (self.mentions)(&word.value);
@@ -1177,7 +1219,7 @@ impl<'a> Analyzer<'a> {
                 outcome.excused_non_jq = true;
             }
         }
-        self.check_substitutions(&word.substitutions, outcome)
+        self.check_substitutions(&word.substitutions, prior_saved, outcome)
     }
 
     fn check_non_text_word(&self, word: &Word, outcome: &mut CommandOutcome) -> Option<()> {
@@ -1192,12 +1234,17 @@ impl<'a> Analyzer<'a> {
         Some(())
     }
 
-    fn check_substitutions(&self, scripts: &[Script], outcome: &mut CommandOutcome) -> Option<()> {
+    fn check_substitutions(
+        &self,
+        scripts: &[Script],
+        prior_saved: bool,
+        outcome: &mut CommandOutcome,
+    ) -> Option<()> {
         for script in scripts {
             let mut sub = Analyzer {
                 mentions: self.mentions,
                 exposed: Vec::new(),
-                saved_text: false,
+                saved_text: prior_saved || outcome.sub_saved_text,
                 excused_non_jq: false,
             };
             sub.check_script(script)?;
@@ -1208,14 +1255,19 @@ impl<'a> Analyzer<'a> {
         Some(())
     }
 
-    fn check_redirects(&self, cmd: &Command, outcome: &mut CommandOutcome) -> Option<()> {
+    fn check_redirects(
+        &self,
+        cmd: &Command,
+        prior_saved: bool,
+        outcome: &mut CommandOutcome,
+    ) -> Option<()> {
         for redirect in &cmd.redirects {
             match redirect.kind {
                 RedirectKind::HereDoc => {
                     self.check_non_text_word(&redirect.target, outcome)?;
                 }
                 RedirectKind::HereString => {
-                    self.check_text_word(&redirect.target, false, outcome)?;
+                    self.check_text_word(&redirect.target, false, prior_saved, outcome)?;
                 }
                 RedirectKind::DupFd => {
                     self.check_non_text_word(&redirect.target, outcome)?;
@@ -1247,12 +1299,21 @@ impl<'a> Analyzer<'a> {
         Some(())
     }
 
-    fn check_heredocs(&self, cmd: &Command, outcome: &mut CommandOutcome) -> Option<()> {
+    fn check_heredocs(
+        &self,
+        cmd: &Command,
+        prior_saved: bool,
+        outcome: &mut CommandOutcome,
+    ) -> Option<()> {
         for doc in &cmd.heredocs {
-            self.check_text_word(doc, false, outcome)?;
+            self.check_text_word(doc, false, prior_saved, outcome)?;
         }
         Some(())
     }
+}
+
+fn is_dynamic_option(word: &Word) -> bool {
+    word.starts_with_expansion || (word.value.starts_with('-') && !word.exact)
 }
 
 fn has_redirect_substitution(cmd: &Command) -> bool {
@@ -1315,7 +1376,7 @@ fn is_allowed_saved_file(word: &Word) -> bool {
 
 fn is_fleet_worker_path(name: &str, mentions: &dyn Fn(&str) -> bool) -> bool {
     name.strip_suffix("/fleet-worker")
-        .is_some_and(|prefix| !prefix.is_empty() && !mentions(prefix))
+        .is_some_and(|prefix| !prefix.is_empty() && !prefix.split('/').any(mentions))
 }
 
 fn is_safe_sed_flags(flag: &str) -> bool {
