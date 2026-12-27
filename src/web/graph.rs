@@ -463,6 +463,7 @@ pub fn graph(inputs: &GraphInputs) -> GraphResponse {
         tree.order_by_start(|agent| runs_index.started_at(&agent.path));
     }
     tree.nest(&links);
+    tree.label_projects();
 
     let mut used_ids = HashSet::new();
     let teams = tree

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { needsYou } from '../src/web/assets/format.js';
-import { clockOffset, findRun, matches, nextWaiting, prText, projectHues, shortName, stateText, toneOf, waitingRuns, withProject } from '../src/web/assets/graph-model.js';
+import { clockOffset, findRun, matches, nextWaiting, prText, projectHues, shortName, stateText, toneOf, waitingRuns } from '../src/web/assets/graph-model.js';
 import { ended, loose, run, team } from './web_graph_fixtures';
 
 const pr = (fields: object = {}) => ({ number: 418, url: null, state: 'open', is_draft: false, checks: null, ...fields });
@@ -55,15 +55,6 @@ test('up to four projects get four hues, and a fifth repeats one', () => {
   expect([...four.values()].sort()).toEqual([1, 2, 3, 4]);
   expect(projectHues(['tidepool', 'ledger', 'atlas', 'harbor'])).toEqual(four);
   expect([1, 2, 3, 4]).toContain(projectHues(['a', 'b', 'c', 'd', 'e']).get('e')!);
-});
-
-test('an orchestrator with no project takes the one its agents share', () => {
-  const lead = { orchestrator: ended('lead', { project: '' }) };
-  const projectOf = (agents: object[], fields: object = lead) => withProject(team('t', agents, fields)).orchestrator?.project;
-  expect(projectOf([run('a'), run('b')])).toBe('atlas');
-  expect(projectOf([run('a'), run('b', { project: 'harbor' })])).toBe('');
-  expect(projectOf([run('a', { project: 'harbor' })], {})).toBe('atlas');
-  expect(projectHues(['']).size).toBe(0);
 });
 
 test('a selected run is found again by id, then by pane', () => {
