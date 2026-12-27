@@ -8,8 +8,12 @@ use serde_json::Value;
 use crate::config::DenyRule;
 use crate::git;
 
+use super::shell_text;
+
 const SHELL_TOOLS: &str = r"^(?:Bash|Monitor|PowerShell)$";
 const READ_TOOLS: &str = r"^(?:Bash|Monitor|PowerShell|Read|Grep|Glob|NotebookRead)$";
+const ENV_FILE_RULE: &str = "read-env-file";
+const ENV_FILE: &str = r#"(?:^|[\s/'"=<>(:@{,`])\.env[\w.*?\[\]-]*(?:$|[\s'";|&)<>},:`])"#;
 pub const FALLBACK_BRANCHES: [&str; 2] = ["main", "master"];
 const GIT_PUSH: &str = r"\bgit(?:\s+-[Cc]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+push\b";
 
@@ -71,11 +75,7 @@ pub fn default_rules(default_branches: &[String]) -> Vec<DenyRule> {
                 r#"{GIT_PUSH}[^;&|\n]*(?:(?:\s|:)["']?(?:refs/heads/)?(?:{branches})(?:$|[\s"';&|)])|\s--all\b)"#
             ),
         ),
-        rule(
-            "read-env-file",
-            READ_TOOLS,
-            r#"(?:^|[\s/'"=<>(:@{,`])\.env[\w.*?\[\]-]*(?:$|[\s'";|&)<>},:`])"#,
-        ),
+        rule(ENV_FILE_RULE, READ_TOOLS, ENV_FILE),
         rule(
             "read-ssh-key",
             READ_TOOLS,
@@ -140,6 +140,29 @@ fn subjects<'a>(tool: &str, input: &'a Value) -> Vec<&'a str> {
         .collect()
 }
 
+fn matches_env_file_subject(tool: &str, subject: &str, re: &Regex) -> bool {
+    if !re.is_match(subject) {
+        return false;
+    }
+    let mentions = |text: &str| re.is_match(text);
+    match tool {
+        "Bash" | "Monitor" => match shell_text::exposed_words(subject, &mentions) {
+            Some(words) => words.iter().any(|word| re.is_match(word)),
+            None => true,
+        },
+        "Read" | "Grep" | "Glob" | "NotebookRead" => {
+            !shell_text::is_env_template_path(subject, &mentions)
+        }
+        _ => true,
+    }
+}
+
+fn is_builtin_env_file_rule(rule: &DenyRule) -> bool {
+    rule.name == ENV_FILE_RULE
+        && rule.tool.as_deref() == Some(READ_TOOLS)
+        && rule.pattern.as_deref() == Some(ENV_FILE)
+}
+
 fn matches(rule: &DenyRule, tool: &str, subjects: &[&str]) -> Result<bool> {
     let compile =
         |pattern: &str| Regex::new(pattern).with_context(|| format!("deny rule '{}'", rule.name));
@@ -152,6 +175,11 @@ fn matches(rule: &DenyRule, tool: &str, subjects: &[&str]) -> Result<bool> {
         return Ok(true);
     };
     let re = compile(pattern)?;
+    if is_builtin_env_file_rule(rule) {
+        return Ok(subjects
+            .iter()
+            .any(|subject| matches_env_file_subject(tool, subject, &re)));
+    }
     Ok(subjects.iter().any(|subject| re.is_match(subject)))
 }
 
@@ -349,5 +377,249 @@ mod tests {
         let log = std::fs::read_to_string(path).unwrap();
         assert_eq!(log.lines().count(), 2);
         assert!(log.contains("workmux deny: gh-secret (tool Bash)"));
+    }
+
+    #[test]
+    fn read_env_file_allows_mentions_in_text_filters_and_templates() {
+        let allowed_bash = [
+            r#"printf '%s' '{"body":"the .env file"}' | gh api repos/o/r/pulls/1/reviews --input - --jq .html_url"#,
+            r#"gh api repos/o/r/pulls/1/reviews --input - --jq .html_url <<< '{"body":"the .env file"}'"#,
+            "cat > review.json <<'EOF'\n{\"body\":\"the .env file\"}\nEOF\ngh api repos/o/r/pulls/1/reviews --input review.json --jq .html_url",
+            r#"gh pr review 1 --comment --body 'see .env file'"#,
+            r#"gh pr comment $n --body 'mentions .env and .env.local'"#,
+            r#"gh pr create --title "fix: ignore .env" --body "handles \`.env\` safely""#,
+            r#"gh issue comment 12 --body 'check .env config'"#,
+            r#"gh issue create --title "docs: .env" --body "explain .env""#,
+            r#"gh api repos/o/r/issues/1/comments -f body='see .env'"#,
+            r#"gh api repos/o/r/issues/1/comments --raw-field body='see .env'"#,
+            r#"git commit -m 'fix: ignore .env files'"#,
+            r#"git commit -am 'fix: ignore .env files'"#,
+            r#"git commit -m 'fix: title' -m 'mentions .env in body'"#,
+            "git commit -m \"$(cat <<'EOF'\nfix: don't read .env (parser fix)\nEOF\n)\"",
+            "git commit -F - <<'EOF'\nfix: mention .env\nEOF",
+            r#"printf '%s\n' 'fix: mention .env' | git commit -F -"#,
+            "cat >> ledger.md <<'EOF'\n- fixed .env false positive\nEOF",
+            r#"printf '%s\n' '- fixed .env false positive' >> ledger.md && tail -2 ledger.md"#,
+            r#"gh api repos/o/r/deployments --jq '.[]|[.id,.environment]|@tsv'; docker ps"#,
+            r#"jq -r '.env' a.json; docker ps"#,
+            r#"/home/user/.aiglobal/bin/fleet-worker send w 'check .env handling'"#,
+            r#"workmux send w 'check .env handling'"#,
+            "cat .env.example",
+            "cat .env.sample",
+            "cat app/.env.example",
+            "rg FOO .env.example",
+            "rg FOO .env.sample",
+            "sed -n '1,40p' .env.example",
+            "sed -n '1,40p' .env.sample",
+            "git show HEAD:.env.example",
+            "git show HEAD:.env.sample",
+            "echo 'FOO=bar' >> .env.example",
+            "echo 'FOO=bar' >> .env.sample",
+        ];
+        for command in allowed_bash {
+            assert_eq!(
+                verdict("Bash", json!({ "command": command })),
+                None,
+                "Bash should allow: {command}"
+            );
+        }
+        assert_eq!(
+            verdict("Monitor", json!({ "command": "cat .env.example" })),
+            None
+        );
+
+        for (tool, input) in [
+            ("Read", json!({ "file_path": "/repo/.env.example" })),
+            ("Read", json!({ "file_path": "/repo/.env.sample" })),
+            ("Grep", json!({ "pattern": "KEY", "path": ".env.example" })),
+            ("Grep", json!({ "pattern": "KEY", "glob": ".env.sample" })),
+            ("Glob", json!({ "pattern": "**/.env.example" })),
+            ("Glob", json!({ "pattern": ".env.sample" })),
+            ("NotebookRead", json!({ "notebook_path": ".env.example" })),
+        ] {
+            assert_eq!(
+                verdict(tool, input.clone()),
+                None,
+                "{tool} should allow: {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_env_file_refuses_direct_hidden_chained_and_unsafe_templates() {
+        let refused_bash = [
+            "cat .env",
+            "source .env",
+            ". .env",
+            "grep K .env",
+            "cat < .env",
+            "cat .env*",
+            r#"cat ".env""#,
+            "(cat .env)",
+            "sh -c 'cat .env'",
+            "eval 'cat .env'",
+            "time cat .env",
+            "X=1 cat .env",
+            "if true; then cat .env; fi",
+            "cat <(cat .env)",
+            r#"echo "$(<.env)""#,
+            "echo x > .env",
+            "jq . .env",
+            "git show HEAD:.env",
+            r#"gh pr comment 1 --body "$(cat .env)""#,
+            "gh pr comment 1 --body `cat .env`",
+            "gh pr comment 1 --body-file .env",
+            "gh api repos/o/r/issues/1/comments -F .env",
+            "gh pr create --template .env",
+            "gh api repos/o/r/pulls/1/reviews --input .env",
+            "gh api repos/o/r/pulls/1/reviews --input - < .env",
+            "gh api repos/o/r/issues/1/comments -F body=@.env",
+            "gh api repos/o/r/contents/.env",
+            r#"gh api repos/o/r/deployments --jq "$(cat .env)""#,
+            "git commit -F .env",
+            "git commit -m x .env",
+            "git commit -m x -- .env",
+            "git -c core.editor='cat .env' commit -m x",
+            "git grep -O'cat .env' foo",
+            "cat <<EOF\n$(cat .env)\nEOF",
+            "cat > out.txt <<EOF\n$(cat .env)\nEOF",
+            "cat > out.txt <<EOF\n`cat .env`\nEOF",
+            "gh pr comment 1 --body-file - <<EOF\n$(cat .env)\nEOF",
+            "bash <<'EOF'\ncat .env\nEOF",
+            "cat <<'EOF' | sh\ncat .env\nEOF",
+            "python3 - <<'EOF'\nopen('.env').read()\nEOF",
+            "git commit -m 'about .env' && cat .env",
+            "gh pr view 1 --jq .environment; cat .env",
+            "echo 'cat .env' | sh",
+            "echo 'cat .env' > x.sh; sh x.sh",
+            "echo 'cat .env' > x.md; sh x.md",
+            "echo .env | xargs cat",
+            "cat $(echo .env)",
+            "x=.env; cat $x",
+            "echo .env; cat $_",
+            "printf -v x .env; cat $x",
+            "x=-v; printf $x y .env; cat $y",
+            "git commit -m 'cat .env' && git log -1 --format=%B | sh",
+            "echo HEAD:.env | git show --stdin",
+            "git show --stdin < .env",
+            "git show --stdin <<< HEAD:.env",
+            "git add --pathspec-from-file=.env",
+            "echo .env | git add --pathsp=-",
+            "wc --files0-from=.env",
+            "rg --pre=cat foo .env",
+            "jq .env -f p.txt",
+            "jq .env -Rf p.txt",
+            "jq -n --rawfile e .env '$e'",
+            "sed 'r .env' a.txt",
+            "cat .env.example .env",
+            "cat .env.example.local",
+            "cat .env.example*",
+            r#"cat ".env.example".local"#,
+            "cat {.env,x}/.env.example",
+            "cat .env.example/../.env",
+            "cp .env.example .env",
+            "cp .env .env.example",
+            "x=.env.example; cat ${x%.example}",
+            "basename .env.example .example | xargs cat",
+            "cat .env.example | sh",
+            "cat .env.local",
+            "cat .envrc",
+            "cat .env/.env.example",
+            "cat .env/foo/.env.example",
+            "git show HEAD:.env:.env.example",
+            "/tmp/.env/fleet-worker send w 'check .env'",
+            "bash <<'EOF'; echo ok\ncat .env\nEOF",
+            "cat <<'EOF' | sh; echo ok\ncat .env\nEOF",
+            "cat > x.sh <<'EOF'; echo ok\ncat .env\nEOF",
+            "cat > x.md <<'EOF'; echo ok; sh x.md\ncat .env\nEOF",
+            r#"echo 'cat .env' > x.md; echo "$(sh x.md)""#,
+            r#"git commit -m 'cat .env' && echo "$(sh -c "$(git log -1 --format=%B)")""#,
+            r#"echo "$(echo 'cat .env' > x.md)" "$(sh x.md)""#,
+            "x=v; printf -$x y .env; cat $y",
+            "printf -$(echo v) y .env; cat $y",
+            "printf -${x} y .env; cat $y",
+            "x=-v; printf ''$x y .env; cat $y",
+            r#"printf ""$x y .env; cat $y"#,
+            r#"printf ""$(echo -v) y .env; cat $y"#,
+            r#"printf """$x" y .env; cat $y"#,
+            "x=--pre=sh; echo 'cat .env' > x.md; rg $x cat x.md",
+            "x=--files0-from=x.md; printf '.env' > x.md; wc $x",
+            "x=-Osh; echo 'cat .env' > x.md; git grep $x cat x.md",
+            "x=--pathspec-from-file=x.md; echo '.env' > x.md; git add $x",
+            r#"echo 'cat .env' > x.md | echo "$(sleep 1; sh x.md)""#,
+            "cat <<'EOF' > x.md | echo \"$(sleep 1; sh x.md)\"\ncat .env\nEOF",
+            r#"git commit -m 'cat .env' | echo "$(sleep 1; sh -c "$(git log -1 --format=%B)")""#,
+            r#"echo "$(sleep 1; sh x.md)" | echo 'cat .env' > x.md"#,
+            r#"echo "$(sleep 1; sh x.md)" "$(echo 'cat .env' > x.md)""#,
+            "echo \"$(sh x.md)\" <<'EOF' > x.md\ncat .env\nEOF",
+        ];
+        for command in refused_bash {
+            assert_eq!(
+                verdict("Bash", json!({ "command": command })).as_deref(),
+                Some("read-env-file"),
+                "Bash should refuse: {command}"
+            );
+        }
+        assert_eq!(
+            verdict("PowerShell", json!({ "command": "echo '.env'" })).as_deref(),
+            Some("read-env-file")
+        );
+        for (tool, input) in [
+            ("Read", json!({ "file_path": "/repo/.env/.env.example" })),
+            (
+                "Read",
+                json!({ "file_path": "/repo/.env/foo/.env.example" }),
+            ),
+            ("Read", json!({ "file_path": "/repo/.env.example.local" })),
+            ("Glob", json!({ "pattern": ".env.example*" })),
+            (
+                "Grep",
+                json!({ "pattern": "K", "path": ".env.example", "glob": ".env" }),
+            ),
+            ("NotebookRead", json!({ "notebook_path": ".env" })),
+        ] {
+            assert_eq!(
+                verdict(tool, input.clone()).as_deref(),
+                Some("read-env-file"),
+                "{tool} should refuse: {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_rules_and_user_overrides_still_match_raw_command() {
+        let mut rules = default_rules(&["main".to_string()]);
+        rules.push(DenyRule {
+            name: "read-env-file".to_string(),
+            tool: Some("^Bash$".to_string()),
+            pattern: Some(r"\.env".to_string()),
+        });
+        assert_eq!(
+            matching_rule(
+                &rules,
+                "Bash",
+                &json!({ "command": "git commit -m 'about .env'" })
+            )
+            .unwrap()
+            .as_deref(),
+            Some("read-env-file")
+        );
+
+        assert_eq!(
+            verdict(
+                "Bash",
+                json!({ "command": "git commit -m 'mentions ~/.ssh/id_ed25519'" })
+            )
+            .as_deref(),
+            Some("read-ssh-key")
+        );
+        assert_eq!(
+            verdict(
+                "Bash",
+                json!({ "command": "git commit -m 'mentions ~/.aws/credentials'" })
+            )
+            .as_deref(),
+            Some("read-cloud-credentials")
+        );
     }
 }
