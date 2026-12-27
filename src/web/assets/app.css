@@ -10,6 +10,10 @@
   --done: #3dd68c;
   --working: #5b9dff;
   --error: #ff6b6b;
+  --project-1: #b79bff;
+  --project-2: #f08bb4;
+  --project-3: #5cc9c0;
+  --project-4: #d6b27c;
 }
 
 * { box-sizing: border-box; }

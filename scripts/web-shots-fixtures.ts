@@ -1,3 +1,5 @@
+import { graphs, type Graph } from './web-shots-graph';
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
@@ -283,6 +285,8 @@ const scenario = (fields: object = {}) => ({
   messages: compactedMessages,
   startOptions,
   foremanError: null as string | null,
+  graph: graphs.teams() as Graph | 'never',
+  isGraphLost: false,
   ...fields,
 });
 
@@ -293,7 +297,7 @@ export const scenarios: Record<string, () => Scenario> = {
   'quota-blocked': () => scenario({ foremen: threeForemen.map((entry) => ({ ...entry, ...(entry.state === 'running' ? asleep : {}), quota: quota({ blocked: true }) })) }),
   'quota-stale-divergent': () =>
     scenario({ foremen: threeForemen.map((entry, index) => ({ ...entry, quota: quota({ used: 30 + index * 15, age: 45 * index }) })) }),
-  empty: () => scenario({ agents: [], foremen: [], rows: [] }),
+  empty: () => scenario({ agents: [], foremen: [], rows: [], graph: graphs.empty() }),
   'many-and-long': () =>
     scenario({
       agents: manyAgents,
@@ -325,6 +329,10 @@ export const scenarios: Record<string, () => Scenario> = {
     }),
   'chat-not-resumed': () => chatScenario({ chat: chatStatus(), messages: [], chatStart: started('The last chat could not be resumed, so this is a new one.') }),
   'foremen-states': () => scenario({ foremen: foremenInEveryState, rows: [] }),
+  'graph-loading': () => scenario({ graph: 'never' }),
+  'graph-history-error': () => scenario({ graph: graphs.historyError() }),
+  'graph-lost': () => scenario({ isGraphLost: true }),
+  'graph-many': () => scenario({ graph: graphs.many() }),
 };
 
 type Shot = {
@@ -336,6 +344,7 @@ type Shot = {
   tap?: string[];
   until?: string;
   isOpen?: boolean;
+  pill?: string;
 };
 
 export const shots: Shot[] = [
@@ -374,4 +383,17 @@ export const shots: Shot[] = [
   { name: 'chat-5-new-chat', scenario: 'chat-running', hash: '#tab=chat', view: 'detail', tap: ['#chat-new'], until: '#chat-confirm[open]' },
   { name: 'chat-6-refused', scenario: 'chat-refused', hash: '#tab=chat', view: 'detail', fill: ['#prompt', 'Merge shop #41'], tap: ['#send'], until: '#action-error:not(:empty)' },
   { name: 'chat-8-not-resumed', scenario: 'chat-not-resumed', hash: '#tab=chat', view: 'detail', tap: ['#chat-new', '#chat-confirm button[value="start"]'], until: '#chat-notice:not([hidden])' },
+  { name: 'graph-0-loading', scenario: 'graph-loading', hash: '#tab=graph', until: '#graph-loading' },
+  { name: 'graph-1-opening', scenario: 'default', hash: '#tab=graph', until: '.node' },
+  { name: 'graph-2-fit', scenario: 'default', hash: '#tab=graph', until: '.node', tap: ['#graph-loading[hidden] ~ #graph-zoom #graph-fit'] },
+  { name: 'graph-3-selected', scenario: 'default', hash: '#tab=graph', until: '.node', tap: ['[data-card="feat-18-coupon-icons"]'] },
+  { name: 'graph-4-stack-open', scenario: 'default', hash: '#tab=graph', until: '.node', tap: ['[data-card="stack:orchestrator-coupons"]'] },
+  { name: 'graph-5-need-you', scenario: 'default', hash: '#tab=graph', until: '.selected', tap: ['#graph-need:not([hidden])'] },
+  { name: 'graph-6-filter', scenario: 'default', hash: '#tab=graph', until: '.dim', fill: ['#graph-find', 'blog'] },
+  { name: 'graph-7-no-match', scenario: 'default', hash: '#tab=graph', until: '#graph-no-match', fill: ['#graph-find', 'nothing'] },
+  { name: 'graph-8-ended-off', scenario: 'default', hash: '#tab=graph', until: '[aria-pressed="false"]', tap: ['#graph-ended'] },
+  { name: 'graph-9-empty', scenario: 'empty', hash: '#tab=graph', until: '#graph-empty' },
+  { name: 'graph-10-history-error', scenario: 'graph-history-error', hash: '#tab=graph', until: '#graph-history' },
+  { name: 'graph-11-lost', scenario: 'graph-lost', hash: '#tab=graph', until: '#graph-offline', tap: ['.node', '#tab-agents', '#tab-graph'], pill: 'offline' },
+  { name: 'graph-12-many', scenario: 'graph-many', hash: '#tab=graph', until: '.node', tap: ['#graph-loading[hidden] ~ #graph-zoom #graph-fit'] },
 ];

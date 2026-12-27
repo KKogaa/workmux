@@ -27,6 +27,22 @@ box. It is refused and stays in the panel's text field until that box is empty.
 The panel reads the box from the screen, so a harness whose input box it cannot
 read refuses messages from the phone.
 
+## Graph tab
+
+The **Graph** tab (`#tab=graph`) draws every orchestrator with the agents it spawned, in spawn order,
+with a curve to each. Drag to move; use the wheel, a pinch or the buttons at the bottom right to zoom;
+the last button fits everything again. A live update never moves the view.
+
+- **Filter** fades every card that does not match a name, role, project, task, PR number or status.
+- **Ended** shows or hides what has ended. The ended agents of one orchestrator are one stack; select it
+  to open it.
+- **N need you** goes to the agent that has waited longest, then to the next one.
+- Keys: `n` next that needs you, `j` `k` or arrows next and previous, `/` filter, `0` fit, `+` `-` zoom,
+  `Esc` clear the selection.
+
+The bar along the bottom of a card is the part of its orchestrator's life when the agent ran. workmux does
+not record when an orchestrator you started yourself began, so its life starts with its first agent.
+
 ## Graph API
 
 `GET /api/graph` returns the orchestrators and agents (running and ended) with

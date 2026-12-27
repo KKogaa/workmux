@@ -1,14 +1,19 @@
 import { describe, expect, test } from 'bun:test';
-import { paneFromHash, relativeTime, statusLabel, tabFromHash } from '../src/web/assets/format.js';
+import { needsYou, paneFromHash, relativeTime, statusLabel, TABS, tabFromHash } from '../src/web/assets/format.js';
 
 const NOW = Date.parse('2026-01-02T12:00:00Z');
 
 describe('hash routes', () => {
   test('reads a known tab and ignores the rest', () => {
     expect(tabFromHash('#tab=quota')).toBe('quota');
+    expect(tabFromHash('#tab=graph')).toBe('graph');
     expect(tabFromHash('#tab=nope')).toBeNull();
     expect(tabFromHash('')).toBeNull();
     expect(tabFromHash('#agent=%2542')).toBeNull();
+  });
+
+  test('the graph comes right after the agents', () => {
+    expect(TABS.slice(0, 2)).toEqual(['agents', 'graph']);
   });
 
   test('reads the pane of an agent link', () => {
@@ -27,6 +32,15 @@ describe('relative time', () => {
   ])('%s reads as %s', (iso, words) => {
     expect(relativeTime(iso, NOW)).toBe(words);
   });
+});
+
+test.each([
+  ['waiting', false, true],
+  ['check', false, true],
+  ['working', false, false],
+  ['waiting', true, false],
+])('%s with stale %s needs you: %s', (status, stale, isNeeded) => {
+  expect(needsYou({ status, stale })).toBe(isNeeded);
 });
 
 test('an agent label names its kind only when the runtime is unknown', () => {

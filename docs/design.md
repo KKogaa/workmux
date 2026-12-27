@@ -3,8 +3,8 @@
 What each screen is for and what matters most on it. How they look (colors, components, keys and
 states) is in [design-system.md](design-system.md).
 
-Everything here is in the code today, except [Graph on the web](#graph-on-the-web-221), which is designed
-and not built yet.
+Everything here is in the code today, except two parts of [Graph on the web](#graph-on-the-web-221) that
+are designed and not built yet: its [details](#details) (#229) and the terminal key that opens it (#230).
 
 ## Terminal dashboard
 
@@ -24,12 +24,13 @@ command. The diff opens over the whole screen from Agents.
 
 ## Web panel
 
-For answering one agent from a phone. Four tabs, with a fifth, Graph, designed and not built yet; an
-agent opens from Agents or from Foremen.
+For answering one agent from a phone. Five tabs; an agent opens from Agents or from Foremen. On every tab,
+a count on Agents says how many agents need you.
 
 | Screen | What it shows | What matters most |
 |---|---|---|
 | Agents | Cards in groups: Needs you, Working, Done, Stale | The agents that need you come first, one tap away |
+| Graph | Every orchestrator with the agents it spawned, as a map | Who needs you, what each agent is doing, and who spawned what and when |
 | Foremen | A card per repository: state, why it waits, its items with their PR, and Pause, Resume, Stop or Start | Whether each foreman is moving, and if not, why |
 | Quota | Used, cap and reset time of each harness | Whether quota blocks new work, and until when |
 | Agent detail | Status, the question if there is one, the conversation or terminal output, keys and a text field | Reading the question and answering the right agent |
@@ -96,14 +97,15 @@ key opens that link and starts the panel if it is off. `W` keeps its meaning.
 | Details | At the right; the view moves to fit the selected team | A sheet from the bottom; the card moves into the space above it |
 
 Order shows in three ways: the place in the column, the spawn number, and the lifeline, which says when
-in the orchestrator's life the agent ran. Ended agents are folded into one stack per orchestrator, below
+in the orchestrator's life the agent ran. When the orchestrator's own start is not recorded, its life
+starts with its first agent; without an orchestrator there is no number and no lifeline. Ended agents are folded into one stack per orchestrator, below
 which the running ones follow.
 
 ### What each thing does
 
 | Action | Result |
 |---|---|
-| Drag, wheel, pinch, double click, the zoom control | Moves or zooms, from 25% to 220%, at the pointer. Fit shows everything again |
+| Drag, wheel, pinch, double click, the zoom control | Moves or zooms, from 25% to 220%, at the pointer. Fit shows everything again, and picks the number of columns again. A live update keeps it |
 | Select a card | Opens its details. Selecting the background or `Esc` closes them |
 | `4 need you` | Goes to the agent that has waited longest, then to the next one |
 | Filter | Matches name, role, project, task, PR number and status. The rest fades and stays in place |
@@ -127,7 +129,8 @@ end. An orchestrator also lists its agents in spawn order. An agent that ended h
 | No agents | `No agents yet`, and under it `Agents appear here when an orchestrator starts them.` with a "New orchestrator" button |
 | Filter with no match | Everything fades, and `No match` shows under the toolbar |
 | Run history cannot be read | A notice (`.reason`) under the toolbar: `Cannot read the run history. Showing running agents only.` and the reason. Running agents are drawn; those whose spawner is not known go under `Spawner unknown`, with no number or lifeline |
-| Connection lost | The red pill and the panel's offline notice. The last graph stays, still can be moved and selected, times and beads stop, and actions are disabled |
+| Connection lost | The red pill and an offline notice under the toolbar. The last graph stays, still can be moved and selected, times and beads stop, and actions are disabled |
+| Agent is stale | The dashed circle and `stale 5m` in `--muted`, and no beads |
 | An action failed | The reason in `--error` under the control in the details |
 | Agent ended while selected | The details stay open and change to ended |
 

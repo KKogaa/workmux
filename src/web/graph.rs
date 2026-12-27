@@ -561,10 +561,7 @@ fn build_orchestrator_run(
     used_ids.insert(id.to_string());
     let agent = root.agent.as_ref();
     let card = agent.and_then(|a| inputs.cards.get(&a.pane_id));
-    let (name, project) = match card {
-        Some(card) => (card.worktree.clone(), card.project.clone()),
-        None => (root.name.clone(), root.project.clone()),
-    };
+    let project = card.map_or_else(|| root.project.clone(), |card| card.project.clone());
     let (meta_role, model, effort) = agent
         .and_then(|a| inputs.meta.get(&a.pane_id))
         .cloned()
@@ -603,7 +600,7 @@ fn build_orchestrator_run(
     Run {
         id: id.to_string(),
         pane_id: agent.map(|a| a.pane_id.clone()),
-        name,
+        name: root.name.clone(),
         project,
         branch,
         role: meta_role.or_else(|| Some(ORCHESTRATOR_ROLE.to_string())),
@@ -1177,6 +1174,34 @@ mod tests {
             reply.teams[0].orchestrator.as_ref().unwrap().started_at,
             None
         );
+    }
+
+    #[test]
+    fn orchestrators_in_one_worktree_keep_their_own_names() {
+        let reply = graph(&inputs_with(
+            100,
+            vec![
+                agent("%1", "orchestrator-notes", "/repo", Some("working")),
+                agent("%2", "orchestrator-search", "/repo", Some("working")),
+            ],
+            vec![
+                card_for("%1", "app", "main", false),
+                card_for("%2", "app", "main", false),
+            ],
+            vec![
+                window("@1", "orchestrator-notes", &["%1"], true),
+                window("@2", "orchestrator-search", &["%2"], true),
+            ],
+            Vec::new(),
+        ));
+
+        let names: Vec<_> = reply
+            .teams
+            .iter()
+            .filter_map(|team| team.orchestrator.as_ref())
+            .map(|run| run.name.as_str())
+            .collect();
+        assert_eq!(names, ["orchestrator-notes", "orchestrator-search"]);
     }
 
     #[test]

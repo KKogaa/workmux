@@ -28,11 +28,11 @@ const SIZES = [
 
 const OPEN_FOLDS = "document.querySelectorAll('details').forEach((fold) => { fold.open = true; })";
 
-const audit = (view: string, width: number) => `(() => {
-  const shown = [...document.querySelectorAll('button')].filter((button) => button.checkVisibility());
+const audit = (view: string, width: number, pill: string) => `(() => {
+  const shown = [...document.querySelectorAll('button')].filter((button) => button.checkVisibility() && !button.closest('#graph-world'));
   const main = document.querySelector('main');
   return {
-    ready: document.getElementById('pill').textContent === 'live' && !document.getElementById('${view}').hidden,
+    ready: document.getElementById('pill').textContent === '${pill}' && !document.getElementById('${view}').hidden,
     overflow: Math.max(document.documentElement.scrollWidth - ${width}, main.scrollWidth - main.clientWidth),
     height: main.scrollHeight,
     small: shown.filter((button) => button.getBoundingClientRect().height < 44).map((button) => button.textContent),
@@ -41,6 +41,7 @@ const audit = (view: string, width: number) => `(() => {
 
 const api = (scenario: Scenario, path: string) => {
   if (path === '/api/start-options') return scenario.startOptions;
+  if (path === '/api/graph') return scenario.graph;
   if (path === '/api/chat') return scenario.chat;
   if (path === '/api/agents') return { generated_at: 0, agents: scenario.agents };
   if (path === '/api/foreman') return { foremen: scenario.foremen, rows: scenario.rows, warnings: [], timeout_ms: 5000 };
@@ -52,8 +53,9 @@ const api = (scenario: Scenario, path: string) => {
 const reply = (answer: NonNullable<Scenario['sendReply']>) =>
   answer === 'never' ? new Promise<Response>(() => {}) : Response.json(answer.body, { status: answer.status });
 
-const serve = (scenario: Scenario) =>
-  Bun.serve({
+const serve = (scenario: Scenario) => {
+  let graphReads = 0;
+  return Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
     idleTimeout: 0,
@@ -67,12 +69,18 @@ const serve = (scenario: Scenario) =>
       if (pathname === '/api/foreman' && scenario.foremanError) return Response.json({ error: scenario.foremanError }, { status: 500 });
       if (pathname === '/api/chat/start') return reply(scenario.chatStart);
       if (pathname.endsWith('/send') && scenario.sendReply) return reply(scenario.sendReply);
+      if (pathname === '/api/graph') {
+        graphReads += 1;
+        if (scenario.graph === 'never') return reply('never');
+        if (scenario.isGraphLost && graphReads > 1) return Response.json({ error: 'connection refused' }, { status: 503 });
+      }
       const body = api(scenario, pathname);
       if (body) return Response.json(body);
       const asset = Bun.file(join(assets, pathname === '/' ? 'index.html' : pathname));
       return (await asset.exists()) ? new Response(asset) : new Response('not found', { status: 404 });
     },
   });
+};
 
 const connect = async (url: string) => {
   const socket = new WebSocket(url);
@@ -132,9 +140,10 @@ const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (type
   try {
     await page('Runtime.enable');
     await page('Emulation.setDeviceMetricsOverride', metrics);
-    const load = (view: string) =>
+    await page('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    const load = (view: string, pill = 'live') =>
       poll(`${name} to load`, async () => {
-        const { result } = await page('Runtime.evaluate', { expression: audit(view, metrics.width), returnByValue: true });
+        const { result } = await page('Runtime.evaluate', { expression: audit(view, metrics.width, pill), returnByValue: true });
         return result.value?.ready ? result.value : null;
       });
     await page('Page.addScriptToEvaluateOnNewDocument', { source: 'delete Navigator.prototype.serviceWorker' });
@@ -157,7 +166,7 @@ const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (type
       });
     if (shot.fill) {
       const [selector, text] = shot.fill;
-      await page('Runtime.evaluate', { expression: `document.querySelector('${selector}').value = ${JSON.stringify(text)}` });
+      await page('Runtime.evaluate', { expression: `(() => { const field = document.querySelector('${selector}'); field.value = ${JSON.stringify(text)}; field.dispatchEvent(new Event('input', { bubbles: true })); })()` });
     }
     await (shot.tap ?? []).reduce((earlier, selector) => earlier.then(() => click(selector)), Promise.resolve(true));
     if (shot.until) {
@@ -167,7 +176,7 @@ const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (type
         return result.value;
       });
     }
-    const layout = await load(shot.tap?.includes('#chat-start') ? 'list' : view);
+    const layout = await load(shot.tap?.includes('#chat-start') ? 'list' : view, shot.pill);
     if (shot.isOpen) await page('Runtime.evaluate', { expression: OPEN_FOLDS });
     const { data } = await page('Page.captureScreenshot', { format: 'png' });
     await Bun.write(join(outDir, `${name}.png`), Buffer.from(data, 'base64'));
