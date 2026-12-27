@@ -49,8 +49,11 @@ Bold marks what is active or what to press. The `DIM` modifier covers everything
   active tab is `header` bold, the others `dimmed`. Tabs run Agents, Graph,
   Worktrees, Usage, Costs, Chat. A tab that is off or has no source is left out.
 - **Content**: the rest. Agents, Worktrees and Costs split it into a table and a preview, stacked or
-  side by side. Usage uses all of it. Graph is a tree with a six-row details panel under it. The
-  panel is left out when fewer than 14 rows remain.
+  side by side. Usage uses all of it. Graph is stars (an orchestrator with its agents on a ring)
+  with a six-row details panel under them. The panel is left out when the stars would have fewer
+  than 10 rows with it. Where a star does not fit (under 60 columns, or fewer than 10 rows for
+  the stars) Graph is a tree, and the panel is left out when fewer than 14 rows remain. In both,
+  agents are in spawn order and an agent's name has its spawn number in `dimmed`.
 - **Footer**, 1 row.
 - Below 80 columns a table row takes two lines and columns are hidden. The header says how many.
 
@@ -70,6 +73,9 @@ Bold marks what is active or what to press. The `DIM` modifier covers everything
 | Input mode footer | `INPUT MODE` in `success` bold, what typing does, exit key in `keycap` |
 | Spinner | `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` |
 | Tree | One row per node, no border, no header row. A child starts with `├─ `, the last child with `└─ `, in `border`. Top-level names are `text` bold. A folded node shows `+N` after its name. A tree row is always one line: columns are dropped as the width shrinks, and the dropped values stay in the details panel |
+| Graph star | An orchestrator as a braille disc in its status color (a ring in `text` `DIM` when ended), its name in `text` bold two rows under it, then `project · status`. Its agents sit on a ring around it in spawn order, the oldest at the lower left, clockwise to the newest. Each is a status shape, its spawn number in `dimmed` and its name. An edge is a braille line in the agent's status color with `DIM`; to an ended agent it is dashed, in `success` `DIM` when its last status was `done` and in `dimmed` otherwise. The selected node's label is on `highlight_row_bg` and its edge is full color, two dots thick. Text always wins a cell over braille. An ended agent is `○` in `success` when its last status was `done`, in `text` `DIM` otherwise. A name that does not fit keeps its last word: `feat-204-in…totals`. A waiting or check agent keeps its place on a full ring; when more need attention than it has places, the count of the hidden is followed by `◆n` and `▲n` |
+| Graph chips | One row under the tab rule, shown when not every orchestrator is drawn as a star: `◉ name` for each, `○` when ended. One that is not drawn adds ` +N` in `dimmed`, then `◆n` in `accent` and `▲n` in `warning` for its agents waiting or to check. The one that holds the selection is on `highlight_row_bg`. Ended names are `text` `DIM` |
+| Graph strip | Agents with no orchestrator, on the last row of the graph with a blank row above: `No orchestrator` in `dimmed` bold, then a status shape and a name for each. Ended names are `text` `DIM` |
 
 Square corners mean part of the screen. Rounded corners mean on top of it.
 
@@ -78,8 +84,8 @@ Square corners mean part of the screen. Rounded corners mean on top of it.
 `Tab` goes to the next tab only. `i` or `Enter` starts input mode, `?` opens help, `:` the command
 palette, `q` quits. In input mode, typed text, `Enter`, `Backspace`, `Tab` and the arrows go to the
 agent. Shift+Tab, Page Up, Page Down, Home, End and Delete are dropped today.
-`h` and `l` fold and unfold a tree node. `v` shows one orchestrator's tree in Graph; `Esc` shows
-all trees again.
+`h` and `l` fold and unfold a tree node; in Graph a folded orchestrator becomes a chip. `v` shows
+one orchestrator's tree in Graph; `Esc` shows all trees again.
 
 `dashboard.input_exit_key` leaves input mode. It is `Esc` by default, so `Esc` never reaches the
 agent, except in Chat (see [design.md](design.md)).
@@ -168,7 +174,9 @@ error, keys, composer.
 | Done | `success` | `--done` |
 | Idle | `dimmed` | `--muted` |
 
-Color never stands alone: the status is also written or has an icon.
+Color never stands alone: the status is also written or has an icon. A node in Graph is one cell
+wide, so it takes a fixed shape and not the configured `status_icons`, which can be two cells wide:
+`●` working, `◆` waiting, `▲` check, `✓` done, `◌` idle, `○` ended.
 
 ## Inconsistencies
 

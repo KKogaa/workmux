@@ -1,3 +1,7 @@
+mod stars;
+
+pub use stars::legend as star_legend;
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ratatui::{
@@ -121,6 +125,14 @@ pub(super) fn render_graph(f: &mut Frame, app: &mut App, area: Rect) {
             .flatten();
         let lines: Vec<Line> = std::iter::once(message).chain(error).collect();
         f.render_widget(Paragraph::new(lines), area);
+        return;
+    }
+
+    if let Some(layout) = stars::layout(app, area) {
+        stars::render(f, app, &layout);
+        if layout.details.height > 0 {
+            render_details(f, app, layout.details);
+        }
         return;
     }
 
@@ -258,6 +270,7 @@ fn other_trees(app: &App) -> Option<(usize, usize)> {
 
 struct Cells<'a> {
     connector: &'static str,
+    number: String,
     name: &'a str,
     suffix: String,
     name_style: Style,
@@ -293,6 +306,7 @@ fn root_cells<'a>(app: &App, root: &'a Root) -> Cells<'a> {
     }
     Cells {
         connector: "",
+        number: String::new(),
         name: &root.name,
         suffix: if folded {
             format!(" +{}", root.child_count())
@@ -316,11 +330,18 @@ fn root_cells<'a>(app: &App, root: &'a Root) -> Cells<'a> {
     }
 }
 
-fn child_cells<'a>(app: &App, child: &'a Named, last: bool) -> Cells<'a> {
+fn number_prefix(root: &Root, child: usize) -> String {
+    root.number(child)
+        .map(|number| format!("{number} "))
+        .unwrap_or_default()
+}
+
+fn child_cells<'a>(app: &App, child: &'a Named, number: String, last: bool) -> Cells<'a> {
     let text = Style::default().fg(app.palette.text);
     let meta = app.row_meta.get(&child.agent.pane_id);
     Cells {
         connector: if last { "└─ " } else { "├─ " },
+        number,
         name: &child.name,
         suffix: String::new(),
         name_style: text,
@@ -334,10 +355,11 @@ fn child_cells<'a>(app: &App, child: &'a Named, last: bool) -> Cells<'a> {
     }
 }
 
-fn ended_cells<'a>(app: &App, run: &'a EndedRun, last: bool) -> Cells<'a> {
+fn ended_cells<'a>(app: &App, run: &'a EndedRun, number: String, last: bool) -> Cells<'a> {
     let dimmed = Style::default().fg(app.palette.dimmed);
     Cells {
         connector: if last { "└─ " } else { "├─ " },
+        number,
         name: &run.name,
         suffix: String::new(),
         name_style: dimmed,
@@ -385,8 +407,8 @@ fn tree_line(
     let root = &tree.roots[row.root];
     let cells = match row.child {
         Some(index) => match root.child(index) {
-            Child::Running(child) => child_cells(app, child, last),
-            Child::Ended(run) => ended_cells(app, run, last),
+            Child::Running(child) => child_cells(app, child, number_prefix(root, index), last),
+            Child::Ended(run) => ended_cells(app, run, number_prefix(root, index), last),
         },
         None => root_cells(app, root),
     };
@@ -403,11 +425,12 @@ fn tree_line(
 
     let name_room = columns
         .name
-        .saturating_sub(cells.connector.width() + cells.suffix.width());
+        .saturating_sub(cells.connector.width() + cells.number.width() + cells.suffix.width());
     let name = cut(cells.name, name_room);
-    let used = cells.connector.width() + name.width() + cells.suffix.width();
+    let used = cells.connector.width() + cells.number.width() + name.width() + cells.suffix.width();
     let mut spans = vec![
         Span::styled(cells.connector, Style::default().fg(app.palette.border)),
+        Span::styled(cells.number, dimmed),
         Span::styled(name, paint(cells.name_style)),
         Span::styled(cells.suffix, text),
         Span::raw(" ".repeat(columns.name.saturating_sub(used) + 1)),
@@ -459,10 +482,7 @@ fn render_details(f: &mut Frame, app: &App, area: Rect) {
     };
     let root = &tree.roots[row.root];
     let (name, lines) = match row.child {
-        Some(child) => match root.child(child) {
-            Child::Running(child) => (&child.name, child_details(app, root, child)),
-            Child::Ended(run) => (&run.name, ended_details(app, root, run)),
-        },
+        Some(child) => child_panel(app, root, child),
         None => (&root.name, root_details(app, root)),
     };
     let palette = &app.palette;
@@ -492,6 +512,18 @@ fn render_details(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+/// The title and lines of an agent's details, running or ended.
+fn child_panel<'a>(app: &App, root: &'a Root, child: usize) -> (&'a String, Vec<Line<'static>>) {
+    let place = root.number(child).map(|number| {
+        let place = format!("{} of {}", ordinal(number), root.spawns.count);
+        vec![Span::styled(place, Style::default().fg(app.palette.text))]
+    });
+    match root.child(child) {
+        Child::Running(child) => (&child.name, child_details(app, root, child, place)),
+        Child::Ended(run) => (&run.name, ended_details(app, root, run, place)),
+    }
+}
+
 fn cut_line(line: Line<'static>, width: usize) -> Line<'static> {
     let mut room = width;
     let mut whole = true;
@@ -508,10 +540,26 @@ fn cut_line(line: Line<'static>, width: usize) -> Line<'static> {
             Some(Span::styled(part, span.style))
         })
         .collect();
-    Line::from(spans)
+    Line::from(spans).style(line.style)
 }
 
-fn child_details(app: &App, root: &Root, child: &Named) -> Vec<Line<'static>> {
+fn ordinal(number: usize) -> String {
+    let suffix = match (number % 10, number % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{number}{suffix}")
+}
+
+fn child_details(
+    app: &App,
+    root: &Root,
+    child: &Named,
+    place: Option<Vec<Span<'static>>>,
+) -> Vec<Line<'static>> {
     let dimmed = Style::default().fg(app.palette.dimmed);
     let text = Style::default().fg(app.palette.text);
     let role = app
@@ -535,11 +583,16 @@ fn child_details(app: &App, root: &Root, child: &Named) -> Vec<Line<'static>> {
         status_line(app, &child.agent),
         task_line(app, &child.agent),
         facts_line(app, &child.agent, role, &child.project, false),
-        joined(app, spawned_by.into_iter().chain(started)),
+        joined(app, spawned_by.into_iter().chain(place).chain(started)),
     ]
 }
 
-fn ended_details(app: &App, root: &Root, run: &EndedRun) -> Vec<Line<'static>> {
+fn ended_details(
+    app: &App,
+    root: &Root,
+    run: &EndedRun,
+    place: Option<Vec<Span<'static>>>,
+) -> Vec<Line<'static>> {
     let dimmed = Style::default().fg(app.palette.dimmed);
     let text = Style::default().fg(app.palette.text);
     let age = format_compact_age(now_secs().saturating_sub(run.ended_at));
@@ -570,6 +623,10 @@ fn ended_details(app: &App, root: &Root, run: &EndedRun) -> Vec<Line<'static>> {
             text,
         ),
     ];
+    let end_place = (root.kind != RootKind::NoOrchestrator).then(|| {
+        let place = format!("{} to end", ordinal(root.end_place(run)));
+        vec![Span::styled(place, text)]
+    });
     vec![
         Line::styled(ended, dimmed),
         Line::from(vec![
@@ -577,7 +634,14 @@ fn ended_details(app: &App, root: &Root, run: &EndedRun) -> Vec<Line<'static>> {
             Span::styled(run.task.clone(), text),
         ]),
         fact_list(app, facts),
-        joined(app, spawned_by.into_iter().chain(std::iter::once(ran))),
+        joined(
+            app,
+            spawned_by
+                .into_iter()
+                .chain(place)
+                .chain(std::iter::once(ran))
+                .chain(end_place),
+        ),
     ]
 }
 
@@ -596,10 +660,19 @@ fn fact_list(app: &App, facts: impl IntoIterator<Item = Option<String>>) -> Line
 fn root_details(app: &App, root: &Root) -> Vec<Line<'static>> {
     let dimmed = Style::default().fg(app.palette.dimmed);
     let text = Style::default().fg(app.palette.text);
-    let spawned = vec![
+    let mut spawned = vec![
         Span::styled("Spawned ", dimmed),
         Span::styled(spawned_counts(root), text),
     ];
+    if let (Some(first), Some(last)) = (root.spawns.first, root.spawns.last) {
+        let ago = |ts: u64| format!("{} ago", format_compact_age(now_secs().saturating_sub(ts)));
+        spawned.extend([
+            Span::styled(" · first ", dimmed),
+            Span::styled(ago(first), text),
+            Span::styled(", last ", dimmed),
+            Span::styled(ago(last), text),
+        ]);
+    }
     if root.id == NodeId::NoOrchestrator {
         return vec![Line::styled(
             format!(
