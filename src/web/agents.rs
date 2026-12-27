@@ -24,6 +24,7 @@ use crate::command::foreman_watchdog;
 use crate::command::send::send_text_now;
 use crate::config::Config;
 use crate::dialog::{self, Choice, Dialog};
+use crate::input_guard::{self, Blocked, is_blocked};
 use crate::multiplexer::conversation::ClaudeForker;
 use crate::multiplexer::{
     AgentPane, AgentStatus, Multiplexer, create_backend, detect_backend_strict,
@@ -240,10 +241,8 @@ impl LiveAgents {
             .chat_typing
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if is_blocked(agent) || dialog::read(mux, agent).is_some() {
-            return Err(waiting_on_dialog(&agent.pane_id));
-        }
-        web_chat::check_input_box(mux.capture_pane(&agent.pane_id, 0).as_deref())?;
+        input_guard::check_free(mux, agent)
+            .map_err(|blocked| chat_refusal(blocked, &agent.pane_id))?;
         mux.send_prompt_to_agent(&agent.pane_id, text, agent.agent_kind.as_deref())
     }
 
@@ -460,8 +459,13 @@ fn waiting_on_dialog(pane_id: &str) -> anyhow::Error {
     )
 }
 
-fn is_blocked(agent: &AgentPane) -> bool {
-    agent.status == Some(AgentStatus::Waiting) && agent.waiting_reason.is_none()
+fn chat_refusal(blocked: Blocked, pane_id: &str) -> anyhow::Error {
+    let refusal = match blocked {
+        Blocked::Dialog => return waiting_on_dialog(pane_id),
+        Blocked::UnsentText => web_chat::UNSENT,
+        Blocked::UnreadableBox => web_chat::UNREADABLE,
+    };
+    AgentError::error(AgentErrorKind::Waiting, refusal)
 }
 
 fn answers_dialog(key: WebKey) -> bool {
@@ -725,6 +729,25 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error.to_string(), waiting_on_dialog("%1").to_string());
+    }
+
+    #[test]
+    fn a_chat_with_unsent_text_or_no_input_box_refuses_a_message() {
+        let home = tempfile::tempdir().unwrap();
+        let live = LiveAgents::new(Config::default(), home.path().to_path_buf());
+        let chat = agent("%1", Some("done"), 0);
+        for (screen, text) in [
+            ("────────\n❯ Merge the\n────────", web_chat::UNSENT),
+            ("no box here", web_chat::UNREADABLE),
+        ] {
+            let mux = TestMux::default();
+            *mux.screen.lock().unwrap() = Some(screen.to_string());
+
+            let error = live.type_into_chat(&mux, &chat, "merge it").unwrap_err();
+
+            assert_eq!(error.to_string(), text);
+            assert!(mux.sent_keys.lock().unwrap().is_empty());
+        }
     }
 
     #[test]

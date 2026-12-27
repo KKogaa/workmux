@@ -23,6 +23,7 @@ mod git;
 mod github;
 mod github_identity;
 mod gitlab;
+mod input_guard;
 mod jj;
 mod llm;
 mod logger;
