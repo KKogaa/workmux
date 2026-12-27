@@ -9,6 +9,7 @@
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/graph.css">
 </head>
 <body>
   <header>
@@ -18,7 +19,8 @@
   </header>
 
   <div id="tabs" role="tablist" aria-label="Views" hidden>
-    <button id="tab-agents" type="button" role="tab" data-tab="agents" aria-controls="panel-agents">Agents</button>
+    <button id="tab-agents" type="button" role="tab" data-tab="agents" aria-controls="panel-agents">Agents<span id="badge-agents" class="badge" hidden></span></button>
+    <button id="tab-graph" type="button" role="tab" data-tab="graph" aria-controls="panel-graph">Graph</button>
     <button id="tab-foremen" type="button" role="tab" data-tab="foremen" aria-controls="panel-foremen">Foremen<span id="badge-foremen" class="badge" hidden></span></button>
     <button id="tab-quota" type="button" role="tab" data-tab="quota" aria-controls="panel-quota">Quota<span id="badge-quota" class="badge" hidden></span></button>
     <button id="tab-chat" type="button" role="tab" data-tab="chat" aria-controls="panel-chat" hidden>Chat</button>
@@ -40,6 +42,36 @@
       <div id="panel-agents" role="tabpanel" aria-labelledby="tab-agents">
         <button id="new-orchestrator" type="button">New orchestrator</button>
         <div id="agents"></div>
+      </div>
+      <div id="panel-graph" role="tabpanel" aria-labelledby="tab-graph" hidden>
+        <div id="graph-top">
+          <div id="graph-tools">
+            <input id="graph-find" type="text" placeholder="Filter" aria-label="Filter agents" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <button id="graph-ended" type="button" aria-pressed="true">Ended</button>
+            <button id="graph-need" type="button" hidden></button>
+          </div>
+          <p id="graph-offline" class="reason" role="alert" hidden></p>
+          <p id="graph-history" class="reason" hidden></p>
+          <p id="graph-no-match" role="status" hidden>No match</p>
+        </div>
+        <div id="graph-stage">
+          <div id="graph-world">
+            <svg id="graph-wires" width="1" height="1" aria-hidden="true"></svg>
+            <div id="graph-cards"></div>
+          </div>
+          <div id="graph-hover" hidden></div>
+        </div>
+        <p id="graph-loading">Loading the graph...</p>
+        <div id="graph-empty" hidden>
+          <p>No agents yet</p>
+          <p class="muted">Agents appear here when an orchestrator starts them.</p>
+          <button id="graph-start" type="button">New orchestrator</button>
+        </div>
+        <div id="graph-zoom">
+          <button id="graph-in" type="button" aria-label="Zoom in"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 3v12M3 9h12"/></svg></button>
+          <button id="graph-out" type="button" aria-label="Zoom out"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 9h12"/></svg></button>
+          <button id="graph-fit" type="button" aria-label="Fit everything"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2.5 6.5v-4h4M11.5 2.5h4v4M15.5 11.5v4h-4M6.5 15.5h-4v-4"/></svg></button>
+        </div>
       </div>
       <div id="panel-foremen" role="tabpanel" aria-labelledby="tab-foremen" hidden>
         <button id="new-foreman" type="button">Start foreman</button>

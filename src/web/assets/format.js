@@ -47,7 +47,9 @@ export const statusLabel = (agent, listAt) => {
   ].filter(Boolean).join(" · ");
 };
 
-export const TABS = ["agents", "foremen", "quota", "chat"];
+export const needsYou = ({ status, stale }) => !stale && ["waiting", "check"].includes(status);
+
+export const TABS = ["agents", "graph", "foremen", "quota", "chat"];
 
 export const tabFromHash = (hash = location.hash) => {
   const tab = hash.match(/^#tab=(.*)$/)?.[1];

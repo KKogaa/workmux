@@ -2,7 +2,8 @@ import { createAgentDetail } from "./agent-detail.js";
 import { renderAgentsTab } from "./agents-view.js";
 import { chatMeta, newChatWarning, renderStartPanel } from "./chat-view.js";
 import { foremenBadge, renderForemenTab } from "./foremen-view.js";
-import { line, paneFromHash, TABS, tabFromHash } from "./format.js";
+import { line, needsYou, paneFromHash, TABS, tabFromHash } from "./format.js";
+import { createGraphView } from "./graph-view.js";
 import { quotaBadge, quotaBanner, renderQuotaTab } from "./quota-view.js";
 
 const LIST_MS = 2000;
@@ -55,6 +56,7 @@ const state = {
 };
 
 const detailView = createAgentDetail(() => poll());
+const graphView = createGraphView({ root: $("panel-graph"), openStart: () => openStart() });
 
 const setPill = (text, kind) => {
   $("pill").textContent = text;
@@ -62,6 +64,7 @@ const setPill = (text, kind) => {
 };
 
 const onChatTab = () => paneFromHash() === null && state.tab === "chat";
+const onGraphTab = () => paneFromHash() === null && state.tab === "graph";
 
 const currentPane = () =>
   paneFromHash() ?? (onChatTab() && !state.chatStarting ? state.chat?.chat?.pane_id ?? null : null);
@@ -78,6 +81,7 @@ const show = (view) => {
   $("chat-notice").hidden = !chatting || !state.chatNotice;
   $("chat-notice").textContent = state.chatNotice;
   if (view !== "detail" || chatting) $("title").textContent = "workmux";
+  if (view === "list" && onGraphTab()) graphView.show();
 };
 
 const tabButton = (tab) => $(`tab-${tab}`);
@@ -92,7 +96,8 @@ const showTab = () => {
     tabButton(name).setAttribute("aria-selected", String(selected));
     tabButton(name).tabIndex = selected ? 0 : -1;
   }
-  $("quota-banner").hidden = tab === "quota" || tab === "chat";
+  $("quota-banner").hidden = ["graph", "quota", "chat"].includes(tab);
+  if (state.paired && onGraphTab()) show("list");
 };
 
 const openTab = (tab) => {
@@ -134,6 +139,7 @@ const renderList = () => {
   renderForemenTab($("foremen"), { foremen, rows, warnings, agents, listAt, pending, controlForeman, startForeman: openForemanStart, openAgent });
   renderQuotaTab($("quota"), { foremen, error: state.foremanError });
   $("quota-banner").replaceChildren(...[quotaBanner(foremen, () => openTab("quota"))].filter(Boolean));
+  setBadge("agents", state.list?.agents.filter(needsYou).length || "");
   setBadge("foremen", foremenBadge(foremen, rows));
   setBadge("quota", quotaBadge(foremen));
   $("foreman-error").textContent = state.foremanError || state.foremanNotice;
@@ -204,6 +210,11 @@ async function refreshList() {
     state.listAt = Date.now();
   }
   renderList();
+}
+
+async function refreshGraph() {
+  const reply = await fetchChanged("/api/graph");
+  if (reply) graphView.render(reply);
 }
 
 async function refreshChatStatus() {
@@ -369,6 +380,12 @@ const setOffline = (message) => {
   detailView.keepBottom();
 };
 
+const showFailure = (pane, error) => {
+  const message = error instanceof Gone ? error.message : `Server unreachable: ${error.message}`;
+  if (pane) setOffline(message);
+  if (onGraphTab()) graphView.setConnection(message);
+};
+
 const fitViewport = () => {
   const view = window.visualViewport;
   if (!view) return;
@@ -444,6 +461,7 @@ async function flushEventTopics() {
     const tasks = [];
     if (topics.has("agent-status") || topics.has("pane-lifecycle") || topics.has("git-pr")) {
       tasks.push(refreshList(), refreshChatStatus());
+      if (onGraphTab()) tasks.push(refreshGraph());
     }
     if (topics.has("foreman") || topics.has("git-pr")) {
       tasks.push(refreshForeman());
@@ -453,13 +471,14 @@ async function flushEventTopics() {
       if (generation !== state.generation || !state.paired) return;
       show("list");
       setPill("live", "live");
+      graphView.setConnection("");
     }
   } catch (error) {
     if (generation !== state.generation || !state.paired) return;
     if (error instanceof Unpaired) return unpair();
     const link = error instanceof Gone ? "live" : "offline";
     setPill(link, link);
-    if (pane) setOffline(error instanceof Gone ? error.message : `Server unreachable: ${error.message}`);
+    showFailure(pane, error);
   }
 }
 
@@ -509,7 +528,7 @@ const refreshView = () => {
   const chat = refreshChatStatus().catch((error) => {
     if (error instanceof Unpaired) throw error;
   });
-  return Promise.all([refreshList(), refreshForeman(), chat]);
+  return Promise.all([refreshList(), refreshForeman(), chat, onGraphTab() && refreshGraph()]);
 };
 
 async function poll() {
@@ -523,6 +542,7 @@ async function poll() {
     show(pane ? "detail" : "list");
     if (pane) setOffline("");
     setPill("live", "live");
+    graphView.setConnection("");
   } catch (error) {
     if (generation !== state.generation) return;
     if (error instanceof Unpaired) return unpair();
@@ -530,7 +550,7 @@ async function poll() {
     setPill(link, link);
     const pane = currentPane();
     show(pane ? "detail" : "list");
-    if (pane) setOffline(error instanceof Gone ? error.message : `Server unreachable: ${error.message}`);
+    showFailure(pane, error);
   }
   state.timer = setTimeout(poll, pollInterval(currentPane()));
 }
@@ -899,8 +919,9 @@ window.visualViewport?.addEventListener("resize", fitViewport);
 window.addEventListener("hashchange", (event) => {
   const wasTab = paneFromHash(new URL(event.oldURL).hash) === null;
   const touchesChat = state.tab === "chat" || tabFromHash() === "chat";
-  if (wasTab && paneFromHash() === null && !touchesChat) return showTab();
-  openViewFresh();
+  if (!wasTab || paneFromHash() !== null || touchesChat) return openViewFresh();
+  showTab();
+  if (onGraphTab()) poll();
 });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();

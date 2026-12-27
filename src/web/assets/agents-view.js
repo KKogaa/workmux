@@ -1,7 +1,7 @@
-import { formatElapsed, line } from "./format.js";
+import { formatElapsed, line, needsYou } from "./format.js";
 
 const GROUPS = [
-  { name: "Needs you", status: "waiting", holds: (agent) => ["waiting", "check"].includes(agent.status) },
+  { name: "Needs you", status: "waiting", holds: needsYou },
   { name: "Working", status: "working", holds: (agent) => agent.status === "working" },
   { name: "Done", status: "done", holds: () => true },
 ];
