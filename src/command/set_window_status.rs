@@ -330,16 +330,25 @@ fn approval_reason(
     pane_id: &str,
     hook: Option<&HookInput>,
 ) -> Option<String> {
+    approval_reason_with_capture(config, hook, || mux.capture_pane(pane_id, CAPTURE_LINES))
+}
+
+fn approval_reason_with_capture(
+    config: &Config,
+    hook: Option<&HookInput>,
+    capture: impl FnOnce() -> Option<String>,
+) -> Option<String> {
     if hook.is_some_and(HookInput::is_delegated) {
         return None;
     }
+    let message = hook.and_then(HookInput::final_message);
     crate::turn_end::decide_turn_end(
         config.approval.patterns(),
         &config.turn_end,
-        hook.and_then(|hook| hook.last_assistant_message.as_deref()),
-        || mux.capture_pane(pane_id, CAPTURE_LINES),
+        message.as_deref(),
+        capture,
     )
-    .or_else(|| crate::turn_end::asks_human(&hook?.final_message()?, &config.turn_end))
+    .or_else(|| crate::turn_end::asks_human(message.as_deref()?, &config.turn_end))
 }
 
 fn limit_reason(
@@ -2053,5 +2062,24 @@ mod tests {
 
         assert!(spawned_turn_ends().is_empty());
         assert!(spawned_failovers().is_empty());
+    }
+
+    #[test]
+    fn approval_reason_uses_transcript_final_message_instead_of_pane_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let report = "## Does it do what it says?\nYes. All done.";
+        std::fs::write(&path, assistant(report).to_string()).unwrap();
+
+        let mut config = Config::default();
+        config.approval.patterns = Some(vec![r"\?\s*$".to_string()]);
+        let hook_input = hook(serde_json::json!({"transcript_path": path}));
+
+        assert_eq!(
+            approval_reason_with_capture(&config, Some(&hook_input), || {
+                Some("Does it do what it says?\nYes. All done.".to_string())
+            }),
+            None
+        );
     }
 }
