@@ -1940,6 +1940,12 @@ started without one are listed under **No orchestrator**. In the Agents tab, `v`
 opens the selected agent's star here. Open the dashboard on it with
 `workmux dashboard --tab graph`.
 
+`o` opens the same graph in the [web panel](docs/web-panel.md): it starts the
+panel if it is off, shows the usual web panel window with its QR code and link,
+and opens your browser on the Graph tab. The browser command receives the pairing
+link, so other users of this machine can read its token in the process list while
+that command runs.
+
 Agents sit on the ring in the order they started, the oldest at the lower left,
 clockwise to the newest, each with its spawn number. A node's shape and color are
 its status: `●` working, `◆` waiting, `▲` check, `✓` done, `◌` idle, `○` ended.
@@ -1972,6 +1978,7 @@ filter is on. `Enter` keeps the filter and gives the keys back, and `Esc` clears
 | `H`/`L`   | Fold or unfold every tree             |
 | `Enter`   | Open the agent in the Agents tab      |
 | `v`       | Show only the selected tree           |
+| `o`       | Open the graph in the browser         |
 | `f`       | Show or hide ended agents             |
 | `/`       | Filter by name, role, project or task |
 | `r`       | Read the run ledger again             |

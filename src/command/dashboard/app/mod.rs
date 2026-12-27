@@ -1,4 +1,5 @@
 mod agents;
+pub(super) use agents::open_url;
 pub use agents::{PendingApprove, PendingKind, PendingOrchestrator};
 mod appearance;
 mod background;

@@ -32,6 +32,10 @@ impl WebServerState {
         format!("{}/auth?token={}", self.url(), self.token)
     }
 
+    pub fn graph_url(&self) -> String {
+        format!("{}#tab=graph", self.pairing_url())
+    }
+
     pub fn mode(&self) -> &'static str {
         if self.public_url.is_some() {
             "tailscale"
@@ -193,6 +197,15 @@ pub(super) mod tests {
         let temp = tempfile::tempdir().unwrap();
         let dir = StateDir::at(temp.path().join("workmux")).unwrap();
         (temp, dir)
+    }
+
+    #[test]
+    fn the_graph_url_pairs_and_lands_on_the_graph_tab() {
+        let server = sample(1);
+        assert_eq!(
+            server.graph_url(),
+            format!("{}#tab=graph", server.pairing_url())
+        );
     }
 
     #[test]

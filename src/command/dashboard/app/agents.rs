@@ -1158,7 +1158,7 @@ fn harness_sighting(current: Option<&str>, seen: Option<&str>) -> (Option<String
     (command.map(str::to_string), register)
 }
 
-fn open_url(url: &str) -> std::io::Result<()> {
+pub(in crate::command::dashboard) fn open_url(url: &str) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     let cmd = "open";
     #[cfg(not(target_os = "macos"))]
