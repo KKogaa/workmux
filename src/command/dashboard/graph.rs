@@ -1,14 +1,19 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::multiplexer::{AgentPane, AgentStatus, OrchestratorRef};
 
 use super::grouping::{self, OrchestratorWindow};
+use super::row_meta::RunsIndex;
 use super::run_history::{EndedRun, RunHistory};
 
 // lint-allow(hardcoded-limit): the story fixes how long an ended agent with no live orchestrator stays listed
 pub const ENDED_KEPT_SECS: u64 = 24 * 60 * 60;
 
 pub const ORCHESTRATOR_ROLE: &str = "orch";
+
+// lint-allow(hardcoded-limit): the approved design draws deeper agents at the third level
+#[cfg_attr(not(test), allow(dead_code))]
+const MAX_LEVEL: u8 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum NodeId {
@@ -31,6 +36,17 @@ pub struct Named {
     pub project: String,
     pub agent: AgentPane,
     pub open_run_id: Option<String>,
+    pub parent_pane: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Drawn by the card and row layout that follows (#219).
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct Nested {
+    pub child: usize,
+    pub parent: Option<usize>,
+    pub level: u8,
+    pub number: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -49,6 +65,7 @@ enum Slot {
 struct Spawned {
     slot: Slot,
     number: Option<usize>,
+    sibling: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -90,6 +107,68 @@ pub struct Needs {
     pub check: usize,
 }
 
+pub fn attach_open_parents(
+    agents: &mut [AgentPane],
+    windows: &[OrchestratorWindow],
+    runs: &RunsIndex,
+    history: &RunHistory,
+) -> HashMap<String, String> {
+    let in_window: HashSet<&str> = windows
+        .iter()
+        .flat_map(|window| window.panes.iter().map(String::as_str))
+        .collect();
+    let mut pane_of_run: HashMap<&str, Option<String>> = HashMap::new();
+    agents.iter().for_each(|agent| {
+        if let Some(run) = runs.open_run(&agent.path) {
+            pane_of_run
+                .entry(run)
+                .and_modify(|pane| *pane = None)
+                .or_insert_with(|| Some(agent.pane_id.clone()));
+        }
+    });
+    let parent_of = |agent: &AgentPane| history.open_parents.get(runs.open_run(&agent.path)?);
+    let links: HashMap<String, String> = agents
+        .iter()
+        .filter_map(|agent| {
+            let parent = pane_of_run.get(parent_of(agent)?.id.as_str())?.as_ref()?;
+            (!in_window.contains(parent.as_str())).then(|| (agent.pane_id.clone(), parent.clone()))
+        })
+        .collect();
+
+    agents
+        .iter_mut()
+        .filter(|agent| agent.parent.is_none() && !links.contains_key(&agent.pane_id))
+        .for_each(|agent| {
+            let Some(parent) = parent_of(agent) else {
+                return;
+            };
+            let name = parent.handle.clone();
+            let id = windows
+                .iter()
+                .find(|window| window.name == name)
+                .and_then(|window| window.id.clone())
+                .unwrap_or_else(|| format!("name:{name}"));
+            agent.parent = Some(OrchestratorRef { id, name });
+        });
+
+    let owners: HashMap<String, OrchestratorRef> = agents
+        .iter()
+        .filter_map(|agent| Some((agent.pane_id.clone(), agent.parent.clone()?)))
+        .collect();
+    agents
+        .iter_mut()
+        .filter(|agent| agent.parent.is_none())
+        .for_each(|agent| {
+            let mut seen = HashSet::from([&agent.pane_id]);
+            agent.parent =
+                std::iter::successors(links.get(&agent.pane_id), |pane| links.get(*pane))
+                    .take_while(|pane| seen.insert(*pane))
+                    .find_map(|pane| owners.get(pane))
+                    .cloned();
+        });
+    links
+}
+
 pub fn build(
     agents: Vec<AgentPane>,
     candidates: &[AgentPane],
@@ -109,6 +188,7 @@ pub fn build(
                     project,
                     agent,
                     open_run_id: None,
+                    parent_pane: None,
                 }
             })
             .collect();
@@ -229,7 +309,13 @@ impl Tree {
             return;
         }
         let name = spawner.map(|by| &by.name).or(run.parent_name.as_ref());
-        let position = self.roots.iter().position(|root| root.takes(spawner, name));
+        let under_parent = run.parent_run_id.as_deref().and_then(|id| {
+            self.roots
+                .iter()
+                .position(|root| root.child_of_run(id).is_some())
+        });
+        let position =
+            under_parent.or_else(|| self.roots.iter().position(|root| root.takes(spawner, name)));
         let owned_by_another_session = live && position.is_none();
         let index = match position {
             Some(index) => index,
@@ -247,6 +333,10 @@ impl Tree {
         self.roots
             .iter_mut()
             .for_each(|root| root.order_by_start(&started));
+    }
+
+    pub fn nest(&mut self, links: &HashMap<String, String>) {
+        self.roots.iter_mut().for_each(|root| root.nest(links));
     }
 
     /// Drops ended agents, leaving the spawn numbers of the others as they were.
@@ -437,8 +527,105 @@ impl Root {
             .map(|((start, _, slot), place)| Spawned {
                 slot,
                 number: start.map(|_| place),
+                sibling: None,
             })
             .collect();
+        self.number_siblings();
+    }
+
+    fn nest(&mut self, links: &HashMap<String, String>) {
+        let panes: HashSet<String> = self
+            .children
+            .iter()
+            .map(|child| child.agent.pane_id.clone())
+            .collect();
+        self.children.iter_mut().for_each(|child| {
+            child.parent_pane = links
+                .get(&child.agent.pane_id)
+                .filter(|parent| panes.contains(*parent))
+                .cloned();
+        });
+        self.number_siblings();
+    }
+
+    fn number_siblings(&mut self) {
+        let children = &self.children;
+        let mut places: HashMap<Option<&str>, usize> = HashMap::new();
+        self.order.iter_mut().for_each(|spawned| {
+            let parent = match spawned.slot {
+                Slot::Running(child) => children[child].parent_pane.as_deref(),
+                Slot::Ended(_) => None,
+            };
+            let place = places.entry(parent).or_default();
+            *place += 1;
+            spawned.sibling = spawned.number.map(|_| *place);
+        });
+    }
+
+    fn child_of_run(&self, run_id: &str) -> Option<usize> {
+        (0..self.child_count()).find(|index| {
+            matches!(self.child(*index), Child::Running(child) if child.open_run_id.as_deref() == Some(run_id))
+        })
+    }
+
+    pub fn parent_of(&self, index: usize) -> Option<usize> {
+        match self.child(index) {
+            Child::Running(child) => {
+                let pane = child.parent_pane.as_deref()?;
+                (0..self.child_count()).find(|other| {
+                    matches!(self.child(*other), Child::Running(other) if other.agent.pane_id == pane)
+                })
+            }
+            Child::Ended(run) => self.child_of_run(run.parent_run_id.as_deref()?),
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn nested(&self) -> Vec<Nested> {
+        let parents: Vec<Option<usize>> = (0..self.child_count())
+            .map(|index| match self.child(index) {
+                Child::Running(_) => self.parent_of(index),
+                Child::Ended(_) => None,
+            })
+            .collect();
+        let mut seen = HashSet::new();
+        let mut nested = Vec::new();
+        let tops = (0..parents.len()).filter(|index| parents[*index].is_none());
+        tops.chain(0..parents.len()).for_each(|index| {
+            let top = Nested {
+                child: index,
+                parent: None,
+                level: 1,
+                number: self.order[index].sibling,
+            };
+            self.descend(top, &parents, &mut seen, &mut nested);
+        });
+        nested
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn descend(
+        &self,
+        node: Nested,
+        parents: &[Option<usize>],
+        seen: &mut HashSet<usize>,
+        nested: &mut Vec<Nested>,
+    ) {
+        if !seen.insert(node.child) {
+            return;
+        }
+        nested.push(node);
+        (0..parents.len())
+            .filter(|index| parents[*index] == Some(node.child))
+            .for_each(|index| {
+                let under = Nested {
+                    child: index,
+                    parent: Some(node.child),
+                    level: (node.level + 1).min(MAX_LEVEL),
+                    number: self.order[index].sibling,
+                };
+                self.descend(under, parents, seen, nested);
+            });
     }
 
     pub fn child_count(&self) -> usize {
@@ -513,7 +700,7 @@ pub fn first_task<'a>(candidates: impl IntoIterator<Item = Option<&'a str>>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    use crate::costs::RunRecord;
 
     fn agent(pane_id: &str, name: &str, parent: Option<(&str, &str)>) -> AgentPane {
         AgentPane {
@@ -771,7 +958,178 @@ mod tests {
                 name: name.to_string(),
             }),
             parent_name: None,
+            parent_run_id: None,
         }
+    }
+
+    fn run(id: &str, handle: &str, parent: Option<&str>, ended_at: Option<u64>) -> RunRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "project": "acme",
+            "worktree_path": format!("/wt/{handle}"),
+            "branch": format!("feat/{handle}"),
+            "handle": handle,
+            "agent": "developer",
+            "parent_run_id": parent,
+            "started_at": 1,
+            "ended_at": ended_at,
+        }))
+        .unwrap()
+    }
+
+    fn worker(pane_id: &str, name: &str, parent: Option<(&str, &str)>) -> AgentPane {
+        let mut agent = agent(pane_id, name, parent);
+        agent.path = format!("/wt/{name}").into();
+        agent
+    }
+
+    fn nested_tree(mut agents: Vec<AgentPane>, records: &[RunRecord]) -> (Tree, Vec<AgentPane>) {
+        let windows = [window("@1", "lead", "%1", true)];
+        let runs = RunsIndex::from_records(records);
+        let history = RunHistory::from_records(records);
+        let links = attach_open_parents(&mut agents, &windows, &runs, &history);
+        let mut tree = tree(agents.clone(), &windows);
+        tree.set_open_runs(|agent| runs.open_run(&agent.path).map(str::to_string));
+        tree.add_ended(&history, &windows, 10);
+        tree.order_by_start(|agent| runs.started_at(&agent.path));
+        tree.nest(&links);
+        (tree, agents)
+    }
+
+    fn places(root: &Root) -> Vec<(String, u8, Option<usize>)> {
+        root.nested()
+            .into_iter()
+            .map(|node| {
+                let name = match root.child(node.child) {
+                    Child::Running(child) => child.name.clone(),
+                    Child::Ended(run) => format!("{} ended", run.name),
+                };
+                (name, node.level, node.number)
+            })
+            .collect()
+    }
+
+    fn place(name: &str, level: u8, number: usize) -> (String, u8, Option<usize>) {
+        (name.to_string(), level, Some(number))
+    }
+
+    #[test]
+    fn agents_started_by_agents_nest_under_them_down_to_the_third_level() {
+        let lead = Some(("@1", "lead"));
+        let (tree, agents) = nested_tree(
+            vec![
+                agent("%1", "lead", None),
+                worker("%2", "a", lead),
+                worker("%3", "b", lead),
+                worker("%4", "c", None),
+                worker("%5", "d", None),
+                worker("%6", "e", lead),
+            ],
+            &[
+                run("ra", "a", None, None),
+                run("rb", "b", Some("ra"), None),
+                run("rc", "c", Some("rb"), None),
+                run("rd", "d", Some("rc"), None),
+                run("re", "e", None, None),
+            ],
+        );
+
+        assert_eq!(tree.roots.len(), 1);
+        assert_eq!(
+            places(&tree.roots[0]),
+            [
+                place("a", 1, 1),
+                place("b", 2, 1),
+                place("c", 3, 1),
+                place("d", 3, 1),
+                place("e", 1, 2),
+            ]
+        );
+        assert_eq!(agents[4].parent.as_ref().unwrap().id, "@1");
+        assert_eq!(tree.roots[0].child_count(), 5);
+        assert_eq!(tree.roots[0].number(4), Some(5));
+    }
+
+    #[test]
+    fn an_unowned_agent_keeps_its_children_without_an_orchestrator() {
+        let (tree, _) = nested_tree(
+            vec![worker("%2", "a", None), worker("%3", "b", None)],
+            &[run("ra", "a", None, None), run("rb", "b", Some("ra"), None)],
+        );
+
+        let unowned = tree.roots.last().unwrap();
+        assert_eq!(unowned.id, NodeId::NoOrchestrator);
+        assert_eq!(unowned.parent_of(1), Some(0));
+    }
+
+    #[test]
+    fn a_ring_of_parents_ends_and_lists_every_agent_once() {
+        let (tree, agents) = nested_tree(
+            vec![worker("%2", "a", None), worker("%3", "b", None)],
+            &[
+                run("ra", "a", Some("rb"), None),
+                run("rb", "b", Some("ra"), None),
+            ],
+        );
+
+        assert!(agents.iter().all(|agent| agent.parent.is_none()));
+        assert_eq!(tree.roots.last().unwrap().nested().len(), 2);
+    }
+
+    #[test]
+    fn a_run_shared_by_two_panes_is_nobodys_parent() {
+        let (tree, _) = nested_tree(
+            vec![
+                worker("%2", "a", None),
+                worker("%3", "a", None),
+                worker("%4", "b", None),
+            ],
+            &[run("ra", "a", None, None), run("rb", "b", Some("ra"), None)],
+        );
+
+        assert!(
+            tree.roots.iter().all(|root| {
+                (0..root.child_count()).all(|index| root.parent_of(index).is_none())
+            })
+        );
+    }
+
+    #[test]
+    fn ended_runs_of_a_running_agent_stay_in_its_tree() {
+        let (tree, _) = nested_tree(
+            vec![
+                agent("%1", "lead", None),
+                worker("%2", "a", Some(("@1", "lead"))),
+            ],
+            &[
+                run("ra", "a", None, None),
+                run("rb", "b", Some("ra"), Some(5)),
+            ],
+        );
+
+        assert_eq!(tree.roots.len(), 1);
+        assert_eq!(
+            places(&tree.roots[0]),
+            [place("a", 1, 1), place("b ended", 1, 2)]
+        );
+        assert_eq!(tree.roots[0].parent_of(1), Some(0));
+    }
+
+    #[test]
+    fn a_parent_that_ended_leaves_no_link() {
+        let (tree, _) = nested_tree(
+            vec![worker("%3", "b", None)],
+            &[
+                run("ra", "a", None, Some(5)),
+                run("rb", "b", Some("ra"), None),
+            ],
+        );
+
+        assert!(
+            tree.roots.iter().all(|root| {
+                (0..root.child_count()).all(|index| root.parent_of(index).is_none())
+            })
+        );
     }
 
     #[test]

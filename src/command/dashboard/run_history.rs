@@ -23,13 +23,20 @@ pub struct EndedRun {
     pub ended_at: u64,
     pub spawned_by: Option<OrchestratorRef>,
     pub parent_name: Option<String>,
+    pub parent_run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentRun {
+    pub id: String,
+    pub handle: String,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct RunHistory {
     pub ended: Vec<EndedRun>,
     pub ended_by_handle: HashMap<String, u64>,
-    pub open_parents: HashMap<String, String>,
+    pub open_parents: HashMap<String, ParentRun>,
     pub started_by_handle: HashMap<String, u64>,
 }
 
@@ -40,7 +47,7 @@ impl RunHistory {
             .map(|record| (record.id.as_str(), record))
             .collect();
         let mut ended_by_handle: HashMap<String, u64> = HashMap::new();
-        let mut open_parents: HashMap<String, String> = HashMap::new();
+        let mut open_parents: HashMap<String, ParentRun> = HashMap::new();
         let mut orchestrator_starts: HashMap<String, Option<u64>> = HashMap::new();
         records.iter().for_each(|record| {
             if let (Some(handle), Some(ended_at)) = (&record.handle, record.ended_at) {
@@ -48,13 +55,11 @@ impl RunHistory {
                 *newest = (*newest).max(ended_at);
             }
             if record.ended_at.is_none() {
-                if let Some(parent_name) = record
-                    .parent_run_id
-                    .as_deref()
-                    .and_then(|id| by_id.get(id))
-                    .and_then(|parent| parent.handle.clone())
+                if let Some(parent) = record.parent_run_id.as_deref().and_then(|id| by_id.get(id))
+                    && let Some(handle) = parent.handle.clone()
                 {
-                    open_parents.insert(record.id.clone(), parent_name);
+                    let id = parent.id.clone();
+                    open_parents.insert(record.id.clone(), ParentRun { id, handle });
                 }
                 if record.agent.as_deref() == Some("orchestrator")
                     && let Some(handle) = record.handle.as_deref()
@@ -119,6 +124,7 @@ impl EndedRun {
             ended_at,
             spawned_by: record.spawned_by.clone(),
             parent_name,
+            parent_run_id: record.parent_run_id.clone(),
         })
     }
 }

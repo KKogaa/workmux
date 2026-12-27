@@ -259,8 +259,15 @@ impl GraphState {
 
 impl App {
     pub(super) fn rebuild_graph(&mut self) {
+        let mut agents = self.all_agents.clone();
+        let links = graph::attach_open_parents(
+            &mut agents,
+            &self.orchestrator_windows,
+            self.runs_cache.index(),
+            self.runs_cache.history(),
+        );
         let mut tree = graph::build(
-            self.all_agents.clone(),
+            agents,
             &self.orchestrator_candidates,
             &self.orchestrator_windows,
             |agent| {
@@ -283,6 +290,7 @@ impl App {
         tree.add_ended(self.runs_cache.history(), &self.orchestrator_windows, now);
         tree.date_ended_roots(self.runs_cache.history());
         tree.order_by_start(|agent| self.run_started.get(&agent.pane_id).copied());
+        tree.nest(&links);
         if self.graph.hide_ended {
             tree.hide_ended();
         }

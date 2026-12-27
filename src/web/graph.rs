@@ -15,7 +15,7 @@ use crate::config::Config;
 use crate::costs::RunLedger;
 use crate::git;
 use crate::github::{self, BranchQueryRequest, BranchSummary, CheckState, CheckSummary, PrSummary};
-use crate::multiplexer::{AgentPane, AgentStatus, Multiplexer, OrchestratorRef};
+use crate::multiplexer::{AgentPane, AgentStatus, Multiplexer};
 use crate::web::agents::AgentCard;
 use crate::web::pr::PR_TTL;
 
@@ -429,9 +429,13 @@ fn load_running_prs(
 
 pub fn graph(inputs: &GraphInputs) -> GraphResponse {
     let mut agents = inputs.agents.clone();
-    if let Some(runs_index) = &inputs.runs_index {
-        attach_open_parents(&mut agents, &inputs.windows, runs_index, &inputs.history);
-    }
+    let links = inputs
+        .runs_index
+        .as_ref()
+        .map(|runs_index| {
+            graph::attach_open_parents(&mut agents, &inputs.windows, runs_index, &inputs.history)
+        })
+        .unwrap_or_default();
 
     let candidates: Vec<AgentPane> = agents
         .iter()
@@ -458,6 +462,7 @@ pub fn graph(inputs: &GraphInputs) -> GraphResponse {
         tree.date_ended_roots(&inputs.history);
         tree.order_by_start(|agent| runs_index.started_at(&agent.path));
     }
+    tree.nest(&links);
 
     let mut used_ids = HashSet::new();
     let teams = tree
@@ -470,34 +475,6 @@ pub fn graph(inputs: &GraphInputs) -> GraphResponse {
         generated_at: inputs.now,
         history_error: inputs.history_error.clone(),
         teams,
-    }
-}
-
-fn attach_open_parents(
-    agents: &mut [AgentPane],
-    windows: &[OrchestratorWindow],
-    runs_index: &RunsIndex,
-    history: &RunHistory,
-) {
-    for agent in agents {
-        if agent.parent.is_some() {
-            continue;
-        }
-        let Some(run_id) = runs_index.open_run(&agent.path) else {
-            continue;
-        };
-        let Some(parent_name) = history.open_parents.get(run_id) else {
-            continue;
-        };
-        let id = windows
-            .iter()
-            .find(|w| w.name == *parent_name)
-            .and_then(|w| w.id.clone())
-            .unwrap_or_else(|| format!("name:{parent_name}"));
-        agent.parent = Some(OrchestratorRef {
-            id,
-            name: parent_name.clone(),
-        });
     }
 }
 
@@ -521,7 +498,7 @@ fn build_team(root: &Root, inputs: &GraphInputs, used_ids: &mut HashSet<String>)
             .map_or_else(|| root.name.clone(), |orch| orch.name.clone()),
     });
 
-    let agents = (0..root.child_count())
+    let mut agents: Vec<Run> = (0..root.child_count())
         .map(|index| {
             let spawn_number = (kind == TeamKind::Orchestrator)
                 .then(|| root.number(index))
@@ -543,6 +520,7 @@ fn build_team(root: &Root, inputs: &GraphInputs, used_ids: &mut HashSet<String>)
             }
         })
         .collect();
+    name_parent_agents(root, &mut agents);
 
     Team {
         id,
@@ -550,6 +528,22 @@ fn build_team(root: &Root, inputs: &GraphInputs, used_ids: &mut HashSet<String>)
         orchestrator,
         agents,
     }
+}
+
+fn name_parent_agents(root: &Root, agents: &mut [Run]) {
+    let spawners: Vec<(usize, Spawner)> = (0..agents.len())
+        .filter_map(|index| {
+            let parent = &agents[root.parent_of(index)?];
+            let spawner = Spawner {
+                id: parent.id.clone(),
+                name: parent.name.clone(),
+            };
+            Some((index, spawner))
+        })
+        .collect();
+    spawners
+        .into_iter()
+        .for_each(|(index, spawner)| agents[index].spawned_by = Some(spawner));
 }
 
 fn build_orchestrator_run(
@@ -817,6 +811,7 @@ mod tests {
     use super::*;
     use crate::costs::RunRecord;
     use crate::github::CheckMeta;
+    use crate::multiplexer::OrchestratorRef;
 
     fn agent(pane_id: &str, window: &str, path: &str, status: Option<&str>) -> AgentPane {
         serde_json::from_value(serde_json::json!({
@@ -1138,6 +1133,65 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_agent_joins_its_orchestrators_team_and_names_its_parent() {
+        let orch = agent("%1", "orchestrator", "/repo", Some("working"));
+        let mut lead = agent("%2", "wm-lead", "/wt/lead", Some("working"));
+        lead.parent = Some(OrchestratorRef {
+            id: "@1".to_string(),
+            name: "orchestrator".to_string(),
+        });
+        let sub = agent("%3", "wm-sub", "/wt/sub", Some("working"));
+        let record = |id: &str, handle: &str, parent: Option<&str>, ended_at: Option<u64>| {
+            run_record(serde_json::json!({
+                "id": id,
+                "parent_run_id": parent,
+                "project": "app",
+                "worktree_path": format!("/wt/{handle}"),
+                "branch": format!("feat/{handle}"),
+                "handle": handle,
+                "agent": "developer",
+                "started_at": 10,
+                "ended_at": ended_at
+            }))
+        };
+        let reply = graph(&inputs_with(
+            100,
+            vec![orch, lead, sub],
+            vec![
+                card_for("%1", "app", "orchestrator", false),
+                card_for("%2", "app", "lead", false),
+                card_for("%3", "app", "sub", false),
+            ],
+            vec![window("@1", "orchestrator", &["%1"], true)],
+            vec![
+                record("r-lead", "lead", None, None),
+                record("r-sub", "sub", Some("r-lead"), None),
+                record("r-done", "done", Some("r-lead"), Some(50)),
+            ],
+        ));
+
+        assert_eq!(reply.teams.len(), 1);
+        let spawners: Vec<_> = reply.teams[0]
+            .agents
+            .iter()
+            .map(|run| {
+                (
+                    run.id.as_str(),
+                    run.spawned_by.as_ref().map(|by| by.id.as_str()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            spawners,
+            [
+                ("run:r-done", Some("run:r-lead")),
+                ("run:r-lead", Some("orchestrator:@1")),
+                ("run:r-sub", Some("run:r-lead")),
+            ]
+        );
+    }
+
+    #[test]
     fn duplicate_open_orchestrator_names_return_null_started_at() {
         let orch = agent("%1", "orchestrator", "/repo", Some("working"));
         let records = vec![
@@ -1418,6 +1472,7 @@ mod tests {
                 ended_at,
                 spawned_by,
                 parent_name: None,
+                parent_run_id: None,
             };
         let live_orch = OrchestratorRef {
             id: "@1".to_string(),

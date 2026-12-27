@@ -85,6 +85,14 @@ describe('orderText and detailFacts', () => {
     const labels = detailFacts(done, t, 1000).map((row) => row.label);
     expect(labels).toEqual(['PR', 'Branch', 'Agent', 'Project', 'Spawned by', 'Order', 'Started', 'Ended']);
   });
+
+  test('an agent started by another agent names it', () => {
+    const parent = run('lead');
+    const child = run('sub', { spawned_by: { id: parent.id, name: parent.name } });
+    const t = team('notes', [parent, child]);
+    const spawner = detailFacts(child, t, 1000).find((row) => row.label === 'Spawned by');
+    expect(spawner?.linkRun).toBe(parent);
+  });
 });
 
 describe('createGraphDetail', () => {
