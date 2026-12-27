@@ -1,0 +1,17 @@
+[package]
+name = "graph-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ratatui = "0.30"
+crossterm = "0.29"
+rataflow = "0.2.0"
+tui-nodes = "0.10.0"
+unicode-width = "0.2"
+
+[patch.crates-io]
+crossterm = { git = "https://github.com/raine/crossterm" }
+
+[workspace]
