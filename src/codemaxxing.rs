@@ -590,6 +590,26 @@ mod tests {
     }
 
     #[test]
+    fn check_command_uses_read_env_file_shell_analysis() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q", "-b", "feat/x"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(init.success());
+
+        assert_eq!(
+            check_command(dir.path(), "jq -r '.environment' a.json"),
+            None
+        );
+        assert_eq!(
+            check_command(dir.path(), "cat .env").as_deref(),
+            Some("read-env-file")
+        );
+    }
+
+    #[test]
     fn pane_gate_never_approves_for_the_chat() {
         let mux = owned_mux();
         assert!(pane_gate(&mux, "%1", || true));
