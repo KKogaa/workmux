@@ -210,6 +210,9 @@ fn graph_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('H') => graph(GraphCommand::FoldAll),
         KeyCode::Char('L') => graph(GraphCommand::UnfoldAll),
         KeyCode::Enter => graph(GraphCommand::Open),
+        KeyCode::Char('n') => graph(GraphCommand::NextWaiting),
+        KeyCode::Char('+') => graph(GraphCommand::Cards),
+        KeyCode::Char('-') => graph(GraphCommand::Rows),
         KeyCode::Char('v') => graph(GraphCommand::ToggleTree),
         KeyCode::Char('o') => Some(Action::OpenWebGraph),
         KeyCode::Char('f') => graph(GraphCommand::ToggleFinished),
@@ -437,23 +440,24 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             (":", "Command palette"),
         ],
         Context::GraphNormal => vec![
-            ("?", "Show help"),
-            ("q", "Quit"),
-            ("j/k/C-n/C-p", "Navigate up/down"),
-            ("Ctrl+d/u", "Page down/up"),
+            ("j/k", "Navigate up/down"),
+            ("^d/^u", "Page down/up"),
             ("Home/End", "First/last row"),
             ("Tab", "Switch view"),
             ("h/l H/L", "Fold/unfold, all"),
             ("Enter", "Open in agents"),
+            ("n", "Next agent that needs you"),
             ("v", "Show this tree only"),
-            ("o", "Open graph in the browser"),
             ("f", "Show/hide ended agents"),
+            ("+/-", "Cards/rows"),
+            ("o", "Open graph in the browser"),
             ("r", "Read the run ledger again"),
-            ("/", "Filter by name, role, project or task"),
-            ("Esc", "Clear filter, then show all trees"),
+            ("/", "Filter by name, role, task"),
+            ("Esc", "Clear filter, all trees"),
             ("T", "Cycle theme"),
             ("W", "Web panel"),
             (":", "Command palette"),
+            ("q", "Quit"),
         ],
         Context::CostsNormal => vec![
             ("?", "Show help"),
@@ -567,6 +571,21 @@ mod tests {
         ] {
             assert_eq!(normal_key(key), Some(Action::ToggleWebPanel));
         }
+    }
+
+    #[test]
+    fn need_you_and_density_keys_act_on_the_graph_tab_only() {
+        let keys = [
+            ('n', GraphCommand::NextWaiting),
+            ('+', GraphCommand::Cards),
+            ('-', GraphCommand::Rows),
+        ];
+        keys.into_iter().for_each(|(key, command)| {
+            let key = KeyEvent::from(KeyCode::Char(key));
+            let action = Some(Action::Graph(command));
+            assert_eq!(graph_normal_key(key), action);
+            assert_ne!(dashboard_normal_key(key), action);
+        });
     }
 
     #[test]

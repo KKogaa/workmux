@@ -1,14 +1,16 @@
 use std::path::PathBuf;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{Terminal, backend::TestBackend, layout::Rect, style::Modifier};
 use unicode_width::UnicodeWidthStr;
 
 use crate::command::dashboard::actions::apply_action;
 use crate::command::dashboard::app::{App, DashboardTab, FilterEdit, GraphCommand};
 use crate::command::dashboard::graph::NodeId;
+use crate::command::dashboard::graph::layout::Density;
 use crate::command::dashboard::grouping::OrchestratorWindow;
 use crate::command::dashboard::keymap::action_for_key;
+use crate::command::dashboard::mouse::handle_mouse_event;
 use crate::command::dashboard::row_meta::CachedRunsIndex;
 use crate::command::dashboard::ui::render_dashboard;
 use crate::command::dashboard::ui::ui;
@@ -73,6 +75,8 @@ fn empty_app() -> App {
     app.runs_cache = CachedRunsIndex::fake(&[], None);
     app.graph.hide_ended = false;
     app.graph.save_show_ended = None;
+    app.graph.density = Density::Cards;
+    app.graph.save_density = None;
     app.apply_filters();
     app.active_tab = DashboardTab::Graph;
     app
@@ -168,43 +172,6 @@ fn column(line: &str, text: &str) -> usize {
 }
 
 #[test]
-fn a_narrow_frame_draws_the_tree_and_the_selected_nodes_details() {
-    let mut app = graph_app();
-    let lines = draw(&mut app, 59, 30);
-    let screen = lines.join("\n");
-    assert!(line(&lines, "Agents │").contains("Graph"));
-    for text in ["webapp-orch", "├─ design", "└─ review-206", "mobile-orch"] {
-        assert!(screen.contains(text), "{text}");
-    }
-    assert!(line(&lines, "mobile-orch").contains("ended"));
-    assert!(screen.contains("Task  Add retries"));
-    assert!(screen.contains("Spawned 1 running"));
-    assert!(screen.contains(" 1/"));
-    assert!(lines[29].contains("j/k Move │ h/l Fold │ Enter Open"));
-    assert!(lines[29].ends_with("? Help"));
-}
-
-#[test]
-fn columns_stay_aligned_under_a_wide_character_name() {
-    let mut app = graph_app();
-    for width in [120, 80, 60] {
-        let lines = draw(&mut app, width, 15);
-        let task = column(line(&lines, "├─ design"), "Add");
-        assert_eq!(column(line(&lines, "修正"), "Add"), task, "{width}");
-    }
-}
-
-#[test]
-fn narrow_frames_drop_columns_and_then_the_details_panel() {
-    let mut app = graph_app();
-    assert!(draw(&mut app, 59, 24).join("\n").contains("Task  "));
-    assert!(draw(&mut app, 50, 20).join("\n").contains("Task  "));
-    let lines = draw(&mut app, 40, 12);
-    assert!(!lines.join("\n").contains("Task  "));
-    assert!(line(&lines, "design").contains("Add"));
-}
-
-#[test]
 fn a_frame_too_small_names_both_sizes() {
     let mut app = graph_app();
     let screen = draw(&mut app, 36, 8).join("\n");
@@ -240,34 +207,25 @@ fn loading_and_empty_say_so() {
 }
 
 #[test]
-fn a_folded_node_counts_its_children_and_what_they_need() {
-    let mut app = graph_app();
-    draw(&mut app, 120, 15);
-    app.graph.selected = Some(NodeId::Orchestrator("@1".to_string()));
-    app.graph_command(GraphCommand::Fold);
-    let lines = draw(&mut app, 120, 15);
-    let row = line(&lines, "webapp-orch +2");
-    assert!(row.contains("1 waiting, 1 check · "), "{row}");
-    assert!(!lines.join("\n").contains("├─ design"));
-}
-
-#[test]
 fn one_tree_view_counts_the_others_and_esc_brings_them_back() {
     let mut app = graph_app();
-    draw(&mut app, 59, 30);
+    draw(&mut app, 80, 30);
     app.graph.selected = Some(NodeId::Agent("%2".to_string()));
     app.graph_command(GraphCommand::ToggleTree);
-    let lines = draw(&mut app, 59, 30);
+    let lines = draw(&mut app, 80, 30);
     let screen = lines.join("\n");
-    assert!(screen.contains("3 agents in 3 other trees. Esc shows all."));
-    assert!(!screen.contains("fleet-main  "));
+    line(
+        &lines,
+        "1 of 1 need you (n) · 2 agents · 3 agents in 3 other trees",
+    );
+    assert!(!screen.contains("fleet-main"));
     assert!(screen.contains("waiting 5m · Permission: run the migration"));
     assert!(screen.contains("Spawned by webapp-orch"));
     assert!(lines[29].trim_start().starts_with("Esc All trees"));
     assert!(!lines[29].contains("This tree"));
 
     app.graph_command(GraphCommand::ShowAll);
-    assert!(draw(&mut app, 59, 30).join("\n").contains("fleet-main"));
+    assert!(draw(&mut app, 80, 30).join("\n").contains("fleet-main"));
 }
 
 #[test]
@@ -298,7 +256,7 @@ fn h_and_l_walk_the_tree_and_the_capitals_fold_every_one() {
     assert_eq!(app.graph.selected, Some(child));
 
     app.graph_command(GraphCommand::FoldAll);
-    assert!(app.graph.rows().iter().all(|row| row.child.is_none()));
+    assert!(app.graph.rows().iter().all(|row| row.child().is_none()));
     app.graph_command(GraphCommand::UnfoldAll);
     assert!(app.graph.folded.is_empty());
 }
@@ -306,9 +264,10 @@ fn h_and_l_walk_the_tree_and_the_capitals_fold_every_one() {
 #[test]
 fn movement_stops_at_both_ends() {
     let mut app = graph_app();
+    app.graph.density = Density::Rows;
+    app.graph.view = (80, 3);
     let at = |app: &App| app.graph.selected_index().unwrap();
     let last = app.graph.rows().len() - 1;
-    app.graph.page = 3;
 
     app.graph_command(GraphCommand::First);
     app.graph_command(GraphCommand::Previous);
@@ -393,13 +352,14 @@ fn ended_app() -> App {
 #[test]
 fn an_ended_agent_is_a_row_with_its_details_and_nothing_to_open() {
     let mut app = ended_app();
+    app.graph.open_stacks.insert(stack_id("@1"));
+    app.graph.arrange();
     app.graph.selected = Some(NodeId::Run("r1".to_string()));
     let lines = draw(&mut app, 80, 15);
-    let row = line(&lines, "├─ 1 split-config");
-    assert!(
-        row.contains("ended developer   5h  Finish split-config"),
-        "{row}"
-    );
+    let row = line(&lines, "○ split-config");
+    for text in ["developer", "ran 1h", "1"] {
+        assert!(row.contains(text), "{text} in {row}");
+    }
     let lines = draw(&mut app, 80, 24);
     for text in [
         "ended 5h ago · last status done",
@@ -410,7 +370,7 @@ fn an_ended_agent_is_a_row_with_its_details_and_nothing_to_open() {
         line(&lines, text);
     }
     assert!(
-        lines[23].contains("v This tree │ f Finished: on"),
+        lines[23].contains("n Need you │ v This tree"),
         "{}",
         lines[23]
     );
@@ -422,22 +382,28 @@ fn an_ended_agent_is_a_row_with_its_details_and_nothing_to_open() {
     app.graph.selected = Some(NodeId::Orchestrator("@1".to_string()));
     line(&draw(&mut app, 80, 24), "Spawned 2 running, 1 ended");
     app.graph_command(GraphCommand::Fold);
-    line(&draw(&mut app, 80, 15), "webapp-orch +3");
+    let lines = draw(&mut app, 80, 15);
+    let row = line(&lines, "webapp-orch");
+    assert!(row.contains("+2"), "{row}");
 }
 
 #[test]
 fn f_hides_ended_agents_and_moves_the_selection_beside_the_gone_row() {
     let mut app = ended_app();
-    app.graph.selected = Some(NodeId::Run("r1".to_string()));
+    app.graph.selected = Some(stack_id("@1"));
+    app.graph_command(GraphCommand::Unfold);
+    app.graph_command(GraphCommand::Next);
+    assert_eq!(app.graph.selected, Some(NodeId::Run("r1".to_string())));
 
     app.graph_command(GraphCommand::ToggleFinished);
-    let lines = draw(&mut app, 80, 24);
+    let lines = draw(&mut app, 120, 24);
     assert!(!lines.join("\n").contains("split-config"));
+    assert!(!lines.join("\n").contains("1 ended"));
     assert!(lines[23].contains("f Finished: off"));
     assert!(matches!(app.graph.selected, Some(NodeId::Agent(_))));
 
     app.graph_command(GraphCommand::ToggleFinished);
-    line(&draw(&mut app, 80, 24), "split-config");
+    line(&draw(&mut app, 120, 45), "1 ended");
 }
 
 #[test]
@@ -448,8 +414,9 @@ fn an_ended_orchestrator_keeps_its_age_with_ended_agents_off() {
 
     app.graph_command(GraphCommand::ToggleFinished);
 
-    let lines = draw(&mut app, 80, 15);
-    assert!(line(&lines, "mobile-orch").contains("2h"));
+    let lines = draw(&mut app, 80, 45);
+    line(&lines, "○ mobile-orch");
+    line(&lines, "ended 2h");
 }
 
 #[test]
@@ -514,6 +481,10 @@ fn root_id(window: &str) -> NodeId {
     NodeId::Orchestrator(window.to_string())
 }
 
+fn stack_id(window: &str) -> NodeId {
+    NodeId::EndedStack(window.to_string())
+}
+
 fn pane_id(pane: &str) -> NodeId {
     NodeId::Agent(pane.to_string())
 }
@@ -524,10 +495,12 @@ fn a_filter_keeps_matching_nodes_and_their_orchestrator_row() {
     draw(&mut app, 120, 30);
     type_filter(&mut app, "REVIEW");
 
-    assert_eq!(shown(&app), [root_id("@1"), pane_id("%3")]);
+    assert_eq!(shown(&app), [pane_id("%3")]);
     assert_eq!(app.graph.selected, Some(pane_id("%3")));
     let lines = draw(&mut app, 120, 15);
-    line(&lines, "└─ review-206");
+    line(&lines, "1 of 5 agents match");
+    line(&lines, "● webapp-orch");
+    line(&lines, "▲ review-206");
     assert!(lines[14].contains("REVIEW"), "{}", lines[14]);
 }
 
@@ -537,11 +510,11 @@ fn a_filter_reads_role_project_and_task() {
     draw(&mut app, 120, 30);
 
     type_filter(&mut app, "developer");
-    assert_eq!(shown(&app), [root_id("@1"), NodeId::Run("r1".to_string())]);
+    assert_eq!(shown(&app), [NodeId::Run("r1".to_string())]);
 
     app.graph_filter(FilterEdit::Clear);
     type_filter(&mut app, "finish split");
-    assert_eq!(shown(&app), [root_id("@1"), NodeId::Run("r1".to_string())]);
+    assert_eq!(shown(&app), [NodeId::Run("r1".to_string())]);
 
     app.graph_filter(FilterEdit::Clear);
     type_filter(&mut app, "webapp");
@@ -553,8 +526,8 @@ fn a_match_in_a_folded_node_shows_until_the_filter_is_cleared() {
     let mut app = graph_app();
     app.graph.folded.insert(root_id("@1"));
     type_filter(&mut app, "design");
-    assert_eq!(shown(&app), [root_id("@1"), pane_id("%2")]);
-    assert!(!draw(&mut app, 120, 30).join("\n").contains("webapp-orch +"));
+    assert_eq!(shown(&app), [pane_id("%2")]);
+    assert!(!line(&draw(&mut app, 120, 30), "webapp-orch").contains("+2"));
 
     app.graph_command(GraphCommand::UnfoldAll);
     app.graph_command(GraphCommand::ShowAll);
@@ -582,7 +555,7 @@ fn folding_keys_do_not_change_folds_while_filtering() {
 fn a_selection_that_still_matches_is_kept_and_clearing_keeps_it() {
     let mut app = graph_app();
     app.graph.selected = Some(pane_id("%3"));
-    type_filter(&mut app, "wm-");
+    type_filter(&mut app, "webapp");
     app.graph_filter(FilterEdit::Clear);
     assert_eq!(app.graph.selected, Some(pane_id("%3")));
 
@@ -654,15 +627,16 @@ fn a_kept_filter_shows_in_the_footer_at_80_columns() {
 #[test]
 fn opening_or_keeping_the_filter_leaves_the_selection() {
     let mut app = graph_app();
-    type_filter(&mut app, "review");
+    type_filter(&mut app, "webapp");
     app.graph_filter(FilterEdit::Accept);
-    app.graph_command(GraphCommand::Previous);
-    assert_eq!(app.graph.selected, Some(root_id("@1")));
+    app.graph.selected = Some(pane_id("%2"));
+    app.graph_command(GraphCommand::Next);
+    assert_eq!(app.graph.selected, Some(pane_id("%3")));
 
     press(&mut app, KeyCode::Char('/'));
     press(&mut app, KeyCode::Enter);
 
-    assert_eq!(app.graph.selected, Some(root_id("@1")));
+    assert_eq!(app.graph.selected, Some(pane_id("%3")));
 }
 
 #[test]
@@ -673,7 +647,7 @@ fn backspace_widens_the_filter() {
 
     press(&mut app, KeyCode::Backspace);
 
-    assert_eq!(shown(&app), [root_id("@1"), pane_id("%2")]);
+    assert_eq!(shown(&app), [pane_id("%2")]);
 }
 
 #[test]
@@ -715,65 +689,6 @@ fn crowd(orchestrators: usize, agents: usize) -> App {
 }
 
 #[test]
-fn a_large_frame_draws_a_star_for_every_orchestrator() {
-    let mut app = graph_app();
-    app.run_started = [
-        ("%2".to_string(), now() - 2 * HOUR),
-        ("%3".to_string(), now() - HOUR),
-    ]
-    .into_iter()
-    .collect();
-    app.apply_filters();
-    let lines = draw(&mut app, 140, 40);
-    let screen = lines.join("\n");
-    line(&lines, "3 orchestrators · 5 agents · 1 waiting · 1 check");
-    line(
-        &lines,
-        "● working  ◆ waiting  ▲ check  ✓ done  ◌ idle  ○ ended, done  ○ ended",
-    );
-    for text in ["webapp · working", "◆", "▲", "No orchestrator   ● solo"] {
-        assert!(screen.contains(text), "{text}");
-    }
-    assert!(!screen.contains("├─"));
-    assert!(screen.contains("Task  "));
-}
-
-#[test]
-fn a_ring_reads_clockwise_in_the_order_the_agents_started() {
-    let mut app = crowd(1, 5);
-    let lines = draw(&mut app, 80, 24);
-    let at = |text: &str| {
-        let row = lines.iter().position(|line| line.contains(text));
-        let row = row.unwrap_or_else(|| panic!("no {text:?} in {lines:#?}"));
-        (column(&lines[row], text), row)
-    };
-    let first = at("task-1-1 1");
-    let top = at("3 task-1-3");
-    let last = at("5 task-1-5");
-    assert!(first.0 < top.0 && top.0 < last.0);
-    assert!(top.1 < first.1 && top.1 < last.1);
-}
-
-#[test]
-fn text_drawn_over_an_edge_is_not_dimmed_with_it() {
-    let mut app = crowd(1, 7);
-    app.graph.selected = Some(pane_id("%106"));
-    let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
-    app.terminal_area = Rect::new(0, 0, 140, 40);
-    terminal.draw(|f| render_dashboard(f, &mut app)).unwrap();
-    let dimmed: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .filter(|cell| cell.modifier.contains(Modifier::DIM))
-        .map(|cell| cell.symbol())
-        .filter(|symbol| symbol.chars().all(|c| c.is_alphanumeric()))
-        .collect();
-    assert_eq!(dimmed, "");
-}
-
-#[test]
 fn the_details_status_line_keeps_its_status_color() {
     let mut app = graph_app();
     app.graph.selected = Some(pane_id("%2"));
@@ -792,100 +707,6 @@ fn the_details_status_line_keeps_its_status_color() {
 }
 
 #[test]
-fn an_ended_orchestrators_star_names_its_runs_project() {
-    let mut app = with_history(&[record("r1", "split-config", "@9", HOUR)], None);
-    app.graph.selected = Some(root_id("@9"));
-    app.all_agents.retain(|agent| agent.pane_id != "%7");
-    app.orchestrator_candidates = app.all_agents.clone();
-    app.apply_filters();
-    line(&draw(&mut app, 140, 40), "webapp · ended");
-}
-
-#[test]
-fn an_80_column_frame_draws_one_star_and_chips_for_the_rest() {
-    let mut app = crowd(6, 3);
-    let lines = draw(&mut app, 80, 24);
-    line(&lines, "◉ orch-1   ◉ orch-2 +3   ◉ orch-3 +3");
-    line(&lines, "orch-1 · working");
-    assert!(!lines.join("\n").contains("orch-2 · working"));
-
-    app.graph.selected = Some(root_id("@6"));
-    let lines = draw(&mut app, 80, 24);
-    line(&lines, "orch-6 · working");
-    line(&lines, "◉ orch-6");
-}
-
-#[test]
-fn a_60_column_frame_is_still_a_star_and_a_40x10_one_is_a_tree() {
-    let mut app = crowd(1, 4);
-    let lines = draw(&mut app, 60, 24);
-    line(&lines, "orch-1 · working");
-    assert!(!lines.join("\n").contains("├─"));
-
-    let lines = draw(&mut app, 40, 10);
-    line(&lines, "├─ 1 task-1-1");
-}
-
-#[test]
-fn a_large_frame_shows_as_many_stars_as_it_has_slots() {
-    let mut app = crowd(6, 3);
-    let screen = draw(&mut app, 140, 40).join("\n");
-    assert_eq!(screen.matches("· working").count(), 6);
-    assert!(!screen.contains("◉ orch-"));
-}
-
-#[test]
-fn a_full_ring_shows_the_newest_and_counts_the_rest() {
-    let mut app = crowd(1, 12);
-    let screen = draw(&mut app, 80, 24).join("\n");
-    assert!(screen.contains("+3 earlier"), "{screen}");
-    assert!(screen.contains("12 task-1-12"));
-    assert!(!screen.contains("task-1-2 "));
-
-    app.graph.selected = Some(pane_id("%102"));
-    let screen = draw(&mut app, 80, 24).join("\n");
-    assert!(screen.contains("task-1-2 2"), "{screen}");
-    assert!(screen.contains("later"));
-}
-
-#[test]
-fn v_gives_one_star_the_whole_area() {
-    let mut app = crowd(3, 2);
-    app.graph.selected = Some(root_id("@2"));
-    app.graph_command(GraphCommand::ToggleTree);
-    let lines = draw(&mut app, 140, 40);
-    let screen = lines.join("\n");
-    assert_eq!(screen.matches("· working").count(), 1);
-    line(&lines, "◉ orch-1 +2");
-    assert!(!screen.contains("other tree"));
-}
-
-#[test]
-fn a_folded_orchestrator_is_a_chip_and_takes_no_slot() {
-    let mut app = crowd(2, 2);
-    app.graph.selected = Some(root_id("@1"));
-    app.graph_command(GraphCommand::Fold);
-    let screen = draw(&mut app, 140, 40).join("\n");
-    assert!(screen.contains("◉ orch-1 +2"), "{screen}");
-    assert!(!screen.contains("task-1-1"));
-    assert!(screen.contains("task-2-1"));
-}
-
-#[test]
-fn a_filter_reduces_the_other_stars_agents_to_dots() {
-    let mut app = crowd(2, 3);
-    type_filter(&mut app, "task-1-2");
-    let lines = draw(&mut app, 140, 40);
-    let screen = lines.join("\n");
-    line(&lines, "1 of 6 agents match");
-    line(&lines, "· no match");
-    assert!(screen.contains("task-1-2"));
-    assert!(!screen.contains("task-1-1"));
-    assert!(!screen.contains("task-2-1"));
-    assert!(screen.contains("orch-2 · working"));
-}
-
-#[test]
 fn spawn_numbers_stay_when_ended_agents_are_hidden() {
     let mut app = ended_app();
     app.run_started = [("%2".to_string(), now() - HOUR), ("%3".to_string(), now())]
@@ -893,9 +714,10 @@ fn spawn_numbers_stay_when_ended_agents_are_hidden() {
         .collect();
     app.apply_filters();
     app.graph_command(GraphCommand::ToggleFinished);
+    app.graph_command(GraphCommand::Rows);
     let lines = draw(&mut app, 80, 15);
-    line(&lines, "├─ 2 design");
-    line(&lines, "└─ 3 review-206");
+    assert!(line(&lines, "◆ design").ends_with("  2"));
+    assert!(line(&lines, "▲ review-206").ends_with("  3"));
 }
 
 #[test]
@@ -922,64 +744,6 @@ fn an_unnumbered_agent_keeps_its_name_without_a_number() {
     assert!(!lines.join("\n").contains("1 design"));
 }
 
-/// One team of 16 where agent 2 waits and agent 14 needs a check.
-fn team_of_16() -> App {
-    let mut app = crowd(1, 16);
-    app.all_agents
-        .iter_mut()
-        .for_each(|agent| match agent.pane_id.as_str() {
-            "%102" => agent.status = Some(AgentStatus::Waiting),
-            "%114" => agent.status = Some(AgentStatus::Check),
-            _ => {}
-        });
-    app.orchestrator_candidates = app.all_agents.clone();
-    app.apply_filters();
-    app
-}
-
-#[test]
-fn a_waiting_agent_stays_on_the_ring_beside_the_earlier_count() {
-    let mut app = team_of_16();
-    for (width, height, earlier) in [(206, 55, "+3 earlier"), (80, 24, "+7 earlier")] {
-        let screen = draw(&mut app, width, height).join("\n");
-        assert!(screen.contains(earlier), "{screen}");
-        assert!(screen.contains("task-1-2 2"), "{screen}");
-        assert!(screen.contains("14 task-1-14"), "{screen}");
-    }
-    let screen = draw(&mut app, 140, 40).join("\n");
-    assert!(screen.contains("task-1-2 2"), "{screen}");
-
-    app.graph.selected = Some(pane_id("%104"));
-    let screen = draw(&mut app, 206, 55).join("\n");
-    assert!(screen.contains("14 task-1-14"), "{screen}");
-    assert!(screen.contains("later"), "{screen}");
-}
-
-#[test]
-fn a_ring_too_small_for_every_need_counts_what_it_hides() {
-    let mut app = crowd(1, 16);
-    app.all_agents
-        .iter_mut()
-        .filter(|agent| agent.parent.is_some())
-        .for_each(|agent| agent.status = Some(AgentStatus::Waiting));
-    app.orchestrator_candidates = app.all_agents.clone();
-    app.apply_filters();
-    let lines = draw(&mut app, 80, 24);
-    line(&lines, "+7 earlier ◆7");
-}
-
-#[test]
-fn the_v_view_of_a_team_of_seven_keeps_every_name_whole() {
-    let mut app = crowd(1, 7);
-    app.graph.selected = Some(root_id("@1"));
-    app.graph_command(GraphCommand::ToggleTree);
-    let screen = draw(&mut app, 206, 55).join("\n");
-    (1..=7).for_each(|agent| {
-        assert!(screen.contains(&format!("task-1-{agent}")), "{screen}");
-    });
-    assert!(!screen.contains('…'), "{screen}");
-}
-
 /// The color and dimness of the cell `skip` columns into `text`.
 fn style_at(app: &mut App, text: &str, skip: usize) -> (ratatui::style::Color, bool) {
     style_in(app, (140, 40), text, skip)
@@ -1003,125 +767,6 @@ fn style_in(
     (cell.fg, cell.modifier.contains(Modifier::DIM))
 }
 
-#[test]
-fn an_ended_agent_is_green_only_when_it_was_done() {
-    let unknown = RunRecord {
-        last_status: None,
-        ..record("r2", "lost-run", "@1", 4 * HOUR)
-    };
-    let mut app = with_history(
-        &[record("r1", "split-config", "@1", 5 * HOUR), unknown],
-        None,
-    );
-    let (success, text, dimmed) = (app.palette.success, app.palette.text, app.palette.dimmed);
-    // A done one has a green mark, any other ending a quiet text one.
-    assert_eq!(style_at(&mut app, "split-config 1 ○", 15), (success, false));
-    assert_eq!(style_at(&mut app, "lost-run 2⠐○", 11), (text, true));
-    // Names are quiet text either way, and numbers stay dimmed.
-    assert_eq!(style_at(&mut app, "split-config 1", 0), (text, true));
-    assert_eq!(style_at(&mut app, "lost-run", 0), (text, true));
-    assert_eq!(style_at(&mut app, "split-config 1", 13), (dimmed, false));
-}
-
-#[test]
-fn the_selected_agents_number_is_text() {
-    let mut app = crowd(1, 3);
-    app.graph.selected = Some(pane_id("%102"));
-    let text = app.palette.text;
-    assert_eq!(style_at(&mut app, "2 task-1-2", 0).0, text);
-}
-
-/// The colors and dimness of the braille cells on a 140x40 frame.
-fn braille_styles(app: &mut App) -> Vec<(ratatui::style::Color, bool)> {
-    let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
-    app.terminal_area = Rect::new(0, 0, 140, 40);
-    terminal.draw(|f| render_dashboard(f, app)).unwrap();
-    let cells = terminal.backend().buffer().content.iter();
-    cells
-        .filter(|cell| {
-            cell.symbol()
-                .starts_with(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
-        })
-        .map(|cell| (cell.fg, cell.modifier.contains(Modifier::DIM)))
-        .collect()
-}
-
-#[test]
-fn an_edge_to_an_ended_agent_says_how_it_ended() {
-    let unknown = RunRecord {
-        last_status: None,
-        ..record("r2", "lost-run", "@1", 4 * HOUR)
-    };
-    let mut app = crowd(2, 0);
-    app.runs_cache = CachedRunsIndex::fake(
-        &[record("r1", "split-config", "@1", 5 * HOUR), unknown],
-        None,
-    );
-    app.apply_filters();
-    let (success, dimmed) = (app.palette.success, app.palette.dimmed);
-    app.graph.selected = Some(root_id("@2"));
-    let styles = braille_styles(&mut app);
-    assert!(styles.contains(&(success, true)) && styles.contains(&(dimmed, false)));
-    assert!(!styles.contains(&(success, false)));
-    app.graph.selected = Some(root_id("@1"));
-    let styles = braille_styles(&mut app);
-    assert!(styles.contains(&(success, false)) && !styles.contains(&(success, true)));
-}
-
-/// One live orchestrator, one that ended, and an ended run that had none.
-fn quiet_app() -> App {
-    let loose = RunRecord {
-        spawned_by: None,
-        ..record("r2", "lost-run", "@9", 4 * HOUR)
-    };
-    let mut app = crowd(1, 1);
-    app.runs_cache =
-        CachedRunsIndex::fake(&[record("r1", "split-config", "@9", 5 * HOUR), loose], None);
-    app.apply_filters();
-    app.graph.selected = Some(root_id("@1"));
-    app
-}
-
-#[test]
-fn an_ended_orchestrator_is_quiet_on_its_star_and_its_chip() {
-    let mut app = quiet_app();
-    let text = app.palette.text;
-    assert_eq!(style_at(&mut app, "webapp-orch", 0), (text, true));
-    assert!(braille_styles(&mut app).contains(&(text, true)));
-    assert_eq!(style_in(&mut app, (80, 24), "webapp-orch", 0), (text, true));
-}
-
-#[test]
-fn an_ended_agent_in_the_strip_is_quiet_beside_its_mark() {
-    let mut app = quiet_app();
-    let (success, text) = (app.palette.success, app.palette.text);
-    assert_eq!(style_at(&mut app, "lost-run", 0), (text, true));
-    assert_eq!(style_at(&mut app, "○ lost-run", 0), (success, false));
-}
-
-#[test]
-fn v_shows_the_star_of_a_folded_orchestrator() {
-    let mut app = crowd(3, 4);
-    app.graph.selected = Some(root_id("@2"));
-    app.graph_command(GraphCommand::Fold);
-    app.graph_command(GraphCommand::ToggleTree);
-    line(&draw(&mut app, 100, 30), "4 task-2-4");
-}
-
-#[test]
-fn the_v_view_of_a_big_team_keeps_every_name_whole() {
-    let big = [(140, 40, 16), (140, 40, 18), (206, 55, 16), (206, 55, 18)];
-    big.into_iter().for_each(|(width, height, agents)| {
-        let mut app = crowd(1, agents);
-        app.graph.only = Some(root_id("@1"));
-        let screen = draw(&mut app, width, height).join("\n");
-        (1..=agents).for_each(|agent| {
-            assert!(screen.contains(&format!("task-1-{agent}")), "{screen}");
-        });
-    });
-}
-
-/// The whole screen with the Help popup over it.
 fn help_screen(width: u16, height: u16) -> Vec<String> {
     let mut app = graph_app();
     app.show_help = true;
@@ -1138,14 +783,18 @@ fn help_fits_the_whole_legend_in_an_80x24_frame() {
     [24, 28].into_iter().for_each(|height| {
         let screen = help_screen(80, height).join("\n");
         let entries = [
-            "· working",
-            "· waiting",
-            "· check",
-            "· done",
-            "· idle",
-            "· ended, done",
-            "○ · ended",
-            "1 2 3 · spawn order",
+            "● working",
+            "◆ waiting",
+            "▲ check",
+            "✓ done",
+            "◌ idle",
+            "○ ended",
+            "1 2 3 spawn order",
+            "Home/End · First/last row",
+            "+/- · Cards/rows",
+            "n · Next agent that needs you",
+            "/ · Filter by name, role, task",
+            "q · Quit",
             "any key to close",
         ];
         entries.into_iter().for_each(|entry| {
@@ -1154,10 +803,531 @@ fn help_fits_the_whole_legend_in_an_80x24_frame() {
     });
 }
 
+fn waits(app: &mut App, panes: &[(&str, u64)]) {
+    panes.iter().for_each(|(pane, minutes)| {
+        app.all_agents
+            .iter_mut()
+            .chain(&mut app.orchestrator_candidates)
+            .filter(|agent| agent.pane_id == *pane)
+            .for_each(|agent| {
+                agent.status = Some(AgentStatus::Waiting);
+                agent.status_ts = Some(now() - 60 * minutes);
+            });
+    });
+    app.apply_filters();
+}
+
+fn at(app: &App) -> (u16, isize) {
+    let selected = app.graph.selected.as_ref().unwrap();
+    let place = app.graph.layout.of(selected).unwrap();
+    (place.x, place.y as isize - app.graph.offset)
+}
+
+fn is_on_screen(app: &App) -> bool {
+    (0..app.graph.view.1 as isize).contains(&at(app).1)
+}
+
 #[test]
-fn help_keeps_one_entry_on_a_row_where_the_list_fits() {
-    let lines = help_screen(80, 29);
-    let working = line(&lines, "●  · working");
-    assert!(!working.contains("waiting"), "{working}");
-    line(&lines, "1 2 3  · spawn order");
+fn cards_come_first_and_plus_and_minus_switch_without_moving_the_selection() {
+    let mut app = graph_app();
+    app.graph.selected = Some(pane_id("%2"));
+    let cards = draw(&mut app, 80, 24);
+    assert!(line(&cards, "◆ design").contains("╭ ◆ design ─"));
+
+    press(&mut app, KeyCode::Char('-'));
+    let rows = draw(&mut app, 80, 24);
+    assert!(line(&rows, "◆ design").contains("─ ◆ design  "));
+    assert!(draw(&mut app, 160, 24)[23].contains("+/- Cards"));
+    assert_eq!(app.graph.selected, Some(pane_id("%2")));
+
+    press(&mut app, KeyCode::Char('+'));
+    assert_eq!(draw(&mut app, 80, 24), cards);
+}
+
+#[test]
+fn a_card_and_a_row_show_the_pull_request_or_else_the_role() {
+    use crate::command::dashboard::row_meta::{AgentRowMeta, Origin};
+    let mut app = graph_app();
+    let role = |role: &str| AgentRowMeta {
+        origin: Origin::Manual,
+        role: Some(role.to_string()),
+        model: None,
+        effort: None,
+        is_orchestrator: false,
+    };
+    app.row_meta.insert("%2".to_string(), role("developer"));
+    app.row_meta.insert("%3".to_string(), role("reviewer"));
+    let path = PathBuf::from("/tmp/webapp__worktrees/design");
+    app.git_statuses.insert(
+        path.clone(),
+        crate::git::GitStatus {
+            branch: Some("feat/design".to_string()),
+            ..Default::default()
+        },
+    );
+    let pr = crate::github::PrSummary {
+        number: 171,
+        title: "feat: retry exports".to_string(),
+        state: "OPEN".to_string(),
+        is_draft: false,
+        checks: Some(crate::github::CheckState::Success),
+        check_meta: None,
+        url: None,
+        closing_issues: Vec::new(),
+    };
+    app.set_pr(&path, "feat/design", pr);
+
+    let lines = draw(&mut app, 80, 45);
+    assert!(line(&lines, "waiting 5m").contains("#171 checks pass"));
+    assert!(line(&lines, "┤ check 5m").contains("reviewer"));
+
+    app.graph_command(GraphCommand::Rows);
+    let lines = draw(&mut app, 80, 45);
+    assert!(line(&lines, "◆ design").contains("#171 pass"));
+    assert!(line(&lines, "▲ review-206").contains("reviewer"));
+}
+
+#[test]
+fn failing_checks_have_a_number_only_when_it_is_certain() {
+    use crate::github::{CheckState, PrSummary};
+    let mut app = graph_app();
+    let path = PathBuf::from("/tmp/webapp__worktrees/design");
+    app.git_statuses.insert(
+        path.clone(),
+        crate::git::GitStatus {
+            branch: Some("feat/design".to_string()),
+            ..Default::default()
+        },
+    );
+    [(5, "#171 1 check failing"), (2, "#171 checks failing")]
+        .into_iter()
+        .for_each(|(passed, words)| {
+            let pr = PrSummary {
+                number: 171,
+                title: "feat: retry exports".to_string(),
+                state: "OPEN".to_string(),
+                is_draft: false,
+                checks: Some(CheckState::Failure { passed, total: 6 }),
+                check_meta: None,
+                url: None,
+                closing_issues: Vec::new(),
+            };
+            app.set_pr(&path, "feat/design", pr);
+            assert!(line(&draw(&mut app, 80, 45), "waiting 5m").contains(words));
+        });
+}
+
+#[test]
+fn a_wide_name_is_cut_and_leaves_the_columns_in_line() {
+    let mut app = graph_app();
+    app.graph_command(GraphCommand::Rows);
+    let lines = draw(&mut app, 80, 45);
+    let wide = line(&lines, "修正");
+    assert!(wide.contains('…'), "{wide}");
+    assert_eq!(
+        column(wide, "working 5m"),
+        column(line(&lines, "◆ design"), "waiting 5m")
+    );
+}
+
+#[test]
+fn ended_agents_are_one_line_that_keys_and_clicks_open_and_close() {
+    let records = [
+        record("r1", "split-config", "@1", 5 * HOUR),
+        record("r2", "old-docs", "@1", 6 * HOUR),
+    ];
+    let mut app = with_history(&records, None);
+    let is_open = |app: &mut App| draw(app, 80, 45).join("\n").contains("split-config");
+    line(&draw(&mut app, 80, 45), "2 ended");
+    assert!(!is_open(&mut app));
+
+    app.graph.selected = Some(stack_id("@1"));
+    press(&mut app, KeyCode::Char('l'));
+    assert!(is_open(&mut app));
+    press(&mut app, KeyCode::Char('l'));
+    assert!(matches!(app.graph.selected, Some(NodeId::Run(_))));
+    press(&mut app, KeyCode::Char('h'));
+    assert!(!is_open(&mut app));
+    assert_eq!(app.graph.selected, Some(stack_id("@1")));
+
+    press(&mut app, KeyCode::Enter);
+    assert!(is_open(&mut app));
+    press(&mut app, KeyCode::Enter);
+    assert!(!is_open(&mut app));
+
+    click_on(&mut app, (80, 45), "2 ended");
+    assert!(is_open(&mut app));
+    click_on(&mut app, (80, 45), "2 ended");
+    assert!(!is_open(&mut app));
+}
+
+fn mouse(app: &mut App, kind: MouseEventKind, (column, row): (u16, u16)) {
+    let event = MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    handle_mouse_event(app, event);
+}
+
+fn click_on(app: &mut App, (width, height): (u16, u16), text: &str) {
+    let lines = draw(app, width, height);
+    let row = lines.iter().position(|line| line.contains(text)).unwrap();
+    let place = (column(&lines[row], text) as u16, row as u16);
+    mouse(app, MouseEventKind::Down(MouseButton::Left), place);
+}
+
+#[test]
+fn a_click_selects_what_is_under_it_and_the_wheel_moves() {
+    let mut app = graph_app();
+    let size = (80, 45);
+    click_on(&mut app, size, "▲ review-206");
+    assert_eq!(app.graph.selected, Some(pane_id("%3")));
+    click_on(&mut app, size, "● webapp-orch");
+    assert_eq!(app.graph.selected, Some(root_id("@1")));
+    assert_eq!(app.active_tab, DashboardTab::Graph);
+
+    mouse(&mut app, MouseEventKind::ScrollDown, (40, 20));
+    assert_eq!(app.graph.selected, Some(pane_id("%2")));
+    mouse(&mut app, MouseEventKind::ScrollUp, (40, 20));
+    assert_eq!(app.graph.selected, Some(root_id("@1")));
+
+    click_on(&mut app, size, "1 need you");
+    assert_eq!(app.graph.selected, Some(pane_id("%2")));
+}
+
+#[test]
+fn n_goes_to_the_longest_wait_then_the_next_and_starts_over() {
+    let mut app = crowd(3, 3);
+    waits(&mut app, &[("%102", 5), ("%203", 40), ("%301", 12)]);
+    line(&draw(&mut app, 80, 24), "◆ 3 need you (n)");
+    app.graph.folded.insert(root_id("@2"));
+    app.graph.arrange();
+
+    let mut next = || {
+        press(&mut app, KeyCode::Char('n'));
+        let lines = draw(&mut app, 80, 24);
+        assert!(is_on_screen(&app));
+        (app.graph.selected.clone().unwrap(), lines[2].clone())
+    };
+    let steps = [next(), next(), next(), next()];
+
+    let expected = [
+        ("%203", "◆ 1 of 3 need you"),
+        ("%301", "◆ 2 of 3 need you"),
+        ("%102", "◆ 3 of 3 need you"),
+        ("%203", "◆ 1 of 3 need you"),
+    ];
+    steps
+        .iter()
+        .zip(expected)
+        .for_each(|(step, (pane, header))| {
+            assert_eq!(step.0, pane_id(pane));
+            assert!(step.1.contains(header), "{}", step.1);
+        });
+    assert!(app.graph.folded.is_empty());
+}
+
+#[test]
+fn n_does_nothing_when_nobody_waits() {
+    let mut app = crowd(2, 2);
+    app.graph.selected = Some(pane_id("%201"));
+    press(&mut app, KeyCode::Char('n'));
+    let lines = draw(&mut app, 80, 24);
+    assert_eq!(app.graph.selected, Some(pane_id("%201")));
+    assert!(!lines.join("\n").contains("eed you"));
+}
+
+#[test]
+fn an_agent_put_to_sleep_while_it_waits_no_longer_needs_you() {
+    let mut app = crowd(2, 2);
+    waits(&mut app, &[("%102", 5), ("%201", 3)]);
+    line(&draw(&mut app, 80, 24), "◆ 2 need you (n)");
+    app.sleeping_pane_ids.insert("%102".to_string());
+    let lines = draw(&mut app, 80, 24);
+    line(&lines, "◆ 1 need you (n)");
+    line(&lines, "stale");
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.graph.selected, Some(pane_id("%201")));
+}
+
+#[test]
+fn the_edge_lines_count_the_agents_out_of_view_and_who_waits_there() {
+    let mut app = crowd(4, 4);
+    waits(&mut app, &[("%401", 5), ("%402", 5)]);
+    app.graph.selected = Some(root_id("@1"));
+    app.graph_command(GraphCommand::Rows);
+    let lines = draw(&mut app, 80, 15);
+    let drawn = lines.iter().filter(|line| line.contains("task-")).count();
+    let below = format!("{} agents below · 2 waiting", 16 - drawn);
+    line(&lines, &below);
+
+    app.graph_command(GraphCommand::Last);
+    let lines = draw(&mut app, 80, 15);
+    assert!(lines[3].contains("agents above"), "{}", lines[3]);
+    assert!(!lines.join("\n").contains("below"));
+}
+
+const SCREENS: [(u16, u16); 2] = [(80, 24), (160, 45)];
+
+fn settled(width: u16, height: u16) -> App {
+    let mut app = crowd(8, 6);
+    app.graph.selected = Some(pane_id("%503"));
+    app.graph.view = (width, height);
+    app.graph.arrange();
+    draw(&mut app, width, height);
+    assert!(is_on_screen(&app));
+    app
+}
+
+fn column_of(app: &App, id: &NodeId) -> Option<u16> {
+    app.graph.layout.of(id).map(|place| place.x)
+}
+
+#[test]
+fn an_agent_that_comes_or_goes_above_leaves_the_selection_where_it_was() {
+    SCREENS.into_iter().for_each(|(width, height)| {
+        [Density::Cards, Density::Rows]
+            .into_iter()
+            .for_each(|density| {
+                let mut app = settled(width, height);
+                app.graph.density = density;
+                app.graph.arrange();
+                draw(&mut app, width, height);
+                let before = at(&app);
+
+                let late = agent("%599", "late", "/tmp/app__worktrees/late", Some("@5"));
+                app.run_started.insert("%599".to_string(), 1);
+                app.all_agents.push(late);
+                app.apply_filters();
+                draw(&mut app, width, height);
+                assert_eq!(app.graph.selected, Some(pane_id("%503")));
+                assert_eq!(at(&app), before);
+
+                app.all_agents
+                    .retain(|agent| !["%599", "%501", "%502"].contains(&agent.pane_id.as_str()));
+                app.apply_filters();
+                draw(&mut app, width, height);
+                assert_eq!(at(&app), before);
+                assert_eq!(app.graph.density, density);
+            });
+    });
+}
+
+#[test]
+fn the_selection_keeps_its_line_when_more_goes_above_it_than_was_scrolled() {
+    let mut app = crowd(1, 12);
+    app.graph_command(GraphCommand::Rows);
+    app.graph.selected = Some(pane_id("%112"));
+    app.graph.view = (80, 24);
+    app.graph.arrange();
+    draw(&mut app, 80, 24);
+    let before = at(&app);
+
+    app.all_agents
+        .retain(|agent| ["%100", "%112"].contains(&agent.pane_id.as_str()));
+    app.apply_filters();
+    draw(&mut app, 80, 24);
+
+    assert!(app.graph.offset < 0);
+    assert_eq!(at(&app), before);
+}
+
+fn tree_columns(app: &App) -> Vec<Option<u16>> {
+    (1..=8)
+        .map(|o| column_of(app, &root_id(&format!("@{o}"))))
+        .collect()
+}
+
+fn stop(app: &mut App, orchestrator: usize) {
+    let pane = format!("%{orchestrator}00");
+    app.all_agents.retain(|agent| agent.pane_id != pane);
+    app.orchestrator_candidates = app.all_agents.clone();
+    app.orchestrator_windows[orchestrator - 1].running = false;
+    app.apply_filters();
+}
+
+const HALVES: [Option<u16>; 8] = [
+    Some(1),
+    Some(1),
+    Some(1),
+    Some(1),
+    Some(81),
+    Some(81),
+    Some(81),
+    Some(81),
+];
+
+#[test]
+fn a_tree_that_comes_or_goes_leaves_the_others_in_their_column() {
+    let mut app = settled(160, 45);
+    assert_eq!(tree_columns(&app), HALVES);
+
+    app.all_agents
+        .push(agent("%900", "aaa-orch", "/tmp/aaa", None));
+    app.orchestrator_candidates = app.all_agents.clone();
+    app.orchestrator_windows
+        .push(window("@9", "aaa-orch", "%900", true));
+    app.apply_filters();
+    assert_eq!(tree_columns(&app), HALVES);
+    assert!(app.graph.layout.of(&root_id("@9")).is_some());
+
+    app.orchestrator_windows
+        .retain(|window| window.id.as_deref() != Some("@5"));
+    app.all_agents
+        .retain(|agent| !agent.pane_id.starts_with("%5"));
+    app.orchestrator_candidates = app.all_agents.clone();
+    app.apply_filters();
+    let mut after = HALVES;
+    after[4] = None;
+    assert_eq!(tree_columns(&app), after);
+}
+
+#[test]
+fn a_tree_that_moves_in_the_order_leaves_every_tree_in_its_column() {
+    let mut app = settled(160, 45);
+    let order = |app: &App| -> Vec<NodeId> {
+        let tree = app.graph.tree.as_ref().unwrap();
+        tree.roots.iter().map(|root| root.id.clone()).collect()
+    };
+    let before = order(&app);
+    [5, 1].into_iter().for_each(|orchestrator| {
+        stop(&mut app, orchestrator);
+        assert_ne!(order(&app), before);
+        assert_eq!(tree_columns(&app), HALVES);
+    });
+}
+
+#[test]
+fn only_a_change_of_what_is_shown_chooses_the_columns_again() {
+    let mut app = settled(160, 45);
+    (10..40).for_each(|a| {
+        let path = format!("/tmp/app__worktrees/late-{a}");
+        let late = agent(&format!("%1{a}"), &format!("late-{a}"), &path, Some("@1"));
+        app.all_agents.push(late);
+    });
+    waits(&mut app, &[("%602", 5)]);
+    assert_eq!(tree_columns(&app), HALVES);
+
+    app.graph_command(GraphCommand::Select(pane_id("%601")));
+    app.graph_command(GraphCommand::Unfold);
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.graph.selected, Some(pane_id("%602")));
+    assert_eq!(tree_columns(&app), HALVES);
+
+    app.graph_command(GraphCommand::Rows);
+    assert_ne!(tree_columns(&app), HALVES);
+}
+
+#[test]
+fn the_other_trees_fill_both_columns_when_the_one_on_show_goes_away() {
+    let mut app = settled(160, 45);
+    app.graph_command(GraphCommand::ToggleTree);
+    app.orchestrator_windows
+        .retain(|window| window.id.as_deref() != Some("@5"));
+    app.all_agents
+        .retain(|agent| !agent.pane_id.starts_with("%5"));
+    app.orchestrator_candidates = app.all_agents.clone();
+    app.apply_filters();
+    assert_eq!(app.graph.only, None);
+    assert!(tree_columns(&app).contains(&Some(81)));
+}
+
+#[test]
+fn a_selected_agent_that_ends_stays_on_its_line_in_the_opened_ended_line() {
+    let mut app = settled(80, 24);
+    let line_before = at(&app).1;
+    let run = RunRecord {
+        worktree_path: "/tmp/app__worktrees/task-5-3".into(),
+        ..record("r5", "task-5-3", "@5", 0)
+    };
+    let open = RunRecord {
+        ended_at: None,
+        ..run.clone()
+    };
+    app.runs_cache = CachedRunsIndex::fake(&[open], None);
+    app.apply_filters();
+
+    app.runs_cache = CachedRunsIndex::fake(&[run], None);
+    app.all_agents.retain(|agent| agent.pane_id != "%503");
+    app.apply_filters();
+    draw(&mut app, 80, 24);
+
+    assert_eq!(app.graph.selected, Some(NodeId::Run("r5".to_string())));
+    assert!(app.graph.open_stacks.contains(&stack_id("@5")));
+    assert_eq!(at(&app).1, line_before);
+}
+
+#[test]
+fn every_size_down_to_40x10_draws_the_tree_in_cards_and_rows() {
+    let sizes = [(160, 45), (80, 24), (60, 20), (40, 10)];
+    sizes.into_iter().for_each(|(width, height)| {
+        [Density::Cards, Density::Rows]
+            .into_iter()
+            .for_each(|density| {
+                let mut app = graph_app();
+                app.graph.density = density;
+                app.graph.selected = Some(pane_id("%2"));
+                app.graph.arrange();
+                let lines = draw(&mut app, width, height);
+                line(&lines, "◆ design");
+                line(&lines, "waiting 5m");
+                line(&lines, "need you");
+            });
+    });
+    let lines = draw(&mut graph_app(), 39, 10);
+    line(&lines, "Graph needs 40x10.");
+}
+
+#[test]
+fn every_state_has_its_own_mark_and_its_color_in_light_and_dark() {
+    use crate::config::{ThemeMode, ThemeScheme};
+    use crate::ui::theme::ThemePalette;
+    [ThemeMode::Dark, ThemeMode::Light]
+        .into_iter()
+        .for_each(|mode| {
+            let mut app = with_history(&[record("r1", "split-config", "@1", HOUR)], None);
+            app.palette = ThemePalette::for_scheme(ThemeScheme::Default, mode);
+            app.all_agents
+                .iter_mut()
+                .filter(|agent| agent.pane_id == "%6")
+                .for_each(|agent| agent.status = Some(AgentStatus::Done));
+            app.graph.open_stacks.insert(stack_id("@1"));
+            app.graph.density = Density::Rows;
+            app.apply_filters();
+            let palette = ThemePalette::for_scheme(ThemeScheme::Default, mode);
+            let expected = [
+                ("● fleet-main", palette.info),
+                ("◆ design", palette.accent),
+                ("▲ review-206", palette.warning),
+                ("✓ solo", palette.success),
+                ("○ split-config", palette.success),
+                ("○ mobile-orch", palette.dimmed),
+            ];
+            expected.into_iter().for_each(|(text, color)| {
+                assert_eq!(style_at(&mut app, text, 0).0, color, "{text}");
+            });
+        });
+}
+
+#[test]
+fn an_idle_graph_reads_no_pane_and_keeps_its_layout() {
+    let mux = std::sync::Arc::new(TestMux::default());
+    let mut app = graph_app();
+    app.mux = mux.clone();
+    draw(&mut app, 80, 24);
+    app.preview_pane_id = Some("%2".to_string());
+    app.graph.layout.height = 9_999;
+
+    app.refresh_preview();
+    draw(&mut app, 80, 24);
+    draw(&mut app, 80, 24);
+
+    let captures = || mux.captures.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(app.graph.layout.height, 9_999);
+    assert_eq!(captures(), 0);
+    app.active_tab = DashboardTab::Agents;
+    app.refresh_preview();
+    assert_eq!(captures(), 1);
 }

@@ -320,6 +320,8 @@ impl App {
             graph: GraphState {
                 hide_ended: !super::settings::load_graph_show_ended(),
                 save_show_ended: Some(super::settings::save_graph_show_ended),
+                density: super::settings::load_graph_density(),
+                save_density: Some(super::settings::save_graph_density),
                 ..GraphState::default()
             },
             session_models: super::session_model::SessionModels::default(),

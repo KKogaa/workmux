@@ -1,6 +1,8 @@
+pub mod layout;
+
 use std::collections::{HashMap, HashSet};
 
-use crate::multiplexer::{AgentPane, AgentStatus, OrchestratorRef};
+use crate::multiplexer::{AgentPane, OrchestratorRef};
 
 use super::grouping::{self, OrchestratorWindow};
 use super::row_meta::RunsIndex;
@@ -12,7 +14,6 @@ pub const ENDED_KEPT_SECS: u64 = 24 * 60 * 60;
 pub const ORCHESTRATOR_ROLE: &str = "orch";
 
 // lint-allow(hardcoded-limit): the approved design draws deeper agents at the third level
-#[cfg_attr(not(test), allow(dead_code))]
 const MAX_LEVEL: u8 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -20,6 +21,7 @@ pub enum NodeId {
     Orchestrator(String),
     Agent(String),
     Run(String),
+    EndedStack(String),
     NoOrchestrator,
 }
 
@@ -40,8 +42,6 @@ pub struct Named {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// Drawn by the card and row layout that follows (#219).
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct Nested {
     pub child: usize,
     pub parent: Option<usize>,
@@ -96,15 +96,40 @@ pub struct Tree {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Row {
-    pub root: usize,
-    pub child: Option<usize>,
+pub enum RowNode {
+    Root,
+    Ended,
+    Child(usize),
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Needs {
-    pub waiting: usize,
-    pub check: usize,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub root: usize,
+    pub node: RowNode,
+}
+
+impl Row {
+    pub fn child(self) -> Option<usize> {
+        match self.node {
+            RowNode::Child(child) => Some(child),
+            RowNode::Root | RowNode::Ended => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Line {
+    pub row: Row,
+    pub level: u8,
+    pub hidden: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct View<'a> {
+    pub folded: &'a HashSet<NodeId>,
+    pub open: &'a HashSet<NodeId>,
+    pub only: Option<&'a NodeId>,
+    pub matched: Option<&'a HashSet<NodeId>>,
 }
 
 pub fn attach_open_parents(
@@ -376,30 +401,35 @@ impl Tree {
 
     pub fn id(&self, row: Row) -> NodeId {
         let root = &self.roots[row.root];
-        match row.child {
-            Some(child) => match root.child(child) {
-                Child::Running(child) => NodeId::Agent(child.agent.pane_id.clone()),
-                Child::Ended(run) => NodeId::Run(run.id.clone()),
-            },
-            None => root.id.clone(),
+        match row.node {
+            RowNode::Child(child) => root.child_id(child),
+            RowNode::Ended => root.stack_id(),
+            RowNode::Root => root.id.clone(),
         }
     }
 
     pub fn agent(&self, row: Row) -> Option<&AgentPane> {
         let root = &self.roots[row.root];
-        match row.child {
-            Some(child) => match root.child(child) {
+        match row.node {
+            RowNode::Child(child) => match root.child(child) {
                 Child::Running(child) => Some(&child.agent),
                 Child::Ended(_) => None,
             },
-            None => root.agent.as_ref(),
+            RowNode::Ended => None,
+            RowNode::Root => root.agent.as_ref(),
         }
     }
 
     pub fn matching(&self, text: &str, fields: impl Fn(Row) -> Vec<String>) -> HashSet<NodeId> {
         let needle = text.to_lowercase();
-        self.rows(&HashSet::new(), None, None)
-            .into_iter()
+        self.roots
+            .iter()
+            .enumerate()
+            .flat_map(|(root, node)| {
+                std::iter::once(RowNode::Root)
+                    .chain((0..node.child_count()).map(RowNode::Child))
+                    .map(move |node| Row { root, node })
+            })
             .filter(|row| {
                 fields(*row)
                     .iter()
@@ -409,38 +439,17 @@ impl Tree {
             .collect()
     }
 
-    pub fn rows(
-        &self,
-        folded: &HashSet<NodeId>,
-        only: Option<&NodeId>,
-        matched: Option<&HashSet<NodeId>>,
-    ) -> Vec<Row> {
+    pub fn lines(&self, view: &View) -> Vec<Line> {
         self.roots
             .iter()
             .enumerate()
-            .filter(|(_, root)| only.is_none_or(|only| &root.id == only))
-            .flat_map(|(index, root)| {
-                let is_match = move |child| {
-                    let id = self.id(Row { root: index, child });
-                    matched.is_none_or(|matched| matched.contains(&id))
-                };
-                let count = if matched.is_none() && folded.contains(&root.id) {
-                    0
-                } else {
-                    root.child_count()
-                };
-                let children: Vec<Option<usize>> = (0..count)
-                    .map(Some)
-                    .filter(|child| is_match(*child))
-                    .collect();
-                let shown = !children.is_empty() || is_match(None);
-                shown
-                    .then_some(None)
-                    .into_iter()
-                    .chain(children)
-                    .map(move |child| Row { root: index, child })
-            })
+            .filter(|(_, root)| view.only.is_none_or(|only| &root.id == only))
+            .flat_map(|(index, root)| root.lines(index, view))
             .collect()
+    }
+
+    pub fn parent_id(&self, id: &NodeId) -> Option<NodeId> {
+        self.roots.iter().find_map(|root| root.parent_id(id))
     }
 
     pub fn find_pane(&self, pane_id: &str) -> Option<Row> {
@@ -450,14 +459,17 @@ impl Tree {
                 .as_ref()
                 .is_some_and(|agent| agent.pane_id == pane_id)
             {
-                return Some(Row { root, child: None });
+                return Some(Row {
+                    root,
+                    node: RowNode::Root,
+                });
             }
             let child = (0..node.child_count()).position(|child| {
                 matches!(node.child(child), Child::Running(child) if child.agent.pane_id == pane_id)
             })?;
             Some(Row {
                 root,
-                child: Some(child),
+                node: RowNode::Child(child),
             })
         })
     }
@@ -583,7 +595,6 @@ impl Root {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn nested(&self) -> Vec<Nested> {
         let parents: Vec<Option<usize>> = (0..self.child_count())
             .map(|index| match self.child(index) {
@@ -606,7 +617,6 @@ impl Root {
         nested
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     fn descend(
         &self,
         node: Nested,
@@ -631,6 +641,94 @@ impl Root {
             });
     }
 
+    pub fn stack_id(&self) -> NodeId {
+        NodeId::EndedStack(match &self.id {
+            NodeId::Orchestrator(key) => key.clone(),
+            _ => String::new(),
+        })
+    }
+
+    fn child_id(&self, index: usize) -> NodeId {
+        match self.child(index) {
+            Child::Running(child) => NodeId::Agent(child.agent.pane_id.clone()),
+            Child::Ended(run) => NodeId::Run(run.id.clone()),
+        }
+    }
+
+    fn parent_id(&self, id: &NodeId) -> Option<NodeId> {
+        if *id == self.stack_id() {
+            return Some(self.id.clone());
+        }
+        let node = self
+            .nested()
+            .into_iter()
+            .find(|node| self.child_id(node.child) == *id)?;
+        Some(match (self.child(node.child), node.parent) {
+            (Child::Ended(_), _) => self.stack_id(),
+            (_, Some(parent)) => self.child_id(parent),
+            (_, None) => self.id.clone(),
+        })
+    }
+
+    fn lines(&self, root: usize, view: &View) -> Vec<Line> {
+        let line = |node, level, hidden| Line {
+            row: Row { root, node },
+            level,
+            hidden,
+        };
+        let is_match = |child: usize| {
+            view.matched
+                .is_some_and(|matched| matched.contains(&self.child_id(child)))
+        };
+        let folded = view.folded.contains(&self.id) && !(0..self.child_count()).any(is_match);
+        if folded {
+            return vec![line(RowNode::Root, 0, self.child_count())];
+        }
+
+        let nested = self.nested();
+        let parents: HashMap<usize, usize> = nested
+            .iter()
+            .filter_map(|node| Some((node.child, node.parent?)))
+            .collect();
+        let above = |child: usize| {
+            std::iter::successors(parents.get(&child), |parent| parents.get(parent)).copied()
+        };
+        let (ended, running): (Vec<Nested>, Vec<Nested>) = nested
+            .iter()
+            .partition(|node| matches!(self.child(node.child), Child::Ended(_)));
+        let opened: HashSet<usize> = running
+            .iter()
+            .filter(|node| is_match(node.child))
+            .flat_map(|node| above(node.child))
+            .collect();
+        let is_folded =
+            |child: usize| !opened.contains(&child) && view.folded.contains(&self.child_id(child));
+
+        let stack_open =
+            view.open.contains(&self.stack_id()) || ended.iter().any(|node| is_match(node.child));
+        let stack = (!ended.is_empty()).then(|| line(RowNode::Ended, 1, 0));
+        let ended = ended
+            .iter()
+            .filter(|_| stack_open)
+            .map(|node| line(RowNode::Child(node.child), 2, 0));
+        let running = running
+            .iter()
+            .filter(|node| !above(node.child).any(is_folded))
+            .map(|node| {
+                let hidden = running
+                    .iter()
+                    .filter(|_| is_folded(node.child))
+                    .filter(|other| above(other.child).any(|parent| parent == node.child))
+                    .count();
+                line(RowNode::Child(node.child), node.level, hidden)
+            });
+        std::iter::once(line(RowNode::Root, 0, 0))
+            .chain(stack)
+            .chain(ended)
+            .chain(running)
+            .collect()
+    }
+
     pub fn child_count(&self) -> usize {
         self.order.len()
     }
@@ -647,23 +745,14 @@ impl Root {
         self.order[index].number
     }
 
+    pub fn sibling_number(&self, index: usize) -> Option<usize> {
+        self.order[index].sibling
+    }
+
     /// The run's place among this orchestrator's ended agents, by end time.
     pub fn end_place(&self, run: &EndedRun) -> usize {
         let before = |other: &&EndedRun| (other.ended_at, &other.id) < (run.ended_at, &run.id);
         self.ended.iter().filter(before).count() + 1
-    }
-
-    pub fn needs(&self) -> Needs {
-        let count = |status| {
-            self.children
-                .iter()
-                .filter(|child| child.agent.status == Some(status))
-                .count()
-        };
-        Needs {
-            waiting: count(AgentStatus::Waiting),
-            check: count(AgentStatus::Check),
-        }
     }
 }
 
@@ -686,7 +775,7 @@ pub fn keep_selection(
             .find(sibling)
             .or_else(|| before[..position].iter().rev().find(sibling))
             .map(|(id, _)| id.clone())
-            .or_else(|| parent.clone().filter(|parent| present.contains(parent)))
+            .or_else(|| keep_selection(before, parent.as_ref()?, after))
     });
     near.or_else(|| after.first().cloned())
 }
@@ -704,8 +793,9 @@ pub fn first_task<'a>(candidates: impl IntoIterator<Item = Option<&'a str>>) -> 
 mod tests {
     use super::*;
     use crate::costs::RunRecord;
+    use crate::multiplexer::AgentStatus;
 
-    fn agent(pane_id: &str, name: &str, parent: Option<(&str, &str)>) -> AgentPane {
+    pub(super) fn agent(pane_id: &str, name: &str, parent: Option<(&str, &str)>) -> AgentPane {
         AgentPane {
             name: None,
             session: "acme".to_string(),
@@ -734,7 +824,7 @@ mod tests {
         }
     }
 
-    fn window(id: &str, name: &str, pane: &str, running: bool) -> OrchestratorWindow {
+    pub(super) fn window(id: &str, name: &str, pane: &str, running: bool) -> OrchestratorWindow {
         OrchestratorWindow {
             id: Some(id.to_string()),
             name: name.to_string(),
@@ -744,7 +834,7 @@ mod tests {
         }
     }
 
-    fn tree(agents: Vec<AgentPane>, windows: &[OrchestratorWindow]) -> Tree {
+    pub(super) fn tree(agents: Vec<AgentPane>, windows: &[OrchestratorWindow]) -> Tree {
         let candidates = agents.clone();
         build(
             agents,
@@ -759,16 +849,35 @@ mod tests {
     }
 
     fn drawn(tree: &Tree, folded: &HashSet<NodeId>, only: Option<&NodeId>) -> Vec<String> {
-        tree.rows(folded, only, None)
+        let open = tree.roots.iter().map(Root::stack_id).collect();
+        shown(tree, folded, &open, only, None)
+    }
+
+    fn shown(
+        tree: &Tree,
+        folded: &HashSet<NodeId>,
+        open: &HashSet<NodeId>,
+        only: Option<&NodeId>,
+        matched: Option<&HashSet<NodeId>>,
+    ) -> Vec<String> {
+        let view = View {
+            folded,
+            open,
+            only,
+            matched,
+        };
+        tree.lines(&view)
             .into_iter()
-            .map(|row| {
-                let root = &tree.roots[row.root];
-                match row.child {
-                    Some(child) => match root.child(child) {
-                        Child::Running(child) => format!("- {}", child.name),
-                        Child::Ended(run) => format!("- {} ended", run.name),
+            .map(|line| {
+                let root = &tree.roots[line.row.root];
+                let indent = "- ".repeat(usize::from(line.level));
+                match line.row.node {
+                    RowNode::Child(child) => match root.child(child) {
+                        Child::Running(child) => format!("{indent}{}", child.name),
+                        Child::Ended(run) => format!("{indent}{} ended", run.name),
                     },
-                    None => root.name.clone(),
+                    RowNode::Ended => format!("{indent}{} ended", root.ended.len()),
+                    RowNode::Root => root.name.clone(),
                 }
             })
             .collect()
@@ -872,10 +981,8 @@ mod tests {
     }
 
     #[test]
-    fn a_fold_hides_children_and_counts_the_ones_that_need_the_person() {
-        let (mut agents, windows) = fleet();
-        agents[2].status = Some(AgentStatus::Check);
-        agents[4].status = Some(AgentStatus::Waiting);
+    fn a_fold_hides_children_that_can_still_be_found_by_pane() {
+        let (agents, windows) = fleet();
         let tree = tree(agents, &windows);
         let fleet = tree.roots[1].id.clone();
 
@@ -883,26 +990,121 @@ mod tests {
 
         assert_eq!(drawn(&tree, &folded, Some(&fleet)), ["fleet-main"]);
         assert_eq!(
-            tree.roots[1].needs(),
-            Needs {
-                waiting: 1,
-                check: 1
-            }
-        );
-        assert_eq!(
             tree.find_pane("%2"),
             Some(Row {
                 root: 1,
-                child: Some(0)
+                node: RowNode::Child(0)
             })
         );
         assert_eq!(
             tree.find_pane("%1"),
             Some(Row {
                 root: 1,
-                child: None
+                node: RowNode::Root
             })
         );
+    }
+
+    fn with_ended() -> Tree {
+        let (agents, windows) = fleet();
+        let mut tree = tree(agents, &windows);
+        let fleet = Some(("o1", "fleet-main"));
+        let history = RunHistory {
+            ended: vec![ended_run("old", fleet, 5), ended_run("new", fleet, 9)],
+            ..RunHistory::default()
+        };
+        tree.add_ended(&history, &windows, 10);
+        tree
+    }
+
+    fn ids(names: &[&str], id: fn(String) -> NodeId) -> HashSet<NodeId> {
+        names.iter().map(|name| id(name.to_string())).collect()
+    }
+
+    #[test]
+    fn ended_agents_are_one_line_until_it_is_opened() {
+        let tree = with_ended();
+        let only = NodeId::Orchestrator("o1".to_string());
+        let lines = |open: &HashSet<NodeId>| shown(&tree, &HashSet::new(), open, Some(&only), None);
+
+        assert_eq!(
+            lines(&HashSet::new()),
+            ["fleet-main", "- 2 ended", "- design", "- review-206"]
+        );
+        assert_eq!(
+            lines(&ids(&["o1"], NodeId::EndedStack)),
+            [
+                "fleet-main",
+                "- 2 ended",
+                "- - new ended",
+                "- - old ended",
+                "- design",
+                "- review-206"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_match_shows_through_a_fold_and_a_closed_line_of_ended_agents() {
+        let tree = with_ended();
+        let only = NodeId::Orchestrator("o1".to_string());
+        let folded = HashSet::from([only.clone()]);
+        let matching = |matched: &HashSet<NodeId>| {
+            shown(&tree, &folded, &HashSet::new(), Some(&only), Some(matched))
+        };
+
+        assert_eq!(
+            matching(&ids(&["%2"], NodeId::Agent)),
+            ["fleet-main", "- 2 ended", "- design", "- review-206"]
+        );
+        let with_run = matching(&ids(&["new"], NodeId::Run));
+        assert_eq!(with_run[..3], ["fleet-main", "- 2 ended", "- - new ended"]);
+    }
+
+    #[test]
+    fn a_folded_agent_hides_and_counts_the_agents_it_started() {
+        let lead = Some(("@1", "lead"));
+        let (tree, _) = nested_tree(
+            vec![
+                agent("%1", "lead", None),
+                worker("%2", "a", lead),
+                worker("%3", "b", lead),
+                worker("%4", "c", None),
+            ],
+            &[
+                run("ra", "a", None, None),
+                run("rb", "b", Some("ra"), None),
+                run("rc", "c", Some("rb"), None),
+            ],
+        );
+        let folded = ids(&["%2"], NodeId::Agent);
+
+        assert_eq!(
+            drawn(&tree, &HashSet::new(), None),
+            ["lead", "- a", "- - b", "- - - c"]
+        );
+        assert_eq!(drawn(&tree, &folded, None), ["lead", "- a"]);
+        let lines = tree.lines(&View {
+            folded: &folded,
+            open: &HashSet::new(),
+            only: None,
+            matched: None,
+        });
+        assert_eq!(lines[1].hidden, 2);
+    }
+
+    #[test]
+    fn every_node_knows_what_it_hangs_from() {
+        let tree = with_ended();
+        let root = NodeId::Orchestrator("o1".to_string());
+        let stack = NodeId::EndedStack("o1".to_string());
+        let parent = |id| tree.parent_id(&id);
+
+        assert_eq!(parent(NodeId::Run("old".to_string())), Some(stack.clone()));
+        assert_eq!(parent(stack), Some(root.clone()));
+        assert_eq!(parent(NodeId::Agent("%2".to_string())), Some(root.clone()));
+        assert_eq!(parent(root), None);
+        assert_eq!(parent(NodeId::Agent("%404".to_string())), None);
     }
 
     #[test]
@@ -942,7 +1144,7 @@ mod tests {
         assert_eq!(chain(None, None, None), "fix-branch");
     }
 
-    fn ended_run(id: &str, spawner: Option<(&str, &str)>, ended_at: u64) -> EndedRun {
+    pub(super) fn ended_run(id: &str, spawner: Option<(&str, &str)>, ended_at: u64) -> EndedRun {
         EndedRun {
             id: id.to_string(),
             name: id.to_string(),
@@ -1190,13 +1392,16 @@ mod tests {
             drawn(&tree, &HashSet::new(), None),
             [
                 "lead",
-                "- ancient ended",
-                "- by-parent ended",
+                "- 2 ended",
+                "- - ancient ended",
+                "- - by-parent ended",
                 "- running",
                 "gone",
-                "- fresh ended",
+                "- 1 ended",
+                "- - fresh ended",
                 "No orchestrator",
-                "- alone ended",
+                "- 1 ended",
+                "- - alone ended",
             ]
         );
         assert_eq!(tree.roots[1].ended_at, Some(now - 5));

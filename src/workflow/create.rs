@@ -879,6 +879,7 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct TestMux {
         pub(crate) focus_calls: AtomicUsize,
+        pub(crate) captures: AtomicUsize,
         pub(crate) orchestrator_ids: Mutex<HashMap<String, String>>,
         pub(crate) orchestrator_codemaxxing: Mutex<HashSet<String>>,
         pub(crate) pane_codemaxxing: Mutex<HashSet<String>>,
@@ -1157,6 +1158,7 @@ pub(crate) mod tests {
         }
 
         fn capture_pane(&self, _pane_id: &str, _lines: u16) -> Option<String> {
+            self.captures.fetch_add(1, Ordering::SeqCst);
             self.screen.lock().unwrap().clone()
         }
 

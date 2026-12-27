@@ -258,7 +258,8 @@ impl App {
                 self.maybe_spawn_costs_fetch();
             }
             DashboardTab::Chat => self.open_chat(),
-            DashboardTab::Agents | DashboardTab::Graph => {}
+            DashboardTab::Graph => self.graph.arrange(),
+            DashboardTab::Agents => self.refresh_preview(),
         }
     }
 
