@@ -42,8 +42,9 @@ export const detailFacts = (run, team, now) => {
   const agent = agentLabel(run, isOrchestrator);
   if (agent) rows.push({ label: "Agent", text: agent });
   if (run.project) rows.push({ label: "Project", text: run.project });
-  if (!isOrchestrator && team?.orchestrator) {
-    rows.push({ label: "Spawned by", text: shortName(team.orchestrator), linkRun: team.orchestrator });
+  const spawner = team?.agents.find((member) => member.id === run.spawned_by?.id) ?? team?.orchestrator;
+  if (!isOrchestrator && spawner) {
+    rows.push({ label: "Spawned by", text: shortName(spawner), linkRun: spawner });
   }
   const order = orderText(run, team);
   if (order) rows.push({ label: "Order", text: order });
