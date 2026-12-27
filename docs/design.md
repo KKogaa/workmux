@@ -3,7 +3,8 @@
 What each screen is for and what matters most on it. How they look (colors, components, keys and
 states) is in [design-system.md](design-system.md).
 
-Everything here is in the code today.
+Everything here is in the code today, except [Graph on the web](#graph-on-the-web-221), which is designed
+and not built yet.
 
 ## Terminal dashboard
 
@@ -23,7 +24,8 @@ command. The diff opens over the whole screen from Agents.
 
 ## Web panel
 
-For answering one agent from a phone. Four tabs; an agent opens from Agents or from Foremen.
+For answering one agent from a phone. Four tabs, with a fifth, Graph, designed and not built yet; an
+agent opens from Agents or from Foremen.
 
 | Screen | What it shows | What matters most |
 |---|---|---|
@@ -74,8 +76,70 @@ Shift+Tab changes Claude's permission mode.
 What matters most: it is the same conversation, and a message from the phone is never merged with
 half-typed text in the dashboard.
 
+## Graph on the web (#221)
+
+A map of every orchestrator and the agents it spawned, in the web panel. It answers three questions, in
+this order: who needs you, what each agent is doing, and who spawned what and when. The terminal Graph
+tab stays as it is.
+
+How you get there: a `Graph` tab after Agents, with the link `#tab=graph`. In the terminal Graph tab, a
+key opens that link and starts the panel if it is off. `W` keeps its meaning.
+
+### Layout
+
+| | Computer | Phone (700px or less) |
+|---|---|---|
+| A team | Orchestrator at the left, its agents in a column at the right in spawn order, oldest at the top, a curve to each | Orchestrator, then its agents indented under it, joined by one line down the left |
+| All teams | One to four columns, whichever count shows them largest | One column, moved up and down |
+| Agents with no orchestrator | Last, under `No orchestrator`, with no curves | The same |
+| Opening view | Everything fits | Full width, from the top |
+| Details | At the right; the view moves to fit the selected team | A sheet from the bottom; the card moves into the space above it |
+
+Order shows in three ways: the place in the column, the spawn number, and the lifeline, which says when
+in the orchestrator's life the agent ran. Ended agents are folded into one stack per orchestrator, below
+which the running ones follow.
+
+### What each thing does
+
+| Action | Result |
+|---|---|
+| Drag, wheel, pinch, double click, the zoom control | Moves or zooms, from 25% to 220%, at the pointer. Fit shows everything again |
+| Select a card | Opens its details. Selecting the background or `Esc` closes them |
+| `4 need you` | Goes to the agent that has waited longest, then to the next one |
+| Filter | Matches name, role, project, task, PR number and status. The rest fades and stays in place |
+| Ended | Shows or hides everything that ended |
+| Keys | `n` next that needs you, `j` `k` or arrows next and previous, `/` filter, `0` fit, `+` `-` zoom, `Esc` close |
+
+A live update never moves the view or closes the details. New cards slide out of their orchestrator.
+
+### Details
+
+From top to bottom: name, status and time, task; the question in a notice with its numbered answers;
+`Open agent` or `Open orchestrator`; a prompt field and Send when there is no question; then PR, branch,
+role with model and effort, project, who spawned it (a link to that card), order (`14 of 14`), start and
+end. An orchestrator also lists its agents in spawn order. An agent that ended has no actions.
+
+### States
+
+| State | What happens |
+|---|---|
+| Loading | `Loading the graph...` in the middle |
+| No agents | `No agents yet`, and under it `Agents appear here when an orchestrator starts them.` with a "New orchestrator" button |
+| Filter with no match | Everything fades, and `No match` shows under the toolbar |
+| Run history cannot be read | A notice (`.reason`) under the toolbar: `Cannot read the run history. Showing running agents only.` and the reason. Running agents are drawn; those whose spawner is not known go under `Spawner unknown`, with no number or lifeline |
+| Connection lost | The red pill and the panel's offline notice. The last graph stays, still can be moved and selected, times and beads stop, and actions are disabled |
+| An action failed | The reason in `--error` under the control in the details |
+| Agent ended while selected | The details stay open and change to ended |
+
+Past statuses are not recorded, so nothing on screen may suggest them: a lifeline has one color, that
+of the current or last status. Runs from before spawners were recorded go under `No orchestrator`.
+
+Each card is a button named with its name and status. Tab goes through them in spawn order, team by
+team. Opening the details moves the focus into them, and closing them returns it to the card.
+
 ## Out of scope
 
+- A replay of spawns and ends in the web Graph.
 - Several named chats, or a list of past chats inside workmux.
 - Starting the chat before anyone opens it.
 - Chat in terminal multiplexers other than tmux, or in the sidebar.
