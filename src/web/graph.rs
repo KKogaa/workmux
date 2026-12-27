@@ -209,17 +209,28 @@ impl EndedPrs {
                 .collect();
             let shared = Arc::clone(&self.state);
             std::thread::spawn(move || {
+                let _guard = InFlightGuard(Arc::clone(&shared));
                 let outcomes = fetch(requests);
                 let finished_at = Instant::now();
                 let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
                 for (repo, outcome) in outcomes {
                     record_outcome(&mut state, &repo, outcome, finished_at);
                 }
-                state.in_flight = false;
             });
         }
 
         snapshot
+    }
+}
+
+struct InFlightGuard(Arc<Mutex<EndedPrState>>);
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .in_flight = false;
     }
 }
 
@@ -247,6 +258,32 @@ fn record_outcome(
                 summary: None,
             });
     }
+}
+
+fn kept_ended_prs(
+    history: &RunHistory,
+    windows: &[OrchestratorWindow],
+    now: u64,
+) -> Vec<(PathBuf, String)> {
+    let live_ids: HashSet<&str> = windows
+        .iter()
+        .filter(|w| w.running)
+        .filter_map(|w| w.id.as_deref())
+        .collect();
+    let mut seen = HashSet::new();
+    history
+        .ended
+        .iter()
+        .filter(|run| {
+            let live_spawner = run
+                .spawned_by
+                .as_ref()
+                .is_some_and(|by| live_ids.contains(by.id.as_str()));
+            live_spawner || now.saturating_sub(run.ended_at) <= graph::ENDED_KEPT_SECS
+        })
+        .filter_map(|run| Some((run.repo.clone()?, run.branch.clone())))
+        .filter(|key| seen.insert(key.clone()))
+        .collect()
 }
 
 fn is_final_pr(summary: Option<&BranchSummary>) -> bool {
@@ -282,11 +319,7 @@ impl GraphSource {
         let (runs_index, history, history_error) = self.load_history();
         let meta = describe_agents(mux, &agents, &windows, runs_index.as_ref());
         let (branches, running_prs) = load_running_prs(&agents);
-        let ended_wanted: Vec<(PathBuf, String)> = history
-            .ended
-            .iter()
-            .filter_map(|run| Some((run.repo.clone()?, run.branch.clone())))
-            .collect();
+        let ended_wanted = kept_ended_prs(&history, &windows, now);
         let ended_prs = self.prs.snapshot_and_refresh(
             &ended_wanted,
             Instant::now(),
@@ -1338,5 +1371,167 @@ mod tests {
         let wanted = vec![(PathBuf::from("/repo"), "feat/ended".to_string())];
         let snap = prs.snapshot_and_refresh(&wanted, Instant::now(), |_| HashMap::new());
         assert!(snap.is_empty());
+    }
+
+    #[test]
+    fn kept_ended_prs_filters_expired_and_deduplicates() {
+        let now = graph::ENDED_KEPT_SECS + 1000;
+        let repo = PathBuf::from("/repo");
+        let make =
+            |id: &str, branch: &str, ended_at: u64, spawned_by: Option<OrchestratorRef>| EndedRun {
+                id: id.to_string(),
+                name: id.to_string(),
+                project: "app".to_string(),
+                repo: Some(repo.clone()),
+                branch: branch.to_string(),
+                task: String::new(),
+                role: None,
+                model: None,
+                effort: None,
+                last_status: None,
+                started_at: 1,
+                ended_at,
+                spawned_by,
+                parent_name: None,
+            };
+        let live_orch = OrchestratorRef {
+            id: "@1".to_string(),
+            name: "orchestrator".to_string(),
+        };
+        let history = RunHistory {
+            ended: vec![
+                make("kept-live", "feat/live", 10, Some(live_orch)),
+                make("kept-live-dup", "feat/live", 20, None),
+                make("recent", "feat/recent", now - 10, None),
+                make("expired", "feat/expired", 10, None),
+            ],
+            ..RunHistory::default()
+        };
+        let windows = [window("@1", "orchestrator", &["%1"], true)];
+        assert_eq!(
+            kept_ended_prs(&history, &windows, now),
+            vec![
+                (repo.clone(), "feat/live".to_string()),
+                (repo, "feat/recent".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn record_outcome_preserves_previous_summary_for_unanswered_branches() {
+        let repo = PathBuf::from("/repo");
+        let existing = BranchSummary {
+            pr: Some(PrSummary {
+                number: 1,
+                title: "Existing".to_string(),
+                state: "OPEN".to_string(),
+                is_draft: false,
+                checks: None,
+                check_meta: None,
+                url: None,
+                closing_issues: Vec::new(),
+            }),
+            checks: None,
+        };
+        let mut state = EndedPrState::default();
+        let t0 = Instant::now();
+        state.entries.insert(
+            (repo.clone(), "feat/keep".to_string()),
+            EndedPrEntry {
+                at: t0,
+                summary: Some(existing.clone()),
+            },
+        );
+        let outcome = github::BranchQueryOutcome {
+            requested: HashSet::from(["feat/keep".to_string(), "feat/missing".to_string()]),
+            answered: HashMap::new(),
+        };
+        record_outcome(&mut state, &repo, outcome, t0);
+        assert_eq!(
+            state
+                .entries
+                .get(&(repo.clone(), "feat/keep".to_string()))
+                .and_then(|e| e.summary.as_ref()),
+            Some(&existing)
+        );
+        assert_eq!(
+            state
+                .entries
+                .get(&(repo, "feat/missing".to_string()))
+                .and_then(|e| e.summary.as_ref()),
+            None
+        );
+    }
+
+    fn wait_for_idle(prs: &EndedPrs) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        for _ in 0..2000 {
+            if !prs.state.lock().unwrap().in_flight || Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn ended_prs_skips_final_and_refreshes_open_after_ttl() {
+        let repo = PathBuf::from("/repo");
+        let make_summary = |number: u32, state: &str| BranchSummary {
+            pr: Some(PrSummary {
+                number,
+                title: "PR".to_string(),
+                state: state.to_string(),
+                is_draft: false,
+                checks: None,
+                check_meta: None,
+                url: None,
+                closing_issues: Vec::new(),
+            }),
+            checks: None,
+        };
+        let prs = EndedPrs::default();
+        let t0 = Instant::now();
+        {
+            let mut state = prs.state.lock().unwrap();
+            state.entries.insert(
+                (repo.clone(), "feat/merged".to_string()),
+                EndedPrEntry {
+                    at: t0,
+                    summary: Some(make_summary(10, "MERGED")),
+                },
+            );
+            state.entries.insert(
+                (repo.clone(), "feat/open".to_string()),
+                EndedPrEntry {
+                    at: t0,
+                    summary: Some(make_summary(11, "OPEN")),
+                },
+            );
+        }
+        let called = Arc::new(Mutex::new(Vec::<String>::new()));
+        let called_bg = Arc::clone(&called);
+        let wanted = vec![
+            (repo.clone(), "feat/merged".to_string()),
+            (repo.clone(), "feat/open".to_string()),
+        ];
+        let snap = prs.snapshot_and_refresh(&wanted, t0 + PR_TTL, move |reqs| {
+            let mut out = called_bg.lock().unwrap();
+            for req in reqs {
+                out.extend(req.branches);
+            }
+            HashMap::new()
+        });
+        assert_eq!(snap.len(), 2);
+        wait_for_idle(&prs);
+        assert_eq!(*called.lock().unwrap(), vec!["feat/open".to_string()]);
+    }
+
+    #[test]
+    fn ended_prs_clears_in_flight_even_when_fetch_panics() {
+        let prs = EndedPrs::default();
+        let wanted = vec![(PathBuf::from("/repo"), "feat/panic".to_string())];
+        let _ = prs.snapshot_and_refresh(&wanted, Instant::now(), |_| panic!("boom"));
+        wait_for_idle(&prs);
+        assert!(!prs.state.lock().unwrap().in_flight);
     }
 }
