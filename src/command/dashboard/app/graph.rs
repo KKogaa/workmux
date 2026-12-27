@@ -550,6 +550,7 @@ impl App {
         tree.date_ended_roots(self.runs_cache.history());
         tree.order_by_start(|agent| self.run_started.get(&agent.pane_id).copied());
         tree.nest(&links);
+        tree.label_projects();
         if self.graph.hide_ended {
             tree.hide_ended();
         }

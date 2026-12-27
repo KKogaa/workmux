@@ -3,7 +3,7 @@ import { createCamera, fitTo, fitWidth, reveal } from "./graph-camera.js";
 import { createGraphDetail } from "./graph-detail.js";
 import { colorLink, createCard, createLink, drawCard, hoverParts, placeLink } from "./graph-draw.js";
 import { boundsOf, layoutGraph } from "./graph-layout.js";
-import { clockOffset, findRun, isEnded, matches, nextWaiting, projectHues, runsOf, waitingRuns, withProject } from "./graph-model.js";
+import { clockOffset, findRun, isEnded, matches, nextWaiting, projectHues, runsOf, waitingRuns } from "./graph-model.js";
 
 const AGE_REFRESH = 5000;
 const SLIDE = 320;
@@ -467,7 +467,7 @@ export const createGraphView = ({
 
   return {
     render: (reply) => {
-      const teams = reply.teams.map(withProject);
+      const teams = reply.teams;
       keepSelection(teams);
       Object.assign(state, {
         teams,

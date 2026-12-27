@@ -48,13 +48,6 @@ export const matches = (run, query) => {
     .some((value) => value?.toLowerCase().includes(wanted));
 };
 
-export const withProject = (team) => {
-  const { orchestrator, agents } = team;
-  const projects = new Set(agents.map((run) => run.project));
-  if (!orchestrator || orchestrator.project || projects.size !== 1) return team;
-  return { ...team, orchestrator: { ...orchestrator, project: agents[0].project } };
-};
-
 export const runsOf = (teams) =>
   teams.flatMap((team) => [team.orchestrator, ...team.agents].filter(Boolean));
 

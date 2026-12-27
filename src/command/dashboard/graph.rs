@@ -316,6 +316,14 @@ impl Tree {
         self.order_by_start(|_| None);
     }
 
+    /// Gives an orchestrator with no project the one all its agents share. It leaves the order alone.
+    pub fn label_projects(&mut self) {
+        self.roots
+            .iter_mut()
+            .filter(|root| root.kind != RootKind::NoOrchestrator && root.project.is_empty())
+            .for_each(|root| root.project = root.shared_project().unwrap_or_default());
+    }
+
     pub fn date_ended_roots(&mut self, history: &RunHistory) {
         self.roots
             .iter_mut()
@@ -476,6 +484,15 @@ impl Tree {
 }
 
 impl Root {
+    fn shared_project(&self) -> Option<String> {
+        let mut projects = (self.children.iter().map(|child| &child.project))
+            .chain(self.ended.iter().map(|run| &run.project));
+        let first = projects.next()?;
+        projects
+            .all(|project| project == first)
+            .then(|| first.clone())
+    }
+
     fn takes(&self, spawner: Option<&OrchestratorRef>, name: Option<&String>) -> bool {
         if let Some(by) = spawner {
             return self.id == NodeId::Orchestrator(by.id.clone());
@@ -1399,5 +1416,47 @@ mod tests {
             ]
         );
         assert_eq!(tree.roots[1].ended_at, Some(now - 5));
+    }
+
+    #[test]
+    fn an_orchestrator_takes_the_project_all_its_agents_share() {
+        let gone = Some(("o9", "gone"));
+        let mut tree = tree(
+            vec![agent("%1", "design", gone), agent("%2", "docs", gone)],
+            &[],
+        );
+
+        tree.label_projects();
+
+        assert_eq!(tree.roots[0].project, "acme");
+    }
+
+    #[test]
+    fn an_orchestrator_of_mixed_projects_has_none() {
+        let gone = Some(("o9", "gone"));
+        let mut far = agent("%2", "docs", gone);
+        far.path = "/repo/other".into();
+        let mut tree = tree(vec![agent("%1", "design", gone), far], &[]);
+
+        tree.label_projects();
+
+        assert_eq!(tree.roots[0].project, "");
+    }
+
+    #[test]
+    fn an_orchestrator_whose_agents_have_no_project_has_none() {
+        let windows = [window("o1", "quiet", "%7", true)];
+        let gone = Some(("o9", "gone"));
+        let mut tree = build(
+            vec![agent("%1", "design", gone)],
+            &[],
+            &windows,
+            |agent| (agent.window_name.clone(), String::new()),
+            |_| true,
+        );
+
+        tree.label_projects();
+
+        assert!(tree.roots.iter().all(|root| root.project.is_empty()));
     }
 }
