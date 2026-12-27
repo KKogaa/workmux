@@ -1,13 +1,14 @@
+mod paint;
 mod shape;
-mod stars;
+mod text;
 
-pub use shape::legend as star_legend;
+pub use shape::{SPAWN_ORDER, legend};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Paragraph},
@@ -19,7 +20,8 @@ use crate::util::{format_compact_age, format_elapsed_secs};
 
 use super::super::actions::Action;
 use super::super::app::{App, GraphCommand};
-use super::super::graph::{Child, Named, NodeId, ORCHESTRATOR_ROLE, Root, RootKind, Row, Tree};
+use super::super::graph::layout::Density;
+use super::super::graph::{Child, Named, NodeId, Root, RootKind, RowNode};
 use super::super::layout::FOOTER_HELP_WIDTH;
 use super::super::run_history::EndedRun;
 use super::super::spinner::SPINNER_FRAMES;
@@ -29,40 +31,7 @@ const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 10;
 const DETAILS_HEIGHT: u16 = 6;
 const DETAILS_FROM_HEIGHT: u16 = 14;
-const STATUS_WIDTH: usize = 5;
-const AGE_WIDTH: usize = 4;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Columns {
-    name: usize,
-    role: Option<usize>,
-    project: Option<usize>,
-    age: bool,
-}
-
-fn columns(width: u16) -> Columns {
-    let (name, role, project, age) = match width {
-        120.. => (28, Some(13), Some(10), true),
-        100.. => (26, Some(9), Some(10), true),
-        80.. => (24, Some(9), None, true),
-        60.. => (22, None, None, true),
-        _ => (19, None, None, false),
-    };
-    Columns {
-        name,
-        role,
-        project,
-        age,
-    }
-}
-
-fn fit(text: &str, width: usize) -> String {
-    let mut out = cut(text, width);
-    let used = out.width();
-    out.extend(std::iter::repeat_n(' ', width.saturating_sub(used)));
-    out
-}
-
+const GAP_FROM_HEIGHT: u16 = 27;
 fn cut(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_string();
@@ -88,10 +57,39 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
+struct Areas {
+    header: Rect,
+    error: Rect,
+    graph: Rect,
+    details: Rect,
+}
+
+fn areas(app: &App, area: Rect) -> Areas {
+    let details = match area.height < DETAILS_FROM_HEIGHT {
+        true => 0,
+        false => DETAILS_HEIGHT,
+    };
+    let error = u16::from(app.ledger_error().is_some());
+    let gap = u16::from(area.height >= GAP_FROM_HEIGHT);
+    let [header, error, _, graph, details] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(error),
+        Constraint::Length(gap),
+        Constraint::Min(0),
+        Constraint::Length(details),
+    ])
+    .areas(area);
+    Areas {
+        header,
+        error,
+        graph,
+        details,
+    }
+}
+
 pub(super) fn render_graph(f: &mut Frame, app: &mut App, area: Rect) {
     let pane = f.area();
     let text = Style::default().fg(app.palette.text);
-    let dimmed = Style::default().fg(app.palette.dimmed);
     if pane.width < MIN_WIDTH || pane.height < MIN_HEIGHT {
         let lines = vec![
             Line::styled(format!("Graph needs {MIN_WIDTH}x{MIN_HEIGHT}."), text),
@@ -103,374 +101,97 @@ pub(super) fn render_graph(f: &mut Frame, app: &mut App, area: Rect) {
         f.render_widget(Paragraph::new(lines), area);
         return;
     }
-    let message = match &app.graph.tree {
-        None => {
-            let spinner = SPINNER_FRAMES[app.spinner_frame as usize];
-            Some(Line::styled(format!("Loading agents... {spinner}"), text))
-        }
-        Some(tree) if tree.roots.is_empty() => Some(Line::styled(empty_message(app), dimmed)),
-        Some(_) if app.graph.matched.is_some() && app.graph.rows().is_empty() => {
-            Some(Line::styled(
-                format!("No agent matches \"{}\".", app.graph.filter),
-                dimmed,
-            ))
-        }
-        Some(_) => None,
-    };
-    if let Some(message) = message {
-        let error = app
-            .graph
-            .tree
-            .is_some()
-            .then(|| ledger_error_line(app))
-            .flatten();
-        let lines: Vec<Line> = std::iter::once(message).chain(error).collect();
-        f.render_widget(Paragraph::new(lines), area);
+    if let Some(message) = message(app, area.height) {
+        f.render_widget(Paragraph::new(message), area);
         return;
     }
 
-    if let Some(layout) = stars::layout(app, area) {
-        stars::render(f, app, &layout);
-        if layout.details.height > 0 {
-            render_details(f, app, layout.details);
-        }
-        return;
+    let areas = areas(app, area);
+    app.graph.fit(areas.graph.width, areas.graph.height);
+    let header = text::header(app, areas.header.width.into());
+    f.render_widget(Paragraph::new(header), areas.header);
+    if let Some(error) = ledger_error_line(app) {
+        f.render_widget(Paragraph::new(error), areas.error);
     }
-
-    let details_height = if area.height < DETAILS_FROM_HEIGHT {
-        0
-    } else {
-        DETAILS_HEIGHT
-    };
-    let tree_area = Rect {
-        height: area.height - details_height,
-        ..area
-    };
-    render_tree(f, app, tree_area);
-    if details_height > 0 {
-        let details_area = Rect {
-            y: tree_area.bottom(),
-            height: details_height,
-            ..area
-        };
-        render_details(f, app, details_area);
+    paint::paint(app, &app.graph.layout, areas.graph, f.buffer_mut());
+    if areas.details.height > 0 {
+        render_details(f, app, areas.details);
     }
 }
 
-fn empty_message(app: &App) -> &'static str {
-    if app.graph.hide_ended {
-        "No agents are running. f shows ended ones."
-    } else if app.ledger_error().is_some() {
-        "No agents are running."
+fn message(app: &App, height: u16) -> Option<Vec<Line<'static>>> {
+    let text = Style::default().fg(app.palette.text);
+    let dimmed = Style::default().fg(app.palette.dimmed);
+    let Some(tree) = &app.graph.tree else {
+        let spinner = SPINNER_FRAMES[app.spinner_frame as usize];
+        return Some(vec![Line::styled(
+            format!("Loading agents... {spinner}"),
+            text,
+        )]);
+    };
+    let lines = if tree.roots.is_empty() {
+        empty_message(app)
+    } else if app.graph.matched.is_some() && app.graph.rows().is_empty() {
+        let words = format!("No agent matches \"{}\".", app.graph.filter);
+        vec![Line::styled(words, dimmed)]
     } else {
-        "No agents are running and none ended in the last 24 hours."
+        return None;
+    };
+    let lines: Vec<Line> = lines.into_iter().chain(ledger_error_line(app)).collect();
+    let above = usize::from(height).saturating_sub(lines.len()) / 2;
+    Some(
+        std::iter::repeat_n(Line::default(), above)
+            .chain(lines.into_iter().map(Line::centered))
+            .collect(),
+    )
+}
+
+fn empty_message(app: &App) -> Vec<Line<'static>> {
+    let text = Style::default().fg(app.palette.text);
+    let title = |words| Line::styled(words, text.add_modifier(Modifier::BOLD));
+    if app.graph.hide_ended {
+        return vec![title("No agents are running. f shows ended ones.")];
     }
+    if app.ledger_error().is_some() {
+        return vec![title("No agents are running.")];
+    }
+    vec![
+        title("No agents are running and none ended in the last 24 hours."),
+        Line::styled("Agents appear here when an orchestrator starts them.", text),
+        Line::styled("Press n in the Agents tab to start one.", text),
+    ]
+}
+
+pub fn click(app: &App, area: Rect, column: u16, row: u16) -> Option<GraphCommand> {
+    if message(app, area.height).is_some() {
+        return None;
+    }
+    let areas = areas(app, area);
+    if row == areas.header.y {
+        let words = text::need_you(app).filter(|_| app.graph.matched.is_none())?;
+        let start = areas.header.x + 1;
+        return (start..start + words.width() as u16)
+            .contains(&column)
+            .then_some(GraphCommand::NextWaiting);
+    }
+    let line = row.checked_sub(areas.graph.y)?;
+    let column = column.checked_sub(areas.graph.x)?;
+    let id = app.graph.at(column, line)?;
+    Some(GraphCommand::Select(id.clone()))
 }
 
 fn ledger_error_line(app: &App) -> Option<Line<'static>> {
     app.ledger_error().map(|reason| {
         Line::styled(
-            format!("Ended agents not shown: cannot read runs.jsonl ({reason}). r retries"),
+            format!(" Ended agents not shown: cannot read runs.jsonl ({reason}). r retries"),
             Style::default().fg(app.palette.danger),
         )
     })
 }
 
-fn render_tree(f: &mut Frame, app: &mut App, area: Rect) {
-    let rows = app.graph.rows();
-    let others = other_trees(app);
-    let error = ledger_error_line(app);
-    let note_height = if others.is_some() { 2 } else { 0 } + u16::from(error.is_some());
-    let page = usize::from(area.height.saturating_sub(note_height)).max(1);
-    app.graph.page = page;
-    let selected = app.graph.selected_index().unwrap_or(0);
-    let offset = app
-        .graph
-        .offset
-        .min(rows.len().saturating_sub(page))
-        .min(selected)
-        .max((selected + 1).saturating_sub(page));
-    app.graph.offset = offset;
-
-    let Some(tree) = &app.graph.tree else {
-        return;
-    };
-    let columns = columns(f.area().width);
-    let now = now_secs();
-    let shown = rows.iter().enumerate().skip(offset).take(page);
-    let mut drawn = 0;
-    for (y, (index, row)) in (area.y..area.bottom()).zip(shown) {
-        let last = rows.get(index + 1).is_none_or(|next| next.child.is_none());
-        let line = tree_line(app, tree, *row, last, columns, area.width.into(), now);
-        let mut paragraph = Paragraph::new(line);
-        if index == selected {
-            paragraph = paragraph.style(Style::default().bg(app.palette.highlight_row_bg));
-        }
-        f.render_widget(
-            paragraph,
-            Rect {
-                y,
-                height: 1,
-                ..area
-            },
-        );
-        drawn += 1;
-    }
-
-    let mut note_y = area.y + drawn;
-    if let Some(error) = error
-        && note_y < area.bottom()
-    {
-        let line = Rect {
-            y: note_y,
-            height: 1,
-            ..area
-        };
-        f.render_widget(Paragraph::new(error), line);
-        note_y += 1;
-    }
-    if let Some(others) = others {
-        render_others_note(f, app, area, note_y + 1, others);
-    }
-}
-
-fn render_others_note(f: &mut Frame, app: &App, area: Rect, y: u16, others: (usize, usize)) {
-    if y >= area.bottom() {
-        return;
-    }
-    let agents = count(others.0, "agent");
-    let trees = count(others.1, "other tree");
-    let note = format!("{agents} in {trees}. Esc shows all.");
-    let dimmed = Style::default().fg(app.palette.dimmed);
-    f.render_widget(
-        Paragraph::new(Line::styled(note, dimmed)),
-        Rect {
-            y,
-            height: 1,
-            ..area
-        },
-    );
-}
-
 fn count(number: usize, noun: &str) -> String {
     let plural = if number == 1 { "" } else { "s" };
     format!("{number} {noun}{plural}")
-}
-
-fn other_trees(app: &App) -> Option<(usize, usize)> {
-    if app.graph.matched.is_some() {
-        return None;
-    }
-    let only = app.graph.only.as_ref()?;
-    let roots = &app.graph.tree.as_ref()?.roots;
-    let others = roots.iter().filter(|root| &root.id != only);
-    let trees = others.clone().count();
-    let agents = others.map(Root::child_count).sum();
-    (trees > 0).then_some((agents, trees))
-}
-
-struct Cells<'a> {
-    connector: &'static str,
-    number: String,
-    name: &'a str,
-    suffix: String,
-    name_style: Style,
-    agent: Option<&'a AgentPane>,
-    since: Option<u64>,
-    status: Vec<(String, Style)>,
-    role: String,
-    project: &'a str,
-    task: Vec<Span<'static>>,
-    dimmed: bool,
-}
-
-fn root_cells<'a>(app: &App, root: &'a Root) -> Cells<'a> {
-    let text = Style::default().fg(app.palette.text);
-    let dimmed = Style::default().fg(app.palette.dimmed);
-    let folded = app.graph.matched.is_none()
-        && app.graph.folded.contains(&root.id)
-        && root.child_count() > 0;
-    let ended = root.kind == RootKind::Ended;
-    let mut task = Vec::new();
-    if folded {
-        task = needs_spans(app, root);
-    }
-    let status = match (&root.agent, root.kind) {
-        (Some(agent), _) => app.get_status_display(agent),
-        (None, RootKind::Ended) => vec![("ended".to_string(), dimmed)],
-        _ => Vec::new(),
-    };
-    match (&root.agent, root.kind) {
-        (Some(agent), _) => task.push(Span::styled(app.graph_task(agent), text)),
-        (None, RootKind::Live) => task.push(Span::styled("not reporting yet", dimmed)),
-        _ => {}
-    }
-    Cells {
-        connector: "",
-        number: String::new(),
-        name: &root.name,
-        suffix: if folded {
-            format!(" +{}", root.child_count())
-        } else {
-            String::new()
-        },
-        name_style: text.add_modifier(Modifier::BOLD),
-        agent: root.agent.as_ref(),
-        since: match root.kind {
-            RootKind::Ended => root.ended_at,
-            _ => root.agent.as_ref().and_then(|agent| agent.status_ts),
-        },
-        status,
-        role: match root.kind {
-            RootKind::NoOrchestrator => String::new(),
-            _ => ORCHESTRATOR_ROLE.to_string(),
-        },
-        project: &root.project,
-        task,
-        dimmed: ended,
-    }
-}
-
-fn number_prefix(root: &Root, child: usize) -> String {
-    root.number(child)
-        .map(|number| format!("{number} "))
-        .unwrap_or_default()
-}
-
-fn child_cells<'a>(app: &App, child: &'a Named, number: String, last: bool) -> Cells<'a> {
-    let text = Style::default().fg(app.palette.text);
-    let meta = app.row_meta.get(&child.agent.pane_id);
-    Cells {
-        connector: if last { "└─ " } else { "├─ " },
-        number,
-        name: &child.name,
-        suffix: String::new(),
-        name_style: text,
-        agent: Some(&child.agent),
-        since: child.agent.status_ts,
-        status: app.get_status_display(&child.agent),
-        role: meta.and_then(|meta| meta.role.clone()).unwrap_or_default(),
-        project: &child.project,
-        task: vec![Span::styled(app.graph_task(&child.agent), text)],
-        dimmed: false,
-    }
-}
-
-fn ended_cells<'a>(app: &App, run: &'a EndedRun, number: String, last: bool) -> Cells<'a> {
-    let dimmed = Style::default().fg(app.palette.dimmed);
-    Cells {
-        connector: if last { "└─ " } else { "├─ " },
-        number,
-        name: &run.name,
-        suffix: String::new(),
-        name_style: dimmed,
-        agent: None,
-        since: Some(run.ended_at),
-        status: vec![("ended".to_string(), dimmed)],
-        role: run.role.clone().unwrap_or_default(),
-        project: &run.project,
-        task: vec![Span::styled(run.task.clone(), dimmed)],
-        dimmed: true,
-    }
-}
-
-fn needs_spans(app: &App, root: &Root) -> Vec<Span<'static>> {
-    let needs = root.needs();
-    let mut spans: Vec<Span<'static>> = [
-        (needs.waiting, "waiting", app.palette.accent),
-        (needs.check, "check", app.palette.warning),
-    ]
-    .into_iter()
-    .filter(|(number, _, _)| *number > 0)
-    .flat_map(|(number, word, color)| {
-        [
-            Span::raw(", "),
-            Span::styled(format!("{number} {word}"), Style::default().fg(color)),
-        ]
-    })
-    .skip(1)
-    .collect();
-    if !spans.is_empty() {
-        spans.push(Span::raw(" · "));
-    }
-    spans
-}
-
-fn tree_line(
-    app: &App,
-    tree: &Tree,
-    row: Row,
-    last: bool,
-    columns: Columns,
-    width: usize,
-    now: u64,
-) -> Line<'static> {
-    let root = &tree.roots[row.root];
-    let cells = match row.child {
-        Some(index) => match root.child(index) {
-            Child::Running(child) => child_cells(app, child, number_prefix(root, index), last),
-            Child::Ended(run) => ended_cells(app, run, number_prefix(root, index), last),
-        },
-        None => root_cells(app, root),
-    };
-    let dimmed = Style::default().fg(app.palette.dimmed);
-    let dim = cells.dimmed || cells.agent.is_some_and(|agent| app.is_stale(agent));
-    let paint = |style: Style| {
-        if dim {
-            style.fg(app.palette.dimmed)
-        } else {
-            style
-        }
-    };
-    let text = paint(Style::default().fg(app.palette.text));
-
-    let name_room = columns
-        .name
-        .saturating_sub(cells.connector.width() + cells.number.width() + cells.suffix.width());
-    let name = cut(cells.name, name_room);
-    let used = cells.connector.width() + cells.number.width() + name.width() + cells.suffix.width();
-    let mut spans = vec![
-        Span::styled(cells.connector, Style::default().fg(app.palette.border)),
-        Span::styled(cells.number, dimmed),
-        Span::styled(name, paint(cells.name_style)),
-        Span::styled(cells.suffix, text),
-        Span::raw(" ".repeat(columns.name.saturating_sub(used) + 1)),
-    ];
-
-    let mut status_used = 0;
-    for (part, style) in cells.status {
-        let part = cut(&part, STATUS_WIDTH - status_used);
-        status_used += part.width();
-        spans.push(Span::styled(part, paint(style)));
-    }
-    spans.push(Span::raw(" ".repeat(STATUS_WIDTH - status_used + 1)));
-
-    if let Some(role) = columns.role {
-        spans.push(Span::styled(fit(&cells.role, role), text));
-        spans.push(Span::raw(" "));
-    }
-    if let Some(project) = columns.project {
-        spans.push(Span::styled(fit(cells.project, project), text));
-        spans.push(Span::raw(" "));
-    }
-    if columns.age {
-        let age = cells
-            .since
-            .map(|since| format_compact_age(now.saturating_sub(since)))
-            .unwrap_or_default();
-        spans.push(Span::styled(format!("{age:>AGE_WIDTH$}"), text));
-    }
-    spans.push(Span::raw("  "));
-
-    let taken: usize = spans.iter().map(Span::width).sum();
-    let mut room = width.saturating_sub(taken);
-    for span in cells.task {
-        let part = cut(&span.content, room);
-        room -= part.width().min(room);
-        let style = if dim { dimmed } else { span.style };
-        spans.push(Span::styled(part, style));
-    }
-    Line::from(spans)
 }
 
 fn render_details(f: &mut Frame, app: &App, area: Rect) {
@@ -482,9 +203,10 @@ fn render_details(f: &mut Frame, app: &App, area: Rect) {
         return;
     };
     let root = &tree.roots[row.root];
-    let (name, lines) = match row.child {
-        Some(child) => child_panel(app, root, child),
-        None => (&root.name, root_details(app, root)),
+    let (name, lines) = match row.node {
+        RowNode::Child(child) => child_panel(app, root, child),
+        RowNode::Root => (&root.name, root_details(app, root)),
+        RowNode::Ended => (&root.name, stack_details(app, root)),
     };
     let palette = &app.palette;
     let title_style = Style::default()
@@ -722,6 +444,18 @@ fn root_details(app: &App, root: &Root) -> Vec<Line<'static>> {
     ]
 }
 
+fn stack_details(app: &App, root: &Root) -> Vec<Line<'static>> {
+    let text = Style::default().fg(app.palette.text);
+    let dimmed = Style::default().fg(app.palette.dimmed);
+    let ended = Line::styled(count(root.ended.len(), "ended agent"), text);
+    let last = root.ended.iter().map(|run| run.ended_at).max();
+    let last = last.map(|ended_at| {
+        let age = format_compact_age(now_secs().saturating_sub(ended_at));
+        Line::styled(format!("Last one ended {age} ago"), dimmed)
+    });
+    std::iter::once(ended).chain(last).collect()
+}
+
 fn spawned_counts(root: &Root) -> String {
     let running = format!("{} running", root.children.len());
     match root.ended.len() {
@@ -848,6 +582,7 @@ pub fn footer_hints(app: &App, width: u16) -> Vec<FooterHint> {
         .tree
         .as_ref()
         .is_some_and(|tree| tree.roots.is_empty());
+    let needs_you = !app.graph.waiting().is_empty();
     let empty = no_agents || (filtered && app.graph.rows().is_empty());
     let finished = if app.graph.hide_ended {
         "Finished: off"
@@ -857,9 +592,18 @@ pub fn footer_hints(app: &App, width: u16) -> Vec<FooterHint> {
     let on_tree = [
         (one_tree && !filtered).then(|| hint("Esc", "All trees", Some(GraphCommand::ShowAll))),
         Some(hint("j/k", "Move", None)),
-        Some(hint("h/l", "Fold", None)),
+        (!filtered).then(|| hint("h/l", "Fold", None)),
         Some(hint("Enter", "Open", Some(GraphCommand::Open))),
+        needs_you.then(|| hint("n", "Need you", Some(GraphCommand::NextWaiting))),
         (!one_tree).then(|| hint("v", "This tree", Some(GraphCommand::ToggleTree))),
+    ];
+    let (other, density) = match app.graph.density {
+        Density::Cards => ("Rows", GraphCommand::Rows),
+        Density::Rows => ("Cards", GraphCommand::Cards),
+    };
+    let on_graph = [
+        hint("+/-", other, Some(density)),
+        item("o", "Web graph", Some(Action::OpenWebGraph)),
     ];
     let retry = app
         .ledger_error()
@@ -881,7 +625,8 @@ pub fn footer_hints(app: &App, width: u16) -> Vec<FooterHint> {
     let hints = [clear, kept, retry]
         .into_iter()
         .chain(on_tree.into_iter().filter(|_| !empty))
-        .chain([Some(finished), filter]);
+        .chain([Some(finished), filter])
+        .chain(on_graph.map(Some).into_iter().filter(|_| !empty));
     let room = usize::from(width.saturating_sub(FOOTER_HELP_WIDTH));
     let mut used = 2;
     hints

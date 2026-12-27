@@ -1,16 +1,21 @@
 use std::collections::HashSet;
+use std::ops::Range;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::multiplexer::AgentPane;
+use crate::multiplexer::{AgentPane, AgentStatus};
 use crate::util::format_compact_age;
 
+use super::super::graph::layout::{Density, Layout, Options, Place, Split, layout};
 use super::super::graph::{
-    self, Child, NodeId, ORCHESTRATOR_ROLE, RootKind, Row, Tree, first_task, keep_selection,
+    self, Child, NodeId, ORCHESTRATOR_ROLE, Root, RootKind, Row, RowNode, Tree, View, first_task,
+    keep_selection,
 };
 use super::super::ui::clean_pane_title;
 use super::{App, DashboardTab};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+const UNDRAWN_WIDTH: u16 = 80;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphCommand {
     Next,
     Previous,
@@ -27,6 +32,10 @@ pub enum GraphCommand {
     ShowAll,
     ToggleFinished,
     Retry,
+    Cards,
+    Rows,
+    NextWaiting,
+    Select(NodeId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,171 +52,259 @@ pub struct GraphState {
     pub tree: Option<Tree>,
     pub selected: Option<NodeId>,
     pub folded: HashSet<NodeId>,
+    pub open_stacks: HashSet<NodeId>,
     pub only: Option<NodeId>,
     pub filter: String,
     pub filter_active: bool,
     pub matched: Option<HashSet<NodeId>>,
     pub hide_ended: bool,
     pub save_show_ended: Option<fn(bool)>,
-    pub offset: usize,
-    pub page: usize,
-    /// The first row of star slots on screen.
-    pub star_row: usize,
+    pub density: Density,
+    pub save_density: Option<fn(Density)>,
+    pub layout: Layout,
+    pub offset: isize,
+    pub view: (u16, u16),
 }
 
 impl GraphState {
-    pub fn rows(&self) -> Vec<Row> {
-        self.tree
-            .as_ref()
-            .map(|tree| tree.rows(&self.folded, self.only.as_ref(), self.matched.as_ref()))
-            .unwrap_or_default()
+    fn selectable(&self) -> impl Iterator<Item = &Place> {
+        self.layout
+            .places
+            .iter()
+            .filter(|place| self.is_match(&place.id))
     }
 
-    fn ids(&self, rows: &[Row]) -> Vec<NodeId> {
-        let Some(tree) = &self.tree else {
-            return Vec::new();
-        };
-        rows.iter().map(|row| tree.id(*row)).collect()
+    pub fn is_match(&self, id: &NodeId) -> bool {
+        self.matched
+            .as_ref()
+            .is_none_or(|matched| matched.contains(id))
+    }
+
+    pub fn rows(&self) -> Vec<Row> {
+        self.selectable().map(|place| place.row).collect()
     }
 
     pub fn selected_index(&self) -> Option<usize> {
         let selected = self.selected.as_ref()?;
-        self.ids(&self.rows()).iter().position(|id| id == selected)
+        self.selectable().position(|place| &place.id == selected)
+    }
+
+    fn selected_place(&self) -> Option<&Place> {
+        self.selectable().nth(self.selected_index()?)
     }
 
     pub fn selected_row(&self) -> Option<Row> {
-        let index = self.selected_index()?;
-        self.rows().get(index).copied()
+        self.selected_place().map(|place| place.row)
+    }
+
+    fn relayout(&mut self, split: Split) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        let lines = tree.lines(&View {
+            folded: &self.folded,
+            open: &self.open_stacks,
+            only: self.only.as_ref(),
+            matched: self.matched.as_ref(),
+        });
+        let width = match self.view {
+            (0, _) => UNDRAWN_WIDTH,
+            (width, _) => width,
+        };
+        let options = Options {
+            width,
+            density: self.density,
+            split,
+        };
+        self.layout = layout(tree, &lines, options);
+    }
+
+    pub fn arrange(&mut self) {
+        self.relayout(Split::Choose);
+        self.reveal();
+    }
+
+    pub fn fit(&mut self, width: u16, height: u16) {
+        let (old_width, old_height) = std::mem::replace(&mut self.view, (width, height));
+        if old_width != width {
+            self.arrange();
+        } else if old_height != height {
+            self.reveal();
+        }
     }
 
     pub fn replace(&mut self, tree: Tree, matched: Option<HashSet<NodeId>>) {
-        let rows = self.rows();
-        let before: Vec<(NodeId, Option<NodeId>)> = self
-            .tree
-            .as_ref()
-            .map(|old| {
-                rows.iter()
-                    .map(|row| {
-                        let parent = row.child.map(|_| old.roots[row.root].id.clone());
-                        (old.id(*row), parent)
-                    })
-                    .collect()
+        let places = &self.layout.places;
+        let before: Vec<(NodeId, Option<NodeId>)> = places
+            .iter()
+            .map(|place| {
+                let parent = place.parent.map(|parent| places[parent].id.clone());
+                (place.id.clone(), parent)
             })
-            .unwrap_or_default();
-        let was_at = self.selected_index();
+            .collect();
+        let was_at = self.selected_place().map(|place| place.y);
+        let exists = |id: &NodeId| tree.roots.iter().any(|root| &root.id == id);
+        let from_split = places
+            .iter()
+            .skip_while(|place| Some(&place.id) != self.layout.split.as_ref());
+        let split = from_split
+            .map(|place| &place.id)
+            .find(|id| exists(id))
+            .cloned();
+        let is_first = places.is_empty();
 
-        if let Some(only) = &self.only
-            && !tree.roots.iter().any(|root| &root.id == only)
-        {
-            self.only = None;
-        }
+        self.only = self.only.take().filter(exists);
         let ended_row = self
             .tree
             .as_ref()
             .zip(self.selected.as_ref())
+            .filter(|(_, selected)| tree.parent_id(selected).is_none())
             .and_then(|(old, selected)| tree.ended_row_for(old, selected));
+        let stack = ended_row.as_ref().and_then(|run| tree.parent_id(run));
+        self.open_stacks.extend(stack);
         self.tree = Some(tree);
         self.matched = matched;
-        let after = self.ids(&self.rows());
-        self.selected = match &self.selected {
+        self.relayout(match is_first {
+            true => Split::Choose,
+            false => Split::Keep(split.as_ref()),
+        });
+
+        let after: Vec<NodeId> = self.selectable().map(|place| place.id.clone()).collect();
+        let selected = match &self.selected {
             Some(selected) if self.matched.is_some() && after.is_empty() => Some(selected.clone()),
             Some(selected) => ended_row
-                .filter(|ended| !after.contains(selected) && after.contains(ended))
+                .clone()
+                .filter(|ended| after.contains(ended))
                 .or_else(|| keep_selection(&before, selected, &after)),
             None => after.first().cloned(),
         };
-        if let (Some(was_at), Some(now_at)) = (was_at, self.selected_index()) {
-            self.offset = (self.offset + now_at).saturating_sub(was_at);
+        let was_selected = std::mem::replace(&mut self.selected, selected);
+        if let (Some(was_at), Some(place)) = (was_at, self.selected_place()) {
+            self.offset += place.y as isize - was_at as isize;
+        }
+        if self.selected != was_selected && self.selected != ended_row {
+            self.reveal();
         }
     }
 
     fn set_matched(&mut self, matched: Option<HashSet<NodeId>>) {
         let was_filtered = self.matched.is_some();
         self.matched = matched;
-        match &self.matched {
-            Some(matched) => {
-                let kept = self.selected.as_ref();
-                if !kept.is_some_and(|selected| matched.contains(selected)) {
-                    let first = self.ids(&self.rows()).into_iter();
-                    let first = first.filter(|id| matched.contains(id)).take(1).last();
-                    self.selected = first.or_else(|| self.selected.take());
-                }
-            }
-            None if was_filtered => self.leave_folded_child(),
-            None => {}
+        self.relayout(Split::Choose);
+        if self.matched.is_some() && self.selected_index().is_none() {
+            let first = self.selectable().next().map(|place| place.id.clone());
+            self.selected = first.or_else(|| self.selected.take());
+        } else if was_filtered {
+            self.leave_folded_child();
         }
+        self.reveal();
+    }
+
+    fn above(&self, id: &NodeId) -> impl Iterator<Item = NodeId> {
+        let tree = self.tree.as_ref();
+        let parent = move |id: &NodeId| tree?.parent_id(id);
+        std::iter::successors(parent(id), move |id| parent(id))
+    }
+
+    fn select_above(&mut self) {
+        let above = self.selected.as_ref().and_then(|selected| {
+            self.above(selected)
+                .find(|id| self.is_match(id) && self.layout.of(id).is_some())
+        });
+        self.selected = above.or_else(|| self.selected.take());
     }
 
     fn leave_folded_child(&mut self) {
-        if self.selected_index().is_some() {
-            return;
+        if self.selected_index().is_none() {
+            self.select_above();
         }
-        let (Some(tree), Some(selected)) = (&self.tree, &self.selected) else {
-            return;
-        };
-        let parent = tree
-            .rows(&HashSet::new(), None, None)
-            .into_iter()
-            .find(|row| &tree.id(*row) == selected)
-            .map(|row| tree.roots[row.root].id.clone());
-        self.selected = parent.or_else(|| self.selected.take());
     }
 
     fn select_index(&mut self, index: usize) {
-        let ids = self.ids(&self.rows());
-        let last = ids.len().saturating_sub(1);
-        if let Some(id) = ids.get(index.min(last)) {
-            self.selected = Some(id.clone());
-        }
+        let id = self
+            .selectable()
+            .take(index.saturating_add(1))
+            .last()
+            .map(|place| place.id.clone());
+        self.selected = id.or_else(|| self.selected.take());
     }
 
     fn step(&mut self, down: bool, by: usize) {
         let index = self.selected_index().unwrap_or(0);
-        let next = if down {
-            index + by
-        } else {
-            index.saturating_sub(by)
-        };
-        self.select_index(next);
+        self.select_index(match down {
+            true => index + by,
+            false => index.saturating_sub(by),
+        });
     }
 
-    fn selected_node(&self) -> Option<(NodeId, usize, bool)> {
-        let row = self.selected_row()?;
-        let root = &self.tree.as_ref()?.roots[row.root];
-        Some((root.id.clone(), root.child_count(), row.child.is_some()))
+    fn page(&self) -> usize {
+        let row = match self.density {
+            Density::Cards => 3,
+            Density::Rows => 1,
+        };
+        usize::from(self.view.1 / row).max(1)
+    }
+
+    fn root_of(&self, row: Row) -> Option<&Root> {
+        self.tree.as_ref()?.roots.get(row.root)
     }
 
     fn fold(&mut self) {
-        let Some((root, children, is_child)) = self.selected_node() else {
+        let Some(place) = self.selected_place().cloned() else {
             return;
         };
-        if is_child {
-            self.selected = Some(root);
-        } else if children > 0 && self.matched.is_none() {
-            self.folded.insert(root);
+        if self.matched.is_some() {
+            self.select_above();
+            return;
+        }
+        let has_rows = self.layout.places.iter().any(|other| {
+            other
+                .parent
+                .is_some_and(|parent| self.layout.places[parent].id == place.id)
+        });
+        let done = match &place.id {
+            NodeId::EndedStack(_) => self.open_stacks.remove(&place.id),
+            NodeId::Run(_) => {
+                self.select_above();
+                self.selected
+                    .as_ref()
+                    .is_some_and(|stack| self.open_stacks.remove(stack))
+            }
+            _ => has_rows && self.folded.insert(place.id.clone()),
+        };
+        if !done {
+            self.select_above();
         }
     }
 
     fn unfold(&mut self) {
-        let Some((root, children, is_child)) = self.selected_node() else {
+        let Some(place) = self.selected_place().cloned() else {
             return;
         };
-        let opened = self.matched.is_none() && self.folded.remove(&root);
-        if !is_child && !opened && children > 0 && self.next_row_is_child() {
+        let opened = self.matched.is_none()
+            && match &place.id {
+                NodeId::EndedStack(_) => self.open_stacks.insert(place.id.clone()),
+                id => self.folded.remove(id),
+            };
+        let next = self.selected_index().map_or(0, |index| index + 1);
+        let is_below = self
+            .selectable()
+            .nth(next)
+            .and_then(|next| self.above(&next.id).next())
+            .is_some_and(|parent| parent == place.id);
+        if !opened && is_below {
             self.step(true, 1);
         }
-    }
-
-    fn next_row_is_child(&self) -> bool {
-        let next = self.selected_index().map_or(0, |index| index + 1);
-        self.rows().get(next).is_some_and(|row| row.child.is_some())
     }
 
     fn fold_all(&mut self) {
         if self.matched.is_some() {
             return;
         }
-        let root = self.selected_node().map(|(root, _, _)| root);
+        let root = self
+            .selected_row()
+            .and_then(|row| self.root_of(row))
+            .map(|root| root.id.clone());
         let Some(tree) = &self.tree else {
             return;
         };
@@ -222,21 +319,163 @@ impl GraphState {
         }
     }
 
-    fn toggle_fold(&mut self, id: NodeId) {
+    fn toggle(&mut self, id: &NodeId) {
         if self.matched.is_some() {
             return;
         }
-        if self.folded.remove(&id) {
+        let shut = match id {
+            NodeId::EndedStack(_) => &mut self.open_stacks,
+            _ => &mut self.folded,
+        };
+        if !shut.remove(id) {
+            shut.insert(id.clone());
+        }
+    }
+
+    fn select(&mut self, id: NodeId) {
+        if self.layout.of(&id).is_none() || !self.is_match(&id) {
             return;
         }
-        self.folded.insert(id);
+        if matches!(id, NodeId::EndedStack(_)) {
+            self.toggle(&id);
+        }
+        self.selected = Some(id);
     }
 
     fn toggle_tree(&mut self) {
         self.only = match &self.only {
             Some(_) => None,
-            None => self.selected_node().map(|(root, _, _)| root),
+            None => self
+                .selected_row()
+                .and_then(|row| self.root_of(row))
+                .map(|root| root.id.clone()),
         };
+    }
+
+    fn set_density(&mut self, density: Density) {
+        if self.density == density {
+            return;
+        }
+        self.density = density;
+        if let Some(save) = self.save_density {
+            save(density);
+        }
+    }
+
+    pub fn waiting(&self) -> Vec<NodeId> {
+        let mut waiting: Vec<(u64, NodeId)> = self
+            .shown_roots()
+            .flat_map(|root| {
+                let agents = root.children.iter().map(|child| {
+                    let id = NodeId::Agent(child.agent.pane_id.clone());
+                    (&child.agent, id)
+                });
+                root.agent
+                    .iter()
+                    .map(|agent| (agent, root.id.clone()))
+                    .chain(agents)
+            })
+            .filter(|(agent, _)| agent.status == Some(AgentStatus::Waiting))
+            .filter(|(_, id)| self.is_match(id))
+            .map(|(agent, id)| (agent.status_ts.unwrap_or(u64::MAX), id))
+            .collect();
+        waiting.sort_by_key(|(since, _)| *since);
+        waiting.into_iter().map(|(_, id)| id).collect()
+    }
+
+    fn next_waiting(&mut self) {
+        let waiting = self.waiting();
+        let current = waiting
+            .iter()
+            .position(|id| Some(id) == self.selected.as_ref());
+        let next = current.map_or(0, |index| (index + 1) % waiting.len());
+        let Some(id) = waiting.into_iter().nth(next) else {
+            return;
+        };
+        if self.matched.is_none() {
+            let above: Vec<NodeId> = self.above(&id).collect();
+            above.iter().for_each(|id| {
+                self.folded.remove(id);
+            });
+        }
+        self.selected = Some(id);
+        self.relayout(Split::Choose);
+        self.center();
+    }
+
+    fn center(&mut self) {
+        let was = self.offset;
+        self.reveal();
+        let Some(place) = self.selected_place().filter(|_| self.offset != was) else {
+            return;
+        };
+        let middle = place.y as isize + place.height as isize / 2;
+        self.offset = middle - self.view.1 as isize / 2;
+        self.reveal();
+    }
+
+    fn reveal(&mut self) {
+        let total = self.layout.height as isize;
+        let height = self.view.1 as isize;
+        let last = (total - height).max(0);
+        self.offset = self.offset.clamp(0, last);
+        let Some(place) = self.selected_place() else {
+            return;
+        };
+        let (top, bottom) = (place.y as isize, place.bottom() as isize);
+        let low = bottom + isize::from(bottom < total) - height;
+        self.offset = self.offset.max(low).min((top - 1).max(0)).clamp(0, last);
+    }
+
+    pub fn edges(&self) -> (bool, bool) {
+        let last = self.offset + self.view.1 as isize - 1;
+        let is_selected = |line: isize| {
+            self.selected_place()
+                .is_some_and(|place| (place.y as isize..place.bottom() as isize).contains(&line))
+        };
+        (
+            self.offset > 0 && !is_selected(self.offset),
+            last + 1 < self.layout.height as isize && !is_selected(last),
+        )
+    }
+
+    pub fn at(&self, column: u16, line: u16) -> Option<&NodeId> {
+        let (above, below) = self.edges();
+        if (above && line == 0) || (below && line + 1 == self.view.1) || line >= self.view.1 {
+            return None;
+        }
+        let y = u16::try_from(self.offset + line as isize).ok()?;
+        self.layout.at(column, y).map(|place| &place.id)
+    }
+
+    fn shown_roots(&self) -> impl Iterator<Item = &Root> {
+        self.tree
+            .iter()
+            .flat_map(|tree| &tree.roots)
+            .filter(|root| self.only.as_ref().is_none_or(|only| &root.id == only))
+    }
+
+    pub fn orchestrators_in(&self, lines: &Range<isize>) -> impl Iterator<Item = &AgentPane> {
+        self.shown_roots()
+            .filter(|root| self.is_match(&root.id) && self.is_drawn_in(&root.id, lines))
+            .filter_map(|root| root.agent.as_ref())
+    }
+
+    pub fn agents_in(&self, lines: &Range<isize>) -> impl Iterator<Item = &AgentPane> {
+        self.shown_roots()
+            .flat_map(|root| &root.children)
+            .map(|child| &child.agent)
+            .filter(|agent| {
+                let id = NodeId::Agent(agent.pane_id.clone());
+                self.is_match(&id) && self.is_drawn_in(&id, lines)
+            })
+    }
+
+    fn is_drawn_in(&self, id: &NodeId, lines: &Range<isize>) -> bool {
+        let itself_or_its_fold = std::iter::once(id.clone())
+            .chain(self.above(id))
+            .find_map(|id| self.layout.of(&id));
+        itself_or_its_fold.is_some_and(|place| lines.contains(&(place.link() as isize)))
     }
 
     fn focus_pane(&mut self, pane_id: &str) {
@@ -247,13 +486,16 @@ impl GraphState {
             return;
         };
         let root = &tree.roots[row.root];
+        let id = tree.id(row);
         self.only = (root.kind != RootKind::NoOrchestrator).then(|| root.id.clone());
-        self.selected = Some(tree.id(row));
-        self.folded.remove(&root.id);
+        let above: HashSet<NodeId> = self.above(&id).chain([id.clone()]).collect();
+        self.folded.retain(|folded| !above.contains(folded));
+        self.selected = Some(id);
         self.filter.clear();
         self.filter_active = false;
         self.matched = None;
         self.offset = 0;
+        self.arrange();
     }
 }
 
@@ -310,7 +552,7 @@ impl App {
                 .map(|agent| self.graph_task(agent))
                 .unwrap_or_default()
         };
-        match row.child.map(|child| root.child(child)) {
+        match row.child().map(|child| root.child(child)) {
             Some(Child::Running(child)) => vec![
                 child.name.clone(),
                 self.row_meta
@@ -392,12 +634,23 @@ impl App {
     }
 
     pub fn graph_command(&mut self, command: GraphCommand) {
+        let changes_layout = !matches!(
+            command,
+            GraphCommand::Next
+                | GraphCommand::Previous
+                | GraphCommand::PageDown
+                | GraphCommand::PageUp
+                | GraphCommand::First
+                | GraphCommand::Last
+                | GraphCommand::NextWaiting
+                | GraphCommand::Retry
+        );
         let graph = &mut self.graph;
         match command {
             GraphCommand::Next => graph.step(true, 1),
             GraphCommand::Previous => graph.step(false, 1),
-            GraphCommand::PageDown => graph.step(true, graph.page.max(1)),
-            GraphCommand::PageUp => graph.step(false, graph.page.max(1)),
+            GraphCommand::PageDown => graph.step(true, graph.page()),
+            GraphCommand::PageUp => graph.step(false, graph.page()),
             GraphCommand::First => graph.select_index(0),
             GraphCommand::Last => graph.select_index(usize::MAX),
             GraphCommand::Fold => graph.fold(),
@@ -418,6 +671,15 @@ impl App {
                 self.rebuild_graph();
             }
             GraphCommand::Retry => self.retry_ledger(),
+            GraphCommand::Cards => graph.set_density(Density::Cards),
+            GraphCommand::Rows => graph.set_density(Density::Rows),
+            GraphCommand::NextWaiting => graph.next_waiting(),
+            GraphCommand::Select(id) => graph.select(id),
+        }
+        if changes_layout {
+            self.graph.arrange();
+        } else {
+            self.graph.reveal();
         }
     }
 
@@ -426,12 +688,18 @@ impl App {
             return;
         };
         let root = &tree.roots[row.root];
-        if root.kind == RootKind::NoOrchestrator && row.child.is_none() {
-            self.graph.toggle_fold(NodeId::NoOrchestrator);
+        let is_toggle = match row.node {
+            RowNode::Ended => true,
+            RowNode::Root => root.kind == RootKind::NoOrchestrator,
+            RowNode::Child(_) => false,
+        };
+        if is_toggle {
+            let id = tree.id(row);
+            self.graph.toggle(&id);
             return;
         }
         let Some(pane_id) = tree.agent(row).map(|agent| agent.pane_id.clone()) else {
-            let (name, ended_at) = match row.child.map(|child| root.child(child)) {
+            let (name, ended_at) = match row.child().map(|child| root.child(child)) {
                 Some(Child::Ended(run)) => (&run.name, Some(run.ended_at)),
                 _ => (&root.name, root.ended_at),
             };

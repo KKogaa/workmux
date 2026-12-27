@@ -15,7 +15,7 @@ use super::layout::{
     agent_row_height, chat_footer_hints, dashboard_content_areas, dashboard_outer_areas,
     remote_tip_footer, split_foreman_row,
 };
-use super::ui::{foreman_stack_height, graph_footer_hints};
+use super::ui::{foreman_stack_height, graph_click, graph_footer_hints};
 use crate::config::DashboardLayout;
 
 const SCROLL_LINES: usize = 3;
@@ -400,11 +400,7 @@ fn scroll_target(app: &mut App, target: MouseTarget, down: bool) -> bool {
                         app.select_worktree(index);
                     }
                 }
-                DashboardTab::Graph => app.graph_command(if down {
-                    GraphCommand::Next
-                } else {
-                    GraphCommand::Previous
-                }),
+                DashboardTab::Graph => step_graph(app, down),
                 DashboardTab::Usage => app.usage.scroll_by(down, SCROLL_LINES),
                 DashboardTab::Chat => {}
                 DashboardTab::Costs => {
@@ -419,8 +415,20 @@ fn scroll_target(app: &mut App, target: MouseTarget, down: bool) -> bool {
             }
             false
         }
+        MouseTarget::Action(Action::Graph(GraphCommand::Select(_))) => {
+            step_graph(app, down);
+            false
+        }
         MouseTarget::Action(_) => false,
     }
+}
+
+fn step_graph(app: &mut App, down: bool) {
+    app.graph_command(if down {
+        GraphCommand::Next
+    } else {
+        GraphCommand::Previous
+    });
 }
 
 fn scroll_diff(app: &mut App, down: bool) {
@@ -491,6 +499,15 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
             .layout
             .agent_at(display, app.total_agent_rows())
             .map_or(MouseTarget::None, MouseTarget::Row),
+        MouseTarget::None if app.active_tab == DashboardTab::Graph => {
+            let body = dashboard_outer_areas(area)[1];
+            let command = contains(body, column, row)
+                .then(|| graph_click(app, body, column, row))
+                .flatten();
+            command.map_or(MouseTarget::None, |command| {
+                MouseTarget::Action(Action::Graph(command))
+            })
+        }
         other => other,
     }
 }

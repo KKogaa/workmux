@@ -1,5 +1,3 @@
-//! The marks and colors of the agent states, shared by every part of the tab.
-
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -64,21 +62,8 @@ impl Shape {
             Shape::Idle | Shape::Ended => app.palette.dimmed,
         }
     }
-
-    pub fn name_style(self, app: &App) -> Style {
-        match self {
-            Shape::Waiting | Shape::Check => Style::default()
-                .fg(self.color(app))
-                .add_modifier(Modifier::BOLD),
-            Shape::Idle | Shape::Ended => Style::default()
-                .fg(app.palette.text)
-                .add_modifier(Modifier::DIM),
-            Shape::Working | Shape::Done => Style::default().fg(app.palette.text),
-        }
-    }
 }
 
-/// The color of an ended agent's mark: green only when it was done at the end.
 pub fn ended_style(app: &App, done: bool) -> Style {
     if done {
         return Style::default().fg(app.palette.success);
@@ -88,23 +73,16 @@ pub fn ended_style(app: &App, done: bool) -> Style {
         .add_modifier(Modifier::DIM)
 }
 
-/// The entries of the shape legend, in order.
 pub fn legend(app: &App) -> impl Iterator<Item = (&'static str, &'static str, Style)> {
-    let live = Shape::ALL
-        .into_iter()
-        .filter(|shape| *shape != Shape::Ended)
-        .map(|shape| {
-            let style = Style::default().fg(shape.color(app));
-            (shape.mark(), shape.word(), style)
-        });
-    let mark = Shape::Ended.mark();
-    live.chain([
-        (mark, "ended, done", ended_style(app, true)),
-        (mark, Shape::Ended.word(), ended_style(app, false)),
-    ])
+    Shape::ALL.into_iter().map(|shape| {
+        let style = match shape {
+            Shape::Ended => ended_style(app, true),
+            _ => Style::default().fg(shape.color(app)),
+        };
+        (shape.mark(), shape.word(), style)
+    })
 }
 
-/// A live agent's shape and color. One that stopped reporting is dimmed.
 pub fn live(app: &App, agent: &AgentPane) -> (Shape, Color) {
     let idle = crate::command::orchestrator_lifecycle::is_idle(
         agent,

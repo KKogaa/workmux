@@ -169,6 +169,9 @@ pub struct GlobalSettings {
     pub graph_show_ended: Option<bool>,
 
     #[serde(default)]
+    pub graph_density: Option<String>,
+
+    #[serde(default)]
     pub worktree_sort_mode: Option<String>,
 
     #[serde(default)]

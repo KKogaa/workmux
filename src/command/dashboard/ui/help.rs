@@ -3,14 +3,14 @@ use ratatui::{
     layout::Constraint,
     style::{Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Cell, Paragraph, Row, Table},
+    widgets::{Block, Cell, Paragraph, Row, Table},
 };
 
 use unicode_width::UnicodeWidthStr;
 
 use super::super::app::{App, PendingKind, RowContextKind};
 use super::super::keymap::{Context, help_rows};
-use super::graph::star_legend;
+use super::graph::{SPAWN_ORDER, legend};
 use super::popup::{centered_rect, popup_block, render_popup};
 use super::theme::ThemePalette;
 
@@ -303,6 +303,7 @@ pub fn render_resurrect_progress(f: &mut Frame, app: &App) {
 const HELP_MIN_WIDTH: u16 = 44;
 const HELP_KEY_WIDTH: u16 = 10;
 const HELP_FRAME_WIDTH: u16 = 6;
+const GRAPH_HELP_WIDTH: u16 = 78;
 
 /// A row of the shape legend: its first mark in the key column, any other beside its word.
 fn legend_row(
@@ -333,21 +334,72 @@ fn legend_row(
     ])
 }
 
+fn graph_legend(app: &App) -> Vec<(&'static str, &'static str, Style)> {
+    let (numbers, meaning) = SPAWN_ORDER;
+    let dimmed = Style::default().fg(app.palette.dimmed);
+    legend(app).chain([(numbers, meaning, dimmed)]).collect()
+}
+
+fn help_block(title: &'static str, palette: &ThemePalette) -> Block<'static> {
+    popup_block(Some(title), palette).title_bottom(Line::from(vec![
+        Span::styled(" ", Style::default()),
+        Span::styled("any key", Style::default().fg(palette.dimmed)),
+        Span::styled(" to close ", Style::default().fg(palette.help_muted)),
+    ]))
+}
+
+fn render_graph_help(
+    f: &mut Frame,
+    app: &App,
+    keys: &[(String, &'static str)],
+    shapes: &[(&'static str, &'static str, Style)],
+) {
+    let palette = &app.palette;
+    let text = Style::default().fg(palette.text);
+    let dimmed = Style::default().fg(palette.dimmed);
+    let cell = |(key, does): &(String, &'static str)| {
+        [
+            Span::styled(format!(" {key:>8}"), dimmed.add_modifier(Modifier::BOLD)),
+            Span::styled(" · ", Style::default().fg(palette.help_muted)),
+            Span::styled(format!("{does:<25}"), text),
+        ]
+    };
+    let (left, right) = keys.split_at(keys.len().div_ceil(2));
+    let rows = left.iter().enumerate().map(|(index, key)| {
+        let beside = right.get(index).into_iter().flat_map(cell);
+        cell(key).into_iter().chain(beside).collect::<Line>()
+    });
+    let marks = shapes.iter().flat_map(|&(mark, word, style)| {
+        [
+            Span::styled(format!("  {mark}"), style),
+            Span::styled(format!(" {word}"), text),
+        ]
+    });
+    let lines: Vec<Line> = std::iter::once(Line::default())
+        .chain(rows)
+        .chain([Line::default(), marks.collect(), Line::default()])
+        .collect();
+    let height = lines.len() as u16 + 2;
+    let area = centered_rect(f.area(), GRAPH_HELP_WIDTH, height);
+    let block = help_block(context_title(Context::GraphNormal), palette);
+    render_popup(f, area, Paragraph::new(lines).block(block));
+}
+
 pub fn render_help(f: &mut Frame, app: &App) {
     let ctx = get_help_context(app);
     let title = context_title(ctx);
     let keybindings = help_rows(ctx, app.config.dashboard.input_exit_key());
 
     let shapes: Vec<(&str, &str, Style)> = if ctx == Context::GraphNormal {
-        let spawn = (
-            "1 2 3",
-            "spawn order",
-            Style::default().fg(app.palette.dimmed),
-        );
-        star_legend(app).chain(std::iter::once(spawn)).collect()
+        graph_legend(app)
     } else {
         Vec::new()
     };
+
+    if ctx == Context::GraphNormal && f.area().width >= GRAPH_HELP_WIDTH {
+        render_graph_help(f, app, &keybindings, &shapes);
+        return;
+    }
 
     // One shape on a row after a blank one, or two on a row when the frame is too short.
     // Around the list: the blank rows at its top and before the shapes, and two borders.
@@ -364,12 +416,7 @@ pub fn render_help(f: &mut Frame, app: &App) {
         HELP_MIN_WIDTH.max(longest.unwrap_or_default() as u16 + HELP_KEY_WIDTH + HELP_FRAME_WIDTH);
 
     let palette = &app.palette;
-
-    let block = popup_block(Some(title), palette).title_bottom(Line::from(vec![
-        Span::styled(" ", Style::default()),
-        Span::styled("any key", Style::default().fg(palette.dimmed)),
-        Span::styled(" to close ", Style::default().fg(palette.help_muted)),
-    ]));
+    let block = help_block(title, palette);
 
     let mut rows: Vec<Row> = vec![Row::new(vec![Cell::from(""), Cell::from("")])];
     rows.extend(keybindings.into_iter().map(|(key, desc)| {

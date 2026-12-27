@@ -38,6 +38,9 @@ impl App {
             self.refresh_chat();
             return;
         }
+        if self.active_tab == DashboardTab::Graph {
+            return;
+        }
         self.preview = self
             .preview_pane_id
             .clone()

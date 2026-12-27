@@ -933,6 +933,13 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 "f",
                 Action::Graph(GraphCommand::ToggleFinished),
             ),
+            (
+                "Next agent that needs you",
+                "n",
+                Action::Graph(GraphCommand::NextWaiting),
+            ),
+            ("Show cards", "+", Action::Graph(GraphCommand::Cards)),
+            ("Show rows", "-", Action::Graph(GraphCommand::Rows)),
             ("Open graph in the browser", "o", Action::OpenWebGraph),
             ("Fold all", "H", Action::Graph(GraphCommand::FoldAll)),
             ("Unfold all", "L", Action::Graph(GraphCommand::UnfoldAll)),

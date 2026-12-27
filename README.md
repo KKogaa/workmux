@@ -1915,9 +1915,10 @@ to agents through the preview pane.
 
 The dashboard captures mouse input while it is open. Click the **Agents**,
 **Graph** and **Worktrees** tabs to switch views, click a table row to select it, and
-double-click an agent row to enter input mode. Right-click a row to open
-its action menu, then click an action or use `j`/`k` and `Enter`. Click a footer
-command to run it. Use the mouse wheel over a table to change the selection
+double-click an agent row to enter input mode. In Graph, click a box or an agent to
+select it, a line of ended agents to open or close it, and the `need you` count to
+go to the next one. Right-click a row to open its action menu, then click an action
+or use `j`/`k` and `Enter`. Click a footer command to run it. Use the mouse wheel over a table to change the selection
 without wrapping, or over the live preview to scroll its output.
 
 In diff view, use the wheel to scroll and click a file in the sidebar to jump to
@@ -1933,12 +1934,18 @@ to the agent without leaving the dashboard.
 
 #### Graph tab
 
-The **Graph** tab draws each orchestrator as a star with the agents it spawned
-around it, across projects, with the selected node's task, model and branch in a
-panel below. An orchestrator whose pane is gone is marked `ended`, and agents
-started without one are listed under **No orchestrator**. In the Agents tab, `v`
-opens the selected agent's star here. Open the dashboard on it with
+The **Graph** tab draws each orchestrator as a box with the agents it spawned beside
+it, across projects, with the selected node's task, model and branch in a panel
+below. An orchestrator whose pane is gone is marked `ended`, and agents started
+without one are listed under **No orchestrator**. In the Agents tab, `v` opens the
+selected agent's tree here. Open the dashboard on it with
 `workmux dashboard --tab graph`.
+
+Agents are cards: status and how long it has lasted, pull request or role, and on
+the bottom edge the part of the orchestrator's life the agent ran for. `-` turns
+them into rows of one line each and `+` brings the cards back; the dashboard
+remembers the choice. Trees fill one column, or two from 160 columns. Under 80
+columns the orchestrator is one line above its agents.
 
 `o` opens the same graph in the [web panel](docs/web-panel.md): it starts the
 panel if it is off, shows the usual web panel window with its QR code and link,
@@ -1946,37 +1953,36 @@ and opens your browser on the Graph tab. The browser command receives the pairin
 link, so other users of this machine can read its token in the process list while
 that command runs.
 
-Agents sit on the ring in the order they started, the oldest at the lower left,
-clockwise to the newest, each with its spawn number. A node's shape and color are
-its status: `●` working, `◆` waiting, `▲` check, `✓` done, `◌` idle, `○` ended.
-An ended agent is green when its last status was `done` and grey otherwise. A
-name that does not fit keeps its last word, as in `feat-204-in…totals`.
-The details panel says an agent's place in that order, when it started, and for an
-ended one how long it ran and the order it ended in.
+Agents are in the order they started, each with its spawn number, and an agent
+started by another agent is under it. A node's shape and color are its status:
+`●` working, `◆` waiting, `▲` check, `✓` done, `◌` idle, `○` ended. An ended agent
+is green when its last status was `done` and grey otherwise. The details panel says
+an agent's place in that order, when it started, and for an ended one how long it
+ran and the order it ended in.
 
-A team of more than 8 agents gets a double-width star when there is room. A star
-that does not fit on screen, or is folded, is a chip in the row above the stars.
-A ring with more agents than it can hold shows the newest ones and the selected
-one, keeps the agents that are waiting or need a check, and counts the rest as
-`+N earlier` and `+N later`. Under 60
-columns, or with too few rows for a star, the tab is a tree with one row per node
-in the same order.
+The first line says how many agents wait for you. `n` selects the one that has waited
+longest, then the next. When the graph is taller than the screen, a line at the top
+or bottom counts the agents there and how many of them are waiting or need a check.
+Updates never move the selection or send a tree to the other column.
 
-Ended agents stay, quieter: under a running orchestrator for as long as the
-run ledger holds them, elsewhere for 24 hours. `f` hides or shows them, and the
-dashboard remembers the choice.
+Ended agents stay: under a running orchestrator for as long as the run ledger
+holds them, elsewhere for 24 hours. Each orchestrator has them on one line, such as
+`3 ended`; `l`, `Enter` or a click opens it and `h` closes it. `f` hides or shows them
+all, and the dashboard remembers the choice.
 
 `/` matches the nodes whose name, role, project or task contains the text,
-ignoring case. In the stars the others become unlabelled dots; in the tree only
-the matches are listed, each under its orchestrator. Folded trees open while the
-filter is on. `Enter` keeps the filter and gives the keys back, and `Esc` clears it.
+ignoring case. The others lose their color and the selection skips them. Folded
+trees and lines of ended agents that hold a match open while the filter is on.
+`Enter` keeps the filter and gives the keys back, and `Esc` clears it.
 
 | Key       | Action                                |
 | --------- | ------------------------------------- |
 | `j`/`k`   | Navigate up/down                      |
-| `h`/`l`   | Fold or unfold a tree                 |
+| `h`/`l`   | Fold or unfold a tree or ended agents |
 | `H`/`L`   | Fold or unfold every tree             |
 | `Enter`   | Open the agent in the Agents tab      |
+| `n`       | Next agent that needs you             |
+| `+`/`-`   | Cards or rows                         |
 | `v`       | Show only the selected tree           |
 | `o`       | Open the graph in the browser         |
 | `f`       | Show or hide ended agents             |

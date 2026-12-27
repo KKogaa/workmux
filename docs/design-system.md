@@ -49,11 +49,12 @@ Bold marks what is active or what to press. The `DIM` modifier covers everything
   active tab is `header` bold, the others `dimmed`. Tabs run Agents, Graph,
   Worktrees, Usage, Costs, Chat. A tab that is off or has no source is left out.
 - **Content**: the rest. Agents, Worktrees and Costs split it into a table and a preview, stacked or
-  side by side. Usage uses all of it. Graph is stars (an orchestrator with its agents on a ring)
-  with a six-row details panel under them. The panel is left out when the stars would have fewer
-  than 10 rows with it. Where a star does not fit (under 60 columns, or fewer than 10 rows for
-  the stars) Graph is a tree, and the panel is left out when fewer than 14 rows remain. In both,
-  agents are in spawn order and an agent's name has its spawn number in `dimmed`.
+  side by side. Usage uses all of it. Graph is trees: an orchestrator's box
+  with its agents at the right, in spawn order, each tree 78 columns wide. There is one column of
+  trees, or two from 160 columns; under 80 the box is one line above its agents. A header line says
+  who needs you and how many run, with the shape legend at the right when it fits. A six-row details
+  panel is under the trees, and is left out when fewer than 14 rows remain. When trees do not fit, the
+  first or last line counts the agents out of view.
 - **Footer**, 1 row.
 - Below 80 columns a table row takes two lines and columns are hidden. The header says how many.
 
@@ -72,10 +73,13 @@ Bold marks what is active or what to press. The `DIM` modifier covers everything
 | Codemaxxing mark | `⚡` after a project name: the project switch is on. After an orchestrator name: `⚡ on` in `warning`, or `⚡ off` in `dimmed` when only its project is on; nothing when both are off. The mark is never cut by a long name |
 | Input mode footer | `INPUT MODE` in `success` bold, what typing does, exit key in `keycap` |
 | Spinner | `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` |
-| Tree | One row per node, no border, no header row. A child starts with `├─ `, the last child with `└─ `, in `border`. Top-level names are `text` bold. A folded node shows `+N` after its name. A tree row is always one line: columns are dropped as the width shrinks, and the dropped values stay in the details panel |
-| Graph star | An orchestrator as a braille disc in its status color (a ring in `text` `DIM` when ended), its name in `text` bold two rows under it, then `project · status`. Its agents sit on a ring around it in spawn order, the oldest at the lower left, clockwise to the newest. Each is a status shape, its spawn number in `dimmed` and its name. An edge is a braille line in the agent's status color with `DIM`; to an ended agent it is dashed, in `success` `DIM` when its last status was `done` and in `dimmed` otherwise. The selected node's label is on `highlight_row_bg` and its edge is full color, two dots thick. Text always wins a cell over braille. An ended agent is `○` in `success` when its last status was `done`, in `text` `DIM` otherwise. A name that does not fit keeps its last word: `feat-204-in…totals`. A waiting or check agent keeps its place on a full ring; when more need attention than it has places, the count of the hidden is followed by `◆n` and `▲n` |
-| Graph chips | One row under the tab rule, shown when not every orchestrator is drawn as a star: `◉ name` for each, `○` when ended. One that is not drawn adds ` +N` in `dimmed`, then `◆n` in `accent` and `▲n` in `warning` for its agents waiting or to check. The one that holds the selection is on `highlight_row_bg`. Ended names are `text` `DIM` |
-| Graph strip | Agents with no orchestrator, on the last row of the graph with a blank row above: `No orchestrator` in `dimmed` bold, then a status shape and a name for each. Ended names are `text` `DIM` |
+| Graph box | An orchestrator: 20x4 columns and rows, rounded border in `help_border`, the project in the top border, then shape and name, then state and age. Dashed when it ended or for `No orchestrator` |
+| Graph card | A running agent: 3 rows, rounded border in `help_border`, or in the status color when it waits or needs a check. On the top border the shape, the name in `text` bold and the spawn number in `dimmed`; inside, state and age, then the pull request, or the role in `dimmed` until there is one; on the bottom border a `━` lifeline in the status color. A name that does not fit is cut with `…` |
+| Graph row | The same agent on one line: shape, name, short pull request or role, state and age, spawn number. Ended agents are always rows |
+| Graph rails | `├─` and `╰─` in `help_border`, `┄` to a line of ended agents. The end of the rail to the selected node is `text` bold |
+| Graph ended line | `○ 3 ended`, one per orchestrator, opened with `l`, `Enter` or a click. An ended agent is `○` in `success` when its last status was `done`, in `text` `DIM` otherwise |
+| Graph folded tree | One line: shape and name, `+N` for the running agents it hides, a shape for each of the first 12, and `2 waiting` or `1 check` when there are any |
+| Graph selection | The border of the node in `text` bold, its line on `highlight_row_bg`. Nodes that a filter leaves out are in `border` |
 
 Square corners mean part of the screen. Rounded corners mean on top of it.
 
@@ -84,8 +88,9 @@ Square corners mean part of the screen. Rounded corners mean on top of it.
 `Tab` goes to the next tab only. `i` or `Enter` starts input mode, `?` opens help, `:` the command
 palette, `q` quits. In input mode, typed text, `Enter`, `Backspace`, `Tab` and the arrows go to the
 agent. Shift+Tab, Page Up, Page Down, Home, End and Delete are dropped today.
-`h` and `l` fold and unfold a tree node; in Graph a folded orchestrator becomes a chip. `v` shows
-one orchestrator's tree in Graph; `Esc` shows all trees again.
+`h` and `l` fold and unfold a tree node; in Graph they also close and open a line of ended agents.
+`n` goes to the next agent that needs you there, `+` and `-` choose cards or rows, `v` shows one
+orchestrator's tree and `Esc` shows all trees again.
 
 `dashboard.input_exit_key` leaves input mode. It is `Esc` by default, so `Esc` never reaches the
 agent, except in Chat (see [design.md](design.md)).
