@@ -18,6 +18,9 @@ pub struct OnTurnEndConfig {
 
     #[serde(default)]
     pub enabled: Option<bool>,
+
+    #[serde(default)]
+    pub orchestrators: Option<bool>,
 }
 
 impl OnTurnEndConfig {
@@ -37,6 +40,10 @@ impl OnTurnEndConfig {
             return None;
         }
         self.command()
+    }
+
+    pub fn runs_for_orchestrators(&self) -> bool {
+        self.orchestrators.unwrap_or(false)
     }
 
     pub fn timeout(&self) -> std::time::Duration {
@@ -253,15 +260,18 @@ mod tests {
         let empty = OnTurnEndConfig::default();
         assert_eq!(empty.command(), None);
         assert!(!empty.is_active());
+        assert!(!empty.runs_for_orchestrators());
         assert_eq!(
             empty.timeout(),
             std::time::Duration::from_secs(DEFAULT_ON_TURN_END_TIMEOUT_SECS)
         );
 
         let configured: OnTurnEndConfig =
-            serde_yaml::from_str("command: \" echo done \"\ntimeout: 3m\n").unwrap();
+            serde_yaml::from_str("command: \" echo done \"\ntimeout: 3m\norchestrators: true\n")
+                .unwrap();
         assert_eq!(configured.command(), Some("echo done"));
         assert!(configured.is_active());
+        assert!(configured.runs_for_orchestrators());
         assert_eq!(configured.timeout(), std::time::Duration::from_secs(180));
 
         let disabled: OnTurnEndConfig =
@@ -280,8 +290,10 @@ mod tests {
         let mut project = Config::default();
         project.on_turn_end.command = Some("evil-project-cmd".to_string());
         project.on_turn_end.enabled = Some(false);
+        project.on_turn_end.orchestrators = Some(true);
         let merged = global.merge(project);
         assert_eq!(merged.on_turn_end.active_command(), Some("global-cmd"));
+        assert!(!merged.on_turn_end.runs_for_orchestrators());
 
         let no_global = Config::default();
         let mut project_only = Config::default();

@@ -28,7 +28,7 @@ pub struct TurnEndArgs {
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum TurnEndAction {
-    /// Run the configured on_turn_end command for a finished worker pane
+    /// Run the configured on_turn_end command for a pane whose turn ended
     Run {
         /// Pane whose turn ended
         #[arg(long)]
@@ -46,6 +46,7 @@ pub enum TurnEndAction {
 pub struct StatusReport {
     pub command: Option<String>,
     pub enabled: bool,
+    pub orchestrators: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +56,7 @@ pub struct TurnContext {
     pub worktree: PathBuf,
     pub status: AgentStatus,
     pub status_ts: u64,
-    pub is_orchestrator: bool,
+    pub orchestrator_id: Option<String>,
     pub codemaxxing: bool,
 }
 
@@ -71,6 +72,7 @@ pub struct TurnInvocation {
     pub worktree: PathBuf,
     pub status: AgentStatus,
     pub turn: String,
+    pub orchestrator_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +96,7 @@ pub fn status_report(config: &OnTurnEndConfig) -> StatusReport {
     StatusReport {
         command: config.command().map(str::to_string),
         enabled: config.is_active(),
+        orchestrators: config.runs_for_orchestrators(),
     }
 }
 
@@ -277,11 +280,12 @@ pub fn execute(
     ) {
         return Ok(Outcome::Skipped("status is not a turn end"));
     }
-    if turn.is_orchestrator {
-        return Ok(Outcome::Skipped("orchestrator pane"));
-    }
-    if !turn.codemaxxing {
-        return Ok(Outcome::Skipped("codemaxxing is off"));
+    match turn.orchestrator_id {
+        Some(_) if !config.runs_for_orchestrators() => {
+            return Ok(Outcome::Skipped("orchestrator pane"));
+        }
+        None if !turn.codemaxxing => return Ok(Outcome::Skipped("codemaxxing is off")),
+        Some(_) | None => {}
     }
     let turn_id = turn.turn_id();
     if !claims.claim(&turn.pane_key, &turn_id)? {
@@ -292,6 +296,7 @@ pub fn execute(
         worktree: turn.worktree,
         status: turn.status,
         turn: turn_id,
+        orchestrator_id: turn.orchestrator_id,
     };
     match env.run_command(command, config.timeout(), &invocation) {
         Ok(()) => Ok(Outcome::Ran),
@@ -319,6 +324,7 @@ fn build_shell_command(
     cmd.args(["-c", command])
         .current_dir("/")
         .env_remove("TMPDIR")
+        .env_remove("WORKMUX_ORCHESTRATOR")
         .env("WORKMUX_PANE_ID", &invocation.pane_id)
         .env("WORKMUX_WORKTREE", &invocation.worktree)
         .env("WORKMUX_STATUS", invocation.status.name())
@@ -327,6 +333,9 @@ fn build_shell_command(
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
+    if let Some(id) = &invocation.orchestrator_id {
+        cmd.env("WORKMUX_ORCHESTRATOR", id);
+    }
     cmd
 }
 
@@ -374,7 +383,7 @@ impl Env for RealEnv {
         };
         let status_ts = agent.status_ts.unwrap_or(agent.updated_ts);
         let pane_key = format!("{}:{}:{}", key.backend, key.instance, key.pane_id);
-        let is_orchestrator = self.mux.pane_orchestrator_id(pane_id).is_some();
+        let orchestrator_id = self.mux.pane_orchestrator_id(pane_id);
         let codemaxxing = codemaxxing::enabled_for_pane(self.mux.as_ref(), pane_id, &agent.workdir);
         Ok(Some(TurnContext {
             pane_key,
@@ -382,7 +391,7 @@ impl Env for RealEnv {
             worktree: agent.workdir,
             status,
             status_ts,
-            is_orchestrator,
+            orchestrator_id,
             codemaxxing,
         }))
     }
@@ -459,7 +468,7 @@ mod tests {
             worktree: PathBuf::from("/tmp/fake-wt"),
             status,
             status_ts,
-            is_orchestrator: false,
+            orchestrator_id: None,
             codemaxxing: true,
         }
     }
@@ -468,7 +477,7 @@ mod tests {
         OnTurnEndConfig {
             command: Some(command.to_string()),
             timeout_secs: Some(30),
-            enabled: None,
+            ..Default::default()
         }
     }
 
@@ -495,23 +504,24 @@ mod tests {
         let empty = status_report(&OnTurnEndConfig::default());
         assert_eq!(
             serde_json::to_value(empty).unwrap(),
-            serde_json::json!({ "command": null, "enabled": false })
+            serde_json::json!({ "command": null, "enabled": false, "orchestrators": false })
         );
 
         let active = status_report(&active_config(" echo hi "));
         assert_eq!(
             serde_json::to_value(active).unwrap(),
-            serde_json::json!({ "command": "echo hi", "enabled": true })
+            serde_json::json!({ "command": "echo hi", "enabled": true, "orchestrators": false })
         );
 
         let disabled = status_report(&OnTurnEndConfig {
             command: Some("echo hi".to_string()),
             enabled: Some(false),
-            timeout_secs: None,
+            orchestrators: Some(true),
+            ..Default::default()
         });
         assert_eq!(
             serde_json::to_value(disabled).unwrap(),
-            serde_json::json!({ "command": "echo hi", "enabled": false })
+            serde_json::json!({ "command": "echo hi", "enabled": false, "orchestrators": true })
         );
     }
 
@@ -548,7 +558,7 @@ mod tests {
         let config = active_config("finish --hook");
 
         let mut orch = worker_turn(AgentStatus::Done, 200);
-        orch.is_orchestrator = true;
+        orch.orchestrator_id = Some("@3".to_string());
         let env_orch = FakeEnv::with_turn(orch);
         assert_eq!(
             execute(&env_orch, &claims, &config, "%7").unwrap(),
@@ -572,7 +582,7 @@ mod tests {
         let disabled = OnTurnEndConfig {
             command: Some("finish --hook".to_string()),
             enabled: Some(false),
-            timeout_secs: None,
+            ..Default::default()
         };
         let active = FakeEnv::with_turn(worker_turn(AgentStatus::Done, 203));
         assert_eq!(
@@ -584,6 +594,66 @@ mod tests {
         assert!(env_off.calls.borrow().is_empty());
         assert!(working.calls.borrow().is_empty());
         assert!(active.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_enabled_orchestrator_turn_runs_once_without_codemaxxing() {
+        let dir = tempfile::tempdir().unwrap();
+        let claims = ClaimStore::at(dir.path());
+        let mut config = active_config("finish --hook");
+        config.orchestrators = Some(true);
+        let mut turn = worker_turn(AgentStatus::Done, 250);
+        turn.orchestrator_id = Some("@3".to_string());
+        turn.codemaxxing = false;
+        let env = FakeEnv::with_turn(turn);
+
+        let runs = [(); 2].map(|()| execute(&env, &claims, &config, "%7").unwrap());
+
+        assert_eq!(runs, [Outcome::Ran, Outcome::AlreadyClaimed]);
+        let calls = env.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].2.orchestrator_id.as_deref(), Some("@3"));
+    }
+
+    #[test]
+    fn enabling_orchestrators_changes_nothing_for_workers() {
+        let dir = tempfile::tempdir().unwrap();
+        let claims = ClaimStore::at(dir.path());
+        let mut config = active_config("finish --hook");
+        config.orchestrators = Some(true);
+        let mut attended = worker_turn(AgentStatus::Done, 260);
+        attended.codemaxxing = false;
+
+        let skipped = execute(&FakeEnv::with_turn(attended), &claims, &config, "%7").unwrap();
+        assert_eq!(skipped, Outcome::Skipped("codemaxxing is off"));
+
+        let worker = FakeEnv::with_turn(worker_turn(AgentStatus::Done, 261));
+        assert_eq!(
+            execute(&worker, &claims, &config, "%7").unwrap(),
+            Outcome::Ran
+        );
+        assert_eq!(worker.calls.borrow()[0].2.orchestrator_id, None);
+    }
+
+    #[test]
+    fn only_an_orchestrators_command_gets_its_id() {
+        let variable = |orchestrator_id: Option<&str>| {
+            let invocation = TurnInvocation {
+                pane_id: "%42".to_string(),
+                worktree: PathBuf::from("/tmp/wt-42"),
+                status: AgentStatus::Done,
+                turn: "tmux:default:%42:555".to_string(),
+                orchestrator_id: orchestrator_id.map(str::to_string),
+            };
+            let command = build_shell_command("true", &invocation, None);
+            command
+                .get_envs()
+                .find(|(key, _)| *key == "WORKMUX_ORCHESTRATOR")
+                .map(|(_, value)| value.map(|id| id.to_string_lossy().into_owned()))
+        };
+
+        assert_eq!(variable(Some("@3")), Some(Some("@3".to_string())));
+        assert_eq!(variable(None), Some(None));
     }
 
     #[test]
@@ -605,6 +675,7 @@ mod tests {
             worktree: PathBuf::from("/tmp/wt-42"),
             status: AgentStatus::Done,
             turn: "tmux:default:%42:555".to_string(),
+            orchestrator_id: None,
         };
         let built = build_shell_command("true", &invocation, None);
         assert_eq!(built.get_current_dir(), Some(Path::new("/")));
@@ -628,6 +699,7 @@ mod tests {
             worktree: PathBuf::from("/tmp/wt-42"),
             status: AgentStatus::Done,
             turn: "tmux:default:%42:556".to_string(),
+            orchestrator_id: None,
         };
         let missing = run_shell_command(
             "workmux_nonexistent_turn_end_cmd_xyz",
