@@ -498,6 +498,7 @@ mod tests {
 
     fn worker(pane_id: &str, parent: Option<OrchestratorRef>) -> AgentPane {
         AgentPane {
+            name: None,
             session: "proj".to_string(),
             window_name: "feat-1".to_string(),
             pane_id: pane_id.to_string(),

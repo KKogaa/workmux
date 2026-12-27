@@ -671,6 +671,15 @@ impl StateStore {
         Ok(agents)
     }
 
+    pub(super) fn has_unnamed_agent(&self, backend: &str, instance: &str) -> Result<bool> {
+        Ok(self.list_all_agents()?.iter().any(|agent| {
+            agent.name.is_none()
+                && agent.remote.is_none()
+                && agent.pane_key.backend == backend
+                && agent.pane_key.instance == instance
+        }))
+    }
+
     fn inspect_agent_inventory(&self) -> Result<AgentInventory> {
         let agents_dir = self.agents_dir();
         if !agents_dir.exists() {
@@ -1587,7 +1596,7 @@ impl StateStore {
                         }
                     }
                 }
-                Some(live) if live.pid.is_some_and(|pid| pid != state.pane_pid) => {
+                Some(live) if pane_recycled(&state, live) => {
                     if previous_server {
                         trace!(
                             pane_id,
@@ -1615,14 +1624,7 @@ impl StateStore {
                         }
                     }
                 }
-                Some(live)
-                    if live
-                        .current_command
-                        .as_ref()
-                        .is_some_and(|cmd| *cmd != state.command)
-                        && !awaits_launch(&state)
-                        && !awaits_remote_attach(&state) =>
-                {
+                Some(live) if foreground_changed(&state, live) => {
                     if previous_server {
                         trace!(
                             pane_id,
@@ -1734,6 +1736,31 @@ fn awaits_remote_attach(state: &AgentState) -> bool {
     state.remote.is_some() && (state.command == "tmux" || is_shell_command(Some(&state.command)))
 }
 
+fn pane_recycled(state: &AgentState, live: &crate::multiplexer::LivePaneInfo) -> bool {
+    live.pid.is_some_and(|pid| pid != state.pane_pid)
+}
+
+fn foreground_changed(state: &AgentState, live: &crate::multiplexer::LivePaneInfo) -> bool {
+    live.current_command
+        .as_ref()
+        .is_some_and(|command| *command != state.command)
+        && !awaits_launch(state)
+        && !awaits_remote_attach(state)
+}
+
+pub(super) fn is_live_agent(
+    state: &AgentState,
+    live: &crate::multiplexer::LivePaneInfo,
+    current_boot_id: Option<&str>,
+) -> bool {
+    !server_lifecycle_changed(
+        &state.pane_key.backend,
+        state.boot_id.as_deref(),
+        current_boot_id,
+    ) && !pane_recycled(state, live)
+        && !foreground_changed(state, live)
+}
+
 pub(super) fn same_server_boot(backend: &str, stored: &str, current: &str) -> bool {
     stored == current
         || (backend == "tmux"
@@ -1822,6 +1849,7 @@ mod tests {
 
     fn test_agent_state(key: PaneKey) -> AgentState {
         AgentState {
+            name: None,
             orchestrator: None,
             parent: None,
             waiting_reason: None,

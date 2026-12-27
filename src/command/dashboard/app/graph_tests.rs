@@ -26,6 +26,7 @@ fn now() -> u64 {
 
 fn agent(pane_id: &str, window_name: &str, path: &str, parent: Option<&str>) -> AgentPane {
     AgentPane {
+        name: None,
         session: "acme".to_string(),
         window_name: window_name.to_string(),
         pane_id: pane_id.to_string(),

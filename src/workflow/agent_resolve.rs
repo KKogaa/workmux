@@ -123,6 +123,20 @@ impl AgentProject {
     }
 }
 
+fn directory_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub fn worktree_selector(path: &Path) -> String {
+    let root = find_worktree_root(path);
+    let handle = directory_name(root.as_deref().unwrap_or(path));
+    root.and_then(|root| AgentProject::for_worktree(&root).selector(&handle))
+        .unwrap_or_else(|| format!("{handle}:{handle}"))
+}
+
 fn resolve_global_agents(
     agent_panes: &[AgentPane],
     handle: &str,

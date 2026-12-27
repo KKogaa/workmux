@@ -42,6 +42,7 @@ pub fn running_agent(
     };
     let state = running.state.as_ref();
     let agent = AgentPane {
+        name: None,
         session: CHAT_SESSION.to_string(),
         window_name: CHAT_WINDOW.to_string(),
         pane_id: running.pane_id,

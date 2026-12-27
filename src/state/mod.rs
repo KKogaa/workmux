@@ -1,3 +1,4 @@
+mod agent_name;
 pub mod run;
 pub mod sent;
 pub mod store;
@@ -11,7 +12,9 @@ use anyhow::Context;
 use tracing::warn;
 
 use crate::agent_identity::classify_agent_kind;
+use crate::command::chat::is_chat_window;
 use crate::multiplexer::{AgentStatus, LivePaneSnapshot, Multiplexer, OrchestratorRef, RemoteRef};
+use agent_name::NameScope;
 
 pub use store::StateStore;
 pub(crate) use store::{AgentStateCache, AgentStateSource, ResurrectionAgentState};
@@ -153,8 +156,97 @@ pub fn clear_agent_status(mux: &dyn Multiplexer, pane_id: &str, clear_prompt: bo
     }
 }
 
+pub fn ensure_agent_names(mux: &dyn Multiplexer) -> anyhow::Result<()> {
+    if !StateStore::open_read_only()?.has_unnamed_agent(mux.name(), &mux.instance_id())? {
+        return Ok(());
+    }
+    ensure_agent_names_in(&StateStore::new()?, mux)
+}
+
+fn ensure_agent_names_in(store: &StateStore, mux: &dyn Multiplexer) -> anyhow::Result<()> {
+    let scope = NameScope::observe(store, mux, mux.agent_names(), None)?;
+    if !scope.has_unnamed_agent(store)? {
+        return Ok(());
+    }
+    let agents = store.with_agent_lock(|store| scope.name_unnamed_agents_locked(store))?;
+    for agent in agents.iter().filter(|agent| !scope.is_mirrored(agent)) {
+        mirror_agent_name(mux, &agent.pane_key.pane_id, agent.name.as_deref());
+    }
+    Ok(())
+}
+
+fn mirror_agent_name(mux: &dyn Multiplexer, pane_id: &str, name: Option<&str>) {
+    if let Some(name) = name
+        && let Err(error) = mux.set_pane_agent_name(pane_id, name)
+    {
+        warn!(%pane_id, %error, "failed to store the agent name on its pane");
+    }
+}
+
+#[derive(Default)]
+struct ObservedName {
+    known: Option<String>,
+    mirrored: bool,
+    scope: Option<NameScope>,
+}
+
+impl ObservedName {
+    fn observe(
+        store: &StateStore,
+        mux: &dyn Multiplexer,
+        pane_key: &PaneKey,
+        snapshot: &LivePaneSnapshot,
+    ) -> Self {
+        let pane = &snapshot.pane;
+        let stored = store.get_agent(pane_key).ok().flatten().filter(|state| {
+            is_same_pane(state, pane.pid.unwrap_or(0), snapshot.boot_id.as_deref())
+        });
+        if stored.as_ref().is_some_and(|state| state.remote.is_some())
+            || is_chat_window(pane.session.as_deref(), pane.window.as_deref())
+        {
+            return Self::default();
+        }
+        let pane_names = mux.agent_names();
+        let mirrored = pane_names.get(&pane_key.pane_id).cloned();
+        if let Some(name) = mirrored {
+            return Self {
+                known: Some(name),
+                mirrored: true,
+                scope: None,
+            };
+        }
+        if let Some(name) = stored.and_then(|state| state.name) {
+            return Self {
+                known: Some(name),
+                ..Self::default()
+            };
+        }
+        let scope = NameScope::observe(store, mux, pane_names, Some(&pane.working_dir))
+            .inspect_err(|error| warn!(%error, "failed to look up agent names"))
+            .ok();
+        Self {
+            scope,
+            ..Self::default()
+        }
+    }
+
+    fn resolve_locked(
+        &self,
+        store: &StateStore,
+        pane_id: &str,
+        workdir: &std::path::Path,
+        orchestrator: Option<&OrchestratorStateMeta>,
+    ) -> anyhow::Result<Option<String>> {
+        match &self.scope {
+            Some(scope) => scope.name_new_agent_locked(store, pane_id, workdir, orchestrator),
+            None => Ok(self.known.clone()),
+        }
+    }
+}
+
 struct ObservedPane {
     snapshot: LivePaneSnapshot,
+    name: ObservedName,
     label: Option<String>,
     parent: Option<OrchestratorRef>,
     codemaxxing: bool,
@@ -176,6 +268,33 @@ fn persist_agent_snapshot(
     let Ok(store) = StateStore::new() else {
         return None;
     };
+    persist_agent_snapshot_in(
+        &store,
+        mux,
+        pane_id,
+        status,
+        title_override,
+        agent_session_id,
+        prompt,
+        preserve_existing,
+        remote,
+        waiting_reason,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn persist_agent_snapshot_in(
+    store: &StateStore,
+    mux: &dyn Multiplexer,
+    pane_id: &str,
+    status: Option<AgentStatus>,
+    title_override: Option<String>,
+    agent_session_id: Option<String>,
+    prompt: PromptUpdate,
+    preserve_existing: bool,
+    remote: Option<RemoteUpdate>,
+    waiting_reason: Option<String>,
+) -> Option<StatusTransition> {
     let pane_key = PaneKey {
         backend: mux.name().to_string(),
         instance: mux.instance_id(),
@@ -189,8 +308,13 @@ fn persist_agent_snapshot(
             warn!(%pane_id, "pane not found, skipping state persist");
             return Ok(None);
         };
+        let name = match &remote {
+            Some(_) => ObservedName::default(),
+            None => ObservedName::observe(store, mux, &pane_key, &snapshot),
+        };
         Ok(Some(ObservedPane {
             snapshot,
+            name,
             label: mux.pane_label(pane_id),
             parent: mux.pane_parent(pane_id),
             codemaxxing: mux.pane_codemaxxing(pane_id),
@@ -198,7 +322,14 @@ fn persist_agent_snapshot(
         }))
     };
     let result = store.update_observed_pane(&pane_key, observe, |store, observed| {
-        Ok(persist_agent_snapshot_locked(
+        let name = observed.name.resolve_locked(
+            store,
+            pane_id,
+            &observed.snapshot.pane.working_dir,
+            observed.orchestrator.as_ref(),
+        )?;
+        let unmirrored = name.clone().filter(|_| !observed.name.mirrored);
+        let transition = persist_agent_snapshot_locked(
             store,
             pane_key.clone(),
             observed.snapshot,
@@ -213,12 +344,31 @@ fn persist_agent_snapshot(
             observed.codemaxxing,
             observed.orchestrator,
             waiting_reason.clone(),
-        ))
+            name,
+        );
+        Ok((transition, unmirrored))
     });
-    result.map(Option::flatten).unwrap_or_else(|error| {
-        warn!(error = %format!("{error:#}"), "failed to persist agent state");
-        None
-    })
+    match result {
+        Ok(Some((transition, unmirrored))) => {
+            mirror_agent_name(mux, pane_id, unmirrored.as_deref());
+            transition
+        }
+        Ok(None) => None,
+        Err(error) => {
+            warn!(error = %format!("{error:#}"), "failed to persist agent state");
+            None
+        }
+    }
+}
+
+fn is_same_pane(state: &AgentState, live_pid: u32, boot_id: Option<&str>) -> bool {
+    state.pane_key.backend != "tmux"
+        || (state.pane_pid == live_pid
+            && state
+                .boot_id
+                .as_deref()
+                .zip(boot_id)
+                .is_some_and(|(stored, current)| store::same_server_boot("tmux", stored, current)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -237,6 +387,7 @@ fn persist_agent_snapshot_locked(
     live_codemaxxing: bool,
     live_orchestrator: Option<OrchestratorStateMeta>,
     waiting_reason: Option<String>,
+    name: Option<String>,
 ) -> Option<StatusTransition> {
     let pane_id = &pane_key.pane_id;
     let now = SystemTime::now()
@@ -270,17 +421,11 @@ fn persist_agent_snapshot_locked(
 
     let existing = preserve_existing
         .then(|| {
-            store.get_agent(&pane_key).ok().flatten().filter(|state| {
-                pane_key.backend != "tmux"
-                    || (state.pane_pid == live_pid
-                        && state
-                            .boot_id
-                            .as_deref()
-                            .zip(boot_id.as_deref())
-                            .is_some_and(|(stored, current)| {
-                                store::same_server_boot("tmux", stored, current)
-                            }))
-            })
+            store
+                .get_agent(&pane_key)
+                .ok()
+                .flatten()
+                .filter(|state| is_same_pane(state, live_pid, boot_id.as_deref()))
         })
         .flatten();
 
@@ -383,6 +528,7 @@ fn persist_agent_snapshot_locked(
     };
 
     let state = AgentState {
+        name,
         pane_key,
         workdir,
         status: final_status,
@@ -553,6 +699,7 @@ mod tests {
             false,
             None,
             None,
+            None,
         )
     }
 
@@ -570,6 +717,7 @@ mod tests {
             live_label.map(str::to_string),
             None,
             false,
+            None,
             None,
             None,
         )
@@ -591,6 +739,7 @@ mod tests {
             None,
             None,
             false,
+            None,
             None,
             None,
         );
@@ -721,6 +870,7 @@ mod tests {
                 live_cm,
                 None,
                 None,
+                None,
             );
         };
         let stored_cm = || {
@@ -803,6 +953,7 @@ mod tests {
             false,
             None,
             reason.map(str::to_string),
+            None,
         );
     }
 
@@ -835,6 +986,7 @@ mod tests {
             false,
             None,
             None,
+            None,
         );
         assert_eq!(stored_reason(&store).as_deref(), Some("ship it?"));
 
@@ -864,6 +1016,7 @@ mod tests {
             false,
             None,
             Some("Usage limit reached for 5 hour".to_string()),
+            None,
         );
         assert_eq!(
             stored_reason(&store).as_deref(),
@@ -894,6 +1047,7 @@ mod tests {
             false,
             None,
             None,
+            None,
         );
         assert_eq!(title_only, None);
         assert_eq!(stored_token(&store), token);
@@ -911,6 +1065,7 @@ mod tests {
             None,
             None,
             false,
+            None,
             None,
             None,
         );

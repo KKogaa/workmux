@@ -1182,6 +1182,7 @@ mod tests {
 
     fn agent(status: Option<AgentStatus>, reason: Option<&str>) -> AgentPane {
         AgentPane {
+            name: None,
             parent: None,
             label: None,
             codemaxxing: false,

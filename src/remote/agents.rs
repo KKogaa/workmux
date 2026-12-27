@@ -208,13 +208,15 @@ fn detached_row(
     remote: RemoteAgent,
 ) -> AgentPane {
     let local_ts = |ts: u64| observation.map_or(ts, |o| o.local_ts(ts));
+    let pane_id = detached_pane_id(&record.ws_id, remote.at.pane);
     AgentPane {
+        name: Some(pane_id.clone()),
         parent: None,
         label: None,
         codemaxxing: false,
         session: String::new(),
         window_name: record.window_name.clone(),
-        pane_id: detached_pane_id(&record.ws_id, remote.at.pane),
+        pane_id,
         window_id: String::new(),
         window_index: None,
         path: record.local_path.clone(),
@@ -625,6 +627,7 @@ mod tests {
         });
         remote.handle = String::new();
         AgentPane {
+            name: None,
             parent: None,
             waiting_reason: None,
             label: None,

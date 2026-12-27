@@ -326,6 +326,9 @@ fn compute_git_info(wt_path: &std::path::Path, branch: &str) -> Result<GitInfo> 
 
 pub fn run(worktrees: &[String], json: bool, all: bool, show_git: bool) -> Result<()> {
     let mux = create_backend(detect_backend_strict()?);
+    if let Err(error) = crate::state::ensure_agent_names(mux.as_ref()) {
+        tracing::warn!(%error, "status: could not name running agents");
+    }
     let store = StateStore::open_read_only()?;
     let mut report = match store.load_reconciled_agent_report(mux.as_ref()) {
         Ok(report) => report,
@@ -867,6 +870,7 @@ mod tests {
     #[test]
     fn status_entry_drops_injected_wm_v_title() {
         let agent = AgentPane {
+            name: None,
             session: "proj".to_string(),
             window_name: "feat-168".to_string(),
             pane_id: "%1".to_string(),

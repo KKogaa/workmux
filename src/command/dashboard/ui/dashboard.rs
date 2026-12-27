@@ -2148,6 +2148,7 @@ mod tests {
 
     fn pane(status: Option<AgentStatus>, reason: Option<&str>) -> AgentPane {
         AgentPane {
+            name: None,
             parent: None,
             label: None,
             codemaxxing: false,
@@ -2975,6 +2976,7 @@ mod tests {
         app.git_statuses.insert(wt_path.clone(), dirty);
         app.agents = vec![
             AgentPane {
+                name: None,
                 session: "repo".to_string(),
                 window_name: "orchestrator-foreman-1".to_string(),
                 pane_id: "%1".to_string(),
@@ -2997,6 +2999,7 @@ mod tests {
                 remote: None,
             },
             AgentPane {
+                name: None,
                 session: "repo".to_string(),
                 window_name: "wm-feat-1".to_string(),
                 pane_id: "%2".to_string(),
@@ -3183,6 +3186,7 @@ mod tests {
                 );
             }
             app.agents.push(AgentPane {
+                name: None,
                 session: "acme".to_string(),
                 window_name: if is_orchestrator {
                     "orchestrator".to_string()

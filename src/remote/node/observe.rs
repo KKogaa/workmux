@@ -715,6 +715,7 @@ mod tests {
 
     fn agent(pane_id: &str, status: AgentStatus) -> AgentPane {
         AgentPane {
+            name: None,
             parent: None,
             waiting_reason: None,
             label: None,

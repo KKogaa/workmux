@@ -686,6 +686,7 @@ mod tests {
         session_id: Option<&str>,
     ) {
         let state = AgentState {
+            name: None,
             boot_id: mux.server_boot_id().unwrap(),
             codemaxxing: false,
             pane_key: pane_key(mux, pane_id),

@@ -1029,6 +1029,29 @@ impl Multiplexer for TmuxBackend {
         self.tmux_cmd(&["select-pane", "-t", pane_id, "-T", title])
     }
 
+    fn set_pane_agent_name(&self, pane_id: &str, name: &str) -> Result<()> {
+        self.tmux_cmd(&[
+            "set-option",
+            "-p",
+            "-t",
+            pane_id,
+            "@workmux_agent_name",
+            name,
+        ])
+    }
+
+    fn agent_names(&self) -> HashMap<String, String> {
+        let Ok(output) = self.tmux_query(&[
+            "list-panes",
+            "-a",
+            "-F",
+            "#{pane_id} #{@workmux_agent_name}",
+        ]) else {
+            return HashMap::new();
+        };
+        parse_agent_names(&output)
+    }
+
     fn set_window_role(&self, pane_id: &str, role: &str) -> Result<()> {
         self.tmux_cmd(&[
             "set-window-option",
@@ -2035,6 +2058,16 @@ impl Multiplexer for TmuxBackend {
         parse_live_pane_snapshot(&output)
     }
 }
+
+fn parse_agent_names(output: &str) -> HashMap<String, String> {
+    output
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(_, name)| !name.is_empty())
+        .map(|(pane_id, name)| (pane_id.to_string(), name.to_string()))
+        .collect()
+}
+
 const FOCUSED_PANE_FORMAT: &str = "#{&&:#{pane_active},#{&&:#{window_active},#{session_attached}}}";
 
 fn auto_clear_status_hook() -> String {
@@ -2082,6 +2115,18 @@ mod tests {
     use super::*;
 
     const LIVE_PANE_LINE: &str = "%7\t12345\tnode\t/repo\tWorking\tmain\twork\t$1\t@2\t4";
+
+    #[test]
+    fn agent_names_skip_panes_without_one() {
+        let names = parse_agent_names("%1 shop:orchestrator-ui\n%2 \n%3 shop:feat x/2\n");
+        assert_eq!(
+            names,
+            HashMap::from([
+                ("%1".to_string(), "shop:orchestrator-ui".to_string()),
+                ("%3".to_string(), "shop:feat x/2".to_string()),
+            ])
+        );
+    }
 
     #[test]
     fn parses_pane_screen_mode_flags() {

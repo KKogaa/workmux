@@ -267,6 +267,7 @@ mod tests {
 
     fn agent(pane_id: &str, parent: Option<(&str, &str)>) -> AgentPane {
         AgentPane {
+            name: None,
             waiting_reason: None,
             label: None,
             parent: parent.map(|(id, name)| OrchestratorRef {

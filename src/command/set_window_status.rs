@@ -1128,6 +1128,7 @@ mod tests {
 
     fn agent_state(pane_id: &str, pane_pid: u32, agent_session_id: &str) -> AgentState {
         AgentState {
+            name: None,
             orchestrator: None,
             parent: None,
             waiting_reason: None,
