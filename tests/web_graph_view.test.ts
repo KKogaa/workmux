@@ -173,13 +173,14 @@ describe('a live update', () => {
     expect(page.camera()).toBe(camera);
   });
 
-  test('that hides the selected card lets go of it', () => {
+  test('keeps details open when a selected agent ends with Ended off', () => {
     const page = loaded();
     page.part('ended').fire('click');
     page.click('build');
     page.view.render(graph([team('notes', [ended('build')]), TEAMS[1]]));
-    expect(page.selected()).toEqual([]);
-    expect(page.card('verify').classes).not.toContain('soft');
+    expect(page.view.selected()).toBe('build');
+    expect(page.part('detail').hidden).toBe(false);
+    expect(page.part('detail').textContent).toContain('ended, done');
   });
 
   test('that adds teams keeps the columns until Fit', () => {

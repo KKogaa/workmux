@@ -18,13 +18,13 @@ const SHAPES = {
 };
 const STACK_LINE = "#4a5168";
 
-const svg = (tag, attributes = {}) => {
+export const svg = (tag, attributes = {}) => {
   const element = document.createElementNS(SVG, tag);
   for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
   return element;
 };
 
-const icon = (run) => {
+export const icon = (run) => {
   const element = svg("svg", { viewBox: "0 0 16 16", "aria-hidden": "true", class: `tone-${toneOf(run)}` });
   element.append(svg(...(SHAPES[stateOf(run)] ?? DASHED)));
   return element;
@@ -142,7 +142,7 @@ export const placeLink = ({ gradient, edge, bead }, from, to, isPhone) => {
   for (const [name, value] of Object.entries(ends)) gradient.setAttribute(name, value);
 };
 
-const clock = (time) =>
+export const clock = (time) =>
   new Date(time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 
 const whenText = ({ run, team }) => {

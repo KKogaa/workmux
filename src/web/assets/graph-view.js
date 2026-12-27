@@ -1,5 +1,6 @@
 import { line } from "./format.js";
 import { createCamera, fitTo, fitWidth, reveal } from "./graph-camera.js";
+import { createGraphDetail } from "./graph-detail.js";
 import { colorLink, createCard, createLink, drawCard, hoverParts, placeLink } from "./graph-draw.js";
 import { boundsOf, layoutGraph } from "./graph-layout.js";
 import { clockOffset, findRun, isEnded, matches, nextWaiting, projectHues, runsOf, waitingRuns, withProject } from "./graph-model.js";
@@ -31,10 +32,21 @@ const linkOpacity = ({ misses, isOtherTeam, isSibling }) => {
   return isSibling ? 0.5 : 1;
 };
 
-export const createGraphView = ({ root, openStart }) => {
+const DEFAULT_TIMEOUT_MS = 5000;
+const DEFAULT_REFRESH_MS = 300;
+const DETAIL_WIDTH = 348;
+const PHONE_TOP_SHARE = 0.44;
+
+export const createGraphView = ({
+  root,
+  openStart,
+  openAgent = () => {},
+  act = () => Promise.resolve(),
+  fetchOutput = () => Promise.resolve(null),
+}) => {
   const part = (name) => root.querySelector(`#graph-${name}`);
-  const [stage, world, wires, cards, hover, find] =
-    ["stage", "world", "wires", "cards", "hover", "find"].map(part);
+  const [stage, world, wires, cards, hover, find, detailRoot] =
+    ["stage", "world", "wires", "cards", "hover", "find", "detail"].map(part);
   const items = new Map();
   const links = new Map();
   const openStacks = new Set();
@@ -47,12 +59,16 @@ export const createGraphView = ({ root, openStart }) => {
     query: "",
     showEnded: true,
     selected: null,
+    output: null,
+    outputPane: null,
     layout: null,
     fitted: null,
     isBehind: false,
   };
   let slideFrame = 0;
+  let outputTimer = 0;
   let isSorting = false;
+  let outputGeneration = 0;
 
   const now = () => state.lostAt ?? Date.now() / 1000 + state.offset;
 
@@ -70,7 +86,12 @@ export const createGraphView = ({ root, openStart }) => {
 
   const area = () => {
     const y = part("top").offsetHeight + 4;
-    return { x: 0, y, w: stage.clientWidth, h: stage.clientHeight - y };
+    const isOpen = Boolean(state.selected);
+    if (isPhone()) {
+      const h = (isOpen ? stage.clientHeight * PHONE_TOP_SHARE : stage.clientHeight) - y;
+      return { x: 0, y, w: stage.clientWidth, h: Math.max(0, h) };
+    }
+    return { x: 0, y, w: stage.clientWidth - (isOpen ? DETAIL_WIDTH : 0), h: stage.clientHeight - y };
   };
 
   const fit = (duration) => {
@@ -84,8 +105,62 @@ export const createGraphView = ({ root, openStart }) => {
     camera.zoomBy(factor, { x: x + w / 2, y: y + h / 2 });
   };
 
-  const selectedRun = () => state.selected && findRun(state.teams, state.selected);
-  const teamOf = (run) => state.teams.find((team) => runsOf([team]).includes(run));
+  const selectedRun = () => (state.selected && state.teams ? findRun(state.teams, state.selected) : null);
+  const teamOf = (run) => state.teams?.find((team) => runsOf([team]).includes(run)) ?? null;
+
+  const drawDetail = () => {
+    const run = selectedRun();
+    const team = run && teamOf(run);
+    root.classList.toggle("open", Boolean(run));
+    const output = run && run.pane_id === state.outputPane ? state.output : null;
+    detail.render(run, team, { output, isOffline: Boolean(state.reason), now: now() });
+  };
+
+  const refreshOutput = async () => {
+    const run = selectedRun();
+    if (!run || isEnded(run) || !run.pane_id || state.reason) return;
+    const generation = ++outputGeneration;
+    const pane = run.pane_id;
+    try {
+      const reply = await fetchOutput(pane);
+      if (generation !== outputGeneration || selectedRun()?.pane_id !== pane) return;
+      if (reply) {
+        state.output = reply;
+        state.outputPane = pane;
+        drawDetail();
+      }
+    } catch (error) {
+      if (generation !== outputGeneration || selectedRun()?.pane_id !== pane) return;
+      if (error?.status === 404) {
+        state.output = null;
+        state.outputPane = null;
+        drawDetail();
+      }
+    }
+  };
+
+  const scheduleOutputRefresh = (delayMs) => {
+    clearTimeout(outputTimer);
+    outputTimer = setTimeout(refreshOutput, delayMs);
+  };
+
+  const detail = createGraphDetail({
+    root: detailRoot,
+    openAgent,
+    selectRun: (id) => select(id),
+    close: () => clearSelection({ restoreFocus: true }),
+    act: async (run, action, payload) => {
+      const timeoutMs = (state.outputPane === run.pane_id && state.output?.input?.timeout_ms) || DEFAULT_TIMEOUT_MS;
+      const refreshMs = (state.outputPane === run.pane_id && state.output?.input?.refresh_after_ms) || DEFAULT_REFRESH_MS;
+      try {
+        await act(run.pane_id, action, payload, timeoutMs);
+      } catch (error) {
+        if (error?.status === 409) scheduleOutputRefresh(refreshMs);
+        throw error;
+      }
+      scheduleOutputRefresh(refreshMs);
+    },
+  });
 
   const mark = () => {
     const run = selectedRun();
@@ -113,6 +188,7 @@ export const createGraphView = ({ root, openStart }) => {
     for (const { card, element } of items.values()) drawCard(element, card, context);
     for (const [id, link] of links) colorLink(link, items.get(id).card, context.hues);
     mark();
+    drawDetail();
   };
 
   const placeItems = (left) => {
@@ -178,11 +254,7 @@ export const createGraphView = ({ root, openStart }) => {
     wires.append(link.element);
   };
 
-  const dropHiddenSelection = () => {
-    if (!state.selected || items.has(state.selected.id)) return;
-    state.selected = null;
-    mark();
-  };
+  const dropHiddenSelection = () => {};
 
   const arrange = ({ isInstant = false, columns = state.layout.columns } = {}) => {
     state.layout = layoutGraph(state.teams, {
@@ -238,7 +310,9 @@ export const createGraphView = ({ root, openStart }) => {
   };
 
   const showSelected = () => {
-    const { card } = items.get(state.selected.id);
+    const item = state.selected && items.get(state.selected.id);
+    if (!item) return;
+    const { card } = item;
     const view = area();
     const current = camera.position();
     if (isPhone()) return camera.fly({ ...current, y: view.y + view.h / 2 - (card.y + card.h / 2) * current.k });
@@ -246,23 +320,40 @@ export const createGraphView = ({ root, openStart }) => {
     camera.fly(reveal(fitTo(boundsOf(team), view, TEAM_FIT), card, view));
   };
 
-  const clearSelection = () => {
+  const clearSelection = ({ restoreFocus = false } = {}) => {
     if (!state.selected) return;
+    const previousId = state.selected.id;
     state.selected = null;
+    state.output = null;
+    state.outputPane = null;
+    clearTimeout(outputTimer);
+    outputGeneration += 1;
     mark();
+    drawDetail();
+    if (restoreFocus) items.get(previousId)?.element.focus({ preventScroll: true });
     if (!isPhone()) fit();
   };
 
-  const select = (id) => {
-    const run = findRun(state.teams, { id, pane_id: null });
+  const select = (id, { focusPanel = true } = {}) => {
+    const run = state.teams ? findRun(state.teams, { id, pane_id: null }) : null;
     if (!run) return clearSelection();
+    const isSame = state.selected?.id === run.id;
     state.selected = { id: run.id, pane_id: run.pane_id };
-    if (!items.has(id)) {
+    if (!isSame) {
+      state.output = null;
+      state.outputPane = null;
+      clearTimeout(outputTimer);
+      outputGeneration += 1;
+    }
+    if (!items.has(id) && state.showEnded) {
       openStacks.add(teamOf(run).id);
       arrange();
     }
     mark();
+    drawDetail();
     showSelected();
+    if (focusPanel && !isSame) detail.focus();
+    refreshOutput();
   };
 
   const toggleStack = ({ team }) => {
@@ -273,7 +364,6 @@ export const createGraphView = ({ root, openStart }) => {
   const goTo = (run) => {
     if (!run) return;
     select(run.id);
-    items.get(run.id).element.focus({ preventScroll: true });
     showSelected();
   };
 
@@ -306,7 +396,7 @@ export const createGraphView = ({ root, openStart }) => {
     if (hover.hidden) return;
     hover.replaceChildren(...hoverParts(card, now()));
     const box = stage.getBoundingClientRect();
-    const x = Math.min(event.clientX - box.left + 16, box.width - hover.offsetWidth - 12);
+    const x = Math.min(event.clientX - box.left + 16, box.width - (state.selected ? DETAIL_WIDTH : 0) - hover.offsetWidth - 12);
     const y = Math.min(event.clientY - box.top + 16, box.height - hover.offsetHeight - 12);
     hover.style.transform = `translate(${x}px, ${y}px)`;
   };
@@ -326,7 +416,7 @@ export const createGraphView = ({ root, openStart }) => {
     "+": () => zoom(ZOOM_STEP),
     "=": () => zoom(ZOOM_STEP),
     "-": () => zoom(1 / ZOOM_STEP),
-    Escape: clearSelection,
+    Escape: () => clearSelection({ restoreFocus: true }),
   };
 
   document.addEventListener("keydown", (event) => {
@@ -386,6 +476,7 @@ export const createGraphView = ({ root, openStart }) => {
         isBehind: true,
       });
       update();
+      refreshOutput();
     },
     setConnection: (reason) => {
       if (reason === state.reason) return;
@@ -400,5 +491,10 @@ export const createGraphView = ({ root, openStart }) => {
     show: () => {
       if (state.isBehind || (state.teams && needsFit())) update();
     },
+    hide: () => {
+      clearTimeout(outputTimer);
+    },
+    select: (id) => select(id),
+    selected: () => state.selected?.id ?? null,
   };
 };

@@ -1,3 +1,4 @@
+import { postAgent, UnpairedError } from "./agent-actions.js";
 import { createAgentDetail } from "./agent-detail.js";
 import { renderAgentsTab } from "./agents-view.js";
 import { chatMeta, newChatWarning, renderStartPanel } from "./chat-view.js";
@@ -10,6 +11,8 @@ const LIST_MS = 2000;
 const DETAIL_MS = 1500;
 const HIDDEN_MS = 10000;
 const RECONCILE_MS = 30000;
+// lint-allow(hardcoded-limit): matches the fetch timeout used for panel reads in app.js
+const FETCH_TIMEOUT_MS = 10000;
 const SSE_RETRY_MIN_MS = 1000;
 const SSE_RETRY_MAX_MS = 30000;
 const SSE_COALESCE_MS = 50;
@@ -56,7 +59,36 @@ const state = {
 };
 
 const detailView = createAgentDetail(() => poll());
-const graphView = createGraphView({ root: $("panel-graph"), openStart: () => openStart() });
+const graphView = createGraphView({
+  root: $("panel-graph"),
+  openStart: () => openStart(),
+  openAgent: (agent) => openAgent(agent),
+  act: async (pane, action, payload, timeoutMs) => {
+    try {
+      return await postAgent(pane, action, payload, timeoutMs);
+    } catch (error) {
+      if (error instanceof UnpairedError) unpair();
+      throw error;
+    }
+  },
+  fetchOutput: async (pane) => {
+    const response = await fetch(`/api/agents/${encodeURIComponent(pane)}/output`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    if (response.status === 401) {
+      unpair();
+      return null;
+    }
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(body.error ?? response.statusText);
+      error.status = response.status;
+      throw error;
+    }
+    return body;
+  },
+});
 
 const setPill = (text, kind) => {
   $("pill").textContent = text;
@@ -82,6 +114,7 @@ const show = (view) => {
   $("chat-notice").textContent = state.chatNotice;
   if (view !== "detail" || chatting) $("title").textContent = "workmux";
   if (view === "list" && onGraphTab()) graphView.show();
+  else graphView.hide();
 };
 
 const tabButton = (tab) => $(`tab-${tab}`);
@@ -319,24 +352,15 @@ async function post(pane, action, payload) {
   enableActions();
   $("action-error").textContent = "";
   try {
-    const response = await fetch(`/api/agents/${encodeURIComponent(pane)}/${action}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(state.input.timeout_ms),
-    });
-    if (response.status === 401) {
-      unpair();
-      return false;
-    }
-    if (response.status === 409) refreshSoon();
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      throw new Error(body.error ?? response.statusText);
-    }
+    await postAgent(pane, action, payload, state.input.timeout_ms);
     refreshSoon();
     return true;
   } catch (error) {
+    if (error instanceof UnpairedError) {
+      unpair();
+      return false;
+    }
+    if (error?.status === 409) refreshSoon();
     if (pane === currentPane()) $("action-error").textContent = error.message;
     return false;
   } finally {

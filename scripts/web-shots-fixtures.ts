@@ -333,6 +333,7 @@ export const scenarios: Record<string, () => Scenario> = {
   'graph-history-error': () => scenario({ graph: graphs.historyError() }),
   'graph-lost': () => scenario({ isGraphLost: true }),
   'graph-many': () => scenario({ graph: graphs.many() }),
+  'graph-dialog': () => scenario({ output: output({ status: 'waiting', waiting_reason: 'permission', dialog }) }),
 };
 
 type Shot = {
@@ -396,4 +397,5 @@ export const shots: Shot[] = [
   { name: 'graph-10-history-error', scenario: 'graph-history-error', hash: '#tab=graph', until: '#graph-history' },
   { name: 'graph-11-lost', scenario: 'graph-lost', hash: '#tab=graph', until: '#graph-offline', tap: ['.node', '#tab-agents', '#tab-graph'], pill: 'offline' },
   { name: 'graph-12-many', scenario: 'graph-many', hash: '#tab=graph', until: '.node', tap: ['#graph-loading[hidden] ~ #graph-zoom #graph-fit'] },
+  { name: 'graph-13-dialog', scenario: 'graph-dialog', hash: '#tab=graph', until: '#graph-detail .ask:not([hidden])', tap: ['#graph-need:not([hidden])'] },
 ];
