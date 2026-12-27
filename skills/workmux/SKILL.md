@@ -221,9 +221,9 @@ workmux run agent-a -b -- npm run build # run in background
 
 `send` refuses an agent waiting on a dialog (Enter would answer it) and a
 worktree handle shared by several agents; target one of those by the full name
-that `workmux status` shows, or by its pane ID. The first agent of a worktree is
+that `workmux status` shows, or by its pane ID. A worktree's first worker is
 named `project:handle`, so that target reaches it even when others share the
-worktree.
+worktree. Orchestrators are named `project:window`.
 
 Use `--skill <name>` rather than typing a skill command: agents invoke skills
 differently (`/merge` in Claude Code, `/skill:merge` in Pi, `$merge` in Codex),
