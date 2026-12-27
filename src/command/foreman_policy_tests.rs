@@ -233,3 +233,15 @@ fn dispatched_orchestrator_uses_spec_and_preserves_none_effort() {
     assert_eq!(opencode.effort, None);
     println!("{ISOLATED_TEST_CANARY}");
 }
+
+#[test]
+fn an_orchestrator_is_captured_by_its_pane() {
+    let orchestrator: InFlight = serde_json::from_value(serde_json::json!({
+        "item": "o/r#1",
+        "window": "orchestrator-ui",
+        "pane_id": "%7",
+        "started_at": "2026-01-01T00:00:00Z",
+    }))
+    .unwrap();
+    assert_eq!(capture_target(&orchestrator), "%7");
+}

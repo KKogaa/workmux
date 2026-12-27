@@ -200,7 +200,8 @@ impl Host for MuxHost {
 
     fn capture(&self, orchestrator: &InFlight) -> Result<Option<String>> {
         let mux = create_backend(detect_backend());
-        capture::capture_output(mux.as_ref(), &orchestrator.window, THRASH_CAPTURE_LINES).map(Some)
+        let target = capture_target(orchestrator);
+        capture::capture_output(mux.as_ref(), target, THRASH_CAPTURE_LINES).map(Some)
     }
 
     fn max_orchestrators(&self) -> Result<usize> {
@@ -1091,6 +1092,10 @@ pub fn log_outside_window_once(
     let reason = format!("window {window}; opens {opens}");
     record.logged_window_opening = Some(opens);
     log(store, record, Action::OutsideWindow, None, &reason)
+}
+
+fn capture_target(orchestrator: &InFlight) -> &str {
+    &orchestrator.pane_id
 }
 
 pub fn sleeping(pause: &PolicyPause) -> bool {

@@ -183,6 +183,10 @@ These commands target agents by their worktree handle. If the handle is
 not found in the current repo, workmux searches all active agents globally.
 Use `project:handle` syntax to disambiguate when names collide.
 
+Agents that share a worktree, such as orchestrators, each have their own name.
+`workmux status` shows it (`name` in `--json`), it stays the same while the agent
+runs, and every command below accepts it.
+
 ```bash
 # Check agent statuses
 workmux status                          # all agents
@@ -204,7 +208,8 @@ workmux send agent-a --skill merge      # invoke a skill in the agent's syntax
 workmux send agent-a --skill rebase main  # skill with arguments
 workmux send agent-a -f followup.md     # from file
 workmux send myproject:docs "update the API section"  # cross-project
-workmux send %42 "fix the tests"        # by pane ID (worktrees with several agents)
+workmux send myproject:orchestrator-ui "status?"  # by agent name (worktrees with several agents)
+workmux send %42 "fix the tests"        # by pane ID (an agent whose `name` is null)
 workmux send --wait agent-a "fix it"    # confirm delivery, wait for done/waiting
 workmux send --wait --until working agent-a "fix it"  # delivery confirmation only
 workmux send --wait --timeout 600 agent-a -f task.md  # give up after 10 min
@@ -215,8 +220,8 @@ workmux run agent-a -b -- npm run build # run in background
 ```
 
 `send` refuses an agent waiting on a dialog (Enter would answer it) and a
-worktree with several agents; target one of those by the pane ID that
-`workmux status --json` shows.
+worktree with several agents; target one of those by the name that
+`workmux status` shows, or by its pane ID.
 
 Use `--skill <name>` rather than typing a skill command: agents invoke skills
 differently (`/merge` in Claude Code, `/skill:merge` in Pi, `$merge` in Codex),
@@ -233,7 +238,7 @@ Failures print a stable error name and exit with its code:
 | Error                  | Exit | Meaning                                                |
 | ---------------------- | ---- | ------------------------------------------------------ |
 | `agent_waiting`        | 3    | Agent is waiting on a dialog; nothing sent             |
-| `ambiguous_target`     | 4    | Target matches several agents; pane IDs listed         |
+| `ambiguous_target`     | 4    | Target matches several agents; names, pane IDs listed  |
 | `agent_not_found`      | 5    | No live agent for the target                           |
 | `send_stalled`         | 6    | `--wait`: idle agent showed no activity within 5s      |
 | `agent_gone`           | 7    | `--wait`: agent exited before its turn settled         |
@@ -245,8 +250,10 @@ Failures print a stable error name and exit with its code:
 A `workmux wait` for `done` exits 4 and prints the question when an agent ended
 its turn asking one: answer it with `workmux send`, then wait again.
 
-After a `send`, `workmux wait` counts only the agent sent to and only states of
-the turn the send started.
+Each `workmux wait` target follows one agent, whatever other agents in its
+worktree do. In a worktree with several agents, that is the agent last sent to;
+if none was, `wait` fails with `ambiguous_target`. After a `send`, it counts only
+states of the turn the send started.
 
 ### Fork commands
 

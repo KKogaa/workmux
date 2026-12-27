@@ -98,7 +98,7 @@ impl_passthrough_typed_value_parser!(WorktreeHandleParser);
 
 /// Parser for agent targets, used for send/capture/status/wait/run commands.
 ///
-/// Includes local worktree handles plus active agents from other projects.
+/// Includes local worktree handles, agent names, and active agents from other projects.
 /// Cross-project agents appear as `project:handle` when their name would be ambiguous.
 #[derive(Clone, Debug)]
 struct AgentTargetParser;
@@ -125,6 +125,7 @@ impl AgentTargetParser {
         if let Ok(store) = crate::state::StateStore::new()
             && let Ok(agents) = store.load_reconciled_agents(mux.as_ref())
         {
+            targets.extend(agents.iter().filter_map(|agent| agent.name.clone()));
             let mut seen_roots = std::collections::HashSet::new();
             for agent in &agents {
                 let root = crate::workflow::find_worktree_root(&agent.path)
@@ -587,13 +588,14 @@ enum Commands {
     ///
     /// Nothing is sent to an agent waiting on a dialog, which the input
     /// would answer, or to a worktree with several agents; target one of
-    /// those by pane ID. Failures print a stable error name and exit with
-    /// its code: agent_waiting (3), ambiguous_target (4), agent_not_found
-    /// (5), send_stalled (6), agent_gone (7), agent_status_unknown (8),
+    /// those by its name, which `workmux status` lists, or its pane ID.
+    /// Failures print a stable error name and exit with its code:
+    /// agent_waiting (3), ambiguous_target (4), agent_not_found (5),
+    /// send_stalled (6), agent_gone (7), agent_status_unknown (8),
     /// skill_unsupported (9), timeout (124).
     Send {
         /// Worktree name (supports cross-project with project:handle
-        /// syntax), or an agent's pane ID
+        /// syntax), or an agent's name or pane ID
         #[arg(value_parser = AgentTargetParser::new())]
         name: String,
 
@@ -651,7 +653,7 @@ enum Commands {
     /// Capture terminal output from a running agent
     Capture {
         /// Worktree name (supports cross-project with project:handle
-        /// syntax), or an agent's pane ID
+        /// syntax), or an agent's name or pane ID
         #[arg(value_parser = AgentTargetParser::new())]
         name: String,
 
@@ -669,7 +671,8 @@ enum Commands {
 
     /// Query agent status for worktrees
     Status {
-        /// Worktree names (supports cross-project with project:handle syntax)
+        /// Worktree names (supports cross-project with project:handle
+        /// syntax), or agent names or pane IDs
         #[arg(value_parser = AgentTargetParser::new())]
         worktrees: Vec<String>,
 
@@ -687,8 +690,13 @@ enum Commands {
     },
 
     /// Wait for agents to reach a target status
+    ///
+    /// Each target waits for one agent. In a worktree with several agents,
+    /// that is the one last sent a prompt; if none was, the wait fails with
+    /// ambiguous_target (4) and lists their names.
     Wait {
-        /// Worktree names (supports cross-project with project:handle syntax)
+        /// Worktree names (supports cross-project with project:handle
+        /// syntax), or agent names or pane IDs
         #[arg(required = true, value_parser = AgentTargetParser::new())]
         worktrees: Vec<String>,
 
@@ -707,7 +715,8 @@ enum Commands {
 
     /// Run a command in a worktree's window
     Run {
-        /// Worktree name (supports cross-project with project:handle syntax)
+        /// Worktree name (supports cross-project with project:handle
+        /// syntax), or an agent's name or pane ID
         #[arg(value_parser = AgentTargetParser::new())]
         name: String,
 
