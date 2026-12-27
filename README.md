@@ -1935,8 +1935,7 @@ to the agent without leaving the dashboard.
 #### Graph tab
 
 The **Graph** tab draws each orchestrator as a box with the agents it spawned beside
-it, across projects, with the selected node's task, model and branch in a panel
-below. An orchestrator whose pane is gone is marked `ended`, and agents started
+it, across projects. An orchestrator whose pane is gone is marked `ended`, and agents started
 without one are listed under **No orchestrator**. In the Agents tab, `v` opens the
 selected agent's tree here. Open the dashboard on it with
 `workmux dashboard --tab graph`.
@@ -1956,9 +1955,15 @@ that command runs.
 Agents are in the order they started, each with its spawn number, and an agent
 started by another agent is under it. A node's shape and color are its status:
 `●` working, `◆` waiting, `▲` check, `✓` done, `◌` idle, `○` ended. An ended agent
-is green when its last status was `done` and grey otherwise. The details panel says
-an agent's place in that order, when it started, and for an ended one how long it
-ran and the order it ended in.
+is green when its last status was `done` and grey otherwise.
+
+`Space` shows the details of the selected node and closes them: its state and task,
+pull request, branch, model, who spawned it, when it started and ended, and its
+place in the life of its team. An orchestrator lists its agents in spawn order. The
+details are a panel at the right from 120 columns, and a sheet at the bottom below
+that. For a waiting Claude Code or Antigravity agent on this machine they show the
+question and its numbered options. They are read-only: `Enter` opens the agent to
+answer.
 
 The first line says how many agents wait for you. `n` selects the one that has waited
 longest, then the next. When the graph is taller than the screen, a line at the top
@@ -1973,14 +1978,16 @@ all, and the dashboard remembers the choice.
 `/` matches the nodes whose name, role, project or task contains the text,
 ignoring case. The others lose their color and the selection skips them. Folded
 trees and lines of ended agents that hold a match open while the filter is on.
-`Enter` keeps the filter and gives the keys back, and `Esc` clears it.
+`Enter` keeps the filter and gives the keys back, and `Esc` clears it. With the
+details open, `Esc` closes them first.
 
-| Key       | Action                                |
-| --------- | ------------------------------------- |
-| `j`/`k`   | Navigate up/down                      |
-| `h`/`l`   | Fold or unfold a tree or ended agents |
+| Key       | Action                                 |
+| --------- | -------------------------------------- |
+| `j`/`k`   | Navigate up/down                       |
+| `h`/`l`   | Fold or unfold a tree or ended agents  |
 | `H`/`L`   | Fold or unfold every tree             |
 | `Enter`   | Open the agent in the Agents tab      |
+| `Space`   | Show or hide the details              |
 | `n`       | Next agent that needs you             |
 | `+`/`-`   | Cards or rows                         |
 | `v`       | Show only the selected tree           |
@@ -1988,7 +1995,7 @@ trees and lines of ended agents that hold a match open while the filter is on.
 | `f`       | Show or hide ended agents             |
 | `/`       | Filter by name, role, project or task |
 | `r`       | Read the run ledger again             |
-| `Esc`     | Clear the filter, then show all trees |
+| `Esc`     | Close details, clear filter, all trees |
 
 #### Chat tab
 

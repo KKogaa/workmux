@@ -924,6 +924,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
             ),
             ("Open in agents", "Enter", Action::Graph(GraphCommand::Open)),
             (
+                "Show or hide details",
+                "Space",
+                Action::Graph(GraphCommand::ToggleDetails),
+            ),
+            (
                 "Show this tree only",
                 "v",
                 Action::Graph(GraphCommand::ToggleTree),

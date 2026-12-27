@@ -80,6 +80,7 @@ Bold marks what is active or what to press. The `DIM` modifier covers everything
 | Graph ended line | `○ 3 ended`, one per orchestrator, opened with `l`, `Enter` or a click. An ended agent is `○` in `success` when its last status was `done`, in `text` `DIM` otherwise |
 | Graph folded tree | One line: shape and name, `+N` for the running agents it hides, a shape for each of the first 12, and `2 waiting` or `1 check` when there are any |
 | Graph selection | The border of the node in `text` bold, its line on `highlight_row_bg`. Nodes that a filter leaves out are in `border` |
+| Graph details | `Space`. A rounded frame in `help_border`: the name in `header` bold at the top left, the position in `dimmed` at the top right, `Esc closes` at the bottom right. From 120 columns, 48 columns at the right; the graph slides left so the selected tree stays in view. Narrower, a sheet of 11 lines at the bottom that drops from the end. Labels in `dimmed`, values in `text`; a question in `text` bold, its command in `info`, option numbers in `accent` bold. No key in it answers |
 
 Square corners mean part of the screen. Rounded corners mean on top of it.
 
@@ -90,7 +91,8 @@ palette, `q` quits. In input mode, typed text, `Enter`, `Backspace`, `Tab` and t
 agent. Shift+Tab, Page Up, Page Down, Home, End and Delete are dropped today.
 `h` and `l` fold and unfold a tree node; in Graph they also close and open a line of ended agents.
 `n` goes to the next agent that needs you there, `+` and `-` choose cards or rows, `v` shows one
-orchestrator's tree and `Esc` shows all trees again.
+orchestrator's tree, `Space` shows and hides the details, and `Esc` closes them, then clears the
+filter, then shows all trees again.
 
 `dashboard.input_exit_key` leaves input mode. It is `Esc` by default, so `Esc` never reaches the
 agent, except in Chat (see [design.md](design.md)).

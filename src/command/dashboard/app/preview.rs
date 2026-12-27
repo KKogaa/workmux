@@ -39,6 +39,7 @@ impl App {
             return;
         }
         if self.active_tab == DashboardTab::Graph {
+            self.read_graph_dialog();
             return;
         }
         self.preview = self
