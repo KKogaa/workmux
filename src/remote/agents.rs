@@ -467,9 +467,9 @@ fn agent_error(config: &Config, record: &WorkspaceRecord, err: anyhow::Error) ->
         Some(protocol::code::NOT_FOUND) => AgentErrorKind::NotFound,
         Some(protocol::code::AGENT_STATUS_UNKNOWN) => AgentErrorKind::StatusUnknown,
         Some(protocol::code::AMBIGUOUS_TARGET) => {
-            let pane_ids = pane_ids(config, record);
-            return if pane_ids.len() > 1 {
-                crate::workflow::ambiguous(&record.handle, pane_ids.iter().map(String::as_str))
+            let agents = workspace_agents(config, record);
+            return if agents.len() > 1 {
+                crate::workflow::ambiguous(&record.handle, &agents)
             } else {
                 AgentError::error(AgentErrorKind::AmbiguousTarget, err.to_string())
             };
@@ -479,7 +479,7 @@ fn agent_error(config: &Config, record: &WorkspaceRecord, err: anyhow::Error) ->
     AgentError::error(kind, err.to_string())
 }
 
-fn pane_ids(config: &Config, record: &WorkspaceRecord) -> Vec<String> {
+fn workspace_agents(config: &Config, record: &WorkspaceRecord) -> Vec<AgentPane> {
     let mux = crate::multiplexer::create_backend(crate::multiplexer::detect_backend());
     let attached = crate::state::StateStore::new()
         .and_then(|store| store.load_all_reconciled_agents(mux.as_ref()))
@@ -496,9 +496,6 @@ fn pane_ids(config: &Config, record: &WorkspaceRecord) -> Vec<String> {
         &HashMap::new(),
         cache::now(),
     )
-    .into_iter()
-    .map(|row| row.pane_id)
-    .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -47,6 +47,17 @@ pub fn resolve_worktree_agents(
     resolve_worktree_agents_from_snapshot(name, &agent_panes)
 }
 
+pub fn resolve_target_agents_from_snapshot(
+    target: &str,
+    agent_panes: &[AgentPane],
+) -> Result<(PathBuf, Vec<AgentPane>)> {
+    match resolve_worktree_agents_from_snapshot(target, agent_panes) {
+        Err(error) if is_not_found(&error) => resolve_agent_from_snapshot(target, agent_panes)
+            .map(|(path, agent)| (path, vec![agent])),
+        resolved => resolved,
+    }
+}
+
 pub fn resolve_worktree_agents_from_snapshot(
     name: &str,
     agent_panes: &[AgentPane],
@@ -137,6 +148,18 @@ pub fn worktree_selector(path: &Path) -> String {
         .unwrap_or_else(|| format!("{handle}:{handle}"))
 }
 
+pub fn bare_agent_name(name: &str) -> &str {
+    name.split_once(':').map_or(name, |(_, bare)| bare)
+}
+
+fn agent_root(agent: &AgentPane) -> PathBuf {
+    find_worktree_root(&agent.path).unwrap_or_else(|| agent.path.clone())
+}
+
+fn is_not_found(error: &anyhow::Error) -> bool {
+    crate::agent_error::kind_of(error) == Some(AgentErrorKind::NotFound)
+}
+
 fn resolve_global_agents(
     agent_panes: &[AgentPane],
     handle: &str,
@@ -145,10 +168,7 @@ fn resolve_global_agents(
     let mut by_root: HashMap<PathBuf, Vec<&AgentPane>> = HashMap::new();
 
     for agent in agent_panes {
-        let wt_root = match find_worktree_root(&agent.path) {
-            Some(root) => root,
-            None => agent.path.clone(),
-        };
+        let wt_root = agent_root(agent);
 
         let root_name = wt_root
             .file_name()
@@ -188,19 +208,23 @@ fn resolve_global_agents(
         }
         _ => {
             let mut options: Vec<String> = by_root
-                .keys()
-                .map(|root| {
+                .iter()
+                .map(|(root, agents)| {
                     let selector = projects[root]
                         .selector(handle)
                         .unwrap_or_else(|| handle.to_string());
-                    format!("{} ({})", selector, root.display())
+                    format!(
+                        "{selector} ({}): {}",
+                        root.display(),
+                        addresses(agents.iter().copied())
+                    )
                 })
                 .collect();
             options.sort();
             Err(AgentError::error(
                 AgentErrorKind::AmbiguousTarget,
                 format!(
-                    "Ambiguous agent name '{}'. Found in multiple worktrees:\n  {}\n\nUse a unique 'project:handle' selector or run from the intended repository with a plain handle.",
+                    "Ambiguous agent name '{}'. Found in multiple worktrees:\n  {}\n\nTarget one agent by name or pane ID, use a unique 'project:handle' selector, or run from the intended repository with a plain handle.",
                     format_selector(handle, project),
                     options.join("\n  ")
                 ),
@@ -217,6 +241,7 @@ fn format_selector(handle: &str, project: Option<&str>) -> String {
 }
 
 pub fn resolve_worktree_agent(name: &str, mux: &dyn Multiplexer) -> Result<(PathBuf, AgentPane)> {
+    crate::state::ensure_agent_names(mux);
     let agent_panes = StateStore::new().and_then(|store| store.load_reconciled_agents(mux))?;
     resolve_agent_from_snapshot(name, &agent_panes)
 }
@@ -226,12 +251,58 @@ pub fn resolve_agent_from_snapshot(
     agent_panes: &[AgentPane],
 ) -> Result<(PathBuf, AgentPane)> {
     if let Some(agent) = agent_panes.iter().find(|agent| agent.pane_id == name) {
-        let root = find_worktree_root(&agent.path).unwrap_or_else(|| agent.path.clone());
-        return Ok((root, agent.clone()));
+        return Ok((agent_root(agent), agent.clone()));
     }
-    let (path, agents) = resolve_worktree_agents_from_snapshot(name, agent_panes)?;
-    let agent = only_agent(name, agents)?;
-    Ok((path, agent))
+    if let Some(agent) = agent_by_full_name(name, agent_panes)? {
+        return Ok((agent_root(agent), agent.clone()));
+    }
+    match resolve_worktree_agents_from_snapshot(name, agent_panes) {
+        Ok((path, agents)) => Ok((path, only_agent(name, agents)?)),
+        Err(error) if is_not_found(&error) => {
+            let agent = agent_by_bare_name(name, agent_panes)?.ok_or(error)?;
+            Ok((agent_root(agent), agent.clone()))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn agent_by_full_name<'a>(
+    name: &str,
+    agent_panes: &'a [AgentPane],
+) -> Result<Option<&'a AgentPane>> {
+    let Some(named) = agent_panes
+        .iter()
+        .find(|agent| agent.name.as_deref() == Some(name))
+    else {
+        return Ok(None);
+    };
+    let root = agent_root(named);
+    let in_other_worktree = |agent: &&AgentPane| {
+        let other = agent_root(agent);
+        other != root
+            && directory_name(&other) == bare_agent_name(name)
+            && worktree_selector(&other) == name
+    };
+    let mut candidates = vec![named];
+    candidates.extend(agent_panes.iter().filter(in_other_worktree));
+    if candidates.len() > 1 {
+        return Err(ambiguous(name, candidates));
+    }
+    Ok(Some(named))
+}
+
+fn agent_by_bare_name<'a>(
+    name: &str,
+    agent_panes: &'a [AgentPane],
+) -> Result<Option<&'a AgentPane>> {
+    let matching: Vec<&AgentPane> = agent_panes
+        .iter()
+        .filter(|agent| agent.name.as_deref().map(bare_agent_name) == Some(name))
+        .collect();
+    if matching.len() > 1 {
+        return Err(ambiguous(name, matching));
+    }
+    Ok(matching.first().copied())
 }
 
 pub fn only_agent(name: &str, agents: Vec<AgentPane>) -> Result<AgentPane> {
@@ -241,23 +312,38 @@ pub fn only_agent(name: &str, agents: Vec<AgentPane>) -> Result<AgentPane> {
             AgentErrorKind::NotFound,
             format!("No agent running in worktree '{name}'"),
         )),
-        Err(agents) => Err(ambiguous(
-            name,
-            agents.iter().map(|agent| agent.pane_id.as_str()),
-        )),
+        Err(agents) => Err(ambiguous(name, &agents)),
     }
 }
 
-pub fn ambiguous<'a>(name: &str, pane_ids: impl IntoIterator<Item = &'a str>) -> anyhow::Error {
-    let pane_ids: Vec<&str> = pane_ids.into_iter().collect();
+pub fn ambiguous<'a>(
+    name: &str,
+    agents: impl IntoIterator<Item = &'a AgentPane, IntoIter: ExactSizeIterator>,
+) -> anyhow::Error {
+    let agents = agents.into_iter();
     AgentError::error(
         AgentErrorKind::AmbiguousTarget,
         format!(
-            "'{name}' has {} agents; target one by pane ID: {}",
-            pane_ids.len(),
-            pane_ids.join(", ")
+            "'{name}' has {} agents; target one by name or pane ID: {}",
+            agents.len(),
+            addresses(agents)
         ),
     )
+}
+
+fn addresses<'a>(agents: impl IntoIterator<Item = &'a AgentPane>) -> String {
+    agents
+        .into_iter()
+        .map(address)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn address(agent: &AgentPane) -> String {
+    match &agent.name {
+        Some(name) if *name != agent.pane_id => format!("{name} ({})", agent.pane_id),
+        _ => agent.pane_id.clone(),
+    }
 }
 
 pub enum AgentTarget {
@@ -272,6 +358,7 @@ pub fn resolve_agent_target(name: &str, mux: &dyn Multiplexer) -> Result<AgentTa
     if let Some(record) = crate::remote::agents::find_target(name) {
         return Ok(AgentTarget::Remote { record, pane: None });
     }
+    crate::state::ensure_agent_names(mux);
     let agents = StateStore::new().and_then(|store| store.load_all_reconciled_agents(mux))?;
     let (local, attached) = crate::state::store::split_remote(agents);
     if let Some((record, pane)) = crate::remote::agents::find_pane(name, &attached) {
@@ -431,7 +518,7 @@ mod tests {
         );
         assert_eq!(
             error.to_string(),
-            "'quiver:feature' has 2 agents; target one by pane ID: %1, %2"
+            "'quiver:feature' has 2 agents; target one by name or pane ID: %1, %2"
         );
 
         let (resolved, agent) = resolve_agent_from_snapshot("%2", &panes).unwrap();
@@ -450,6 +537,109 @@ mod tests {
         }
         let error = only_agent("feature", Vec::new()).unwrap_err();
         assert_eq!(error.to_string(), "No agent running in worktree 'feature'");
+    }
+
+    fn named(agent: AgentPane, pane_id: &str, name: &str) -> AgentPane {
+        AgentPane {
+            pane_id: pane_id.to_string(),
+            name: Some(name.to_string()),
+            ..agent
+        }
+    }
+
+    fn resolved_pane(target: &str, panes: &[AgentPane]) -> String {
+        resolve_agent_from_snapshot(target, panes)
+            .unwrap()
+            .1
+            .pane_id
+    }
+
+    fn ambiguity(target: &str, panes: &[AgentPane]) -> String {
+        let error = resolve_agent_from_snapshot(target, panes).unwrap_err();
+        assert_eq!(
+            crate::agent_error::kind_of(&error),
+            Some(AgentErrorKind::AmbiguousTarget)
+        );
+        error.to_string()
+    }
+
+    #[test]
+    fn each_orchestrator_of_a_repo_is_reached_by_its_own_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("encaja");
+        std::fs::create_dir(&repo).unwrap();
+        init_repo(&repo);
+        let panes = [
+            named(agent_at(&repo, ""), "%559", "encaja:orchestrator-ui"),
+            named(agent_at(&repo, ""), "%601", "encaja:orchestrator-deps"),
+        ];
+
+        for target in ["encaja:orchestrator-ui", "orchestrator-ui", "%559"] {
+            assert_eq!(resolved_pane(target, &panes), "%559", "{target}");
+            let (root, listed) = resolve_target_agents_from_snapshot(target, &panes).unwrap();
+            assert_eq!((root, listed), (repo.clone(), vec![panes[0].clone()]));
+        }
+        assert_eq!(resolved_pane("encaja:orchestrator-deps", &panes), "%601");
+
+        assert_eq!(
+            ambiguity("encaja:encaja", &panes),
+            "'encaja:encaja' has 2 agents; target one by name or pane ID: \
+             encaja:orchestrator-ui (%559), encaja:orchestrator-deps (%601)"
+        );
+        let (_, listed) = resolve_target_agents_from_snapshot("encaja:encaja", &panes).unwrap();
+        assert_eq!(listed, panes);
+    }
+
+    #[test]
+    fn a_name_that_is_also_another_worktree_is_ambiguous() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("shop");
+        let worker = linked_worktree(&repo, &temp.path().join("trees/feature"));
+        let orchestrator = named(agent_at(&repo, ""), "%1", "shop:feature");
+        let panes = [orchestrator, named(worker, "%2", "shop:feature/2")];
+
+        assert_eq!(
+            ambiguity("shop:feature", &panes),
+            "'shop:feature' has 2 agents; target one by name or pane ID: \
+             shop:feature (%1), shop:feature/2 (%2)"
+        );
+        assert_eq!(resolved_pane("shop:feature/2", &panes), "%2");
+    }
+
+    #[test]
+    fn the_first_agent_of_a_worktree_keeps_its_address() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("trees/feature");
+        let first = linked_worktree(&temp.path().join("shop"), &root);
+        let panes = [
+            named(first, "%1", "shop:feature"),
+            named(agent_at(&root, ""), "%2", "shop:feature/2"),
+        ];
+        assert_eq!(resolved_pane("shop:feature", &panes), "%1");
+        assert_eq!(resolved_pane("shop:feature/2", &panes), "%2");
+        assert_eq!(resolved_pane("feature/2", &panes), "%2");
+    }
+
+    #[test]
+    fn a_bare_name_used_in_two_projects_is_ambiguous() {
+        let temp = tempfile::tempdir().unwrap();
+        let panes = [
+            named(
+                agent_at(&temp.path().join("alpha"), ""),
+                "%1",
+                "alpha:orchestrator",
+            ),
+            named(
+                agent_at(&temp.path().join("beta"), ""),
+                "%2",
+                "beta:orchestrator",
+            ),
+        ];
+        assert_eq!(
+            ambiguity("orchestrator", &panes),
+            "'orchestrator' has 2 agents; target one by name or pane ID: \
+             alpha:orchestrator (%1), beta:orchestrator (%2)"
+        );
     }
 
     #[test]

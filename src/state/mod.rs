@@ -156,7 +156,13 @@ pub fn clear_agent_status(mux: &dyn Multiplexer, pane_id: &str, clear_prompt: bo
     }
 }
 
-pub fn ensure_agent_names(mux: &dyn Multiplexer) -> anyhow::Result<()> {
+pub fn ensure_agent_names(mux: &dyn Multiplexer) {
+    if let Err(error) = name_running_agents(mux) {
+        warn!(%error, "could not name the running agents");
+    }
+}
+
+fn name_running_agents(mux: &dyn Multiplexer) -> anyhow::Result<()> {
     if !StateStore::open_read_only()?.has_unnamed_agent(mux.name(), &mux.instance_id())? {
         return Ok(());
     }
