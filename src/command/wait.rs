@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,11 +14,11 @@ use crate::events::{
 };
 use crate::git;
 use crate::multiplexer::{AgentPane, AgentStatus, create_backend, detect_backend};
-use crate::remote::{self, cache::WorkspaceRecord, node::observe::ObservedAgent};
+use crate::remote::{self, cache::WorkspaceRecord, node::observe::ObservedPane};
 use crate::state::sent::TurnFence;
 use crate::state::{PaneKey, StateStore};
 use crate::util;
-use crate::workflow;
+use crate::workflow::{self, NamedAgents};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const EXIT_UNEXPECTED: i32 = 3;
@@ -128,62 +128,156 @@ enum LocalOutcome {
 }
 
 fn evaluate_local_outcome(
-    matching: &[&AgentPane],
-    seen_before: bool,
+    agent: Option<&AgentPane>,
     worktree_exists: bool,
     target: AgentStatus,
-    sent: Option<(&str, TurnFence)>,
+    sent: Option<TurnFence>,
     now: u64,
 ) -> LocalOutcome {
-    if matching.is_empty() {
-        if !seen_before {
-            return LocalOutcome::Pending;
-        }
+    let Some(agent) = agent else {
         return if worktree_exists {
             LocalOutcome::Exited
         } else {
             LocalOutcome::Merged
         };
+    };
+    let held_back = sent
+        .filter(|fence| !fence.lapsed(now))
+        .is_some_and(|fence| !fence.admits(agent.status, agent.status_ts));
+    if held_back {
+        return LocalOutcome::Pending;
+    }
+    if agent.status == Some(target) {
+        return LocalOutcome::Reached;
+    }
+    blocking_question(target, agent.status, agent.waiting_reason.as_deref())
+        .map_or(LocalOutcome::Pending, |question| {
+            LocalOutcome::Asked(question.to_string())
+        })
+}
+
+struct LocalWait {
+    name: String,
+    path: PathBuf,
+    pane_id: Option<String>,
+}
+
+impl LocalWait {
+    fn resolve(name: &str, agents: &[AgentPane]) -> Result<Self> {
+        if let Some((path, agent)) = workflow::resolve_exact_agent(name, agents)? {
+            return Ok(Self {
+                name: name.to_string(),
+                path,
+                pane_id: Some(agent.pane_id),
+            });
+        }
+        let (path, matching) = workflow::resolve_target_agents_from_snapshot(name, agents)?;
+        let pane_id = match matching.as_slice() {
+            [only] => Some(only.pane_id.clone()),
+            _ => None,
+        };
+        Ok(Self {
+            name: name.to_string(),
+            path,
+            pane_id,
+        })
     }
 
-    let fence = sent
-        .as_ref()
-        .map(|(_, fence)| fence)
-        .filter(|fence| !fence.lapsed(now));
-    let counted: Vec<_> = matching
-        .iter()
-        .filter(|a| sent.as_ref().is_none_or(|(pane, _)| a.pane_id == *pane))
-        .filter(|a| fence.is_none_or(|fence| fence.admits(a.status, a.status_ts)))
-        .collect();
-    let has_target = counted.iter().any(|a| a.status == Some(target));
-    if !has_target
-        && let Some(question) = counted
-            .iter()
-            .find_map(|a| blocking_question(target, a.status, a.waiting_reason.as_deref()))
-    {
-        return LocalOutcome::Asked(question.to_string());
+    fn agents_in_worktree<'a>(&self, agents: &'a [AgentPane]) -> Result<Vec<&'a AgentPane>> {
+        let in_git =
+            self.path.exists() && git::get_repo_root_if_present_in(Some(&self.path))?.is_some();
+        let worktrees = if in_git {
+            git::list_worktrees_with_main_in(Some(&self.path))?.canonical_paths()
+        } else {
+            vec![util::canon_or_self(&self.path)]
+        };
+        Ok(workflow::match_agents_to_worktree(
+            agents, &self.path, &worktrees,
+        ))
     }
-    if has_target {
-        LocalOutcome::Reached
-    } else {
-        LocalOutcome::Pending
+
+    fn fix_agent(
+        &mut self,
+        matching: &[&AgentPane],
+        sent_turn: impl Fn(&str) -> Option<TurnFence>,
+    ) -> Result<()> {
+        let addressed = match matching {
+            [] => return Ok(()),
+            [only] => Some(*only),
+            several => last_sent(several, sent_turn),
+        };
+        let agent =
+            addressed.ok_or_else(|| workflow::ambiguous(&self.name, matching.iter().copied()))?;
+        self.pane_id = Some(agent.pane_id.clone());
+        Ok(())
+    }
+
+    fn outcome(
+        &self,
+        agents: &[AgentPane],
+        sent_turn: impl Fn(&str) -> Option<TurnFence>,
+        target: AgentStatus,
+        now: u64,
+    ) -> LocalOutcome {
+        let Some(pane_id) = &self.pane_id else {
+            return LocalOutcome::Pending;
+        };
+        let agent = agents.iter().find(|agent| agent.pane_id == *pane_id);
+        evaluate_local_outcome(agent, self.path.exists(), target, sent_turn(pane_id), now)
     }
 }
 
-fn resolve_worktree_path(
-    name: &str,
+fn last_sent<'a>(
+    agents: &[&'a AgentPane],
+    sent_turn: impl Fn(&str) -> Option<TurnFence>,
+) -> Option<&'a AgentPane> {
+    let sent: Vec<(&AgentPane, u64)> = agents
+        .iter()
+        .filter_map(|agent| Some((*agent, sent_turn(&agent.pane_id)?.sent_at)))
+        .collect();
+    let newest = sent.iter().map(|(_, sent_at)| *sent_at).max()?;
+    let mut latest = sent.iter().filter(|(_, sent_at)| *sent_at == newest);
+    let (agent, _) = latest.next()?;
+    latest.next().is_none().then_some(*agent)
+}
+
+struct RemoteWait {
+    name: String,
+    record: WorkspaceRecord,
+    pane: Option<usize>,
+    seen_agent: bool,
+}
+
+fn resolve_waits(
+    names: &[String],
     mux: &dyn crate::multiplexer::Multiplexer,
-) -> Result<std::path::PathBuf> {
-    if git::is_git_repo().unwrap_or(false) {
-        match git::find_worktree(name) {
-            Ok((path, _branch)) => return Ok(path),
-            Err(e) if e.downcast_ref::<git::WorktreeNotFound>().is_some() => {}
-            Err(e) => return Err(e),
+) -> Result<(Vec<RemoteWait>, Vec<LocalWait>)> {
+    let workspaces: Vec<_> = names
+        .iter()
+        .map(|name| (name, remote::agents::find_target(name)))
+        .collect();
+    let (mut remotes, mut locals) = (Vec::new(), Vec::new());
+    let agents = if workspaces.iter().all(|(_, record)| record.is_some()) {
+        NamedAgents::default()
+    } else {
+        workflow::load_named_agents(mux)?
+    };
+    for (name, workspace) in workspaces {
+        let addressed = workspace.map(|record| (record, None)).or_else(|| {
+            remote::agents::find_pane(name, &agents.attached)
+                .map(|(record, pane)| (record, Some(pane)))
+        });
+        match addressed {
+            Some((record, pane)) => remotes.push(RemoteWait {
+                name: name.clone(),
+                record,
+                pane,
+                seen_agent: false,
+            }),
+            None => locals.push(LocalWait::resolve(name, &agents.local)?),
         }
     }
-
-    let (path, _agents) = workflow::resolve_worktree_agents(name, mux)?;
-    Ok(path)
+    Ok((remotes, locals))
 }
 
 pub fn parse_status(s: &str) -> Result<AgentStatus> {
@@ -209,38 +303,38 @@ pub fn run(
     let mux = create_backend(detect_backend());
     let start = Instant::now();
 
-    let mut remote_targets: Vec<(String, WorkspaceRecord)> = Vec::new();
-    let mut worktree_paths = Vec::new();
-    for name in worktree_names {
-        match remote::agents::find_target(name) {
-            Some(record) => remote_targets.push((name.clone(), record)),
-            None => worktree_paths.push((name.clone(), resolve_worktree_path(name, mux.as_ref())?)),
-        }
-    }
-    let config = if remote_targets.is_empty() {
+    let (mut remote_waits, mut local_waits) = resolve_waits(worktree_names, mux.as_ref())?;
+    let config = if remote_waits.is_empty() {
         Config::default()
     } else {
         Config::load(None).unwrap_or_default()
     };
-    let mut remotes: Vec<String> = remote_targets
+    let mut remotes: Vec<String> = remote_waits
         .iter()
-        .map(|(_, record)| record.remote.clone())
+        .map(|wait| wait.record.remote.clone())
         .collect();
     remotes.sort();
     remotes.dedup();
     remote::observe::spawn(&config, &remotes);
 
-    let mut reached: HashSet<String> = HashSet::new();
-    let mut seen_agent: HashSet<String> = HashSet::new();
+    let mut progress = Progress {
+        target,
+        target_status,
+        any,
+        start,
+        reached: HashSet::new(),
+    };
     let store = StateStore::new()?;
     let instance = mux.instance_id();
-    let pane_key = |pane_id: &str| PaneKey {
-        backend: mux.name().to_string(),
-        instance: instance.clone(),
-        pane_id: pane_id.to_string(),
+    let sent_turn = |pane_id: &str| {
+        store.sent_turn(&PaneKey {
+            backend: mux.name().to_string(),
+            instance: instance.clone(),
+            pane_id: pane_id.to_string(),
+        })
     };
 
-    let mut sub = if worktree_paths.is_empty() {
+    let mut sub = if local_waits.is_empty() {
         None
     } else {
         subscribe(
@@ -251,19 +345,17 @@ pub fn run(
         .ok()
     };
     let min_ts = subscription_cutoff();
-    let canon_worktrees: Vec<std::path::PathBuf> = worktree_paths
+    let canon_worktrees: Vec<std::path::PathBuf> = local_waits
         .iter()
-        .map(|(_, p)| util::canon_or_self(p))
+        .map(|wait| util::canon_or_self(&wait.path))
         .collect();
-    let mut watched_panes: HashSet<String> = HashSet::new();
-
     loop {
         if let Some(timeout) = timeout_secs
             && start.elapsed() > Duration::from_secs(timeout)
         {
             let remaining: Vec<_> = worktree_names
                 .iter()
-                .filter(|n| !reached.contains(n.as_str()))
+                .filter(|n| !progress.reached.contains(n.as_str()))
                 .collect();
             eprintln!(
                 "Timeout waiting for: {}",
@@ -276,110 +368,26 @@ pub fn run(
             std::process::exit(1);
         }
 
-        for (name, record) in &remote_targets {
-            if reached.contains(name) {
-                continue;
-            }
-            match remote_progress(record, target) {
-                RemoteProgress::Asked(question) => exit_on_question(name, &question),
-                RemoteProgress::Unknown => {}
-                RemoteProgress::Running => {
-                    seen_agent.insert(name.clone());
-                }
-                RemoteProgress::Reached => {
-                    seen_agent.insert(name.clone());
-                    let elapsed = util::format_elapsed_duration(start.elapsed());
-                    eprintln!("{}: {} ({})", name, target_status, elapsed);
-                    reached.insert(name.clone());
-                    if any {
-                        return Ok(());
-                    }
-                }
-                RemoteProgress::Removed => {
-                    let elapsed = util::format_elapsed_duration(start.elapsed());
-                    eprintln!("{}: removed ({})", name, elapsed);
-                    reached.insert(name.clone());
-                    if any {
-                        return Ok(());
-                    }
-                }
-                RemoteProgress::Gone if seen_agent.contains(name) => {
-                    eprintln!("{}: agent exited unexpectedly", name);
-                    std::process::exit(EXIT_UNEXPECTED);
-                }
-                RemoteProgress::Gone => {}
-            }
-        }
-        if reached.len() == worktree_names.len() {
+        check_remote_waits(&mut remote_waits, &mut progress)?;
+        if progress.is_complete(worktree_names.len()) {
             return Ok(());
         }
-        if worktree_paths.is_empty() {
+        if local_waits.is_empty() {
             thread::sleep(POLL_INTERVAL);
             continue;
         }
 
         let agent_panes = store.load_reconciled_agents(mux.as_ref())?;
-        let now = remote::cache::now();
-        watched_panes.clear();
-
-        for (name, wt_path) in &worktree_paths {
-            if reached.contains(name) {
-                continue;
-            }
-
-            let worktree_paths =
-                if wt_path.exists() && git::get_repo_root_if_present_in(Some(wt_path))?.is_some() {
-                    git::list_worktrees_with_main_in(Some(wt_path))?.canonical_paths()
-                } else {
-                    vec![util::canon_or_self(wt_path)]
-                };
-            let matching =
-                workflow::match_agents_to_worktree(&agent_panes, wt_path, &worktree_paths);
-            let seen_before = seen_agent.contains(name);
-            if !matching.is_empty() {
-                seen_agent.insert(name.clone());
-                watched_panes.extend(matching.iter().map(|agent| agent.pane_id.clone()));
-            }
-            let sent = matching
-                .iter()
-                .filter_map(|a| {
-                    let fence = store.sent_turn(&pane_key(&a.pane_id))?;
-                    Some((a.pane_id.as_str(), fence))
-                })
-                .max_by_key(|(_, fence)| fence.sent_at);
-
-            let outcome =
-                evaluate_local_outcome(&matching, seen_before, wt_path.exists(), target, sent, now);
-            match outcome {
-                LocalOutcome::Pending => {}
-                LocalOutcome::Asked(question) => exit_on_question(name, &question),
-                LocalOutcome::Reached => {
-                    let elapsed = util::format_elapsed_duration(start.elapsed());
-                    eprintln!("{}: {} ({})", name, target_status, elapsed);
-                    reached.insert(name.clone());
-                    if any {
-                        return Ok(());
-                    }
-                }
-                LocalOutcome::Merged => {
-                    let elapsed = util::format_elapsed_duration(start.elapsed());
-                    eprintln!("{}: merged ({})", name, elapsed);
-                    reached.insert(name.clone());
-                    if any {
-                        return Ok(());
-                    }
-                }
-                LocalOutcome::Exited => {
-                    eprintln!("{}: agent exited unexpectedly", name);
-                    std::process::exit(EXIT_UNEXPECTED);
-                }
-            }
-        }
-
-        if reached.len() == worktree_names.len() {
+        check_local_waits(&mut local_waits, &agent_panes, sent_turn, &mut progress)?;
+        if progress.is_complete(worktree_names.len()) {
             return Ok(());
         }
 
+        let watched_panes: HashSet<String> = local_waits
+            .iter()
+            .filter(|wait| !progress.reached.contains(&wait.name))
+            .filter_map(|wait| wait.pane_id.clone())
+            .collect();
         let wait_dur = timeout_secs
             .map(|secs| Duration::from_secs(secs).saturating_sub(start.elapsed()))
             .map(|rem| rem.min(POLL_INTERVAL))
@@ -388,6 +396,83 @@ pub fn run(
             event_matches_wait(event, &instance, &watched_panes, &canon_worktrees, min_ts)
         });
     }
+}
+
+struct Progress<'a> {
+    target: AgentStatus,
+    target_status: &'a str,
+    any: bool,
+    start: Instant,
+    reached: HashSet<String>,
+}
+
+impl Progress<'_> {
+    fn any_reached(&self) -> bool {
+        self.any && !self.reached.is_empty()
+    }
+
+    fn is_settled(&self, name: &str) -> bool {
+        self.any_reached() || self.reached.contains(name)
+    }
+
+    fn is_complete(&self, total: usize) -> bool {
+        self.any_reached() || self.reached.len() == total
+    }
+
+    fn finish(&mut self, name: &str, how: &str) {
+        let elapsed = util::format_elapsed_duration(self.start.elapsed());
+        eprintln!("{name}: {how} ({elapsed})");
+        self.reached.insert(name.to_string());
+    }
+}
+
+fn check_remote_waits(waits: &mut [RemoteWait], progress: &mut Progress) -> Result<()> {
+    for wait in waits {
+        if progress.is_settled(&wait.name) {
+            continue;
+        }
+        match remote_progress(wait, progress.target)? {
+            RemoteProgress::Asked(question) => exit_on_question(&wait.name, &question),
+            RemoteProgress::Unknown => {}
+            RemoteProgress::Running => wait.seen_agent = true,
+            RemoteProgress::Reached => progress.finish(&wait.name, progress.target_status),
+            RemoteProgress::Removed => progress.finish(&wait.name, "removed"),
+            RemoteProgress::Gone if wait.seen_agent => exit_on_lost_agent(&wait.name),
+            RemoteProgress::Gone => {}
+        }
+    }
+    Ok(())
+}
+
+fn check_local_waits(
+    waits: &mut [LocalWait],
+    agents: &[AgentPane],
+    sent_turn: impl Fn(&str) -> Option<TurnFence> + Copy,
+    progress: &mut Progress,
+) -> Result<()> {
+    let now = remote::cache::now();
+    for wait in waits {
+        if progress.is_settled(&wait.name) {
+            continue;
+        }
+        if wait.pane_id.is_none() {
+            let matching = wait.agents_in_worktree(agents)?;
+            wait.fix_agent(&matching, sent_turn)?;
+        }
+        match wait.outcome(agents, sent_turn, progress.target, now) {
+            LocalOutcome::Pending => {}
+            LocalOutcome::Asked(question) => exit_on_question(&wait.name, &question),
+            LocalOutcome::Reached => progress.finish(&wait.name, progress.target_status),
+            LocalOutcome::Merged => progress.finish(&wait.name, "merged"),
+            LocalOutcome::Exited => exit_on_lost_agent(&wait.name),
+        }
+    }
+    Ok(())
+}
+
+fn exit_on_lost_agent(name: &str) -> ! {
+    eprintln!("{name}: agent exited unexpectedly");
+    std::process::exit(EXIT_UNEXPECTED);
 }
 
 fn blocking_question(
@@ -412,51 +497,68 @@ enum RemoteProgress {
     Removed,
 }
 
-fn remote_progress(record: &WorkspaceRecord, target: AgentStatus) -> RemoteProgress {
+fn only_pane(name: &str, ws_id: &str, panes: &[ObservedPane]) -> Result<Option<usize>> {
+    let agents: Vec<usize> = panes
+        .iter()
+        .filter(|pane| pane.agent.is_some())
+        .map(|pane| pane.index)
+        .collect();
+    if agents.len() > 1 {
+        let addresses: Vec<String> = agents
+            .iter()
+            .map(|pane| remote::agents::detached_pane_id(ws_id, *pane))
+            .collect();
+        return Err(workflow::ambiguous_among(name, &addresses));
+    }
+    Ok(agents.first().copied())
+}
+
+fn remote_progress(wait: &mut RemoteWait, target: AgentStatus) -> Result<RemoteProgress> {
+    let record = &wait.record;
     let current = remote::cache::all()
         .into_iter()
         .find(|r| r.remote == record.remote && r.ws_id == record.ws_id && !r.cleanup_pending());
     let Some(current) = current else {
-        return RemoteProgress::Removed;
+        return Ok(RemoteProgress::Removed);
     };
     let Some(execution) = &current.execution else {
-        return RemoteProgress::Gone;
+        return Ok(RemoteProgress::Gone);
     };
     let Some(observation) = remote::observe::load_connected(&current.remote) else {
-        return RemoteProgress::Unknown;
+        return Ok(RemoteProgress::Unknown);
     };
     let Some(workspace) = observation.execution(&current.ws_id, &execution.ex_id) else {
-        return RemoteProgress::Unknown;
+        return Ok(RemoteProgress::Unknown);
     };
     let sent = remote::cache::sent_turn(&current.remote, &current.ws_id)
         .filter(|turn| turn.ex_id == execution.ex_id);
-    let fence = sent
-        .as_ref()
-        .filter(|turn| !turn.lapsed(remote::cache::now()));
-    let agents: Vec<_> = workspace
+    wait.pane = match wait.pane.or(sent.as_ref().map(|turn| turn.pane)) {
+        Some(pane) => Some(pane),
+        None => only_pane(&wait.name, &current.ws_id, &workspace.panes)?,
+    };
+    let agent = workspace
         .panes
         .iter()
-        .filter(|pane| sent.as_ref().is_none_or(|turn| turn.pane == pane.index))
-        .filter_map(|pane| pane.agent.as_ref())
-        .collect();
-    let counted = |agent: &&&ObservedAgent| fence.is_none_or(|turn| turn.admits(agent));
-    let question = agents
-        .iter()
-        .filter(counted)
-        .find_map(|agent| blocking_question(target, agent.status, agent.detail.as_deref()));
-    if agents
-        .iter()
-        .filter(counted)
-        .any(|agent| agent.status == Some(target))
-    {
-        RemoteProgress::Reached
-    } else if let Some(question) = question {
-        RemoteProgress::Asked(question.to_string())
-    } else if agents.is_empty() {
-        RemoteProgress::Gone
-    } else {
-        RemoteProgress::Running
+        .find(|pane| Some(pane.index) == wait.pane)
+        .and_then(|pane| pane.agent.as_ref());
+    let Some(agent) = agent else {
+        return Ok(RemoteProgress::Gone);
+    };
+    let held_back = sent
+        .filter(|turn| Some(turn.pane) == wait.pane && !turn.lapsed(remote::cache::now()))
+        .is_some_and(|turn| !turn.admits(agent));
+    if held_back {
+        return Ok(RemoteProgress::Running);
     }
+    if agent.status == Some(target) {
+        return Ok(RemoteProgress::Reached);
+    }
+    Ok(
+        blocking_question(target, agent.status, agent.detail.as_deref())
+            .map_or(RemoteProgress::Running, |question| {
+                RemoteProgress::Asked(question.to_string())
+            }),
+    )
 }
 
 #[cfg(test)]
@@ -720,16 +822,16 @@ mod tests {
     #[test]
     fn evaluate_local_outcome_preserves_exit_codes_and_fence() {
         let asked_pane = agent_pane("%1", AgentStatus::Waiting, 10, Some("Continue?"));
-        let asked = evaluate_local_outcome(&[&asked_pane], true, true, AgentStatus::Done, None, 10);
+        let asked = evaluate_local_outcome(Some(&asked_pane), true, AgentStatus::Done, None, 10);
         assert_eq!(asked, LocalOutcome::Asked("Continue?".into()));
         assert_eq!(outcome_exit_code(&asked), Some(EXIT_ASKED));
         assert_eq!(EXIT_ASKED, 4);
 
-        let exited = evaluate_local_outcome(&[], true, true, AgentStatus::Done, None, 10);
+        let exited = evaluate_local_outcome(None, true, AgentStatus::Done, None, 10);
         assert_eq!(exited, LocalOutcome::Exited);
         assert_eq!(outcome_exit_code(&exited), Some(3));
 
-        let merged = evaluate_local_outcome(&[], true, false, AgentStatus::Done, None, 10);
+        let merged = evaluate_local_outcome(None, false, AgentStatus::Done, None, 10);
         assert_eq!(merged, LocalOutcome::Merged);
         assert_eq!(outcome_exit_code(&merged), None);
 
@@ -740,24 +842,128 @@ mod tests {
             sent_at: 10,
         };
         let blocked = evaluate_local_outcome(
-            &[&stale_done],
-            true,
+            Some(&stale_done),
             true,
             AgentStatus::Done,
-            Some(("%1", fence.clone())),
+            Some(fence.clone()),
             11,
         );
         assert_eq!(blocked, LocalOutcome::Pending);
 
         let fresh_done = agent_pane("%1", AgentStatus::Done, 12, None);
-        let reached = evaluate_local_outcome(
-            &[&fresh_done],
-            true,
-            true,
-            AgentStatus::Done,
-            Some(("%1", fence)),
-            12,
-        );
+        let reached =
+            evaluate_local_outcome(Some(&fresh_done), true, AgentStatus::Done, Some(fence), 12);
         assert_eq!(reached, LocalOutcome::Reached);
+    }
+
+    fn local_wait(path: &Path, pane_id: Option<&str>) -> LocalWait {
+        LocalWait {
+            name: "shop:feat-x".into(),
+            path: path.to_path_buf(),
+            pane_id: pane_id.map(str::to_string),
+        }
+    }
+
+    fn sent_at(sent_at: u64) -> TurnFence {
+        TurnFence {
+            status: None,
+            status_ts: None,
+            sent_at,
+        }
+    }
+
+    fn never_sent(_: &str) -> Option<TurnFence> {
+        None
+    }
+
+    fn is_ambiguous(error: &anyhow::Error) -> bool {
+        crate::agent_error::kind_of(error)
+            == Some(crate::agent_error::AgentErrorKind::AmbiguousTarget)
+    }
+
+    #[test]
+    fn a_wait_on_a_worktree_waits_for_its_first_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut wait = local_wait(dir.path(), None);
+        wait.fix_agent(&[], never_sent).unwrap();
+        assert_eq!(
+            wait.outcome(&[], never_sent, AgentStatus::Done, 10),
+            LocalOutcome::Pending
+        );
+
+        let agent = agent_pane("%1", AgentStatus::Done, 5, None);
+        wait.fix_agent(&[&agent], never_sent).unwrap();
+        assert_eq!(
+            wait.outcome(&[agent], never_sent, AgentStatus::Done, 10),
+            LocalOutcome::Reached
+        );
+    }
+
+    #[test]
+    fn a_wait_never_picks_one_of_several_agents_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = agent_pane("%1", AgentStatus::Working, 5, None);
+        let second = agent_pane("%2", AgentStatus::Done, 5, None);
+        let mut wait = local_wait(dir.path(), None);
+
+        let error = wait.fix_agent(&[&first, &second], never_sent).unwrap_err();
+        assert!(is_ambiguous(&error), "{error}");
+        let same_second = |_: &str| Some(sent_at(7));
+        let error = wait.fix_agent(&[&first, &second], same_second).unwrap_err();
+        assert!(is_ambiguous(&error), "{error}");
+        assert_eq!(wait.pane_id, None);
+
+        let sent = |pane: &str| Some(sent_at(if pane == "%1" { 9 } else { 7 }));
+        wait.fix_agent(&[&first, &second], sent).unwrap();
+        assert_eq!(wait.pane_id.as_deref(), Some("%1"));
+    }
+
+    #[test]
+    fn another_agent_neither_satisfies_nor_ends_a_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let wait = local_wait(dir.path(), Some("%1"));
+        let outcome =
+            |agents: &[AgentPane]| wait.outcome(agents, never_sent, AgentStatus::Done, 10);
+        let working = agent_pane("%1", AgentStatus::Working, 5, None);
+        let other = agent_pane("%2", AgentStatus::Done, 6, None);
+
+        assert_eq!(outcome(&[working, other.clone()]), LocalOutcome::Pending);
+        assert_eq!(outcome(&[other]), LocalOutcome::Exited);
+    }
+
+    #[test]
+    fn a_wait_resolves_a_name_or_pane_to_one_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = |pane_id: &str, name: &str| AgentPane {
+            name: Some(name.to_string()),
+            path: dir.path().join("shop"),
+            ..agent_pane(pane_id, AgentStatus::Working, 5, None)
+        };
+        let agents = [
+            named("%1", "shop:orchestrator-ui"),
+            named("%2", "shop:orchestrator-deps"),
+        ];
+        for target in ["shop:orchestrator-deps", "orchestrator-deps", "%2"] {
+            let wait = LocalWait::resolve(target, &agents).unwrap();
+            assert_eq!(wait.pane_id.as_deref(), Some("%2"), "{target}");
+        }
+        let shared = LocalWait::resolve("shop", &agents).unwrap();
+        assert_eq!(shared.pane_id, None);
+    }
+
+    #[test]
+    fn a_remote_workspace_with_several_agents_is_ambiguous() {
+        let pane = |index: usize| ObservedPane {
+            index,
+            alive: true,
+            agent: Some(Default::default()),
+        };
+        let several = [pane(0), pane(2)];
+        assert_eq!(only_pane("feat-x", "w1", &[]).unwrap(), None);
+        assert_eq!(only_pane("feat-x", "w1", &several[1..]).unwrap(), Some(2));
+
+        let error = only_pane("feat-x", "w1", &several).unwrap_err();
+        assert!(is_ambiguous(&error), "{error}");
+        assert!(error.to_string().contains("%remote-w1-0, %remote-w1-2"));
     }
 }

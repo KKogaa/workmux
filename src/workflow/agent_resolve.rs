@@ -39,12 +39,17 @@ pub fn find_worktree_root(path: &Path) -> Option<PathBuf> {
     }
 }
 
-pub fn resolve_worktree_agents(
-    name: &str,
-    mux: &dyn Multiplexer,
-) -> Result<(PathBuf, Vec<AgentPane>)> {
-    let agent_panes = StateStore::new().and_then(|store| store.load_reconciled_agents(mux))?;
-    resolve_worktree_agents_from_snapshot(name, &agent_panes)
+#[derive(Default)]
+pub struct NamedAgents {
+    pub local: Vec<AgentPane>,
+    pub attached: Vec<AgentPane>,
+}
+
+pub fn load_named_agents(mux: &dyn Multiplexer) -> Result<NamedAgents> {
+    crate::state::ensure_agent_names(mux);
+    let agents = StateStore::new().and_then(|store| store.load_all_reconciled_agents(mux))?;
+    let (local, attached) = crate::state::store::split_remote(agents);
+    Ok(NamedAgents { local, attached })
 }
 
 pub fn resolve_target_agents_from_snapshot(
@@ -216,7 +221,7 @@ fn resolve_global_agents(
                     format!(
                         "{selector} ({}): {}",
                         root.display(),
-                        addresses(agents.iter().copied())
+                        addresses(agents.iter().copied()).join(", ")
                     )
                 })
                 .collect();
@@ -241,20 +246,15 @@ fn format_selector(handle: &str, project: Option<&str>) -> String {
 }
 
 pub fn resolve_worktree_agent(name: &str, mux: &dyn Multiplexer) -> Result<(PathBuf, AgentPane)> {
-    crate::state::ensure_agent_names(mux);
-    let agent_panes = StateStore::new().and_then(|store| store.load_reconciled_agents(mux))?;
-    resolve_agent_from_snapshot(name, &agent_panes)
+    resolve_agent_from_snapshot(name, &load_named_agents(mux)?.local)
 }
 
 pub fn resolve_agent_from_snapshot(
     name: &str,
     agent_panes: &[AgentPane],
 ) -> Result<(PathBuf, AgentPane)> {
-    if let Some(agent) = agent_panes.iter().find(|agent| agent.pane_id == name) {
-        return Ok((agent_root(agent), agent.clone()));
-    }
-    if let Some(agent) = agent_by_full_name(name, agent_panes)? {
-        return Ok((agent_root(agent), agent.clone()));
+    if let Some(resolved) = resolve_exact_agent(name, agent_panes)? {
+        return Ok(resolved);
     }
     match resolve_worktree_agents_from_snapshot(name, agent_panes) {
         Ok((path, agents)) => Ok((path, only_agent(name, agents)?)),
@@ -264,6 +264,17 @@ pub fn resolve_agent_from_snapshot(
         }
         Err(error) => Err(error),
     }
+}
+
+pub fn resolve_exact_agent(
+    name: &str,
+    agent_panes: &[AgentPane],
+) -> Result<Option<(PathBuf, AgentPane)>> {
+    let agent = match agent_panes.iter().find(|agent| agent.pane_id == name) {
+        Some(agent) => Some(agent),
+        None => agent_by_full_name(name, agent_panes)?,
+    };
+    Ok(agent.map(|agent| (agent_root(agent), agent.clone())))
 }
 
 fn agent_by_full_name<'a>(
@@ -316,27 +327,23 @@ pub fn only_agent(name: &str, agents: Vec<AgentPane>) -> Result<AgentPane> {
     }
 }
 
-pub fn ambiguous<'a>(
-    name: &str,
-    agents: impl IntoIterator<Item = &'a AgentPane, IntoIter: ExactSizeIterator>,
-) -> anyhow::Error {
-    let agents = agents.into_iter();
+pub fn ambiguous<'a>(name: &str, agents: impl IntoIterator<Item = &'a AgentPane>) -> anyhow::Error {
+    ambiguous_among(name, &addresses(agents))
+}
+
+pub fn ambiguous_among(name: &str, addresses: &[String]) -> anyhow::Error {
     AgentError::error(
         AgentErrorKind::AmbiguousTarget,
         format!(
             "'{name}' has {} agents; target one by name or pane ID: {}",
-            agents.len(),
-            addresses(agents)
+            addresses.len(),
+            addresses.join(", ")
         ),
     )
 }
 
-fn addresses<'a>(agents: impl IntoIterator<Item = &'a AgentPane>) -> String {
-    agents
-        .into_iter()
-        .map(address)
-        .collect::<Vec<_>>()
-        .join(", ")
+fn addresses<'a>(agents: impl IntoIterator<Item = &'a AgentPane>) -> Vec<String> {
+    agents.into_iter().map(address).collect()
 }
 
 fn address(agent: &AgentPane) -> String {
@@ -358,9 +365,7 @@ pub fn resolve_agent_target(name: &str, mux: &dyn Multiplexer) -> Result<AgentTa
     if let Some(record) = crate::remote::agents::find_target(name) {
         return Ok(AgentTarget::Remote { record, pane: None });
     }
-    crate::state::ensure_agent_names(mux);
-    let agents = StateStore::new().and_then(|store| store.load_all_reconciled_agents(mux))?;
-    let (local, attached) = crate::state::store::split_remote(agents);
+    let NamedAgents { local, attached } = load_named_agents(mux)?;
     if let Some((record, pane)) = crate::remote::agents::find_pane(name, &attached) {
         return Ok(AgentTarget::Remote {
             record,
