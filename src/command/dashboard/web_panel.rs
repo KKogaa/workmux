@@ -4,11 +4,11 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail};
 use crossterm::event::KeyCode;
 
-use super::app::{App, AppEvent};
+use super::app::{App, AppEvent, open_url};
 use crate::web::{self, Listen, WebServerState};
 
 pub enum WebPanelModal {
-    Starting,
+    Starting { open_graph: bool },
     Running(Box<WebServerState>),
     Stopping,
     Error(String),
@@ -18,7 +18,15 @@ pub type WebPanelResult = Result<Option<Box<WebServerState>>, String>;
 
 impl App {
     pub fn open_web_panel(&mut self) {
-        self.web_panel = Some(WebPanelModal::Starting);
+        self.start_web_panel(false);
+    }
+
+    pub fn open_web_graph(&mut self) {
+        self.start_web_panel(true);
+    }
+
+    fn start_web_panel(&mut self, open_graph: bool) {
+        self.web_panel = Some(WebPanelModal::Starting { open_graph });
         let config = self.config.clone();
         self.spawn_web_task(move || {
             let listen = Listen::resolve(&config.web, None, None, true);
@@ -53,6 +61,11 @@ impl App {
                 self.set_status(format!("Web panel: {error}"));
             }
             return;
+        }
+        if let Ok(Some(server)) = &result
+            && let Some(message) = open_requested_graph(self.web_panel.as_ref(), server, open_url)
+        {
+            self.set_status(message);
         }
         self.web_panel = match result {
             Ok(Some(server)) => Some(WebPanelModal::Running(server)),
@@ -93,6 +106,19 @@ impl App {
     }
 }
 
+fn open_requested_graph(
+    pending: Option<&WebPanelModal>,
+    server: &WebServerState,
+    open: impl FnOnce(&str) -> std::io::Result<()>,
+) -> Option<String> {
+    if !matches!(pending, Some(WebPanelModal::Starting { open_graph: true })) {
+        return None;
+    }
+    open(&server.graph_url())
+        .err()
+        .map(|error| format!("Could not open the browser: {error}"))
+}
+
 fn copy_to_clipboard(text: &str) -> Result<()> {
     if std::env::var_os("TMUX").is_none() {
         let mut stdout = std::io::stdout();
@@ -126,6 +152,60 @@ fn osc52(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn server() -> WebServerState {
+        WebServerState {
+            pid: 1,
+            local_port: 4000,
+            local_url: "http://127.0.0.1:4000".to_string(),
+            public_url: None,
+            tailscale_port: None,
+            token: "test-token".to_string(),
+            started_at: 0,
+            ready: true,
+            notice: None,
+        }
+    }
+
+    fn opened(pending: Option<WebPanelModal>) -> Vec<String> {
+        let mut urls = Vec::new();
+        let message = open_requested_graph(pending.as_ref(), &server(), |url| {
+            urls.push(url.to_string());
+            Ok(())
+        });
+        assert_eq!(message, None);
+        urls
+    }
+
+    #[test]
+    fn a_requested_graph_opens_with_the_pairing_link() {
+        assert_eq!(
+            opened(Some(WebPanelModal::Starting { open_graph: true })),
+            ["http://127.0.0.1:4000/auth?token=test-token#tab=graph"]
+        );
+    }
+
+    #[test]
+    fn the_web_panel_key_never_opens_a_browser() {
+        assert!(opened(Some(WebPanelModal::Starting { open_graph: false })).is_empty());
+    }
+
+    #[test]
+    fn closing_while_starting_opens_nothing() {
+        assert!(opened(None).is_empty());
+    }
+
+    #[test]
+    fn a_failed_launch_says_why_without_the_link() {
+        let pending = WebPanelModal::Starting { open_graph: true };
+        let message = open_requested_graph(Some(&pending), &server(), |_| {
+            Err(std::io::Error::other("no browser"))
+        });
+        assert_eq!(
+            message.as_deref(),
+            Some("Could not open the browser: no browser")
+        );
+    }
 
     #[test]
     fn osc52_carries_the_text_in_base64() {

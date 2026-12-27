@@ -3,8 +3,8 @@
 What each screen is for and what matters most on it. How they look (colors, components, keys and
 states) is in [design-system.md](design-system.md).
 
-Everything here is in the code today, except two parts of [Graph on the web](#graph-on-the-web-221) that
-are designed and not built yet: its [details](#details) (#229) and the terminal key that opens it (#230).
+Everything here is in the code today, except one part of [Graph on the web](#graph-on-the-web-221) that
+is designed and not built yet: its [details](#details) (#229).
 
 ## Terminal dashboard
 
@@ -83,8 +83,8 @@ A map of every orchestrator and the agents it spawned, in the web panel. It answ
 this order: who needs you, what each agent is doing, and who spawned what and when. The terminal Graph
 tab stays as it is.
 
-How you get there: a `Graph` tab after Agents, with the link `#tab=graph`. In the terminal Graph tab, a
-key opens that link and starts the panel if it is off. `W` keeps its meaning.
+How you get there: a `Graph` tab after Agents, with the link `#tab=graph`. In the terminal Graph tab, `o`
+opens that link and starts the panel if it is off. `W` keeps its meaning.
 
 ### Layout
 
