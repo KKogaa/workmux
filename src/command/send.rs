@@ -7,9 +7,11 @@ use time::OffsetDateTime;
 
 use crate::agent_error::{AgentError, AgentErrorKind};
 use crate::config;
+use crate::dialog;
 use crate::events::{
     AgentStatusPayload, EventEnvelope, PaneLifecyclePayload, Subscription, Topic, subscribe,
 };
+use crate::input_guard::{self, Blocked};
 use crate::multiplexer::agent::resolve_profile;
 use crate::multiplexer::{AgentPane, AgentStatus, Multiplexer, create_backend, detect_backend};
 use crate::remote::agents::SentAgent;
@@ -22,9 +24,18 @@ use crate::workflow::{self, AgentTarget};
 const ACTIVITY_WINDOW: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
+const ON_DIALOG: &str = "is waiting on a dialog";
+const NO_STATUS: &str = "has not reported a status";
+
 pub struct WaitFor {
     pub until: Vec<AgentStatus>,
     pub timeout: Option<Duration>,
+}
+
+pub enum Delivery {
+    Now,
+    Wait(WaitFor),
+    IfIdle,
 }
 
 pub enum Content<'a> {
@@ -38,7 +49,7 @@ pub enum Content<'a> {
     },
 }
 
-pub fn run(name: &str, content: Content<'_>, wait: Option<WaitFor>) -> Result<()> {
+pub fn run(name: &str, content: Content<'_>, delivery: Delivery) -> Result<()> {
     let cfg = config::Config::load(None).unwrap_or_default();
     let mux = create_backend(detect_backend());
     let target = workflow::resolve_agent_target(name, mux.as_ref())?;
@@ -47,19 +58,26 @@ pub fn run(name: &str, content: Content<'_>, wait: Option<WaitFor>) -> Result<()
         Content::Skill { name: skill, args } => skill_content(&cfg, &target, skill, args)?,
     };
     let start = Instant::now();
-    let deadline = wait
-        .as_ref()
-        .and_then(|wait| wait.timeout)
-        .map(|timeout| start + timeout);
-    let sent = match target {
-        AgentTarget::Remote { record, pane } => {
-            send_remote(&cfg, record, pane, &content, wait.is_some())?
-        }
-        AgentTarget::Local(agent) => {
-            send_local(&cfg, mux.as_ref(), agent, &content, wait.is_some())?
-        }
+    let deadline = match &delivery {
+        Delivery::Wait(wait) => wait.timeout.map(|timeout| start + timeout),
+        Delivery::Now | Delivery::IfIdle => None,
     };
-    let (Some(wait), Some(mut sent)) = (wait, sent) else {
+    let sent = match target {
+        AgentTarget::Remote { .. } if matches!(delivery, Delivery::IfIdle) => {
+            return Err(AgentError::error(
+                AgentErrorKind::StatusUnknown,
+                format!(
+                    "--if-idle cannot read the screen of the remote agent '{name}'; nothing sent"
+                ),
+            ));
+        }
+        AgentTarget::Remote { record, pane } => {
+            let wait = matches!(delivery, Delivery::Wait(_));
+            send_remote(&cfg, record, pane, &content, wait)?
+        }
+        AgentTarget::Local(agent) => send_local(&cfg, mux.as_ref(), agent, &content, &delivery)?,
+    };
+    let (Delivery::Wait(wait), Some(mut sent)) = (delivery, sent) else {
         return Ok(());
     };
     let status = await_turn(name, &mut sent, &wait.until, deadline)?;
@@ -75,7 +93,7 @@ pub(crate) fn send_text_now(
     content: &str,
 ) -> Result<()> {
     if agent.remote.is_none() {
-        send_local(cfg, mux, agent, content, false)?;
+        send_local(cfg, mux, agent, content, &Delivery::Now)?;
         return Ok(());
     }
     let (record, pane) =
@@ -104,12 +122,17 @@ fn send_local<'a>(
     mux: &'a dyn Multiplexer,
     agent: AgentPane,
     content: &str,
-    wait: bool,
+    delivery: &Delivery,
 ) -> Result<Option<Sent<'a>>> {
     let store = StateStore::new()?;
     let pane_id = agent.pane_id.clone();
-    check_sendable(&agent, wait)?;
-    let mut agent = agent;
+    let mut agent = match delivery {
+        Delivery::IfIdle => reload(&store, mux, &pane_id)?.ok_or_else(|| gone(&pane_id))?,
+        Delivery::Now | Delivery::Wait(_) => {
+            check_sendable(&agent, delivery)?;
+            agent
+        }
+    };
     for _ in 0..3 {
         if !same_second(agent.status, agent.status_ts, cache::now()) {
             break;
@@ -117,9 +140,8 @@ fn send_local<'a>(
         sleep_to_next_second();
         agent = reload(&store, mux, &pane_id)?.ok_or_else(|| gone(&pane_id))?;
     }
-    check_sendable(&agent, wait)?;
     let baseline = !same_second(agent.status, agent.status_ts, cache::now());
-    mux.send_prompt_to_agent(&pane_id, content, agent_identity(cfg, &agent))?;
+    type_prompt(cfg, mux, &agent, content, delivery)?;
     let fence = TurnFence {
         status: agent.status.filter(|_| baseline),
         status_ts: agent.status_ts.filter(|_| baseline),
@@ -133,7 +155,7 @@ fn send_local<'a>(
     if let Err(err) = store.set_sent_turn(&key, &fence) {
         tracing::warn!(pane_id, "failed to record the sent turn: {err:#}");
     }
-    if !wait {
+    if !matches!(delivery, Delivery::Wait(_)) {
         return Ok(None);
     }
     let observe_fence = fence.clone();
@@ -160,6 +182,20 @@ fn send_local<'a>(
         pane_key: Some((key.instance, key.pane_id)),
         min_ts,
     }))
+}
+
+fn type_prompt(
+    cfg: &config::Config,
+    mux: &dyn Multiplexer,
+    agent: &AgentPane,
+    content: &str,
+    delivery: &Delivery,
+) -> Result<()> {
+    match delivery {
+        Delivery::IfIdle => check_idle(mux, agent)?,
+        Delivery::Now | Delivery::Wait(_) => check_sendable(agent, delivery)?,
+    }
+    mux.send_prompt_to_agent(&agent.pane_id, content, agent_identity(cfg, agent))
 }
 
 fn agent_identity<'a>(cfg: &'a config::Config, agent: &'a AgentPane) -> Option<&'a str> {
@@ -208,26 +244,47 @@ fn reload(store: &StateStore, mux: &dyn Multiplexer, pane_id: &str) -> Result<Op
         .find(|agent| agent.pane_id == pane_id))
 }
 
-fn check_sendable(agent: &AgentPane, wait: bool) -> Result<()> {
-    if agent.status == Some(AgentStatus::Waiting) && agent.waiting_reason.is_none() {
-        return Err(AgentError::error(
-            AgentErrorKind::Waiting,
-            format!(
-                "the agent in pane {} is waiting on a dialog; nothing sent",
-                agent.pane_id
-            ),
-        ));
+fn check_sendable(agent: &AgentPane, delivery: &Delivery) -> Result<()> {
+    if input_guard::is_blocked(agent) {
+        return Err(refused(agent, AgentErrorKind::Waiting, ON_DIALOG));
     }
-    if wait && agent.status.is_none() {
-        return Err(AgentError::error(
-            AgentErrorKind::StatusUnknown,
-            format!(
-                "the agent in pane {} has not reported a status; nothing sent",
-                agent.pane_id
-            ),
-        ));
+    if matches!(delivery, Delivery::Wait(_)) && agent.status.is_none() {
+        return Err(refused(agent, AgentErrorKind::StatusUnknown, NO_STATUS));
     }
     Ok(())
+}
+
+fn check_idle(mux: &dyn Multiplexer, agent: &AgentPane) -> Result<()> {
+    if !dialog::supports(agent) {
+        let why = "cannot be checked for an open dialog";
+        return Err(refused(agent, AgentErrorKind::StatusUnknown, why));
+    }
+    match agent.status {
+        None => return Err(refused(agent, AgentErrorKind::StatusUnknown, NO_STATUS)),
+        Some(AgentStatus::Working) => {
+            return Err(refused(agent, AgentErrorKind::Busy, "is working"));
+        }
+        Some(AgentStatus::Check) => {
+            return Err(refused(agent, AgentErrorKind::Busy, "is at a usage limit"));
+        }
+        Some(AgentStatus::Waiting | AgentStatus::Done) => {}
+    }
+    input_guard::check_free(mux, agent).map_err(|blocked| {
+        let why = match blocked {
+            Blocked::Dialog => ON_DIALOG,
+            Blocked::UnsentText => "has unsent text in its input box",
+            Blocked::UnreadableBox => "has no readable input box",
+        };
+        refused(agent, AgentErrorKind::Waiting, why)
+    })
+}
+
+fn refused(agent: &AgentPane, kind: AgentErrorKind, why: &str) -> anyhow::Error {
+    let pane_id = &agent.pane_id;
+    AgentError::error(
+        kind,
+        format!("the agent in pane {pane_id} {why}; nothing sent"),
+    )
 }
 
 fn gone(pane_id: &str) -> anyhow::Error {
@@ -388,6 +445,8 @@ fn read_content(text: Option<&str>, file: Option<&str>) -> Result<String> {
 mod tests {
     use super::*;
     use crate::command::wait;
+    use crate::dialog::tests::CLAUDE_DIALOG;
+    use crate::workflow::create::tests::TestMux;
 
     fn sent(was: Option<AgentStatus>, seen: Vec<Seen>) -> Sent<'static> {
         let mut seen = seen.into_iter();
@@ -413,11 +472,91 @@ mod tests {
             }))
             .unwrap()
         };
-        check_sendable(&waiting(Some("May I push?")), true).unwrap();
+        let wait = Delivery::Wait(WaitFor {
+            until: Vec::new(),
+            timeout: None,
+        });
+        check_sendable(&waiting(Some("May I push?")), &wait).unwrap();
+        let refused = check_sendable(&waiting(None), &Delivery::Now).unwrap_err();
         assert_eq!(
-            crate::agent_error::kind_of(&check_sendable(&waiting(None), false).unwrap_err()),
+            crate::agent_error::kind_of(&refused),
             Some(AgentErrorKind::Waiting)
         );
+    }
+
+    const EMPTY_BOX: &str = "reply\n────────\n❯\u{a0}\n────────\n  ? for shortcuts";
+    const DIM_BOX: &str =
+        "reply\n────────\n❯ \x1b[7mT\x1b[0;2mry \"fix the tests\"\x1b[0m\n────────";
+    const UNSENT_BOX: &str = "reply\n────────\n❯ Merge the\n────────";
+
+    fn send_if_idle(
+        harness: &str,
+        status: Option<&str>,
+        reason: Option<&str>,
+        screen: Option<&str>,
+    ) -> (Option<(AgentErrorKind, String)>, Vec<String>) {
+        let agent: AgentPane = serde_json::from_value(serde_json::json!({
+            "session": "s", "window_name": "w", "pane_id": "%1", "path": "/repo",
+            "agent_kind": harness, "status": status, "waiting_reason": reason,
+        }))
+        .unwrap();
+        let mux = TestMux::default();
+        *mux.screen.lock().unwrap() = screen.map(str::to_string);
+        let cfg = config::Config::default();
+        let sent = type_prompt(&cfg, &mux, &agent, "news", &Delivery::IfIdle);
+        let typed = mux.sent_keys.lock().unwrap().clone();
+        let refused = sent
+            .err()
+            .map(|err| (crate::agent_error::kind_of(&err).unwrap(), err.to_string()));
+        (refused, typed)
+    }
+
+    #[test]
+    fn if_idle_types_into_a_free_agent() {
+        for (harness, status, reason, screen) in [
+            ("claude", "done", None, EMPTY_BOX),
+            ("claude", "done", None, DIM_BOX),
+            ("agy", "done", None, EMPTY_BOX),
+            ("claude", "waiting", Some("May I push?"), EMPTY_BOX),
+        ] {
+            assert_eq!(
+                send_if_idle(harness, Some(status), reason, Some(screen)),
+                (None, vec!["news".to_string()]),
+                "{harness} {status} {screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn if_idle_types_nothing_into_an_agent_that_is_not_free() {
+        use AgentErrorKind::{Busy, StatusUnknown, Waiting};
+        let refusal = |kind, why: &str| {
+            let text = format!("the agent in pane %1 {why}; nothing sent");
+            (Some((kind, text)), Vec::new())
+        };
+        let unsupported = "cannot be checked for an open dialog";
+        for (harness, status, kind, why) in [
+            ("codex", Some("done"), StatusUnknown, unsupported),
+            ("codex", Some("working"), StatusUnknown, unsupported),
+            ("claude", None, StatusUnknown, NO_STATUS),
+            ("claude", Some("working"), Busy, "is working"),
+            ("claude", Some("check"), Busy, "is at a usage limit"),
+            ("claude", Some("waiting"), Waiting, ON_DIALOG),
+        ] {
+            let sent = send_if_idle(harness, status, None, Some(EMPTY_BOX));
+            assert_eq!(sent, refusal(kind, why));
+        }
+        for (screen, why) in [
+            (Some(CLAUDE_DIALOG), ON_DIALOG),
+            (Some(UNSENT_BOX), "has unsent text in its input box"),
+            (Some("no box"), "has no readable input box"),
+            (None, "has no readable input box"),
+        ] {
+            let done = send_if_idle("claude", Some("done"), None, screen);
+            assert_eq!(done, refusal(Waiting, why));
+            let asked = send_if_idle("claude", Some("waiting"), Some("May I push?"), screen);
+            assert_eq!(asked, refusal(Waiting, why));
+        }
     }
 
     fn kind(result: Result<AgentStatus>) -> AgentErrorKind {

@@ -11,6 +11,7 @@ pub enum AgentErrorKind {
     StatusUnknown,
     Timeout,
     SkillUnsupported,
+    Busy,
 }
 
 impl AgentErrorKind {
@@ -25,6 +26,7 @@ impl AgentErrorKind {
             Self::Unsubmitted => "send_unsubmitted",
             Self::Timeout => "timeout",
             Self::SkillUnsupported => "skill_unsupported",
+            Self::Busy => "agent_busy",
         }
     }
 
@@ -39,6 +41,7 @@ impl AgentErrorKind {
             Self::Timeout => 124,
             Self::SkillUnsupported => 9,
             Self::Unsubmitted => 10,
+            Self::Busy => 11,
         }
     }
 }
