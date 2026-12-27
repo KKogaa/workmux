@@ -309,13 +309,16 @@ impl Tree {
             return;
         }
         let name = spawner.map(|by| &by.name).or(run.parent_name.as_ref());
-        let under_parent = run.parent_run_id.as_deref().and_then(|id| {
-            self.roots
-                .iter()
-                .position(|root| root.child_of_run(id).is_some())
-        });
-        let position =
-            under_parent.or_else(|| self.roots.iter().position(|root| root.takes(spawner, name)));
+        let position = self
+            .roots
+            .iter()
+            .position(|root| root.takes(spawner, name))
+            .or_else(|| {
+                let id = run.parent_run_id.as_deref()?;
+                self.roots
+                    .iter()
+                    .position(|root| root.child_of_run(id).is_some())
+            });
         let owned_by_another_session = live && position.is_none();
         let index = match position {
             Some(index) => index,
@@ -1113,6 +1116,22 @@ mod tests {
             [place("a", 1, 1), place("b ended", 1, 2)]
         );
         assert_eq!(tree.roots[0].parent_of(1), Some(0));
+    }
+
+    #[test]
+    fn an_agent_in_the_orchestrators_checkout_takes_none_of_its_ended_runs() {
+        let mut stray = worker("%2", "stray", None);
+        stray.path = "/wt/lead".into();
+        let (tree, _) = nested_tree(
+            vec![worker("%1", "lead", None), stray],
+            &[
+                run("rl", "lead", None, None),
+                run("rb", "b", Some("rl"), Some(5)),
+            ],
+        );
+
+        assert_eq!(tree.roots[0].name, "lead");
+        assert_eq!(tree.roots[0].ended.len(), 1);
     }
 
     #[test]
