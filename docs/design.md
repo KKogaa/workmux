@@ -3,8 +3,8 @@
 What each screen is for and what matters most on it. How they look (colors, components, keys and
 states) is in [design-system.md](design-system.md).
 
-Everything here is in the code today, except two parts of [Graph on the web](#graph-on-the-web-221) that
-are designed and not built yet: its [details](#details) (#229) and the terminal key that opens it (#230).
+Everything here is in the code today, except one part of [Graph on the web](#graph-on-the-web-221) that
+is designed and not built yet: the terminal key that opens it (#230).
 
 ## Terminal dashboard
 
@@ -119,7 +119,9 @@ A live update never moves the view or closes the details. New cards slide out of
 From top to bottom: name, status and time, task; the question in a notice with its numbered answers;
 `Open agent` or `Open orchestrator`; a prompt field and Send when there is no question; then PR, branch,
 role with model and effort, project, who spawned it (a link to that card), order (`14 of 14`), start and
-end. An orchestrator also lists its agents in spawn order. An agent that ended has no actions.
+end; and at the end, the lifeline for an agent under an orchestrator with a known start (with siblings as thin
+lines, the selected agent thicker in its status color, and the orchestrator's start time and `now` or end time).
+An orchestrator ends with its list of agents in spawn order instead. An agent that ended has no actions.
 
 ### States
 

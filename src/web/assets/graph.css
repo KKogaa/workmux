@@ -194,6 +194,59 @@ main { position: relative; }
 #graph-zoom button:focus-visible { outline-offset: -3px; }
 #graph-zoom svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 
+#graph-detail {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 348px;
+  padding: 16px 18px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  border-left: 1px solid #343949;
+  background: var(--bg);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+#graph-detail .top { display: flex; align-items: flex-start; gap: 8px; }
+#graph-detail h2 { flex: 1; min-width: 0; margin: 0; font-size: 1.1rem; line-height: 1.3; overflow-wrap: anywhere; }
+#graph-detail .x { margin: -8px -10px 0 0; padding: 0; border: 0; background: none; color: var(--muted); font-size: 1.4rem; line-height: 1; }
+#graph-detail .state { display: flex; align-items: center; gap: 8px; margin: 2px 0 0; font-weight: 600; }
+#graph-detail .state svg { flex: none; width: 16px; height: 16px; }
+#graph-detail .task { margin: 12px 0 0; color: var(--text); }
+#graph-detail .ask { margin: 14px 0 0; padding: 12px; border: 1px solid var(--waiting); border-radius: 8px; }
+#graph-detail .ask strong { display: block; overflow-wrap: anywhere; }
+#graph-detail .ask code { display: block; margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: #151823; font: 12px/1.35 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#graph-detail .ask button { display: block; width: 100%; margin-top: 8px; padding: 0.45rem 0.75rem; text-align: left; }
+#graph-detail .ask button b { margin-right: 0.5rem; color: var(--waiting); font-weight: 600; }
+#graph-detail .error { margin: 8px 0 0; font-size: 0.85rem; }
+#graph-detail .go { width: 100%; margin-top: 14px; font-weight: 600; }
+#graph-detail .main { border-color: var(--working); background: var(--working); color: #0a0b10; }
+#graph-detail form { display: flex; gap: 8px; margin-top: 14px; }
+#graph-detail form input { flex: 1; min-width: 0; padding: 0 0.75rem; }
+#graph-detail dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 18px 0 0; font-size: 0.85rem; }
+#graph-detail dt { color: var(--muted); }
+#graph-detail dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+#graph-detail a { color: var(--working); text-decoration: none; }
+#graph-detail a:hover { text-decoration: underline; }
+#graph-detail .life { margin: 18px 0 0; }
+#graph-detail .life svg { display: block; width: 100%; height: auto; overflow: visible; }
+#graph-detail h3 { margin: 20px 0 0; color: var(--muted); font-size: 0.85rem; font-weight: 600; }
+#graph-detail .team { margin: 8px 0 0; padding: 0; list-style: none; }
+#graph-detail .team button { display: flex; align-items: center; gap: 10px; width: calc(100% + 12px); margin: 0 -6px; padding: 0 6px; border: 0; border-radius: 6px; background: none; text-align: left; font-size: 0.9rem; }
+#graph-detail .team button:hover { background: var(--card); }
+#graph-detail .team i { flex: none; width: 18px; color: var(--muted); font-size: 0.8rem; font-style: normal; font-variant-numeric: tabular-nums; text-align: right; }
+#graph-detail .team svg { flex: none; width: 14px; height: 14px; }
+#graph-detail .team span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#graph-detail .team em { flex: none; color: var(--muted); font-size: 0.8rem; font-style: normal; }
+
+@media (min-width: 701px) {
+  #panel-graph.open #graph-zoom { right: calc(360px + env(safe-area-inset-right)); }
+}
+
 @media (max-width: 700px) {
   #tabs { padding: 0 calc(0.25rem + env(safe-area-inset-right)) 0 calc(0.25rem + env(safe-area-inset-left)); }
   #tabs button { min-width: 0; font-size: 0.92rem; }
@@ -202,6 +255,8 @@ main { position: relative; }
   #graph-find { flex: 1; width: auto; }
   #graph-zoom #graph-in, #graph-zoom #graph-out, #graph-hover { display: none; }
   #graph-zoom #graph-fit { border-top: 0; }
+  #graph-detail { top: auto; left: 0; width: auto; max-height: 56%; padding: 14px 16px calc(20px + env(safe-area-inset-bottom)); border-left: 0; border-top: 1px solid #343949; border-radius: 14px 14px 0 0; }
+  #panel-graph.open #graph-zoom { opacity: 0; pointer-events: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

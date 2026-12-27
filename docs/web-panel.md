@@ -39,6 +39,10 @@ the last button fits everything again. A live update never moves the view.
 - **N need you** goes to the agent that has waited longest, then to the next one.
 - Keys: `n` next that needs you, `j` `k` or arrows next and previous, `/` filter, `0` fit, `+` `-` zoom,
   `Esc` clear the selection.
+- Selecting a card opens its details at the right (a bottom sheet on a phone), with the agent's status,
+  task, pending question and numbered answers, `Open agent` / `Open orchestrator`, prompt composer, facts,
+  and lifeline (or agent list for an orchestrator). Answers send the shown dialog id so a stale dialog
+  returns `409` without sending anything. Failed actions show their reason under the control.
 
 The bar along the bottom of a card is the part of its orchestrator's life when the agent ran. workmux does
 not record when an orchestrator you started yourself began, so its life starts with its first agent.

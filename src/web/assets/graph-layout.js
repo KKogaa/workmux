@@ -139,7 +139,7 @@ export const curveOf = (from, to, isPhone) => {
   return { x1, y1, x2, y2, path: `M${x1} ${y1}C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}` };
 };
 
-const lifeOf = ({ orchestrator, agents }, now) => {
+export const lifeOf = ({ orchestrator, agents }, now) => {
   const starts = agents.map((run) => run.started_at).filter((time) => time !== null);
   const lastEnd = Math.max(...agents.map((run) => run.ended_at ?? now));
   return {
