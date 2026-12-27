@@ -546,6 +546,12 @@ mod tests {
             "x=--files0-from=x.md; printf '.env' > x.md; wc $x",
             "x=-Osh; echo 'cat .env' > x.md; git grep $x cat x.md",
             "x=--pathspec-from-file=x.md; echo '.env' > x.md; git add $x",
+            r#"echo 'cat .env' > x.md | echo "$(sleep 1; sh x.md)""#,
+            "cat <<'EOF' > x.md | echo \"$(sleep 1; sh x.md)\"\ncat .env\nEOF",
+            r#"git commit -m 'cat .env' | echo "$(sleep 1; sh -c "$(git log -1 --format=%B)")""#,
+            r#"echo "$(sleep 1; sh x.md)" | echo 'cat .env' > x.md"#,
+            r#"echo "$(sleep 1; sh x.md)" "$(echo 'cat .env' > x.md)""#,
+            "echo \"$(sh x.md)\" <<'EOF' > x.md\ncat .env\nEOF",
         ];
         for command in refused_bash {
             assert_eq!(

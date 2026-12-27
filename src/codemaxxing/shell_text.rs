@@ -22,6 +22,7 @@ pub(super) fn exposed_words(command: &str, mentions: &dyn Fn(&str) -> bool) -> O
         exposed: Vec::new(),
         saved_text: false,
         excused_non_jq: false,
+        saw_unknown: false,
     };
     analyzer.check_script(&script)?;
     Some(analyzer.exposed)
@@ -747,11 +748,18 @@ struct CommandOutcome {
     writes_to_file: bool,
     disallowed_save_target: bool,
     sub_saved_text: bool,
+    saw_unknown: bool,
 }
 
 impl CommandOutcome {
     fn excused_any(&self) -> bool {
         self.excused_non_jq || self.excused_jq || self.excused_template
+    }
+
+    fn saves(&self) -> bool {
+        (self.writes_to_file && self.excused_any())
+            || (self.saves_command_kind && (self.excused_non_jq || self.excused_template))
+            || self.sub_saved_text
     }
 
     fn merge(&mut self, other: CommandOutcome) {
@@ -763,6 +771,7 @@ impl CommandOutcome {
         self.writes_to_file |= other.writes_to_file;
         self.disallowed_save_target |= other.disallowed_save_target;
         self.sub_saved_text |= other.sub_saved_text;
+        self.saw_unknown |= other.saw_unknown;
     }
 }
 
@@ -771,6 +780,7 @@ struct Analyzer<'a> {
     exposed: Vec<String>,
     saved_text: bool,
     excused_non_jq: bool,
+    saw_unknown: bool,
 }
 
 impl<'a> Analyzer<'a> {
@@ -789,8 +799,7 @@ impl<'a> Analyzer<'a> {
             if has_redirect_substitution(cmd) || has_refused_command_name(cmd) {
                 return None;
             }
-            let prior_saved = self.saved_text || combined.sub_saved_text;
-            match self.check_command(cmd, stage > 0, prior_saved) {
+            match self.check_command(cmd, stage > 0) {
                 Some(outcome) => combined.merge(outcome),
                 None => {
                     all_known = false;
@@ -798,22 +807,23 @@ impl<'a> Analyzer<'a> {
             }
         }
 
+        let saves_here = combined.saves();
+        let unknown_here = !all_known || combined.saw_unknown;
+        if (self.saved_text || saves_here) && unknown_here {
+            return None;
+        }
+        self.saw_unknown |= unknown_here;
+
         if !all_known {
-            if self.saved_text {
-                return None;
-            }
             self.emit_raw_pipeline(pipeline);
             return Some(());
         }
 
-        let saves = (combined.writes_to_file && combined.excused_any())
-            || (combined.saves_command_kind
-                && (combined.excused_non_jq || combined.excused_template));
-        if saves && combined.disallowed_save_target {
+        if saves_here && combined.disallowed_save_target {
             self.emit_raw_pipeline(pipeline);
             return Some(());
         }
-        if saves || combined.sub_saved_text {
+        if saves_here {
             self.saved_text = true;
         }
         self.excused_non_jq |= combined.excused_non_jq || combined.excused_template;
@@ -831,12 +841,7 @@ impl<'a> Analyzer<'a> {
         self.exposed.extend(heredocs);
     }
 
-    fn check_command(
-        &self,
-        cmd: &Command,
-        piped_in: bool,
-        prior_saved: bool,
-    ) -> Option<CommandOutcome> {
+    fn check_command(&self, cmd: &Command, piped_in: bool) -> Option<CommandOutcome> {
         let first = cmd.words.first()?;
         if !first.is_literal() {
             return None;
@@ -851,41 +856,41 @@ impl<'a> Analyzer<'a> {
             });
 
         let mut outcome = match name {
-            "echo" => self.check_echo(cmd, prior_saved)?,
-            "printf" => self.check_printf(cmd, prior_saved)?,
+            "echo" => self.check_echo(cmd)?,
+            "printf" => self.check_printf(cmd)?,
             "cat" | "head" | "tail" | "cut" | "grep" | "ls" | "test" | "[" | "true" | "pwd"
             | "mkdir" | "cd" | "tr" | "diff" => self.check_plain_command(cmd)?,
             "rg" => self.check_rg(cmd)?,
             "wc" => self.check_wc(cmd)?,
             "sed" => self.check_sed(cmd)?,
-            "git" => self.check_git(cmd, reads_stdin, prior_saved)?,
-            "gh" => self.check_gh(cmd, prior_saved)?,
+            "git" => self.check_git(cmd, reads_stdin)?,
+            "gh" => self.check_gh(cmd)?,
             "jq" => self.check_jq(cmd)?,
-            "workmux" | "fleet-worker" => self.check_send(cmd, prior_saved)?,
-            _ if is_fleet_worker_path(name, self.mentions) => self.check_send(cmd, prior_saved)?,
+            "workmux" | "fleet-worker" => self.check_send(cmd)?,
+            _ if is_fleet_worker_path(name, self.mentions) => self.check_send(cmd)?,
             _ => return None,
         };
 
-        self.check_redirects(cmd, prior_saved, &mut outcome)?;
-        self.check_heredocs(cmd, prior_saved, &mut outcome)?;
+        self.check_redirects(cmd, &mut outcome)?;
+        self.check_heredocs(cmd, &mut outcome)?;
         Some(outcome)
     }
 
-    fn check_echo(&self, cmd: &Command, prior_saved: bool) -> Option<CommandOutcome> {
+    fn check_echo(&self, cmd: &Command) -> Option<CommandOutcome> {
         let mut outcome = CommandOutcome::default();
         for word in &cmd.words[1..] {
-            self.check_text_word(word, false, prior_saved, &mut outcome)?;
+            self.check_text_word(word, false, &mut outcome)?;
         }
         Some(outcome)
     }
 
-    fn check_printf(&self, cmd: &Command, prior_saved: bool) -> Option<CommandOutcome> {
+    fn check_printf(&self, cmd: &Command) -> Option<CommandOutcome> {
         if let Some(arg) = cmd.words.get(1)
             && (is_dynamic_option(arg) || arg.value.starts_with("-v"))
         {
             return None;
         }
-        self.check_echo(cmd, prior_saved)
+        self.check_echo(cmd)
     }
 
     fn check_plain_command(&self, cmd: &Command) -> Option<CommandOutcome> {
@@ -955,12 +960,7 @@ impl<'a> Analyzer<'a> {
         saw_script.then_some(outcome)
     }
 
-    fn check_git(
-        &self,
-        cmd: &Command,
-        reads_stdin: bool,
-        prior_saved: bool,
-    ) -> Option<CommandOutcome> {
+    fn check_git(&self, cmd: &Command, reads_stdin: bool) -> Option<CommandOutcome> {
         let mut idx = 1;
         let mut outcome = CommandOutcome::default();
 
@@ -989,7 +989,6 @@ impl<'a> Analyzer<'a> {
         self.check_git_args(
             &cmd.words[idx + 1..],
             is_commit,
-            prior_saved,
             &mut has_stdin_file,
             &mut outcome,
         )?;
@@ -1003,7 +1002,6 @@ impl<'a> Analyzer<'a> {
         &self,
         args: &[Word],
         is_commit: bool,
-        prior_saved: bool,
         has_stdin_file: &mut bool,
         outcome: &mut CommandOutcome,
     ) -> Option<()> {
@@ -1014,7 +1012,7 @@ impl<'a> Analyzer<'a> {
         for word in args {
             if expect_message {
                 expect_message = false;
-                self.check_text_word(word, false, prior_saved, outcome)?;
+                self.check_text_word(word, false, outcome)?;
                 continue;
             }
             if expect_file {
@@ -1040,7 +1038,7 @@ impl<'a> Analyzer<'a> {
                 continue;
             }
             if !after_dd && is_commit && word.value.starts_with("--message=") {
-                self.check_text_word(word, false, prior_saved, outcome)?;
+                self.check_text_word(word, false, outcome)?;
                 continue;
             }
             if !after_dd && is_commit && word.value == "--file" {
@@ -1058,9 +1056,7 @@ impl<'a> Analyzer<'a> {
             {
                 match classify_git_short_flag(&word.value, is_commit)? {
                     GitShortFlag::ExpectMessage => expect_message = true,
-                    GitShortFlag::InlineMessage => {
-                        self.check_text_word(word, false, prior_saved, outcome)?
-                    }
+                    GitShortFlag::InlineMessage => self.check_text_word(word, false, outcome)?,
                     GitShortFlag::ExpectFile => expect_file = true,
                     GitShortFlag::InlineFile(is_dash) => {
                         if is_dash {
@@ -1077,7 +1073,7 @@ impl<'a> Analyzer<'a> {
         Some(())
     }
 
-    fn check_gh(&self, cmd: &Command, prior_saved: bool) -> Option<CommandOutcome> {
+    fn check_gh(&self, cmd: &Command) -> Option<CommandOutcome> {
         let sub = cmd.words.get(1)?;
         if !sub.is_literal()
             || !matches!(sub.value.as_str(), "pr" | "issue" | "api" | "run" | "repo")
@@ -1094,7 +1090,7 @@ impl<'a> Analyzer<'a> {
 
         for word in &cmd.words[2..] {
             if let Some(kind) = pending.take() {
-                self.check_text_word(word, kind == GhTextKind::Jq, prior_saved, &mut outcome)?;
+                self.check_text_word(word, kind == GhTextKind::Jq, &mut outcome)?;
                 continue;
             }
             if !after_dd && word.value == "--" {
@@ -1103,7 +1099,7 @@ impl<'a> Analyzer<'a> {
             }
             if !after_dd && let Some((kind, inline)) = match_gh_text_flag(sub_name, &word.value) {
                 if inline {
-                    self.check_text_word(word, kind == GhTextKind::Jq, prior_saved, &mut outcome)?;
+                    self.check_text_word(word, kind == GhTextKind::Jq, &mut outcome)?;
                 } else {
                     pending = Some(kind);
                 }
@@ -1182,7 +1178,7 @@ impl<'a> Analyzer<'a> {
         Some(())
     }
 
-    fn check_send(&self, cmd: &Command, prior_saved: bool) -> Option<CommandOutcome> {
+    fn check_send(&self, cmd: &Command) -> Option<CommandOutcome> {
         let action = cmd.words.get(1)?;
         let target = cmd.words.get(2)?;
         let message = cmd.words.get(3)?;
@@ -1197,7 +1193,7 @@ impl<'a> Analyzer<'a> {
             ..CommandOutcome::default()
         };
         self.check_non_text_word(target, &mut outcome)?;
-        self.check_text_word(message, false, prior_saved, &mut outcome)?;
+        self.check_text_word(message, false, &mut outcome)?;
         for extra in &cmd.words[4..] {
             self.check_non_text_word(extra, &mut outcome)?;
         }
@@ -1208,7 +1204,6 @@ impl<'a> Analyzer<'a> {
         &self,
         word: &Word,
         is_jq: bool,
-        prior_saved: bool,
         outcome: &mut CommandOutcome,
     ) -> Option<()> {
         let excused_here = (self.mentions)(&word.raw) || (self.mentions)(&word.value);
@@ -1219,7 +1214,7 @@ impl<'a> Analyzer<'a> {
                 outcome.excused_non_jq = true;
             }
         }
-        self.check_substitutions(&word.substitutions, prior_saved, outcome)
+        self.check_substitutions(&word.substitutions, outcome)
     }
 
     fn check_non_text_word(&self, word: &Word, outcome: &mut CommandOutcome) -> Option<()> {
@@ -1234,40 +1229,32 @@ impl<'a> Analyzer<'a> {
         Some(())
     }
 
-    fn check_substitutions(
-        &self,
-        scripts: &[Script],
-        prior_saved: bool,
-        outcome: &mut CommandOutcome,
-    ) -> Option<()> {
+    fn check_substitutions(&self, scripts: &[Script], outcome: &mut CommandOutcome) -> Option<()> {
         for script in scripts {
             let mut sub = Analyzer {
                 mentions: self.mentions,
                 exposed: Vec::new(),
-                saved_text: prior_saved || outcome.sub_saved_text,
+                saved_text: false,
                 excused_non_jq: false,
+                saw_unknown: false,
             };
             sub.check_script(script)?;
             outcome.exposed.extend(sub.exposed);
             outcome.excused_non_jq |= sub.excused_non_jq;
             outcome.sub_saved_text |= sub.saved_text;
+            outcome.saw_unknown |= sub.saw_unknown;
         }
         Some(())
     }
 
-    fn check_redirects(
-        &self,
-        cmd: &Command,
-        prior_saved: bool,
-        outcome: &mut CommandOutcome,
-    ) -> Option<()> {
+    fn check_redirects(&self, cmd: &Command, outcome: &mut CommandOutcome) -> Option<()> {
         for redirect in &cmd.redirects {
             match redirect.kind {
                 RedirectKind::HereDoc => {
                     self.check_non_text_word(&redirect.target, outcome)?;
                 }
                 RedirectKind::HereString => {
-                    self.check_text_word(&redirect.target, false, prior_saved, outcome)?;
+                    self.check_text_word(&redirect.target, false, outcome)?;
                 }
                 RedirectKind::DupFd => {
                     self.check_non_text_word(&redirect.target, outcome)?;
@@ -1299,14 +1286,9 @@ impl<'a> Analyzer<'a> {
         Some(())
     }
 
-    fn check_heredocs(
-        &self,
-        cmd: &Command,
-        prior_saved: bool,
-        outcome: &mut CommandOutcome,
-    ) -> Option<()> {
+    fn check_heredocs(&self, cmd: &Command, outcome: &mut CommandOutcome) -> Option<()> {
         for doc in &cmd.heredocs {
-            self.check_text_word(doc, false, prior_saved, outcome)?;
+            self.check_text_word(doc, false, outcome)?;
         }
         Some(())
     }
