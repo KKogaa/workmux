@@ -225,7 +225,11 @@ fn grid(app: &mut App, area: Rect) -> Vec<(usize, Rect)> {
     };
     let open: Vec<ring::Team> = orchestrators(app, tree)
         .into_iter()
-        .filter(|(_, root)| app.graph.matched.is_some() || !app.graph.folded.contains(&root.id))
+        .filter(|(_, root)| {
+            app.graph.only.is_some()
+                || app.graph.matched.is_some()
+                || !app.graph.folded.contains(&root.id)
+        })
         .map(|(root, node)| ring::Team {
             root,
             agents: node.child_count(),
@@ -1029,14 +1033,14 @@ impl Star {
             number.width() + 1
         };
 
-        let row = if node.side.abs() < 0.15 {
+        let row = if node.side.abs() < TOP_SIDE {
             y.saturating_sub(1)
         } else {
             y
         };
         let start = |width: usize| -> i32 {
             let (x, width) = (i32::from(x), width as i32);
-            if node.side.abs() < 0.15 {
+            if node.side.abs() < TOP_SIDE {
                 x - width / 2
             } else if node.side < 0.0 {
                 x - 1 - width
@@ -1069,7 +1073,7 @@ impl Star {
             return;
         };
 
-        let number_first = node.side >= -0.15;
+        let number_first = node.side >= -TOP_SIDE;
         let gap = usize::from(!name.is_empty() && !number.is_empty());
         let width = name.width() + number.width() + gap;
         let from = start(width).max(0) as u16;
@@ -1114,6 +1118,9 @@ impl Star {
         });
     }
 }
+
+/// How far from the top of the ring a node may be and still have its label above it.
+const TOP_SIDE: f64 = 0.05;
 
 /// The hub's size in dots, by the nodes on its ring.
 fn hub_radius(nodes: usize, focus: bool, ry: u16) -> f64 {

@@ -304,6 +304,35 @@ const HELP_MIN_WIDTH: u16 = 44;
 const HELP_KEY_WIDTH: u16 = 10;
 const HELP_FRAME_WIDTH: u16 = 6;
 
+/// A row of the shape legend: its first mark in the key column, any other beside its word.
+fn legend_row(
+    palette: &ThemePalette,
+    entries: &[(&'static str, &'static str, Style)],
+) -> Row<'static> {
+    let muted = Style::default().fg(palette.help_muted);
+    let text = Style::default().fg(palette.text);
+    let (mark, word, style) = entries[0];
+    let separator = if word.is_empty() { "" } else { " · " };
+    let width = if entries.len() > 1 { 12 } else { 0 };
+    let others = entries.iter().skip(1).flat_map(|&(mark, word, style)| {
+        [
+            Span::styled(mark, style),
+            Span::styled(" · ", muted),
+            Span::styled(word, text),
+        ]
+    });
+    let first = [
+        Span::styled(separator, muted),
+        Span::styled(format!("{word:<width$}"), text),
+    ];
+    Row::new(vec![
+        Cell::from(Span::styled(format!(" {mark:>8}"), style)),
+        Cell::from(Line::from(
+            first.into_iter().chain(others).collect::<Vec<_>>(),
+        )),
+    ])
+}
+
 pub fn render_help(f: &mut Frame, app: &App) {
     let ctx = get_help_context(app);
     let title = context_title(ctx);
@@ -315,15 +344,20 @@ pub fn render_help(f: &mut Frame, app: &App) {
             "spawn order",
             Style::default().fg(app.palette.dimmed),
         );
-        std::iter::once(("", "", Style::default()))
-            .chain(star_legend(app))
-            .chain(std::iter::once(spawn))
-            .collect()
+        star_legend(app).chain(std::iter::once(spawn)).collect()
     } else {
         Vec::new()
     };
 
-    let row_count = (keybindings.len() + shapes.len()) as u16;
+    // One shape on a row after a blank one, or two on a row when the frame is too short.
+    // Around the list: the blank rows at its top and before the shapes, and two borders.
+    let spaced_height = keybindings.len() + shapes.len() + 4;
+    let paired = !shapes.is_empty() && spaced_height > usize::from(f.area().height);
+    let per_row = if paired { 2 } else { 1 };
+    let gap = (!paired && !shapes.is_empty()).then_some(("", "", Style::default()));
+    let shapes: Vec<_> = gap.into_iter().chain(shapes).collect();
+
+    let row_count = (keybindings.len() + shapes.len().div_ceil(per_row)) as u16;
     let height = row_count + 5;
     let longest = keybindings.iter().map(|(_, desc)| desc.width()).max();
     let width =
@@ -356,16 +390,11 @@ pub fn render_help(f: &mut Frame, app: &App) {
         ])
     }));
 
-    rows.extend(shapes.into_iter().map(|(mark, word, style)| {
-        let separator = if word.is_empty() { "" } else { " · " };
-        Row::new(vec![
-            Cell::from(Span::styled(format!(" {mark:>8}"), style)),
-            Cell::from(Line::from(vec![
-                Span::styled(separator, Style::default().fg(palette.help_muted)),
-                Span::styled(word, Style::default().fg(palette.text)),
-            ])),
-        ])
-    }));
+    rows.extend(
+        shapes
+            .chunks(per_row)
+            .map(|entries| legend_row(palette, entries)),
+    );
 
     let table = Table::new(
         rows,

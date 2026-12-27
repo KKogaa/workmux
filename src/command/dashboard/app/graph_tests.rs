@@ -11,6 +11,7 @@ use crate::command::dashboard::grouping::OrchestratorWindow;
 use crate::command::dashboard::keymap::action_for_key;
 use crate::command::dashboard::row_meta::CachedRunsIndex;
 use crate::command::dashboard::ui::render_dashboard;
+use crate::command::dashboard::ui::ui;
 use crate::config::InputExitKey;
 use crate::costs::RunRecord;
 use crate::multiplexer::{AgentPane, AgentStatus, OrchestratorRef};
@@ -1095,4 +1096,67 @@ fn an_ended_agent_in_the_strip_is_quiet_beside_its_mark() {
     let (success, text) = (app.palette.success, app.palette.text);
     assert_eq!(style_at(&mut app, "lost-run", 0), (text, true));
     assert_eq!(style_at(&mut app, "○ lost-run", 0), (success, false));
+}
+
+#[test]
+fn v_shows_the_star_of_a_folded_orchestrator() {
+    let mut app = crowd(3, 4);
+    app.graph.selected = Some(root_id("@2"));
+    app.graph_command(GraphCommand::Fold);
+    app.graph_command(GraphCommand::ToggleTree);
+    line(&draw(&mut app, 100, 30), "4 task-2-4");
+}
+
+#[test]
+fn the_v_view_of_a_big_team_keeps_every_name_whole() {
+    let big = [(140, 40, 16), (140, 40, 18), (206, 55, 16), (206, 55, 18)];
+    big.into_iter().for_each(|(width, height, agents)| {
+        let mut app = crowd(1, agents);
+        app.graph.only = Some(root_id("@1"));
+        let screen = draw(&mut app, width, height).join("\n");
+        (1..=agents).for_each(|agent| {
+            assert!(screen.contains(&format!("task-1-{agent}")), "{screen}");
+        });
+    });
+}
+
+/// The whole screen with the Help popup over it.
+fn help_screen(width: u16, height: u16) -> Vec<String> {
+    let mut app = graph_app();
+    app.show_help = true;
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|f| ui(f, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..height)
+        .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+        .collect()
+}
+
+#[test]
+fn help_fits_the_whole_legend_in_an_80x24_frame() {
+    [24, 28].into_iter().for_each(|height| {
+        let screen = help_screen(80, height).join("\n");
+        let entries = [
+            "· working",
+            "· waiting",
+            "· check",
+            "· done",
+            "· idle",
+            "· ended, done",
+            "○ · ended",
+            "1 2 3 · spawn order",
+            "any key to close",
+        ];
+        entries.into_iter().for_each(|entry| {
+            assert!(screen.contains(entry), "{entry}: {screen}");
+        });
+    });
+}
+
+#[test]
+fn help_keeps_one_entry_on_a_row_where_the_list_fits() {
+    let lines = help_screen(80, 29);
+    let working = line(&lines, "●  · working");
+    assert!(!working.contains("waiting"), "{working}");
+    line(&lines, "1 2 3  · spawn order");
 }
