@@ -37,8 +37,8 @@ const row = (className, ...children) => {
   return element;
 };
 
-const lifeline = (run, orchestrator, now) => {
-  const span = lifelineSpan(run, orchestrator, now);
+const lifeline = (run, team, now) => {
+  const span = lifelineSpan(run, team, now);
   if (!span) return null;
   const mark = document.createElement("i");
   mark.className = `tone-${toneOf(run)}`;
@@ -62,13 +62,13 @@ const agentParts = ({ run, team }, now) => {
     isEnded(run)
       ? age && line("span", "ran", `ran ${age}`)
       : row("sub", ...[line("b", `tone-${toneOf(run)}`, stateText(run, now)), besideState(run)].filter(Boolean)),
-    lifeline(run, team.orchestrator, now),
+    lifeline(run, team, now),
   ];
 };
 
 const orchestratorParts = ({ run, team }, now) => [
   line("span", "name", shortName(run)),
-  row("sub", icon(run), line("span", "", `${run.project} · ${isEnded(run) ? "ended" : stateText(run, now)}`)),
+  row("sub", icon(run), line("span", "", [run.project, isEnded(run) ? "ended" : stateText(run, now)].filter(Boolean).join(" · "))),
   row("dots", ...team.agents.map(icon)),
 ];
 
@@ -96,6 +96,8 @@ export const createCard = ({ id, kind }) => {
   return element;
 };
 
+const hueOf = (hues, project) => (hues.has(project) ? `var(--project-${hues.get(project)})` : "var(--muted)");
+
 export const drawCard = (element, card, { now, hues }) => {
   const { run, kind } = card;
   element.className = `node ${kind} ${stateClass(card)}`.trim();
@@ -105,7 +107,7 @@ export const drawCard = (element, card, { now, hues }) => {
   if (kind === "stack") element.setAttribute("aria-expanded", String(card.isOpen));
   if (!run) return;
   element.setAttribute("aria-label", `${kind === "agent" ? run.name : shortName(run)}, ${stateText(run, now)}`);
-  element.style.setProperty("--p", `var(--project-${hues.get(run.project)})`);
+  element.style.setProperty("--p", hueOf(hues, run.project));
 };
 
 let linkCount = 0;
@@ -125,7 +127,7 @@ export const createLink = () => {
 
 export const colorLink = ({ start, end, edge, bead }, { run, team }, hues) => {
   const isLive = Boolean(run) && !isEnded(run);
-  start.style.setProperty("stop-color", `var(--project-${hues.get(team.orchestrator.project)})`);
+  start.style.setProperty("stop-color", hueOf(hues, team.orchestrator.project));
   end.style.setProperty("stop-color", run ? `var(--${toneOf(run)})` : STACK_LINE);
   end.setAttribute("stop-opacity", isLive ? 1 : 0.6);
   edge.style.strokeDasharray = run && isEnded(run) ? "2 6" : "";

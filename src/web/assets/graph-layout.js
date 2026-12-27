@@ -139,10 +139,20 @@ export const curveOf = (from, to, isPhone) => {
   return { x1, y1, x2, y2, path: `M${x1} ${y1}C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}` };
 };
 
-export const lifelineSpan = (run, orchestrator, now) => {
-  if (!orchestrator || orchestrator.started_at === null || run.started_at === null) return null;
-  const life = Math.max(1, (orchestrator.ended_at ?? now) - orchestrator.started_at);
-  const at = (time) => Math.min(100, Math.max(0, (100 * (time - orchestrator.started_at)) / life));
+const lifeOf = ({ orchestrator, agents }, now) => {
+  const starts = agents.map((run) => run.started_at).filter((time) => time !== null);
+  const lastEnd = Math.max(...agents.map((run) => run.ended_at ?? now));
+  return {
+    from: orchestrator.started_at ?? Math.min(...starts),
+    to: isEnded(orchestrator) ? orchestrator.ended_at ?? lastEnd : now,
+  };
+};
+
+export const lifelineSpan = (run, team, now) => {
+  if (!team.orchestrator || run.started_at === null) return null;
+  const { from, to } = lifeOf(team, now);
+  const life = Math.max(1, to - from);
+  const at = (time) => Math.min(100, Math.max(0, (100 * (time - from)) / life));
   const left = Math.min(99, at(run.started_at));
   return { left, width: Math.max(1, at(run.ended_at ?? now) - left) };
 };

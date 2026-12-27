@@ -76,10 +76,19 @@ test('a curve starts at the orchestrator and ends at the card', () => {
 });
 
 test('the lifeline is the part of the orchestrator life in which the agent ran', () => {
-  const lead = run('lead', { started_at: 0 });
-  expect(lifelineSpan(run('a', { started_at: 250 }), lead, 1000)).toEqual({ left: 25, width: 75 });
-  expect(lifelineSpan(ended('a', { started_at: 250, ended_at: 500 }), lead, 1000)).toEqual({ left: 25, width: 25 });
-  expect(lifelineSpan(run('a', { started_at: 1000 }), lead, 1000)).toEqual({ left: 99, width: 1 });
-  expect(lifelineSpan(run('a'), null, 1000)).toBeNull();
-  expect(lifelineSpan(run('a', { started_at: null }), lead, 1000)).toBeNull();
+  const spanOf = (agent: ReturnType<typeof run>) =>
+    lifelineSpan(agent, team('t', [agent], { orchestrator: run('lead', { started_at: 0 }) }), 1000);
+  expect(spanOf(run('a', { started_at: 250 }))).toEqual({ left: 25, width: 75 });
+  expect(spanOf(ended('a', { started_at: 250, ended_at: 500 }))).toEqual({ left: 25, width: 25 });
+  expect(spanOf(run('a', { started_at: 1000 }))).toEqual({ left: 99, width: 1 });
+  expect(spanOf(run('a', { started_at: null }))).toBeNull();
+  expect(lifelineSpan(run('a'), loose('none', [run('a')]), 1000)).toBeNull();
+});
+
+test('with no known orchestrator start or end, the lifeline runs from its first agent to its last', () => {
+  const agents = [ended('a', { started_at: 200, ended_at: 400 }), ended('b', { started_at: 400, ended_at: 600 })];
+  const live = team('t', agents, { orchestrator: run('lead', { started_at: null }) });
+  const over = team('t', agents, { orchestrator: run('lead', { status: 'ended', started_at: null }) });
+  expect(lifelineSpan(agents[1], live, 1000)).toEqual({ left: 25, width: 25 });
+  expect(lifelineSpan(agents[1], over, 1000)).toEqual({ left: 50, width: 50 });
 });
