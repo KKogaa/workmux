@@ -38,6 +38,15 @@ pub enum Delivery {
     IfIdle,
 }
 
+impl Delivery {
+    fn timeout(&self) -> Option<Duration> {
+        match self {
+            Self::Wait(wait) => wait.timeout,
+            Self::Now | Self::IfIdle => None,
+        }
+    }
+}
+
 pub enum Content<'a> {
     Text {
         text: Option<&'a str>,
@@ -53,24 +62,14 @@ pub fn run(name: &str, content: Content<'_>, delivery: Delivery) -> Result<()> {
     let cfg = config::Config::load(None).unwrap_or_default();
     let mux = create_backend(detect_backend());
     let target = workflow::resolve_agent_target(name, mux.as_ref())?;
+    check_target(name, &target, &delivery)?;
     let content = match content {
         Content::Text { text, file } => read_content(text, file)?,
         Content::Skill { name: skill, args } => skill_content(&cfg, &target, skill, args)?,
     };
     let start = Instant::now();
-    let deadline = match &delivery {
-        Delivery::Wait(wait) => wait.timeout.map(|timeout| start + timeout),
-        Delivery::Now | Delivery::IfIdle => None,
-    };
+    let deadline = delivery.timeout().map(|timeout| start + timeout);
     let sent = match target {
-        AgentTarget::Remote { .. } if matches!(delivery, Delivery::IfIdle) => {
-            return Err(AgentError::error(
-                AgentErrorKind::StatusUnknown,
-                format!(
-                    "--if-idle cannot read the screen of the remote agent '{name}'; nothing sent"
-                ),
-            ));
-        }
         AgentTarget::Remote { record, pane } => {
             let wait = matches!(delivery, Delivery::Wait(_));
             send_remote(&cfg, record, pane, &content, wait)?
@@ -244,6 +243,19 @@ fn reload(store: &StateStore, mux: &dyn Multiplexer, pane_id: &str) -> Result<Op
         .find(|agent| agent.pane_id == pane_id))
 }
 
+fn check_target(name: &str, target: &AgentTarget, delivery: &Delivery) -> Result<()> {
+    if matches!(
+        (target, delivery),
+        (AgentTarget::Remote { .. }, Delivery::IfIdle)
+    ) {
+        return Err(AgentError::error(
+            AgentErrorKind::StatusUnknown,
+            format!("--if-idle cannot read the screen of the remote agent '{name}'; nothing sent"),
+        ));
+    }
+    Ok(())
+}
+
 fn check_sendable(agent: &AgentPane, delivery: &Delivery) -> Result<()> {
     if input_guard::is_blocked(agent) {
         return Err(refused(agent, AgentErrorKind::Waiting, ON_DIALOG));
@@ -255,7 +267,7 @@ fn check_sendable(agent: &AgentPane, delivery: &Delivery) -> Result<()> {
 }
 
 fn check_idle(mux: &dyn Multiplexer, agent: &AgentPane) -> Result<()> {
-    if !dialog::supports(agent) {
+    if !mux.supports_preview() || !dialog::supports(agent) {
         let why = "cannot be checked for an open dialog";
         return Err(refused(agent, AgentErrorKind::StatusUnknown, why));
     }
@@ -269,14 +281,16 @@ fn check_idle(mux: &dyn Multiplexer, agent: &AgentPane) -> Result<()> {
         }
         Some(AgentStatus::Waiting | AgentStatus::Done) => {}
     }
-    input_guard::check_free(mux, agent).map_err(|blocked| {
-        let why = match blocked {
-            Blocked::Dialog => ON_DIALOG,
-            Blocked::UnsentText => "has unsent text in its input box",
-            Blocked::UnreadableBox => "has no readable input box",
-        };
-        refused(agent, AgentErrorKind::Waiting, why)
-    })
+    input_guard::check_free(mux, agent)
+        .map_err(|blocked| refused(agent, AgentErrorKind::Waiting, blocked_reason(blocked)))
+}
+
+fn blocked_reason(blocked: Blocked) -> &'static str {
+    match blocked {
+        Blocked::Dialog => ON_DIALOG,
+        Blocked::UnsentText => "has unsent text in its input box",
+        Blocked::UnreadableBox => "has no readable input box",
+    }
 }
 
 fn refused(agent: &AgentPane, kind: AgentErrorKind, why: &str) -> anyhow::Error {
@@ -488,6 +502,51 @@ mod tests {
     const DIM_BOX: &str =
         "reply\n────────\n❯ \x1b[7mT\x1b[0;2mry \"fix the tests\"\x1b[0m\n────────";
     const UNSENT_BOX: &str = "reply\n────────\n❯ Merge the\n────────";
+
+    fn done_agent() -> AgentPane {
+        serde_json::from_value(serde_json::json!({
+            "session": "s", "window_name": "w", "pane_id": "%1", "path": "/repo",
+            "agent_kind": "claude", "status": "done",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn if_idle_refuses_a_multiplexer_that_cannot_show_the_agents_pane() {
+        let mux = TestMux {
+            no_preview: true,
+            ..Default::default()
+        };
+        *mux.screen.lock().unwrap() = Some(EMPTY_BOX.to_string());
+        let cfg = config::Config::default();
+
+        let refused =
+            type_prompt(&cfg, &mux, &done_agent(), "news", &Delivery::IfIdle).unwrap_err();
+
+        assert_eq!(
+            crate::agent_error::kind_of(&refused),
+            Some(AgentErrorKind::StatusUnknown)
+        );
+        assert!(mux.sent_keys.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn if_idle_refuses_a_remote_agent() {
+        let remote = AgentTarget::Remote {
+            record: crate::remote::agents::tests::record(),
+            pane: None,
+        };
+        let local = AgentTarget::Local(done_agent());
+
+        let refused = check_target("api", &remote, &Delivery::IfIdle).unwrap_err();
+
+        assert_eq!(
+            crate::agent_error::kind_of(&refused),
+            Some(AgentErrorKind::StatusUnknown)
+        );
+        check_target("api", &remote, &Delivery::Now).unwrap();
+        check_target("api", &local, &Delivery::IfIdle).unwrap();
+    }
 
     fn send_if_idle(
         harness: &str,

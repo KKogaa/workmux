@@ -636,9 +636,9 @@ enum Commands {
 
         /// Send only when the agent is idle and its input box is empty. Nothing
         /// is sent while it works or is at a usage limit (agent_busy), shows a
-        /// dialog or holds unsent text (agent_waiting), or when its screen
-        /// can't be read, as with agents other than Claude Code and agy
-        /// (agent_status_unknown). Local agents only
+        /// dialog, holds unsent text or has no readable input box
+        /// (agent_waiting), or has no status or isn't Claude Code or agy
+        /// (agent_status_unknown). Local agents in tmux only
         #[arg(long, conflicts_with_all = ["wait", "skill"])]
         if_idle: bool,
     },

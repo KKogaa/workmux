@@ -891,6 +891,7 @@ pub(crate) mod tests {
         pub(crate) sent_keys: Mutex<Vec<String>>,
         pub(crate) fail_send_keys: AtomicBool,
         pub(crate) screen: Mutex<Option<String>>,
+        pub(crate) no_preview: bool,
         pub(crate) agent_names: Mutex<HashMap<String, String>>,
         pub(crate) orchestrator_meta: Mutex<HashMap<String, crate::state::OrchestratorStateMeta>>,
     }
@@ -1149,6 +1150,10 @@ pub(crate) mod tests {
 
         fn respawn_pane(&self, pane_id: &str, _cwd: &Path, _cmd: Option<&str>) -> Result<String> {
             Ok(pane_id.to_string())
+        }
+
+        fn supports_preview(&self) -> bool {
+            !self.no_preview
         }
 
         fn capture_pane(&self, _pane_id: &str, _lines: u16) -> Option<String> {

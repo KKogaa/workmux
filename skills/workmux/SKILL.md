@@ -229,7 +229,9 @@ worktree. Orchestrators are named `project:window`.
 `send --if-idle` types only into a local Claude Code or agy agent that finished
 its turn or asked a plain-text question, and whose input box is empty. Otherwise
 it sends nothing and fails with `agent_busy`, `agent_waiting` or
-`agent_status_unknown`. It can't be combined with `--wait` or `--skill`.
+`agent_status_unknown`. It needs tmux: other multiplexers can't show the target's
+input box, so it always refuses there. It can't be combined with `--wait` or
+`--skill`.
 
 Use `--skill <name>` rather than typing a skill command: agents invoke skills
 differently (`/merge` in Claude Code, `/skill:merge` in Pi, `$merge` in Codex),
