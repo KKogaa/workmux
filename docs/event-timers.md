@@ -31,6 +31,7 @@ These timers stay by design even when the broker is healthy:
 | Dashboard reconnect sleep slice | `src/command/dashboard/events.rs` | `50ms` (only while disconnected) | Keeps shutdown responsive during reconnect backoff. |
 | Dashboard usage probe wait | `src/command/dashboard/app/usage.rs` | `10ms` | Bounded subprocess exit wait inside a one-shot CLI usage probe. |
 | Foreman handover check | `src/command/foreman.rs` (`wait_for_loop`) | Bounded (`timeout / HANDOVER_POLLS`) | One-shot stop/handover check, not a serve loop. |
+| `send` same-second wait | `src/command/send.rs` (`sleep_to_next_second`) | Until the next second, at most 3 times | Statuses are timed in whole seconds, so `send` types only once the agent's last change is in an earlier second. `send --if-idle` checks the agent after this wait, right before typing. |
 | Remote `wait` polling | `src/command/wait.rs` | `2s` | Remote SSH nodes do not expose a local event broker socket. |
 | Web detail pane output | `src/web/assets/app.js` (`DETAIL_MS`) | `1.5s` | Terminal output capture has no push event source; status/lifecycle events still trigger immediate detail refreshes. |
 | Web safety-net reconcile | `src/web/assets/app.js` (`RECONCILE_MS`) | `30s` | Slow reconciliation while SSE is connected (also used while the tab is hidden). |

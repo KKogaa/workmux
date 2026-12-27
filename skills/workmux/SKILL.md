@@ -213,6 +213,7 @@ workmux send %42 "fix the tests"        # by pane ID (an agent whose `name` is n
 workmux send --wait agent-a "fix it"    # confirm delivery, wait for done/waiting
 workmux send --wait --until working agent-a "fix it"  # delivery confirmation only
 workmux send --wait --timeout 600 agent-a -f task.md  # give up after 10 min
+workmux send --if-idle agent-a "news"   # only if idle with an empty input box
 
 # Run shell commands in an agent's worktree
 workmux run agent-a -- pytest tests/    # wait and stream output
@@ -224,6 +225,13 @@ worktree handle shared by several agents; target one of those by the full name
 that `workmux status` shows, or by its pane ID. A worktree's first worker is
 named `project:handle`, so that target reaches it even when others share the
 worktree. Orchestrators are named `project:window`.
+
+`send --if-idle` types only into a local Claude Code or agy agent that finished
+its turn or asked a plain-text question, and whose input box is empty. Otherwise
+it sends nothing and fails with `agent_busy`, `agent_waiting` or
+`agent_status_unknown`. It needs tmux: other multiplexers can't show the target's
+input box, so it always refuses there. It can't be combined with `--wait` or
+`--skill`.
 
 Use `--skill <name>` rather than typing a skill command: agents invoke skills
 differently (`/merge` in Claude Code, `/skill:merge` in Pi, `$merge` in Codex),
@@ -239,14 +247,15 @@ Failures print a stable error name and exit with its code:
 
 | Error                  | Exit | Meaning                                                |
 | ---------------------- | ---- | ------------------------------------------------------ |
-| `agent_waiting`        | 3    | Agent is waiting on a dialog; nothing sent             |
+| `agent_waiting`        | 3    | Agent is waiting on a dialog, or `--if-idle` found unsent text or no readable input box; nothing sent |
 | `ambiguous_target`     | 4    | Target matches several agents; names, pane IDs listed  |
 | `agent_not_found`      | 5    | No live agent for the target                           |
 | `send_stalled`         | 6    | `--wait`: idle agent showed no activity within 5s      |
 | `agent_gone`           | 7    | `--wait`: agent exited before its turn settled         |
-| `agent_status_unknown` | 8    | `--wait` on an agent with no reported status; not sent |
+| `agent_status_unknown` | 8    | `--wait` or `--if-idle` on an agent with no reported status, or `--if-idle` on one whose screen can't be checked; nothing sent |
 | `skill_unsupported`    | 9    | `--skill`: agent's skill syntax unknown; nothing sent  |
 | `send_unsubmitted`     | 10   | Prompt still in the input box; capture before resend   |
+| `agent_busy`           | 11   | `--if-idle`: agent is working or at a usage limit; nothing sent |
 | `timeout`              | 124  | `--wait --timeout` expired                             |
 
 A `workmux wait` for `done` exits 4 and prints the question when an agent ended

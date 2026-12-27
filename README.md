@@ -2826,18 +2826,24 @@ on_turn_end:
   command: "~/.aiglobal/bin/fleet-worker finish --hook"
   timeout: 10m   # default
   enabled: true  # default once a command is set; false turns it off
+  orchestrators: true  # also run for orchestrator panes (default: false)
 ```
 
 - **Global config only:** project `.workmux.yaml` files cannot set or override
   `on_turn_end`.
 - **Live gate:** the status hook spawns `workmux turn-end run --pane <id>`
   detached (`setsid`, working directory `/`, `TMPDIR` removed) without blocking
-  the hook. The child skips orchestrator panes and delegated turns, checks
+  the hook. The child skips delegated turns, checks
   `codemaxxing::enabled_for_pane` at that moment (not the worker's prompt), and
   claims `(pane_key, status_ts)` under a file lock in
   `<state>/turn-end/` so each turn runs at most once.
+- **Orchestrators:** their turns are skipped unless `orchestrators: true`. With
+  it, the command also runs when an orchestrator's turn ends, whether or not
+  codemaxxing is on.
 - **Environment passed to the command:** `WORKMUX_PANE_ID`, `WORKMUX_WORKTREE`,
-  `WORKMUX_STATUS` (`done`, `waiting` or `check`), and `WORKMUX_TURN`.
+  `WORKMUX_STATUS` (`done`, `waiting` or `check`), and `WORKMUX_TURN`. For an
+  orchestrator, `WORKMUX_ORCHESTRATOR` holds its id; a worker's command never
+  has it.
 - **Failover interaction:** while `on_turn_end` is active, workmux failover
   does not start for worker panes (orchestrator panes keep their existing
   failover behavior).
@@ -2849,7 +2855,7 @@ Check the active setting (machine-readable output is used by health checks):
 
 ```bash
 workmux turn-end status
-workmux turn-end status --json   # {"command":"...","enabled":true}
+workmux turn-end status --json   # {"command":"...","enabled":true,"orchestrators":false}
 ```
 
 Turn it off by setting `enabled: false` (or removing `on_turn_end` / `command`)
