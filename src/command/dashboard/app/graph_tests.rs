@@ -1439,7 +1439,8 @@ fn a_waiting_agent_shows_its_question_and_no_key_answers_it() {
         line(&lines, text);
     }
     let lines = draw(&mut app, 80, 24);
-    line(&lines, "1 Yes   2 Yes, and always allow");
+    line(&lines, "2 Yes, and always allow");
+    line(&lines, "4 No");
     line(&lines, "touch probe-file.txt");
     assert!(!lines.join("\n").contains("Bash command"));
 
@@ -1487,12 +1488,42 @@ fn without_a_readable_dialog_the_details_show_the_waiting_reason() {
 }
 
 #[test]
+fn every_option_of_a_dialog_shows_in_the_sheet_and_the_panel() {
+    for (width, height) in [(80, 24), (160, 45)] {
+        let (mut app, _mux) = asking();
+        let lines = draw(&mut app, width, height).join("\n");
+        assert!(lines.contains("4 No"), "{width}x{height}:\n{lines}");
+    }
+}
+
+#[test]
+fn a_long_dialog_leaves_room_for_its_options_in_the_panel() {
+    let (mut app, mux) = asking();
+    let more: String = (0..60).map(|n| format!("   echo step-{n}\n")).collect();
+    let long = CLAUDE_DIALOG.replace("touch probe-file.txt\n", &format!("first\n{more}"));
+    *mux.screen.lock().unwrap() = Some(long);
+    app.graph.dialog = None;
+    app.read_graph_dialog();
+
+    let lines = draw(&mut app, 160, 30).join("\n");
+
+    assert!(lines.contains('…'), "{lines}");
+    assert!(lines.contains("4 No"), "{lines}");
+    assert!(
+        lines.contains("Enter opens the agent to answer."),
+        "{lines}"
+    );
+}
+
+#[test]
 fn a_short_sheet_drops_the_last_details() {
-    let (mut app, _mux) = asking();
+    let mut app = graph_app();
+    app.graph.selected = Some(pane_id("%2"));
+    press(&mut app, KeyCode::Char(' '));
     let tall = draw(&mut app, 80, 24).join("\n");
     assert!(tall.contains("Spawned by   webapp-orch"));
     let short = draw(&mut app, 80, 12).join("\n");
-    assert!(short.contains("Do you want to proceed?"));
+    assert!(short.contains("Permission: run the migration"));
     assert!(!short.contains("Spawned by"));
 }
 

@@ -383,9 +383,13 @@ fn life(app: &App, root: &Root, child: usize, now: u64) -> Option<Field> {
     }))
 }
 
-/// The command of a dialog. The lines above it name the tool.
-fn command_line(detail: &[String]) -> Option<&String> {
-    detail.iter().rev().find(|line| !line.trim().is_empty())
+/// What one line can say of a dialog: the file of a file tool, or else the command,
+/// which comes after the lines that name the tool.
+fn command_line(detail: &[String]) -> Option<String> {
+    match detail {
+        [tool, file, ..] if tool.ends_with(" file") => Some(format!("{tool} · {file}")),
+        _ => detail.last().cloned(),
+    }
 }
 
 struct Paint<'a> {
@@ -430,6 +434,51 @@ impl Paint<'_> {
             Span::styled(choice.key.clone(), self.bold(self.app.palette.accent)),
             Span::styled(format!(" {}", choice.label), self.text()),
         ]
+    }
+
+    /// Each option in full, its label wrapped beside its key.
+    fn listed(&self, choice: &Choice) -> Vec<Line<'static>> {
+        let indent = choice.key.width() + 1;
+        let room = self.width.saturating_sub(indent).max(1);
+        let [key, _] = self.option(choice);
+        textwrap::wrap(&choice.label, room)
+            .into_iter()
+            .enumerate()
+            .map(|(row, part)| {
+                let first = if row == 0 {
+                    key.clone()
+                } else {
+                    Span::raw(" ".repeat(choice.key.width()))
+                };
+                Line::from(vec![first, Span::styled(format!(" {part}"), self.text())])
+            })
+            .collect()
+    }
+
+    /// The options on one line when they fit, or else one cut line each.
+    fn brief(&self, options: &[Choice]) -> Vec<Line<'static>> {
+        let spans = options.iter().enumerate().flat_map(|(index, choice)| {
+            let gap = if index > 0 { "   " } else { "" };
+            std::iter::once(Span::raw(gap)).chain(self.option(choice))
+        });
+        let joined = Line::from(spans.collect::<Vec<_>>());
+        if joined.width() <= self.width {
+            return (!options.is_empty())
+                .then_some(joined)
+                .into_iter()
+                .collect();
+        }
+        options
+            .iter()
+            .map(|choice| {
+                let room = self.width.saturating_sub(choice.key.width() + 1);
+                let short = Choice {
+                    key: choice.key.clone(),
+                    label: cut(&choice.label, room),
+                };
+                Line::from(self.option(&short).to_vec())
+            })
+            .collect()
     }
 
     fn hint(&self) -> Line<'static> {
@@ -545,15 +594,22 @@ impl Paint<'_> {
                     lines.push(Line::default());
                     let bold = self.text().add_modifier(Modifier::BOLD);
                     lines.extend(self.wrapped(question, bold));
-                    lines.extend(detail.iter().flat_map(|line| self.wrapped(line, info)));
-                    lines.extend(
-                        options
-                            .iter()
-                            .map(|choice| Line::from(self.option(choice).to_vec())),
-                    );
-                    if *is_waiting {
-                        lines.push(self.hint());
+                    let answers: Vec<_> = options
+                        .iter()
+                        .flat_map(|choice| self.listed(choice))
+                        .chain(is_waiting.then(|| self.hint()))
+                        .collect();
+                    let room = height.saturating_sub(lines.len() + answers.len());
+                    let mut shown: Vec<_> = detail
+                        .iter()
+                        .flat_map(|line| self.wrapped(line, info))
+                        .collect();
+                    if shown.len() > room {
+                        shown.truncate(room.saturating_sub(1));
+                        shown.extend((room > 0).then(|| Line::styled("…", self.dimmed())));
                     }
+                    lines.extend(shown);
+                    lines.extend(answers);
                 }
                 Field::Pr(value) => lines.push(label("Pull request", value)),
                 Field::Branch(value) => lines.push(label("Branch", value)),
@@ -581,7 +637,7 @@ impl Paint<'_> {
         lines
     }
 
-    fn sheet(&self, fields: &[Field]) -> Vec<Line<'static>> {
+    fn sheet(&self, fields: &[Field], height: usize) -> Vec<Line<'static>> {
         let label = |name, value: &str| self.row(name, value, SHEET_LABEL);
         let info = Style::default().fg(self.app.palette.info);
         let find = |pick: fn(&Field) -> Option<&String>| fields.iter().find_map(pick);
@@ -625,16 +681,13 @@ impl Paint<'_> {
             } => {
                 let bold = self.text().add_modifier(Modifier::BOLD);
                 lines.push(Line::styled(cut(question, self.width), bold));
-                lines.extend(
-                    command_line(detail).map(|line| Line::styled(cut(line, self.width), info)),
-                );
-                if !options.is_empty() {
-                    let spans = options.iter().enumerate().flat_map(|(index, choice)| {
-                        let gap = if index > 0 { "   " } else { "" };
-                        std::iter::once(Span::raw(gap)).chain(self.option(choice))
-                    });
-                    lines.push(Line::from(spans.collect::<Vec<_>>()));
+                let answers = self.brief(options);
+                if lines.len() + answers.len() < height {
+                    lines.extend(
+                        command_line(detail).map(|line| Line::styled(cut(&line, self.width), info)),
+                    );
                 }
+                lines.extend(answers);
                 if *is_waiting {
                     lines.push(self.hint());
                 }
@@ -713,7 +766,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, is_sheet: bool) {
     };
     let fields = fields(app, row);
     let lines = match is_sheet {
-        true => paint.sheet(&fields),
+        true => paint.sheet(&fields, inner.height.into()),
         false => paint.panel(&fields, inner.height.into()),
     };
     f.render_widget(block, area);
