@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use wait_timeout::ChildExt;
 
-const PR_TTL: Duration = Duration::from_secs(60);
+// lint-allow(hardcoded-limit): existing PR cache TTL widened for web graph reuse
+pub(super) const PR_TTL: Duration = Duration::from_secs(60);
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 const LINKED_PRS_QUERY: &str = "\

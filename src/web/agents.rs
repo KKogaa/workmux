@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::chat::{self as web_chat, ChatStarted, ChatStatus};
 use super::conversation::{self, MessagesResponse};
+use super::graph::{GraphResponse, GraphSource};
 use super::nesting::issue_of_branch;
 use super::reflow::join_wrapped;
 use crate::agent_display::{extract_project_name, extract_worktree_name, sanitize_pane_title};
@@ -189,6 +190,10 @@ pub trait AgentSource: Send + Sync {
     fn start_chat(&self, _new: bool) -> Result<ChatStarted> {
         anyhow::bail!("this panel cannot start a chat")
     }
+
+    fn graph(&self) -> Result<GraphResponse> {
+        anyhow::bail!("this panel cannot read the graph")
+    }
 }
 
 pub struct LiveAgents {
@@ -196,6 +201,7 @@ pub struct LiveAgents {
     state_dir: PathBuf,
     main_roots: Mutex<HashMap<PathBuf, PathBuf>>,
     chat_typing: Mutex<()>,
+    graph: GraphSource,
 }
 
 impl LiveAgents {
@@ -205,6 +211,7 @@ impl LiveAgents {
             state_dir,
             main_roots: Mutex::default(),
             chat_typing: Mutex::default(),
+            graph: GraphSource::default(),
         }
     }
 
@@ -289,6 +296,15 @@ impl AgentSource for LiveAgents {
             generated_at: now,
             agents: cards(&agents, &self.config, now),
         })
+    }
+
+    fn graph(&self) -> Result<GraphResponse> {
+        let mux = create_backend(detect_backend_strict()?);
+        let agents = self.load(mux.as_ref())?;
+        let now = now_secs();
+        let list = cards(&agents, &self.config, now);
+        self.graph
+            .read(mux.as_ref(), agents, &list, &self.config, now)
     }
 
     fn output(&self, pane_id: &str, lines: u16) -> Result<Option<AgentOutputResponse>> {

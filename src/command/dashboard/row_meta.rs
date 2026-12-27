@@ -331,6 +331,38 @@ fn load_reason(error: &anyhow::Error) -> String {
         .unwrap_or_else(|| error.root_cause().to_string())
 }
 
+pub fn describe(
+    mux: &dyn crate::multiplexer::Multiplexer,
+    agent: &AgentPane,
+    is_orchestrator: bool,
+    orch_meta: Option<&OrchestratorStateMeta>,
+    runs_index: Option<&RunsIndex>,
+    repo_path: Option<&Path>,
+) -> RunRoleModel {
+    let explicit_role = mux.pane_role(&agent.pane_id);
+    let explicit_model = mux.pane_model(&agent.pane_id);
+    let run_meta = runs_index.and_then(|idx| {
+        idx.lookup(
+            &agent.path,
+            if is_orchestrator { repo_path } else { None },
+            &agent.window_name,
+            is_orchestrator,
+        )
+    });
+    let inputs = RoleModelInputs {
+        is_orchestrator,
+        explicit_role: explicit_role.as_deref(),
+        explicit_model: explicit_model.as_deref(),
+        orchestrator_meta: if is_orchestrator { orch_meta } else { None },
+        run_meta,
+        label: agent.label.as_deref(),
+        agent_command: None,
+    };
+    let effort = resolve_effort(&inputs);
+    let (role, model) = resolve_role_model(inputs);
+    (role, model, effort)
+}
+
 pub struct RoleModelInputs<'a> {
     pub is_orchestrator: bool,
     pub explicit_role: Option<&'a str>,

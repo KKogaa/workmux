@@ -7,6 +7,7 @@ mod daemon;
 mod foreman;
 mod foreman_quota;
 mod foreman_words;
+mod graph;
 mod http;
 mod nesting;
 mod pr;

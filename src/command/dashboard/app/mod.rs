@@ -689,7 +689,7 @@ impl App {
     }
 
     fn refresh_row_meta(&mut self) {
-        use super::row_meta::{AgentRowMeta, ForemanIndex, RoleModelInputs, is_foreman_window};
+        use super::row_meta::{AgentRowMeta, ForemanIndex, is_foreman_window};
 
         let orch_base = self.config.orchestrator.window_name();
         let foreman_index = crate::xdg::state_dir()
@@ -757,22 +757,15 @@ impl App {
             if let Some(id) = orch_window.and_then(|w| w.id.as_deref()) {
                 parent_origins.insert(id.to_string(), origin.clone());
             }
-            let explicit_role = self.mux.pane_role(&agent.pane_id);
-            let explicit_model = self.mux.pane_model(&agent.pane_id);
             let repo_path = self.main_roots.get(&agent.path).map(|p| p.as_path());
-            let run_meta = runs_index
-                .and_then(|idx| idx.lookup(&agent.path, repo_path, &agent.window_name, true));
-            let inputs = RoleModelInputs {
-                is_orchestrator: true,
-                explicit_role: explicit_role.as_deref(),
-                explicit_model: explicit_model.as_deref(),
-                orchestrator_meta: orch_meta.as_ref(),
-                run_meta,
-                label: agent.label.as_deref(),
-                agent_command: None,
-            };
-            let effort = super::row_meta::resolve_effort(&inputs);
-            let (role, model) = super::row_meta::resolve_role_model(inputs);
+            let (role, model, effort) = super::row_meta::describe(
+                self.mux.as_ref(),
+                agent,
+                true,
+                orch_meta.as_ref(),
+                runs_index,
+                repo_path,
+            );
             next_meta.insert(
                 agent.pane_id.clone(),
                 AgentRowMeta {
@@ -790,21 +783,8 @@ impl App {
                 continue;
             }
             let origin = foreman_index.resolve_worker(agent, &parent_origins, orch_base);
-            let explicit_role = self.mux.pane_role(&agent.pane_id);
-            let explicit_model = self.mux.pane_model(&agent.pane_id);
-            let handle = agent.window_name.as_str();
-            let run_meta = runs_index.and_then(|idx| idx.lookup(&agent.path, None, handle, false));
-            let inputs = RoleModelInputs {
-                is_orchestrator: false,
-                explicit_role: explicit_role.as_deref(),
-                explicit_model: explicit_model.as_deref(),
-                orchestrator_meta: None,
-                run_meta,
-                label: agent.label.as_deref(),
-                agent_command: None,
-            };
-            let effort = super::row_meta::resolve_effort(&inputs);
-            let (role, model) = super::row_meta::resolve_role_model(inputs);
+            let (role, model, effort) =
+                super::row_meta::describe(self.mux.as_ref(), agent, false, None, runs_index, None);
             next_meta.insert(
                 agent.pane_id.clone(),
                 AgentRowMeta {
