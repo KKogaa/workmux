@@ -88,6 +88,7 @@ pub enum Action {
     AppendChar(char),
 
     ToggleWebPanel,
+    OpenWebGraph,
 
     OpenForeman,
     OpenForemanRepo(usize),
@@ -153,6 +154,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
         Action::ToggleWebPanel => {
             app.open_web_panel();
+            false
+        }
+        Action::OpenWebGraph => {
+            app.open_web_graph();
             false
         }
         Action::OpenForeman => {
@@ -928,6 +933,7 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 "f",
                 Action::Graph(GraphCommand::ToggleFinished),
             ),
+            ("Open graph in the browser", "o", Action::OpenWebGraph),
             ("Fold all", "H", Action::Graph(GraphCommand::FoldAll)),
             ("Unfold all", "L", Action::Graph(GraphCommand::UnfoldAll)),
             ("Cycle theme", "T", Action::CycleColorScheme),

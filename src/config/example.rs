@@ -322,6 +322,7 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   command: "~/.aiglobal/bin/fleet-worker finish --hook"
 #   timeout: 10m             # default
 #   enabled: true            # default once a command is set; false turns it off
+#   orchestrators: true      # also run for orchestrator panes (default: false)
 
 # Shared settings for approval and usage-limit message matching.
 # turn_end:

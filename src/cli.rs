@@ -593,7 +593,7 @@ enum Commands {
     /// Failures print a stable error name and exit with its code:
     /// agent_waiting (3), ambiguous_target (4), agent_not_found (5),
     /// send_stalled (6), agent_gone (7), agent_status_unknown (8),
-    /// skill_unsupported (9), timeout (124).
+    /// skill_unsupported (9), agent_busy (11), timeout (124).
     Send {
         /// Worktree name (supports cross-project with project:handle
         /// syntax), or an agent's name or pane ID
@@ -633,6 +633,14 @@ enum Commands {
         /// Give up --wait after this many seconds (exit 124)
         #[arg(long, requires = "wait")]
         timeout: Option<u64>,
+
+        /// Send only when the agent is idle and its input box is empty. Nothing
+        /// is sent while it works or is at a usage limit (agent_busy), shows a
+        /// dialog, holds unsent text or has no readable input box
+        /// (agent_waiting), or has no status or isn't Claude Code or agy
+        /// (agent_status_unknown). Local agents in tmux only
+        #[arg(long, conflicts_with_all = ["wait", "skill"])]
+        if_idle: bool,
     },
 
     /// Open a shell in a remote workspace, in this terminal
@@ -1534,9 +1542,10 @@ pub fn run() -> Result<()> {
             wait,
             until,
             timeout,
+            if_idle,
         } => {
-            let wait = if wait {
-                Some(command::send::WaitFor {
+            let delivery = if wait {
+                command::send::Delivery::Wait(command::send::WaitFor {
                     until: if until.is_empty() {
                         vec![AgentStatus::Done, AgentStatus::Waiting, AgentStatus::Check]
                     } else {
@@ -1547,8 +1556,10 @@ pub fn run() -> Result<()> {
                     },
                     timeout: timeout.map(std::time::Duration::from_secs),
                 })
+            } else if if_idle {
+                command::send::Delivery::IfIdle
             } else {
-                None
+                command::send::Delivery::Now
             };
             let content = match &skill {
                 Some(skill) => command::send::Content::Skill {
@@ -1560,7 +1571,7 @@ pub fn run() -> Result<()> {
                     file: file.as_deref(),
                 },
             };
-            command::send::run(&name, content, wait)
+            command::send::run(&name, content, delivery)
         }
         Commands::Shell { name, host } => command::shell::run(name.as_deref(), host),
         Commands::Capture { name, lines } => command::capture::run(&name, lines),
@@ -1910,6 +1921,22 @@ mod tests {
             Some((None, true))
         );
         assert_eq!(action(&["workmux", "orchestrator", "--new", "kill"]), None);
+    }
+
+    #[test]
+    fn send_if_idle_does_not_combine_with_wait_or_skill() {
+        let if_idle = |flags: &[&str]| {
+            let args = ["workmux", "send", "api", "news"].iter().chain(flags);
+            match Cli::try_parse_from(args).map(|cli| cli.command) {
+                Ok(Commands::Send { if_idle, .. }) => Some(if_idle),
+                _ => None,
+            }
+        };
+
+        assert_eq!(if_idle(&[]), Some(false));
+        assert_eq!(if_idle(&["--if-idle"]), Some(true));
+        assert_eq!(if_idle(&["--if-idle", "--wait"]), None);
+        assert_eq!(if_idle(&["--if-idle", "--skill", "review"]), None);
     }
 
     #[test]

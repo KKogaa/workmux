@@ -890,6 +890,8 @@ pub(crate) mod tests {
         pub(crate) killed_panes: Mutex<Vec<String>>,
         pub(crate) sent_keys: Mutex<Vec<String>>,
         pub(crate) fail_send_keys: AtomicBool,
+        pub(crate) screen: Mutex<Option<String>>,
+        pub(crate) no_preview: bool,
         pub(crate) agent_names: Mutex<HashMap<String, String>>,
         pub(crate) orchestrator_meta: Mutex<HashMap<String, crate::state::OrchestratorStateMeta>>,
     }
@@ -1150,8 +1152,12 @@ pub(crate) mod tests {
             Ok(pane_id.to_string())
         }
 
+        fn supports_preview(&self) -> bool {
+            !self.no_preview
+        }
+
         fn capture_pane(&self, _pane_id: &str, _lines: u16) -> Option<String> {
-            None
+            self.screen.lock().unwrap().clone()
         }
 
         fn send_text_fragment(&self, _pane_id: &str, _text: &str) -> Result<()> {

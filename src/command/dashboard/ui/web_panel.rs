@@ -42,7 +42,9 @@ fn lines(modal: &WebPanelModal, palette: &ThemePalette, area: Rect) -> Vec<Line<
     let dimmed = Style::default().fg(palette.dimmed);
     let close: &[(&str, &str)] = &[("Esc", " close")];
     let (mut lines, keys) = match modal {
-        WebPanelModal::Starting => (vec![Line::styled("Starting the server...", text)], close),
+        WebPanelModal::Starting { .. } => {
+            (vec![Line::styled("Starting the server...", text)], close)
+        }
         WebPanelModal::Stopping => (vec![Line::styled("Stopping the server...", text)], close),
         WebPanelModal::Error(error) => (
             error

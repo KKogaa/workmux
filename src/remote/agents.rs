@@ -555,14 +555,14 @@ fn no_execution(record: &WorkspaceRecord) -> anyhow::Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::multiplexer::AgentStatus;
     use crate::remote::cache::ExecutionRecord;
     use crate::remote::node::observe::{ObservedPane, ObservedWorkspace};
     use std::path::PathBuf;
 
-    fn record() -> WorkspaceRecord {
+    pub(crate) fn record() -> WorkspaceRecord {
         let mut record = WorkspaceRecord::new(
             "w1".into(),
             "box",

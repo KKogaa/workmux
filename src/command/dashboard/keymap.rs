@@ -211,6 +211,7 @@ fn graph_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('L') => graph(GraphCommand::UnfoldAll),
         KeyCode::Enter => graph(GraphCommand::Open),
         KeyCode::Char('v') => graph(GraphCommand::ToggleTree),
+        KeyCode::Char('o') => Some(Action::OpenWebGraph),
         KeyCode::Char('f') => graph(GraphCommand::ToggleFinished),
         KeyCode::Char('r') => graph(GraphCommand::Retry),
         KeyCode::Char('/') => Some(Action::EnterFilterMode),
@@ -442,10 +443,10 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("Ctrl+d/u", "Page down/up"),
             ("Home/End", "First/last row"),
             ("Tab", "Switch view"),
-            ("h/l", "Fold/unfold"),
-            ("H/L", "Fold/unfold all"),
+            ("h/l H/L", "Fold/unfold, all"),
             ("Enter", "Open in agents"),
             ("v", "Show this tree only"),
+            ("o", "Open graph in the browser"),
             ("f", "Show/hide ended agents"),
             ("r", "Read the run ledger again"),
             ("/", "Filter by name, role, project or task"),
@@ -566,6 +567,24 @@ mod tests {
         ] {
             assert_eq!(normal_key(key), Some(Action::ToggleWebPanel));
         }
+    }
+
+    #[test]
+    fn o_opens_the_web_graph_from_the_graph_tab_only() {
+        let key = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE);
+        assert_eq!(graph_normal_key(key), Some(Action::OpenWebGraph));
+        for normal_key in [
+            dashboard_normal_key,
+            worktree_normal_key,
+            usage_normal_key,
+            costs_normal_key,
+        ] {
+            assert_ne!(normal_key(key), Some(Action::OpenWebGraph));
+        }
+        assert!(
+            help_rows(Context::GraphNormal, InputExitKey::default())
+                .contains(&("o".to_string(), "Open graph in the browser"))
+        );
     }
 
     #[test]
