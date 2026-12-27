@@ -1,8 +1,17 @@
 use regex::Regex;
+use std::borrow::Cow;
 use std::sync::OnceLock;
 use tracing::warn;
 
 use crate::config::TurnEndConfig;
+
+const TAB_WIDTH: usize = 4;
+const INDENTED_CODE_COLS: usize = 4;
+const MIN_FENCE_LEN: usize = 3;
+// lint-allow(hardcoded-limit): CommonMark ATX headings allow 1-6 leading '#' characters
+const MAX_ATX_HASHES: usize = 6;
+// lint-allow(hardcoded-limit): CommonMark ordered list markers allow 1-9 digits
+const MAX_ORDERED_LIST_DIGITS: usize = 9;
 
 pub fn compile(patterns: &[String]) -> Vec<Regex> {
     patterns
@@ -27,10 +36,17 @@ pub fn decide_turn_end(
     if regexes.is_empty() {
         return None;
     }
-    match hook_message.filter(|message| !message.trim().is_empty()) {
-        Some(message) => find_reason(message, &regexes, config),
-        None => find_reason(&strip_input_box(&capture()?), &regexes, config),
-    }
+    let source = match hook_message.filter(|message| !message.trim().is_empty()) {
+        Some(message) => Cow::Borrowed(message),
+        None => Cow::Owned(strip_input_box(&capture()?)),
+    };
+    let markers = config.message_markers();
+    question_prose_lines(&source, &markers)
+        .into_iter()
+        .rev()
+        .take(config.scan_lines())
+        .find(|line| regexes.iter().any(|regex| regex.is_match(&line.prose)))
+        .map(|line| truncate(&line.text, config.max_reason_chars()))
 }
 
 pub fn decide_limit(
@@ -39,20 +55,25 @@ pub fn decide_limit(
     hook_message: Option<&str>,
     capture: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
-    let prose = hook_message
-        .filter(|message| !message.trim().is_empty())
-        .map(|message| {
-            let lines: Vec<String> = prose_lines(message).into_iter().map(|l| l.text).collect();
-            lines.join("\n")
-        });
-    match prose {
-        Some(prose) => find_reason(&prose, &compile(patterns), config),
-        None => decide_turn_end(patterns, config, None, capture),
+    let regexes = compile(patterns);
+    if regexes.is_empty() {
+        return None;
     }
+    let source = match hook_message.filter(|message| !message.trim().is_empty()) {
+        Some(message) => {
+            let lines: Vec<String> = fenced_prose_lines(message)
+                .into_iter()
+                .map(|l| l.text)
+                .collect();
+            Cow::Owned(lines.join("\n"))
+        }
+        None => Cow::Owned(strip_input_box(&capture()?)),
+    };
+    find_reason(&source, &regexes, config)
 }
 
 pub fn asks_human(message: &str, config: &TurnEndConfig) -> Option<String> {
-    let lines = prose_lines(message);
+    let lines = question_prose_lines(message, &config.message_markers());
     let closing = lines.last().filter(|line| ends_in_question(&line.prose));
     closing
         .or_else(|| {
@@ -70,10 +91,7 @@ struct ProseLine {
     prose: String,
 }
 
-fn prose_lines(message: &str) -> Vec<ProseLine> {
-    static INLINE_CODE: OnceLock<Regex> = OnceLock::new();
-    let inline_code = INLINE_CODE
-        .get_or_init(|| Regex::new("`[^`]*`").expect("static inline code regex is valid"));
+fn fenced_prose_lines(message: &str) -> Vec<ProseLine> {
     let mut fence: Option<&str> = None;
     let mut lines = Vec::new();
     for line in message.lines() {
@@ -83,13 +101,219 @@ fn prose_lines(message: &str) -> Vec<ProseLine> {
             (None, Some(opened)) => fence = Some(opened),
             (Some(open), Some(closed)) if open == closed => fence = None,
             (None, None) if !text.is_empty() => lines.push(ProseLine {
-                prose: inline_code.replace_all(&text, "code").into_owned(),
+                prose: replace_inline_code(&text),
                 text,
             }),
             _ => {}
         }
     }
     lines
+}
+
+#[derive(Default)]
+struct ProseScanState {
+    fence: Option<(char, usize)>,
+    list_content_col: Option<usize>,
+    paragraph_start: Option<usize>,
+    lines: Vec<ProseLine>,
+}
+
+fn question_prose_lines(message: &str, message_markers: &[String]) -> Vec<ProseLine> {
+    let mut state = ProseScanState::default();
+    for raw_line in message.lines() {
+        scan_question_line(&mut state, raw_line, message_markers);
+    }
+    state.lines
+}
+
+fn scan_question_line(state: &mut ProseScanState, raw_line: &str, message_markers: &[String]) {
+    let raw = strip_ansi(raw_line);
+    let (indent_cols, rest) = leading_indent(&raw);
+    let text = clean_line(&raw);
+    if text.is_empty() {
+        state.paragraph_start = None;
+        return;
+    }
+
+    let code_indent = INDENTED_CODE_COLS + state.list_content_col.unwrap_or(0);
+    if let Some((open_ch, open_len)) = state.fence {
+        if indent_cols < code_indent && is_closing_fence(rest, open_ch, open_len) {
+            state.fence = None;
+        }
+        return;
+    }
+
+    let content = if indent_cols == 0 {
+        strip_leading_marker(rest, message_markers)
+    } else {
+        rest
+    };
+
+    if let Some((ch, len, after)) = fence_marker(content)
+        && (ch == '~' || !after.contains('`'))
+    {
+        state.fence = Some((ch, len));
+        state.paragraph_start = None;
+        return;
+    }
+
+    let marker_width = list_marker_width(content);
+    if marker_width.is_none() && indent_cols >= code_indent {
+        state.paragraph_start = None;
+        return;
+    }
+
+    if is_atx_heading(content) || is_blockquote(content) {
+        state.paragraph_start = None;
+        if indent_cols < state.list_content_col.unwrap_or(0) {
+            state.list_content_col = None;
+        }
+        return;
+    }
+
+    if indent_cols < INDENTED_CODE_COLS
+        && let Some(start) = state.paragraph_start
+        && is_setext_underline(content)
+    {
+        state.lines.truncate(start);
+        state.paragraph_start = None;
+        return;
+    }
+
+    let line_text = strip_message_marker(text, message_markers);
+    match marker_width {
+        Some(width) => {
+            state.list_content_col = Some(indent_cols + width);
+            state.paragraph_start = None;
+        }
+        None => {
+            if indent_cols < state.list_content_col.unwrap_or(0) {
+                state.list_content_col = None;
+            }
+            if state.paragraph_start.is_none() {
+                state.paragraph_start = Some(state.lines.len());
+            }
+        }
+    }
+
+    state.lines.push(ProseLine {
+        prose: replace_inline_code(&line_text),
+        text: line_text,
+    });
+}
+
+fn leading_indent(line: &str) -> (usize, &str) {
+    let mut cols = 0;
+    let mut offset = 0;
+    for ch in line.chars() {
+        match ch {
+            ' ' => {
+                cols += 1;
+                offset += 1;
+            }
+            '\t' => {
+                cols += TAB_WIDTH - (cols % TAB_WIDTH);
+                offset += 1;
+            }
+            _ => break,
+        }
+    }
+    (cols, &line[offset..])
+}
+
+fn strip_leading_marker<'a>(s: &'a str, markers: &[String]) -> &'a str {
+    markers
+        .iter()
+        .find_map(|marker| s.strip_prefix(marker))
+        .map_or(s, str::trim_start)
+}
+
+fn fence_marker(s: &str) -> Option<(char, usize, &str)> {
+    let ch = s.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let len = s.bytes().take_while(|&b| b == ch as u8).count();
+    (len >= MIN_FENCE_LEN).then(|| (ch, len, &s[len..]))
+}
+
+fn is_closing_fence(s: &str, open_ch: char, open_len: usize) -> bool {
+    let len = s.bytes().take_while(|&b| b == open_ch as u8).count();
+    len >= open_len && s[len..].trim().is_empty()
+}
+
+fn is_atx_heading(s: &str) -> bool {
+    let hashes = s.bytes().take_while(|&b| b == b'#').count();
+    if !(1..=MAX_ATX_HASHES).contains(&hashes) {
+        return false;
+    }
+    matches!(s.as_bytes().get(hashes), None | Some(b' ' | b'\t'))
+}
+
+fn is_setext_underline(s: &str) -> bool {
+    let trimmed = s.trim_end();
+    !trimmed.is_empty()
+        && (trimmed.bytes().all(|b| b == b'=') || trimmed.bytes().all(|b| b == b'-'))
+}
+
+fn is_blockquote(s: &str) -> bool {
+    s.starts_with('>')
+}
+
+fn list_marker_width(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if matches!(bytes.first(), Some(b'-' | b'*' | b'+'))
+        && matches!(bytes.get(1), Some(b' ' | b'\t'))
+    {
+        return Some(2);
+    }
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    if (1..=MAX_ORDERED_LIST_DIGITS).contains(&digits)
+        && matches!(bytes.get(digits), Some(b'.' | b')'))
+        && matches!(bytes.get(digits + 1), Some(b' ' | b'\t'))
+    {
+        return Some(digits + 2);
+    }
+    None
+}
+
+fn replace_inline_code(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    // lint-allow(unbounded-loop): advances pos monotonically by at least one byte per iteration
+    while let Some(rel) = text[pos..].find('`') {
+        let start = pos + rel;
+        out.push_str(&text[pos..start]);
+        let tick_len = bytes[start..].iter().take_while(|&&b| b == b'`').count();
+        let after_open = start + tick_len;
+        match find_closing_ticks(bytes, after_open, tick_len) {
+            Some(end) => {
+                out.push_str("code");
+                pos = end;
+            }
+            None => {
+                out.push_str(&text[start..after_open]);
+                pos = after_open;
+            }
+        }
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+fn find_closing_ticks(bytes: &[u8], from: usize, target_len: usize) -> Option<usize> {
+    let mut idx = from;
+    // lint-allow(unbounded-loop): advances idx strictly forward by at least one byte per iteration
+    while idx < bytes.len() {
+        if bytes[idx] != b'`' {
+            idx += 1;
+            continue;
+        }
+        let run = bytes[idx..].iter().take_while(|&&b| b == b'`').count();
+        if run == target_len {
+            return Some(idx + run);
+        }
+        idx += run;
+    }
+    None
 }
 
 fn ends_in_question(line: &str) -> bool {
@@ -495,5 +719,94 @@ mod tests {
             .as_deref(),
             Some("limit r…")
         );
+    }
+
+    #[test]
+    fn pr_227_report_with_question_mark_pattern_stays_done() {
+        let patterns = vec![r"\?\s*$".to_string()];
+        let report = "\
+Final report:
+
+# Review of PR #227: spec for the Graph tab
+
+## Verdict
+
+**Ready to merge** at `15eea3c4`.
+
+## Does it do what it says?
+
+Yes. It specifies Flow and leaves the terminal Graph as it is.
+
+## Assumptions
+
+- I treated the mock as the approved look.
+
+I posted nothing to GitHub, changed no files and left the board as it was.";
+
+        assert_eq!(decide(&patterns, Some(report), || None), None);
+        assert_eq!(asked(report), None);
+    }
+
+    #[test]
+    fn markdown_non_prose_is_never_a_question_in_either_path() {
+        let patterns = vec![r"\?\s*$".to_string(), r"\(y/n\)".to_string()];
+        let cases = [
+            "## Does it do what it says?\nYes.",
+            "# May I push?\nDone.",
+            "Does it do what it says?\n-----------------------\nYes.",
+            "Should I proceed?\n===\nNo.",
+            "> Would you like to continue?\nDone.",
+            "Quote:\n> ⏸ Approval needed: ship it?\nDone.",
+            "```\nDo you want to continue? (y/n)\n```\nDone.",
+            "~~~\nShall I push?\n~~~\nDone.",
+            "Example:\n\n    May I push? (y/n)\n    Shall I continue?\n",
+            "Tab code:\n\n\tDo you approve?\n",
+            "The flag is `--why?`",
+            "Check ``ready?``",
+            "Run `echo \"May I push?\"`",
+            "The prompt shows `(y/n)`",
+            "Done.\n- Outer item\n        indented code?\n",
+        ];
+
+        for message in cases {
+            assert_eq!(
+                decide(&patterns, Some(message), || None),
+                None,
+                "pattern path matched: {message}"
+            );
+            assert_eq!(asked(message), None, "asks_human matched: {message}");
+        }
+    }
+
+    #[test]
+    fn nested_list_items_and_real_questions_still_wait() {
+        let patterns = vec![r"\?\s*$".to_string(), r"\(y/n\)".to_string()];
+        let cases = [
+            "All checks pass.\n\nWhich of the two should I keep?\n\n",
+            "Do you approve this plan? I'll start implementing once you answer.",
+            "- Parent item\n    - Shall I push the branch?",
+            "1. Parent item\n\t- Can I merge PR #3?",
+            "Continue? (y/n)",
+            "May I push `fix/x` and open a PR?",
+        ];
+
+        for message in cases {
+            assert!(
+                decide(&patterns, Some(message), || None).is_some() || asked(message).is_some(),
+                "expected waiting for: {message}"
+            );
+        }
+
+        assert_eq!(
+            decide(
+                &marker(),
+                Some("Plan below.\n\n⏸ Approval needed: ship it?"),
+                || None
+            )
+            .as_deref(),
+            Some("⏸ Approval needed: ship it?")
+        );
+        assert!(asked("- Parent item\n    - Shall I push the branch?").is_some());
+        assert!(asked("1. Parent item\n\t- Can I merge PR #3?").is_some());
     }
 }
