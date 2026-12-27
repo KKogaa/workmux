@@ -132,7 +132,8 @@ end. An orchestrator also lists its agents in spawn order. An agent that ended h
 | Agent ended while selected | The details stay open and change to ended |
 
 Past statuses are not recorded, so nothing on screen may suggest them: a lifeline has one color, that
-of the current or last status. Runs from before spawners were recorded go under `No orchestrator`.
+of the current or last status. Ended agents stay while their orchestrator runs, else 24 hours after
+they ended. Only runs with neither a recorded spawner nor a parent run go under `No orchestrator`.
 
 Each card is a button named with its name and status. Tab goes through them in spawn order, team by
 team. Opening the details moves the focus into them, and closing them returns it to the card.

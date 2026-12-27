@@ -26,3 +26,11 @@ A message sent from the panel never joins text left unsent in the chat's input
 box. It is refused and stays in the panel's text field until that box is empty.
 The panel reads the box from the screen, so a harness whose input box it cannot
 read refuses messages from the phone.
+
+## Graph API
+
+`GET /api/graph` returns the orchestrators and agents (running and ended) with
+their spawn order, timestamps, role/model/effort, status, PR, and checks. It
+uses the same authentication as every `/api` route, sets an `ETag` that ignores
+`generated_at` alone (returning `304` on matching `If-None-Match`), and returns
+`200` with `history_error` set when only the run ledger cannot be read.

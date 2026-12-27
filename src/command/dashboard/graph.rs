@@ -756,6 +756,7 @@ mod tests {
             id: id.to_string(),
             name: id.to_string(),
             project: "acme".to_string(),
+            repo: None,
             branch: format!("feat/{id}"),
             task: String::new(),
             role: None,
@@ -801,6 +802,7 @@ mod tests {
                 ended_run("elsewhere", Some(("@8", "other-session")), 1),
             ],
             ended_by_handle: HashMap::from([("gone".to_string(), now - 5)]),
+            ..RunHistory::default()
         };
 
         tree.add_ended(&history, &running_windows, now);

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use crate::costs::RunRecord;
 use crate::costs::parse::parse_label_model_effort;
@@ -11,6 +12,7 @@ pub struct EndedRun {
     pub id: String,
     pub name: String,
     pub project: String,
+    pub repo: Option<PathBuf>,
     pub branch: String,
     pub task: String,
     pub role: Option<String>,
@@ -27,6 +29,8 @@ pub struct EndedRun {
 pub struct RunHistory {
     pub ended: Vec<EndedRun>,
     pub ended_by_handle: HashMap<String, u64>,
+    pub open_parents: HashMap<String, String>,
+    pub started_by_handle: HashMap<String, u64>,
 }
 
 impl RunHistory {
@@ -36,12 +40,36 @@ impl RunHistory {
             .map(|record| (record.id.as_str(), record))
             .collect();
         let mut ended_by_handle: HashMap<String, u64> = HashMap::new();
+        let mut open_parents: HashMap<String, String> = HashMap::new();
+        let mut orchestrator_starts: HashMap<String, Option<u64>> = HashMap::new();
         records.iter().for_each(|record| {
             if let (Some(handle), Some(ended_at)) = (&record.handle, record.ended_at) {
                 let newest = ended_by_handle.entry(handle.clone()).or_default();
                 *newest = (*newest).max(ended_at);
             }
+            if record.ended_at.is_none() {
+                if let Some(parent_name) = record
+                    .parent_run_id
+                    .as_deref()
+                    .and_then(|id| by_id.get(id))
+                    .and_then(|parent| parent.handle.clone())
+                {
+                    open_parents.insert(record.id.clone(), parent_name);
+                }
+                if record.agent.as_deref() == Some("orchestrator")
+                    && let Some(handle) = record.handle.as_deref()
+                {
+                    orchestrator_starts
+                        .entry(handle.to_string())
+                        .and_modify(|slot| *slot = None)
+                        .or_insert(Some(record.started_at));
+                }
+            }
         });
+        let started_by_handle = orchestrator_starts
+            .into_iter()
+            .filter_map(|(handle, started)| Some((handle, started?)))
+            .collect();
         let mut ended: Vec<EndedRun> = records
             .iter()
             .filter(|record| record.agent.as_deref() != Some("orchestrator"))
@@ -58,6 +86,8 @@ impl RunHistory {
         Self {
             ended,
             ended_by_handle,
+            open_parents,
+            started_by_handle,
         }
     }
 }
@@ -78,6 +108,7 @@ impl EndedRun {
             id: record.id.clone(),
             name,
             project: record.project.clone(),
+            repo: record.repo.clone(),
             branch: record.branch.clone(),
             task: first_task([record.title.as_deref(), Some(record.branch.as_str())]),
             role: record.agent.clone(),

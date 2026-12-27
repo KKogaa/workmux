@@ -226,6 +226,7 @@ fn route(app: &App, request: &Request) -> Reply {
         ("GET", "/auth") => pair_by_link(app, request, query),
         ("POST", "/auth") => pair_by_form(app, request),
         ("GET", "/api/agents") => agent_list(app, request),
+        ("GET", "/api/graph") => graph(app, request),
         ("GET", _) if path.starts_with("/api/agents/") && path.ends_with("/messages") => {
             agent_messages(app, path, query)
         }
@@ -332,6 +333,14 @@ fn agent_list(app: &App, request: &Request) -> Reply {
         Err(error) => return unavailable(error),
     };
     versioned(request, &list, &list.without_clock())
+}
+
+fn graph(app: &App, request: &Request) -> Reply {
+    let reply = match app.agents.graph() {
+        Ok(reply) => reply,
+        Err(error) => return unavailable(error),
+    };
+    versioned(request, &reply, &reply.without_clock())
 }
 
 fn agent_output(app: &App, request: &Request, path: &str, query: &str) -> Reply {
@@ -650,6 +659,15 @@ mod tests {
             Ok(AgentListResponse {
                 generated_at: 1,
                 agents: Vec::new(),
+            })
+        }
+
+        fn graph(&self) -> Result<crate::web::graph::GraphResponse> {
+            let clock = self.inputs.lock().unwrap().len() as u64;
+            Ok(crate::web::graph::GraphResponse {
+                generated_at: clock,
+                history_error: None,
+                teams: Vec::new(),
             })
         }
 
@@ -1768,5 +1786,81 @@ mod tests {
 
         drop(reopened);
         drop(second);
+    }
+
+    #[test]
+    fn graph_requires_auth_returns_etag_and_304_when_only_clock_moves() {
+        let server = Running::start();
+        assert_eq!(status(&server.send("GET", "/api/graph", "", "")), "401");
+
+        let first = server.get("/api/graph");
+        assert_eq!(status(&first), "200");
+        let etag = header_value(&first, "ETag");
+        assert!(!etag.is_empty());
+        let parsed = body(&first);
+        assert_eq!(parsed["teams"], serde_json::json!([]));
+        assert!(parsed["history_error"].is_null());
+
+        server.inputs.lock().unwrap().push("tick".to_string());
+        let headers = format!(
+            "Authorization: Bearer {}\r\nIf-None-Match: {etag}\r\n",
+            server.token
+        );
+        let cached = server.send("GET", "/api/graph", &headers, "");
+        assert_eq!(status(&cached), "304");
+        assert!(cached.split_once("\r\n\r\n").unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn graph_returns_503_when_source_fails() {
+        struct FailingGraph;
+        impl AgentSource for FailingGraph {
+            fn list(&self) -> Result<AgentListResponse> {
+                anyhow::bail!("tmux unavailable")
+            }
+            fn output(&self, _: &str, _: u16) -> Result<Option<AgentOutputResponse>> {
+                anyhow::bail!("tmux unavailable")
+            }
+            fn send_prompt(&self, _: &str, _: &str) -> Result<bool> {
+                anyhow::bail!("tmux unavailable")
+            }
+            fn send_key(&self, _: &str, _: WebKey, _: Option<&str>) -> Result<KeyOutcome> {
+                anyhow::bail!("tmux unavailable")
+            }
+            fn start_options(&self) -> Result<StartOptions> {
+                anyhow::bail!("tmux unavailable")
+            }
+            fn start_orchestrator(&self, _: &StartRequest) -> Result<Started, StartError> {
+                Err(StartError::Failed(anyhow::anyhow!("tmux unavailable")))
+            }
+            fn start_foreman(&self, _: &StartForeman) -> Result<String, StartError> {
+                Err(StartError::Failed(anyhow::anyhow!("tmux unavailable")))
+            }
+        }
+        let listener = bind(0).unwrap();
+        let port = local_port(&listener).unwrap();
+        let token = SessionToken::generate().unwrap();
+        let bearer = format!("Authorization: Bearer {}\r\n", token.expose());
+        let app = Arc::new(App {
+            token,
+            settings: WebConfig::default(),
+            state_dir: TempDir::new().unwrap().path().to_path_buf(),
+            agents: Box::new(FailingGraph),
+            titles: Box::new(NoTitles),
+            prs: Box::new(NoPrs),
+            event_instance: None,
+        });
+        spawn(listener, app);
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        write!(
+            stream,
+            "GET /api/graph HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{bearer}\r\n"
+        )
+        .unwrap();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).unwrap();
+        let reply = String::from_utf8_lossy(&reply);
+        assert_eq!(status(&reply), "503");
+        assert!(body(&reply)["error"].as_str().is_some());
     }
 }
