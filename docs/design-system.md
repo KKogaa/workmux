@@ -104,8 +104,8 @@ agent, except in Chat (see [design.md](design.md)).
 
 ## Web panel
 
-The Graph tab (#221) is designed and not built yet. Its rows here are marked `Graph`, and its screen is
-in [design.md](design.md#graph-on-the-web-221).
+Rows marked `Graph` belong to the Graph tab, whose screen is in
+[design.md](design.md#graph-on-the-web-221). Its details (#229) are designed and not built yet.
 
 ### Colors
 
@@ -174,7 +174,7 @@ hue is decoration: the project's name is always written on the card, and a hue n
 | New output | Pill over the conversation when the user has scrolled up |
 | Graph: orchestrator card | 190x86, on a phone 350 wide. Name in 16px 600 without its `orchestrator-` prefix, then a status shape and `project · status time`, then one small status shape per agent in spawn order. Border 45% project hue; background from 24% to 8% project hue over `--card`. Ended: `#151823`, dashed border, `--muted` text |
 | Graph: agent card | 268x70 on `--card`, on a phone 310 wide. Status shape at the left, name in 13.5px 600, spawn number at the top right in `--muted`. Second line: status and time in the status color, then `#418 checks pass`, or the role when there is no PR; failing checks in `--error`. A lifeline along the bottom. Waiting and check: border 60% and background 9% `--waiting` |
-| Graph: lifeline | A 3px bar for the orchestrator's life, from its start to now. The part when the agent ran is in the agent's status color |
+| Graph: lifeline | A 3px bar for the orchestrator's life, from its start (or its first agent's, when that is not recorded) to now. The part when the agent ran is in the agent's status color |
 | Graph: ended stack | The ended agents of one orchestrator as one `5 ended` button that looks like stacked cards, with `aria-expanded`. Open, it reads `Hide 5 ended` and shows a 36px row for each: shape, name, `ran 42m`, spawn number, 2px lifeline |
 | Graph: edge | A 2px curve from orchestrator to agent, project hue to status color. Working: beads move along it. Ended: dashed. Selected: 3px. On a phone, a line down the left with a curved branch to each card |
 | Graph: toolbar | Over the graph: Filter, an Ended toggle, and `4 need you` in `--waiting`, hidden at zero |
