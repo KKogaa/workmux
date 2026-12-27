@@ -10,6 +10,7 @@ use crate::multiplexer::{AgentPane, Multiplexer};
 use crate::state::StateStore;
 
 pub mod deny;
+mod shell_text;
 
 pub const HOOK_ALLOW_JSON: &str = r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#;
 
@@ -586,6 +587,26 @@ mod tests {
         assert!(
             check_command(&missing, "echo ok")
                 .is_some_and(|reason| reason.starts_with("invalid-config:"))
+        );
+    }
+
+    #[test]
+    fn check_command_uses_read_env_file_shell_analysis() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q", "-b", "feat/x"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(init.success());
+
+        assert_eq!(
+            check_command(dir.path(), "jq -r '.environment' a.json"),
+            None
+        );
+        assert_eq!(
+            check_command(dir.path(), "cat .env").as_deref(),
+            Some("read-env-file")
         );
     }
 
