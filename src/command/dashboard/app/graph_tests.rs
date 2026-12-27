@@ -1516,6 +1516,20 @@ fn a_long_dialog_leaves_room_for_its_options_in_the_panel() {
 }
 
 #[test]
+fn the_sheet_names_the_file_of_a_file_dialog() {
+    let (mut app, mux) = asking();
+    let dialog = CLAUDE_DIALOG.replace("Bash command", "Edit file");
+    let dialog = dialog.replace("Create empty probe file", "src/main.rs");
+    *mux.screen.lock().unwrap() = Some(dialog);
+    app.graph.dialog = None;
+    app.read_graph_dialog();
+
+    let lines = draw(&mut app, 80, 24).join("\n");
+
+    assert!(lines.contains("Edit file · src/main.rs"), "{lines}");
+}
+
+#[test]
 fn a_short_sheet_drops_the_last_details() {
     let mut app = graph_app();
     app.graph.selected = Some(pane_id("%2"));
