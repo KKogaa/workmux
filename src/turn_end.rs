@@ -60,13 +60,7 @@ pub fn decide_limit(
         return None;
     }
     let source = match hook_message.filter(|message| !message.trim().is_empty()) {
-        Some(message) => {
-            let lines: Vec<String> = fenced_prose_lines(message)
-                .into_iter()
-                .map(|l| l.text)
-                .collect();
-            Cow::Owned(lines.join("\n"))
-        }
+        Some(message) => Cow::Owned(fenced_prose_lines(message).join("\n")),
         None => Cow::Owned(strip_input_box(&capture()?)),
     };
     find_reason(&source, &regexes, config)
@@ -91,7 +85,7 @@ struct ProseLine {
     prose: String,
 }
 
-fn fenced_prose_lines(message: &str) -> Vec<ProseLine> {
+fn fenced_prose_lines(message: &str) -> Vec<String> {
     let mut fence: Option<&str> = None;
     let mut lines = Vec::new();
     for line in message.lines() {
@@ -100,10 +94,7 @@ fn fenced_prose_lines(message: &str) -> Vec<ProseLine> {
         match (fence, marker) {
             (None, Some(opened)) => fence = Some(opened),
             (Some(open), Some(closed)) if open == closed => fence = None,
-            (None, None) if !text.is_empty() => lines.push(ProseLine {
-                prose: replace_inline_code(&text),
-                text,
-            }),
+            (None, None) if !text.is_empty() => lines.push(text),
             _ => {}
         }
     }
@@ -149,16 +140,16 @@ fn scan_question_line(state: &mut ProseScanState, raw_line: &str, message_marker
         rest
     };
 
-    if let Some((ch, len, after)) = fence_marker(content)
-        && (ch == '~' || !after.contains('`'))
-    {
-        state.fence = Some((ch, len));
+    let marker_width = list_marker_width(content);
+    if marker_width.is_none() && indent_cols >= code_indent {
         state.paragraph_start = None;
         return;
     }
 
-    let marker_width = list_marker_width(content);
-    if marker_width.is_none() && indent_cols >= code_indent {
+    if let Some((ch, len, after)) = fence_marker(content)
+        && (ch == '~' || !after.contains('`'))
+    {
+        state.fence = Some((ch, len));
         state.paragraph_start = None;
         return;
     }
@@ -171,7 +162,7 @@ fn scan_question_line(state: &mut ProseScanState, raw_line: &str, message_marker
         return;
     }
 
-    if indent_cols < INDENTED_CODE_COLS
+    if indent_cols < code_indent
         && let Some(start) = state.paragraph_start
         && is_setext_underline(content)
     {
@@ -766,6 +757,7 @@ I posted nothing to GitHub, changed no files and left the board as it was.";
             "Run `echo \"May I push?\"`",
             "The prompt shows `(y/n)`",
             "Done.\n- Outer item\n        indented code?\n",
+            "1. Item\n    Subheading?\n    ---\n",
         ];
 
         for message in cases {
@@ -776,6 +768,18 @@ I posted nothing to GitHub, changed no files and left the board as it was.";
             );
             assert_eq!(asked(message), None, "asks_human matched: {message}");
         }
+    }
+
+    #[test]
+    fn indented_code_starting_with_fence_chars_does_not_swallow_following_question() {
+        let patterns = vec![r"\?\s*$".to_string()];
+        let message = "Example:\n\n    ```\n    echo hi\n\nShould I proceed?";
+
+        assert_eq!(
+            decide(&patterns, Some(message), || None).as_deref(),
+            Some("Should I proceed?")
+        );
+        assert_eq!(asked(message).as_deref(), Some("Should I proceed?"));
     }
 
     #[test]
