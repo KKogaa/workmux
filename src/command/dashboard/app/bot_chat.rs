@@ -19,6 +19,11 @@ fn stays_in_the_list(tab: &ChatTab) -> bool {
 }
 
 impl App {
+    pub fn type_to_chat(&mut self) {
+        self.input_mode = self.input_target().is_some();
+        self.follow_chat_bottom();
+    }
+
     pub(super) fn open_bot_chat(&mut self, id: String, type_now: bool) {
         if let Some(view) = self.opening_view(&id) {
             let tab = ChatTab {

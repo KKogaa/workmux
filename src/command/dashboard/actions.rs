@@ -235,8 +235,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
         Action::EnterInputMode => {
             if app.focused_chat().is_some() {
-                app.input_mode = app.input_target().is_some();
-                app.follow_chat_bottom();
+                app.type_to_chat();
             } else if app.table_state.selected().is_some() && !app.agents.is_empty() {
                 app.input_mode = true;
             }

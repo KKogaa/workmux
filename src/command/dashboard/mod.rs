@@ -289,6 +289,15 @@ fn handle_terminal_event(
     event: Event,
     last_preview_refresh: &mut std::time::Instant,
 ) {
+    route_terminal_event(app, event, last_preview_refresh);
+    app.forget_covered_card();
+}
+
+fn route_terminal_event(
+    app: &mut App,
+    event: Event,
+    last_preview_refresh: &mut std::time::Instant,
+) {
     if app.sweep_progress.is_some() || app.resurrect_progress.is_some() {
         if let Event::Key(key) = &event
             && key.kind == KeyEventKind::Press

@@ -703,7 +703,7 @@ fn kept_text(work: Option<&[BotWork]>) -> String {
 }
 
 impl App {
-    fn say(&mut self, message: impl Into<String>) {
+    pub(super) fn say(&mut self, message: impl Into<String>) {
         self.status_message = Some((message.into(), Instant::now()));
     }
 

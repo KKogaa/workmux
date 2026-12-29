@@ -15,11 +15,12 @@ use crate::command::dashboard::foreman_panel::{
     ForemanJob, ForemanResult, ForemanTarget, Offer, offers_for,
 };
 use crate::command::foreman_store::Store;
-use crate::dialog::{self, Dialog};
+use crate::dialog::{self, Answer, Dialog};
 use crate::github::{CheckState, CheckSummary, PrSummary};
 use crate::multiplexer::{AgentPane, Multiplexer};
 
 use super::App;
+use super::bot_card::CardOnScreen;
 use super::bot_form::{self, BotPopup, ListRepos, RunFormJob, Select};
 use super::chat::ChatTab;
 use super::types::AppEvent;
@@ -51,6 +52,8 @@ pub enum BotsCommand {
     Remove,
     ToggleWork,
     OpenPr,
+    AllowOnce,
+    Deny,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +112,9 @@ pub struct BotsState {
     pub scroll: usize,
     pub list_height: usize,
     pub dialogs: HashMap<String, Dialog>,
+    pub card: Option<CardOnScreen>,
+    /// The dialog whose answer was not sent, and why.
+    pub card_error: Option<(String, String)>,
     pub chat_phases: HashMap<String, ChatPhase>,
     pub chat_preview: Option<(String, String)>,
     pub load_bots: LoadBots,
@@ -145,6 +151,8 @@ impl Default for BotsState {
             scroll: 0,
             list_height: 10,
             dialogs: HashMap::new(),
+            card: None,
+            card_error: None,
             chat_phases: HashMap::new(),
             chat_preview: None,
             load_bots: bots::load_bots,
@@ -742,9 +750,11 @@ impl App {
             .filter_map(|agent| Some((agent.pane_id.clone(), dialog::read(mux, agent)?)))
             .collect();
         bots::attach_dialogs(&mut self.bots.nodes, &self.bots.dialogs);
+        self.notice_answered_card();
     }
 
     fn bot_selection_changed(&mut self) {
+        self.bots.card = None;
         self.read_bot_dialogs();
         self.refresh_bot_preview();
     }
@@ -830,6 +840,8 @@ impl App {
             BotsCommand::ToggleWork if self.bots.in_work => self.leave_bot_work(),
             BotsCommand::ToggleWork => self.enter_bot_work(),
             BotsCommand::OpenPr => self.open_pr_for_selected(),
+            BotsCommand::AllowOnce => self.answer_card(Answer::AllowOnce, Instant::now()),
+            BotsCommand::Deny => self.answer_card(Answer::Deny, Instant::now()),
         }
     }
 
@@ -945,7 +957,15 @@ impl App {
                     return;
                 };
                 if self.bots.opened.as_deref() == Some(id.as_str()) {
-                    self.open_dialog_agent();
+                    let agent_asks = self
+                        .bots
+                        .card_question()
+                        .is_some_and(|question| question.asker != Asker::Chat);
+                    if bot.chat.is_some() && !agent_asks {
+                        self.type_to_chat();
+                    } else {
+                        self.open_dialog_agent();
+                    }
                     return;
                 }
                 if bot.foreman.is_some() {

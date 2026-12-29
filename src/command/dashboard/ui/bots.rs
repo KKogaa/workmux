@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -11,8 +13,10 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::agent_display::extract_project_name;
+use crate::codemaxxing::bot_guard;
 use crate::command::dashboard::app::{
-    App, ChatTab, ChatView, HitArea, RowKind, bot_offers, stop_agents_sentence,
+    App, CardOnScreen, ChatTab, ChatView, HitArea, RowKind, bot_offers, card_on_screen,
+    stop_agents_sentence,
 };
 use crate::command::dashboard::bots::{
     self, AgentChip, Asker, BotNode, ChatDetails, ChatPhase, DamagedBot, ForemanView, Node,
@@ -31,6 +35,8 @@ use super::theme::ThemePalette;
 
 pub(super) const WIDE_MIN_WIDTH: u16 = 80;
 const MIN_PANEL_HEIGHT: u16 = 11;
+/// The bot's own row and the one that leads back to the other bots.
+const MIN_CHAT_ROWS_ABOVE: u16 = 2;
 const SMALL_HEIGHT: u16 = 24;
 const SMALL_MIN_PANEL: u16 = 4;
 // lint-allow(hardcoded-limit): the design keeps two borders and four rows of conversation
@@ -113,6 +119,7 @@ struct TreeRow {
 }
 
 pub fn render_bots(f: &mut Frame, app: &mut App, area: Rect) {
+    let seen_card = app.bots.card.take();
     let palette = &app.palette;
     app.bots.hits.clear();
 
@@ -157,20 +164,26 @@ pub fn render_bots(f: &mut Frame, app: &mut App, area: Rect) {
         render_count_line(f, app, count_area);
     }
 
-    let has_card = agent_question(app).is_some();
-    let card_height = if has_card {
-        dialog_card_height(app, body.width, is_wide)
-            .min(body.height / 2)
-            .max(5)
-    } else {
-        0
-    };
     let alert_height = if is_opened {
         opened_alert_height(app, body.width).min(body.height / 2)
     } else {
         0
     };
     let chat_id = app.focused_chat();
+    let max_card_height = if chat_id.is_some() {
+        let others = alert_height + MIN_CHAT_HEIGHT + MIN_CHAT_ROWS_ABOVE;
+        body.height.saturating_sub(others)
+    } else {
+        body.height / 2
+    };
+    let mut card = answer_card(app, seen_card.as_ref(), body.width, is_wide);
+    if card
+        .as_ref()
+        .is_some_and(|card| card.height() > max_card_height)
+    {
+        card = card.map(AnswerCard::cut);
+    }
+    let card_height = card.as_ref().map_or(0, AnswerCard::height);
     let min_panel = if chat_id.is_some() {
         MIN_CHAT_HEIGHT
     } else if body.height < SMALL_HEIGHT {
@@ -212,8 +225,10 @@ pub fn render_bots(f: &mut Frame, app: &mut App, area: Rect) {
     } else if panel_area.height > 0 {
         render_bot_panel(f, app, panel_area);
     }
-    if card_height > 0 && card_area.height > 0 {
-        render_needs_answer_card(f, app, card_area, is_wide);
+    if let Some(card) = card
+        && card_area.height > 0
+    {
+        render_answer_card(f, app, card, card_area);
     }
 }
 
@@ -1601,87 +1616,165 @@ fn agent_question(app: &App) -> Option<&Question> {
     (question.asker != Asker::Chat).then_some(question)
 }
 
-fn needs_answer_parts(app: &App, is_wide: bool) -> Option<(Block<'static>, Vec<Line<'static>>)> {
+/// The question of the selected row, already wrapped, so its height is the height it needs.
+struct AnswerCard {
+    title: String,
+    lines: Vec<Line<'static>>,
+    /// What stays on the screen when `lines` don't fit.
+    short: Vec<Line<'static>>,
+    /// Set when the keys of the card answer the question.
+    on_screen: Option<CardOnScreen>,
+}
+
+impl AnswerCard {
+    fn height(&self) -> u16 {
+        self.lines.len() as u16 + 2
+    }
+
+    fn cut(self) -> Self {
+        Self {
+            lines: self.short.clone(),
+            on_screen: None,
+            ..self
+        }
+    }
+}
+
+fn wrapped(text: &str, style: Style, width: usize) -> Vec<Line<'static>> {
+    textwrap::wrap(text, width.max(1))
+        .into_iter()
+        .map(|row| Line::from(Span::styled(row.into_owned(), style)))
+        .collect()
+}
+
+fn answer_card(
+    app: &App,
+    seen: Option<&CardOnScreen>,
+    area_width: u16,
+    is_wide: bool,
+) -> Option<AnswerCard> {
     let palette = &app.palette;
-    let question = agent_question(app)?;
-    let who = question.asker.who();
-    let age_text = question.age(bots::now_secs()).map(format_compact_age);
-    let right_title = match (age_text, is_wide) {
-        (Some(age), true) => format!(" asked {age} ago, stays until you answer "),
-        (Some(age), false) => format!(" asked {age} ago "),
-        (None, _) => String::new(),
+    let bot = app.bots.selected_bot()?;
+    let question = app.bots.card_question()?;
+    let width = area_width.saturating_sub(4) as usize;
+    let text = Style::default().fg(palette.text);
+    let bold = text.add_modifier(Modifier::BOLD);
+    let dimmed = Style::default().fg(palette.dimmed);
+    let danger = Style::default().fg(palette.danger);
+
+    let age = question.age(bots::now_secs()).map(format_compact_age);
+    let asked = age.map(|age| {
+        let stays = if is_wide {
+            ", stays until you answer"
+        } else {
+            ""
+        };
+        format!("asked {age} ago{stays}")
+    });
+    let place = bot.questions.iter().position(|q| q == question);
+    let count = place
+        .filter(|_| bot.questions.len() > 1)
+        .map(|place| format!("{} of {}", place + 1, bot.questions.len()));
+    let title: Vec<String> = count.into_iter().chain(asked).collect();
+    let title = title.join(" · ");
+
+    let detail = question.dialog.iter().flat_map(|dialog| &dialog.detail);
+    if question.asker != Asker::Chat {
+        let who = question.asker.who();
+        let ask = match &question.dialog {
+            Some(dialog) => format!("{who} asks: {}", dialog.question),
+            None => format!("{who} waits for your answer"),
+        };
+        let opens_bot = app.bots.opened.is_none() && app.bots.selected_agent_pane_id().is_none();
+        let hint = if opens_bot {
+            " open the bot, then Enter again to go to it"
+        } else {
+            " go to it and answer there"
+        };
+        let hint = Line::from(vec![
+            Span::styled("Enter", bold),
+            Span::styled(hint, dimmed),
+        ]);
+        let ask = wrapped(&ask, bold, width);
+        let mut short = ask.clone();
+        short.truncate(1);
+        short.push(hint.clone());
+        let mut lines = ask;
+        lines.extend(detail.flat_map(|row| wrapped(row, text, width)));
+        lines.extend([Line::raw(""), hint]);
+        return Some(AnswerCard {
+            title,
+            lines,
+            short,
+            on_screen: None,
+        });
+    }
+
+    let dialog = question.dialog.as_ref()?;
+    let on_screen = card_on_screen(question, seen, Instant::now());
+    let deletes = bot_guard::deletes(&dialog.detail.join(" "));
+    let mut lines = wrapped(&dialog.question, bold, width);
+    if deletes {
+        lines.extend(wrapped("This deletes something.", danger, width));
+    }
+    let detail_style = if deletes { danger } else { text };
+    lines.extend(detail.flat_map(|row| wrapped(row, detail_style, width)));
+    if let Some(reason) = app.bots.card_error(question) {
+        lines.extend(wrapped(&format!("Not sent: {reason}"), danger, width));
+    }
+    let is_ready = on_screen.as_ref().is_some_and(|card| card.is_ready);
+    let key = if is_ready && app.card_has_the_keys() {
+        bold
+    } else {
+        dimmed
     };
+    let mut keys = vec![Span::styled(" y", key), Span::styled(" allow once", dimmed)];
+    if dialog.deny_key().is_some() {
+        keys.extend([Span::styled("   n", key), Span::styled(" deny", dimmed)]);
+    }
+    lines.extend([Line::raw(""), Line::from(keys)]);
+    let is_opened = app.bots.opened.is_some();
+    let too_long = if is_opened {
+        "Too long to show here. Press i to read and answer it in the chat."
+    } else {
+        "Too long to show here. i opens the chat to read and answer it."
+    };
+    let fits_across = lines.iter().all(|line| line.width() <= width);
+    let card = AnswerCard {
+        title,
+        lines,
+        short: wrapped(too_long, text, width),
+        on_screen,
+    };
+    Some(if fits_across { card } else { card.cut() })
+}
+
+fn render_answer_card(f: &mut Frame, app: &mut App, card: AnswerCard, area: Rect) {
+    let card = if area.height < card.height() {
+        card.cut()
+    } else {
+        card
+    };
+    let palette = &app.palette;
+    let accent = Style::default().fg(palette.accent);
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .padding(Padding::horizontal(1))
-        .border_style(Style::default().fg(palette.accent))
+        .border_style(accent)
         .title(Line::from(vec![
             Span::raw(" "),
-            Span::styled(
-                "Needs your answer",
-                Style::default()
-                    .fg(palette.accent)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            Span::styled("Needs your answer", accent.add_modifier(Modifier::BOLD)),
             Span::raw(" "),
         ]));
-    if !right_title.is_empty() {
-        block = block.title_top(
-            Line::from(Span::styled(
-                right_title,
-                Style::default().fg(palette.dimmed),
-            ))
-            .right_aligned(),
-        );
-    }
-    let ask = match &question.dialog {
-        Some(dialog) => format!("{who} asks: {}", dialog.question),
-        None => format!("{who} waits for your answer"),
-    };
-    let mut lines = vec![Line::from(Span::styled(
-        ask,
-        Style::default()
-            .fg(palette.text)
-            .add_modifier(Modifier::BOLD),
-    ))];
-    let details = question.dialog.iter().flat_map(|dialog| &dialog.detail);
-    lines.extend(details.map(|detail| {
-        Line::from(Span::styled(
-            detail.clone(),
-            Style::default().fg(palette.text),
-        ))
-    }));
-    lines.push(Line::raw(""));
-    lines.push(Line::from(vec![
-        Span::styled(
-            "Enter",
-            Style::default()
-                .fg(palette.text)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            " go to it and answer there",
+    if !card.title.is_empty() {
+        let title = Span::styled(
+            format!(" {} ", card.title),
             Style::default().fg(palette.dimmed),
-        ),
-    ]));
-    Some((block, lines))
-}
-
-fn dialog_card_height(app: &App, width: u16, is_wide: bool) -> u16 {
-    needs_answer_parts(app, is_wide)
-        .map(|(_, lines)| wrapped_lines_height(&lines, width))
-        .unwrap_or(0)
-}
-
-fn render_needs_answer_card(f: &mut Frame, app: &App, area: Rect, is_wide: bool) {
-    if let Some((block, lines)) = needs_answer_parts(app, is_wide) {
-        f.render_widget(
-            Paragraph::new(lines)
-                .block(block)
-                .wrap(Wrap { trim: false }),
-            area,
         );
+        block = block.title_top(Line::from(title).right_aligned());
     }
+    f.render_widget(Paragraph::new(card.lines).block(block), area);
+    app.bots.card = card.on_screen;
 }
 
 pub fn render_confirm_stop(f: &mut Frame, app: &App) {
@@ -1778,7 +1871,14 @@ fn work_hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str)> {
     hints
 }
 
+fn answer_hint(app: &App) -> Option<(&'static str, &'static str)> {
+    let question = app.bots.card.as_ref().and(app.bots.card_question())?;
+    let can_deny = question.dialog.as_ref()?.deny_key().is_some();
+    Some((if can_deny { "y/n" } else { "y" }, "Answer"))
+}
+
 fn chat_hints(app: &App, chat: &ChatTab) -> Vec<(&'static str, &'static str)> {
+    let agent_asks = agent_question(app).is_some();
     let has_work = app.bots.opened_bot_has_work().then_some(("w", "Work"));
     let offers = app.bots.selected_bot().map(bot_offers).unwrap_or_default();
     let is_running = matches!(chat.view, ChatView::Running { .. });
@@ -1788,6 +1888,10 @@ fn chat_hints(app: &App, chat: &ChatTab) -> Vec<(&'static str, &'static str)> {
         ChatView::Ended { .. } => vec![("r", "Start again")],
         ChatView::Closed | ChatView::Starting | ChatView::Unavailable { .. } => Vec::new(),
     };
+    if agent_asks {
+        hints.insert(0, ("Enter", "Go to agent"));
+    }
+    hints.splice(0..0, answer_hint(app));
     hints.extend(has_work);
     if is_running {
         hints.push(("j/k", "Scroll"));
@@ -1813,7 +1917,7 @@ fn bots_footer_hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static st
     if let Some(chat) = app.focused_chat_tab() {
         return chat_hints(app, chat);
     }
-    let mut hints = Vec::new();
+    let mut hints = Vec::from_iter(answer_hint(app));
     let is_opened = app.bots.opened.is_some();
     let on_agent = app.bots.selected_agent_pane_id().is_some();
     let on_parked = app.bots.selected_parked_item().is_some();

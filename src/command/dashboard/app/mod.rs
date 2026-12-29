@@ -3,6 +3,7 @@ pub(super) use agents::open_url;
 pub use agents::{PendingApprove, PendingKind, PendingOrchestrator};
 mod appearance;
 mod background;
+mod bot_card;
 mod bot_chat;
 mod bot_form;
 mod bots;
@@ -17,6 +18,7 @@ mod types;
 pub(super) mod usage;
 mod worktrees;
 
+pub use bot_card::{CardOnScreen, card_on_screen};
 pub use bot_form::{
     BotForm, BotKind, BotPopup, FormField, FormMode, REPO_ROWS, RepoList, RepoPicker, RepoRow,
 };
@@ -1144,6 +1146,34 @@ impl App {
             summary,
             next,
         ))
+    }
+
+    /// Something is drawn over the tab.
+    pub fn has_modal(&self) -> bool {
+        self.sweep_progress.is_some()
+            || self.show_help
+            || self.pending_kill_pane_id.is_some()
+            || self.pending_approve.is_some()
+            || self.pending_remove.is_some()
+            || self.pending_resurrect_all.is_some()
+            || self.resurrect_progress.is_some()
+            || self.pending_base_picker.is_some()
+            || self.pending_orchestrator_picker.is_some()
+            || self.pending_orchestrator_list.is_some()
+            || self.pending_project_picker.is_some()
+            || self.pending_sweep.is_some()
+            || self.pending_add_worktree.is_some()
+            || self.pending_command_palette.is_some()
+            || self.pending_row_context.is_some()
+            || self.web_panel.is_some()
+            || self.foreman_panel.is_some()
+            || self.bots.confirm_stop.is_some()
+            || self.bots.popup.is_some()
+            || self.asks_new_chat()
+    }
+
+    pub fn asks_new_chat(&self) -> bool {
+        self.focused_chat_tab().is_some_and(|tab| tab.confirm_new)
     }
 
     pub(crate) fn keymap_context(&self) -> Context {

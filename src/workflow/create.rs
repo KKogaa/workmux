@@ -1266,6 +1266,9 @@ pub(crate) mod tests {
         }
 
         fn send_key(&self, pane_id: &str, key: &str) -> Result<()> {
+            if self.fail_send_keys.load(Ordering::SeqCst) {
+                anyhow::bail!("send-keys failed");
+            }
             let typed = (pane_id.to_string(), key.to_string());
             self.typed.lock().unwrap().push(typed);
             Ok(())

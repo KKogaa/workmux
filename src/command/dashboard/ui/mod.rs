@@ -52,29 +52,8 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         ViewMode::Diff(diff_view) => render_diff_view(f, diff_view, app.diff_layout, &app.palette),
     }
 
-    let asks_new_chat = app.focused_chat_tab().is_some_and(|tab| tab.confirm_new);
-    let has_modal = app.sweep_progress.is_some()
-        || app.show_help
-        || app.pending_kill_pane_id.is_some()
-        || app.pending_approve.is_some()
-        || app.pending_remove.is_some()
-        || app.pending_resurrect_all.is_some()
-        || app.resurrect_progress.is_some()
-        || app.pending_base_picker.is_some()
-        || app.pending_orchestrator_picker.is_some()
-        || app.pending_orchestrator_list.is_some()
-        || app.pending_project_picker.is_some()
-        || app.pending_sweep.is_some()
-        || app.pending_add_worktree.is_some()
-        || app.pending_command_palette.is_some()
-        || app.pending_row_context.is_some()
-        || app.web_panel.is_some()
-        || app.foreman_panel.is_some()
-        || app.bots.confirm_stop.is_some()
-        || app.bots.popup.is_some()
-        || asks_new_chat;
-
-    if has_modal {
+    app.forget_covered_card();
+    if app.has_modal() {
         dim_buffer(f);
     }
 
@@ -116,7 +95,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         render_sweep(f, app);
     } else if app.pending_add_worktree.is_some() {
         render_add_worktree(f, app);
-    } else if asks_new_chat {
+    } else if app.asks_new_chat() {
         chat::render_confirm_new_chat(f, app);
     }
 }

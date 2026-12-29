@@ -570,7 +570,7 @@ fn opened_dead_foreman_shows_alert_and_about_panel() {
 #[test]
 fn unbound_future_keys_stay_free_and_help_covers_bound_keys() {
     let exit = InputExitKey::default();
-    for free in ['n', 'd', 'y', 'A', 'N', 'w', '/'] {
+    for free in ['d', 'A', 'Y', 'N', 'w', '/'] {
         assert_eq!(
             action_for_key(
                 Context::BotsNormal,
