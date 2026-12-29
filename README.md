@@ -2359,7 +2359,14 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
 | `--project PATH` | Watch this repository (repeatable) | the bot's own repositories |
 | `--all` | Watch every project, and runs whose repository isn't known. With `time`, `--project` and `--all` need `--min-runs` | |
 | `--do TEXT` | What the bot should do | required |
+| `--notify` | Notify you when a turn this trigger started ends | off |
 
+- **Notify:** with `--notify`, you get one notification when the turn the trigger started
+  ends, through `notifications.desktop` and `notifications.ntfy` in the config. It names the
+  bot, the trigger and why it woke, never what the bot said, and says so if the turn stopped
+  on a question or a usage limit, or the chat closed. It is sent once, also when workmux
+  restarts during the turn. With several triggers in one message, it names those with
+  `--notify`. With neither setting, `add` says so and the trigger still works.
 - **What counts:** what happens after you add the trigger, whoever started the agent. The bot's
   own chat never counts, and neither does work it started without a person asking in its
   chat. That needs an agent with a prompt hook: without one, work started from the chat

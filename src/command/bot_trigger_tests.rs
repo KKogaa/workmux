@@ -61,7 +61,7 @@ fn wake_up(wake: &mut Wake, bot: &Bot, at: u64) {
         maybe_typed: false,
         triggers: wake.due(bot, at, &day),
     });
-    wake.delivered(&day);
+    wake.delivered(&day, None);
 }
 
 fn view(bot: &Bot, wake: &Wake, updates: bool, now: u64) -> TriggerView {
@@ -122,6 +122,7 @@ fn the_json_list_has_the_same_facts_and_a_code_for_what_holds_the_trigger() {
             "every": 1,
             "projects": "all",
             "instruction": "Review them",
+            "notify": false,
             "count": 0,
             "last_wake": null,
             "min_gap_secs": 0,
@@ -449,4 +450,15 @@ fn a_time_trigger_is_listed_with_its_next_time() {
     assert_eq!(json["weekdays"], serde_json::json!(["mon", "fri"]));
     assert_eq!(json["next"], 118_800);
     assert!(json["every"].is_null());
+}
+
+#[test]
+fn notifications_are_off_unless_asked_for_and_a_missing_channel_is_said() {
+    assert!(!add_args(&[]).notify);
+    assert!(add_args(&["--notify"]).notify);
+
+    let mut config = Config::default();
+    assert!(no_channel_notice(&config).is_some());
+    config.notifications.desktop = vec![crate::notifications::DesktopEvent::Done];
+    assert!(no_channel_notice(&config).is_none());
 }

@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::agent_error::{AgentErrorKind, kind_of};
 use crate::bot_agents::{Lookup, Observed};
 use crate::bot_clock::system_offset;
-use crate::bot_news::{Carried, Fact, Facts, Sending, View, Wake, What};
+use crate::bot_news::{Carried, ChatTurn, Fact, Facts, Sending, View, Wake, What};
 use crate::bot_start::{BotOwner, Kind, has_tmux_server};
 use crate::bot_store::{Bot, BotStore};
 use crate::bot_trigger::{ClockLook, Found, Trigger, ended_runs, merged_prs, stopped_agents};
@@ -28,6 +28,7 @@ use crate::events::{EventLog, Topic};
 use crate::git;
 use crate::merged_prs::{Merge, MergeStore};
 use crate::multiplexer::{AgentPane, Multiplexer, create_backend, detect_backend};
+use crate::notifications;
 use crate::notifications::foreman::{local_offset, notify_watchdog};
 use crate::remote::cache;
 use crate::shell::shell_quote;
@@ -66,6 +67,7 @@ struct Deps<'a> {
     open_chat: &'a dyn Fn(&Config) -> Result<()>,
     send: &'a dyn Fn(&Config, AgentPane, &str) -> Result<()>,
     notify: &'a dyn Fn(&Config, &str, &str),
+    notify_turn_end: &'a dyn Fn(&Config, &str, &str),
     local_day: &'a dyn Fn(u64) -> String,
     offset_of: &'a dyn Fn(u64) -> i64,
     runs: &'a dyn Fn() -> Result<Rc<Vec<RunRecord>>>,
@@ -171,6 +173,9 @@ pub fn run(id: &str) -> Result<()> {
         notify: &|config, title, text| {
             notify_watchdog(config.notifications.ntfy.as_ref(), title, text);
         },
+        notify_turn_end: &|config, title, text| {
+            notifications::notify_set_up(&config.notifications, title, text);
+        },
         local_day: &local_day,
         offset_of: &system_offset,
         runs: &|| runs.read(cache::now()),
@@ -244,10 +249,11 @@ pub fn ensure_or_notice(mux: &dyn Multiplexer, bots: &BotStore, id: &str) -> Opt
 pub fn stopped_with_work(bots: &BotStore) -> Result<Vec<Bot>> {
     let mut found = bots.list()?.bots;
     found.retain(|bot| {
-        !bot.paused
-            && !runs(bots, &bot.id).unwrap_or(false)
-            && (bot.triggers.iter().any(|trigger| !trigger.paused)
-                || Wake::load(&bot.dir).map_or(true, |wake| wake.has_work()))
+        let watches = bot.triggers.iter().any(|trigger| !trigger.paused);
+        !runs(bots, &bot.id).unwrap_or(false)
+            && Wake::load(&bot.dir).map_or(!bot.paused, |wake| {
+                wake.awaits_turn() || (!bot.paused && (watches || wake.has_work()))
+            })
     });
     Ok(found)
 }
@@ -352,6 +358,7 @@ impl<'a> BotLoop<'a> {
         if !self.settle(config, chat.as_ref())? {
             return Ok(Next::NewsWaits);
         }
+        self.tell_turn_end(config, chat.as_ref())?;
         if bot.paused || (self.wake.news().is_empty() && self.due(&bot).is_empty()) {
             return Ok(Next::Quiet);
         }
@@ -525,9 +532,34 @@ impl<'a> BotLoop<'a> {
     fn delivered(&mut self, sending: &Sending) -> Result<()> {
         let mut lines = self.wake.lines(&sending.facts);
         lines.extend(sending.triggers.iter().map(Carried::line));
-        self.wake.delivered(&(self.deps.local_day)(sending.at));
+        let turn = self
+            .state
+            .sent_turn(&chat::pane_key(self.mux, &sending.pane_id));
+        self.wake
+            .delivered(&(self.deps.local_day)(sending.at), turn);
         self.save()?;
         record(&self.log, State::Running, Action::Woke, lines.join("; "))
+    }
+
+    fn tell_turn_end(&mut self, config: &Config, chat: Option<&Running>) -> Result<()> {
+        if !self.wake.awaits_turn() {
+            return Ok(());
+        }
+        let chat = chat.map(|chat| {
+            let state = chat.state.as_ref();
+            ChatTurn {
+                pane_id: &chat.pane_id,
+                status: state.and_then(|state| state.status),
+                status_ts: state.and_then(|state| state.status_ts),
+            }
+        });
+        let Some(end) = self.wake.take_turn_end(chat.as_ref()) else {
+            return Ok(());
+        };
+        let title = end.title(&self.bots.load(self.id)?.name);
+        self.save()?;
+        (self.deps.notify_turn_end)(config, &title, &end.lines.join("\n"));
+        Ok(())
     }
 
     fn agent(&self, config: &Config, chat: &Running) -> AgentPane {
@@ -608,6 +640,7 @@ impl<'a> BotLoop<'a> {
         if bot.paused || !self.is_free(config, &chat)? {
             return Ok(Next::NewsWaits);
         }
+        self.tell_turn_end(config, Some(&chat))?;
         let triggers = self.due_marked(&bot);
         if facts.is_empty() && triggers.is_empty() {
             return Ok(Next::Quiet);

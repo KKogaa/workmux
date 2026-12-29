@@ -225,7 +225,7 @@ fn a_time_that_comes_while_a_message_goes_out_still_waits() {
         triggers: sent,
     });
     see(&mut wake, utc(6, 2, 9, 0));
-    wake.delivered("one");
+    wake.delivered("one", None);
 
     let waiting = wake.due(&bot, utc(6, 2, 9, 1), "two");
     let lines: Vec<_> = waiting.iter().map(Carried::line).collect();

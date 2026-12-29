@@ -59,7 +59,7 @@ fn facts(wake: &Wake, mark: &str) -> Facts {
 
 fn tell(wake: &mut Wake, mark: &str) {
     wake.start_sending(sending(1_000, facts(wake, mark), Vec::new()));
-    wake.delivered(TODAY);
+    wake.delivered(TODAY, None);
 }
 
 fn sending(at: u64, facts: Facts, triggers: Vec<Carried>) -> Sending {
@@ -87,7 +87,7 @@ fn wake_up(wake: &mut Wake, bot: &Bot, at: u64, day: &str) -> usize {
     let count = due.len();
     if count > 0 {
         wake.start_sending(sending(at, Facts::new(), due));
-        wake.delivered(day);
+        wake.delivered(day, None);
     }
     count
 }
@@ -161,7 +161,7 @@ fn work_that_changes_during_a_send_stays_news() {
     see(&mut wake, &[work("1", Some(AgentStatus::Waiting), 5)]);
     wake.start_sending(sending(1_000, facts(&wake, ""), Vec::new()));
     see(&mut wake, &[work("1", Some(AgentStatus::Done), 6)]);
-    wake.delivered(TODAY);
+    wake.delivered(TODAY, None);
     assert_eq!(whats(&wake), [What::Finished]);
 }
 
@@ -354,7 +354,7 @@ fn a_bot_without_triggers_keeps_its_saved_file_and_its_message() {
         r#"{"v":1,"works":{"1":{"window":"window-1","kind":"worker","issue":null,"server":"boot","missing_since":null,"now":{"what":"finished","since":5},"told":null,"last_wake":null}},"sending":{"at":1000,"pane_id":"%chat","facts":{"1":{"outcome":{"what":"finished","since":5},"mark":"mark"}},"maybe_typed":false},"was_paused":false}"#
     );
     assert_eq!(serde_json::from_str::<Wake>(&saved).unwrap(), wake);
-    wake.delivered(TODAY);
+    wake.delivered(TODAY, None);
     assert!(!serde_json::to_string(&wake).unwrap().contains("trigger"));
 }
 
@@ -434,7 +434,7 @@ fn work_news_and_two_due_triggers_are_one_wake_of_the_day() {
         .for_each(|part| assert!(text.contains(part), "{part} missing in {text}"));
 
     wake.start_sending(sending(SINCE, news, due));
-    wake.delivered(TODAY);
+    wake.delivered(TODAY, None);
     assert_eq!(wake.wakes_on(TODAY), 1);
     assert!(wake.news().is_empty());
     assert!(wake.due(&bot, SINCE, TODAY).is_empty());
@@ -530,7 +530,7 @@ fn a_run_that_ends_during_a_send_stays_for_the_next_wake() {
     let due = wake.due(&bot, SINCE, TODAY);
     wake.start_sending(sending(SINCE, Facts::new(), due));
     look(&mut wake, &bot, &ends(3));
-    wake.delivered(TODAY);
+    wake.delivered(TODAY, None);
     let left = wake.due(&bot, SINCE, TODAY);
     assert_eq!(left[0].count, 1);
     assert_eq!(left[0].items[0].id, "r3");

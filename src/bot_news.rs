@@ -13,6 +13,7 @@ use crate::bot_trigger::{Found, Position, Trigger, TriggerEvent, is_clock_event}
 use crate::command::bots::BotWork;
 use crate::issue_ref::IssueRef;
 use crate::multiplexer::AgentStatus;
+use crate::state::sent::TurnFence;
 use crate::util::write_atomic_durable;
 
 const VERSION: u32 = 1;
@@ -289,6 +290,8 @@ pub struct Carried {
     round: u64,
     count: u64,
     items: Vec<TriggerEvent>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    notify: bool,
 }
 
 impl Carried {
@@ -390,6 +393,54 @@ pub struct Sending {
     pub triggers: Vec<Carried>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwaitedTurn {
+    pub pane_id: String,
+    fence: TurnFence,
+    lines: Vec<String>,
+}
+
+pub struct ChatTurn<'a> {
+    pub pane_id: &'a str,
+    pub status: Option<AgentStatus>,
+    pub status_ts: Option<u64>,
+}
+
+impl AwaitedTurn {
+    fn end(&self, chat: Option<&ChatTurn>) -> Option<What> {
+        let Some(chat) = chat.filter(|chat| chat.pane_id == self.pane_id) else {
+            return Some(What::Closed);
+        };
+        if !self.fence.admits(chat.status, chat.status_ts) {
+            return None;
+        }
+        match chat.status? {
+            AgentStatus::Done => Some(What::Finished),
+            AgentStatus::Waiting => Some(What::NeedsAnswer),
+            AgentStatus::Check => Some(What::AtLimit),
+            AgentStatus::Working => None,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TurnEnd {
+    pub what: What,
+    pub lines: Vec<String>,
+}
+
+impl TurnEnd {
+    pub fn title(&self, bot_name: &str) -> String {
+        let news = match self.what {
+            What::Finished => "finished a triggered turn",
+            What::NeedsAnswer => "stopped on a question",
+            What::AtLimit => "stopped at its usage limit",
+            What::Exited | What::Closed => "lost its chat during a triggered turn",
+        };
+        format!("bot {bot_name} {news}")
+    }
+}
+
 pub struct View<'a> {
     pub works: &'a [BotWork],
     pub server: &'a str,
@@ -403,6 +454,8 @@ pub struct Wake {
     works: BTreeMap<String, Seen>,
     sending: Option<Sending>,
     was_paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    awaited: Option<AwaitedTurn>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     last_update_asked: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -426,6 +479,7 @@ impl Default for Wake {
             works: BTreeMap::new(),
             sending: None,
             was_paused: false,
+            awaited: None,
             last_update_asked: false,
             triggers: BTreeMap::new(),
             trigger_day: None,
@@ -554,6 +608,7 @@ impl Wake {
                     round: state.round,
                     count: state.count,
                     items: state.items.clone(),
+                    notify: trigger.notify,
                 })
             })
             .collect()
@@ -618,10 +673,38 @@ impl Wake {
         }
     }
 
-    pub fn delivered(&mut self, day: &str) {
+    pub fn awaits_turn(&self) -> bool {
+        self.awaited.is_some()
+    }
+
+    pub fn take_turn_end(&mut self, chat: Option<&ChatTurn>) -> Option<TurnEnd> {
+        let what = self.awaited.as_ref()?.end(chat)?;
+        let lines = self.awaited.take()?.lines;
+        Some(TurnEnd { what, lines })
+    }
+
+    pub fn delivered(&mut self, day: &str, recorded: Option<TurnFence>) {
         let Some(sending) = self.sending.take() else {
             return;
         };
+        let lines: Vec<String> = sending
+            .triggers
+            .iter()
+            .filter(|carried| carried.notify)
+            .map(Carried::line)
+            .collect();
+        let fence = recorded
+            .filter(|fence| fence.sent_at >= sending.at && fence.status_ts.is_some())
+            .unwrap_or(TurnFence {
+                status: None,
+                status_ts: Some(sending.at),
+                sent_at: sending.at,
+            });
+        self.awaited = (!lines.is_empty()).then(|| AwaitedTurn {
+            pane_id: sending.pane_id.clone(),
+            fence,
+            lines,
+        });
         for (id, fact) in sending.facts {
             if let Some(seen) = self.works.get_mut(&id) {
                 seen.told(fact);

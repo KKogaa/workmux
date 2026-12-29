@@ -38,6 +38,7 @@ struct Fixture {
     before_send: Cell<Option<fn(&Fixture)>>,
     opened: Cell<u32>,
     notes: RefCell<Vec<String>>,
+    turn_ends: RefCell<Vec<String>>,
     ended: RefCell<Vec<RunRecord>>,
     ledger_unreadable: Cell<bool>,
     merges: RefCell<Vec<Merge>>,
@@ -68,6 +69,7 @@ impl Fixture {
             before_send: Cell::new(None),
             opened: Cell::new(0),
             notes: RefCell::default(),
+            turn_ends: RefCell::default(),
             ended: RefCell::default(),
             ledger_unreadable: Cell::new(false),
             merges: RefCell::default(),
@@ -133,6 +135,9 @@ impl Fixture {
                 Ok(())
             },
             notify: &|_, title, text| self.notes.borrow_mut().push(format!("{title}: {text}")),
+            notify_turn_end: &|_, title, text| {
+                self.turn_ends.borrow_mut().push(format!("{title}: {text}"));
+            },
             local_day: &|at| format!("day {}", at / 86_400),
             offset_of: &|_| 0,
             runs: &|| {
@@ -946,4 +951,106 @@ fn a_time_with_too_few_ended_runs_is_skipped_and_logged() {
     assert!(fx.sent().is_empty());
     fx.pass_at(FIRST + DAY);
     assert_eq!(fx.sent().len(), 1);
+}
+
+impl Fixture {
+    fn start_triggered_turn(&self, notify: bool) {
+        self.watch(1);
+        let path = self.bots.dir(&self.id).join("bot.json");
+        let mut record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        record["triggers"][0]["notify"] = serde_json::json!(notify);
+        std::fs::write(&path, record.to_string()).unwrap();
+        self.end_run("r1");
+        self.pass_after_restart();
+        assert_eq!(self.sent().len(), 1);
+        self.set_status(CHAT, "working", 1_001);
+        self.pass_after_restart();
+    }
+
+    fn turn_ends(&self) -> Vec<String> {
+        self.turn_ends.borrow().clone()
+    }
+}
+
+#[test]
+fn a_triggered_turn_that_ends_is_told_once_however_often_the_loop_restarts() {
+    let fx = Fixture::new();
+    fx.start_triggered_turn(true);
+    assert!(fx.turn_ends().is_empty());
+
+    fx.set_status(CHAT, "done", 1_010);
+    fx.pass_after_restart();
+    fx.pass_after_restart();
+    fx.set_status(CHAT, "done", 1_020);
+    fx.pass_after_restart();
+
+    let told = "bot triage finished a triggered turn: trigger t1: 1 run ended since its last wake";
+    assert_eq!(fx.turn_ends(), [told]);
+}
+
+#[test]
+fn a_turn_that_stops_on_a_question_or_a_limit_says_so() {
+    [
+        ("waiting", "bot triage stopped on a question: "),
+        ("check", "bot triage stopped at its usage limit: "),
+    ]
+    .into_iter()
+    .for_each(|(status, title)| {
+        let fx = Fixture::new();
+        fx.start_triggered_turn(true);
+        fx.set_status(CHAT, status, 1_010);
+        fx.pass_after_restart();
+        fx.set_status(CHAT, "done", 1_020);
+        fx.pass_after_restart();
+
+        let told = fx.turn_ends();
+        assert_eq!(told.len(), 1);
+        assert!(told[0].starts_with(title), "{}", told[0]);
+    });
+}
+
+#[test]
+fn a_chat_that_closes_during_a_triggered_turn_is_told() {
+    let fx = Fixture::new();
+    fx.start_triggered_turn(true);
+    fx.close_chat();
+    fx.pass_after_restart();
+
+    let told = fx.turn_ends();
+    assert_eq!(told.len(), 1);
+    assert!(
+        told[0].starts_with("bot triage lost its chat"),
+        "{}",
+        told[0]
+    );
+}
+
+#[test]
+fn a_turn_nobody_asked_to_hear_about_tells_nothing() {
+    let off = Fixture::new();
+    off.start_triggered_turn(false);
+    off.set_status(CHAT, "done", 1_010);
+    off.pass_after_restart();
+    assert!(off.turn_ends().is_empty());
+
+    let own = Fixture::new();
+    own.set_status(CHAT, "working", 1_001);
+    own.pass_after_restart();
+    own.set_status(CHAT, "done", 1_010);
+    own.pass_after_restart();
+    assert!(own.turn_ends().is_empty());
+}
+
+#[test]
+fn a_bot_paused_during_a_triggered_turn_still_gets_its_updates_restarted() {
+    let fx = Fixture::new();
+    fx.start_triggered_turn(true);
+    fx.bots.set_paused(&fx.id, true).unwrap();
+    assert_eq!(stopped_with_work(&fx.bots).unwrap().len(), 1);
+
+    fx.set_status(CHAT, "done", 1_010);
+    fx.pass_after_restart();
+    assert_eq!(fx.turn_ends().len(), 1);
+    assert!(stopped_with_work(&fx.bots).unwrap().is_empty());
 }

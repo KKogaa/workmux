@@ -12,10 +12,11 @@ use crate::command::bot::{old_details_notice, repo_list};
 use crate::command::bot_loop::{self, local_day, local_time};
 use crate::command::bots::{self, ForemanBot, Pick};
 use crate::command::chat::BOT_SESSION;
-use crate::config::parse_duration_secs;
+use crate::config::{Config, parse_duration_secs};
 use crate::costs::aggregate::format_duration_compact;
 use crate::costs::ledger::{RunLedger, now_unix_secs};
 use crate::multiplexer::Multiplexer;
+use crate::notifications;
 
 // lint-allow(hardcoded-limit): updates that haven't looked at a new trigger by then come from an older workmux
 const NOT_WATCHED_AFTER_SECS: u64 = 2 * 60;
@@ -83,6 +84,9 @@ pub struct AddArgs {
     /// What the bot should do when it wakes
     #[arg(long = "do", value_name = "TEXT")]
     instruction: String,
+    /// Notify me when a turn this trigger started ends, through the notifications set up
+    #[arg(long)]
+    notify: bool,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
@@ -115,6 +119,11 @@ pub fn run(
         TriggerAction::Add(args) => {
             let (id, trigger_id) = add(store, foremen, &ledger, &args, now)?;
             println!("Added trigger {trigger_id} to '{}'", args.bot);
+            if args.notify
+                && let Some(notice) = no_channel_notice(&Config::load(None)?)
+            {
+                println!("{notice}");
+            }
             bot_loop::ensure_or_warn(mux, store, &id);
             print_old_details(mux, store, &id)?;
         }
@@ -174,7 +183,7 @@ fn add(
     };
     let trigger_id = new_id()?;
     let start = Start::now(ledger, now)?;
-    let trigger = Trigger::new(
+    let mut trigger = Trigger::new(
         trigger_id.clone(),
         on,
         projects,
@@ -182,8 +191,15 @@ fn add(
         instruction,
         start,
     );
+    trigger.notify = args.notify;
     store.add_trigger(&id, trigger)?;
     Ok((id, trigger_id))
+}
+
+fn no_channel_notice(config: &Config) -> Option<&'static str> {
+    (!notifications::is_set_up(&config.notifications)).then_some(
+        "No notifications are set up, so this trigger notifies nobody until you set `notifications.desktop` or `notifications.ntfy` in the config. It still wakes the bot.",
+    )
 }
 
 fn event(args: &AddArgs) -> Result<On> {
@@ -303,6 +319,7 @@ pub struct TriggerView {
     every: Option<u64>,
     projects: Projects,
     instruction: String,
+    notify: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     at: Option<ClockTime>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -378,6 +395,7 @@ fn views_at(
                 next: next_time(trigger, served, now, offset_of),
                 projects: trigger.projects.clone(),
                 instruction: trigger.instruction.clone(),
+                notify: trigger.notify,
                 count: counted.map(|counted| counted.runs.unwrap_or(0)),
                 last_wake,
                 min_gap_secs: trigger.min_gap_secs,
@@ -471,8 +489,9 @@ impl TriggerView {
             .next
             .map(|next| format!("  Next: {}\n", local_time(next)))
             .unwrap_or_default();
+        let notify = if self.notify { ", notifies you" } else { "" };
         format!(
-            "- {}: {what}\n{next}  Last wake: {}, gap: {}\n{held}  Asks: {}\n",
+            "- {}: {what}\n{next}  Last wake: {}, gap: {}{notify}\n{held}  Asks: {}\n",
             self.id,
             self.last_wake.map_or_else(|| never.to_string(), local_time),
             format_duration_compact(self.min_gap_secs),

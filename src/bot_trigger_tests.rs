@@ -131,7 +131,7 @@ fn ids_of_keys(found: &Found) -> Vec<String> {
 fn a_trigger_saves_to_the_text_it_was_read_from() {
     [
         r#"{"id":"k3f9","on":{"event":"run-ended","every":20},"projects":"all","min_gap_secs":86400,"instruction":"Review these runs","round":0,"since":1767000000}"#,
-        r#"{"id":"k3f9","on":{"event":"run-ended","every":1},"projects":{"named":["/repos/app"]},"min_gap_secs":0,"instruction":"Look","paused":true,"round":2,"since":5,"skip":["r1"],"notify":"later"}"#,
+        r#"{"id":"k3f9","on":{"event":"run-ended","every":1},"projects":{"named":["/repos/app"]},"min_gap_secs":0,"instruction":"Look","paused":true,"round":2,"since":5,"skip":["r1"],"colour":"later"}"#,
         r#"{"id":"k3f9","on":{"event":"time","at":"09:00","weekdays":["mon","sun"],"min_runs":3},"projects":"bot","min_gap_secs":0,"instruction":"Look","round":0,"since":5}"#,
         r#"{"id":"k3f9","on":{"event":"moon-phase","phase":"full"},"projects":"bot","min_gap_secs":0,"instruction":"Look","round":0,"since":5}"#,
     ]
