@@ -2287,7 +2287,8 @@ to the bot's chat saying which one and what happened.
 - **Busy chat:** the message waits until the agent is idle and nothing unsent is typed in
   its chat. News that arrives meanwhile is joined into one message.
 - **Closed chat:** workmux resumes the bot's conversation to deliver the news.
-- **Paused bot:** the news waits until `workmux bot resume`.
+- **Paused bot:** the news waits until `workmux bot resume`, and arrives within 30 seconds
+  after it.
 - **Restarts:** waiting news is saved in the bot's folder and sent once. After a tmux
   crash, `workmux resurrect` or the `workmux foreman watchdog` timer starts the updates
   again.

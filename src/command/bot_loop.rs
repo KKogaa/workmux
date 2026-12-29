@@ -208,7 +208,9 @@ impl<'a> BotLoop<'a> {
         let works = self.read_works()?;
         self.save()?;
         let chat = bot_chat::running(self.mux, self.state, self.id)?;
-        self.settle(chat.as_ref())?;
+        if !self.settle(config, chat.as_ref())? {
+            return Ok(Next::NewsWaits);
+        }
         if bot.paused || self.wake.news().is_empty() {
             return Ok(Next::Quiet);
         }
@@ -259,27 +261,35 @@ impl<'a> BotLoop<'a> {
         Ok(())
     }
 
-    fn settle(&mut self, chat: Option<&Running>) -> Result<()> {
-        let Some(sending) = self.wake.sending() else {
-            return Ok(());
+    fn settle(&mut self, config: &Config, chat: Option<&Running>) -> Result<bool> {
+        let Some(sending) = self.wake.sending().cloned() else {
+            return Ok(true);
         };
-        let arrived = match chat.filter(|chat| chat.pane_id == sending.pane_id) {
-            Some(chat) => {
-                let turn = self
-                    .state
-                    .sent_turn(&chat::pane_key(self.mux, &chat.pane_id));
-                let status_ts = chat.state.as_ref().and_then(|state| state.status_ts);
-                turn.is_some_and(|turn| turn.sent_at >= sending.at)
-                    || status_ts.is_some_and(|ts| ts > sending.at)
+        if let Some(chat) = chat.filter(|chat| chat.pane_id == sending.pane_id) {
+            let turn = self
+                .state
+                .sent_turn(&chat::pane_key(self.mux, &chat.pane_id));
+            let status_ts = chat.state.as_ref().and_then(|state| state.status_ts);
+            if turn.is_some_and(|turn| turn.sent_at >= sending.at)
+                || status_ts.is_some_and(|ts| ts >= sending.at)
+            {
+                self.delivered(&sending.facts)?;
+                return Ok(true);
             }
-            None => false,
-        };
-        if arrived {
-            self.wake.delivered();
-        } else {
-            self.wake.not_delivered();
+            if !self.is_free(config, chat)? {
+                return Ok(false);
+            }
         }
-        self.save()
+        self.wake.not_delivered();
+        self.save()?;
+        Ok(true)
+    }
+
+    fn delivered(&mut self, facts: &Facts) -> Result<()> {
+        let summary = self.wake.lines(facts).join("; ");
+        self.wake.delivered();
+        self.save()?;
+        record(&self.log, State::Running, Action::Woke, summary)
     }
 
     fn agent(&self, config: &Config, chat: &Running) -> AgentPane {
@@ -347,15 +357,12 @@ impl<'a> BotLoop<'a> {
 
     fn send(&mut self, config: &Config, chat: &Running, facts: Facts) -> Result<Next> {
         let message = self.wake.message(&facts);
-        let summary = self.wake.lines(&facts).join("; ");
         self.wake
-            .start_sending((self.deps.now)(), &chat.pane_id, facts);
+            .start_sending((self.deps.now)(), &chat.pane_id, facts.clone());
         self.save()?;
         match (self.deps.send)(config, self.agent(config, chat), &message) {
             Ok(()) => {
-                self.wake.delivered();
-                self.save()?;
-                record(&self.log, State::Running, Action::Woke, summary)?;
+                self.delivered(&facts)?;
                 Ok(Next::Quiet)
             }
             Err(error) if refused_before_typing(&error) => {

@@ -200,7 +200,7 @@ pub type Facts = BTreeMap<String, Fact>;
 pub struct Sending {
     pub at: u64,
     pub pane_id: String,
-    facts: Facts,
+    pub facts: Facts,
 }
 
 pub struct View<'a> {

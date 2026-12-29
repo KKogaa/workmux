@@ -246,6 +246,28 @@ fn a_send_cut_short_is_repeated_only_if_it_did_not_arrive() {
 }
 
 #[test]
+fn a_send_still_in_the_input_box_is_not_typed_again() {
+    let fx = Fixture::new();
+    fx.set_status(WORKER, "done", 10);
+    fx.set_status(CHAT, "done", 20);
+    fx.failure
+        .set(Some(|| anyhow!("the prompt is still in the input box")));
+    assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
+
+    fx.failure.set(None);
+    fx.show(UNSENT_BOX);
+    assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
+    assert!(fx.wake().sending().is_some());
+
+    fx.show(EMPTY_BOX);
+    fx.set_status(CHAT, "done", 1_000);
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert!(fx.sent().is_empty());
+    let summary = "window--1 (worker) finished its turn";
+    assert_eq!(fx.log(), [(Action::Woke, summary.to_string())]);
+}
+
+#[test]
 fn work_that_cannot_be_read_changes_nothing() {
     let fx = Fixture::new();
     fx.set_status(WORKER, "working", 10);
