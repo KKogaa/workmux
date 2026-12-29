@@ -11,6 +11,7 @@ use crate::command::dashboard::foreman_panel::{
 use crate::command::foreman_store::Store;
 use crate::dialog::{self, Dialog};
 use crate::github::{CheckState, CheckSummary, PrSummary};
+use crate::multiplexer::agent::shell_quote;
 use crate::multiplexer::{AgentPane, AgentStatus};
 
 use super::App;
@@ -756,8 +757,9 @@ impl App {
                     self.bots.scroll = 0;
                     self.read_bot_dialog();
                 } else {
+                    let name = shell_quote(&bot.name);
                     self.status_message = Some((
-                        format!("Open its chat with workmux bot chat {id}"),
+                        format!("Open its chat with workmux bot chat {name}"),
                         Instant::now(),
                     ));
                 }

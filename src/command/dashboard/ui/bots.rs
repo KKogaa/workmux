@@ -18,6 +18,7 @@ use crate::command::dashboard::foreman_panel::{Offer, offers_for};
 use crate::command::dashboard::layout::FOOTER_HELP_WIDTH;
 use crate::command::foreman_state::ForemanState;
 use crate::command::foreman_store::{Action, Decision};
+use crate::multiplexer::agent::shell_quote;
 use crate::util::format_compact_age;
 
 use super::dashboard::{footer_cmd, render_pinned_footer};
@@ -1147,7 +1148,7 @@ pub fn render_bot_panel(f: &mut Frame, app: &App, area: Rect) {
             ]));
         }
         lines.push(Line::from(Span::styled(
-            format!("workmux bot chat {}", bot.id),
+            format!("workmux bot chat {}", shell_quote(&bot.name)),
             Style::default()
                 .fg(palette.text)
                 .add_modifier(Modifier::BOLD),
@@ -1241,7 +1242,20 @@ fn render_foreman_list_panel(
     let mut lines = Vec::new();
     push_failure_lines(app, bot, foreman, palette, &mut lines);
     push_decision_lines(&foreman.decisions, now, palette, &mut lines);
-    f.render_widget(Paragraph::new(lines).block(block), area);
+    f.render_widget(decisions_panel(lines, block, foreman), area);
+}
+
+fn decisions_panel(
+    lines: Vec<Line<'static>>,
+    block: Block<'static>,
+    foreman: &ForemanView,
+) -> Paragraph<'static> {
+    let panel = Paragraph::new(lines).block(block);
+    if foreman.failed_action.is_some() {
+        panel.wrap(Wrap { trim: false })
+    } else {
+        panel
+    }
 }
 
 fn push_failure_lines(
@@ -1311,7 +1325,10 @@ fn render_opened_foreman_panel(
     let mut dec_lines = Vec::new();
     push_failure_lines(app, bot, foreman, palette, &mut dec_lines);
     push_decision_lines(&foreman.decisions, now, palette, &mut dec_lines);
-    f.render_widget(Paragraph::new(dec_lines).block(dec_block), decisions_area);
+    f.render_widget(
+        decisions_panel(dec_lines, dec_block, foreman),
+        decisions_area,
+    );
 
     if let Some(about_area) = about_area {
         let about_block = Block::bordered()

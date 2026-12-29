@@ -8,7 +8,9 @@ use crate::command::bots::{AnyBot, ChatBot, ForemanBot, Work, WorkStatus};
 use crate::command::foreman::PAUSED_BY_USER;
 use crate::command::foreman_state::ForemanState;
 use crate::command::foreman_store::{Action, Decision, InFlight, State, Store};
-use crate::multiplexer::{AgentPane, AgentStatus, OrchestratorRef};
+use crate::multiplexer::{AgentPane, AgentStatus, Multiplexer, OrchestratorRef};
+use crate::state::{AgentState, PaneKey, StateStore};
+use crate::workflow::create::tests::TestMux;
 
 use super::*;
 
@@ -82,6 +84,7 @@ fn loaded_of(bots: Vec<LoadedBot>) -> Loaded {
     Loaded {
         bots,
         damaged: Vec::new(),
+        chat_agents: Vec::new(),
     }
 }
 
@@ -207,7 +210,7 @@ fn build_maps_every_foreman_state_word_and_note() {
 #[test]
 fn build_maps_every_chat_status() {
     let agent = sample_agent("%10", "release-helper", Some(AgentStatus::Waiting));
-    let loaded = loaded_of(vec![
+    let mut loaded = loaded_of(vec![
         LoadedBot {
             bot: AnyBot::Chat(sample_chat(
                 "c-wait",
@@ -240,9 +243,11 @@ fn build_maps_every_chat_status() {
         },
     ]);
 
+    loaded.chat_agents = vec![agent];
+
     let nodes = build_at(
         &loaded,
-        &[agent],
+        &[],
         &HashMap::new(),
         &HashMap::new(),
         &HashMap::new(),
@@ -435,4 +440,84 @@ fn dead_bot_and_self_pause_beat_waiting_worker_in_note() {
     assert_eq!(nodes[0].state.text, "loop died");
     assert!(nodes[0].note.contains("s starts it again"));
     assert_eq!(nodes[0].agent_summary().chips[0].tone, Tone::Waiting);
+}
+
+#[test]
+fn a_loaded_chat_row_follows_the_state_its_hooks_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let store = StateStore::with_path(root.path().to_path_buf()).unwrap();
+    let mux = TestMux::default();
+    let mut bot = sample_chat("c1", "release", ChatStatus::Unknown).bot;
+    bot.dir = root.path().to_path_buf();
+    std::fs::write(
+        root.path().join("chat.json"),
+        r#"{"brief":{"name":"release","job":"Keep releases moving","repos":[]}}"#,
+    )
+    .unwrap();
+    mux.set_pane_bot_chat("%5", "c1", None).unwrap();
+    let row_after = |status: Option<AgentStatus>| {
+        store.upsert_agent(&chat_state(&mux, "%5", status)).unwrap();
+        let (bots, chat_agents) = read_chat_bots(&mux, &store, vec![bot.clone()]);
+        let loaded = Loaded {
+            bots: bots
+                .into_iter()
+                .map(|bot| LoadedBot { bot, foreman: None })
+                .collect(),
+            damaged: Vec::new(),
+            chat_agents,
+        };
+        let mut nodes = build_at(
+            &loaded,
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            1_020,
+        );
+        nodes.remove(0)
+    };
+
+    let waiting = row_after(Some(AgentStatus::Waiting));
+    assert_eq!(waiting.state.text, "waiting 2m");
+    assert_eq!(waiting.note, "needs you: its chat asks you something");
+    assert!(waiting.needs_you());
+    assert_eq!(
+        row_after(Some(AgentStatus::Working)).state.text,
+        "working 2m"
+    );
+    assert_eq!(row_after(Some(AgentStatus::Done)).state.text, "done 2m");
+    assert_eq!(row_after(None).state.text, "idle 2m");
+}
+
+fn chat_state(mux: &TestMux, pane_id: &str, status: Option<AgentStatus>) -> AgentState {
+    AgentState {
+        name: None,
+        boot_id: mux.server_boot_id().unwrap(),
+        codemaxxing: false,
+        pane_key: PaneKey {
+            backend: mux.name().to_string(),
+            instance: mux.instance_id(),
+            pane_id: pane_id.to_string(),
+        },
+        workdir: PathBuf::from("/repos/harbor"),
+        status,
+        status_ts: Some(900),
+        activity_ts: Some(900),
+        pane_title: None,
+        pane_pid: 1,
+        command: "claude".to_string(),
+        agent_kind: Some("claude".to_string()),
+        orchestrator: None,
+        updated_ts: 900,
+        window_name: None,
+        session_name: None,
+        label: None,
+        parent: None,
+        bot: None,
+        agent_session_id: None,
+        prompt: None,
+        waiting_reason: None,
+        status_token: None,
+        remote: None,
+    }
 }

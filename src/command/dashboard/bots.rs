@@ -6,9 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::bot_store::{BotStore, Damaged};
+use crate::bot_store::{Bot, BotStore, Damaged};
 use crate::command::bot;
-use crate::command::bot_chat::ChatStatus;
+use crate::command::bot_chat::{self, ChatStatus};
 use crate::command::bots::{AnyBot, ChatBot, ForemanBot, Windows, Work, WorkStatus, foremen};
 use crate::command::foreman::PAUSED_BY_USER;
 use crate::command::foreman_state::ForemanState;
@@ -22,6 +22,7 @@ const RECENT_DECISIONS: usize = 50;
 pub struct Loaded {
     pub bots: Vec<LoadedBot>,
     pub damaged: Vec<Damaged>,
+    pub chat_agents: Vec<AgentPane>,
 }
 
 pub struct LoadedBot {
@@ -95,7 +96,7 @@ pub fn load_bots(mux: Arc<dyn Multiplexer>, logs: &Mutex<DecisionLogs>) -> Resul
     let windows = Windows::from_mux(mux.clone());
     let found = foremen(&state_dir, &windows).map_err(|error| format!("{error:#}"))?;
     let mut damaged = found.damaged;
-    let chat_bots = load_chat_bots(&state_dir, mux.as_ref(), &mut damaged);
+    let (chat_bots, chat_agents) = load_chat_bots(&state_dir, mux.as_ref(), &mut damaged);
 
     let mut bots = Vec::with_capacity(found.bots.len() + chat_bots.len());
     for bot in found.bots {
@@ -109,14 +110,18 @@ pub fn load_bots(mux: Arc<dyn Multiplexer>, logs: &Mutex<DecisionLogs>) -> Resul
         bots.push(LoadedBot { bot, foreman: None });
     }
 
-    Ok(Loaded { bots, damaged })
+    Ok(Loaded {
+        bots,
+        damaged,
+        chat_agents,
+    })
 }
 
 fn load_chat_bots(
     state_dir: &std::path::Path,
     mux: &dyn Multiplexer,
     damaged: &mut Vec<Damaged>,
-) -> Vec<AnyBot> {
+) -> (Vec<AnyBot>, Vec<AgentPane>) {
     let listing = match BotStore::new(state_dir).list() {
         Ok(listing) => listing,
         Err(error) => {
@@ -124,7 +129,7 @@ fn load_chat_bots(
                 dir: state_dir.join("bots"),
                 error: format!("{error:#}"),
             });
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
     };
     damaged.extend(listing.damaged);
@@ -135,7 +140,7 @@ fn load_chat_bots(
                 dir: state_dir.join("agents"),
                 error: format!("{error:#}"),
             });
-            return listing
+            let bots = listing
                 .bots
                 .into_iter()
                 .map(|bot| {
@@ -146,9 +151,36 @@ fn load_chat_bots(
                     })
                 })
                 .collect();
+            return (bots, Vec::new());
         }
     };
-    bot::with_chats(mux, &agents, listing.bots)
+    read_chat_bots(mux, &agents, listing.bots)
+}
+
+fn read_chat_bots(
+    mux: &dyn Multiplexer,
+    store: &StateStore,
+    bots: Vec<Bot>,
+) -> (Vec<AnyBot>, Vec<AgentPane>) {
+    let bots = bot::with_chats(mux, store, bots);
+    let agents = bots
+        .iter()
+        .filter_map(|bot| match bot {
+            AnyBot::Chat(chat) if matches!(chat.chat, ChatStatus::Running { .. }) => {
+                chat_agent(mux, store, &chat.bot.id)
+            }
+            _ => None,
+        })
+        .collect();
+    (bots, agents)
+}
+
+fn chat_agent(mux: &dyn Multiplexer, store: &StateStore, id: &str) -> Option<AgentPane> {
+    let running = bot_chat::running(mux, store, id)
+        .inspect_err(|error| tracing::warn!(bot = id, %error, "could not read the chat's state"))
+        .ok()??;
+    let state = running.state?;
+    Some(state.to_agent_pane(String::new(), String::new()))
 }
 
 pub fn load_foreman_detail(bot: &ForemanBot, logs: &Mutex<DecisionLogs>) -> ForemanDetail {
@@ -618,7 +650,7 @@ pub fn build_at(
             ),
             AnyBot::Chat(bot) => build_chat(
                 bot,
-                agents,
+                &loaded.chat_agents,
                 busy.get(&bot.bot.id).copied(),
                 failed.get(&bot.bot.id).map(String::as_str),
                 now,
