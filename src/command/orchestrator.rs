@@ -629,19 +629,19 @@ pub fn start_orchestrator_in_session(
     )
 }
 
-struct Placement<'a> {
-    dir: &'a Path,
-    session: Option<&'a str>,
-    strict: bool,
+pub(crate) struct Placement<'a> {
+    pub(crate) dir: &'a Path,
+    pub(crate) session: Option<&'a str>,
+    pub(crate) strict: bool,
 }
 
 #[derive(Default)]
-struct LaunchOptions<'a> {
-    focus: bool,
-    resume: bool,
-    prompt_file: Option<&'a Path>,
-    run_id: Option<&'a str>,
-    bot: Option<&'a BotOwner>,
+pub(crate) struct LaunchOptions<'a> {
+    pub(crate) focus: bool,
+    pub(crate) resume: bool,
+    pub(crate) prompt_file: Option<&'a Path>,
+    pub(crate) run_id: Option<&'a str>,
+    pub(crate) bot: Option<&'a BotOwner>,
 }
 
 fn create_pane(mux: &dyn Multiplexer, window_name: &str, place: &Placement) -> Result<String> {
@@ -669,7 +669,7 @@ fn create_pane(mux: &dyn Multiplexer, window_name: &str, place: &Placement) -> R
     pane_id.context("Failed to create orchestrator window")
 }
 
-fn launch(
+pub(crate) fn launch(
     mux: &dyn Multiplexer,
     config: &Config,
     selection: &OrchestratorSelection,

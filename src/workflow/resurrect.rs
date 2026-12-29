@@ -6,12 +6,13 @@ use std::sync::Arc;
 use anyhow::Result;
 use tracing::{debug, info, warn};
 
+use crate::bot_start::BotOwner;
 use crate::codemaxxing;
 use crate::command::chat::is_chat_window;
 use crate::command::orchestrator::{
-    OrchestratorLaunchOutcome, OrchestratorSelection, RunningOrchestrator, is_orchestrator_window,
-    is_shell_command, next_window_name, parse_orchestrator_label, resolve_selection,
-    running_orchestrators, start_orchestrator, tag_foreman_loop,
+    LaunchOptions, OrchestratorLaunchOutcome, OrchestratorSelection, Placement,
+    RunningOrchestrator, is_orchestrator_window, is_shell_command, launch, next_window_name,
+    parse_orchestrator_label, resolve_selection, running_orchestrators, tag_foreman_loop,
 };
 use crate::command::{foreman, foreman_store};
 use crate::config::{Config, MuxMode};
@@ -71,6 +72,7 @@ pub enum ResurrectTarget {
         selection: OrchestratorSelection,
         resume: bool,
         foreman_loop: Option<String>,
+        bot: Option<BotOwner>,
     },
     Worker {
         repo_root: PathBuf,
@@ -78,6 +80,7 @@ pub enum ResurrectTarget {
         mode: MuxMode,
         agent: Option<String>,
         codemaxxing: bool,
+        bot: Option<BotOwner>,
     },
     Remote {
         record: Box<WorkspaceRecord>,
@@ -701,6 +704,7 @@ fn orchestrator_candidate(
                 .orchestrator
                 .as_ref()
                 .and_then(|meta| meta.foreman_loop.clone()),
+            bot: state.bot.clone(),
         },
         stale_sources: group.sources,
     })
@@ -788,6 +792,7 @@ fn worker_candidate(
             agent,
             codemaxxing: group.newest.as_ref().is_some_and(|state| state.codemaxxing)
                 && codemaxxing::enabled_for_dir(&worktree),
+            bot: group.newest.as_ref().and_then(|state| state.bot.clone()),
         },
         stale_sources: group.sources,
     })
@@ -956,13 +961,14 @@ pub fn execute_item(
             mode,
             agent,
             codemaxxing,
-            ..
+            bot,
         } => open_worker(
             repo_root,
             handle,
             *mode,
             agent.as_deref(),
             *codemaxxing,
+            bot.clone(),
             mux,
         )?,
         ResurrectTarget::Orchestrator {
@@ -972,13 +978,18 @@ pub fn execute_item(
             selection,
             resume,
             foreman_loop,
+            bot,
         } => {
             let pane_id = open_orchestrator(
                 dir,
                 window_name,
                 session_name.as_deref(),
                 selection,
-                *resume,
+                LaunchOptions {
+                    resume: *resume,
+                    bot: bot.as_ref(),
+                    ..LaunchOptions::default()
+                },
                 mux.as_ref(),
                 default_session,
             )?;
@@ -1028,12 +1039,13 @@ fn open_worker(
     mode: MuxMode,
     agent: Option<&str>,
     codemaxxing: bool,
+    bot: Option<BotOwner>,
     mux: &Arc<dyn Multiplexer>,
 ) -> Result<()> {
     let context = context_for(repo_root, mux)?;
     let options = SetupOptions {
         parent: None,
-        bot: None,
+        bot,
         label: None,
         codemaxxing,
         run_meta: crate::costs::RunMetaOverrides::default(),
@@ -1062,7 +1074,7 @@ fn open_orchestrator(
     window_name: &str,
     original_session: Option<&str>,
     selection: &OrchestratorSelection,
-    resume: bool,
+    options: LaunchOptions,
     mux: &dyn Multiplexer,
     default_session: Option<&str>,
 ) -> Result<String> {
@@ -1074,9 +1086,13 @@ fn open_orchestrator(
         .filter(|session| sessions.contains(*session))
         .or(default_session);
     let window = free_window_name(mux, config.orchestrator.window_name(), window_name, session)?;
-    let OrchestratorLaunchOutcome::Started { pane_id, .. } = start_orchestrator(
-        mux, &config, selection, &window, dir, session, false, resume,
-    )?;
+    let place = Placement {
+        dir,
+        session,
+        strict: false,
+    };
+    let OrchestratorLaunchOutcome::Started { pane_id, .. } =
+        launch(mux, &config, selection, &window, place, options)?;
     Ok(pane_id)
 }
 
@@ -1439,6 +1455,52 @@ mod tests {
             ResurrectTarget::Orchestrator { foreman_loop, .. }
                 if foreman_loop.as_deref() == Some("loop-1")
         ));
+    }
+
+    #[test]
+    fn restored_work_still_belongs_to_its_bot() {
+        const NAME: &str = "workflow::resurrect::tests::restored_work_still_belongs_to_its_bot";
+        if !is_isolated_child(NAME) {
+            let home = TempDir::new().unwrap();
+            run_isolated_test(
+                NAME,
+                home.path(),
+                &[
+                    ("HOME", home.path()),
+                    ("XDG_CONFIG_HOME", home.path()),
+                    ("XDG_STATE_HOME", home.path()),
+                ],
+            );
+            return;
+        }
+        println!("{}", ISOLATED_TEST_CANARY);
+        let (store, _dir) = temp_store();
+        let old = TestMux::default();
+        let (_root, main, worktree) = repo_with_worktree("feat");
+        seed(&store, &old, 1, &worktree, None);
+        seed(&store, &old, 2, &main, Some(("orchestrator", "claude")));
+        let mark = |mut state: AgentState| {
+            let id = state.pane_key.pane_id.trim_start_matches('%');
+            state.bot = BotOwner::decode(&format!("abc123:direct:w{id}"));
+            store.upsert_agent(&state).unwrap();
+        };
+        store.list_all_agents().unwrap().into_iter().for_each(mark);
+
+        let plan = plan(&store, &old, &ResurrectScope::AllRepos).unwrap();
+        let restarted = Arc::new(TestMux::default());
+        let mux: Arc<dyn Multiplexer> = restarted.clone();
+        let outcomes = execute_batch(&plan.candidates, &store, &mux, None, |_, _, _| {});
+
+        outcomes
+            .iter()
+            .for_each(|item| assert_eq!(item.result, Ok(()), "{}", item.label));
+        let mut owned: Vec<String> = crate::bot_start::owned_panes(restarted.as_ref())
+            .unwrap()
+            .iter()
+            .map(|work| work.owner.encode())
+            .collect();
+        owned.sort();
+        assert_eq!(owned, ["abc123:direct:w1", "abc123:direct:w2"]);
     }
 
     #[test]
