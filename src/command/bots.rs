@@ -6,32 +6,40 @@ use anyhow::{Result, bail};
 use serde::Serialize;
 
 use crate::bot_store::{Bot, BotStore, Damaged};
+use crate::command::bot_chat::ChatStatus;
 use crate::command::foreman_policy::pane_runs;
 use crate::command::foreman_state::{ForemanState, state};
 use crate::command::foreman_store::{Decision, InFlight, Store};
-use crate::multiplexer::{LivePaneInfo, Multiplexer, create_backend, detect_backend};
+use crate::multiplexer::{LivePaneInfo, Multiplexer};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AnyBot {
-    Chat(Bot),
+    Chat(ChatBot),
     Foreman(ForemanBot),
 }
 
 impl AnyBot {
     pub fn name(&self) -> &str {
         match self {
-            Self::Chat(bot) => &bot.name,
+            Self::Chat(chat) => &chat.bot.name,
             Self::Foreman(bot) => &bot.name,
         }
     }
 
     pub fn id(&self) -> &str {
         match self {
-            Self::Chat(bot) => &bot.id,
+            Self::Chat(chat) => &chat.bot.id,
             Self::Foreman(bot) => &bot.id,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatBot {
+    #[serde(flatten)]
+    pub bot: Bot,
+    pub chat: ChatStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -88,10 +96,6 @@ pub struct Windows {
 }
 
 impl Windows {
-    pub fn current() -> Self {
-        Self::from_mux(create_backend(detect_backend()))
-    }
-
     pub fn from_mux(mux: Arc<dyn Multiplexer>) -> Self {
         let panes = match mux.is_running() {
             Ok(false) => Some(HashMap::new()),

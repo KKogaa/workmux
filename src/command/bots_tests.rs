@@ -313,9 +313,21 @@ fn any_bot_json_adds_kind_and_preserves_chat_fields() {
     let temp = tempfile::tempdir().unwrap();
     let (_store, chat) = create_chat_bot(temp.path(), "triage", "app");
     let original = serde_json::to_value(&chat).unwrap();
-    let wrapped = serde_json::to_value(AnyBot::Chat(chat)).unwrap();
+    let running = ChatStatus::Running {
+        pane_id: "%1".into(),
+        old: vec!["job"],
+    };
+    let wrapped = serde_json::to_value(AnyBot::Chat(ChatBot {
+        bot: chat,
+        chat: running,
+    }))
+    .unwrap();
     let mut expected = original.as_object().unwrap().clone();
     expected.insert("kind".to_string(), json!("chat"));
+    expected.insert(
+        "chat".to_string(),
+        json!({"state": "running", "pane_id": "%1", "old": ["job"]}),
+    );
     assert_eq!(wrapped, Value::Object(expected));
 
     let foreman = ForemanBot {

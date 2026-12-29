@@ -147,7 +147,7 @@ team. Opening the details moves the focus into them, and closing them returns it
 ## Out of scope
 
 - A replay of spawns and ends in the web Graph.
-- Several named chats, or a list of past chats inside workmux.
+- Several named chats, except one per chat bot, or a list of past chats inside workmux.
 - Starting the chat before anyone opens it.
 - Chat in terminal multiplexers other than tmux, or in the sidebar.
 - New looks for the screens that already exist.

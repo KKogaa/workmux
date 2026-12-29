@@ -3,6 +3,7 @@ pub mod agent_scope;
 pub mod args;
 pub mod board;
 pub mod bot;
+pub mod bot_chat;
 pub mod bots;
 pub mod capture;
 pub mod changelog;

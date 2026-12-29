@@ -5,8 +5,14 @@ use anyhow::{Result, bail};
 use clap::{ArgGroup, Args, Subcommand};
 
 use crate::bot_store::{Bot, BotStore, Changes};
-use crate::command::bots::{self, AnyBot, ForemanBot, Foremen, Pick, Windows, Work, WorkStatus};
+use crate::command::bot_chat::{self, ChatStatus};
+use crate::command::bots::{
+    self, AnyBot, ChatBot, ForemanBot, Foremen, Pick, Windows, Work, WorkStatus,
+};
+use crate::command::chat::{self, BOT_SESSION, ChatOutcome};
 use crate::command::foreman;
+use crate::config::Config;
+use crate::multiplexer::{Multiplexer, create_backend, detect_backend};
 use crate::ui::confirm::{ConfirmDefault, confirm};
 use crate::xdg;
 
@@ -64,6 +70,14 @@ pub enum BotAction {
         #[arg(short, long)]
         force: bool,
     },
+    /// Start or resume the chat with a chat bot, in the background (tmux only)
+    Chat {
+        /// Name or id
+        bot: String,
+        /// Replace the current chat with a new one
+        #[arg(long)]
+        new: bool,
+    },
     /// Start a foreman bot
     Start {
         /// Name or id
@@ -97,16 +111,17 @@ enum Control {
 pub fn run(args: BotArgs) -> Result<()> {
     let state_dir = xdg::state_dir()?;
     let store = BotStore::new(&state_dir);
-    let found = bots::foremen(&state_dir, &Windows::current())?;
+    let mux = create_backend(detect_backend());
+    let found = bots::foremen(&state_dir, &Windows::from_mux(mux.clone()))?;
     match args.action {
         BotAction::Create { name, job, repos } => {
             let bot = create(&store, &found.bots, &name, &job, &repos)?;
             println!("Created bot '{}' ({})", bot.name, bot.id);
             println!("Job file: {}", bot.job_file.display());
         }
-        BotAction::List { json } => list(&store, found, json)?,
+        BotAction::List { json } => list(mux.as_ref(), &store, found, json)?,
         BotAction::Show { bot, json } => {
-            let selected = load_selected(&store, found.bots, &bot)?;
+            let selected = load_selected(mux.as_ref(), &store, found.bots, &bot)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&selected)?);
             } else {
@@ -126,12 +141,23 @@ pub fn run(args: BotArgs) -> Result<()> {
             };
             let bot = edit(&store, found.bots, &bot, changes)?;
             println!("Updated bot '{}' ({})", bot.name, bot.id);
+            if let Some(notice) = old_details_notice(mux.as_ref(), &bot) {
+                println!("{notice}");
+            }
         }
         BotAction::Remove { bot, force } => {
             let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
             let ask = || confirm("Delete this bot?", ConfirmDefault::No);
-            remove(&store, found.bots, &bot, force, interactive.then_some(ask))?;
+            remove(
+                mux.as_ref(),
+                &store,
+                found.bots,
+                &bot,
+                force,
+                interactive.then_some(ask),
+            )?;
         }
+        BotAction::Chat { bot, new } => open_chat(mux.as_ref(), &store, found.bots, &bot, new)?,
         BotAction::Start { bot } => {
             println!("{}", control(&store, found.bots, &bot, Control::Start)?)
         }
@@ -170,6 +196,57 @@ fn edit(store: &BotStore, foremen: Vec<ForemanBot>, key: &str, changes: Changes)
     store.edit(&id, changes)
 }
 
+fn open_chat(
+    mux: &dyn Multiplexer,
+    store: &BotStore,
+    foremen: Vec<ForemanBot>,
+    key: &str,
+    new: bool,
+) -> Result<()> {
+    let id = match bots::pick(store, foremen, key)? {
+        Pick::Chat(id) => id,
+        Pick::Foreman(_) => {
+            bail!("'{key}' is a foreman bot: its policy command decides, so it has no chat")
+        }
+    };
+    let bot = store.load(&id)?;
+    let config = Config::load(None)?;
+    let with = format!(" with '{}'", bot.name);
+    let opened = if new {
+        let working = bot_chat::is_working(mux, &id)?;
+        if working && !chat::confirm_replace(&format!("The chat{with}"), &config)? {
+            println!("Kept the running chat.");
+            return Ok(());
+        }
+        bot_chat::start_new(mux, &config, store, &id)?
+    } else {
+        bot_chat::ensure(mux, &config, store, &id)?
+    };
+    chat::report(&opened, &with, BOT_SESSION);
+    if opened.outcome == ChatOutcome::Found
+        && let Some(notice) = old_details_notice(mux, &bot)
+    {
+        println!("{notice}");
+    }
+    Ok(())
+}
+
+fn old_details_notice(mux: &dyn Multiplexer, bot: &Bot) -> Option<String> {
+    let status = bot_chat::statuses(mux, std::slice::from_ref(bot)).remove(&bot.id)?;
+    matches!(&status, ChatStatus::Running { old, .. } if !old.is_empty())
+        .then(|| format!("Its chat is {status}; the change applies when the chat next starts."))
+}
+
+fn with_chats(mux: &dyn Multiplexer, bots: Vec<Bot>) -> Vec<AnyBot> {
+    let mut statuses = bot_chat::statuses(mux, &bots);
+    bots.into_iter()
+        .map(|bot| {
+            let chat = statuses.remove(&bot.id).unwrap_or(ChatStatus::Unknown);
+            AnyBot::Chat(ChatBot { bot, chat })
+        })
+        .collect()
+}
+
 fn ensure_name_not_foreman(foremen: &[ForemanBot], name: &str) -> Result<()> {
     let trimmed = name.trim();
     if foremen.iter().any(|bot| bot.name == trimmed) {
@@ -203,14 +280,25 @@ fn require_foreman(store: &BotStore, foremen: Vec<ForemanBot>, key: &str) -> Res
     }
 }
 
-fn load_selected(store: &BotStore, foremen: Vec<ForemanBot>, key: &str) -> Result<AnyBot> {
+fn load_selected(
+    mux: &dyn Multiplexer,
+    store: &BotStore,
+    foremen: Vec<ForemanBot>,
+    key: &str,
+) -> Result<AnyBot> {
     match bots::pick(store, foremen, key)? {
-        Pick::Chat(id) => store.load(&id).map(AnyBot::Chat),
+        Pick::Chat(id) => {
+            let bot = store.load(&id)?;
+            let chat = bot_chat::statuses(mux, std::slice::from_ref(&bot))
+                .remove(&id)
+                .unwrap_or(ChatStatus::Unknown);
+            Ok(AnyBot::Chat(ChatBot { bot, chat }))
+        }
         Pick::Foreman(bot) => Ok(AnyBot::Foreman(bot)),
     }
 }
 
-fn list(store: &BotStore, found: Foremen, json: bool) -> Result<()> {
+fn list(mux: &dyn Multiplexer, store: &BotStore, found: Foremen, json: bool) -> Result<()> {
     let listing = store.list()?;
     listing.damaged.iter().for_each(|damaged| {
         eprintln!(
@@ -226,10 +314,8 @@ fn list(store: &BotStore, found: Foremen, json: bool) -> Result<()> {
             damaged.error
         );
     });
-    let mut bots: Vec<AnyBot> = listing
-        .bots
+    let mut bots: Vec<AnyBot> = with_chats(mux, listing.bots)
         .into_iter()
-        .map(AnyBot::Chat)
         .chain(found.bots.into_iter().map(AnyBot::Foreman))
         .collect();
     bots.sort_by(|a, b| a.name().cmp(b.name()).then_with(|| a.id().cmp(b.id())));
@@ -292,10 +378,10 @@ fn table(bots: &[AnyBot]) -> String {
 
 fn row_fields(bot: &AnyBot) -> [String; 6] {
     match bot {
-        AnyBot::Chat(bot) => [
+        AnyBot::Chat(ChatBot { bot, chat }) => [
             bot.name.clone(),
             "chat".to_string(),
-            "-".to_string(),
+            chat.to_string(),
             bot.id.clone(),
             repo_list(&bot.repos),
             "-".to_string(),
@@ -340,9 +426,9 @@ fn describe_any(bot: &AnyBot) -> String {
     }
 }
 
-fn describe(bot: &Bot) -> String {
+fn describe(ChatBot { bot, chat }: &ChatBot) -> String {
     format!(
-        "Name: {}\nId: {}\nRepositories: {}\nJob file: {}\n\n{}\n",
+        "Name: {}\nId: {}\nChat: {chat}\nRepositories: {}\nJob file: {}\n\n{}\n",
         bot.name,
         bot.id,
         repo_list(&bot.repos),
@@ -379,6 +465,7 @@ fn describe_foreman(bot: &ForemanBot) -> String {
 }
 
 fn remove(
+    mux: &dyn Multiplexer,
     store: &BotStore,
     foremen: Vec<ForemanBot>,
     key: &str,
@@ -393,8 +480,8 @@ fn remove(
     };
     let dir = store.dir(&id);
     println!(
-        "Removing bot '{key}' deletes {} with its job, settings and every other file in it. \
-         Its repositories are not touched.",
+        "Removing bot '{key}' stops its chat if one is running, and deletes {} with its job, \
+         settings and every other file in it. Its repositories are not touched.",
         dir.display()
     );
     if !force {
@@ -406,7 +493,7 @@ fn remove(
             return Ok(());
         }
     }
-    store.remove(&id)?;
+    bot_chat::stop_and(mux, store, &id, || store.remove(&id))?;
     println!("Deleted bot '{key}'.");
     Ok(())
 }
@@ -419,6 +506,7 @@ mod tests {
     use crate::command::foreman_state::ForemanState;
     use crate::command::foreman_store::{ConfigSnapshot, Record, SCHEMA_VERSION, State, Store};
     use crate::test_support::init_repo;
+    use crate::workflow::create::tests::TestMux;
 
     fn store_with_bot() -> (tempfile::TempDir, BotStore, Bot) {
         let temp = tempfile::tempdir().unwrap();
@@ -482,11 +570,27 @@ mod tests {
         let (_temp, store, bot) = store_with_bot();
         let no_terminal = None::<fn() -> Result<bool>>;
 
-        let error = remove(&store, Vec::new(), "triage", false, no_terminal).unwrap_err();
+        let error = remove(
+            &TestMux::default(),
+            &store,
+            Vec::new(),
+            "triage",
+            false,
+            no_terminal,
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("--force"));
         assert!(bot.dir.exists());
 
-        remove(&store, Vec::new(), "triage", true, no_terminal).unwrap();
+        remove(
+            &TestMux::default(),
+            &store,
+            Vec::new(),
+            "triage",
+            true,
+            no_terminal,
+        )
+        .unwrap();
         assert!(!bot.dir.exists());
     }
 
@@ -494,10 +598,26 @@ mod tests {
     fn removal_follows_the_answer() {
         let (_temp, store, bot) = store_with_bot();
 
-        remove(&store, Vec::new(), "triage", false, answer(false)).unwrap();
+        remove(
+            &TestMux::default(),
+            &store,
+            Vec::new(),
+            "triage",
+            false,
+            answer(false),
+        )
+        .unwrap();
         assert!(bot.dir.exists());
 
-        remove(&store, Vec::new(), "triage", false, answer(true)).unwrap();
+        remove(
+            &TestMux::default(),
+            &store,
+            Vec::new(),
+            "triage",
+            false,
+            answer(true),
+        )
+        .unwrap();
         assert!(!bot.dir.exists());
     }
 
@@ -506,7 +626,15 @@ mod tests {
         let (_temp, store, bot) = store_with_bot();
         std::fs::write(bot.dir.join("bot.json"), "{").unwrap();
 
-        remove(&store, Vec::new(), &bot.id, true, answer(true)).unwrap();
+        remove(
+            &TestMux::default(),
+            &store,
+            Vec::new(),
+            &bot.id,
+            true,
+            answer(true),
+        )
+        .unwrap();
 
         assert!(!bot.dir.exists());
     }
@@ -515,15 +643,19 @@ mod tests {
     fn show_and_list_name_the_bot_and_its_repositories() {
         let (_temp, _store, bot) = store_with_bot();
         let repo = bot.repos[0].display().to_string();
+        let chat = ChatBot {
+            bot,
+            chat: ChatStatus::NotRunning,
+        };
 
-        let rendered = table(&[AnyBot::Chat(bot.clone())]);
+        let rendered = table(&[AnyBot::Chat(chat.clone())]);
         assert!(rendered.contains("NAME"));
         assert!(rendered.contains("KIND"));
         assert!(rendered.contains("STATE"));
         assert!(rendered.contains("WORKING ON"));
         assert!(rendered.contains("chat"));
         assert!(rendered.contains(&repo));
-        let text = describe(&bot);
+        let text = describe(&chat);
         assert!(text.contains("Name: triage"));
         assert!(text.contains(&repo));
         assert!(text.contains("Keep it green"));
@@ -563,7 +695,13 @@ mod tests {
             parked: vec!["o/r#9".into()],
             last_decision: None,
         };
-        let rendered = table(&[AnyBot::Foreman(foreman.clone()), AnyBot::Chat(chat)]);
+        let rendered = table(&[
+            AnyBot::Foreman(foreman.clone()),
+            AnyBot::Chat(ChatBot {
+                bot: chat,
+                chat: ChatStatus::NotRunning,
+            }),
+        ]);
         assert!(rendered.contains("foreman"));
         assert!(rendered.contains("running"));
         assert!(rendered.contains("o/r#1, o/r#2 (gone), o/r#3 (can't tell)"));
@@ -656,6 +794,39 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_bot_stops_only_its_own_chat() {
+        let (_temp, store, bot) = store_with_bot();
+        let mux = TestMux::default();
+        mux.set_pane_bot_chat("%1", &bot.id, None).unwrap();
+        mux.set_pane_bot_chat("%2", "0123456789ab", None).unwrap();
+        mux.set_pane_chat("%3", None).unwrap();
+
+        remove(&mux, &store, Vec::new(), "triage", true, answer(true)).unwrap();
+
+        assert_eq!(*mux.killed_panes.lock().unwrap(), ["%1"]);
+        assert!(!bot.dir.exists());
+    }
+
+    #[test]
+    fn a_foreman_bot_has_no_chat() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("alpha");
+        std::fs::create_dir_all(&repo).unwrap();
+        write_foreman(temp.path(), &repo, "loop-keep", State::Stopped);
+        let store = BotStore::new(temp.path());
+        let found = bots::foremen(temp.path(), &empty_windows()).unwrap();
+        let mux = TestMux::default();
+
+        let error = open_chat(&mux, &store, found.bots, "alpha", false).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "'alpha' is a foreman bot: its policy command decides, so it has no chat"
+        );
+        assert!(mux.opened_windows.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn control_commands_refuse_chat_bots() {
         let (_temp, store, _chat) = store_with_bot();
         let error = control(&store, Vec::new(), "triage", Control::Start).unwrap_err();
@@ -675,8 +846,15 @@ mod tests {
         let store = BotStore::new(temp.path());
         let found = bots::foremen(temp.path(), &empty_windows()).unwrap();
 
-        let remove_err =
-            remove(&store, found.bots.clone(), "alpha", true, answer(true)).unwrap_err();
+        let remove_err = remove(
+            &TestMux::default(),
+            &store,
+            found.bots.clone(),
+            "alpha",
+            true,
+            answer(true),
+        )
+        .unwrap_err();
         assert!(remove_err.to_string().contains("workmux foreman"));
         assert!(foreman_store.dir().join("record.json").exists());
 

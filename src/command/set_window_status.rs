@@ -1639,6 +1639,8 @@ mod tests {
         mux.set_pane_chat("%1", None).unwrap();
         assert!(workmux_opened_pane(&mux, "%1"));
         assert!(!workmux_opened_pane(&mux, "%2"));
+        mux.set_pane_bot_chat("%2", "0123456789ab", None).unwrap();
+        assert!(workmux_opened_pane(&mux, "%2"));
     }
 
     #[test]
