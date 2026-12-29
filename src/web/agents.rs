@@ -19,7 +19,7 @@ use crate::agent_staleness::is_stale;
 use crate::bot_store::BotStore;
 use crate::codemaxxing::bot_guard;
 use crate::command::agent_scope::retain_workmux_agents;
-use crate::command::capture::capture_output_joined;
+use crate::command::capture::{capture_output_joined, capture_pane_output_joined};
 use crate::command::chat::{self, ChatOutcome};
 use crate::command::dashboard::bots as dashboard_bots;
 use crate::command::dashboard::keymap::modified_char;
@@ -323,6 +323,28 @@ impl LiveAgents {
         Ok(listed(&agents, pane_id).cloned())
     }
 
+    fn pane_output(
+        &self,
+        mux: &dyn Multiplexer,
+        agent: &AgentPane,
+        lines: u16,
+    ) -> Result<AgentOutputResponse> {
+        let capture = if agent.remote.is_some() {
+            capture_output_joined
+        } else {
+            capture_pane_output_joined
+        };
+        let output = capture(mux, &agent.pane_id, lines)?;
+        Ok(AgentOutputResponse {
+            pane_id: agent.pane_id.clone(),
+            status: status_name(agent.status),
+            waiting_reason: agent.waiting_reason.clone(),
+            output: collapse_blank_runs(&join_wrapped(&output), self.config.web.max_blank_lines()),
+            dialog: dialog::read(mux, agent).map(DialogInfo::from),
+            input: InputTiming::from(&self.config.web),
+        })
+    }
+
     fn type_into_chat(&self, mux: &dyn Multiplexer, agent: &AgentPane, text: &str) -> Result<()> {
         let _typing = self
             .chat_typing
@@ -425,15 +447,7 @@ impl AgentSource for LiveAgents {
         let Some(agent) = self.find(mux.as_ref(), pane_id)? else {
             return Ok(None);
         };
-        let output = capture_output_joined(mux.as_ref(), pane_id, lines)?;
-        Ok(Some(AgentOutputResponse {
-            pane_id: agent.pane_id.clone(),
-            status: status_name(agent.status),
-            waiting_reason: agent.waiting_reason.clone(),
-            output: collapse_blank_runs(&join_wrapped(&output), self.config.web.max_blank_lines()),
-            dialog: dialog::read(mux.as_ref(), &agent).map(DialogInfo::from),
-            input: InputTiming::from(&self.config.web),
-        }))
+        Ok(Some(self.pane_output(mux.as_ref(), &agent, lines)?))
     }
 
     fn messages(&self, pane_id: &str, after: &str) -> Result<Option<MessagesResponse>> {
@@ -869,6 +883,25 @@ mod tests {
 
     fn summary(raw: &str) -> Option<String> {
         summary_line(Some(raw), "feature", "app", &["bun install".to_string()])
+    }
+
+    #[test]
+    fn a_chat_pane_the_agent_list_leaves_out_still_shows_its_output() {
+        let home = tempfile::tempdir().unwrap();
+        let live = LiveAgents::new(Config::default(), home.path().to_path_buf());
+        let chat = AgentPane {
+            session: chat::CHAT_SESSION.to_string(),
+            window_name: chat::CHAT_WINDOW.to_string(),
+            ..agent("%1", Some("done"), 0)
+        };
+        let mux = TestMux::default();
+        *mux.screen.lock().unwrap() = Some("hello from the chat\n\n".to_string());
+
+        let shown = live.pane_output(&mux, &chat, 20).unwrap();
+
+        assert_eq!(shown.pane_id, "%1");
+        assert_eq!(shown.status, status_name(chat.status));
+        assert_eq!(shown.output.trim_end(), "hello from the chat");
     }
 
     #[test]

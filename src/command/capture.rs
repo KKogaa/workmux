@@ -22,23 +22,37 @@ pub(crate) fn capture_output_joined(
     capture_with(mux, name, lines, true)
 }
 
+pub(crate) fn capture_pane_output_joined(
+    mux: &dyn Multiplexer,
+    pane_id: &str,
+    lines: u16,
+) -> Result<String> {
+    Ok(trim_to_last(&read_pane(mux, pane_id, lines, true)?, lines))
+}
+
 fn capture_with(mux: &dyn Multiplexer, name: &str, lines: u16, joined: bool) -> Result<String> {
     let output = match workflow::resolve_agent_target(name, mux)? {
         AgentTarget::Remote { record, pane } => {
             let config = crate::config::Config::load(None).unwrap_or_default();
             crate::remote::agents::capture(&config, &record, pane, lines)?
         }
-        AgentTarget::Local(agent) => {
-            let captured = if joined {
-                mux.capture_pane_joined(&agent.pane_id, lines)
-            } else {
-                mux.capture_pane(&agent.pane_id, lines)
-            };
-            captured.ok_or_else(|| anyhow!("Failed to capture pane output"))?
-        }
+        AgentTarget::Local(agent) => read_pane(mux, &agent.pane_id, lines, joined)?,
     };
 
-    let stripped = strip_ansi_codes(&output);
+    Ok(trim_to_last(&output, lines))
+}
+
+fn read_pane(mux: &dyn Multiplexer, pane_id: &str, lines: u16, joined: bool) -> Result<String> {
+    let captured = if joined {
+        mux.capture_pane_joined(pane_id, lines)
+    } else {
+        mux.capture_pane(pane_id, lines)
+    };
+    captured.ok_or_else(|| anyhow!("Failed to capture pane output"))
+}
+
+fn trim_to_last(output: &str, lines: u16) -> String {
+    let stripped = strip_ansi_codes(output);
 
     let trimmed: Vec<&str> = stripped
         .lines()
@@ -51,8 +65,8 @@ fn capture_with(mux: &dyn Multiplexer, name: &str, lines: u16, joined: bool) -> 
         .rev()
         .collect();
     let start = trimmed.len().saturating_sub(lines as usize);
-    Ok(trimmed[start..]
+    trimmed[start..]
         .iter()
         .map(|line| format!("{line}\n"))
-        .collect())
+        .collect()
 }
