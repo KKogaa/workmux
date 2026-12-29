@@ -2902,7 +2902,7 @@ mod tests {
             .collect::<String>()
             .trim_end()
             .to_string();
-        assert_eq!(line, "manual             -      -");
+        assert_eq!(line, "manual                 -      -");
     }
 
     #[test]
