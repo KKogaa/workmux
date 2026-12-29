@@ -1333,7 +1333,16 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut app = App::new(mux, false, tx).unwrap();
         app.refresh_agents_state(Some((live_panes, Some("boot-1".to_string()))), false);
-        assert_eq!(app.all_agents.len(), 1, "expected 1 agent, got {:?}", app.all_agents);
-        assert!(app.is_main_checkout(&repo), "main_roots: {:?}", app.main_roots);
+        assert_eq!(
+            app.all_agents.len(),
+            1,
+            "expected 1 agent, got {:?}",
+            app.all_agents
+        );
+        assert!(
+            app.is_main_checkout(&repo),
+            "main_roots: {:?}",
+            app.main_roots
+        );
     }
 }
