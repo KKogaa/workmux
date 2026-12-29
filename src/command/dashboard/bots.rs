@@ -35,13 +35,19 @@ pub struct LoadedBot {
     pub foreman: Option<ForemanDetail>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionRun {
+    pub latest: Decision,
+    pub count: usize,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ForemanDetail {
     pub paused_at: Option<String>,
     pub sleep_reason: Option<String>,
     pub max_orchestrators: Option<usize>,
     pub flights: Vec<InFlight>,
-    pub decisions: Vec<Decision>,
+    pub decisions: Vec<DecisionRun>,
     pub last_pause: Option<Decision>,
     pub parked_reason: HashMap<String, String>,
 }
@@ -218,9 +224,23 @@ pub fn load_foreman_detail(bot: &ForemanBot, logs: &Mutex<DecisionLogs>) -> Fore
     }
 }
 
+fn same_line(a: &Decision, b: &Decision) -> bool {
+    a.item == b.item && a.reason == b.reason && decision_text(a) == decision_text(b)
+}
+
+pub fn decision_text(decision: &Decision) -> String {
+    let item = decision.item.as_deref().map(short_item);
+    match (&decision.action, item) {
+        (Action::Parked, Some(item)) => format!("{item} parked: {}", decision.reason),
+        (Action::Merged, Some(item)) => format!("{item} merged"),
+        (Action::Paused, _) => format!("Paused: {}", decision.reason),
+        _ => decision.reason.clone(),
+    }
+}
+
 pub fn summarize_decisions(
     all_decisions: &[Decision],
-) -> (Vec<Decision>, Option<Decision>, HashMap<String, String>) {
+) -> (Vec<DecisionRun>, Option<Decision>, HashMap<String, String>) {
     let mut parked_reason = HashMap::new();
     let mut last_pause = None;
     for decision in all_decisions {
@@ -234,10 +254,15 @@ pub fn summarize_decisions(
         }
     }
     let decisions = all_decisions
-        .iter()
+        .chunk_by(same_line)
         .rev()
+        .filter_map(|run| {
+            run.last().map(|latest| DecisionRun {
+                latest: latest.clone(),
+                count: run.len(),
+            })
+        })
         .take(RECENT_DECISIONS)
-        .cloned()
         .collect();
     (decisions, last_pause, parked_reason)
 }
@@ -474,7 +499,7 @@ pub struct ForemanView {
     pub worker_count: usize,
     pub paused_by_user: bool,
     pub pause_reason: Option<String>,
-    pub decisions: Vec<Decision>,
+    pub decisions: Vec<DecisionRun>,
     pub failed_action: Option<String>,
 }
 

@@ -810,3 +810,83 @@ fn a_working_chat_shows_what_it_works_on() {
         "Reading the release notes"
     );
 }
+
+fn logged(minute: u8, action: Action, item: Option<&str>, reason: &str) -> Decision {
+    Decision {
+        time: format!("2026-01-01T00:{minute:02}:00Z"),
+        cycle: u64::from(minute),
+        state: State::Running,
+        action,
+        item: item.map(str::to_string),
+        reason: reason.to_string(),
+    }
+}
+
+fn rows(log: &[Decision]) -> Vec<(String, usize)> {
+    let (runs, _, _) = summarize_decisions(log);
+    runs.iter()
+        .map(|run| (decision_text(&run.latest), run.count))
+        .collect()
+}
+
+#[test]
+fn repeated_decisions_become_one_row_with_the_newest_time() {
+    let log = [
+        logged(1, Action::Tick, None, "backlog empty"),
+        logged(2, Action::Tick, None, "backlog empty"),
+        logged(3, Action::Tick, None, "backlog empty"),
+    ];
+
+    let (runs, _, _) = summarize_decisions(&log);
+
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].count, 3);
+    assert_eq!(runs[0].latest, log[2]);
+}
+
+#[test]
+fn only_consecutive_repeats_are_grouped_newest_first() {
+    let log = [
+        logged(1, Action::Tick, None, "backlog empty"),
+        logged(2, Action::Tick, None, "backlog empty"),
+        logged(3, Action::Tick, None, "waiting for a free slot"),
+        logged(4, Action::Tick, None, "backlog empty"),
+    ];
+
+    assert_eq!(
+        rows(&log),
+        [
+            ("backlog empty".to_string(), 1),
+            ("waiting for a free slot".to_string(), 1),
+            ("backlog empty".to_string(), 2),
+        ]
+    );
+}
+
+#[test]
+fn different_items_or_reasons_are_never_merged() {
+    let log = [
+        logged(1, Action::Merged, Some("acme/app#7"), "checks passed"),
+        logged(2, Action::Merged, Some("acme/lib#7"), "checks passed"),
+        logged(3, Action::Merged, Some("acme/lib#7"), "merged by hand"),
+    ];
+
+    assert_eq!(rows(&log), vec![("#7 merged".to_string(), 1); 3]);
+}
+
+#[test]
+fn a_long_run_is_counted_whole_and_keeps_older_decisions() {
+    let older = logged(1, Action::Parked, Some("acme/app#7"), "failed 3 times");
+    let idle = logged(2, Action::Tick, None, "backlog empty");
+    let log: Vec<Decision> = std::iter::once(older)
+        .chain(std::iter::repeat_n(idle, 770))
+        .collect();
+
+    assert_eq!(
+        rows(&log),
+        [
+            ("backlog empty".to_string(), 770),
+            ("#7 parked: failed 3 times".to_string(), 1),
+        ]
+    );
+}
