@@ -732,6 +732,23 @@ const REPOSITORY_NOT_FOUND_RETRY: Duration = Duration::from_secs(60 * 60);
 #[error("repository not found on GitHub")]
 struct RepositoryNotFound;
 
+// lint-allow(hardcoded-limit): soon enough after someone adds a remote, without a lookup on every fetch
+const NO_GITHUB_REMOTE_RETRY: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug, thiserror::Error)]
+#[error("no git remote on GitHub")]
+struct NoGithubRemote;
+
+fn lookup_retry(error: &anyhow::Error) -> Option<Duration> {
+    if error.is::<RepositoryNotFound>() {
+        Some(REPOSITORY_NOT_FOUND_RETRY)
+    } else if error.is::<NoGithubRemote>() {
+        Some(NO_GITHUB_REMOTE_RETRY)
+    } else {
+        None
+    }
+}
+
 enum CachedRepoLookup {
     Found(ResolvedRepoContext),
     NotFound { retry_at: Instant },
@@ -775,11 +792,9 @@ fn resolve_repo_context(
         Ok(context) => Some(CachedRepoLookup::Found(context.clone())),
         Err(error) => {
             warn!(repo = %cache_key.display(), %error, "github:repository lookup failed");
-            error
-                .is::<RepositoryNotFound>()
-                .then(|| CachedRepoLookup::NotFound {
-                    retry_at: now + REPOSITORY_NOT_FOUND_RETRY,
-                })
+            lookup_retry(error).map(|delay| CachedRepoLookup::NotFound {
+                retry_at: now + delay,
+            })
         }
     };
     if let Some(cached) = cached {
@@ -788,9 +803,8 @@ fn resolve_repo_context(
     result
 }
 
-fn is_not_on_github(stderr: &str) -> bool {
+fn has_no_github_remote(stderr: &str) -> bool {
     [
-        "Could not resolve to a Repository",
         "no git remotes found",
         "none of the git remotes configured for this repository point to a known GitHub host",
     ]
@@ -810,8 +824,11 @@ fn lookup_repo_context(repo_root: &Path) -> Result<ResolvedRepoContext> {
         if is_rate_limit_message(&stderr) {
             return Err(RateLimited.into());
         }
-        if is_not_on_github(&stderr) {
+        if stderr.contains("Could not resolve to a Repository") {
             return Err(RepositoryNotFound.into());
+        }
+        if has_no_github_remote(&stderr) {
+            return Err(NoGithubRemote.into());
         }
         return Err(anyhow!("gh repo view failed: {stderr}"));
     }
@@ -2148,9 +2165,13 @@ mod tests {
     }
 
     #[test]
-    fn a_project_without_a_github_remote_is_not_looked_up_all_the_time() {
-        assert!(is_not_on_github("no git remotes found\n"));
-        assert!(!is_not_on_github("error connecting to api.github.com"));
+    fn a_project_without_a_github_remote_is_looked_up_again_after_five_minutes() {
+        assert!(has_no_github_remote("no git remotes found\n"));
+        assert!(!has_no_github_remote("error connecting to api.github.com"));
+        let minutes = |error| lookup_retry(&error).map(|delay| delay.as_secs() / 60);
+        assert_eq!(minutes(NoGithubRemote.into()), Some(5));
+        assert_eq!(minutes(RepositoryNotFound.into()), Some(60));
+        assert_eq!(minutes(anyhow!("error connecting")), None);
     }
 
     #[test]

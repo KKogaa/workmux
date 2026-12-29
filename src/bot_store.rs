@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bot_trigger::{Start, Trigger};
 use crate::cmd::Cmd;
+use crate::costs::ledger::now_unix_secs;
 use crate::git;
 use crate::util::{expand_tilde, write_atomic_durable};
 
@@ -30,6 +31,8 @@ struct Record {
     v: u32,
     name: String,
     repos: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    repos_added: BTreeMap<PathBuf, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limit: Option<NonZeroUsize>,
     #[serde(default)]
@@ -46,12 +49,24 @@ struct Record {
     unknown_fields: serde_json::Map<String, serde_json::Value>,
 }
 
+impl Record {
+    fn set_repos(&mut self, repos: Vec<PathBuf>, now: u64) {
+        self.repos_added.retain(|repo, _| repos.contains(repo));
+        let added = repos.iter().filter(|repo| !self.repos.contains(repo));
+        self.repos_added
+            .extend(added.map(|repo| (repo.clone(), now)));
+        self.repos = repos;
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Bot {
     pub id: String,
     pub name: String,
     pub job: String,
     pub repos: Vec<PathBuf>,
+    #[serde(skip)]
+    pub repos_added: BTreeMap<PathBuf, u64>,
     pub limit: NonZeroUsize,
     pub ask_first: bool,
     pub paused: bool,
@@ -162,6 +177,7 @@ impl BotStore {
             name: record.name,
             job,
             repos: record.repos,
+            repos_added: record.repos_added,
             limit: record.limit.unwrap_or(DEFAULT_LIMIT),
             ask_first: record.ask_first,
             paused: record.paused,
@@ -250,6 +266,7 @@ impl BotStore {
             v: VERSION,
             name: self.check_name(name, None)?,
             repos,
+            repos_added: BTreeMap::new(),
             limit: start_rules.limit,
             ask_first: start_rules.ask_first,
             paused: false,
@@ -274,6 +291,10 @@ impl BotStore {
     }
 
     pub fn edit(&self, id: &str, changes: Changes) -> Result<Bot> {
+        self.edit_at(id, changes, now_unix_secs())
+    }
+
+    fn edit_at(&self, id: &str, changes: Changes, now: u64) -> Result<Bot> {
         changes.job.as_deref().map(check_job).transpose()?;
         let repos = changes
             .repos
@@ -286,7 +307,7 @@ impl BotStore {
             record.name = self.check_name(&name, Some(id))?;
         }
         if let Some(repos) = repos {
-            record.repos = repos;
+            record.set_repos(repos, now);
         }
         record.limit = changes.limit.or(record.limit);
         record.ask_first = changes.ask_first.unwrap_or(record.ask_first);

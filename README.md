@@ -2374,7 +2374,9 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
   watched project, so one that merged while GitHub couldn't be reached is still reported,
   once. This needs the `gh` CLI signed in and the background daemon (the sidebar or
   `workmux daemon on`), and takes about a minute at most while GitHub answers. `--all`
-  covers the projects with an agent run in the last 30 days.
+  covers the projects with an agent run in the last 30 days. A project
+  that is added to the bot later counts from then on, and with `--all` a project counts from
+  its first agent run.
 - **Watching isn't starting:** a trigger on another project doesn't let the bot start work
   there. Only its own repositories do.
 - **Too soon or too often:** what happens inside the gap or over the daily cap is kept and

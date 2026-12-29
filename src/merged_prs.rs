@@ -33,7 +33,12 @@ pub struct Merge {
 
 impl Merge {
     fn is_same(&self, other: &Self) -> bool {
-        self.project == other.project && self.url == other.url
+        (&self.project, self.number, self.merged_at)
+            == (&other.project, other.number, other.merged_at)
+    }
+
+    pub fn key(&self) -> String {
+        format!("{}#{}", self.project.display(), self.number)
     }
 }
 
@@ -122,12 +127,12 @@ impl MergeWatch {
 
     pub fn projects(&mut self, now: u64) -> Result<HashMap<PathBuf, WatchedProject>> {
         let bots = self.bots.list()?.bots;
-        let all = if merge_triggers(&bots).any(|(_, trigger)| trigger.projects == Projects::All) {
-            recent_projects(&self.ledger.load()?, now)
+        let runs = if merge_triggers(&bots).any(|(_, trigger)| trigger.projects == Projects::All) {
+            self.ledger.load()?
         } else {
-            Vec::new()
+            Default::default()
         };
-        Ok(watched_projects(&bots, &all)
+        Ok(watched_projects(&bots, &runs, now)
             .into_iter()
             .filter_map(|(root, since)| {
                 Some((self.repo_key(&root)?, WatchedProject { root, since }))
@@ -173,12 +178,15 @@ fn merge_triggers(bots: &[Bot]) -> impl Iterator<Item = (&Bot, &Trigger)> {
         .filter(|(_, trigger)| trigger.reads_merges())
 }
 
-fn watched_projects(bots: &[Bot], all: &[PathBuf]) -> BTreeMap<PathBuf, u64> {
+fn watched_projects(bots: &[Bot], runs: &[RunRecord], now: u64) -> BTreeMap<PathBuf, u64> {
+    let all = recent_projects(runs, now);
     let mut watched = BTreeMap::new();
     merge_triggers(bots)
         .flat_map(|(bot, trigger)| {
-            let repos = trigger.repos(bot).unwrap_or(all);
-            repos.iter().map(|repo| (repo, trigger.since))
+            let repos = trigger.repos(bot).unwrap_or(&all);
+            repos
+                .iter()
+                .map(move |repo| (repo, trigger.watched_since(bot, repo, runs)))
         })
         .for_each(|(repo, since)| {
             let first = watched.entry(repo.clone()).or_insert(since);
@@ -191,10 +199,34 @@ fn recent_projects(runs: &[RunRecord], now: u64) -> Vec<PathBuf> {
     let oldest = now.saturating_sub(RECENT_RUN_SECS);
     let repos: BTreeSet<&PathBuf> = runs
         .iter()
-        .filter(|run| run.ended_at.unwrap_or(run.started_at) >= oldest)
+        .filter(|run| last_used(run) >= oldest)
         .filter_map(|run| run.repo.as_ref())
         .collect();
     repos.into_iter().cloned().collect()
+}
+
+pub fn used_since(repo: &Path, runs: &[RunRecord]) -> Option<u64> {
+    let mut uses: Vec<(u64, u64)> = runs
+        .iter()
+        .filter(|run| run.repo.as_deref() == Some(repo))
+        .map(|run| (run.started_at, last_used(run)))
+        .collect();
+    uses.sort_unstable();
+    let (first, last) = *uses.first()?;
+    let (since, _) = uses
+        .into_iter()
+        .fold((first, last), |(since, last), (start, end)| {
+            if start > last.saturating_add(RECENT_RUN_SECS) {
+                (start, end)
+            } else {
+                (since, last.max(end))
+            }
+        });
+    Some(since)
+}
+
+fn last_used(run: &RunRecord) -> u64 {
+    run.ended_at.unwrap_or(run.started_at)
 }
 
 #[cfg(test)]

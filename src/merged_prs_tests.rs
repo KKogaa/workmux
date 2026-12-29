@@ -113,8 +113,12 @@ fn only_projects_of_running_merge_triggers_are_watched_from_the_first_one_on() {
     all.since = SINCE + 70;
     let runs_only = trigger("t5", 1);
     let bots = [bot(vec![later, named, paused, all, runs_only])];
+    let recent = RunRecord {
+        repo: Some(PathBuf::from("/repos/recent")),
+        ..run("r1", NOW)
+    };
 
-    let watched = watched_projects(&bots, &[PathBuf::from("/repos/recent")]);
+    let watched = watched_projects(&bots, &[recent], NOW);
 
     let expected = [
         (OWN_REPO, SINCE),
@@ -125,6 +129,64 @@ fn only_projects_of_running_merge_triggers_are_watched_from_the_first_one_on() {
         watched,
         BTreeMap::from(expected.map(|(root, since)| (PathBuf::from(root), since)))
     );
+}
+
+#[test]
+fn a_project_that_is_watched_later_starts_then() {
+    let mut coach = bot(vec![merge_trigger("t1", json!("bot"))]);
+    coach.repos.push(PathBuf::from("/repos/added"));
+    coach
+        .repos_added
+        .insert(PathBuf::from("/repos/added"), SINCE + 40);
+    let mut everywhere = bot(vec![merge_trigger("t2", json!("all"))]);
+    everywhere.repos.clear();
+    let first_run = RunRecord {
+        repo: Some(PathBuf::from("/repos/new")),
+        started_at: SINCE + 60,
+        ..run("r1", SINCE + 70)
+    };
+
+    let watched = watched_projects(&[coach, everywhere], &[first_run], NOW);
+
+    let expected = [
+        ("/repos/added", SINCE + 40),
+        (OWN_REPO, SINCE),
+        ("/repos/new", SINCE + 60),
+    ];
+    assert_eq!(
+        watched,
+        BTreeMap::from(expected.map(|(root, since)| (PathBuf::from(root), since)))
+    );
+}
+
+#[test]
+fn a_project_is_used_from_the_first_run_after_a_quiet_month() {
+    let used = |id: &str, started_at: u64, ended_at: u64| RunRecord {
+        started_at,
+        ..run(id, ended_at)
+    };
+    let back = 100 + RECENT_RUN_SECS + 1;
+    let runs = [
+        used("again", back + 50, back + 60),
+        used("old", 50, 100),
+        used("back", back, back + 10),
+    ];
+
+    assert_eq!(used_since(Path::new(OWN_REPO), &runs), Some(back));
+    assert_eq!(used_since(Path::new(OWN_REPO), &runs[..2]), Some(back + 50));
+    assert_eq!(used_since(Path::new("/repos/unused"), &runs), None);
+}
+
+#[test]
+fn a_merge_keeps_its_place_when_the_repository_gets_a_new_name() {
+    let state = tempfile::tempdir().unwrap();
+    noted(state.path(), vec![merged(7, SINCE + 5)], NOW);
+    let renamed = MergedPr {
+        url: "https://github.com/me/renamed/pull/7".to_string(),
+        ..merged(7, SINCE + 5)
+    };
+
+    assert!(noted(state.path(), vec![renamed], NOW + 30).is_empty());
 }
 
 #[test]

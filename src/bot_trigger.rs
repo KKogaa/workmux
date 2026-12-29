@@ -10,7 +10,7 @@ use crate::bot_agents::{Reason, Stop};
 use crate::bot_start::BotOwner;
 use crate::bot_store::Bot;
 use crate::costs::ledger::{RunLedger, RunRecord};
-use crate::merged_prs::Merge;
+use crate::merged_prs::{Merge, used_since};
 
 // lint-allow(hardcoded-limit): how late a source may write a record that still counts
 const LATE_RECORD_SECS: u64 = 24 * 60 * 60;
@@ -95,6 +95,15 @@ impl Trigger {
             Projects::Named(repos) => Some(repos),
             Projects::All => None,
         }
+    }
+
+    pub fn watched_since(&self, bot: &Bot, repo: &Path, runs: &[RunRecord]) -> u64 {
+        let joined = match &self.projects {
+            Projects::Bot => bot.repos_added.get(repo).copied(),
+            Projects::Named(_) => None,
+            Projects::All => used_since(repo, runs),
+        };
+        joined.map_or(self.since, |joined| joined.max(self.since))
     }
 
     fn watches(&self, bot: &Bot, repo: Option<&Path>) -> bool {
@@ -196,14 +205,14 @@ impl Position {
         at >= self.after && !self.seen.contains(key)
     }
 
-    fn past<'r>(&self, recorded: impl Iterator<Item = (&'r str, u64)>, now: u64) -> Self {
+    fn past<K: Into<String>>(&self, recorded: impl Iterator<Item = (K, u64)>, now: u64) -> Self {
         let oldest = now.saturating_sub(LATE_RECORD_SECS);
         let after = self.after.max(oldest - oldest % POSITION_STEP_SECS);
         Self {
             after,
             seen: recorded
                 .filter(|(_, at)| *at >= after)
-                .map(|(key, _)| key.to_string())
+                .map(|(key, _)| key.into())
                 .collect(),
         }
     }
@@ -294,18 +303,21 @@ pub fn merged_prs(
     from: &Position,
     now: u64,
 ) -> Found {
-    let mut events: Vec<TriggerEvent> = merges
+    let mut watched: Vec<&Merge> = merges
         .iter()
-        .filter(|merge| merge.merged_at > trigger.since && from.is_new(&merge.url, merge.seen_at))
         .filter(|merge| trigger.watches(bot, Some(&merge.project)))
+        .filter(|merge| merge.merged_at > trigger.watched_since(bot, &merge.project, runs))
+        .collect();
+    watched.sort_by_key(|merge| merge.seen_at);
+    let mut links = BTreeSet::new();
+    watched.retain(|merge| links.insert(&merge.url));
+    let events = watched
+        .into_iter()
+        .filter(|merge| from.is_new(&merge.key(), merge.seen_at))
         .filter(|merge| !is_unasked_work_of(bot, owner_of(merge, runs)))
         .map(merge_event)
         .collect();
-    events.sort_by(|a, b| (a.at, &a.key).cmp(&(b.at, &b.key)));
-    events.dedup_by(|a, b| a.key == b.key);
-    let recorded = merges
-        .iter()
-        .map(|merge| (merge.url.as_str(), merge.seen_at));
+    let recorded = merges.iter().map(|merge| (merge.key(), merge.seen_at));
     Found {
         events,
         next: from.past(recorded, now),
@@ -323,7 +335,7 @@ fn owner_of<'r>(merge: &Merge, runs: &'r [RunRecord]) -> Option<&'r BotOwner> {
 
 fn merge_event(merge: &Merge) -> TriggerEvent {
     TriggerEvent {
-        key: merge.url.clone(),
+        key: merge.key(),
         at: merge.seen_at,
         project: Some(merge.project.clone()),
         name: merge.branch.clone(),

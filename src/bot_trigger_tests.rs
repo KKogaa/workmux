@@ -28,6 +28,7 @@ pub(crate) fn bot(triggers: Vec<Trigger>) -> Bot {
         name: "coach".to_string(),
         job: "Review".to_string(),
         repos: vec![PathBuf::from(OWN_REPO)],
+        repos_added: Default::default(),
         limit: DEFAULT_LIMIT,
         ask_first: false,
         paused: false,
@@ -326,6 +327,39 @@ fn a_merge_seen_in_two_clones_of_a_repository_counts_once() {
     let (found, _) = merged_numbers(&trigger, &[], &merges, &Position::starting(&trigger));
 
     assert_eq!(found, ["2"]);
+}
+
+#[test]
+fn a_clone_that_is_written_down_later_is_new_only_to_a_bot_that_watches_just_that_one() {
+    let clone = Merge {
+        project: PathBuf::from("/clones/app"),
+        ..merge(2, SINCE + 5)
+    };
+    let both = [merge(2, SINCE + 5), clone.clone()];
+    let second_look = |projects: serde_json::Value| {
+        let trigger = merge_trigger("t1", projects);
+        let start = Position::starting(&trigger);
+        let (_, next) = merged_numbers(&trigger, &[], &both[..1], &start);
+        merged_numbers(&trigger, &[], &both, &next).0
+    };
+
+    assert_eq!(second_look(json!({"named": ["/clones/app"]})), ["2"]);
+    assert!(second_look(json!("all")).is_empty());
+}
+
+#[test]
+fn a_merge_from_before_the_project_was_added_to_the_bot_does_not_count() {
+    let trigger = merge_trigger("t1", json!("bot"));
+    let mut coach = bot(Vec::new());
+    coach
+        .repos_added
+        .insert(PathBuf::from(OWN_REPO), SINCE + 10);
+    let merges = [merge(1, SINCE + 5), merge(2, SINCE + 15)];
+
+    let start = Position::starting(&trigger);
+    let found = merged_prs(&trigger, &coach, &[], &merges, &start, SINCE + 100);
+
+    assert_eq!(ids(&found), ["2"]);
 }
 
 #[test]

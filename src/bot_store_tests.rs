@@ -164,6 +164,29 @@ fn editing_keeps_the_id_and_what_the_bot_owns() {
 }
 
 #[test]
+fn a_repository_added_later_keeps_the_time_it_was_added() {
+    let fixture = Fixture::new();
+    let bot = fixture.create("triage");
+    let first = bot.repos[0].to_string_lossy().into_owned();
+    let added = make_repo(fixture.temp.path(), "lib");
+    let edit = |repos: &[&String], now: u64| {
+        let changes = Changes {
+            repos: Some(repos.iter().map(|repo| repo.to_string()).collect()),
+            ..Changes::default()
+        };
+        let edited = fixture.store.edit_at(&bot.id, changes, now).unwrap();
+        edited.repos_added.into_iter().collect::<Vec<_>>()
+    };
+    let lib = PathBuf::from(&added);
+
+    assert!(bot.repos_added.is_empty());
+    assert_eq!(edit(&[&first, &added], 50), [(lib.clone(), 50)]);
+    assert_eq!(edit(&[&added, &first], 60), [(lib.clone(), 50)]);
+    assert!(edit(&[&first], 70).is_empty());
+    assert_eq!(edit(&[&first, &added], 80), [(lib, 80)]);
+}
+
+#[test]
 fn editing_one_field_leaves_the_others() {
     let fixture = Fixture::new();
     let bot = fixture.create("triage");
