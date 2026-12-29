@@ -162,6 +162,13 @@ pub struct CostsRunsPayload {
     pub to: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunEndedPayload {
+    pub run_id: String,
+    pub project: String,
+    pub ended_at: u64,
+}
+
 pub fn socket_path(instance_id: &str) -> PathBuf {
     let mut hasher = Sha256::new();
     hasher.update(instance_id.as_bytes());

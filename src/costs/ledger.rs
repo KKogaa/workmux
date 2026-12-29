@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use tracing::warn;
 
 use crate::agent_display::{extract_project_name, is_injected_pane_title, strip_oc_title_prefix};
 use crate::config::Config;
+use crate::events::{EventEnvelope, RunEndedPayload, Topic, publish_best_effort};
 use crate::git;
 use crate::multiplexer::{OrchestratorRef, RUN_ID_ENV};
 use crate::state::{AgentState, StateStore};
@@ -144,17 +145,80 @@ impl LedgerLock {
 
 pub struct RunLedger {
     base_path: PathBuf,
+    event_instance: Option<String>,
 }
 
 impl RunLedger {
     pub fn open_default() -> Result<Self> {
-        Ok(Self {
-            base_path: crate::xdg::state_dir()?,
-        })
+        Ok(Self::at(crate::xdg::state_dir()?))
     }
 
     pub fn at(base_path: PathBuf) -> Self {
-        Self { base_path }
+        Self {
+            base_path,
+            event_instance: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_event_instance(mut self, instance_id: impl Into<String>) -> Self {
+        self.event_instance = Some(instance_id.into());
+        self
+    }
+
+    fn event_instance(&self) -> Option<String> {
+        if let Some(instance) = &self.event_instance {
+            return Some(instance.clone());
+        }
+        #[cfg(not(test))]
+        {
+            Some(
+                crate::multiplexer::create_backend(crate::multiplexer::detect_backend())
+                    .instance_id(),
+            )
+        }
+        #[cfg(test)]
+        {
+            None
+        }
+    }
+
+    fn update<T>(&self, change: impl FnOnce(&mut Vec<RunRecord>) -> Result<T>) -> Result<T> {
+        let (outcome, ended) = self.change_locked(change)?;
+        if !ended.is_empty() {
+            self.publish_ended(ended);
+        }
+        Ok(outcome)
+    }
+
+    fn change_locked<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<RunRecord>) -> Result<T>,
+    ) -> Result<(T, Vec<RunEndedPayload>)> {
+        let _lock = LedgerLock::acquire(&self.base_path)?;
+        let mut runs = read_runs_file(&self.runs_path())?;
+        let before = runs.clone();
+        let outcome = change(&mut runs)?;
+        if runs != before {
+            write_runs_file(&self.runs_path(), &runs)?;
+        }
+        Ok((outcome, newly_ended(&before, &runs)))
+    }
+
+    fn publish_ended(&self, ended: Vec<RunEndedPayload>) {
+        let Some(instance_id) = self.event_instance() else {
+            return;
+        };
+        for run in ended {
+            match serde_json::to_value(&run) {
+                Ok(payload) => publish_best_effort(
+                    &instance_id,
+                    &self.base_path,
+                    EventEnvelope::new(Topic::CostsRuns, "ended", None, payload),
+                ),
+                Err(error) => warn!(%error, run_id = %run.run_id, "failed to publish run end"),
+            }
+        }
     }
 
     pub fn runs_path(&self) -> PathBuf {
@@ -174,51 +238,50 @@ impl RunLedger {
     }
 
     pub fn record_start(&self, input: RunStartInput) -> Result<RunRecord> {
-        let _lock = LedgerLock::acquire(&self.base_path)?;
-        let mut runs = read_runs_file(&self.runs_path())?;
-        if let Some(id) = input.id.as_deref() {
-            ensure_unused_id(&runs, id)?;
-        }
-        let worktree_path = canonical_ledger_path(&input.worktree_path);
-        let repo = input.repo.as_deref().map(canonical_ledger_path);
-
-        for existing in &mut runs {
-            if existing.ended_at.is_none() && existing.worktree_path == worktree_path {
-                existing.ended_at = Some(input.started_at.max(existing.started_at));
+        self.update(|runs| {
+            if let Some(id) = input.id.as_deref() {
+                ensure_unused_id(runs, id)?;
             }
-        }
+            let worktree_path = canonical_ledger_path(&input.worktree_path);
+            let repo = input.repo.as_deref().map(canonical_ledger_path);
 
-        let parsed = resolve_run_meta(
-            input.agent_command.as_deref(),
-            input.label.as_deref(),
-            &input.overrides,
-        );
-        let record = RunRecord {
-            id: input.id.unwrap_or_else(new_run_id),
-            parent_run_id: input.overrides.parent_run_id.clone(),
-            project: input.project,
-            repo,
-            worktree_path,
-            branch: input.branch,
-            handle: input.handle,
-            label: input.label,
-            agent_command: input.agent_command,
-            harness: parsed.harness,
-            model: parsed.model,
-            effort: parsed.effort,
-            agent: parsed.agent,
-            workmux_version: Some(env!("WORKMUX_BUILD_VERSION").to_string()),
-            started_at: input.started_at,
-            ended_at: None,
-            last_status: None,
-            spawned_by: input.spawned_by,
-            title: None,
-            end_source: None,
-            usage: None,
-        };
-        runs.push(record.clone());
-        write_runs_file(&self.runs_path(), &runs)?;
-        Ok(record)
+            for existing in runs.iter_mut() {
+                if existing.ended_at.is_none() && existing.worktree_path == worktree_path {
+                    existing.ended_at = Some(input.started_at.max(existing.started_at));
+                }
+            }
+
+            let parsed = resolve_run_meta(
+                input.agent_command.as_deref(),
+                input.label.as_deref(),
+                &input.overrides,
+            );
+            let record = RunRecord {
+                id: input.id.unwrap_or_else(new_run_id),
+                parent_run_id: input.overrides.parent_run_id.clone(),
+                project: input.project,
+                repo,
+                worktree_path,
+                branch: input.branch,
+                handle: input.handle,
+                label: input.label,
+                agent_command: input.agent_command,
+                harness: parsed.harness,
+                model: parsed.model,
+                effort: parsed.effort,
+                agent: parsed.agent,
+                workmux_version: Some(env!("WORKMUX_BUILD_VERSION").to_string()),
+                started_at: input.started_at,
+                ended_at: None,
+                last_status: None,
+                spawned_by: input.spawned_by,
+                title: None,
+                end_source: None,
+                usage: None,
+            };
+            runs.push(record.clone());
+            Ok(record)
+        })
     }
 
     pub fn chain_to_loop(
@@ -238,18 +301,17 @@ impl RunLedger {
     }
 
     pub fn record_handle_end(&self, workdir: &Path, handle: &str, ended_at: u64) -> Result<()> {
-        let _lock = LedgerLock::acquire(&self.base_path)?;
-        let mut runs = read_runs_file(&self.runs_path())?;
         let canon = canonical_ledger_path(workdir);
-        let Some(run) = runs.iter_mut().find(|run| {
-            run.ended_at.is_none()
-                && run.worktree_path == canon
-                && run.handle.as_deref() == Some(handle)
-        }) else {
-            return Ok(());
-        };
-        run.ended_at = Some(ended_at.max(run.started_at));
-        write_runs_file(&self.runs_path(), &runs)
+        self.update(|runs| {
+            if let Some(run) = runs.iter_mut().find(|run| {
+                run.ended_at.is_none()
+                    && run.worktree_path == canon
+                    && run.handle.as_deref() == Some(handle)
+            }) {
+                run.ended_at = Some(ended_at.max(run.started_at));
+            }
+            Ok(())
+        })
     }
 
     pub fn record_status(
@@ -259,46 +321,42 @@ impl RunLedger {
         harness_hint: Option<&str>,
         label_hint: Option<&str>,
     ) -> Result<bool> {
-        let _lock = LedgerLock::acquire(&self.base_path)?;
-        let mut runs = read_runs_file(&self.runs_path())?;
         let canon = canonical_ledger_path(workdir);
-        let Some(index) = find_open_run_index(&runs, &canon) else {
-            return Ok(false);
-        };
+        self.update(|runs| {
+            let Some(index) = find_open_run_index(runs, &canon) else {
+                return Ok(false);
+            };
 
-        let run = &mut runs[index];
-        let mut changed = false;
-        if run.last_status.as_deref() != Some(status) {
-            run.last_status = Some(status.to_string());
-            changed = true;
-        }
-        if run.harness.is_none()
-            && let Some(harness) = harness_hint.and_then(normalize_harness)
-        {
-            run.harness = Some(harness);
-            changed = true;
-        }
-        if run.label.is_none()
-            && let Some(label) = label_hint.map(str::trim).filter(|s| !s.is_empty())
-        {
-            run.label = Some(label.to_string());
-            let from_label = parse_label_meta(label);
-            if run.agent.is_none() {
-                run.agent = from_label.agent;
+            let run = &mut runs[index];
+            let mut changed = false;
+            if run.last_status.as_deref() != Some(status) {
+                run.last_status = Some(status.to_string());
+                changed = true;
             }
-            if run.model.is_none() {
-                run.model = from_label.model;
+            if run.harness.is_none()
+                && let Some(harness) = harness_hint.and_then(normalize_harness)
+            {
+                run.harness = Some(harness);
+                changed = true;
             }
-            if run.effort.is_none() {
-                run.effort = from_label.effort;
+            if run.label.is_none()
+                && let Some(label) = label_hint.map(str::trim).filter(|s| !s.is_empty())
+            {
+                run.label = Some(label.to_string());
+                let from_label = parse_label_meta(label);
+                if run.agent.is_none() {
+                    run.agent = from_label.agent;
+                }
+                if run.model.is_none() {
+                    run.model = from_label.model;
+                }
+                if run.effort.is_none() {
+                    run.effort = from_label.effort;
+                }
+                changed = true;
             }
-            changed = true;
-        }
-
-        if changed {
-            write_runs_file(&self.runs_path(), &runs)?;
-        }
-        Ok(changed)
+            Ok(changed)
+        })
     }
 
     #[cfg(test)]
@@ -318,25 +376,24 @@ impl RunLedger {
         final_status: Option<&str>,
         pane_title: Option<&str>,
     ) -> Result<bool> {
-        let _lock = LedgerLock::acquire(&self.base_path)?;
-        let mut runs = read_runs_file(&self.runs_path())?;
         let canon = canonical_ledger_path(workdir);
-        let Some(index) = find_open_run_index(&runs, &canon) else {
-            return Ok(false);
-        };
+        self.update(|runs| {
+            let Some(index) = find_open_run_index(runs, &canon) else {
+                return Ok(false);
+            };
 
-        let run = &mut runs[index];
-        run.ended_at = Some(ended_at.max(run.started_at));
-        if let Some(status) = final_status {
-            run.last_status = Some(status.to_string());
-        }
-        if let Some(title) =
-            pane_title.and_then(|raw| run_title(raw, &configured_post_create(workdir)))
-        {
-            run.title = Some(title);
-        }
-        write_runs_file(&self.runs_path(), &runs)?;
-        Ok(true)
+            let run = &mut runs[index];
+            run.ended_at = Some(ended_at.max(run.started_at));
+            if let Some(status) = final_status {
+                run.last_status = Some(status.to_string());
+            }
+            if let Some(title) =
+                pane_title.and_then(|raw| run_title(raw, &configured_post_create(workdir)))
+            {
+                run.title = Some(title);
+            }
+            Ok(true)
+        })
     }
 
     pub fn awaits_usage(&self, workdir: &Path) -> Result<bool> {
@@ -345,41 +402,38 @@ impl RunLedger {
     }
 
     pub fn record_usage(&self, workdir: &Path, report: &CostReport) -> Result<()> {
-        let _lock = LedgerLock::acquire(&self.base_path)?;
-        let mut runs = read_runs_file(&self.runs_path())?;
         let canon = canonical_ledger_path(workdir);
-        let mut usages = run_usages(&runs, report);
-        runs.iter_mut()
-            .filter(|run| lacks_usage(run, &canon))
-            .for_each(|run| run.usage = usages.remove(&run.id));
-        write_runs_file(&self.runs_path(), &runs)
+        self.update(|runs| {
+            let mut usages = run_usages(runs, report);
+            runs.iter_mut()
+                .filter(|run| lacks_usage(run, &canon))
+                .for_each(|run| run.usage = usages.remove(&run.id));
+            Ok(())
+        })
     }
 
     pub fn relocate(&self, old: &Path, new: &Path) -> Result<()> {
-        let _lock = LedgerLock::acquire(&self.base_path)?;
-        let mut runs = read_runs_file(&self.runs_path())?;
         let new = canonical_ledger_path(new);
-        for run in runs.iter_mut().filter(|run| run.ended_at.is_none()) {
-            if let Ok(rest) = run.worktree_path.strip_prefix(old) {
-                run.worktree_path = normalize_path(&new.join(rest));
+        self.update(|runs| {
+            for run in runs.iter_mut().filter(|run| run.ended_at.is_none()) {
+                if let Ok(rest) = run.worktree_path.strip_prefix(old) {
+                    run.worktree_path = normalize_path(&new.join(rest));
+                }
             }
-        }
-        write_runs_file(&self.runs_path(), &runs)
+            Ok(())
+        })
     }
 
     pub fn reconcile(&self, noticed_at: u64) -> Result<usize> {
-        let _lock = LedgerLock::acquire(&self.base_path)?;
-        let mut runs = read_runs_file(&self.runs_path())?;
-        let mut closed = 0;
-        for run in runs.iter_mut().filter(|run| is_orphaned(run)) {
-            run.ended_at = Some(noticed_at.max(run.started_at));
-            run.end_source = Some(EndSource::Reconciled);
-            closed += 1;
-        }
-        if closed > 0 {
-            write_runs_file(&self.runs_path(), &runs)?;
-        }
-        Ok(closed)
+        self.update(|runs| {
+            let mut closed = 0;
+            for run in runs.iter_mut().filter(|run| is_orphaned(run)) {
+                run.ended_at = Some(noticed_at.max(run.started_at));
+                run.end_source = Some(EndSource::Reconciled);
+                closed += 1;
+            }
+            Ok(closed)
+        })
     }
 
     pub fn backfill_once(
@@ -387,26 +441,22 @@ impl RunLedger {
         live_agents: &[AgentState],
         fleet_route_path: Option<&Path>,
     ) -> Result<usize> {
-        let _lock = LedgerLock::acquire(&self.base_path)?;
-        let marker = self.backfill_marker_path();
-        if marker.exists() {
-            return Ok(0);
-        }
+        self.update(|runs| {
+            let marker = self.backfill_marker_path();
+            if marker.exists() {
+                return Ok(0);
+            }
 
-        let mut runs = read_runs_file(&self.runs_path())?;
-        let before = runs.len();
+            let before = runs.len();
+            if let Some(path) = fleet_route_path {
+                import_fleet_route_workers(path, runs);
+            }
+            import_live_agents(live_agents, runs);
 
-        if let Some(path) = fleet_route_path {
-            import_fleet_route_workers(path, &mut runs);
-        }
-        import_live_agents(live_agents, &mut runs);
-
-        let added = runs.len().saturating_sub(before);
-        if added > 0 || !self.runs_path().exists() {
-            write_runs_file(&self.runs_path(), &runs)?;
-        }
-        write_atomic(&marker, b"1\n")?;
-        Ok(added)
+            write_runs_file(&self.runs_path(), runs)?;
+            write_atomic(&marker, b"1\n")?;
+            Ok(runs.len().saturating_sub(before))
+        })
     }
 }
 
@@ -645,6 +695,25 @@ fn find_open_run_index(runs: &[RunRecord], canon_workdir: &Path) -> Option<usize
         .filter(|(_, run)| run.ended_at.is_none() && canon_workdir.starts_with(&run.worktree_path))
         .max_by_key(|(_, run)| (run.worktree_path.components().count(), run.started_at))
         .map(|(index, _)| index)
+}
+
+fn newly_ended(before: &[RunRecord], after: &[RunRecord]) -> Vec<RunEndedPayload> {
+    let open: HashSet<&str> = before
+        .iter()
+        .filter(|run| run.ended_at.is_none())
+        .map(|run| run.id.as_str())
+        .collect();
+    after
+        .iter()
+        .filter(|run| open.contains(run.id.as_str()))
+        .filter_map(|run| {
+            Some(RunEndedPayload {
+                run_id: run.id.clone(),
+                project: run.project.clone(),
+                ended_at: run.ended_at?,
+            })
+        })
+        .collect()
 }
 
 fn is_orphaned(run: &RunRecord) -> bool {
@@ -1363,6 +1432,135 @@ mod tests {
             runs.iter()
                 .all(|run| run.end_source == Some(EndSource::Reconciled))
         );
+    }
+
+    fn publishing_ledger(state: &Path) -> RunLedger {
+        RunLedger::at(state.to_path_buf())
+            .with_event_instance(format!("no-broker-{}", state.display()))
+    }
+
+    fn start_run(ledger: &RunLedger, id: &str, worktree: &Path) {
+        ledger
+            .record_start(RunStartInput {
+                id: Some(id.into()),
+                handle: Some("handle".into()),
+                ..run_input(worktree, None)
+            })
+            .unwrap();
+    }
+
+    fn ended_events(state: &Path) -> Vec<RunEndedPayload> {
+        crate::events::EventLog::new(state, crate::events::DEFAULT_MAX_LOG_BYTES)
+            .read_all(Topic::CostsRuns)
+            .into_iter()
+            .inspect(|event| assert_eq!(event.kind, "ended"))
+            .map(|event| serde_json::from_value(event.payload).unwrap())
+            .collect()
+    }
+
+    fn ended(run_id: &str, ended_at: u64) -> RunEndedPayload {
+        RunEndedPayload {
+            run_id: run_id.into(),
+            project: "repo".into(),
+            ended_at,
+        }
+    }
+
+    type Writer = fn(&RunLedger, &Path);
+
+    const ENDING_WRITERS: [(&str, Writer); 4] = [
+        ("replaced by a new run", |ledger, wt| {
+            let input = RunStartInput {
+                started_at: 2000,
+                ..run_input(wt, None)
+            };
+            ledger.record_start(input).unwrap();
+        }),
+        ("handle end", |ledger, wt| {
+            ledger.record_handle_end(wt, "handle", 2000).unwrap();
+        }),
+        ("end with title", |ledger, wt| {
+            ledger
+                .record_end_with_title(wt, 2000, Some("done"), None)
+                .unwrap();
+        }),
+        ("reconcile", |ledger, _| {
+            ledger.reconcile(2000).unwrap();
+        }),
+    ];
+
+    #[test]
+    fn every_writer_that_ends_a_run_publishes_one_event_for_it() {
+        for (name, end) in ENDING_WRITERS {
+            let dir = tempfile::tempdir().unwrap();
+            let ledger = publishing_ledger(dir.path());
+            let wt = dir.path().join("gone");
+            start_run(&ledger, "run-1", &wt);
+            assert_eq!(ended_events(dir.path()), [], "{name}");
+
+            end(&ledger, &wt);
+
+            assert_eq!(ended_events(dir.path()), [ended("run-1", 2000)], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_run_that_already_ended_is_not_published_again() {
+        for (name, end_again) in ENDING_WRITERS {
+            let dir = tempfile::tempdir().unwrap();
+            let ledger = publishing_ledger(dir.path());
+            let wt = dir.path().join("gone");
+            start_run(&ledger, "run-1", &wt);
+            ledger.record_end(&wt, 1500, None).unwrap();
+
+            end_again(&ledger, &wt);
+
+            assert_eq!(ended_events(dir.path()), [ended("run-1", 1500)], "{name}");
+        }
+    }
+
+    #[test]
+    fn one_write_that_ends_two_runs_publishes_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = publishing_ledger(dir.path());
+        start_run(&ledger, "run-1", &dir.path().join("gone-1"));
+        start_run(&ledger, "run-2", &dir.path().join("gone-2"));
+
+        ledger.reconcile(2000).unwrap();
+
+        assert_eq!(
+            ended_events(dir.path()),
+            [ended("run-1", 2000), ended("run-2", 2000)]
+        );
+    }
+
+    #[test]
+    fn writes_that_leave_a_run_open_publish_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = publishing_ledger(dir.path());
+        let wt = dir.path().join("wt");
+        let moved = dir.path().join("moved");
+        start_run(&ledger, "run-1", &wt);
+
+        ledger.record_status(&wt, "done", None, None).unwrap();
+        ledger.relocate(&wt, &moved).unwrap();
+        ledger
+            .record_usage(&moved, &report_with_cost(&moved, "1.5"))
+            .unwrap();
+        ledger.backfill_once(&[], None).unwrap();
+
+        assert_eq!(ended_events(dir.path()), []);
+        assert_eq!(ledger.load().unwrap()[0].ended_at, None);
+    }
+
+    #[test]
+    fn backfill_creates_the_ledger_even_with_nothing_to_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+
+        assert_eq!(ledger.backfill_once(&[], None).unwrap(), 0);
+
+        assert!(ledger.runs_path().exists());
     }
 
     #[test]

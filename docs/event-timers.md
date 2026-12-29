@@ -19,6 +19,15 @@ Each consumer keeps an automatic fallback when the broker is unavailable, discon
 | `send --wait` | `src/command/send.rs` | `agent-status`, `pane-lifecycle` | Reuses `wait::wait_for_wakeup` | Sleeps up to `POLL_INTERVAL` (`250ms`) |
 | `web` | `src/web/server.rs`, `src/web/assets/app.js` | `agent-status`, `pane-lifecycle`, `foreman`, `git-pr` | `GET /api/events` SSE stream drives coalesced targeted fetches in `app.js` | `setTimeout(poll, ...)` (`LIST_MS` `2s`, `DETAIL_MS` `1.5s`, `HIDDEN_MS` `10s`) with SSE reconnect backoff (`1s` -> `30s`) |
 
+## Run events (`costs-runs`)
+
+| Kind | Published when | Payload |
+| --- | --- | --- |
+| `status` | The agent of an open run changes status | `run_id`, `workdir`, `from`, `to` |
+| `ended` | A run in `runs.jsonl` goes from open to ended, whichever command or cleanup ended it | `run_id`, `project`, `ended_at` (Unix seconds) |
+
+`ended` is published once per run, after the ledger is saved and its lock is released. It is best effort: an event can be missed, so a consumer uses it as a signal to read `runs.jsonl`, which is the record.
+
 ## Intentional remaining timers
 
 These timers stay by design even when the broker is healthy:
