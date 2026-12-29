@@ -5,8 +5,8 @@ use std::time::Instant;
 use crate::command::bot_chat::ChatStatus;
 use crate::command::bots::AnyBot;
 use crate::command::dashboard::bots::{
-    self, BotNode, ChatPhase, DamagedBot, DecisionLogs, LoadBots, Loaded, Node, NodeContent,
-    NodeId, PrInfo,
+    self, Asker, BotNode, ChatPhase, DamagedBot, DecisionLogs, LoadBots, Loaded, Node, NodeContent,
+    NodeId, PrInfo, Question,
 };
 use crate::command::dashboard::foreman_panel::{
     ForemanJob, ForemanResult, ForemanTarget, Offer, offers_for,
@@ -14,7 +14,7 @@ use crate::command::dashboard::foreman_panel::{
 use crate::command::foreman_store::Store;
 use crate::dialog::{self, Dialog};
 use crate::github::{CheckState, CheckSummary, PrSummary};
-use crate::multiplexer::{AgentPane, AgentStatus};
+use crate::multiplexer::AgentPane;
 
 use super::App;
 use super::bot_form::{self, BotPopup, ListRepos, RunFormJob, Select};
@@ -97,7 +97,7 @@ pub struct BotsState {
     pub hits: Vec<HitArea>,
     pub scroll: usize,
     pub list_height: usize,
-    pub dialog: Option<(String, Dialog)>,
+    pub dialogs: HashMap<String, Dialog>,
     pub chat_phases: HashMap<String, ChatPhase>,
     pub chat_preview: Option<(String, String)>,
     pub load_bots: LoadBots,
@@ -130,7 +130,7 @@ impl Default for BotsState {
             hits: Vec::new(),
             scroll: 0,
             list_height: 10,
-            dialog: None,
+            dialogs: HashMap::new(),
             chat_phases: HashMap::new(),
             chat_preview: None,
             load_bots: bots::load_bots,
@@ -179,6 +179,7 @@ impl BotsState {
             &self.failed,
             bots::now_secs(),
         );
+        bots::attach_dialogs(&mut self.nodes, &self.dialogs);
         self.damaged = bots::damaged_bots(&loaded.damaged);
 
         if let Some(opened_id) = &self.opened
@@ -277,23 +278,17 @@ impl BotsState {
         }
     }
 
-    pub fn selected_waiting_pane_id(&self) -> Option<String> {
-        if let Some(pane_id) = self.selected_agent_pane_id()
-            && self
-                .agents
-                .iter()
-                .any(|a| a.pane_id == pane_id && a.status == Some(AgentStatus::Waiting))
-        {
-            return Some(pane_id.to_string());
-        }
-        if let Some(opened_id) = &self.opened {
-            let bot = self.nodes.iter().find(|n| n.id == *opened_id)?;
-            return bot.needs_you.iter().find_map(|need| match need {
-                bots::Need::AgentWaiting { pane_id } => Some(pane_id.clone()),
-                _ => None,
-            });
-        }
-        None
+    /// The question the card shows. An unreadable question of a chat has no card: the chat has it.
+    pub fn card_question(&self) -> Option<&Question> {
+        let bot = self.selected_bot()?;
+        let on_row = self
+            .selected_agent_pane_id()
+            .and_then(|pane_id| bot.questions.iter().find(|q| q.pane_id == pane_id));
+        let is_opened_foreman = self.opened.is_some() && bot.foreman.is_some();
+        let shows_oldest = is_opened_foreman || matches!(self.selected, Some(NodeId::Bot(_)));
+        on_row
+            .or_else(|| bot.questions.first().filter(|_| shows_oldest))
+            .filter(|question| question.asker != Asker::Chat || question.dialog.is_some())
     }
 
     pub fn selected_parked_item(&self) -> Option<(String, String)> {
@@ -378,11 +373,6 @@ impl BotsState {
                 .is_some_and(|node| !node.children.is_empty()),
             _ => false,
         }
-    }
-
-    pub fn has_live_waiting_agent(&self) -> Option<&AgentPane> {
-        let pane_id = self.selected_waiting_pane_id()?;
-        self.agents.iter().find(|a| a.pane_id == pane_id)
     }
 
     pub fn apply_loaded(&mut self, result: Result<Loaded, String>) -> Option<String> {
@@ -637,7 +627,7 @@ impl App {
         if self.select_saved_bot() {
             self.bot_selection_changed();
         } else {
-            self.read_bot_dialog();
+            self.read_bot_dialogs();
         }
         if self.bots.finish_load() {
             self.request_bots();
@@ -663,23 +653,24 @@ impl App {
         );
         self.bots.agents = agents;
         self.refresh_bots_prs();
-        self.read_bot_dialog();
+        self.read_bot_dialogs();
     }
 
-    pub(super) fn read_bot_dialog(&mut self) {
-        let Some(agent) = self.bots.has_live_waiting_agent().cloned() else {
-            self.bots.dialog = None;
+    pub(super) fn read_bot_dialogs(&mut self) {
+        let Some(loaded) = &self.bots.loaded else {
             return;
         };
-        if !dialog::supports(&agent) {
-            self.bots.dialog = None;
-            return;
-        }
-        self.bots.dialog = dialog::read(self.mux.as_ref(), &agent).map(|d| (agent.pane_id, d));
+        let mux = self.mux.as_ref();
+        self.bots.dialogs = bots::waiting_agents(&self.bots.nodes, loaded, &self.bots.agents)
+            .into_iter()
+            .filter(|agent| dialog::supports(agent))
+            .filter_map(|agent| Some((agent.pane_id.clone(), dialog::read(mux, agent)?)))
+            .collect();
+        bots::attach_dialogs(&mut self.bots.nodes, &self.bots.dialogs);
     }
 
     fn bot_selection_changed(&mut self) {
-        self.read_bot_dialog();
+        self.read_bot_dialogs();
         self.refresh_bot_preview();
     }
 
@@ -842,7 +833,7 @@ impl App {
                 if bot.foreman.is_some() {
                     self.bots.opened = Some(id);
                     self.bots.scroll = 0;
-                    self.read_bot_dialog();
+                    self.read_bot_dialogs();
                 } else {
                     self.open_bot_chat(id, false);
                 }
@@ -901,10 +892,10 @@ impl App {
     }
 
     fn open_dialog_agent(&mut self) {
-        let Some((pane_id, _)) = &self.bots.dialog else {
+        let Some(question) = self.bots.card_question() else {
             return;
         };
-        let pane_id = pane_id.clone();
+        let pane_id = question.pane_id.clone();
         if !self.open_agent_pane(&pane_id) {
             self.status_message =
                 Some(("That agent is no longer open".to_string(), Instant::now()));

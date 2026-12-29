@@ -14,8 +14,8 @@ use crate::command::dashboard::app::{
     App, ChatTab, ChatView, HitArea, RowKind, stop_agents_sentence,
 };
 use crate::command::dashboard::bots::{
-    self, AgentChip, BotNode, ChatDetails, ChatPhase, DamagedBot, ForemanView, Node, NodeContent,
-    NodeId, NoteTone, Tone,
+    self, AgentChip, Asker, BotNode, ChatDetails, ChatPhase, DamagedBot, ForemanView, Node,
+    NodeContent, NodeId, NoteTone, Question, Tone,
 };
 use crate::command::dashboard::foreman_panel::{Offer, offers_for};
 use crate::command::dashboard::layout::FOOTER_HELP_WIDTH;
@@ -155,7 +155,7 @@ pub fn render_bots(f: &mut Frame, app: &mut App, area: Rect) {
         render_count_line(f, app, count_area);
     }
 
-    let has_card = app.bots.dialog.is_some();
+    let has_card = agent_question(app).is_some();
     let card_height = if has_card {
         dialog_card_height(app, body.width, is_wide)
             .min(body.height / 2)
@@ -392,11 +392,15 @@ fn needs_you_note_spans(note: String, palette: &ThemePalette) -> Vec<Span<'stati
     let accent_bold = Style::default()
         .fg(palette.accent)
         .add_modifier(Modifier::BOLD);
-    let Some(rest) = note.strip_prefix("needs you: ") else {
+    let prefixes = ["needs you: ", "asks you: "];
+    let split = prefixes
+        .iter()
+        .find_map(|prefix| Some((*prefix, note.strip_prefix(prefix)?)));
+    let Some((prefix, rest)) = split else {
         return vec![Span::styled(note, accent_bold)];
     };
     vec![
-        Span::styled("needs you: ", accent_bold),
+        Span::styled(prefix, accent_bold),
         Span::styled(rest.to_string(), Style::default().fg(palette.text)),
     ]
 }
@@ -1440,17 +1444,16 @@ fn push_decision_lines(
     }
 }
 
+fn agent_question(app: &App) -> Option<&Question> {
+    let question = app.bots.card_question()?;
+    (question.asker != Asker::Chat).then_some(question)
+}
+
 fn needs_answer_parts(app: &App, is_wide: bool) -> Option<(Block<'static>, Vec<Line<'static>>)> {
     let palette = &app.palette;
-    let (pane_id, dialog) = app.bots.dialog.as_ref()?;
-    let agent = app.bots.agents.iter().find(|a| a.pane_id == *pane_id);
-    let who = agent
-        .and_then(|a| a.name.as_deref())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("agent");
-    let age_text = agent
-        .and_then(|a| a.status_ts)
-        .map(|ts| format_compact_age(bots::now_secs().saturating_sub(ts)));
+    let question = agent_question(app)?;
+    let who = question.asker.who();
+    let age_text = question.age(bots::now_secs()).map(format_compact_age);
     let right_title = match (age_text, is_wide) {
         (Some(age), true) => format!(" asked {age} ago, stays until you answer "),
         (Some(age), false) => format!(" asked {age} ago "),
@@ -1479,18 +1482,23 @@ fn needs_answer_parts(app: &App, is_wide: bool) -> Option<(Block<'static>, Vec<L
             .right_aligned(),
         );
     }
+    let ask = match &question.dialog {
+        Some(dialog) => format!("{who} asks: {}", dialog.question),
+        None => format!("{who} waits for your answer"),
+    };
     let mut lines = vec![Line::from(Span::styled(
-        format!("worker {who} asks: {}", dialog.question),
+        ask,
         Style::default()
             .fg(palette.text)
             .add_modifier(Modifier::BOLD),
     ))];
-    for detail in dialog.detail.iter().take(2) {
-        lines.push(Line::from(Span::styled(
+    let details = question.dialog.iter().flat_map(|dialog| &dialog.detail);
+    lines.extend(details.map(|detail| {
+        Line::from(Span::styled(
             detail.clone(),
             Style::default().fg(palette.text),
-        )));
-    }
+        ))
+    }));
     lines.push(Line::raw(""));
     lines.push(Line::from(vec![
         Span::styled(
@@ -1633,7 +1641,7 @@ fn bots_footer_hints(app: &App) -> Vec<(&'static str, &'static str)> {
     let on_bot = matches!(app.bots.selected, Some(NodeId::Bot(_)));
     let on_foreman = app.bots.selected_bot().is_some_and(|b| b.foreman.is_some());
 
-    if on_agent || (is_opened && app.bots.dialog.is_some() && (on_bot || on_parked)) {
+    if on_agent || (is_opened && agent_question(app).is_some() && (on_bot || on_parked)) {
         hints.push(("Enter", "Go to agent"));
     } else if on_bot && !is_opened {
         hints.push(("Enter", "Open"));

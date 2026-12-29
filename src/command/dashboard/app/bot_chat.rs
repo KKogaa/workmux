@@ -29,7 +29,7 @@ impl App {
         }
         self.bots.opened = Some(id);
         self.bots.scroll = 0;
-        self.read_bot_dialog();
+        self.read_bot_dialogs();
         self.refresh_chat();
         self.input_mode = type_now && self.input_target().is_some();
         self.show_chat_phases();
