@@ -996,6 +996,9 @@ enum Commands {
     #[command(name = "turn-end")]
     TurnEnd(command::turn_end::TurnEndArgs),
 
+    /// Create and manage bots
+    Bot(command::bot::BotArgs),
+
     /// Manage the repository registry and focus set
     Repos(command::repos::ReposArgs),
 
@@ -1751,6 +1754,7 @@ pub fn run() -> Result<()> {
         Commands::Board(args) => command::board::run(args),
         Commands::Failover(args) => command::failover::run(args),
         Commands::TurnEnd(args) => command::turn_end::run(args),
+        Commands::Bot(args) => command::bot::run(args),
         Commands::Repos(args) => command::repos::run(args),
         Commands::Config(args) => command::config::run(args),
         Commands::Claude { command } => match command {

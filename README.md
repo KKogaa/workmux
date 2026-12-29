@@ -699,6 +699,7 @@ alias wm='workmux'
 - [`claude prune`](#workmux-claude-prune) - Clean up stale Claude Code entries
 - [`completions`](#workmux-completions-shell) - Generate shell completions
 - [`docs`](#workmux-docs) - Show detailed documentation
+- [`bot`](#workmux-bot) - Create and manage bots
 
 ### `workmux add <branch-name>`
 
@@ -2148,6 +2149,32 @@ chat:
   harness: claude # default
   model: opus # default for claude; other harnesses use their default model
 ```
+
+---
+
+### `workmux bot`
+
+A bot is a saved name, a job and the git repositories it works on. It exists until
+you remove it. These commands only manage that record: they start no agent.
+
+```bash
+workmux bot create triage --job "Label new issues" --repo ~/code/app --repo ~/code/lib
+workmux bot list                                           # --json for scripts
+workmux bot show triage                                    # By name or id; --json too
+workmux bot edit triage --name release                     # Also --job and --repo
+workmux bot remove release                                 # Asks first
+```
+
+Each bot has a folder in `$XDG_STATE_HOME/workmux/bots/<id>/`
+(`~/.local/state` by default). The job is the text file `job.md` in it, which you
+can edit directly. The id stays the same when you rename a bot. Names are unique,
+and `edit --repo` replaces the whole repository list.
+
+`remove` says what it deletes and asks before doing it. Without a terminal to ask
+in, pass `--force`. A bot whose files can't be read is reported by `list` without
+hiding the others, and can be removed by its id (the folder name).
+
+Bots belong to you: a repository's `.workmux.yaml` can't define or change one.
 
 ---
 

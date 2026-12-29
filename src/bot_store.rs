@@ -1,0 +1,290 @@
+use std::collections::BTreeSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use nix::fcntl::{Flock, FlockArg};
+use serde::{Deserialize, Serialize};
+
+use crate::cmd::Cmd;
+use crate::git;
+use crate::util::{expand_tilde, write_atomic_durable};
+
+const VERSION: u32 = 1;
+const ROOT_DIR: &str = "bots";
+const RECORD_FILE: &str = "bot.json";
+const JOB_FILE: &str = "job.md";
+const LOCK_FILE: &str = ".lock";
+const ID_BYTES: usize = 6;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Record {
+    v: u32,
+    name: String,
+    repos: Vec<PathBuf>,
+    #[serde(flatten)]
+    unknown_fields: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Bot {
+    pub id: String,
+    pub name: String,
+    pub job: String,
+    pub repos: Vec<PathBuf>,
+    pub dir: PathBuf,
+    pub job_file: PathBuf,
+}
+
+#[derive(Debug)]
+pub struct Damaged {
+    pub dir: PathBuf,
+    pub error: String,
+}
+
+#[derive(Debug, Default)]
+pub struct Listing {
+    pub bots: Vec<Bot>,
+    pub damaged: Vec<Damaged>,
+}
+
+#[derive(Debug, Default)]
+pub struct Changes {
+    pub name: Option<String>,
+    pub job: Option<String>,
+    pub repos: Option<Vec<String>>,
+}
+
+pub struct BotStore {
+    root: PathBuf,
+}
+
+impl BotStore {
+    pub fn new(state_dir: &Path) -> Self {
+        Self {
+            root: state_dir.join(ROOT_DIR),
+        }
+    }
+
+    pub fn dir(&self, id: &str) -> PathBuf {
+        self.root.join(id)
+    }
+
+    fn ids(&self) -> Result<Vec<String>> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("Failed to read {}", self.root.display()));
+            }
+        };
+        let mut ids: Vec<String> = entries
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        ids.sort();
+        Ok(ids)
+    }
+
+    fn record(&self, id: &str) -> Result<Record> {
+        let path = self.dir(id).join(RECORD_FILE);
+        let text = fs::read_to_string(&path)
+            .with_context(|| format!("Failed to read {}", path.display()))?;
+        let record: Record = serde_json::from_str(&text)
+            .with_context(|| format!("Failed to parse {}", path.display()))?;
+        if record.v != VERSION {
+            bail!("Unsupported version {} in {}", record.v, path.display());
+        }
+        Ok(record)
+    }
+
+    pub fn load(&self, id: &str) -> Result<Bot> {
+        let record = self.record(id)?;
+        let dir = self.dir(id);
+        let job_file = dir.join(JOB_FILE);
+        let job = fs::read_to_string(&job_file)
+            .with_context(|| format!("Failed to read {}", job_file.display()))?;
+        Ok(Bot {
+            id: id.to_string(),
+            name: record.name,
+            job,
+            repos: record.repos,
+            dir,
+            job_file,
+        })
+    }
+
+    pub fn list(&self) -> Result<Listing> {
+        let mut listing = self
+            .ids()?
+            .into_iter()
+            .fold(Listing::default(), |mut listing, id| {
+                match self.load(&id) {
+                    Ok(bot) => listing.bots.push(bot),
+                    Err(error) => listing.damaged.push(Damaged {
+                        dir: self.dir(&id),
+                        error: format!("{error:#}"),
+                    }),
+                }
+                listing
+            });
+        listing.bots.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(listing)
+    }
+
+    pub fn resolve(&self, key: &str) -> Result<String> {
+        let ids = self.ids()?;
+        if ids.iter().any(|id| id == key) {
+            return Ok(key.to_string());
+        }
+        self.id_named(&ids, key)
+            .with_context(|| format!("No bot with the id or name '{key}'"))
+    }
+
+    fn id_named(&self, ids: &[String], name: &str) -> Option<String> {
+        ids.iter()
+            .find(|id| self.record(id).is_ok_and(|record| record.name == name))
+            .cloned()
+    }
+
+    fn lock(&self) -> Result<Flock<File>> {
+        fs::create_dir_all(&self.root)
+            .with_context(|| format!("Failed to create {}", self.root.display()))?;
+        let path = self.root.join(LOCK_FILE);
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("Failed to open {}", path.display()))?;
+        Flock::lock(file, FlockArg::LockExclusive)
+            .map_err(|(_, errno)| errno)
+            .with_context(|| format!("Failed to lock {}", path.display()))
+    }
+
+    fn check_name(&self, name: &str, own_id: Option<&str>) -> Result<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("The name is empty");
+        }
+        let mut ids = self.ids()?;
+        ids.retain(|id| Some(id.as_str()) != own_id);
+        if self.id_named(&ids, name).is_some() {
+            bail!("The name '{name}' is already in use");
+        }
+        Ok(name.to_string())
+    }
+
+    pub fn create(&self, name: &str, job: &str, repos: &[String]) -> Result<Bot> {
+        check_job(job)?;
+        let repos = unique_main_worktree_roots(repos)?;
+        let _lock = self.lock()?;
+        let record = Record {
+            v: VERSION,
+            name: self.check_name(name, None)?,
+            repos,
+            unknown_fields: Default::default(),
+        };
+        let id = new_id()?;
+        self.publish_atomically(&id, job, &record)?;
+        self.load(&id)
+    }
+
+    fn publish_atomically(&self, id: &str, job: &str, record: &Record) -> Result<()> {
+        let staging = tempfile::Builder::new()
+            .prefix(".new-")
+            .tempdir_in(&self.root)
+            .context("Failed to create a bot folder")?;
+        write_atomic_durable(&staging.path().join(JOB_FILE), job.as_bytes())?;
+        write_record(staging.path(), record)?;
+        fs::rename(staging.path(), self.dir(id)).context("Failed to save the bot")
+    }
+
+    pub fn edit(&self, id: &str, changes: Changes) -> Result<Bot> {
+        changes.job.as_deref().map(check_job).transpose()?;
+        let repos = changes
+            .repos
+            .as_deref()
+            .map(unique_main_worktree_roots)
+            .transpose()?;
+        let _lock = self.lock()?;
+        let mut record = self.record(id)?;
+        if let Some(name) = changes.name {
+            record.name = self.check_name(&name, Some(id))?;
+        }
+        if let Some(repos) = repos {
+            record.repos = repos;
+        }
+        let dir = self.dir(id);
+        if let Some(job) = changes.job {
+            write_atomic_durable(&dir.join(JOB_FILE), job.as_bytes())?;
+        }
+        write_record(&dir, &record)?;
+        self.load(id)
+    }
+
+    pub fn remove(&self, id: &str) -> Result<()> {
+        let _lock = self.lock()?;
+        let dir = self.dir(id);
+        fs::remove_dir_all(&dir).with_context(|| format!("Failed to delete {}", dir.display()))
+    }
+}
+
+fn write_record(dir: &Path, record: &Record) -> Result<()> {
+    let json = serde_json::to_vec_pretty(record)?;
+    write_atomic_durable(&dir.join(RECORD_FILE), &json)
+}
+
+fn check_job(job: &str) -> Result<()> {
+    if job.trim().is_empty() {
+        bail!("The job is empty");
+    }
+    Ok(())
+}
+
+fn unique_main_worktree_roots(folders: &[String]) -> Result<Vec<PathBuf>> {
+    if folders.is_empty() {
+        bail!("A bot needs at least one repository");
+    }
+    let mut seen = BTreeSet::new();
+    let roots = folders
+        .iter()
+        .map(|folder| {
+            let path = expand_tilde(folder);
+            let root = repo_root(&path)
+                .with_context(|| format!("{} is not a git repository", path.display()))?;
+            fs::canonicalize(&root).with_context(|| format!("Failed to resolve {}", root.display()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(roots
+        .into_iter()
+        .filter(|root| seen.insert(root.clone()))
+        .collect())
+}
+
+fn repo_root(path: &Path) -> Result<PathBuf> {
+    let main = git::get_main_worktree_root_in(Some(path))?;
+    let superproject = Cmd::new("git")
+        .args(&["rev-parse", "--show-superproject-working-tree"])
+        .workdir(path)
+        .run_and_capture_stdout()?;
+    if superproject.is_empty() {
+        return Ok(main);
+    }
+    // A submodule's main worktree is listed as its git directory.
+    git::get_repo_root_in(Some(path))
+}
+
+fn new_id() -> Result<String> {
+    let mut bytes = [0u8; ID_BYTES];
+    getrandom::fill(&mut bytes).context("Failed to generate a bot id")?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(test)]
+#[path = "bot_store_tests.rs"]
+mod tests;
