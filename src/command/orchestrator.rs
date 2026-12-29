@@ -839,6 +839,7 @@ pub struct OrchestratorRunOptions {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub dir: Option<PathBuf>,
+    pub issue: Option<crate::issue_ref::IssueRef>,
     pub new: bool,
     pub name: Option<String>,
     pub codemaxxing: Option<bool>,
@@ -891,6 +892,7 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         model,
         effort,
         dir,
+        issue,
         new,
         name,
         codemaxxing,
@@ -908,6 +910,9 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         ],
     )?;
     let by_bot = caller.bot_id().is_some();
+    if issue.is_some() && !by_bot {
+        eprintln!("--issue only applies to work a bot starts, so it was ignored.");
+    }
     let prompt = prompt.map(resolved_prompt).transpose()?;
     let target_dir = match dir {
         Some(path) => path,
@@ -1001,6 +1006,7 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         dir: &target_dir,
         kind: bot_start::Kind::Orchestrator,
         count: 1,
+        issue: issue.as_ref(),
     };
     let store = BotStore::new(&crate::xdg::state_dir()?);
     let grant = bot_start::begin(mux.as_ref(), &store, &caller, &request)?;
@@ -1934,6 +1940,7 @@ mod tests {
             bot_id: "abc123".to_string(),
             link: bot_start::Link::Direct,
             work_id: "w1".to_string(),
+            issue: None,
         };
         launch(
             mux,

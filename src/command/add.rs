@@ -423,6 +423,7 @@ pub fn run(
     json: bool,
     config_override: Option<&std::path::Path>,
     remote: Option<RemoteSpec>,
+    issue: Option<crate::issue_ref::IssueRef>,
 ) -> Result<()> {
     if rescue.with_changes {
         if base.is_some() {
@@ -458,7 +459,10 @@ pub fn run(
         )?;
     }
     if headless {
-        caller_allowed(&[(true, "--headless")])?;
+        let caller = caller_allowed(&[(true, "--headless")])?;
+        if issue.is_some() && caller == Caller::Person {
+            eprintln!("--issue only applies to work a bot starts, so it was ignored.");
+        }
         return run_headless(
             branch_name,
             pr,
@@ -506,6 +510,9 @@ pub fn run(
         if parent_session.is_some() {
             bail!("--parent-session is not supported from inside a sandbox");
         }
+        if issue.is_some() {
+            bail!("--issue is not supported from inside a sandbox");
+        }
         return run_add_via_rpc(
             branch_name,
             auto_name,
@@ -527,6 +534,10 @@ pub fn run(
         (multi.max_concurrent.is_some(), "--max-concurrent"),
         (setup.codemaxxing, "--codemaxxing"),
     ])?;
+
+    if issue.is_some() && caller == Caller::Person {
+        eprintln!("--issue only applies to work a bot starts, so it was ignored.");
+    }
 
     if !dry_run {
         check_repo_allowed(&caller)?;
@@ -869,7 +880,7 @@ pub fn run(
         prompt_args.prompt_file_only || initial_config.prompt_file_only.unwrap_or(false);
 
     let grant = (!dry_run)
-        .then(|| begin_for(mux.as_ref(), &caller, specs.len()))
+        .then(|| begin_for(mux.as_ref(), &caller, specs.len(), issue.as_ref()))
         .transpose()?;
 
     let mut plan = CreationPlan {
@@ -912,13 +923,19 @@ fn check_repo_allowed(caller: &Caller) -> Result<()> {
     bot_start::check_allowed(&store, caller, bot_start::Kind::Worker, &dir)
 }
 
-fn begin_for(mux: &dyn Multiplexer, caller: &Caller, count: usize) -> Result<Grant> {
+fn begin_for(
+    mux: &dyn Multiplexer,
+    caller: &Caller,
+    count: usize,
+    issue: Option<&crate::issue_ref::IssueRef>,
+) -> Result<Grant> {
     let dir = std::env::current_dir().context("Failed to get current directory")?;
     let store = BotStore::new(&crate::xdg::state_dir()?);
     let request = bot_start::Request {
         dir: &dir,
         kind: bot_start::Kind::Worker,
         count,
+        issue,
     };
     bot_start::begin(mux, &store, caller, &request)
 }

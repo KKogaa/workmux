@@ -4,13 +4,16 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use serde::Serialize;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use crate::bot_start::{self, Kind, Link, OwnedPane};
 use crate::bot_store::{Bot, BotStore, Damaged};
 use crate::command::bot_chat::ChatStatus;
-use crate::command::foreman_policy::pane_runs;
 use crate::command::foreman_state::{ForemanState, state};
 use crate::command::foreman_store::{Decision, InFlight, Store};
+use crate::command::orchestrator;
+use crate::issue_ref::IssueRef;
 use crate::multiplexer::{AgentStatus, LivePaneInfo, Multiplexer};
 use crate::state::{PaneKey, StateStore};
 
@@ -54,6 +57,7 @@ pub struct BotWork {
     pub dir: PathBuf,
     pub state: Option<AgentStatus>,
     pub through_orchestrator: bool,
+    pub issue: Option<IssueRef>,
 }
 
 pub struct WorkByBot(Option<HashMap<String, Vec<BotWork>>>);
@@ -129,6 +133,7 @@ fn one_work(
             dir: owned.pane.dir,
             state,
             through_orchestrator: owned.owner.link == Link::Orchestrator,
+            issue: owned.owner.issue,
         },
     ))
 }
@@ -179,42 +184,47 @@ pub struct Foremen {
     pub damaged: Vec<Damaged>,
 }
 
-type LoopLookup = Box<dyn Fn(&str) -> Option<String>>;
+type LoopLookup<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
 
-pub struct Windows {
+pub struct Windows<'a> {
     panes: Option<HashMap<String, LivePaneInfo>>,
-    loop_of: LoopLookup,
+    loop_of: LoopLookup<'a>,
+    now: i64,
 }
 
-impl Windows {
+impl<'a> Windows<'a> {
     pub fn from_mux(mux: Arc<dyn Multiplexer>) -> Self {
-        let panes = match mux.is_running() {
-            Ok(false) => Some(HashMap::new()),
-            Ok(true) => mux
-                .get_all_live_pane_info_strict()
-                .inspect_err(
-                    |error| tracing::debug!(%error, "could not read live panes for foreman bots"),
-                )
-                .ok(),
-            Err(error) => {
-                tracing::debug!(%error, "could not check whether multiplexer server is running");
-                None
-            }
-        };
+        let panes = read_live_panes(mux.as_ref());
         Self {
             panes,
             loop_of: Box::new(move |pane_id| mux.pane_foreman_loop(pane_id)),
+            now: bot_start::unix_now(),
         }
+    }
+
+    pub fn borrowing(mux: &'a dyn Multiplexer) -> Self {
+        let panes = read_live_panes(mux);
+        Self {
+            panes,
+            loop_of: Box::new(move |pane_id| mux.pane_foreman_loop(pane_id)),
+            now: bot_start::unix_now(),
+        }
+    }
+
+    pub(crate) fn at(mut self, now: i64) -> Self {
+        self.now = now;
+        self
     }
 
     #[cfg(test)]
     pub(crate) fn fake(
         panes: Option<HashMap<String, LivePaneInfo>>,
-        loop_of: impl Fn(&str) -> Option<String> + 'static,
+        loop_of: impl Fn(&str) -> Option<String> + 'a,
     ) -> Self {
         Self {
             panes,
             loop_of: Box::new(loop_of),
+            now: bot_start::unix_now(),
         }
     }
 
@@ -229,14 +239,76 @@ impl Windows {
                 WorkStatus::Gone
             };
         }
-        if !pane_runs(flight, panes) {
-            return WorkStatus::Gone;
+        if let Some(pane) = panes.get(&flight.pane_id)
+            && pane.window.as_deref() == Some(flight.window.as_str())
+        {
+            let other_foreman =
+                (self.loop_of)(&flight.pane_id).is_some_and(|owner| owner != loop_id);
+            if !other_foreman
+                && (!orchestrator::is_shell_command(pane.current_command.as_deref())
+                    || flight_just_started(flight, self.now))
+            {
+                return WorkStatus::Alive;
+            }
         }
-        if (self.loop_of)(&flight.pane_id).is_some_and(|owner| owner != loop_id) {
-            return WorkStatus::Gone;
-        }
-        WorkStatus::Alive
+        self.restored_status(panes, flight, loop_id)
     }
+
+    fn restored_status(
+        &self,
+        panes: &HashMap<String, LivePaneInfo>,
+        flight: &InFlight,
+        loop_id: &str,
+    ) -> WorkStatus {
+        let mut saw_untagged = false;
+        for (pane_id, pane) in panes {
+            if pane_id == &flight.pane_id
+                || pane.window.as_deref() != Some(flight.window.as_str())
+                || orchestrator::is_shell_command(pane.current_command.as_deref())
+            {
+                continue;
+            }
+            match (self.loop_of)(pane_id).as_deref() {
+                Some(owner) if owner == loop_id => return WorkStatus::Alive,
+                None => saw_untagged = true,
+                Some(_) => {}
+            }
+        }
+        if saw_untagged {
+            WorkStatus::Unknown
+        } else {
+            WorkStatus::Gone
+        }
+    }
+}
+
+fn read_live_panes(mux: &dyn Multiplexer) -> Option<HashMap<String, LivePaneInfo>> {
+    match mux.is_running() {
+        Ok(false) => Some(HashMap::new()),
+        Ok(true) => mux
+            .get_all_live_pane_info_strict()
+            .inspect_err(
+                |error| tracing::debug!(%error, "could not read live panes for foreman bots"),
+            )
+            .ok(),
+        Err(error) => {
+            tracing::debug!(%error, "could not check whether multiplexer server is running");
+            None
+        }
+    }
+}
+
+fn flight_just_started(flight: &InFlight, now: i64) -> bool {
+    let parse = |raw: &str| {
+        OffsetDateTime::parse(raw, &Rfc3339)
+            .ok()
+            .map(OffsetDateTime::unix_timestamp)
+    };
+    let latest = parse(&flight.started_at)
+        .into_iter()
+        .chain(flight.restored_at.as_deref().and_then(parse))
+        .max();
+    latest.is_some_and(|started| bot_start::just_started(started, now))
 }
 
 #[allow(clippy::large_enum_variant)]
