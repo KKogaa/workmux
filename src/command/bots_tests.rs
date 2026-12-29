@@ -401,9 +401,12 @@ fn any_bot_json_adds_kind_and_preserves_chat_fields() {
             pane_id: "%2".into(),
             dir: PathBuf::from("/repo/app"),
             state: Some(AgentStatus::Waiting),
+            since: Some(7),
+            runs: true,
             through_orchestrator: false,
             issue: None,
         }]),
+        updates: Some(true),
     }))
     .unwrap();
     let mut expected = original.as_object().unwrap().clone();
@@ -416,10 +419,11 @@ fn any_bot_json_adds_kind_and_preserves_chat_fields() {
         "work".to_string(),
         json!([{
             "id": "a1", "kind": "orchestrator", "window": "wm-orch", "pane_id": "%2",
-            "dir": "/repo/app", "state": "waiting", "through_orchestrator": false,
-            "issue": null
+            "dir": "/repo/app", "state": "waiting", "since": 7, "runs": true,
+            "through_orchestrator": false, "issue": null
         }]),
     );
+    expected.insert("updates".to_string(), json!(true));
     assert_eq!(wrapped, Value::Object(expected));
 
     let foreman = ForemanBot {
@@ -446,4 +450,36 @@ fn any_bot_json_adds_kind_and_preserves_chat_fields() {
     assert_eq!(json["state"], "paused_by_policy");
     assert_eq!(json["paused_until"], "2099-01-01T00:00:00Z");
     assert_eq!(json["work"][0]["status"], "alive");
+}
+
+#[test]
+fn work_runs_while_any_of_its_panes_runs_and_takes_the_state_of_its_agent() {
+    let pane = |pane_id: &str, command: &str| OwnedPane {
+        owner: bot_start::BotOwner {
+            bot_id: "b1".into(),
+            link: Link::Direct,
+            work_id: "w1".into(),
+            issue: None,
+        },
+        pane: crate::multiplexer::BotPane {
+            pane_id: pane_id.into(),
+            window: "fix-login".into(),
+            dir: PathBuf::from("/repo/app"),
+            orchestrator: false,
+            owner: String::new(),
+            command: Some(command.into()),
+            marked_at: None,
+        },
+    };
+    let status_of = |owned: &OwnedPane| {
+        Ok((owned.pane.pane_id == "%2").then_some((AgentStatus::Done, Some(7))))
+    };
+
+    let (_, work) = one_work(vec![pane("%1", "node"), pane("%2", "zsh")], &status_of).unwrap();
+    assert_eq!(work.pane_id, "%2");
+    assert_eq!((work.state, work.since), (Some(AgentStatus::Done), Some(7)));
+    assert!(work.runs);
+
+    let (_, exited) = one_work(vec![pane("%2", "zsh")], &status_of).unwrap();
+    assert!(!exited.runs);
 }

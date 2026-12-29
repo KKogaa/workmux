@@ -2172,7 +2172,7 @@ workmux bot show triage                                    # By name or id; --js
 workmux bot chat triage                                    # Start, find or resume its chat; --new replaces it
 workmux bot edit triage --name release                     # Also --job, --repo, --limit and --ask-first
 workmux bot edit release --limit 3 --ask-first true        # Up to 3 running at once, each start approved by you
-workmux bot pause release                                  # It starts no new work; resume lets it start again
+workmux bot pause release                                  # It starts no new work and gets no updates; resume undoes both
 workmux bot remove release                                 # Asks first
 workmux bot start my-repo                                  # Start, pause, resume or stop a foreman
 workmux bot pause my-repo
@@ -2251,7 +2251,8 @@ that failed isn't in it, and work restored with `workmux resurrect` is.
   orchestrators are listed as its work but don't count.
 - **Repositories:** a start in another repository is refused, with the `workmux bot edit`
   command that would allow it.
-- **Paused:** `workmux bot pause` stops new starts. Running work and the chat go on.
+- **Paused:** `workmux bot pause` stops new starts and [updates](#updates-about-its-work).
+  Running work and the chat go on.
 - **Ask first:** with `--ask-first true` you approve each start. It needs Claude Code with
   the workmux hook, and starts are refused without it.
 
@@ -2276,6 +2277,34 @@ A bot and its work can't change bots or codemaxxing. `workmux bot create`, `edit
 the codemaxxing flags are refused. The hook also refuses to edit the
 bots folder, Claude's `settings.json` and `settings.local.json`, and workmux's own
 config. Removing a bot leaves its running work open, but that work can't start more.
+
+#### Updates about its work
+
+When a worker or orchestrator that a bot started finishes, waits for an answer, stops
+because its agent exited, reaches its usage limit or is closed, workmux sends one message
+to the bot's chat saying which one and what happened.
+
+- **Busy chat:** the message waits until the agent is idle and nothing unsent is typed in
+  its chat. News that arrives meanwhile is joined into one message.
+- **Closed chat:** workmux resumes the bot's conversation to deliver the news.
+- **Paused bot:** the news waits until `workmux bot resume`, and arrives within 30 seconds
+  after it.
+- **Restarts:** waiting news is saved in the bot's folder and sent once. After a tmux
+  crash, `workmux resurrect` or the `workmux foreman watchdog` timer starts the updates
+  again. That timer also starts tmux again while a bot has open work; pause the bot to keep
+  tmux down.
+- **Repeats:** when the same work wakes the bot 5 times and nothing changed in it, the bot
+  pauses itself. `workmux bot show` and `list` say why, and so does an ntfy notification
+  if it is set up. `workmux bot resume` starts it again.
+
+The updates run in window `loop-<id>` of the `workmux-bots` session, from the first chat
+or start until the bot is removed. `workmux bot show` says under `Updates` whether they are
+on, and `workmux bot chat <name>` starts them.
+
+workmux types into a chat only when it can tell that the agent is idle, which needs a local
+Claude Code or Antigravity chat with the workmux status hooks. In any other chat the news waits.
+
+#### Limits of these rules
 
 These rules stop mistakes and direct attempts, not a determined program:
 

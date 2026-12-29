@@ -212,11 +212,13 @@ pub fn sample_chat_loaded(id: &str, name: &str) -> LoadedBot {
                 limit: NonZeroUsize::new(2).unwrap(),
                 ask_first: false,
                 paused: false,
+                pause_reason: None,
                 dir: PathBuf::from(format!("/state/bots/{id}")),
                 job_file: PathBuf::from(format!("/state/bots/{id}/job.md")),
             },
             chat: ChatStatus::NotRunning,
             work: None,
+            updates: None,
         }),
         foreman: None,
     }

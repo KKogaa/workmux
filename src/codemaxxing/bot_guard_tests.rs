@@ -75,6 +75,7 @@ impl Asked {
                     limit: crate::bot_store::DEFAULT_LIMIT,
                     ask_first: self.ask_first,
                     paused: false,
+                    pause_reason: None,
                     dir: self.path("state/bots/abc123"),
                     job_file: self.path("state/bots/abc123/job.md"),
                 })

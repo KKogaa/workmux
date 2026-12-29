@@ -276,3 +276,22 @@ fn start_rules_are_saved_and_edited_one_at_a_time() {
 
     assert_eq!((edited.limit, edited.ask_first), (three, false));
 }
+
+#[test]
+fn a_pause_keeps_its_reason_until_the_bot_is_paused_or_resumed_by_hand() {
+    let fixture = Fixture::new();
+    let bot = fixture.create("triage");
+    let saved = || fixture.store.load(&bot.id).unwrap();
+
+    fixture.store.pause_because(&bot.id, "no change").unwrap();
+    assert!(saved().paused);
+    assert_eq!(saved().pause_reason.as_deref(), Some("no change"));
+
+    fixture.store.set_paused(&bot.id, true).unwrap();
+    assert!(saved().paused);
+    assert_eq!(saved().pause_reason, None);
+
+    fixture.store.pause_because(&bot.id, "no change").unwrap();
+    fixture.store.set_paused(&bot.id, false).unwrap();
+    assert_eq!(saved(), bot);
+}
