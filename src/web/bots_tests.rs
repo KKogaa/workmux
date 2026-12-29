@@ -86,11 +86,13 @@ fn sample_chat(id: &str, name: &str, chat: ChatStatus) -> ChatBot {
             limit: NonZeroUsize::new(2).unwrap(),
             ask_first: false,
             paused: false,
+            pause_reason: None,
             dir: PathBuf::from(format!("/state/bots/{id}")),
             job_file: PathBuf::from(format!("/state/bots/{id}/job.md")),
         },
         chat,
         work: None,
+        updates: None,
     }
 }
 
