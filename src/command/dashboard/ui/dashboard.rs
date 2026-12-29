@@ -27,6 +27,7 @@ use super::super::layout::{
     dashboard_content_areas, dashboard_outer_areas, remote_tip_footer, split_foreman_row,
 };
 use super::super::spinner::SPINNER_FRAMES;
+use super::bots::{render_bots, render_bots_footer};
 use super::chat::render_chat;
 use super::costs::{render_costs_preview, render_costs_table};
 use super::details::render_details;
@@ -38,8 +39,36 @@ use super::quota::quota_lines;
 use super::theme::ThemePalette;
 use super::worktree::{render_worktree_preview, render_worktree_table};
 
+pub(in crate::command::dashboard) fn tab_header_items(
+    bots_label: String,
+    has_worktrees_tab: bool,
+    has_usage_tab: bool,
+    has_costs_tab: bool,
+    has_chat_tab: bool,
+) -> Vec<(DashboardTab, String)> {
+    let mut items = vec![
+        (DashboardTab::Agents, "Agents".to_string()),
+        (DashboardTab::Graph, "Graph".to_string()),
+        (DashboardTab::Bots, bots_label),
+    ];
+    if has_worktrees_tab {
+        items.push((DashboardTab::Worktrees, "Worktrees".to_string()));
+    }
+    if has_usage_tab {
+        items.push((DashboardTab::Usage, "Usage".to_string()));
+    }
+    if has_costs_tab {
+        items.push((DashboardTab::Costs, "Costs".to_string()));
+    }
+    if has_chat_tab {
+        items.push((DashboardTab::Chat, "Chat".to_string()));
+    }
+    items
+}
+
 fn tab_header_spans(
     active_tab: DashboardTab,
+    bots_label: String,
     has_worktrees_tab: bool,
     has_usage_tab: bool,
     has_costs_tab: bool,
@@ -59,30 +88,19 @@ fn tab_header_spans(
         }
     };
 
-    let mut spans = vec![
-        Span::raw("  "),
-        Span::styled("Agents", tab_style(DashboardTab::Agents)),
-        Span::styled(" \u{2502} ", pipe_style),
-        Span::styled("Graph", tab_style(DashboardTab::Graph)),
-    ];
-    if has_worktrees_tab {
-        spans.push(Span::styled(" \u{2502} ", pipe_style));
-        spans.push(Span::styled(
-            "Worktrees",
-            tab_style(DashboardTab::Worktrees),
-        ));
-    }
-    if has_usage_tab {
-        spans.push(Span::styled(" \u{2502} ", pipe_style));
-        spans.push(Span::styled("Usage", tab_style(DashboardTab::Usage)));
-    }
-    if has_costs_tab {
-        spans.push(Span::styled(" \u{2502} ", pipe_style));
-        spans.push(Span::styled("Costs", tab_style(DashboardTab::Costs)));
-    }
-    if has_chat_tab {
-        spans.push(Span::styled(" \u{2502} ", pipe_style));
-        spans.push(Span::styled("Chat", tab_style(DashboardTab::Chat)));
+    let items = tab_header_items(
+        bots_label,
+        has_worktrees_tab,
+        has_usage_tab,
+        has_costs_tab,
+        has_chat_tab,
+    );
+    let mut spans = vec![Span::raw("  ")];
+    for (idx, (tab, label)) in items.into_iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::styled(" \u{2502} ", pipe_style));
+        }
+        spans.push(Span::styled(label, tab_style(tab)));
     }
     spans
 }
@@ -91,6 +109,7 @@ fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
     let rule_style = Style::default().fg(app.palette.border);
     let tabs_spans = tab_header_spans(
         app.active_tab,
+        app.bots.tab_label(),
         app.has_worktrees_tab(),
         app.has_usage_tab(),
         app.has_costs_tab(),
@@ -328,6 +347,7 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
             }
         }
         DashboardTab::Graph => render_graph(f, app, outer[1]),
+        DashboardTab::Bots => render_bots(f, app, outer[1]),
         DashboardTab::Usage => render_usage_panel(f, app, outer[1]),
         DashboardTab::Chat => render_chat(f, app, outer[1]),
         DashboardTab::Costs => {
@@ -377,6 +397,7 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
                 }
             }
             DashboardTab::Usage => render_usage_footer_normal(f, app, footer_area),
+            DashboardTab::Bots => render_bots_footer(f, app, footer_area),
             DashboardTab::Costs => render_costs_footer_normal(f, app, footer_area),
             DashboardTab::Chat => render_chat_footer(f, app, footer_area),
         }
@@ -2367,8 +2388,15 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
         terminal
             .draw(|f| {
-                let spans =
-                    tab_header_spans(active, has_worktrees, has_usage, has_costs, false, &palette);
+                let spans = tab_header_spans(
+                    active,
+                    "Bots".to_string(),
+                    has_worktrees,
+                    has_usage,
+                    has_costs,
+                    false,
+                    &palette,
+                );
                 f.render_widget(Paragraph::new(Line::from(spans)), f.area());
             })
             .unwrap();
@@ -2379,11 +2407,17 @@ mod tests {
     #[test]
     fn tab_header_omits_worktrees_when_hidden() {
         let hidden = render_header_row(60, DashboardTab::Agents, false, false, false);
-        assert_eq!(hidden, format!("  Agents \u{2502} Graph{:44}", ""));
+        assert_eq!(
+            hidden,
+            format!("  Agents \u{2502} Graph \u{2502} Bots{:37}", "")
+        );
         let with_usage = render_header_row(60, DashboardTab::Agents, false, true, false);
         assert_eq!(
             with_usage,
-            format!("  Agents \u{2502} Graph \u{2502} Usage{:36}", "")
+            format!(
+                "  Agents \u{2502} Graph \u{2502} Bots \u{2502} Usage{:29}",
+                ""
+            )
         );
     }
 
@@ -2392,14 +2426,17 @@ mod tests {
         let without = render_header_row(60, DashboardTab::Agents, true, false, false);
         assert_eq!(
             without,
-            format!("  Agents \u{2502} Graph \u{2502} Worktrees{:32}", "")
+            format!(
+                "  Agents \u{2502} Graph \u{2502} Bots \u{2502} Worktrees{:25}",
+                ""
+            )
         );
 
         let with = render_header_row(60, DashboardTab::Usage, true, true, false);
         assert_eq!(
             with,
             format!(
-                "  Agents \u{2502} Graph \u{2502} Worktrees \u{2502} Usage{:24}",
+                "  Agents \u{2502} Graph \u{2502} Bots \u{2502} Worktrees \u{2502} Usage{:17}",
                 ""
             )
         );
@@ -2408,7 +2445,7 @@ mod tests {
         assert_eq!(
             with_costs,
             format!(
-                "  Agents \u{2502} Graph \u{2502} Worktrees \u{2502} Usage \u{2502} Costs{:16}",
+                "  Agents \u{2502} Graph \u{2502} Bots \u{2502} Worktrees \u{2502} Usage \u{2502} Costs{:9}",
                 ""
             )
         );
@@ -2417,7 +2454,7 @@ mod tests {
         assert_eq!(
             costs_only,
             format!(
-                "  Agents \u{2502} Graph \u{2502} Worktrees \u{2502} Costs{:24}",
+                "  Agents \u{2502} Graph \u{2502} Bots \u{2502} Worktrees \u{2502} Costs{:17}",
                 ""
             )
         );

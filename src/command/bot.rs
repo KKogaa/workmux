@@ -299,7 +299,7 @@ fn old_details_notice(mux: &dyn Multiplexer, bot: &Bot) -> Option<String> {
         .then(|| format!("Its chat is {status}; the change applies when the chat next starts."))
 }
 
-fn with_chats(
+pub(crate) fn with_chats(
     mux: &dyn Multiplexer,
     agents: &StateStore,
     store: &BotStore,

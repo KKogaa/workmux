@@ -1,0 +1,1608 @@
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Padding, Paragraph, Wrap},
+};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+use crate::command::dashboard::app::{App, HitArea, RowKind, stop_agents_sentence};
+use crate::command::dashboard::bots::{
+    self, AgentChip, BotNode, DamagedBot, ForemanView, Node, NodeContent, NodeId, NoteTone, Tone,
+};
+use crate::command::dashboard::foreman_panel::{Offer, offers_for};
+use crate::command::dashboard::layout::FOOTER_HELP_WIDTH;
+use crate::command::foreman_state::ForemanState;
+use crate::command::foreman_store::{Action, Decision};
+use crate::util::format_compact_age;
+
+use super::dashboard::{footer_cmd, render_pinned_footer};
+use super::popup::{centered_rect, popup_block, render_popup};
+use super::theme::ThemePalette;
+
+const WIDE_MIN_WIDTH: u16 = 80;
+const MIN_PANEL_HEIGHT: u16 = 11;
+const SMALL_HEIGHT: u16 = 24;
+const SMALL_MIN_PANEL: u16 = 4;
+const TOO_SMALL_WIDTH: u16 = 30;
+const TOO_SMALL_HEIGHT: u16 = 8;
+const NAME_KIND_COL: usize = 50;
+const STATE_COL: usize = 15;
+const STOP_POPUP_WIDTH: u16 = 56;
+
+fn tone_color(tone: Tone, palette: &ThemePalette) -> Color {
+    match tone {
+        Tone::Waiting => palette.accent,
+        Tone::Working => palette.info,
+        Tone::Done => palette.success,
+        Tone::Danger => palette.danger,
+        Tone::Paused => palette.warning,
+        Tone::Quiet => palette.text,
+        Tone::Dimmed => palette.dimmed,
+    }
+}
+
+fn fit_width(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if text.width() <= width {
+        return text.to_string();
+    }
+    let mut used = 0;
+    let mut out = String::new();
+    for ch in text.chars() {
+        let w = ch.width().unwrap_or(0);
+        if used + w >= width {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out.push('…');
+    out
+}
+
+fn pad_to(text: &str, width: usize) -> String {
+    let w = text.width();
+    if w >= width {
+        fit_width(text, width)
+    } else {
+        format!("{text}{}", " ".repeat(width - w))
+    }
+}
+
+fn decision_age(raw: &str, now: u64) -> String {
+    let Some(parsed) = OffsetDateTime::parse(raw, &Rfc3339).ok() else {
+        return String::new();
+    };
+    let ts = parsed.unix_timestamp();
+    if ts < 0 {
+        return String::new();
+    }
+    format_compact_age(now.saturating_sub(ts as u64))
+}
+
+fn decision_line_text(decision: &Decision) -> String {
+    let item = decision.item.as_deref().map(bots::short_item);
+    match (&decision.action, item) {
+        (Action::Parked, Some(item)) => format!("{item} parked: {}", decision.reason),
+        (Action::Merged, Some(item)) => format!("{item} merged"),
+        (Action::Paused, _) => format!("Paused: {}", decision.reason),
+        _ => decision.reason.clone(),
+    }
+}
+
+struct TreeRow {
+    spans: Vec<Span<'static>>,
+    kind: Option<RowKind>,
+    fold_end_x: Option<u16>,
+    is_selected: bool,
+}
+
+pub fn render_bots(f: &mut Frame, app: &mut App, area: Rect) {
+    let palette = &app.palette;
+    app.bots.hits.clear();
+
+    if area.width < TOO_SMALL_WIDTH || area.height < TOO_SMALL_HEIGHT {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "Terminal too small for Bots",
+                Style::default().fg(palette.dimmed),
+            ))),
+            area,
+        );
+        return;
+    }
+
+    if app.bots.loaded.is_none() {
+        let line = match &app.bots.load_error {
+            Some(err) => Line::from(Span::styled(
+                format!("Could not load bots: {err}"),
+                Style::default().fg(palette.danger),
+            )),
+            None => Line::from(Span::styled(
+                "Loading bots...",
+                Style::default().fg(palette.dimmed),
+            )),
+        };
+        f.render_widget(Paragraph::new(vec![Line::raw(""), line]), area);
+        return;
+    }
+
+    if app.bots.nodes.is_empty() && app.bots.damaged.is_empty() {
+        render_empty(f, palette, area);
+        return;
+    }
+
+    let is_wide = area.width >= WIDE_MIN_WIDTH;
+    let is_opened = app.bots.opened.is_some();
+    let count_height = u16::from(!is_opened);
+    let [count_area, body] =
+        Layout::vertical([Constraint::Length(count_height), Constraint::Min(0)]).areas(area);
+
+    if !is_opened {
+        render_count_line(f, app, count_area);
+    }
+
+    let has_card = app.bots.dialog.is_some();
+    let card_height = if has_card {
+        dialog_card_height(app, body.width)
+            .min(body.height / 2)
+            .max(5)
+    } else {
+        0
+    };
+    let alert_height = if is_opened {
+        opened_alert_height(app)
+    } else {
+        0
+    };
+    let min_panel = if body.height < SMALL_HEIGHT {
+        SMALL_MIN_PANEL
+    } else {
+        MIN_PANEL_HEIGHT.saturating_sub(card_height)
+    };
+    let drop_agents = body.height < SMALL_HEIGHT
+        && body
+            .height
+            .saturating_sub(card_height + min_panel + alert_height)
+            < 3;
+
+    let mut rows = build_tree_rows(app, body.width, is_wide, drop_agents);
+    let available_for_tree = body
+        .height
+        .saturating_sub(card_height + alert_height + min_panel);
+    let tree_height = (rows.len() as u16)
+        .min(available_for_tree.max(1))
+        .min(body.height);
+    app.bots.list_height = tree_height as usize;
+
+    let (tree_area, lower_area) = split_vertical(body, tree_height);
+    render_tree(f, app, &mut rows, tree_area);
+
+    let (alert_area, rest) = split_vertical(lower_area, alert_height.min(lower_area.height));
+    if alert_height > 0 && alert_area.height > 0 {
+        render_opened_alert(f, app, alert_area);
+    }
+    let (panel_area, card_area) = split_vertical(
+        rest,
+        rest.height.saturating_sub(card_height.min(rest.height)),
+    );
+    if panel_area.height > 0 {
+        render_bot_panel(f, app, panel_area);
+    }
+    if card_height > 0 && card_area.height > 0 {
+        render_needs_answer_card(f, app, card_area, is_wide);
+    }
+}
+
+fn split_vertical(area: Rect, top: u16) -> (Rect, Rect) {
+    let top = top.min(area.height);
+    (
+        Rect::new(area.x, area.y, area.width, top),
+        Rect::new(area.x, area.y + top, area.width, area.height - top),
+    )
+}
+
+fn render_empty(f: &mut Frame, palette: &ThemePalette, area: Rect) {
+    let bold = Style::default()
+        .fg(palette.text)
+        .add_modifier(Modifier::BOLD);
+    let text = Style::default().fg(palette.text);
+    let dim = Style::default().fg(palette.dimmed);
+    let lines = vec![
+        Line::raw(""),
+        Line::from(Span::styled("  No bots yet", bold)),
+        Line::raw(""),
+        Line::from(Span::styled(
+            "  A bot keeps working on a job you give it. It starts workers and orchestrators,",
+            text,
+        )),
+        Line::from(Span::styled(
+            "  follows them, and comes back to you when it needs an answer.",
+            text,
+        )),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled("  workmux bot create", bold),
+            Span::styled("    or    ", dim),
+            Span::styled("workmux foreman start", bold),
+        ]),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled("  Chat bot      ", bold),
+            Span::styled(
+                "you talk to it. It starts work on its own, in the repositories you choose.",
+                dim,
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  Foreman bot   ", bold),
+            Span::styled(
+                "a command you wrote picks the next issue of one repository.",
+                dim,
+            ),
+        ]),
+        Line::from(vec![
+            Span::raw("                "),
+            Span::styled("There is no chat with it. Start one with ", dim),
+            Span::styled("workmux foreman start", bold),
+        ]),
+    ];
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+}
+
+fn render_count_line(f: &mut Frame, app: &App, area: Rect) {
+    let palette = &app.palette;
+    let need = bots::needs_you_count(&app.bots.nodes);
+    let working = bots::active_not_needing_count(&app.bots.nodes);
+    let total = app.bots.nodes.len();
+
+    let mut left = vec![Span::raw("  ")];
+    if need > 0 {
+        left.push(Span::styled(
+            format!("{need} need you"),
+            Style::default()
+                .fg(palette.accent)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if working > 0 {
+        if need > 0 {
+            left.push(Span::styled(" · ", Style::default().fg(palette.dimmed)));
+        }
+        left.push(Span::styled(
+            format!("{working} working"),
+            Style::default().fg(palette.info),
+        ));
+    }
+    if let Some(err) = &app.bots.load_error {
+        if need > 0 || working > 0 {
+            left.push(Span::styled(" · ", Style::default().fg(palette.dimmed)));
+        }
+        left.push(Span::styled(
+            fit_width(err, area.width.saturating_sub(20) as usize),
+            Style::default().fg(palette.danger),
+        ));
+    }
+    let right_text = match (total, app.bots.damaged.len()) {
+        (0, 0) => String::new(),
+        (0, 1) => "1 unreadable".to_string(),
+        (0, n) => format!("{n} unreadable"),
+        (1, _) => "1 bot".to_string(),
+        (n, _) => format!("{n} bots"),
+    };
+    let [left_area, right_area] = Layout::horizontal([
+        Constraint::Min(0),
+        Constraint::Length(if right_text.is_empty() {
+            0
+        } else {
+            right_text.len() as u16 + 2
+        }),
+    ])
+    .areas(area);
+    f.render_widget(Paragraph::new(Line::from(left)), left_area);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(right_text, Style::default().fg(palette.dimmed)),
+            Span::raw("  "),
+        ])),
+        right_area,
+    );
+}
+
+fn build_tree_rows(app: &App, width: u16, is_wide: bool, drop_agents: bool) -> Vec<TreeRow> {
+    let mut rows = Vec::new();
+    if let Some(opened_id) = &app.bots.opened
+        && let Some(bot) = app.bots.nodes.iter().find(|b| b.id == *opened_id)
+    {
+        rows.push(build_bot_row(app, bot, width, is_wide, true));
+        push_bot_children(app, bot, width, is_wide, true, &mut rows);
+        if app.bots.nodes.len() > 1 || !app.bots.damaged.is_empty() {
+            rows.push(build_more_bots_row(app, opened_id, width));
+        }
+        return rows;
+    }
+
+    for bot in &app.bots.nodes {
+        let is_open = app.bots.is_open(&NodeId::Bot(bot.id.clone()));
+        rows.push(build_bot_row(app, bot, width, is_wide, false));
+        if !is_wide && let Some(note_row) = narrow_note_row(app, bot, width) {
+            rows.push(note_row);
+        }
+        if is_open {
+            push_bot_children(app, bot, width, is_wide, false, &mut rows);
+        } else if !drop_agents {
+            let summary = bot.agent_summary();
+            if !summary.is_empty() {
+                rows.push(build_agents_line(app, bot, &summary, width));
+            }
+        }
+    }
+    for dmg in &app.bots.damaged {
+        rows.push(build_damaged_row(app, dmg, width, is_wide));
+    }
+    rows
+}
+
+fn note_spans(app: &App, bot: &BotNode, width: usize) -> Vec<Span<'static>> {
+    let palette = &app.palette;
+    let failed_verb = app.bots.failed_verb.get(&bot.id).copied();
+    let failed_retry = app.bots.failed_retry.get(&bot.id).copied();
+    if bot.note_tone == NoteTone::Danger
+        && let Some(verb) = failed_verb
+    {
+        let (key, retry) = failed_retry.unwrap_or(("r", "tries again"));
+        let text = format!("could not {verb} it, {key} {retry}");
+        return vec![Span::styled(
+            fit_width(&text, width),
+            Style::default().fg(palette.danger),
+        )];
+    }
+
+    let note = fit_width(&bot.note, width);
+    match bot.note_tone {
+        NoteTone::NeedsYou => needs_you_note_spans(note, palette),
+        NoteTone::WorkerAsks => worker_asks_note_spans(note, palette),
+        NoteTone::Danger => vec![Span::styled(note, Style::default().fg(palette.danger))],
+        NoteTone::Dimmed => vec![Span::styled(note, Style::default().fg(palette.dimmed))],
+        NoteTone::Normal => vec![Span::styled(note, Style::default().fg(palette.text))],
+    }
+}
+
+fn needs_you_note_spans(note: String, palette: &ThemePalette) -> Vec<Span<'static>> {
+    let accent_bold = Style::default()
+        .fg(palette.accent)
+        .add_modifier(Modifier::BOLD);
+    let Some(rest) = note.strip_prefix("needs you: ") else {
+        return vec![Span::styled(note, accent_bold)];
+    };
+    vec![
+        Span::styled("needs you: ", accent_bold),
+        Span::styled(rest.to_string(), Style::default().fg(palette.text)),
+    ]
+}
+
+fn worker_asks_note_spans(note: String, palette: &ThemePalette) -> Vec<Span<'static>> {
+    let Some((before, after)) = note.split_once("asks you") else {
+        return vec![Span::styled(note, Style::default().fg(palette.accent))];
+    };
+    vec![
+        Span::styled(before.to_string(), Style::default().fg(palette.text)),
+        Span::styled(
+            "asks you",
+            Style::default()
+                .fg(palette.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(after.to_string(), Style::default().fg(palette.text)),
+    ]
+}
+
+fn build_bot_row(app: &App, bot: &BotNode, width: u16, is_wide: bool, opened: bool) -> TreeRow {
+    let palette = &app.palette;
+    let id = NodeId::Bot(bot.id.clone());
+    let is_selected = app.bots.selected.as_ref() == Some(&id);
+    let is_open = opened || app.bots.is_open(&id);
+    let fold = if !bot.has_children() {
+        "  "
+    } else if is_open {
+        "▾ "
+    } else {
+        "▸ "
+    };
+    let dimmed_row = bot.state.tone == Tone::Dimmed && !bot.needs_you();
+    let shape_color = if dimmed_row {
+        palette.dimmed
+    } else {
+        tone_color(bot.state.tone, palette)
+    };
+    let name_style = if dimmed_row {
+        Style::default().fg(palette.dimmed)
+    } else {
+        Style::default()
+            .fg(palette.text)
+            .add_modifier(Modifier::BOLD)
+    };
+    let state_style = Style::default().fg(shape_color);
+
+    let mut spans = vec![
+        Span::raw(" "),
+        Span::styled(fold, Style::default().fg(palette.dimmed)),
+        Span::styled(
+            format!("{} ", bot.state.shape),
+            Style::default().fg(shape_color),
+        ),
+    ];
+
+    if is_wide {
+        let kind = bot.kind.word();
+        let max_name = NAME_KIND_COL.saturating_sub(5 + kind.len() + 2);
+        let name = fit_width(&bot.name, max_name);
+        let left_used = 5 + name.width() + 2 + kind.len();
+        let pad = NAME_KIND_COL.saturating_sub(left_used);
+        spans.push(Span::styled(name, name_style));
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(kind, Style::default().fg(palette.dimmed)));
+        spans.push(Span::raw(" ".repeat(pad)));
+        spans.push(Span::styled(
+            pad_to(&bot.state.text, STATE_COL),
+            state_style,
+        ));
+
+        let esc_hint = if opened { "Esc all bots" } else { "" };
+        let used_right = if opened { esc_hint.len() + 3 } else { 1 };
+        let note_budget = (width as usize).saturating_sub(NAME_KIND_COL + STATE_COL + used_right);
+        let mut note = note_spans(app, bot, note_budget);
+        let note_width: usize = note.iter().map(|s| s.content.width()).sum();
+        spans.append(&mut note);
+        if opened && width as usize > NAME_KIND_COL + STATE_COL + esc_hint.len() + 2 {
+            let gap = (width as usize)
+                .saturating_sub(NAME_KIND_COL + STATE_COL + note_width + esc_hint.len() + 2);
+            spans.push(Span::raw(" ".repeat(gap)));
+            spans.push(Span::styled(esc_hint, Style::default().fg(palette.dimmed)));
+        }
+    } else {
+        let state_text = &bot.state.text;
+        let state_w = state_text.width();
+        let name_budget = (width as usize).saturating_sub(5 + state_w + 2);
+        let name = fit_width(&bot.name, name_budget);
+        let gap = (width as usize).saturating_sub(5 + name.width() + state_w + 1);
+        spans.push(Span::styled(name, name_style));
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.push(Span::styled(state_text.clone(), state_style));
+    }
+
+    TreeRow {
+        spans,
+        kind: Some(RowKind::Bot(bot.id.clone())),
+        fold_end_x: bot.has_children().then_some(3),
+        is_selected,
+    }
+}
+
+fn narrow_note_row(app: &App, bot: &BotNode, width: u16) -> Option<TreeRow> {
+    let show = bot.needs_you()
+        || bot.note_tone == NoteTone::Danger
+        || app.bots.busy.contains_key(&bot.id)
+        || (bot.note_tone == NoteTone::WorkerAsks);
+    if !show || bot.note.is_empty() {
+        return None;
+    }
+    let mut spans = vec![Span::raw("   ")];
+    spans.append(&mut note_spans(
+        app,
+        bot,
+        (width as usize).saturating_sub(4),
+    ));
+    Some(TreeRow {
+        spans,
+        kind: Some(RowKind::Bot(bot.id.clone())),
+        fold_end_x: None,
+        is_selected: false,
+    })
+}
+
+fn build_agents_line(app: &App, bot: &BotNode, summary: &bots::AgentLine, width: u16) -> TreeRow {
+    let palette = &app.palette;
+    let rail = Style::default().fg(palette.help_border);
+    let dim = Style::default().fg(palette.dimmed);
+    let mut spans = vec![Span::raw("     "), Span::styled("╰─ ", rail)];
+    let mut used = 8usize;
+    let parked_text = if summary.parked_count == 0 {
+        String::new()
+    } else if summary.chips.is_empty() {
+        format!("· {} parked", summary.parked_count)
+    } else {
+        format!("  · {} parked", summary.parked_count)
+    };
+    let budget = (width as usize).saturating_sub(parked_text.width() + 5);
+    let mut hidden = 0usize;
+
+    for (idx, chip) in summary.chips.iter().enumerate() {
+        let chip_w = chip_width(chip);
+        let sep_w = if idx > 0 { 2 } else { 0 };
+        if used + sep_w + chip_w > budget && idx > 0 {
+            hidden = summary.chips.len() - idx;
+            break;
+        }
+        if idx > 0 {
+            spans.push(Span::raw("  "));
+            used += 2;
+        }
+        push_chip_spans(chip, palette, &mut spans);
+        used += chip_w;
+    }
+    if hidden > 0 {
+        spans.push(Span::styled(format!("  +{hidden}"), dim));
+    }
+    if !parked_text.is_empty() {
+        spans.push(Span::styled(parked_text, dim));
+    }
+    TreeRow {
+        spans,
+        kind: Some(RowKind::Bot(bot.id.clone())),
+        fold_end_x: None,
+        is_selected: false,
+    }
+}
+
+fn chip_width(chip: &AgentChip) -> usize {
+    let mut w = 2 + chip.name.width();
+    if chip.is_orchestrator {
+        w += 5;
+    }
+    if let Some(pr) = chip.pr_number {
+        w += format!(" #{pr}").width();
+    }
+    if chip.failing_checks > 0 {
+        w += format!(" {} failing", chip.failing_checks).width();
+    }
+    w
+}
+
+fn push_chip_spans(chip: &AgentChip, palette: &ThemePalette, spans: &mut Vec<Span<'static>>) {
+    let color = tone_color(chip.tone, palette);
+    spans.push(Span::styled(
+        format!("{} ", chip.shape),
+        Style::default().fg(color),
+    ));
+    if chip.is_orchestrator {
+        spans.push(Span::styled("orch ", Style::default().fg(palette.dimmed)));
+    }
+    spans.push(Span::styled(
+        chip.name.clone(),
+        Style::default().fg(if chip.tone == Tone::Dimmed {
+            palette.dimmed
+        } else {
+            palette.text
+        }),
+    ));
+    if let Some(pr) = chip.pr_number {
+        spans.push(Span::styled(
+            format!(" #{pr}"),
+            Style::default().fg(palette.dimmed),
+        ));
+    }
+    if chip.failing_checks > 0 {
+        spans.push(Span::styled(
+            format!(" {} failing", chip.failing_checks),
+            Style::default().fg(palette.danger),
+        ));
+    }
+}
+
+fn push_bot_children(
+    app: &App,
+    bot: &BotNode,
+    width: u16,
+    is_wide: bool,
+    opened: bool,
+    rows: &mut Vec<TreeRow>,
+) {
+    let count = bot.children.len();
+    for (idx, child) in bot.children.iter().enumerate() {
+        let is_last = idx + 1 == count;
+        let prefix = if is_last { "╰─ " } else { "├─ " };
+        let worker_rail = if is_last { "   " } else { "│  " };
+        match &child.content {
+            NodeContent::Item { .. } => {
+                rows.push(build_item_row(app, child, prefix, width, is_wide));
+                let show_workers = opened || app.bots.folds.get(&child.id).copied().unwrap_or(true);
+                if show_workers {
+                    push_worker_rows(app, &child.children, worker_rail, width, is_wide, rows);
+                }
+            }
+            NodeContent::ParkedItem { .. } => {
+                rows.push(build_parked_row(app, child, prefix, width, is_wide));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn push_worker_rows(
+    app: &App,
+    workers: &[Node],
+    parent_rail: &str,
+    width: u16,
+    is_wide: bool,
+    rows: &mut Vec<TreeRow>,
+) {
+    let count = workers.len();
+    for (idx, worker) in workers.iter().enumerate() {
+        let is_last = idx + 1 == count;
+        let prefix = format!("{parent_rail}{}", if is_last { "╰─ " } else { "├─ " });
+        rows.push(build_worker_row(app, worker, &prefix, width, is_wide));
+    }
+}
+
+fn build_item_row(app: &App, node: &Node, prefix: &str, width: u16, is_wide: bool) -> TreeRow {
+    let palette = &app.palette;
+    let is_selected = app.bots.selected.as_ref() == Some(&node.id);
+    let NodeContent::Item {
+        item,
+        label,
+        window,
+        state,
+        started_age,
+        pr_note,
+        failing_checks,
+        ..
+    } = &node.content
+    else {
+        unreachable!()
+    };
+    let shape_color = tone_color(state.tone, palette);
+    let mut spans = vec![
+        Span::raw("   "),
+        Span::styled(prefix.to_string(), Style::default().fg(palette.help_border)),
+        Span::styled(
+            format!("{} ", state.shape),
+            Style::default().fg(shape_color),
+        ),
+    ];
+
+    if is_wide {
+        let win = if window.is_empty() {
+            String::new()
+        } else {
+            format!("  {window}")
+        };
+        let label_budget = NAME_KIND_COL.saturating_sub(8 + win.width());
+        let shown_label = fit_width(label, label_budget);
+        let used = 8 + shown_label.width() + win.width();
+        let pad = NAME_KIND_COL.saturating_sub(used);
+        spans.push(Span::styled(shown_label, Style::default().fg(palette.text)));
+        spans.push(Span::styled(win, Style::default().fg(palette.dimmed)));
+        spans.push(Span::raw(" ".repeat(pad)));
+        spans.push(Span::styled(
+            pad_to(&state.text, STATE_COL),
+            Style::default().fg(shape_color),
+        ));
+        if state.tone == Tone::Waiting {
+            spans.push(Span::styled(
+                "asks you",
+                Style::default()
+                    .fg(palette.accent)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            let started = started_age
+                .map(|secs| format!("started {}", format_compact_age(secs)))
+                .unwrap_or_default();
+            if !started.is_empty() {
+                spans.push(Span::styled(started, Style::default().fg(palette.dimmed)));
+            }
+            if let Some(note) = pr_note {
+                spans.push(Span::styled(", ", Style::default().fg(palette.dimmed)));
+                let style = if *failing_checks > 0 {
+                    Style::default().fg(palette.danger)
+                } else {
+                    Style::default().fg(palette.dimmed)
+                };
+                spans.push(Span::styled(note.clone(), style));
+            }
+        }
+    } else {
+        let state_w = state.text.width();
+        let budget = (width as usize).saturating_sub(8 + state_w + 2);
+        let shown = fit_width(label, budget);
+        let gap = (width as usize).saturating_sub(8 + shown.width() + state_w + 1);
+        spans.push(Span::styled(shown, Style::default().fg(palette.text)));
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.push(Span::styled(
+            state.text.clone(),
+            Style::default().fg(shape_color),
+        ));
+    }
+
+    let bot_id = node.id.bot_id().unwrap_or_default().to_string();
+    TreeRow {
+        spans,
+        kind: Some(RowKind::Item {
+            bot_id,
+            item: item.clone(),
+        }),
+        fold_end_x: None,
+        is_selected,
+    }
+}
+
+fn build_worker_row(app: &App, node: &Node, prefix: &str, width: u16, is_wide: bool) -> TreeRow {
+    let palette = &app.palette;
+    let is_selected = app.bots.selected.as_ref() == Some(&node.id);
+    let NodeContent::Worker {
+        name,
+        pane_id,
+        state,
+        ..
+    } = &node.content
+    else {
+        unreachable!()
+    };
+    let shape_color = tone_color(state.tone, palette);
+    let label = if is_wide {
+        format!("worker {name}")
+    } else {
+        name.clone()
+    };
+    let prefix_len = 3 + prefix.width() + 2;
+    let mut spans = vec![
+        Span::raw("   "),
+        Span::styled(prefix.to_string(), Style::default().fg(palette.help_border)),
+        Span::styled(
+            format!("{} ", state.shape),
+            Style::default().fg(shape_color),
+        ),
+    ];
+
+    if is_wide {
+        let budget = NAME_KIND_COL.saturating_sub(prefix_len);
+        let shown = fit_width(&label, budget);
+        let pad = NAME_KIND_COL.saturating_sub(prefix_len + shown.width());
+        spans.push(Span::styled(shown, Style::default().fg(palette.text)));
+        spans.push(Span::raw(" ".repeat(pad)));
+        spans.push(Span::styled(
+            pad_to(&state.text, STATE_COL),
+            Style::default().fg(shape_color),
+        ));
+        if state.tone == Tone::Waiting {
+            spans.push(Span::styled(
+                "asks you",
+                Style::default()
+                    .fg(palette.accent)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+    } else {
+        let state_w = state.text.width();
+        let budget = (width as usize).saturating_sub(prefix_len + state_w + 2);
+        let shown = fit_width(&label, budget);
+        let gap = (width as usize).saturating_sub(prefix_len + shown.width() + state_w + 1);
+        spans.push(Span::styled(shown, Style::default().fg(palette.text)));
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.push(Span::styled(
+            state.text.clone(),
+            Style::default().fg(shape_color),
+        ));
+    }
+
+    let bot_id = node.id.bot_id().unwrap_or_default().to_string();
+    TreeRow {
+        spans,
+        kind: Some(RowKind::Agent {
+            bot_id,
+            pane_id: pane_id.clone(),
+        }),
+        fold_end_x: None,
+        is_selected,
+    }
+}
+
+fn build_parked_row(app: &App, node: &Node, prefix: &str, width: u16, is_wide: bool) -> TreeRow {
+    let palette = &app.palette;
+    let is_selected = app.bots.selected.as_ref() == Some(&node.id);
+    let NodeContent::ParkedItem {
+        item,
+        short_item,
+        reason,
+    } = &node.content
+    else {
+        unreachable!()
+    };
+    let mut spans = vec![
+        Span::raw("   "),
+        Span::styled(prefix.to_string(), Style::default().fg(palette.help_border)),
+        Span::styled("○ ", Style::default().fg(palette.dimmed)),
+    ];
+    if is_wide {
+        let pad = NAME_KIND_COL.saturating_sub(8 + short_item.width());
+        spans.push(Span::styled(
+            short_item.clone(),
+            Style::default().fg(palette.dimmed),
+        ));
+        spans.push(Span::raw(" ".repeat(pad)));
+        spans.push(Span::styled(
+            pad_to("parked", STATE_COL),
+            Style::default().fg(palette.dimmed),
+        ));
+        let note = match reason {
+            Some(why) => format!("{why}, u unparks it"),
+            None => "u unparks it".to_string(),
+        };
+        let budget = (width as usize).saturating_sub(NAME_KIND_COL + STATE_COL + 1);
+        spans.push(Span::styled(
+            fit_width(&note, budget),
+            Style::default().fg(palette.dimmed),
+        ));
+    } else {
+        let gap = (width as usize).saturating_sub(8 + short_item.width() + 7);
+        spans.push(Span::styled(
+            short_item.clone(),
+            Style::default().fg(palette.dimmed),
+        ));
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.push(Span::styled("parked", Style::default().fg(palette.dimmed)));
+    }
+    let bot_id = node.id.bot_id().unwrap_or_default().to_string();
+    TreeRow {
+        spans,
+        kind: Some(RowKind::ParkedItem {
+            bot_id,
+            item: item.clone(),
+        }),
+        fold_end_x: None,
+        is_selected,
+    }
+}
+
+fn build_damaged_row(app: &App, dmg: &DamagedBot, width: u16, is_wide: bool) -> TreeRow {
+    let palette = &app.palette;
+    let is_selected = app.bots.selected.as_ref() == Some(&NodeId::Damaged(dmg.id.clone()));
+    let mut spans = vec![
+        Span::raw("   "),
+        Span::styled("✗ ", Style::default().fg(palette.danger)),
+    ];
+    if is_wide {
+        let max_name = NAME_KIND_COL.saturating_sub(5);
+        let name = fit_width(&dmg.name, max_name);
+        let pad = NAME_KIND_COL.saturating_sub(5 + name.width());
+        spans.push(Span::styled(name, Style::default().fg(palette.text)));
+        spans.push(Span::raw(" ".repeat(pad)));
+        spans.push(Span::styled(
+            pad_to("can't read it", STATE_COL),
+            Style::default().fg(palette.danger),
+        ));
+        let budget = (width as usize).saturating_sub(NAME_KIND_COL + STATE_COL + 1);
+        spans.push(Span::styled(
+            fit_width(&dmg.error, budget),
+            Style::default().fg(palette.dimmed),
+        ));
+    } else {
+        let state = "can't read it";
+        let budget = (width as usize).saturating_sub(5 + state.len() + 2);
+        let name = fit_width(&dmg.name, budget);
+        let gap = (width as usize).saturating_sub(5 + name.width() + state.len() + 1);
+        spans.push(Span::styled(name, Style::default().fg(palette.text)));
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.push(Span::styled(state, Style::default().fg(palette.danger)));
+    }
+    TreeRow {
+        spans,
+        kind: Some(RowKind::Damaged(dmg.id.clone())),
+        fold_end_x: None,
+        is_selected,
+    }
+}
+
+fn build_more_bots_row(app: &App, opened_id: &str, width: u16) -> TreeRow {
+    let palette = &app.palette;
+    let others: Vec<&BotNode> = app
+        .bots
+        .nodes
+        .iter()
+        .filter(|b| b.id != opened_id)
+        .collect();
+    let total = others.len() + app.bots.damaged.len();
+    let label = if total == 1 {
+        "▸ 1 more bot".to_string()
+    } else {
+        format!("▸ {total} more bots")
+    };
+    let mut spans = vec![
+        Span::raw("   "),
+        Span::styled(label.clone(), Style::default().fg(palette.dimmed)),
+    ];
+    let mut used = 3 + label.width();
+    let urgent: Vec<&BotNode> = others.iter().copied().filter(|b| b.needs_you()).collect();
+    for (shown, bot) in urgent.iter().enumerate() {
+        let text = if bot.state.tone == Tone::Danger {
+            format!("{} {}", bot.name, bot.state.text)
+        } else {
+            format!("{} asks you", bot.name)
+        };
+        let piece_w = 5 + text.width();
+        if used + piece_w > width as usize && shown > 0 {
+            let left = urgent.len() - shown;
+            spans.push(Span::styled(
+                format!("  +{left}"),
+                Style::default().fg(palette.dimmed),
+            ));
+            break;
+        }
+        spans.push(Span::raw("   "));
+        spans.push(Span::styled(
+            format!("{} ", bot.state.shape),
+            Style::default().fg(tone_color(bot.state.tone, palette)),
+        ));
+        spans.push(Span::styled(text, Style::default().fg(palette.dimmed)));
+        used += piece_w;
+    }
+    TreeRow {
+        spans,
+        kind: Some(RowKind::MoreBots),
+        fold_end_x: None,
+        is_selected: false,
+    }
+}
+
+fn render_tree(f: &mut Frame, app: &mut App, rows: &mut [TreeRow], area: Rect) {
+    let total = rows.len();
+    let height = area.height as usize;
+    let selected_idx = rows.iter().position(|row| row.is_selected).unwrap_or(0);
+    let max_scroll = total.saturating_sub(height);
+    let mut scroll = app.bots.scroll.min(max_scroll);
+    if height > 2 {
+        let top_pad = usize::from(scroll > 0);
+        if selected_idx < scroll + top_pad {
+            scroll = selected_idx.saturating_sub(1);
+        }
+        let bottom_pad = usize::from(scroll + height < total);
+        if selected_idx >= scroll + height - bottom_pad {
+            scroll = (selected_idx + 2).saturating_sub(height).min(max_scroll);
+        }
+    } else if selected_idx < scroll {
+        scroll = selected_idx;
+    } else if height > 0 && selected_idx >= scroll + height {
+        scroll = selected_idx + 1 - height;
+    }
+    app.bots.scroll = scroll;
+
+    let palette = &app.palette;
+    let show_above = scroll > 0 && height > 1;
+    let show_below = scroll + height < total && height > 1;
+    let visible_end = (scroll + height).min(total);
+
+    for offset in 0..(visible_end - scroll) {
+        let y = area.y + offset as u16;
+        let line_area = Rect::new(area.x, y, area.width, 1);
+        if show_above && offset == 0 {
+            let above = scroll + 1;
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    format!("  {above} more above"),
+                    Style::default().fg(palette.dimmed),
+                ))),
+                line_area,
+            );
+            continue;
+        }
+        if show_below && offset + 1 == height {
+            let below = total.saturating_sub(visible_end - 1);
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    format!("  {below} more below"),
+                    Style::default().fg(palette.dimmed),
+                ))),
+                line_area,
+            );
+            continue;
+        }
+        let row = &rows[scroll + offset];
+        let mut line = Line::from(row.spans.clone());
+        if row.is_selected {
+            line = line.style(Style::default().bg(palette.highlight_row_bg));
+        }
+        f.render_widget(Paragraph::new(line), line_area);
+        if let Some(kind) = &row.kind {
+            app.bots.hits.push(HitArea {
+                y,
+                node: kind.clone(),
+                fold_end_x: row.fold_end_x,
+            });
+        }
+    }
+}
+
+fn opened_alert_height(app: &App) -> u16 {
+    let Some(id) = &app.bots.opened else {
+        return 0;
+    };
+    let Some(bot) = app.bots.bot_by_id(id) else {
+        return 0;
+    };
+    let Some(foreman) = &bot.foreman else {
+        return 0;
+    };
+    match foreman.state {
+        ForemanState::Dead => 4,
+        ForemanState::Paused if !foreman.paused_by_user => 4,
+        _ => 0,
+    }
+}
+
+fn render_opened_alert(f: &mut Frame, app: &App, area: Rect) {
+    let palette = &app.palette;
+    let Some(id) = app.bots.opened.as_deref() else {
+        return;
+    };
+    let Some(bot) = app.bots.bot_by_id(id) else {
+        return;
+    };
+    let Some(foreman) = &bot.foreman else {
+        return;
+    };
+    let (border, shape, line1, line2, key, hint) = match foreman.state {
+        ForemanState::Dead => (
+            palette.danger,
+            "✗ ",
+            "Its loop ended without being told to, so it is not picking up new work.".to_string(),
+            "Agents it already started go on, but nobody follows them.   ",
+            "s",
+            " start it again",
+        ),
+        ForemanState::Paused if !foreman.paused_by_user => {
+            let reason = foreman
+                .pause_reason
+                .as_deref()
+                .unwrap_or("it paused itself");
+            (
+                palette.warning,
+                "‖ ",
+                format!("It paused itself: {reason}."),
+                "Nothing new starts until you resume it. Its running work goes on.   ",
+                "r",
+                " resume it",
+            )
+        }
+        _ => return,
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .padding(Padding::horizontal(1))
+        .border_style(Style::default().fg(border));
+    let lines = vec![
+        Line::from(vec![
+            Span::styled(shape, Style::default().fg(border)),
+            Span::styled(
+                line1,
+                Style::default()
+                    .fg(palette.text)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(line2, Style::default().fg(palette.dimmed)),
+            Span::styled(
+                key,
+                Style::default()
+                    .fg(palette.text)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(hint, Style::default().fg(palette.dimmed)),
+        ]),
+    ];
+    f.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+pub fn render_bot_panel(f: &mut Frame, app: &App, area: Rect) {
+    let palette = &app.palette;
+    if let Some(dmg) = app.bots.selected_damaged() {
+        render_damaged_panel(f, dmg, palette, area);
+        return;
+    }
+    let Some(bot) = app.bots.selected_bot() else {
+        return;
+    };
+    if let Some(opened_id) = &app.bots.opened
+        && *opened_id == bot.id
+        && let Some(foreman) = &bot.foreman
+    {
+        render_opened_foreman_panel(f, app, bot, foreman, palette, area);
+        return;
+    }
+    if let Some(foreman) = &bot.foreman {
+        render_foreman_list_panel(f, app, bot, foreman, palette, area);
+        return;
+    }
+    if let Some(chat) = &bot.chat {
+        let block = Block::bordered()
+            .border_style(Style::default().fg(palette.border))
+            .padding(Padding::horizontal(1))
+            .title(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(
+                    format!("{} · chat bot", bot.name),
+                    Style::default().fg(palette.text),
+                ),
+                Span::raw(" "),
+            ]));
+        let mut lines = Vec::new();
+        if chat.waiting {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    "Its chat asks you something.",
+                    Style::default()
+                        .fg(palette.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" Answer it there:", Style::default().fg(palette.text)),
+            ]));
+        }
+        lines.push(Line::from(Span::styled(
+            format!("workmux bot chat {}", bot.id),
+            Style::default()
+                .fg(palette.text)
+                .add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::raw(""));
+        lines.push(Line::from(vec![
+            Span::styled("Job    ", Style::default().fg(palette.dimmed)),
+            Span::styled(
+                chat.job.lines().next().unwrap_or("").trim().to_string(),
+                Style::default().fg(palette.text),
+            ),
+        ]));
+        let repos = chat
+            .repos
+            .iter()
+            .map(|r| {
+                r.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| r.display().to_string())
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(Line::from(vec![
+            Span::styled("Repos  ", Style::default().fg(palette.dimmed)),
+            Span::styled(repos, Style::default().fg(palette.text)),
+        ]));
+        f.render_widget(
+            Paragraph::new(lines)
+                .block(block)
+                .wrap(Wrap { trim: false }),
+            area,
+        );
+    }
+}
+
+fn render_damaged_panel(f: &mut Frame, dmg: &DamagedBot, palette: &ThemePalette, area: Rect) {
+    let block = Block::bordered()
+        .border_style(Style::default().fg(palette.border))
+        .padding(Padding::horizontal(1))
+        .title(format!(" {} ", dmg.name));
+    let lines = vec![
+        Line::from(Span::styled(
+            format!("Its saved state cannot be read: {}", dmg.error),
+            Style::default().fg(palette.danger),
+        )),
+        Line::raw(""),
+        Line::from(Span::styled(
+            "workmux cannot tell what this bot is or what it is doing, so no key works on it.",
+            Style::default().fg(palette.dimmed),
+        )),
+        Line::from(Span::styled(
+            "Once the file is repaired or moved away, this line changes by itself.",
+            Style::default().fg(palette.dimmed),
+        )),
+    ];
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn render_foreman_list_panel(
+    f: &mut Frame,
+    app: &App,
+    bot: &BotNode,
+    foreman: &ForemanView,
+    palette: &ThemePalette,
+    area: Rect,
+) {
+    let block = Block::bordered()
+        .border_style(Style::default().fg(palette.border))
+        .padding(Padding::horizontal(1))
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                format!("{} · last decisions", bot.name),
+                Style::default().fg(palette.text),
+            ),
+            Span::raw(" "),
+        ]))
+        .title_top(
+            Line::from(Span::styled(
+                " Enter opens it ",
+                Style::default().fg(palette.dimmed),
+            ))
+            .right_aligned(),
+        );
+    let now = bots::now_secs();
+    let mut lines = Vec::new();
+    push_failure_lines(app, bot, foreman, palette, &mut lines);
+    push_decision_lines(&foreman.decisions, now, palette, &mut lines);
+    f.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+fn push_failure_lines(
+    app: &App,
+    bot: &BotNode,
+    foreman: &ForemanView,
+    palette: &ThemePalette,
+    lines: &mut Vec<Line<'static>>,
+) {
+    let Some(reason) = &foreman.failed_action else {
+        return;
+    };
+    let verb = app
+        .bots
+        .failed_verb
+        .get(&bot.id)
+        .copied()
+        .unwrap_or("update");
+    let (retry_key, _) = app
+        .bots
+        .failed_retry
+        .get(&bot.id)
+        .copied()
+        .unwrap_or(("r", "tries again"));
+    lines.push(Line::from(Span::styled(
+        format!("Could not {verb} it: {reason}"),
+        Style::default().fg(palette.danger),
+    )));
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("It is still {}.   ", bot.state.text),
+            Style::default().fg(palette.text),
+        ),
+        Span::styled(
+            retry_key,
+            Style::default()
+                .fg(palette.text)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" try again", Style::default().fg(palette.dimmed)),
+    ]));
+    lines.push(Line::raw(""));
+}
+
+fn render_opened_foreman_panel(
+    f: &mut Frame,
+    app: &App,
+    bot: &BotNode,
+    foreman: &ForemanView,
+    palette: &ThemePalette,
+    area: Rect,
+) {
+    let now = bots::now_secs();
+    let (decisions_area, about_area) = if area.width >= WIDE_MIN_WIDTH {
+        let [left, right] =
+            Layout::horizontal([Constraint::Percentage(62), Constraint::Percentage(38)])
+                .areas(area);
+        (left, Some(right))
+    } else {
+        (area, None)
+    };
+
+    let dec_block = Block::bordered()
+        .border_style(Style::default().fg(palette.border))
+        .padding(Padding::horizontal(1))
+        .title(" Last decisions ");
+    let mut dec_lines = Vec::new();
+    push_failure_lines(app, bot, foreman, palette, &mut dec_lines);
+    push_decision_lines(&foreman.decisions, now, palette, &mut dec_lines);
+    f.render_widget(Paragraph::new(dec_lines).block(dec_block), decisions_area);
+
+    if let Some(about_area) = about_area {
+        let about_block = Block::bordered()
+            .border_style(Style::default().fg(palette.border))
+            .padding(Padding::horizontal(1))
+            .title(" About ");
+        let running = match foreman.max_orchestrators {
+            Some(max) => format!("{} of {max}", foreman.running_items),
+            None => foreman.running_items.to_string(),
+        };
+        let repo = foreman
+            .repo
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| foreman.repo.display().to_string());
+        let about_lines = vec![
+            Line::from(vec![
+                Span::styled("Goal     ", Style::default().fg(palette.dimmed)),
+                Span::styled(foreman.job.clone(), Style::default().fg(palette.text)),
+            ]),
+            Line::from(vec![
+                Span::styled("Running  ", Style::default().fg(palette.dimmed)),
+                Span::styled(running, Style::default().fg(palette.text)),
+            ]),
+            Line::from(vec![
+                Span::styled("Repo     ", Style::default().fg(palette.dimmed)),
+                Span::styled(repo, Style::default().fg(palette.text)),
+            ]),
+            Line::raw(""),
+            Line::from(Span::styled(
+                "Its settings are in config.yaml.",
+                Style::default().fg(palette.dimmed),
+            )),
+            Line::from(Span::styled(
+                "A foreman bot has no chat.",
+                Style::default().fg(palette.dimmed),
+            )),
+        ];
+        f.render_widget(
+            Paragraph::new(about_lines)
+                .block(about_block)
+                .wrap(Wrap { trim: false }),
+            about_area,
+        );
+    }
+    let _ = bot;
+}
+
+fn push_decision_lines(
+    decisions: &[Decision],
+    now: u64,
+    palette: &ThemePalette,
+    lines: &mut Vec<Line<'static>>,
+) {
+    if decisions.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "No decisions recorded yet.",
+            Style::default().fg(palette.dimmed),
+        )));
+        return;
+    }
+    for decision in decisions {
+        let age = pad_to(&decision_age(&decision.time, now), 4);
+        lines.push(Line::from(vec![
+            Span::styled(age, Style::default().fg(palette.dimmed)),
+            Span::raw(" "),
+            Span::styled(
+                decision_line_text(decision),
+                Style::default().fg(palette.text),
+            ),
+        ]));
+    }
+}
+
+fn dialog_card_height(app: &App, _width: u16) -> u16 {
+    let Some((_, dialog)) = &app.bots.dialog else {
+        return 0;
+    };
+    let text_lines = dialog.question.lines().count() + dialog.detail.len().min(2);
+    (text_lines as u16 + 4).clamp(5, 9)
+}
+
+fn render_needs_answer_card(f: &mut Frame, app: &App, area: Rect, is_wide: bool) {
+    let palette = &app.palette;
+    let Some((pane_id, dialog)) = &app.bots.dialog else {
+        return;
+    };
+    let agent = app.bots.agents.iter().find(|a| a.pane_id == *pane_id);
+    let who = agent
+        .and_then(|a| a.name.as_deref())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("agent");
+    let age_text = agent
+        .and_then(|a| a.status_ts)
+        .map(|ts| format_compact_age(bots::now_secs().saturating_sub(ts)));
+    let right_title = match (age_text, is_wide) {
+        (Some(age), true) => format!(" asked {age} ago, stays until you answer "),
+        (Some(age), false) => format!(" asked {age} ago "),
+        (None, _) => String::new(),
+    };
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .padding(Padding::horizontal(1))
+        .border_style(Style::default().fg(palette.accent))
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                "Needs your answer",
+                Style::default()
+                    .fg(palette.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+        ]));
+    if !right_title.is_empty() {
+        block = block.title_top(
+            Line::from(Span::styled(
+                right_title,
+                Style::default().fg(palette.dimmed),
+            ))
+            .right_aligned(),
+        );
+    }
+    let mut lines = vec![Line::from(Span::styled(
+        format!("worker {who} asks: {}", dialog.question),
+        Style::default()
+            .fg(palette.text)
+            .add_modifier(Modifier::BOLD),
+    ))];
+    for detail in dialog.detail.iter().take(2) {
+        lines.push(Line::from(Span::styled(
+            detail.clone(),
+            Style::default().fg(palette.text),
+        )));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::from(vec![
+        Span::styled(
+            "Enter",
+            Style::default()
+                .fg(palette.text)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            " go to it and answer there",
+            Style::default().fg(palette.dimmed),
+        ),
+    ]));
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+pub fn render_confirm_stop(f: &mut Frame, app: &App) {
+    let palette = &app.palette;
+    let Some(bot_id) = app.bots.confirm_stop.as_deref() else {
+        return;
+    };
+    let Some(bot) = app.bots.bot_by_id(bot_id) else {
+        return;
+    };
+    let Some(foreman) = &bot.foreman else {
+        return;
+    };
+    let agents_line = stop_agents_sentence(foreman.orchestrator_count, foreman.worker_count);
+    let height = if agents_line.is_some() { 9 } else { 8 };
+    let area = centered_rect(f.area(), STOP_POPUP_WIDTH, height);
+    let mut lines = vec![
+        Line::from(Span::styled(
+            "Stop this foreman bot?",
+            Style::default().fg(palette.text),
+        )),
+        Line::raw(""),
+        Line::from(Span::styled(
+            "It will not start new work until you start it again.",
+            Style::default().fg(palette.text),
+        )),
+    ];
+    if let Some(sentence) = agents_line {
+        lines.push(Line::from(Span::styled(
+            sentence,
+            Style::default().fg(palette.text),
+        )));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::from(vec![
+        Span::styled(
+            "y",
+            Style::default()
+                .fg(palette.text)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" stop   ", Style::default().fg(palette.dimmed)),
+        Span::styled(
+            "n",
+            Style::default()
+                .fg(palette.text)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" cancel", Style::default().fg(palette.dimmed)),
+    ]));
+    let widget = Paragraph::new(lines)
+        .block(
+            popup_block(Some(&format!("Stop {}", bot.name)), palette)
+                .padding(Padding::horizontal(1)),
+        )
+        .wrap(Wrap { trim: false });
+    render_popup(f, area, widget);
+}
+
+pub fn render_bots_footer(f: &mut Frame, app: &App, area: Rect) {
+    let hints = bots_footer_hints(app);
+    let p = &app.palette;
+    let dimmed = Style::default().fg(p.dimmed);
+    let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
+    let pipe_style = Style::default().fg(p.border);
+    let max_left = area.width.saturating_sub(FOOTER_HELP_WIDTH + 4) as usize;
+    let sep_w = 3usize;
+    let mut items = Vec::new();
+    let mut used = 0usize;
+    for (idx, (key, label)) in hints.iter().enumerate() {
+        let piece_w = (if idx > 0 { sep_w } else { 0 }) + key.width() + 1 + label.width();
+        if used + piece_w > max_left && idx > 0 {
+            break;
+        }
+        items.push(footer_cmd(key, label, dimmed, bold_text));
+        used += piece_w;
+    }
+    render_pinned_footer(f, area, &items, dimmed, bold_text, pipe_style);
+}
+
+fn bots_footer_hints(app: &App) -> Vec<(&'static str, &'static str)> {
+    let mut hints = Vec::new();
+    let is_opened = app.bots.opened.is_some();
+    let on_agent = app.bots.selected_agent_pane_id().is_some();
+    let on_parked = app.bots.selected_parked_item().is_some();
+    let on_bot = matches!(app.bots.selected, Some(NodeId::Bot(_)));
+    let on_foreman = app.bots.selected_bot().is_some_and(|b| b.foreman.is_some());
+
+    if on_agent || (is_opened && app.bots.dialog.is_some() && (on_bot || on_parked)) {
+        hints.push(("Enter", "Go to agent"));
+    } else if on_bot && on_foreman && !is_opened {
+        hints.push(("Enter", "Open"));
+    }
+
+    if app.bots.selected_node_has_children()
+        && let Some(sel) = &app.bots.selected
+        && !is_opened
+    {
+        if app.bots.is_open(sel) {
+            hints.push(("h", "Fold"));
+        } else {
+            hints.push(("l", "Unfold"));
+        }
+    }
+
+    if on_parked {
+        hints.push(("u", "Unpark"));
+    }
+
+    if let Some(bot) = app.bots.selected_bot()
+        && let Some(foreman) = &bot.foreman
+    {
+        let offers = offers_for(&foreman.state);
+        if offers.contains(&Offer::Start) {
+            hints.push(("s", "Start"));
+        }
+        if offers.contains(&Offer::Pause) {
+            hints.push(("p", "Pause"));
+        }
+        if offers.contains(&Offer::Resume) {
+            hints.push(("r", "Resume"));
+        }
+        if offers.contains(&Offer::Stop) {
+            hints.push(("X", "Stop"));
+        }
+    }
+
+    if is_opened {
+        hints.push(("Esc", "All bots"));
+    }
+    if !app.bots.nodes.is_empty() {
+        hints.push(("j/k", "Move"));
+    }
+    let next_tab = app.next_tab_from(super::super::app::DashboardTab::Bots);
+    if !is_opened {
+        hints.push(("Tab", next_tab.label()));
+    }
+    hints.push(("q", "Quit"));
+    hints
+}

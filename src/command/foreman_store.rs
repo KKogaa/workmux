@@ -495,6 +495,11 @@ impl Store {
             .with_context(|| format!("Failed to append to {}", path.display()))
     }
 
+    pub fn decisions_stamp(&self) -> Option<(u64, std::time::SystemTime)> {
+        let metadata = fs::metadata(self.log_path()).ok()?;
+        Some((metadata.len(), metadata.modified().ok()?))
+    }
+
     pub fn decisions(&self) -> Result<Vec<Decision>> {
         let path = self.log_path();
         if !path.exists() {

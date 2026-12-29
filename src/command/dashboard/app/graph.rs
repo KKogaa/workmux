@@ -756,18 +756,24 @@ impl App {
             self.status_message = Some((message, Instant::now()));
             return;
         };
+        self.open_agent_pane(&pane_id);
+    }
+
+    pub(super) fn open_agent_pane(&mut self, pane_id: &str) -> bool {
         if !self.filter_text.is_empty() {
             self.filter_text.clear();
             self.apply_filters();
         }
-        if let Some(index) = self
+        let Some(index) = self
             .agents
             .iter()
             .position(|agent| agent.pane_id == pane_id)
-        {
-            self.select_tab(DashboardTab::Agents);
-            self.select_agent(index);
-        }
+        else {
+            return false;
+        };
+        self.select_tab(DashboardTab::Agents);
+        self.select_agent(index);
+        true
     }
 
     pub fn view_in_graph(&mut self) {

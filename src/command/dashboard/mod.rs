@@ -2,6 +2,7 @@ mod actions;
 pub mod agent;
 mod ansi;
 mod app;
+mod bots;
 pub(crate) mod diff;
 mod diff_ops;
 mod diff_render;
@@ -375,6 +376,19 @@ fn handle_terminal_event(
             if apply_action(app, action) {
                 *last_preview_refresh = std::time::Instant::now();
             }
+        }
+        return;
+    }
+
+    if app.bots.confirm_stop.is_some() {
+        match key.code {
+            crossterm::event::KeyCode::Char('y') => {
+                app.bots_command(app::BotsCommand::ConfirmStop);
+            }
+            crossterm::event::KeyCode::Char('n') | crossterm::event::KeyCode::Esc => {
+                app.bots_command(app::BotsCommand::CancelStop);
+            }
+            _ => {}
         }
         return;
     }

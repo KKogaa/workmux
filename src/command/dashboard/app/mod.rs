@@ -3,6 +3,7 @@ pub(super) use agents::open_url;
 pub use agents::{PendingApprove, PendingKind, PendingOrchestrator};
 mod appearance;
 mod background;
+mod bots;
 mod chat;
 pub(super) mod costs;
 mod events;
@@ -14,6 +15,7 @@ mod types;
 pub(super) mod usage;
 mod worktrees;
 
+pub use bots::{BotsCommand, BotsState, HitArea, RowKind, stop_agents_sentence};
 pub use chat::{ChatTab, ChatView};
 pub use graph::{FilterEdit, GraphCommand, GraphState};
 pub use types::*;
@@ -134,6 +136,7 @@ pub struct App {
     runs_cache: super::row_meta::CachedRunsIndex,
     pub run_started: HashMap<String, u64>,
     pub graph: GraphState,
+    pub bots: BotsState,
     pub session_models: super::session_model::SessionModels,
     pub layout: grouping::Layout,
     live_panes: HashMap<String, LivePaneInfo>,
@@ -317,6 +320,7 @@ impl App {
             row_meta: HashMap::new(),
             runs_cache: super::row_meta::CachedRunsIndex::default(),
             run_started: HashMap::new(),
+            bots: BotsState::default(),
             graph: GraphState {
                 hide_ended: !super::settings::load_graph_show_ended(),
                 save_show_ended: Some(super::settings::save_graph_show_ended),
@@ -471,6 +475,7 @@ impl App {
             self.refresh_agents_state(None, self.sidebar_active);
         } else if batch.needs_foreman() {
             self.refresh_foreman_row();
+            self.request_bots();
         }
         if batch.needs_git_pr() {
             self.last_git_fetch = std::time::Instant::now();
@@ -636,6 +641,9 @@ impl App {
         self.refresh_row_meta();
         self.prune_idle_orchestrators(now_ts);
         self.refresh_foreman_row();
+        let all_for_bots = self.all_agents.clone();
+        self.sync_bots_agents(&all_for_bots);
+        self.request_bots();
 
         if self.session_only {
             agents::retain_session(&mut self.all_agents, self.launch_session.as_deref());
@@ -1051,7 +1059,7 @@ impl App {
     pub fn toggle_codemaxxing(&mut self) {
         if matches!(
             self.active_tab,
-            DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat
+            DashboardTab::Bots | DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat
         ) {
             return;
         }
@@ -1155,6 +1163,7 @@ impl App {
                         Context::GraphNormal
                     }
                 }
+                DashboardTab::Bots => Context::BotsNormal,
                 DashboardTab::Usage => Context::UsageNormal,
                 DashboardTab::Costs => Context::CostsNormal,
                 DashboardTab::Chat => {
@@ -1262,9 +1271,11 @@ fn resolve_codemaxxing_target(
             is_orchestrator_on,
             is_project_on,
         ),
-        DashboardTab::Graph | DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {
-            Err("")
-        }
+        DashboardTab::Graph
+        | DashboardTab::Bots
+        | DashboardTab::Usage
+        | DashboardTab::Costs
+        | DashboardTab::Chat => Err(""),
     }
 }
 

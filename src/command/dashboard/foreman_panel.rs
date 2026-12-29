@@ -33,7 +33,7 @@ pub enum ForemanJob {
 }
 
 impl ForemanJob {
-    fn busy_label(&self) -> &'static str {
+    pub(super) fn busy_label(&self) -> &'static str {
         match self {
             Self::Start { .. } => "Starting the foreman...",
             Self::Pause => "Pausing the foreman...",
@@ -72,19 +72,21 @@ pub type ForemanResult = Result<String, String>;
 
 pub type ForemanPerform = fn(&ForemanJob, &ForemanTarget) -> Result<String>;
 
-pub fn offered(row: Option<&ForemanRow>) -> Vec<Offer> {
-    let status = match row {
-        None => return vec![Offer::Start],
-        Some(ForemanRow::Unreadable) => return Vec::new(),
-        Some(ForemanRow::Unmanaged) => return vec![Offer::Start],
-        Some(ForemanRow::Status(status)) => status,
-    };
-    match status.state {
+pub fn offers_for(state: &ForemanState) -> Vec<Offer> {
+    match state {
         ForemanState::Running | ForemanState::OutsideWindow => vec![Offer::Pause, Offer::Stop],
         ForemanState::PausedByPolicy { .. } => vec![Offer::Pause, Offer::Resume, Offer::Stop],
         ForemanState::Paused => vec![Offer::Resume, Offer::Stop],
         ForemanState::Stopping => Vec::new(),
         ForemanState::Stopped | ForemanState::Dead => vec![Offer::Start],
+    }
+}
+
+pub fn offered(row: Option<&ForemanRow>) -> Vec<Offer> {
+    match row {
+        None | Some(ForemanRow::Unmanaged) => vec![Offer::Start],
+        Some(ForemanRow::Unreadable) => Vec::new(),
+        Some(ForemanRow::Status(status)) => offers_for(&status.state),
     }
 }
 
