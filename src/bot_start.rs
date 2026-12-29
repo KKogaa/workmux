@@ -1,11 +1,23 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File, OpenOptions};
+use std::path::Path;
+use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
+use nix::errno::Errno;
+use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 
+use crate::agent_identity::classify_agent_kind;
+use crate::bot_store::{self, Bot, BotStore};
 use crate::command::orchestrator::is_command_on_path;
 use crate::command::set_window_status::pane_of_this_process;
 use crate::multiplexer::{BotPane, Multiplexer};
+use crate::shell::shell_quote;
+
+// lint-allow(hardcoded-limit): one start holds the lock while it sets up a worktree, and a caller should hear back before its own command times out
+const LOCK_ATTEMPTS: u32 = 120;
+const LOCK_RETRY: Duration = Duration::from_millis(250); // lint-allow(hardcoded-limit): how often to look at the lock again, nothing a person would tune
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -225,6 +237,212 @@ pub fn refuse_bots(mux: &dyn Multiplexer, action: &str) -> Result<()> {
         return Ok(());
     }
     bail!("Only a person can {action}. Ask them to run this in their own terminal.")
+}
+
+pub struct Request<'a> {
+    pub dir: &'a Path,
+    pub kind: Kind,
+    pub count: usize,
+}
+
+pub struct Grant {
+    owner: Option<(String, Link)>,
+    _lock: Option<Flock<File>>,
+}
+
+impl Grant {
+    pub fn next_owner(&self) -> Result<Option<BotOwner>> {
+        let Some((bot_id, link)) = &self.owner else {
+            return Ok(None);
+        };
+        Ok(Some(BotOwner {
+            bot_id: bot_id.clone(),
+            link: *link,
+            work_id: bot_store::new_id()?,
+        }))
+    }
+}
+
+struct Checks {
+    hook_installed: fn() -> bool,
+    lock_attempts: u32,
+}
+
+pub fn begin(
+    mux: &dyn Multiplexer,
+    store: &BotStore,
+    caller: &Caller,
+    request: &Request,
+) -> Result<Grant> {
+    let checks = Checks {
+        hook_installed: crate::codemaxxing::hook_installed,
+        lock_attempts: LOCK_ATTEMPTS,
+    };
+    begin_with(mux, store, caller, request, &checks)
+}
+
+fn begin_with(
+    mux: &dyn Multiplexer,
+    store: &BotStore,
+    caller: &Caller,
+    request: &Request,
+    checks: &Checks,
+) -> Result<Grant> {
+    let (bot_id, pane_id, link) = match caller {
+        Caller::Person => {
+            return Ok(Grant {
+                owner: None,
+                _lock: None,
+            });
+        }
+        Caller::Chat { bot_id, pane_id } => (bot_id, pane_id, Link::Direct),
+        Caller::Work {
+            owner,
+            orchestrator,
+            pane_id,
+        } => (&owner.bot_id, pane_id, link_of(*orchestrator, request.kind)),
+    };
+    let load = || {
+        store
+            .load(bot_id)
+            .context("The bot this work belongs to can't be read, so nothing was started")
+    };
+    check_repo(&load()?, request.dir)?;
+    let lock = match link {
+        Link::Orchestrator => None,
+        Link::Direct => {
+            let lock = lock_starts(&store.start_lock_file(), checks.lock_attempts)?;
+            // Read again under the lock: a pause or an edit may have come first.
+            check_direct_start(mux, &load()?, pane_id, request, checks)?;
+            Some(lock)
+        }
+    };
+    Ok(Grant {
+        owner: Some((bot_id.clone(), link)),
+        _lock: lock,
+    })
+}
+
+fn link_of(from_orchestrator: bool, kind: Kind) -> Link {
+    match (from_orchestrator, kind) {
+        (true, Kind::Worker) => Link::Orchestrator,
+        _ => Link::Direct,
+    }
+}
+
+fn check_repo(bot: &Bot, dir: &Path) -> Result<()> {
+    let repo = bot_store::main_repo_root(dir)?;
+    if bot.repos.contains(&repo) {
+        return Ok(());
+    }
+    let flags: Vec<String> = bot
+        .repos
+        .iter()
+        .chain([&repo])
+        .map(|repo| format!("--repo {}", shell_quote(&repo.to_string_lossy())))
+        .collect();
+    bail!(
+        "Bot '{}' may not work in {}, so nothing was started. A person can allow it by running:\n  workmux bot edit {} {}",
+        bot.name,
+        repo.display(),
+        bot.id,
+        flags.join(" ")
+    )
+}
+
+fn check_direct_start(
+    mux: &dyn Multiplexer,
+    bot: &Bot,
+    pane_id: &str,
+    request: &Request,
+    checks: &Checks,
+) -> Result<()> {
+    ensure!(
+        !bot.paused,
+        "Bot '{}' is paused, so nothing was started. A person can run: workmux bot resume {}",
+        bot.name,
+        bot.id
+    );
+    ensure!(
+        !bot.ask_first || can_ask(mux, pane_id, checks)?,
+        "Bot '{}' asks before each start, and ask first needs Claude Code with the workmux hook. Nothing was started.",
+        bot.name
+    );
+    let running = running_directly(mux, &bot.id)
+        .context("Can't tell what is running, so nothing was started")?;
+    let limit = bot.limit.get();
+    ensure!(
+        running.len().saturating_add(request.count) <= limit,
+        "Bot '{}' may have {limit} running at once. {} running now{}, and this would add {}, so nothing was started. Finished work counts until its window is closed.",
+        bot.name,
+        running.len(),
+        named(&running),
+        request.count
+    );
+    Ok(())
+}
+
+fn can_ask(mux: &dyn Multiplexer, pane_id: &str, checks: &Checks) -> Result<bool> {
+    let panes = mux.get_all_live_pane_info_strict()?;
+    let agent = panes.get(pane_id).and_then(|pane| {
+        classify_agent_kind(pane.current_command.as_deref(), pane.title.as_deref())
+    });
+    Ok(agent.as_deref() == Some("claude") && (checks.hook_installed)())
+}
+
+fn running_directly(mux: &dyn Multiplexer, bot_id: &str) -> Result<BTreeMap<String, String>> {
+    Ok(owned_panes(mux)?
+        .into_iter()
+        .filter(|owned| owned.owner.bot_id == bot_id && owned.owner.link == Link::Direct)
+        .map(|owned| (owned.owner.work_id, owned.pane.window))
+        .collect())
+}
+
+fn named(running: &BTreeMap<String, String>) -> String {
+    if running.is_empty() {
+        return String::new();
+    }
+    let windows: Vec<&str> = running.values().map(String::as_str).collect();
+    format!(" ({})", windows.join(", "))
+}
+
+fn lock_starts(path: &Path, attempts: u32) -> Result<Flock<File>> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("Failed to create {}", dir.display()))?;
+    }
+    (0..attempts)
+        .find_map(|attempt| {
+            if attempt > 0 {
+                std::thread::sleep(LOCK_RETRY);
+            }
+            try_lock(path).transpose()
+        })
+        .transpose()?
+        .context("Another start is running, so nothing was started. Try again when it is done.")
+}
+
+fn try_lock(path: &Path) -> Result<Option<Flock<File>>> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("Failed to open {}", path.display()))?;
+    match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+        Ok(lock) => Ok(Some(lock)),
+        Err((_, Errno::EWOULDBLOCK)) => Ok(None),
+        Err((_, errno)) => Err(errno).with_context(|| format!("Failed to lock {}", path.display())),
+    }
+}
+
+pub fn refuse_options(caller: &Caller, options: &[(bool, &str)]) -> Result<()> {
+    if *caller == Caller::Person {
+        return Ok(());
+    }
+    match options.iter().find(|(set, _)| *set) {
+        Some((_, option)) => bail!("A bot can't start work with {option}. Leave it out."),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

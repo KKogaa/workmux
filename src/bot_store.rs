@@ -17,6 +17,7 @@ const ROOT_DIR: &str = "bots";
 const RECORD_FILE: &str = "bot.json";
 const JOB_FILE: &str = "job.md";
 const LOCK_FILE: &str = ".lock";
+const START_LOCK_FILE: &str = "bot-start.lock";
 const ID_BYTES: usize = 6;
 // lint-allow(hardcoded-limit): the default when a bot has no limit of its own; `workmux bot edit --limit` changes it
 pub const DEFAULT_LIMIT: NonZeroUsize = NonZeroUsize::new(2).unwrap();
@@ -89,6 +90,10 @@ impl BotStore {
 
     pub fn dir(&self, id: &str) -> PathBuf {
         self.root.join(id)
+    }
+
+    pub(crate) fn start_lock_file(&self) -> PathBuf {
+        self.root.with_file_name(START_LOCK_FILE)
     }
 
     fn ids(&self) -> Result<Vec<String>> {
@@ -294,17 +299,18 @@ fn unique_main_worktree_roots(folders: &[String]) -> Result<Vec<PathBuf>> {
     let mut seen = BTreeSet::new();
     let roots = folders
         .iter()
-        .map(|folder| {
-            let path = expand_tilde(folder);
-            let root = repo_root(&path)
-                .with_context(|| format!("{} is not a git repository", path.display()))?;
-            fs::canonicalize(&root).with_context(|| format!("Failed to resolve {}", root.display()))
-        })
+        .map(|folder| main_repo_root(&expand_tilde(folder)))
         .collect::<Result<Vec<_>>>()?;
     Ok(roots
         .into_iter()
         .filter(|root| seen.insert(root.clone()))
         .collect())
+}
+
+pub(crate) fn main_repo_root(path: &Path) -> Result<PathBuf> {
+    let root =
+        repo_root(path).with_context(|| format!("{} is not a git repository", path.display()))?;
+    fs::canonicalize(&root).with_context(|| format!("Failed to resolve {}", root.display()))
 }
 
 fn repo_root(path: &Path) -> Result<PathBuf> {
@@ -320,9 +326,9 @@ fn repo_root(path: &Path) -> Result<PathBuf> {
     git::get_repo_root_in(Some(path))
 }
 
-fn new_id() -> Result<String> {
+pub(crate) fn new_id() -> Result<String> {
     let mut bytes = [0u8; ID_BYTES];
-    getrandom::fill(&mut bytes).context("Failed to generate a bot id")?;
+    getrandom::fill(&mut bytes).context("Failed to generate an id")?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 

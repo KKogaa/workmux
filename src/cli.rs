@@ -328,6 +328,10 @@ enum Commands {
         #[arg(short = 'A', long = "auto-name", conflicts_with = "pr")]
         auto_name: bool,
 
+        /// Repository to create the worktree in (default: the current directory)
+        #[arg(long, conflicts_with_all = ["with_changes", "fork", "continue_session", "config", "remote"], value_hint = clap::ValueHint::DirPath)]
+        repo: Option<PathBuf>,
+
         /// Base branch/commit/tag to branch from (overrides config base_branch; config may use "auto"; defaults to current branch)
         #[arg(long)]
         base: Option<String>,
@@ -945,6 +949,14 @@ enum Commands {
         /// Switch to the orchestrator window, whether it is new or already running
         #[arg(long)]
         focus: bool,
+
+        /// Task to give a new orchestrator
+        #[arg(short = 'p', long, conflicts_with = "prompt_file")]
+        prompt: Option<String>,
+
+        /// Path to a file with the task to give a new orchestrator
+        #[arg(short = 'P', long = "prompt-file", value_hint = clap::ValueHint::FilePath)]
+        prompt_file: Option<PathBuf>,
     },
 
     #[command(about = "Show recorded agent runs and token/cost totals grouped by dimension")]
@@ -1298,10 +1310,18 @@ pub fn run() -> Result<()> {
         }
     };
 
-    let cli = match cli.command {
+    let mut cli = match cli.command {
         Commands::Node(args) => return command::node::run(args),
         command => Cli { command },
     };
+    if let Commands::Add {
+        repo: Some(repo),
+        prompt,
+        ..
+    } = &mut cli.command
+    {
+        command::add::enter_repo(repo, prompt)?;
+    }
 
     let config_override = match &cli.command {
         Commands::Add { config, .. } => config.as_deref(),
@@ -1407,6 +1427,7 @@ pub fn run() -> Result<()> {
             pr,
             forge,
             auto_name,
+            repo: _,
             base,
             name,
             target_name,
@@ -1732,6 +1753,8 @@ pub fn run() -> Result<()> {
             no_codemaxxing,
             dry_run,
             focus,
+            prompt,
+            prompt_file,
         } => command::orchestrator::run(command::orchestrator::OrchestratorRunOptions {
             harness,
             model,
@@ -1742,6 +1765,9 @@ pub fn run() -> Result<()> {
             codemaxxing: explicit_switch(codemaxxing, no_codemaxxing),
             dry_run,
             focus,
+            prompt: prompt
+                .map(crate::prompt::Prompt::Inline)
+                .or(prompt_file.map(crate::prompt::Prompt::FromFile)),
         }),
         Commands::Costs {
             by,
@@ -1925,6 +1951,27 @@ mod tests {
             Some((None, true))
         );
         assert_eq!(action(&["workmux", "orchestrator", "--new", "kill"]), None);
+    }
+
+    #[test]
+    fn add_repo_does_not_combine_with_options_of_the_current_directory() {
+        let parses = |flags: &[&str]| {
+            let args = ["workmux", "add", "x", "--repo", "/app"]
+                .iter()
+                .chain(flags);
+            Cli::try_parse_from(args).is_ok()
+        };
+
+        assert!(parses(&["-p", "task", "--base", "main"]));
+        [
+            vec!["--with-changes"],
+            vec!["--fork"],
+            vec!["--continue"],
+            vec!["--config", "other.yaml"],
+            vec!["--remote", "host"],
+        ]
+        .iter()
+        .for_each(|flags| assert!(!parses(flags), "{flags:?}"));
     }
 
     #[test]

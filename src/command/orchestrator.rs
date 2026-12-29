@@ -4,6 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::bot_start::{self, BotOwner};
+use crate::bot_store::BotStore;
 use crate::command::chat::is_chat_window;
 use crate::command::orchestrator_lifecycle;
 use crate::config::{Config, OrchestratorConfig, OrchestratorHarnessConfig};
@@ -11,7 +13,9 @@ use crate::multiplexer::{
     CreateWindowInSessionParams, CreateWindowParams, LivePaneInfo, Multiplexer, OrchestratorRef,
     RUN_ID_ENV, create_backend, detect_backend,
 };
+use crate::prompt::Prompt;
 use crate::state::{OrchestratorStateMeta, StateStore};
+use crate::workflow::write_prompt_file;
 
 pub const ORCHESTRATOR_LABEL: &str = "orchestrator";
 pub const ORCHESTRATOR_TOKEN: &str = "orchestrator";
@@ -598,6 +602,7 @@ pub fn start_orchestrator_with_prompt(
             resume,
             prompt_file,
             run_id,
+            bot: None,
         },
     )
 }
@@ -636,6 +641,7 @@ struct LaunchOptions<'a> {
     resume: bool,
     prompt_file: Option<&'a Path>,
     run_id: Option<&'a str>,
+    bot: Option<&'a BotOwner>,
 }
 
 fn create_pane(mux: &dyn Multiplexer, window_name: &str, place: &Placement) -> Result<String> {
@@ -716,6 +722,10 @@ fn launch(
     };
     let pane_id = create_pane(mux, window_name, &place)?;
     let start_result = (|| -> Result<()> {
+        if let Some(owner) = options.bot {
+            mux.set_window_bot_owner(&pane_id, owner)
+                .context("Failed to record the bot on the window")?;
+        }
         if let Some(token) = gh_token.as_deref() {
             let handshake = mux.create_handshake()?;
             let script = handshake.script_content(&shell);
@@ -834,6 +844,7 @@ pub struct OrchestratorRunOptions {
     pub codemaxxing: Option<bool>,
     pub dry_run: bool,
     pub focus: bool,
+    pub prompt: Option<Prompt>,
 }
 
 fn codemaxxing_choice(
@@ -885,12 +896,33 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         codemaxxing,
         dry_run,
         focus,
+        prompt,
     } = opts;
-    let config = Config::load(None)?;
+    let mux = create_backend(detect_backend());
+    let caller = bot_start::caller(mux.as_ref())?;
+    bot_start::refuse_options(
+        &caller,
+        &[
+            (codemaxxing == Some(true), "--codemaxxing"),
+            (codemaxxing == Some(false), "--no-codemaxxing"),
+        ],
+    )?;
+    let by_bot = caller.bot_id().is_some();
+    let prompt = prompt.map(resolved_prompt).transpose()?;
     let target_dir = match dir {
         Some(path) => path,
         None => std::env::current_dir().context("Failed to determine current directory")?,
     };
+    if by_bot {
+        std::env::set_current_dir(&target_dir)
+            .with_context(|| format!("Failed to open {}", target_dir.display()))?;
+    }
+    let target_dir = if by_bot {
+        std::env::current_dir().context("Failed to determine current directory")?
+    } else {
+        target_dir
+    };
+    let config = Config::load(None)?;
 
     let (mut selection, harness_cfg) = resolve_selection(
         &config.orchestrator,
@@ -901,11 +933,10 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
     let base = config.orchestrator.window_name();
     let request = match name {
         Some(name) => OrchestratorRequest::Named(named_window(base, &name)?),
-        None if new => OrchestratorRequest::New,
+        None if new || by_bot => OrchestratorRequest::New,
         None => OrchestratorRequest::Any,
     };
 
-    let mux = create_backend(detect_backend());
     let server_running = mux.is_running().unwrap_or(false);
     if !server_running && !dry_run {
         bail!("No {} server running.", mux.name());
@@ -914,10 +945,17 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
     let mut session = None;
     let mut running = Vec::new();
     if server_running {
-        session = mux.client_session().or_else(|| mux.current_session());
+        session = if by_bot {
+            mux.current_session()
+        } else {
+            mux.client_session().or_else(|| mux.current_session())
+        };
         running = find_running_orchestrators(mux.as_ref(), base, session.as_deref())?;
     }
     let decision = decide_focus_or_create(&running, base, &request);
+    if by_bot || prompt.is_some() {
+        refuse_running(&decision)?;
+    }
     let creating = matches!(decision, OrchestratorDecision::CreateNew { .. });
     let choice = codemaxxing_choice(codemaxxing, creating, || {
         crate::codemaxxing::orchestrator_default(mux.as_ref(), &target_dir)
@@ -953,8 +991,26 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         println!("harness: {} (installed: {installed})", selection.harness);
         println!("codemaxxing: {codemaxxing_summary}");
         println!("command: {command}");
+        if let Some(prompt) = &prompt {
+            println!("prompt: {}", prompt.read_content()?);
+        }
         return Ok(());
     }
+
+    let request = bot_start::Request {
+        dir: &target_dir,
+        kind: bot_start::Kind::Orchestrator,
+        count: 1,
+    };
+    let store = BotStore::new(&crate::xdg::state_dir()?);
+    let grant = bot_start::begin(mux.as_ref(), &store, &caller, &request)?;
+    let owner = grant.next_owner()?;
+    let prompt_file = prompt
+        .map(|prompt| {
+            let name = format!("orchestrator-{}", new_orchestrator_id());
+            write_prompt_file(None, &name, &prompt)
+        })
+        .transpose()?;
 
     crate::command::daemon::ensure_if_configured(&config);
 
@@ -967,12 +1023,35 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         choice,
         &target_dir,
         session.as_deref(),
-        focus,
+        LaunchOptions {
+            focus: focus && !by_bot,
+            prompt_file: prompt_file.as_deref(),
+            bot: owner.as_ref(),
+            ..LaunchOptions::default()
+        },
     )?;
     if creating {
         println!("Codemaxxing: {codemaxxing_summary}");
     }
     Ok(())
+}
+
+fn resolved_prompt(prompt: Prompt) -> Result<Prompt> {
+    match prompt {
+        Prompt::Inline(_) => Ok(prompt),
+        Prompt::FromFile(path) => std::path::absolute(&path)
+            .map(Prompt::FromFile)
+            .with_context(|| format!("Failed to resolve {}", path.display())),
+    }
+}
+
+fn refuse_running(decision: &OrchestratorDecision) -> Result<()> {
+    match decision {
+        OrchestratorDecision::CreateNew { .. } => Ok(()),
+        OrchestratorDecision::FocusExisting { window_name, .. } => bail!(
+            "Orchestrator window '{window_name}' is already running, so the task was not given to it. Start another one with --new or another --name."
+        ),
+    }
 }
 
 fn switched_message(window_name: &str, enabled: bool) -> String {
@@ -996,7 +1075,7 @@ fn apply_decision(
     codemaxxing: Option<bool>,
     dir: &Path,
     session: Option<&str>,
-    focus: bool,
+    options: LaunchOptions,
 ) -> Result<()> {
     match decision {
         OrchestratorDecision::FocusExisting {
@@ -1004,7 +1083,7 @@ fn apply_decision(
             window_name,
             others,
         } => {
-            if focus {
+            if options.focus {
                 focus_orchestrator_pane(mux, &pane_id, &window_name)?;
                 println!("Focused running orchestrator window '{window_name}' ({pane_id})");
             } else {
@@ -1028,15 +1107,17 @@ fn apply_decision(
                     selection.harness
                 );
             }
-            let OrchestratorLaunchOutcome::Started { pane_id, .. } = start_orchestrator(
+            let OrchestratorLaunchOutcome::Started { pane_id, .. } = launch(
                 mux,
                 config,
                 selection,
                 &window_name,
-                dir,
-                session,
-                focus,
-                false,
+                Placement {
+                    dir,
+                    session,
+                    strict: false,
+                },
+                options,
             )?;
             println!(
                 "Started orchestrator ({} / {}) in window '{}' ({})",
@@ -1141,7 +1222,10 @@ mod tests {
             codemaxxing,
             Path::new("/tmp/repo"),
             Some("main"),
-            focus,
+            LaunchOptions {
+                focus,
+                ..LaunchOptions::default()
+            },
         )
         .unwrap();
         mux
@@ -1865,5 +1949,66 @@ mod tests {
         .unwrap();
         assert!(scrubbed.contains("unset"));
         assert!(scrubbed.ends_with("; sh --model m1"));
+    }
+
+    fn launch_for_a_bot(mux: &TestMux, prompt_file: &Path) -> Result<OrchestratorLaunchOutcome> {
+        let mut config = Config::default();
+        config.orchestrator.default.harness = Some("claude".to_string());
+        let (selection, _) = resolve_selection(&config.orchestrator, None, None, None)?;
+        let owner = BotOwner {
+            bot_id: "abc123".to_string(),
+            link: bot_start::Link::Direct,
+            work_id: "w1".to_string(),
+        };
+        launch(
+            mux,
+            &config,
+            &selection,
+            "orchestrator",
+            Placement {
+                dir: Path::new("/tmp/repo"),
+                session: Some("main"),
+                strict: false,
+            },
+            LaunchOptions {
+                prompt_file: Some(prompt_file),
+                bot: Some(&owner),
+                ..LaunchOptions::default()
+            },
+        )
+    }
+
+    #[test]
+    fn an_orchestrator_of_a_bot_is_listed_only_when_it_starts() {
+        let prompt_file = Path::new("/tmp/prompt.md");
+        let mux = TestMux::default();
+        let OrchestratorLaunchOutcome::Started { command, .. } =
+            launch_for_a_bot(&mux, prompt_file).unwrap();
+        assert!(command.contains("/tmp/prompt.md"), "{command}");
+        let owned = bot_start::owned_panes(&mux).unwrap();
+        assert_eq!(owned.len(), 1);
+        assert_eq!(owned[0].kind(), bot_start::Kind::Orchestrator);
+
+        let failing = TestMux::default();
+        failing
+            .fail_send_keys
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(launch_for_a_bot(&failing, prompt_file).is_err());
+        assert!(bot_start::owned_panes(&failing).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_task_is_not_given_to_an_orchestrator_that_already_runs() {
+        let running = OrchestratorDecision::FocusExisting {
+            pane_id: "%1".into(),
+            window_name: "orchestrator".into(),
+            others: Vec::new(),
+        };
+        let error = refuse_running(&running).unwrap_err().to_string();
+        assert!(error.contains("already running"), "{error}");
+        let new = OrchestratorDecision::CreateNew {
+            window_name: "orchestrator-2".into(),
+        };
+        assert!(refuse_running(&new).is_ok());
     }
 }

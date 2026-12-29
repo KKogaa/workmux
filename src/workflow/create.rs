@@ -863,7 +863,7 @@ fn rollback_transfer(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::bot_start::BotOwner;
+    use crate::bot_start::{BotOwner, Link};
     use crate::config::Config;
     use crate::multiplexer::types::{
         CreateSessionParams, CreateWindowInSessionParams, CreateWindowParams, LivePaneInfo,
@@ -901,6 +901,7 @@ pub(crate) mod tests {
         pub(crate) killed_panes: Mutex<Vec<String>>,
         pub(crate) sent_keys: Mutex<Vec<String>>,
         pub(crate) fail_send_keys: AtomicBool,
+        pub(crate) fail_setup_panes: AtomicBool,
         pub(crate) screen: Mutex<Option<String>>,
         pub(crate) no_preview: bool,
         pub(crate) agent_names: Mutex<HashMap<String, String>>,
@@ -1302,6 +1303,9 @@ pub(crate) mod tests {
             _config: &Config,
             _task_agent: Option<&str>,
         ) -> Result<PaneSetupResult> {
+            if self.fail_setup_panes.load(Ordering::SeqCst) {
+                anyhow::bail!("setup failed");
+            }
             Ok(PaneSetupResult {
                 focus_pane_id: initial_pane_id.to_string(),
                 zoom_pane_id: None,
@@ -1923,5 +1927,64 @@ pub(crate) mod tests {
             "changed\n"
         );
         assert_eq!(stash_list(&repo), "");
+    }
+
+    #[test]
+    fn a_failed_start_of_a_bot_closes_its_window_and_keeps_the_worktree() {
+        let Some(repo) = isolated_repo(
+            "workflow::create::tests::a_failed_start_of_a_bot_closes_its_window_and_keeps_the_worktree",
+        ) else {
+            return;
+        };
+        let create_worker = |mux: &Arc<TestMux>, branch: &str, bot: Option<BotOwner>| {
+            let ctx = WorkflowContext::new_in(&repo, Config::default(), mux.clone(), None).unwrap();
+            let mut options = quiet_options(false, false);
+            options.bot = bot;
+            let args = CreateArgs {
+                branch_name: branch,
+                handle: branch,
+                base_branch: None,
+                remote_branch: None,
+                checkout_ref: None,
+                prompt: None,
+                options,
+                mode_override: None,
+                agent: None,
+                is_explicit_name: false,
+                prompt_file_only: false,
+                fork_source: None,
+                rescue: None,
+            };
+            let worktree = ctx.worktree_base_dir().unwrap().join(branch);
+            (create(&ctx, args), worktree)
+        };
+        let owner = |work_id: &str| {
+            Some(BotOwner {
+                bot_id: "abc123".to_string(),
+                link: Link::Direct,
+                work_id: work_id.to_string(),
+            })
+        };
+        let listed = |mux: &TestMux| -> Vec<String> {
+            let owned = crate::bot_start::owned_panes(mux).unwrap();
+            owned.into_iter().map(|work| work.owner.work_id).collect()
+        };
+
+        let mux = Arc::new(TestMux::default());
+        create_worker(&mux, "first", owner("w1")).0.unwrap();
+        mux.fail_setup_panes.store(true, Ordering::SeqCst);
+        let (result, worktree) = create_worker(&mux, "second", owner("w2"));
+
+        let message = format!("{:#}", result.err().unwrap());
+        assert!(message.contains("setup failed"), "{message}");
+        assert!(
+            message.contains(&format!("The worktree was kept at {}", worktree.display())),
+            "{message}"
+        );
+        assert!(worktree.exists());
+        assert_eq!(listed(&mux), ["w1"]);
+
+        let (result, _) = create_worker(&mux, "third", None);
+        assert!(!format!("{:#}", result.err().unwrap()).contains("was kept"));
     }
 }

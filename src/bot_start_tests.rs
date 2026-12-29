@@ -1,6 +1,10 @@
 use super::*;
+use crate::bot_store::{Changes, StartRules};
 use crate::multiplexer::LivePaneInfo;
+use crate::test_support::{init_repo, run_git};
 use crate::workflow::create::tests::TestMux;
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 fn owner(link: Link) -> BotOwner {
@@ -156,4 +160,278 @@ fn only_a_person_passes_where_bots_are_refused() {
 
     at(&mux, None, None);
     refuse_bots(&mux, "change bots").unwrap();
+}
+
+struct Starts {
+    temp: tempfile::TempDir,
+    store: BotStore,
+    bot: Bot,
+    repo: PathBuf,
+    mux: TestMux,
+}
+
+impl Starts {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let store = BotStore::new(&temp.path().join("state"));
+        let repo = make_repo(temp.path(), "app");
+        let repos = [repo.to_str().unwrap().to_string()];
+        let bot = store
+            .create("triage", "Keep it green", &repos, StartRules::default())
+            .unwrap();
+        let mux = TestMux::default();
+        mux.live_panes
+            .lock()
+            .unwrap()
+            .insert("%chat".to_string(), live_pane("claude"));
+        Self {
+            temp,
+            store,
+            bot,
+            repo,
+            mux,
+        }
+    }
+
+    fn chat(&self) -> Caller {
+        Caller::Chat {
+            bot_id: self.bot.id.clone(),
+            pane_id: "%chat".to_string(),
+        }
+    }
+
+    fn work(&self, orchestrator: bool) -> Caller {
+        Caller::Work {
+            owner: self.owner("w0"),
+            orchestrator,
+            pane_id: "%work".to_string(),
+        }
+    }
+
+    fn owner(&self, work_id: &str) -> BotOwner {
+        BotOwner {
+            bot_id: self.bot.id.clone(),
+            link: Link::Direct,
+            work_id: work_id.to_string(),
+        }
+    }
+
+    fn running(&self, pane_id: &str, link: Link) {
+        let owner = BotOwner {
+            link,
+            ..self.owner(pane_id.trim_start_matches('%'))
+        };
+        self.mux.set_window_bot_owner(pane_id, &owner).unwrap();
+    }
+
+    fn change(&self, changes: Changes) {
+        self.store.edit(&self.bot.id, changes).unwrap();
+    }
+
+    fn begin(&self, caller: &Caller, kind: Kind, count: usize) -> Result<Grant> {
+        self.begin_in(caller, &self.repo, kind, count, || true)
+    }
+
+    fn begin_in(
+        &self,
+        caller: &Caller,
+        dir: &Path,
+        kind: Kind,
+        count: usize,
+        hook_installed: fn() -> bool,
+    ) -> Result<Grant> {
+        let checks = Checks {
+            hook_installed,
+            lock_attempts: 1,
+        };
+        let request = Request { dir, kind, count };
+        begin_with(&self.mux, &self.store, caller, &request, &checks)
+    }
+}
+
+fn make_repo(parent: &Path, name: &str) -> PathBuf {
+    let dir = parent.join(name);
+    fs::create_dir(&dir).unwrap();
+    init_repo(&dir);
+    dir.canonicalize().unwrap()
+}
+
+fn refusal(result: Result<Grant>) -> String {
+    match result {
+        Ok(_) => panic!("the start was allowed"),
+        Err(error) => format!("{error:#}"),
+    }
+}
+
+fn link_given(grant: &Grant) -> Link {
+    grant.next_owner().unwrap().unwrap().link
+}
+
+#[test]
+fn a_person_starts_without_a_mark_or_a_lock() {
+    let starts = Starts::new();
+    let grant = starts.begin(&Caller::Person, Kind::Worker, 50).unwrap();
+
+    assert_eq!(grant.next_owner().unwrap(), None);
+    assert!(!starts.store.start_lock_file().exists());
+}
+
+#[test]
+fn a_bot_starts_work_in_its_repository_with_an_id_for_each_item() {
+    let starts = Starts::new();
+    let grant = starts.begin(&starts.chat(), Kind::Worker, 2).unwrap();
+
+    let first = grant.next_owner().unwrap().unwrap();
+    let second = grant.next_owner().unwrap().unwrap();
+    assert_eq!(
+        (first.bot_id.as_str(), first.link),
+        (starts.bot.id.as_str(), Link::Direct)
+    );
+    assert_ne!(first.work_id, second.work_id);
+}
+
+#[test]
+fn a_linked_worktree_of_a_listed_repository_is_allowed() {
+    let starts = Starts::new();
+    let linked = starts.temp.path().join("linked");
+    run_git(
+        &starts.repo,
+        &["worktree", "add", "-q", "-b", "x", linked.to_str().unwrap()],
+    );
+
+    assert!(
+        starts
+            .begin_in(&starts.chat(), &linked, Kind::Worker, 1, || true)
+            .is_ok()
+    );
+}
+
+#[test]
+fn another_repository_is_refused_with_the_command_that_allows_it() {
+    let starts = Starts::new();
+    let other = make_repo(starts.temp.path(), "other");
+    let command = format!(
+        "workmux bot edit {} --repo {} --repo {}",
+        starts.bot.id,
+        shell_quote(starts.repo.to_str().unwrap()),
+        shell_quote(other.to_str().unwrap())
+    );
+
+    [starts.chat(), starts.work(true), starts.work(false)]
+        .iter()
+        .for_each(|caller| {
+            let result = starts.begin_in(caller, &other, Kind::Worker, 1, || true);
+            assert!(refusal(result).contains(&command));
+        });
+}
+
+#[test]
+fn only_the_workers_of_an_orchestrator_are_left_out_of_the_count() {
+    let starts = Starts::new();
+    [
+        (true, Kind::Worker, Link::Orchestrator),
+        (true, Kind::Orchestrator, Link::Direct),
+        (false, Kind::Worker, Link::Direct),
+        (false, Kind::Orchestrator, Link::Direct),
+    ]
+    .into_iter()
+    .for_each(|(orchestrator, kind, link)| {
+        let grant = starts.begin(&starts.work(orchestrator), kind, 1).unwrap();
+        assert_eq!(link_given(&grant), link, "{orchestrator} {kind:?}");
+    });
+
+    ["%a", "%b", "%c"]
+        .into_iter()
+        .for_each(|pane_id| starts.running(pane_id, Link::Orchestrator));
+    assert!(starts.begin(&starts.chat(), Kind::Worker, 2).is_ok());
+}
+
+#[test]
+fn nothing_starts_over_the_limit() {
+    let starts = Starts::new();
+    assert!(refusal(starts.begin(&starts.chat(), Kind::Worker, 3)).contains("would add 3"));
+
+    starts.running("%a", Link::Direct);
+    assert!(starts.begin(&starts.chat(), Kind::Worker, 1).is_ok());
+    starts.running("%b", Link::Direct);
+
+    let told = refusal(starts.begin(&starts.chat(), Kind::Worker, 1));
+    assert!(told.contains("may have 2 running at once"), "{told}");
+    assert!(told.contains("window-%a, window-%b"), "{told}");
+    assert!(starts.begin(&starts.work(true), Kind::Worker, 1).is_ok());
+
+    starts.change(Changes {
+        limit: NonZeroUsize::new(3),
+        ..Changes::default()
+    });
+    assert!(starts.begin(&starts.chat(), Kind::Worker, 1).is_ok());
+}
+
+#[test]
+fn a_paused_bot_starts_nothing_until_it_is_resumed() {
+    let starts = Starts::new();
+    starts.store.set_paused(&starts.bot.id, true).unwrap();
+    let told = refusal(starts.begin(&starts.chat(), Kind::Orchestrator, 1));
+    assert!(told.contains("is paused"), "{told}");
+
+    starts.store.set_paused(&starts.bot.id, false).unwrap();
+    assert!(starts.begin(&starts.chat(), Kind::Orchestrator, 1).is_ok());
+}
+
+#[test]
+fn nothing_starts_when_the_running_work_cannot_be_counted() {
+    let starts = Starts::new();
+    starts.mux.fail_bot_query.store(true, Ordering::SeqCst);
+
+    let told = refusal(starts.begin(&starts.chat(), Kind::Worker, 1));
+    assert!(told.contains("Can't tell what is running"), "{told}");
+}
+
+#[test]
+fn two_starts_do_not_run_at_once() {
+    let starts = Starts::new();
+    let first = starts.begin(&starts.chat(), Kind::Worker, 1).unwrap();
+    let told = refusal(starts.begin(&starts.chat(), Kind::Worker, 1));
+    assert!(told.contains("Another start is running"), "{told}");
+
+    drop(first);
+    assert!(starts.begin(&starts.chat(), Kind::Worker, 1).is_ok());
+}
+
+#[test]
+fn ask_first_needs_claude_with_the_hook() {
+    let starts = Starts::new();
+    starts.change(Changes {
+        ask_first: Some(true),
+        ..Changes::default()
+    });
+    let begin =
+        |hook: fn() -> bool| starts.begin_in(&starts.chat(), &starts.repo, Kind::Worker, 1, hook);
+    assert!(begin(|| true).is_ok());
+    assert!(refusal(begin(|| false)).contains("needs Claude Code with the workmux hook"));
+
+    starts
+        .mux
+        .live_panes
+        .lock()
+        .unwrap()
+        .insert("%chat".to_string(), live_pane("codex"));
+    assert!(refusal(begin(|| true)).contains("needs Claude Code with the workmux hook"));
+}
+
+#[test]
+fn a_removed_bot_starts_nothing() {
+    let starts = Starts::new();
+    starts.store.remove(&starts.bot.id).unwrap();
+    assert!(refusal(starts.begin(&starts.work(true), Kind::Worker, 1)).contains("can't be read"));
+}
+
+#[test]
+fn a_bot_cannot_use_an_option_only_a_person_may() {
+    let starts = Starts::new();
+    let options = [(false, "--remote"), (true, "--headless")];
+    let error = refuse_options(&starts.chat(), &options).unwrap_err();
+    assert!(error.to_string().contains("--headless"));
+    assert!(refuse_options(&Caller::Person, &options).is_ok());
+    assert!(refuse_options(&starts.chat(), &options[..1]).is_ok());
 }
