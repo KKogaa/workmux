@@ -48,6 +48,7 @@ fn fake_load_empty(
     Ok(Loaded {
         bots: Vec::new(),
         damaged: Vec::new(),
+        chat_agents: Vec::new(),
     })
 }
 
@@ -229,6 +230,7 @@ fn loading_and_empty_states_render_distinctly() {
     app.bots.apply_loaded(Ok(Loaded {
         bots: Vec::new(),
         damaged: Vec::new(),
+        chat_agents: Vec::new(),
     }));
     let empty = render_text(&mut app, 120, 30);
     assert!(empty.contains("No bots yet"));
@@ -275,6 +277,7 @@ fn wide_and_narrow_screens_keep_name_and_state_readable() {
             dir: PathBuf::from("/state/juniper"),
             error: "expected value at line 1".to_string(),
         }],
+        chat_agents: Vec::new(),
     }));
 
     let wide = render_text(&mut app, 120, 30);
@@ -340,6 +343,7 @@ fn foreman_actions_stop_confirm_unpark_and_go_to_agent() {
             sample_chat_loaded("helper", "helper"),
         ],
         damaged: Vec::new(),
+        chat_agents: Vec::new(),
     }));
 
     app.bots.selected = Some(NodeId::Bot("f-dead".to_string()));
@@ -431,6 +435,7 @@ fn failed_action_keeps_real_state_and_popup_closed_until_next_action() {
             Vec::new(),
         )],
         damaged: Vec::new(),
+        chat_agents: Vec::new(),
     }));
 
     app.bots_command(BotsCommand::Pause);
@@ -460,6 +465,7 @@ fn failed_load_keeps_last_list_and_shows_error() {
             Vec::new(),
         )],
         damaged: Vec::new(),
+        chat_agents: Vec::new(),
     }));
     app.bots.apply_loaded(Err("tmux is down".to_string()));
     assert_eq!(app.bots.nodes.len(), 1);
@@ -493,6 +499,7 @@ fn selection_survives_reorder_and_removed_child_falls_back_to_parent() {
             Vec::new(),
         )],
         damaged: Vec::new(),
+        chat_agents: Vec::new(),
     }));
     app.bots_command(BotsCommand::Unfold);
     let worker_id = NodeId::Agent("f-1".to_string(), "%2".to_string());
@@ -535,6 +542,7 @@ fn opened_dead_foreman_shows_alert_and_about_panel() {
             sample_chat_loaded("helper", "release helper"),
         ],
         damaged: Vec::new(),
+        chat_agents: Vec::new(),
     }));
     app.bots_command(BotsCommand::Open);
     assert_eq!(app.bots.opened.as_deref(), Some("f-dead"));
@@ -609,6 +617,7 @@ fn opened_foreman_shows_failed_action_reason_and_enter_opens_dialog_agent() {
             Vec::new(),
         )],
         damaged: Vec::new(),
+        chat_agents: Vec::new(),
     }));
 
     app.bots_command(BotsCommand::Open);
@@ -662,6 +671,7 @@ fn item_default_open_matches_children_and_folds_on_h() {
             Vec::new(),
         )],
         damaged: Vec::new(),
+        chat_agents: Vec::new(),
     }));
     let item_id = NodeId::Item("f-1".to_string(), "acme/lantern#88".to_string());
     assert!(app.bots.is_open(&item_id));
@@ -690,6 +700,7 @@ fn scrolled_tree_keeps_selected_row_visible_and_counts_hidden_rows() {
     app.bots.apply_loaded(Ok(Loaded {
         bots,
         damaged: Vec::new(),
+        chat_agents: Vec::new(),
     }));
     app.bots.scroll = 4;
     app.bots.selected = Some(NodeId::Bot("f-08".to_string()));
@@ -718,6 +729,7 @@ fn damaged_only_load_omits_zero_bots_count() {
             dir: PathBuf::from("/state/juniper"),
             error: "bad json".to_string(),
         }],
+        chat_agents: Vec::new(),
     }));
     let screen = render_text(&mut app, 120, 24);
     assert!(screen.contains("1 unreadable"));
@@ -746,6 +758,7 @@ fn github_status_event_updates_bot_pr_metadata() {
             Vec::new(),
         )],
         damaged: Vec::new(),
+        chat_agents: Vec::new(),
     }));
     app.bots.prs.insert(
         "%1".to_string(),
@@ -763,4 +776,68 @@ fn github_status_event_updates_bot_pr_metadata() {
         },
     ));
     assert!(!app.bots.prs.contains_key("%1"));
+}
+
+#[test]
+fn long_failure_reason_wraps_so_its_cause_stays_visible() {
+    let (mut app, _rx) = test_app();
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![sample_foreman_loaded(
+            "f-run",
+            "mosswork",
+            ForemanState::Running,
+            Vec::new(),
+            Vec::new(),
+        )],
+        damaged: Vec::new(),
+        chat_agents: Vec::new(),
+    }));
+    let reason = format!(
+        "Failed to write /state/{}/record.json: permission-denied",
+        "very-long-folder-name/".repeat(5)
+    );
+    app.bots.failed.insert("f-run".to_string(), reason);
+    app.bots.rebuild();
+
+    let listed = [
+        render_text(&mut app, 120, 30),
+        render_text(&mut app, 60, 30),
+    ];
+    app.bots_command(BotsCommand::Open);
+    let opened = [
+        render_text(&mut app, 120, 30),
+        render_text(&mut app, 60, 30),
+    ];
+
+    assert!(
+        listed
+            .iter()
+            .chain(&opened)
+            .all(|screen| screen.contains("permission-denied")
+                && screen.contains("It is still running."))
+    );
+}
+
+#[test]
+fn waiting_chat_says_where_to_answer_and_is_counted() {
+    let (mut app, _rx) = test_app();
+    let mut chat = sample_chat_loaded("c1", "release helper");
+    if let AnyBot::Chat(bot) = &mut chat.bot {
+        bot.chat = ChatStatus::Running {
+            pane_id: "%9".to_string(),
+            old: Vec::new(),
+        };
+    }
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![chat],
+        damaged: Vec::new(),
+        chat_agents: vec![sample_agent("%9", "chat", AgentStatus::Waiting, None)],
+    }));
+
+    let screen = render_text(&mut app, 120, 30);
+
+    assert!(screen.contains("Bots 1"));
+    assert!(screen.contains("needs you: its chat asks you something"));
+    assert!(screen.contains("Its chat asks you something. Answer it there:"));
+    assert!(screen.contains("workmux bot chat 'release helper'"));
 }
