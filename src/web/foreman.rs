@@ -193,7 +193,14 @@ pub fn list(state_dir: &Path) -> Result<Listing> {
 
 pub fn readable(state_dir: &Path) -> Result<Vec<ForemanView>> {
     let mut foremen = Vec::new();
-    for entry in records(state_dir)?.into_iter().flatten() {
+    for entry in records(state_dir)? {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "web: skipping unreadable foreman");
+                continue;
+            }
+        };
         match view(entry) {
             Ok(foreman) => foremen.push(foreman),
             Err(error) => {

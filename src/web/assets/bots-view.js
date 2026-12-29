@@ -88,13 +88,13 @@ const borderClass = (bot) => {
   return `border-${bot.state.tone}`;
 };
 
-const asksNote = (bot) => {
+const asksNote = (bot, isOpen) => {
   const note = line("p", "bot-note", "");
   if (bot.kind === "chat") {
     note.append(line("strong", "asks", "needs you:"), " its chat asks you something");
     return note;
   }
-  if (bot.asks?.question) {
+  if (!isOpen && bot.asks?.question) {
     note.append(line("strong", "asks", `${bot.asks.who} asks you:`), ` ${bot.asks.question}`);
     return note;
   }
@@ -115,7 +115,7 @@ const botNote = (bot, ctx) => {
     const still = failure.stateText ? ` It is still ${failure.stateText}.` : "";
     return line("p", "bot-note error", `Could not ${failure.action} it: ${failure.message}.${still}`);
   }
-  if (bot.asks || (bot.kind === "chat" && bot.needs_you)) return asksNote(bot);
+  if (bot.asks || (bot.kind === "chat" && bot.needs_you)) return asksNote(bot, ctx.openFolds.has(`${bot.id}|open`));
   if (bot.foreman) {
     const status = foremanStatus(bot.foreman);
     if (status === "running" || status === "sleeping") {
@@ -143,7 +143,11 @@ const botHead = (bot, ctx) => {
 const asksCard = (asks, ctx) => {
   const box = line("div", "reason bot-asks", "");
   const text = line("p", "", "");
-  text.append(line("strong", "", `${asks.who} asks:`), asks.question ? ` ${asks.question}` : "");
+  if (asks.question) {
+    text.append(line("strong", "", `${asks.who} asks:`), ` ${asks.question}`);
+  } else {
+    text.append(line("strong", "", `${asks.who} asks you`));
+  }
   box.append(text);
   const agent = ctx.agents.find((entry) => entry.pane_id === asks.pane_id);
   if (agent) {

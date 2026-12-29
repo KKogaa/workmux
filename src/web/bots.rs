@@ -281,10 +281,7 @@ fn buttons_for(state: &ForemanState) -> (Vec<&'static str>, Option<&'static str>
 }
 
 fn first_asks(node: &BotNode, questions: &HashMap<String, String>) -> Option<Asks> {
-    let pane_id = node.needs_you.iter().find_map(|need| match need {
-        Need::AgentWaiting { pane_id } => Some(pane_id.as_str()),
-        _ => None,
-    })?;
+    let pane_id = first_waiting_pane(node)?;
     let who = waiting_who(&node.children, pane_id).unwrap_or_else(|| pane_id.to_string());
     Some(Asks {
         who,

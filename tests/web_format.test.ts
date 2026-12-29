@@ -7,13 +7,15 @@ describe('hash routes', () => {
   test('reads a known tab and ignores the rest', () => {
     expect(tabFromHash('#tab=quota')).toBe('quota');
     expect(tabFromHash('#tab=graph')).toBe('graph');
+    expect(tabFromHash('#tab=bots')).toBe('bots');
+    expect(tabFromHash('#tab=foremen')).toBe('bots');
     expect(tabFromHash('#tab=nope')).toBeNull();
     expect(tabFromHash('')).toBeNull();
     expect(tabFromHash('#agent=%2542')).toBeNull();
   });
 
-  test('the graph comes right after the agents', () => {
-    expect(TABS.slice(0, 2)).toEqual(['agents', 'graph']);
+  test('the graph comes right after the agents and bots replaces foremen', () => {
+    expect(TABS.slice(0, 3)).toEqual(['agents', 'graph', 'bots']);
   });
 
   test('reads the pane of an agent link', () => {

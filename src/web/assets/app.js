@@ -245,6 +245,7 @@ const refreshStateTextFor = async (botId) => {
   try {
     await refreshBots();
     if (state.botsError) return null;
+    setConnection(false);
     const bot = state.bots.find((entry) => entry.id === botId);
     return bot ? bot.state.text : null;
   } catch (error) {
@@ -298,7 +299,7 @@ async function postBotAction(botId, action) {
 
 const settleControlsTakenBefore = (askedAt) => {
   for (const [botId, { takenAt }] of state.pending) {
-    if (takenAt !== null && takenAt < askedAt) state.pending.delete(botId);
+    if (takenAt !== null && takenAt <= askedAt) state.pending.delete(botId);
   }
 };
 

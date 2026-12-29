@@ -1,29 +1,7 @@
 import { expect, test } from 'bun:test';
-import { countsLabel, foremanStatus, foremenBadge, mergeForemanEntries, prStatus, waitReason } from '../src/web/assets/foremen-view.js';
+import { foremanStatus, offlineNotice, prStatus, waitReason } from '../src/web/assets/bots-view.js';
 
 const foreman = (repo: string, state: string, loop_alive = true) => ({ repo, state, loop_alive });
-const row = (repo: string, orchestrator_without_foreman: boolean) => ({ repo, orchestrator_without_foreman });
-
-test('the foremen badge counts each repo that needs attention once', () => {
-  const foremen = [foreman('/a', 'running'), foreman('/b', 'paused'), foreman('/c', 'running', false), foreman('/d', 'stopped', false)];
-  const rows = [row('/a', false), row('/c', true), row('/e', true)];
-  expect(foremenBadge(foremen, rows)).toBe('3');
-});
-
-test('the foremen badge is empty when all is well', () => {
-  expect(foremenBadge([foreman('/a', 'running')], [row('/a', false)])).toBe('');
-});
-
-test('each repo is listed once, with rows only for repos that have no foreman', () => {
-  const entries = mergeForemanEntries(
-    [foreman('/a', 'running')],
-    [{ ...row('/a', false), state: 'running' }, { ...row('/b', true), state: 'never_started' }],
-  );
-  expect(entries.map(({ repo, status, isOrphan }) => [repo, status, isOrphan])).toEqual([
-    ['/a', 'running', undefined],
-    ['/b', 'never_started', true],
-  ]);
-});
 
 test('the status tells a sleeping, dead or stopping foreman from a running one', () => {
   const status = (fields: object) => foremanStatus({ ...foreman('/a', 'running'), ...fields });
@@ -32,12 +10,6 @@ test('the status tells a sleeping, dead or stopping foreman from a running one',
   expect(status({ loop_alive: false })).toBe('dead');
   expect(status({ state: 'stopped' })).toBe('stopping');
   expect(status({ state: 'stopped', loop_alive: false })).toBe('stopped');
-});
-
-test('counts leave out zeros', () => {
-  expect(countsLabel({ items: [1, 2], parked: ['#7'] })).toBe('2 in progress · 1 parked');
-  expect(countsLabel({ items: [], parked: ['#7'] })).toBe('1 parked');
-  expect(countsLabel({ items: [], parked: [] })).toBe('');
 });
 
 const reason = (state: string, waiting_on: string, fields: { next?: string; until?: string; sleeping?: boolean } = {}) => {
@@ -77,6 +49,11 @@ test('a sleeping foreman gives the headline without quota readings or outcomes',
 test('a sleeping foreman leaves the quota block to the banner', () => {
   const summary = { next: null, waiting_on: UNAVAILABLE, until: '2026-12-22T10:00:00Z' };
   expect(waitReason({ ...foreman('/a', 'running'), sleeping: true, quota: { all_over_cap: true }, summary })).toBe('');
+});
+
+test('offline notice includes the last good reply age when known', () => {
+  expect(offlineNotice(null)).toBe('Connection lost. Buttons work again when it is back.');
+  expect(offlineNotice(40)).toBe('Connection lost. This is what it looked like 40s ago. Buttons work again when it is back.');
 });
 
 const openPr = (checks: object, fields: object = {}) => ({
