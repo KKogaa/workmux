@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use crossterm::event::KeyModifiers;
 use serde::{Deserialize, Serialize};
 
+use super::bots;
 use super::chat::{self as web_chat, ChatStarted, ChatStatus};
 use super::conversation::{self, MessagesResponse};
 use super::graph::{GraphResponse, GraphSource};
@@ -18,6 +19,7 @@ use crate::agent_staleness::is_stale;
 use crate::command::agent_scope::retain_workmux_agents;
 use crate::command::capture::capture_output_joined;
 use crate::command::chat::{self, ChatOutcome};
+use crate::command::dashboard::bots as dashboard_bots;
 use crate::command::dashboard::keymap::modified_char;
 use crate::command::foreman_overview as overview;
 use crate::command::foreman_watchdog;
@@ -195,6 +197,10 @@ pub trait AgentSource: Send + Sync {
     fn graph(&self) -> Result<GraphResponse> {
         anyhow::bail!("this panel cannot read the graph")
     }
+
+    fn bots(&self) -> Result<bots::Found> {
+        Ok(bots::Found::default())
+    }
 }
 
 pub struct LiveAgents {
@@ -203,6 +209,7 @@ pub struct LiveAgents {
     main_roots: Mutex<HashMap<PathBuf, PathBuf>>,
     chat_typing: Mutex<()>,
     graph: GraphSource,
+    decision_logs: Mutex<dashboard_bots::DecisionLogs>,
 }
 
 impl LiveAgents {
@@ -213,6 +220,7 @@ impl LiveAgents {
             main_roots: Mutex::default(),
             chat_typing: Mutex::default(),
             graph: GraphSource::default(),
+            decision_logs: Mutex::default(),
         }
     }
 
@@ -304,6 +312,30 @@ impl AgentSource for LiveAgents {
         let list = cards(&agents, &self.config, now);
         self.graph
             .read(mux.as_ref(), agents, &list, &self.config, now)
+    }
+
+    fn bots(&self) -> Result<bots::Found> {
+        let mux: Arc<dyn Multiplexer> = create_backend(detect_backend_strict()?);
+        let agents = self.load(mux.as_ref())?;
+        let agents = self
+            .graph
+            .with_parents(mux.as_ref(), agents, &self.config)?;
+        let loaded = dashboard_bots::load_bots(mux.clone(), &self.decision_logs)
+            .map_err(anyhow::Error::msg)?;
+        let nodes = dashboard_bots::build_at(
+            &loaded,
+            &agents,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            now_secs(),
+        );
+        let questions = waiting_questions(mux.as_ref(), &nodes, &agents);
+        Ok(bots::Found {
+            loaded,
+            nodes,
+            questions,
+        })
     }
 
     fn output(&self, pane_id: &str, lines: u16) -> Result<Option<AgentOutputResponse>> {
@@ -440,6 +472,29 @@ impl AgentSource for LiveAgents {
         let places = self.places(mux.as_ref()).map_err(StartError::Failed)?;
         foreman::start(mux.as_ref(), &self.state_dir, &places, request)
     }
+}
+
+fn waiting_questions(
+    mux: &dyn Multiplexer,
+    nodes: &[dashboard_bots::BotNode],
+    agents: &[AgentPane],
+) -> HashMap<String, String> {
+    let mut questions = HashMap::new();
+    for node in nodes {
+        if node.kind != dashboard_bots::Kind::Foreman {
+            continue;
+        }
+        let Some(pane_id) = bots::first_waiting_pane(node) else {
+            continue;
+        };
+        if let Some(agent) = agents.iter().find(|agent| agent.pane_id == pane_id)
+            && let Some(shown) = dialog::read(mux, agent)
+            && !shown.question.is_empty()
+        {
+            questions.insert(pane_id.to_string(), shown.question);
+        }
+    }
+    questions
 }
 
 fn recorded_session_id(mux: &dyn Multiplexer, pane_id: &str) -> Result<Option<String>> {
