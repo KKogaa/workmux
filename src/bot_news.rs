@@ -24,6 +24,8 @@ const RESTORE_GRACE_SECS: u64 = 600;
 pub const WAKE_LIMIT: u32 = 5;
 // lint-allow(hardcoded-limit): keeps one long window name from filling the message
 const MAX_NAME_CHARS: usize = 60;
+// lint-allow(hardcoded-limit): longer than any GitHub link to a pull request, and short enough for the message
+const MAX_LINK_CHARS: usize = 250;
 // lint-allow(hardcoded-limit): how many ended runs a message names; the rest are only counted
 const MAX_NAMED_EVENTS: usize = 20;
 
@@ -282,10 +284,9 @@ pub struct Carried {
 
 impl Carried {
     pub fn line(&self) -> String {
-        let stopped = self.items.iter().any(|item| item.stopped.is_some());
-        let ended = ended_words(stopped, self.count == 1);
+        let happened = happened_words(self.items.first(), self.count == 1);
         format!(
-            "trigger {}: {} {ended} since its last wake",
+            "trigger {}: {} {happened} since its last wake",
             self.id, self.count
         )
     }
@@ -312,12 +313,16 @@ impl Carried {
     }
 }
 
-fn ended_words(stopped: bool, one: bool) -> &'static str {
-    match (stopped, one) {
-        (true, true) => "agent stopped",
-        (true, false) => "agents stopped",
-        (false, true) => "run ended",
-        (false, false) => "runs ended",
+fn happened_words(first: Option<&TriggerEvent>, one: bool) -> &'static str {
+    let stopped = first.is_some_and(|event| event.stopped.is_some());
+    let merged = first.is_some_and(|event| event.link.is_some());
+    match (stopped, merged, one) {
+        (true, _, true) => "agent stopped",
+        (true, _, false) => "agents stopped",
+        (_, true, true) => "pull request merged",
+        (_, true, false) => "pull requests merged",
+        (_, _, true) => "run ended",
+        (_, _, false) => "runs ended",
     }
 }
 
@@ -328,6 +333,10 @@ fn run_line(run: &TriggerEvent) -> String {
         .and_then(Path::file_name)
         .map(|name| format!("{}: ", clean_name(&name.to_string_lossy())))
         .unwrap_or_default();
+    if let Some(link) = &run.link {
+        let number = clean_name(&run.id);
+        return format!("  - {project}pull request #{number} {}\n", clean_link(link));
+    }
     let name = clean_name(&run.name);
     let Some(stopped) = &run.stopped else {
         return format!("  - {project}{name} (run {})\n", clean_name(&run.id));
@@ -660,9 +669,18 @@ impl Wake {
     }
 }
 
+fn clean_link(link: &str) -> String {
+    let address = link.trim_start_matches("https://");
+    format!("https://{}", clean(address, MAX_LINK_CHARS))
+}
+
 fn clean_name(name: &str) -> String {
-    name.chars()
-        .take(MAX_NAME_CHARS)
+    clean(name, MAX_NAME_CHARS)
+}
+
+fn clean(text: &str, max_chars: usize) -> String {
+    text.chars()
+        .take(max_chars)
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-') {
                 c

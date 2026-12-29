@@ -142,6 +142,16 @@ pub struct GitPrPayload {
     pub git_changed: bool,
     pub pr_changed: bool,
     pub checks_changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<MergedPrPayload>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MergedPrPayload {
+    pub project: String,
+    pub number: u64,
+    pub url: String,
+    pub merged_at: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

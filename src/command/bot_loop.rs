@@ -12,7 +12,7 @@ use crate::bot_agents::{Lookup, Observed};
 use crate::bot_news::{Carried, Fact, Facts, Sending, View, Wake, What};
 use crate::bot_start::{BotOwner, Kind, has_tmux_server};
 use crate::bot_store::{Bot, BotStore};
-use crate::bot_trigger::{Found, Trigger, ended_runs, stopped_agents};
+use crate::bot_trigger::{Found, Trigger, ended_runs, merged_prs, stopped_agents};
 use crate::cmd::Cmd;
 use crate::command::bots::{BotWork, WorkByBot};
 use crate::command::chat::{self, BOT_SESSION, Running};
@@ -24,6 +24,7 @@ use crate::costs::ledger::{RunLedger, RunRecord, canonical_ledger_path};
 use crate::dialog;
 use crate::events::{EventLog, Topic};
 use crate::git;
+use crate::merged_prs::{Merge, MergeStore};
 use crate::multiplexer::{AgentPane, Multiplexer, create_backend, detect_backend};
 use crate::notifications::foreman::{local_offset, notify_watchdog};
 use crate::remote::cache;
@@ -66,6 +67,7 @@ struct Deps<'a> {
     local_day: &'a dyn Fn(u64) -> String,
     runs: &'a dyn Fn() -> Result<Rc<Vec<RunRecord>>>,
     agents: &'a dyn Fn() -> Result<Option<Observed>>,
+    merges: &'a dyn Fn() -> Result<Vec<Merge>>,
 }
 
 type LedgerStamp = Option<(u64, SystemTime)>;
@@ -157,6 +159,7 @@ pub fn run(id: &str) -> Result<()> {
     let state = StateStore::new()?;
     let home = bot_chat::home_dir()?;
     let runs = RunsReader::new(RunLedger::open_default()?);
+    let merges = MergeStore::new(bots.state_dir());
     let deps = Deps {
         now: &cache::now,
         folder_mark: &folder_mark,
@@ -168,6 +171,7 @@ pub fn run(id: &str) -> Result<()> {
         local_day: &local_day,
         runs: &|| runs.read(cache::now()),
         agents: &|| observed(mux.as_ref(), &state),
+        merges: &|| merges.load(),
     };
     let mut events = EventWaiter::new(Some(mux.instance_id()), SUBSCRIBED_TOPICS);
     let mut bot_loop = BotLoop::new(mux.as_ref(), &bots, &state, &home, id, deps)?;
@@ -373,10 +377,16 @@ impl<'a> BotLoop<'a> {
     }
 
     fn take_events(&mut self, bot: &Bot) -> Result<()> {
-        let runs = if bot.triggers.iter().any(Trigger::reads_runs) {
+        let reads_merges = bot.triggers.iter().any(Trigger::reads_merges);
+        let runs = if reads_merges || bot.triggers.iter().any(Trigger::reads_runs) {
             (self.deps.runs)()?
         } else {
             Rc::default()
+        };
+        let merges = if reads_merges {
+            (self.deps.merges)()?
+        } else {
+            Vec::new()
         };
         let now = (self.deps.now)();
         let chat_dir = canonical_ledger_path(self.home);
@@ -386,6 +396,8 @@ impl<'a> BotLoop<'a> {
                 ended_runs(trigger, bot, &chat_dir, &runs, from, now)
             } else if trigger.reads_agents() {
                 stopped_agents(trigger, bot, &chat_dir, watch.stops(), from, now)
+            } else if trigger.reads_merges() {
+                merged_prs(trigger, bot, &runs, &merges, from, now)
             } else {
                 Found::nothing(from)
             }

@@ -10,6 +10,7 @@ use crate::bot_agents::{Reason, Stop};
 use crate::bot_start::BotOwner;
 use crate::bot_store::Bot;
 use crate::costs::ledger::{RunLedger, RunRecord};
+use crate::merged_prs::Merge;
 
 // lint-allow(hardcoded-limit): how late a source may write a record that still counts
 const LATE_RECORD_SECS: u64 = 24 * 60 * 60;
@@ -69,9 +70,9 @@ impl Trigger {
 
     pub fn threshold(&self) -> Option<u64> {
         match self.on {
-            SavedEvent::Known(On::RunEnded { every } | On::AgentStopped { every }) => {
-                Some(u64::from(every.get()))
-            }
+            SavedEvent::Known(
+                On::RunEnded { every } | On::AgentStopped { every } | On::PrMerged { every },
+            ) => Some(u64::from(every.get())),
             SavedEvent::Unknown(_) => None,
         }
     }
@@ -84,14 +85,21 @@ impl Trigger {
         !self.paused && matches!(self.on, SavedEvent::Known(On::AgentStopped { .. }))
     }
 
-    fn watches(&self, bot: &Bot, repo: Option<&Path>) -> bool {
-        let among =
-            |repos: &[PathBuf]| repo.is_some_and(|repo| repos.iter().any(|own| own == repo));
+    pub fn reads_merges(&self) -> bool {
+        !self.paused && matches!(self.on, SavedEvent::Known(On::PrMerged { .. }))
+    }
+
+    pub fn repos<'a>(&'a self, bot: &'a Bot) -> Option<&'a [PathBuf]> {
         match &self.projects {
-            Projects::Bot => among(&bot.repos),
-            Projects::Named(repos) => among(repos),
-            Projects::All => true,
+            Projects::Bot => Some(&bot.repos),
+            Projects::Named(repos) => Some(repos),
+            Projects::All => None,
         }
+    }
+
+    fn watches(&self, bot: &Bot, repo: Option<&Path>) -> bool {
+        self.repos(bot)
+            .is_none_or(|repos| repo.is_some_and(|repo| repos.iter().any(|own| own == repo)))
     }
 }
 
@@ -127,6 +135,7 @@ impl SavedEvent {
         match self {
             Self::Known(On::RunEnded { .. }) => "run-ended",
             Self::Known(On::AgentStopped { .. }) => "agent-stopped",
+            Self::Known(On::PrMerged { .. }) => "pr-merged",
             Self::Unknown(value) => value["event"].as_str().unwrap_or("unknown"),
         }
     }
@@ -137,6 +146,7 @@ impl SavedEvent {
 pub enum On {
     RunEnded { every: NonZeroU32 },
     AgentStopped { every: NonZeroU32 },
+    PrMerged { every: NonZeroU32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +167,8 @@ pub struct TriggerEvent {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<Stopped>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +282,54 @@ fn stop_event(stop: &Stop) -> TriggerEvent {
             dir: stop.dir.clone(),
             mark: String::new(),
         }),
+        link: None,
+    }
+}
+
+pub fn merged_prs(
+    trigger: &Trigger,
+    bot: &Bot,
+    runs: &[RunRecord],
+    merges: &[Merge],
+    from: &Position,
+    now: u64,
+) -> Found {
+    let mut events: Vec<TriggerEvent> = merges
+        .iter()
+        .filter(|merge| merge.merged_at > trigger.since && from.is_new(&merge.url, merge.seen_at))
+        .filter(|merge| trigger.watches(bot, Some(&merge.project)))
+        .filter(|merge| !is_unasked_work_of(bot, owner_of(merge, runs)))
+        .map(merge_event)
+        .collect();
+    events.sort_by(|a, b| (a.at, &a.key).cmp(&(b.at, &b.key)));
+    events.dedup_by(|a, b| a.key == b.key);
+    let recorded = merges
+        .iter()
+        .map(|merge| (merge.url.as_str(), merge.seen_at));
+    Found {
+        events,
+        next: from.past(recorded, now),
+    }
+}
+
+fn owner_of<'r>(merge: &Merge, runs: &'r [RunRecord]) -> Option<&'r BotOwner> {
+    let run = runs.iter().rev().find(|run| {
+        run.repo.as_ref() == Some(&merge.project)
+            && run.branch == merge.branch
+            && run.started_at <= merge.merged_at
+    })?;
+    run.bot.as_ref()
+}
+
+fn merge_event(merge: &Merge) -> TriggerEvent {
+    TriggerEvent {
+        key: merge.url.clone(),
+        at: merge.seen_at,
+        project: Some(merge.project.clone()),
+        name: merge.branch.clone(),
+        id: merge.number.to_string(),
+        stopped: None,
+        link: Some(merge.url.clone()),
     }
 }
 
@@ -300,6 +360,7 @@ fn run_event(run: &RunRecord, at: u64) -> TriggerEvent {
         name: run.handle.clone().unwrap_or_else(folder),
         id: run.id.clone(),
         stopped: None,
+        link: None,
     }
 }
 

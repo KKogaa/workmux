@@ -2,6 +2,7 @@ use serde_json::json;
 
 use super::*;
 use crate::bot_store::{DEFAULT_LIMIT, DEFAULT_TRIGGER_WAKES_PER_DAY};
+use crate::merged_prs::tests::{merge, merge_trigger};
 
 pub(crate) const OWN_REPO: &str = "/repos/app";
 pub(crate) const SINCE: u64 = 1_000;
@@ -280,4 +281,68 @@ fn a_run_without_a_handle_is_named_after_its_folder() {
     let start = Position::starting(&trigger);
     let found = look(&trigger, &bot(Vec::new()), &[unnamed], &start, SINCE);
     assert_eq!(found.events[0].name, "a");
+}
+
+fn merged_numbers(
+    trigger: &Trigger,
+    runs: &[RunRecord],
+    merges: &[Merge],
+    from: &Position,
+) -> (Vec<String>, Position) {
+    let found = merged_prs(trigger, &bot(Vec::new()), runs, merges, from, SINCE + 100);
+    (ids(&found), found.next)
+}
+
+#[test]
+fn a_merge_is_taken_once_and_only_when_it_came_after_the_trigger() {
+    let trigger = merge_trigger("t1", json!("bot"));
+    let seen_late = Merge {
+        seen_at: SINCE + 90,
+        ..merge(1, SINCE)
+    };
+    let elsewhere = Merge {
+        project: PathBuf::from("/repos/web"),
+        ..merge(3, SINCE + 5)
+    };
+    let merges = [seen_late, merge(2, SINCE + 5), elsewhere];
+
+    let (first, next) = merged_numbers(&trigger, &[], &merges, &Position::starting(&trigger));
+    let (second, _) = merged_numbers(&trigger, &[], &merges, &next);
+
+    assert_eq!(first, ["2"]);
+    assert!(second.is_empty());
+    assert!(trigger.reads_merges() && !trigger.reads_runs() && !trigger.reads_agents());
+}
+
+#[test]
+fn a_merge_seen_in_two_clones_of_a_repository_counts_once() {
+    let trigger = merge_trigger("t1", json!("all"));
+    let clone = Merge {
+        project: PathBuf::from("/clones/app"),
+        ..merge(2, SINCE + 5)
+    };
+    let merges = [merge(2, SINCE + 5), clone];
+
+    let (found, _) = merged_numbers(&trigger, &[], &merges, &Position::starting(&trigger));
+
+    assert_eq!(found, ["2"]);
+}
+
+#[test]
+fn a_merge_of_the_bots_own_unasked_work_does_not_count() {
+    let trigger = merge_trigger("t1", json!("all"));
+    let work = |number: u64, bot_id: &str, from_person: bool| RunRecord {
+        branch: format!("feat/{number}"),
+        ..owned("r", bot_id, Some(from_person))
+    };
+    let runs = [
+        work(1, "b1", false),
+        work(2, "b1", true),
+        work(3, "other", false),
+    ];
+    let merges = [1, 2, 3, 4].map(|number| merge(number, SINCE + number));
+
+    let (found, _) = merged_numbers(&trigger, &runs, &merges, &Position::starting(&trigger));
+
+    assert_eq!(found, ["2", "3", "4"]);
 }

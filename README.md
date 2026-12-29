@@ -2341,6 +2341,7 @@ what happened and what you asked it to do.
 ```bash
 workmux bot trigger add coach --on run-ended --every 20 --all --do "Review these runs"
 workmux bot trigger add coach --on agent-stopped --all --do "Find out what stopped it"
+workmux bot trigger add coach --on pr-merged --all --do "Check what this merge needs next"
 workmux bot trigger list                                   # Or list one bot; --json for scripts
 workmux bot trigger pause coach <trigger-id>               # Also resume and remove
 workmux bot edit coach --trigger-wakes-per-day 10          # For all its triggers together; 5 by default
@@ -2348,7 +2349,7 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--on EVENT` | `run-ended`: an agent's run ended, as in the run history of `workmux costs`. `agent-stopped`: an agent stopped at a usage limit or exited unexpectedly (tmux only) | required |
+| `--on EVENT` | `run-ended`: an agent's run ended, as in the run history of `workmux costs`. `agent-stopped`: an agent stopped at a usage limit or exited unexpectedly (tmux only). `pr-merged`: a pull request merged on GitHub | required |
 | `--every N` | Wake after this many | 1 |
 | `--min-gap TIME` | Shortest time between two wakes of this trigger: `0`, `30m`, `1h`, `7d` | `1h` |
 | `--project PATH` | Watch this repository (repeatable) | the bot's own repositories |
@@ -2367,6 +2368,13 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
   closes with it is only seen while the tmux event hooks are installed (the sidebar or
   `workmux events start`). A remote agent is only reported for a usage limit. An agent that
   stops again and again with nothing changed in its folder pauses the bot, which says why.
+- **Pull request merged:** the bot gets the project, the number and the link, never the title
+  or text. Closed or updated pull requests don't count, and it doesn't matter whether the
+  worktree still exists. workmux reads the last 50 merged pull requests that changed in each
+  watched project, so one that merged while GitHub couldn't be reached is still reported,
+  once. This needs the `gh` CLI signed in and the background daemon (the sidebar or
+  `workmux events start`), and takes about a minute at most while GitHub answers. `--all`
+  covers the projects with an agent run in the last 30 days.
 - **Watching isn't starting:** a trigger on another project doesn't let the bot start work
   there. Only its own repositories do.
 - **Too soon or too often:** what happens inside the gap or over the daily cap is kept and

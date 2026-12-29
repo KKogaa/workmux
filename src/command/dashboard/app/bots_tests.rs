@@ -836,6 +836,7 @@ fn github_status_event_updates_bot_pr_metadata() {
         crate::github::BranchQueryOutcome {
             requested: std::collections::HashSet::new(),
             answered: std::collections::HashMap::new(),
+            merged: None,
         },
     ));
     assert!(!app.bots.prs.contains_key("%1"));
