@@ -150,7 +150,6 @@ pub fn running(mux: &dyn Multiplexer, state: &StateStore, id: &str) -> Result<Op
         .transpose()
 }
 
-/// The bot whose chat is in this pane, with the running chat.
 pub fn running_in_pane(
     mux: &dyn Multiplexer,
     state: &StateStore,

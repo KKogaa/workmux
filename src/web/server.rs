@@ -477,8 +477,6 @@ fn chat_started(result: anyhow::Result<ChatStarted>) -> Reply {
     }
 }
 
-/// Splits `/api/bots/{id}/{action}` and matches the id against the saved bots, so a
-/// requested id never reaches a path before it is known.
 fn bot_route<'a>(app: &App, path: &'a str) -> Result<(String, &'a str), Reply> {
     let (segment, action) = path
         .strip_prefix("/api/bots/")
@@ -1225,7 +1223,7 @@ mod tests {
                     loaded,
                     nodes,
                     questions: HashMap::new(),
-                    codemaxxing: Default::default(),
+                    codemaxxing_repos: Default::default(),
                 })
             }
         }

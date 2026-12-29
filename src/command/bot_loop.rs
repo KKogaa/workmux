@@ -106,7 +106,6 @@ pub fn ensure_or_warn(mux: &dyn Multiplexer, bots: &BotStore, id: &str) {
     }
 }
 
-/// Starts the bot's updates, and returns what to tell its owner when they did not start.
 pub fn ensure_or_notice(mux: &dyn Multiplexer, bots: &BotStore, id: &str) -> Option<&'static str> {
     let error = ensure(mux, bots, id).err()?;
     tracing::warn!(bot = id, "the bot's updates did not start: {error:#}");

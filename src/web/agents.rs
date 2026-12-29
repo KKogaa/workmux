@@ -268,7 +268,6 @@ impl LiveAgents {
         (agent, running.session_id)
     }
 
-    /// The main chat or a bot's chat, when the pane holds one.
     fn chat_in_pane(
         &self,
         mux: &dyn Multiplexer,
@@ -407,12 +406,12 @@ impl AgentSource for LiveAgents {
             now_secs(),
         );
         let questions = waiting_questions(mux.as_ref(), &nodes, &agents);
-        let codemaxxing = codemaxxing_repos(mux.as_ref(), &nodes);
+        let codemaxxing_repos = codemaxxing_repos(mux.as_ref(), &nodes);
         Ok(bots::Found {
             loaded,
             nodes,
             questions,
-            codemaxxing,
+            codemaxxing_repos,
         })
     }
 

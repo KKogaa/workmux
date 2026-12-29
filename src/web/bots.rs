@@ -21,8 +21,7 @@ pub struct Found {
     pub loaded: Loaded,
     pub nodes: Vec<BotNode>,
     pub questions: HashMap<String, String>,
-    /// Chat bots' repositories where new orchestrators run codemaxxing.
-    pub codemaxxing: HashSet<PathBuf>,
+    pub codemaxxing_repos: HashSet<PathBuf>,
 }
 
 impl Default for Found {
@@ -35,7 +34,7 @@ impl Default for Found {
             },
             nodes: Vec::new(),
             questions: HashMap::new(),
-            codemaxxing: HashSet::new(),
+            codemaxxing_repos: HashSet::new(),
         }
     }
 }
@@ -224,7 +223,7 @@ fn bot_view(
         actions,
         main_action,
         foreman,
-        chat: loaded.and_then(|entry| chat_view(&entry.bot, &found.codemaxxing)),
+        chat: loaded.and_then(|entry| chat_view(&entry.bot, &found.codemaxxing_repos)),
     }
 }
 

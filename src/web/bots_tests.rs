@@ -120,7 +120,7 @@ fn build_found(
         loaded,
         nodes,
         questions,
-        codemaxxing: Default::default(),
+        codemaxxing_repos: Default::default(),
     }
 }
 
@@ -547,7 +547,9 @@ fn only_chat_bots_carry_chat_details_with_their_settings() {
         Vec::new(),
         HashMap::new(),
     );
-    found.codemaxxing.insert(PathBuf::from("/repos/harbor"));
+    found
+        .codemaxxing_repos
+        .insert(PathBuf::from("/repos/harbor"));
 
     let bots = view(&found, Vec::new(), Vec::new(), 5000, now()).bots;
 
