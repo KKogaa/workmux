@@ -282,18 +282,8 @@ pub struct Carried {
 
 impl Carried {
     pub fn line(&self) -> String {
-        let one = self.count == 1;
-        let ended = if self.items.iter().any(|item| item.stopped.is_some()) {
-            if one {
-                "agent stopped"
-            } else {
-                "agents stopped"
-            }
-        } else if one {
-            "run ended"
-        } else {
-            "runs ended"
-        };
+        let stopped = self.items.iter().any(|item| item.stopped.is_some());
+        let ended = ended_words(stopped, self.count == 1);
         format!(
             "trigger {}: {} {ended} since its last wake",
             self.id, self.count
@@ -319,6 +309,15 @@ impl Carried {
             "- {}\n{named}{rest}  The person who set this trigger asks: {instruction}\n",
             self.line()
         )
+    }
+}
+
+fn ended_words(stopped: bool, one: bool) -> &'static str {
+    match (stopped, one) {
+        (true, true) => "agent stopped",
+        (true, false) => "agents stopped",
+        (false, true) => "run ended",
+        (false, false) => "runs ended",
     }
 }
 
