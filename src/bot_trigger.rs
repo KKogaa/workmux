@@ -28,6 +28,8 @@ pub struct Trigger {
     pub instruction: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify: bool,
     pub round: u64,
     pub since: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -52,6 +54,7 @@ impl Trigger {
             min_gap_secs,
             instruction,
             paused: false,
+            notify: false,
             round: 0,
             since: start.since,
             skip: start.skip,

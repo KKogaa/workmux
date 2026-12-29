@@ -66,6 +66,17 @@ fn ntfy_for(config: &NotificationsConfig, event: DesktopEvent) -> Option<&NtfyCo
         .filter(|ntfy| ntfy.events.contains(&event.into()))
 }
 
+pub fn is_set_up(config: &NotificationsConfig) -> bool {
+    !config.desktop.is_empty() || config.ntfy.is_some()
+}
+
+pub fn notify_set_up(config: &NotificationsConfig, title: &str, message: &str) {
+    if !config.desktop.is_empty() {
+        show_notification(title, message);
+    }
+    foreman::notify_watchdog(config.ntfy.as_ref(), title, message);
+}
+
 pub fn schedule_status(config: &NotificationsConfig, transition: &StatusTransition) {
     let Some(event) = event_for(transition.previous, transition.status) else {
         return;
