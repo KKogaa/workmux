@@ -5,7 +5,7 @@ pub const DEFAULT_STALE_AFTER_SECS: u64 = 60 * 60;
 
 pub const DEFAULT_ORCHESTRATOR_PRUNE_AFTER_SECS: u64 = 60 * 60;
 
-fn parse_stale_after(value: &str) -> Result<u64, String> {
+pub(crate) fn parse_duration_secs(value: &str) -> Result<u64, String> {
     let value = value.trim();
     let digit_count = value.bytes().take_while(u8::is_ascii_digit).count();
     if digit_count == 0 {
@@ -31,7 +31,7 @@ fn parse_prune_after(value: &str) -> Result<u64, String> {
     if value.trim().eq_ignore_ascii_case("off") {
         return Ok(0);
     }
-    parse_stale_after(value)
+    parse_duration_secs(value)
 }
 
 pub(super) fn deserialize_prune_after<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
@@ -87,7 +87,7 @@ where
         where
             E: serde::de::Error,
         {
-            parse_stale_after(value).map(Some).map_err(E::custom)
+            parse_duration_secs(value).map(Some).map_err(E::custom)
         }
 
         fn visit_string<E>(self, value: String) -> Result<Self::Value, E>

@@ -343,3 +343,63 @@ fn a_pause_keeps_its_reason_until_the_bot_is_paused_or_resumed_by_hand() {
     fixture.store.set_paused(&bot.id, false).unwrap();
     assert_eq!(saved(), bot);
 }
+
+#[test]
+fn a_refused_trigger_change_leaves_the_record_as_it_was() {
+    let fixture = Fixture::new();
+    let bot = fixture.create("triage");
+    let store = &fixture.store;
+    let start = || Start {
+        since: 5,
+        skip: Vec::new(),
+    };
+    store
+        .add_trigger(&bot.id, crate::bot_trigger::tests::trigger("t1", 1))
+        .unwrap();
+    let saved = || fs::read(bot.dir.join(RECORD_FILE)).unwrap();
+    let running = saved();
+
+    [
+        (store.pause_trigger(&bot.id, "t2"), "no trigger"),
+        (store.resume_trigger(&bot.id, "t2", start()), "no trigger"),
+        (store.remove_trigger(&bot.id, "t2"), "no trigger"),
+        (store.resume_trigger(&bot.id, "t1", start()), "not paused"),
+    ]
+    .into_iter()
+    .for_each(|(result, problem)| {
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains(problem), "{error}");
+    });
+    assert_eq!(saved(), running);
+
+    store.pause_trigger(&bot.id, "t1").unwrap();
+    let paused = saved();
+    let error = store.pause_trigger(&bot.id, "t1").unwrap_err().to_string();
+    assert!(error.contains("already paused"), "{error}");
+    assert_eq!(saved(), paused);
+}
+
+#[test]
+fn the_daily_cap_is_changed_alone_and_kept_by_other_edits() {
+    let fixture = Fixture::new();
+    let bot = fixture.create("triage");
+    let edit = |changes: Changes| fixture.store.edit(&bot.id, changes).unwrap();
+
+    let capped = edit(Changes {
+        trigger_wakes_per_day: NonZeroU32::new(9),
+        ..Changes::default()
+    });
+    assert_eq!(
+        capped,
+        Bot {
+            trigger_wakes_per_day: 9,
+            ..bot.clone()
+        }
+    );
+
+    let renamed = edit(Changes {
+        name: Some("release".to_string()),
+        ..Changes::default()
+    });
+    assert_eq!(renamed.trigger_wakes_per_day, 9);
+}

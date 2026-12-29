@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -243,9 +243,7 @@ impl TriggerState {
     }
 
     fn due(&self, trigger: &Trigger, now: u64) -> bool {
-        let gap_is_over = self
-            .last_wake
-            .is_none_or(|at| now >= at.saturating_add(trigger.min_gap_secs));
+        let gap_is_over = trigger.gap_end(self.last_wake).is_none_or(|end| now >= end);
         !trigger.paused
             && self.round == trigger.round
             && trigger.threshold().is_some_and(|every| self.count >= every)
@@ -260,6 +258,11 @@ impl TriggerState {
                 .retain(|item| carried.items.iter().all(|sent| sent.key != item.key));
         }
     }
+}
+
+pub struct Counted {
+    pub runs: Option<u64>,
+    pub last_wake: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,8 +363,12 @@ impl Default for Wake {
 }
 
 impl Wake {
+    pub fn path(bot_dir: &Path) -> PathBuf {
+        bot_dir.join(WAKE_FILE)
+    }
+
     pub fn load(bot_dir: &Path) -> Result<Self> {
-        let path = bot_dir.join(WAKE_FILE);
+        let path = Self::path(bot_dir);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
@@ -466,7 +473,17 @@ impl Wake {
             .collect()
     }
 
-    fn wakes_on(&self, day: &str) -> u32 {
+    pub fn counted(&self, trigger: &Trigger) -> Counted {
+        let state = self.triggers.get(&trigger.id);
+        Counted {
+            runs: state
+                .filter(|state| state.round == trigger.round)
+                .map(|state| state.count),
+            last_wake: state.and_then(|state| state.last_wake),
+        }
+    }
+
+    pub fn wakes_on(&self, day: &str) -> u32 {
         self.trigger_day
             .as_ref()
             .filter(|counted| counted.day == day)

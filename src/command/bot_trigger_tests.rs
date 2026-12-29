@@ -1,0 +1,384 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+
+use clap::Parser;
+
+use super::*;
+use crate::bot_news::{Facts, Sending};
+use crate::bot_trigger::ended_runs;
+use crate::bot_trigger::tests::{SINCE, bot, run as ended_run, trigger};
+use crate::command::bot::tests::{store_with_bot, write_foreman};
+use crate::command::bots::{Windows, foremen};
+use crate::command::foreman_store::State;
+use crate::costs::ledger::RunRecord;
+
+const LATER: u64 = SINCE + NOT_WATCHED_AFTER_SECS;
+
+#[derive(Parser)]
+struct Cli {
+    #[command(subcommand)]
+    action: TriggerAction,
+}
+
+fn parse(args: &[&str]) -> std::result::Result<TriggerAction, clap::Error> {
+    Cli::try_parse_from(["trigger"].iter().chain(args)).map(|cli| cli.action)
+}
+
+fn add_args(extra: &[&str]) -> AddArgs {
+    let base = ["add", "triage", "--on", "run-ended", "--do", "Review them"];
+    match parse(&[&base, extra].concat()) {
+        Ok(TriggerAction::Add(args)) => args,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn write_runs(ledger: &RunLedger, runs: &[RunRecord]) {
+    let lines: String = runs
+        .iter()
+        .map(|run| format!("{}\n", serde_json::to_string(run).unwrap()))
+        .collect();
+    let path = ledger.runs_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, lines).unwrap();
+}
+
+fn see(wake: &mut Wake, bot: &Bot, count: usize) {
+    let runs: Vec<RunRecord> = (1..=count)
+        .map(|n| ended_run(&format!("r{n}"), SINCE))
+        .collect();
+    wake.take_events(bot, |trigger, from| {
+        ended_runs(trigger, bot, "/home/me".as_ref(), &runs, from, SINCE)
+    });
+}
+
+fn wake_up(wake: &mut Wake, bot: &Bot, at: u64) {
+    let day = local_day(at);
+    wake.start_sending(Sending {
+        at,
+        pane_id: "%1".to_string(),
+        facts: Facts::new(),
+        maybe_typed: false,
+        triggers: wake.due(bot, at, &day),
+    });
+    wake.delivered(&day);
+}
+
+fn view(bot: &Bot, wake: &Wake, updates: bool, now: u64) -> TriggerView {
+    views(bot, Some(wake), Some(updates), now).remove(0)
+}
+
+#[test]
+fn a_trigger_can_be_added_listed_paused_resumed_and_removed() {
+    let (temp, store, bot) = store_with_bot();
+    let ledger = RunLedger::at(temp.path().join("runs"));
+
+    let (id, trigger_id) = add(
+        &store,
+        Vec::new(),
+        &ledger,
+        &add_args(&["--every", "20"]),
+        SINCE,
+    )
+    .unwrap();
+
+    assert_eq!(id, bot.id);
+    let listed = || list(&store, Vec::new(), Some("triage"), false, SINCE).unwrap();
+    assert_eq!(
+        listed(),
+        format!(
+            "triage ({id})\nWakes today: 0 of 5\n- {trigger_id}: run-ended in its own projects, 0 of 20\n  \
+             Last wake: never, gap: 1h\n  \
+             Held: the bot's updates are off, run 'workmux bot chat triage' to start them\n  \
+             Asks: Review them\n"
+        )
+    );
+    store.pause_trigger(&id, &trigger_id).unwrap();
+    assert!(listed().contains("Held: the trigger is paused"));
+    let start = Start::now(&ledger, LATER).unwrap();
+    store.resume_trigger(&id, &trigger_id, start).unwrap();
+    assert!(!listed().contains("paused"));
+    store.remove_trigger(&id, &trigger_id).unwrap();
+    assert_eq!(listed(), "No triggers.\n");
+    assert_eq!(store.load(&id).unwrap(), bot);
+}
+
+#[test]
+fn the_json_list_has_the_same_facts_and_a_code_for_what_holds_the_trigger() {
+    let (temp, store, bot) = store_with_bot();
+    let ledger = RunLedger::at(temp.path().join("runs"));
+    let args = add_args(&["--all", "--min-gap", "0"]);
+    let (_, trigger_id) = add(&store, Vec::new(), &ledger, &args, SINCE).unwrap();
+
+    let json = list(&store, Vec::new(), None, true, SINCE).unwrap();
+
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+        serde_json::json!([{
+            "bot": "triage",
+            "bot_id": bot.id,
+            "id": trigger_id,
+            "event": "run-ended",
+            "every": 1,
+            "projects": "all",
+            "instruction": "Review them",
+            "count": 0,
+            "last_wake": null,
+            "min_gap_secs": 0,
+            "wakes_today": 0,
+            "wakes_per_day": 5,
+            "held": "updates-off",
+            "held_until": null,
+        }])
+    );
+}
+
+#[test]
+fn a_trigger_does_not_count_runs_that_were_already_over() {
+    let (temp, store, _) = store_with_bot();
+    let ledger = RunLedger::at(temp.path().join("runs"));
+    let mut orphan = ended_run("orphan", 0);
+    orphan.ended_at = None;
+    write_runs(
+        &ledger,
+        &[
+            ended_run("old", SINCE - 1),
+            ended_run("just-now", SINCE),
+            orphan,
+        ],
+    );
+
+    let (id, trigger_id) = add(&store, Vec::new(), &ledger, &add_args(&[]), SINCE).unwrap();
+
+    let added = store.load(&id).unwrap().triggers.remove(0);
+    assert_eq!(added.since, SINCE);
+    assert_eq!(added.skip, ["just-now", "orphan"]);
+
+    store.pause_trigger(&id, &trigger_id).unwrap();
+    let runs = [ended_run("old", SINCE), ended_run("in-the-pause", LATER)];
+    write_runs(&ledger, &runs);
+    let start = Start::now(&ledger, LATER).unwrap();
+    store.resume_trigger(&id, &trigger_id, start).unwrap();
+
+    let resumed = store.load(&id).unwrap().triggers.remove(0);
+    assert_eq!(resumed.round, added.round + 1);
+    assert_eq!(resumed.since, LATER);
+    assert_eq!(resumed.skip, ["in-the-pause"]);
+    assert!(!resumed.paused);
+}
+
+#[test]
+fn a_named_project_is_saved_as_its_repository() {
+    let (temp, store, bot) = store_with_bot();
+    let ledger = RunLedger::at(temp.path().join("runs"));
+    let inner = bot.repos[0].join("src");
+    fs::create_dir(&inner).unwrap();
+    let args = add_args(&["--project", inner.to_str().unwrap()]);
+
+    add(&store, Vec::new(), &ledger, &args, SINCE).unwrap();
+
+    let added = store.load(&bot.id).unwrap().triggers.remove(0);
+    assert_eq!(added.projects, Projects::Named(bot.repos));
+}
+
+#[test]
+fn a_refused_add_names_the_problem_and_saves_nothing() {
+    let (temp, store, bot) = store_with_bot();
+    let ledger = RunLedger::at(temp.path().join("runs"));
+    let plain = temp.path().join("plain");
+    let alpha = temp.path().join("alpha");
+    fs::create_dir(&plain).unwrap();
+    fs::create_dir(&alpha).unwrap();
+    write_foreman(temp.path(), &alpha, "loop-keep", State::Stopped);
+    let found = foremen(temp.path(), &Windows::fake(Some(HashMap::new()), |_| None))
+        .unwrap()
+        .bots;
+    let record = bot.dir.join("bot.json");
+    let before = fs::read(&record).unwrap();
+    let with = |change: &dyn Fn(&mut AddArgs)| {
+        let mut args = add_args(&[]);
+        change(&mut args);
+        args
+    };
+    let plain = plain.to_str().unwrap().to_string();
+
+    [
+        (
+            with(&|args| args.instruction = " \n".into()),
+            "The instruction is empty",
+        ),
+        (
+            with(&|args| args.instruction = "a\u{1b}b".into()),
+            "control character",
+        ),
+        (
+            with(&|args| args.projects = vec![plain.clone()]),
+            "plain is not a git repository",
+        ),
+        (
+            with(&|args| args.bot = "alpha".into()),
+            "Triggers are for chat bots; 'alpha' is a foreman",
+        ),
+        (with(&|args| args.bot = "nobody".into()), "nobody"),
+    ]
+    .iter()
+    .for_each(|(args, problem)| {
+        let error = add(&store, found.clone(), &ledger, args, SINCE).unwrap_err();
+        assert!(format!("{error:#}").contains(problem), "{error:#}");
+    });
+
+    assert_eq!(fs::read(&record).unwrap(), before);
+    assert!(!ledger.runs_path().exists());
+}
+
+#[test]
+fn wrong_options_are_refused_before_anything_runs() {
+    let base = ["add", "triage", "--do", "Review"];
+    [
+        (&["--on", "moon-full"][..], "run-ended"),
+        (&["--on", "run-ended", "--every", "0"], "--every"),
+        (&["--on", "run-ended", "--min-gap", "soon"], "--min-gap"),
+        (&["--on", "run-ended", "--min-gap", "3w"], "s, m, h, or d"),
+        (&["--on", "run-ended", "--all", "--project", "."], "--all"),
+        (&[], "--on"),
+    ]
+    .into_iter()
+    .for_each(|(options, problem)| {
+        let error = parse(&[&base, options].concat()).unwrap_err().to_string();
+        assert!(error.contains(problem), "{error}");
+    });
+
+    [("0", 0), ("30m", 1_800), ("24h", 86_400), ("7d", 604_800)]
+        .into_iter()
+        .for_each(|(text, secs)| assert_eq!(add_args(&["--min-gap", text]).min_gap, secs));
+    assert_eq!(add_args(&[]).min_gap, 3_600);
+    assert_eq!(add_args(&[]).every.get(), 1);
+}
+
+#[test]
+fn a_trigger_says_why_it_waits() {
+    let mut bot = bot(vec![trigger("t1", 2)]);
+    bot.triggers[0].min_gap_secs = 3_600;
+    let mut wake = Wake::default();
+    see(&mut wake, &bot, 1);
+    let counting = view(&bot, &wake, true, LATER);
+    assert_eq!((counting.count, counting.held), (Some(1), None));
+
+    see(&mut wake, &bot, 2);
+    let held = |bot: &Bot, wake: &Wake, now| view(bot, wake, true, now).held;
+    assert_eq!(held(&bot, &wake, LATER), Some(Held::ChatBusy));
+    assert_eq!(view(&bot, &wake, false, LATER).held, Some(Held::UpdatesOff));
+
+    let mut paused = bot.clone();
+    paused.paused = true;
+    assert_eq!(held(&paused, &wake, LATER), Some(Held::BotPaused));
+    paused.triggers[0].paused = true;
+    assert_eq!(held(&paused, &wake, LATER), Some(Held::TriggerPaused));
+
+    wake_up(&mut wake, &bot, SINCE);
+    assert_eq!(held(&bot, &wake, SINCE + 1), None);
+    see(&mut wake, &bot, 4);
+    let in_gap = view(&bot, &wake, true, SINCE + 3_599);
+    assert_eq!(in_gap.held, Some(Held::Gap));
+    assert_eq!(in_gap.held_until, Some(SINCE + 3_600));
+    assert_eq!(in_gap.last_wake, Some(SINCE));
+    assert!(
+        in_gap
+            .lines(&bot)
+            .contains(&format!("Held: gap until {}\n", local_time(SINCE + 3_600)))
+    );
+    assert_eq!(held(&bot, &wake, SINCE + 3_600), Some(Held::ChatBusy));
+}
+
+#[test]
+fn a_trigger_over_the_daily_cap_says_how_many_wakes_the_day_had() {
+    let mut bot = bot(vec![trigger("t1", 1)]);
+    bot.trigger_wakes_per_day = 1;
+    let mut wake = Wake::default();
+    see(&mut wake, &bot, 1);
+    wake_up(&mut wake, &bot, SINCE);
+    see(&mut wake, &bot, 2);
+
+    let over = view(&bot, &wake, true, SINCE + 1);
+
+    assert_eq!(over.held, Some(Held::DailyCap));
+    assert!(
+        over.lines(&bot)
+            .contains("Held: daily cap reached (1 of 1 today)\n")
+    );
+}
+
+#[test]
+fn updates_that_never_look_at_a_trigger_are_reported_with_what_to_do() {
+    let mut bot = bot(vec![trigger("t1", 1)]);
+    let mut wake = Wake::default();
+    assert_eq!(view(&bot, &wake, true, LATER - 1).held, None);
+
+    let unwatched = view(&bot, &wake, true, LATER);
+    assert_eq!(unwatched.held, Some(Held::NotWatched));
+    assert!(
+        unwatched
+            .lines(&bot)
+            .contains("close that window, then run 'workmux bot resume coach'.")
+    );
+    assert_eq!(view(&bot, &wake, false, LATER).held, Some(Held::UpdatesOff));
+
+    see(&mut wake, &bot, 0);
+    assert_eq!(view(&bot, &wake, true, LATER).held, None);
+    bot.triggers[0].round += 1;
+    assert_eq!(view(&bot, &wake, true, LATER).held, Some(Held::NotWatched));
+}
+
+#[test]
+fn triggers_are_listed_when_their_counts_cannot_be_read() {
+    let (temp, store, bot) = store_with_bot();
+    let ledger = RunLedger::at(temp.path().join("runs"));
+    let (_, trigger_id) = add(&store, Vec::new(), &ledger, &add_args(&[]), SINCE).unwrap();
+    let wake_file = Wake::path(&bot.dir);
+    fs::write(&wake_file, "{").unwrap();
+
+    let text = list(&store, Vec::new(), None, false, LATER).unwrap();
+    let json = list(&store, Vec::new(), None, true, LATER).unwrap();
+
+    assert!(
+        text.contains(&format!(
+            "Wakes today: ? of 5\n- {trigger_id}: run-ended in its own projects, ? of 1\n  \
+             Last wake: ?, gap: 1h\n  \
+             Held: its counts can't be read from {}\n",
+            wake_file.display()
+        )),
+        "{text}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json[0]["id"], trigger_id);
+    assert_eq!(json[0]["held"], "counts-unreadable");
+    assert!(json[0]["count"].is_null() && json[0]["wakes_today"].is_null());
+}
+
+#[test]
+fn a_trigger_on_an_event_of_a_newer_workmux_is_listed_as_unknown() {
+    let mut newer = serde_json::to_value(trigger("t1", 1)).unwrap();
+    newer["on"] = serde_json::json!({"event": "pr-merged"});
+    let bot = bot(vec![serde_json::from_value(newer).unwrap()]);
+
+    let view = view(&bot, &Wake::default(), true, LATER);
+
+    assert_eq!(view.held, Some(Held::UnknownEvent));
+    assert!(
+        view.lines(&bot)
+            .starts_with("- t1: pr-merged in all projects, 0 of ?")
+    );
+}
+
+#[test]
+fn every_project_and_line_of_an_instruction_is_shown() {
+    let mut bot = bot(vec![trigger("t1", 1)]);
+    bot.triggers[0].projects =
+        Projects::Named(vec![PathBuf::from("/repos/a"), PathBuf::from("/repos/b")]);
+    bot.triggers[0].instruction = "First\nSecond".to_string();
+
+    let lines = view(&bot, &Wake::default(), true, SINCE).lines(&bot);
+
+    assert!(lines.contains("in /repos/a, /repos/b, 0 of 1"), "{lines}");
+    assert!(lines.ends_with("  Asks: First\n  Second\n"), "{lines}");
+}

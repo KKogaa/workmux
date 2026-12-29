@@ -108,10 +108,23 @@ impl RunsReader {
     }
 }
 
-fn local_day(at: u64) -> String {
+fn local(at: u64) -> time::OffsetDateTime {
     let at = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
     let utc = time::OffsetDateTime::from(at);
-    utc.to_offset(local_offset(utc)).date().to_string()
+    utc.to_offset(local_offset(utc))
+}
+
+pub(crate) fn local_day(at: u64) -> String {
+    local(at).date().to_string()
+}
+
+pub(crate) fn local_time(at: u64) -> String {
+    let at = local(at);
+    format!("{} {:02}:{:02}", at.date(), at.hour(), at.minute())
+}
+
+pub(crate) fn window_name(id: &str) -> String {
+    format!("{WINDOW_PREFIX}{id}")
 }
 
 struct BotLoop<'a> {
@@ -242,7 +255,7 @@ fn ensure_within(
         shell_quote(&exe.to_string_lossy()),
         shell_quote(id)
     );
-    let window = format!("{WINDOW_PREFIX}{id}");
+    let window = window_name(id);
     let pane_id = chat::open_window(mux, home, BOT_SESSION, &window)
         .context("Failed to open the window for the bot's updates")?;
     mux.send_keys(&pane_id, &command)

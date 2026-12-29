@@ -285,6 +285,7 @@ fn ordinary_commands_get_no_answer_and_no_tmux_query() {
         "workmux list",
         "workmux bot show Reviews",
         "workmux bot list",
+        "workmux bot trigger list Reviews --json",
         "workmux codemaxxing status",
         "gh pr view 3",
     ]
@@ -315,6 +316,10 @@ fn a_bot_and_its_work_may_not_change_bots_or_codemaxxing() {
                 "workmux bot pause Reviews",
                 "workmux bot resume Reviews",
                 "workmux bot stop Reviews",
+                "workmux bot trigger add Reviews --on run-ended --do x",
+                "workmux bot 'trigger' pause Reviews t1",
+                "workmux bot trigger resume Reviews t1",
+                "workmux bot trigger remove Reviews t1",
                 "workmux codemaxxing on",
                 "workmux codemaxxing --global off",
                 "tmux set-option -wu @workmux_bot_owner",
