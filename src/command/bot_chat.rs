@@ -150,6 +150,19 @@ pub fn running(mux: &dyn Multiplexer, state: &StateStore, id: &str) -> Result<Op
         .transpose()
 }
 
+/// The bot whose chat is in this pane, with the running chat.
+pub fn running_in_pane(
+    mux: &dyn Multiplexer,
+    state: &StateStore,
+    pane_id: &str,
+) -> Result<Option<(String, Running)>> {
+    panes(mux)?
+        .into_iter()
+        .find(|(_, pane)| pane.pane_id == pane_id)
+        .map(|(id, pane)| Ok((id, chat::running_in(mux, state, pane)?)))
+        .transpose()
+}
+
 pub fn is_working(mux: &dyn Multiplexer, id: &str) -> Result<bool> {
     Ok(running(mux, &StateStore::new()?, id)?.is_some_and(|running| running.is_working()))
 }

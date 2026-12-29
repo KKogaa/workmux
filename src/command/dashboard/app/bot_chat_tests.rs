@@ -9,8 +9,9 @@ use super::super::bots::tests::{
 use super::*;
 use crate::bot_store::BotStore;
 use crate::command::bot_chat::ChatStatus;
+use crate::command::bot_loop::ensure_or_notice;
 use crate::command::bots::AnyBot;
-use crate::command::dashboard::app::chat::{ChatReady, start_updates};
+use crate::command::dashboard::app::chat::ChatReady;
 use crate::command::dashboard::app::types::{AppEvent, DashboardTab};
 use crate::command::dashboard::app::{BotsCommand, StartChat};
 use crate::command::dashboard::bots::{Loaded, LoadedBot, NodeId};
@@ -363,11 +364,11 @@ fn a_bot_whose_updates_cannot_start_says_so() {
     std::fs::write(bots.dir("wake").join("wake.json"), "{").unwrap();
     let mux = TestMux::default();
 
-    let notice = start_updates(&mux, &bots, "wake");
+    let notice = ensure_or_notice(&mux, &bots, "wake");
     assert_eq!(notice, Some("This bot won't hear about its work"));
 
     let _alive = Store::at(bots.dir("wake")).lock_loop().unwrap();
-    assert_eq!(start_updates(&mux, &bots, "wake"), None);
+    assert_eq!(ensure_or_notice(&mux, &bots, "wake"), None);
 }
 
 #[test]
