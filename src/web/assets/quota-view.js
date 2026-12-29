@@ -66,7 +66,7 @@ const disagreement = (harness, container) => {
   const details = document.createElement("details");
   details.dataset.harness = harness.name;
   details.open = [...container.querySelectorAll("details[open]")].some(({ dataset }) => dataset.harness === harness.name);
-  details.append(line("summary", "muted", "Differs by foreman"), ...harness.others.map(otherReading));
+  details.append(line("summary", "muted", "Differs by foreman bot"), ...harness.others.map(otherReading));
   return details;
 };
 

@@ -49,10 +49,13 @@ export const statusLabel = (agent, listAt) => {
 
 export const needsYou = ({ status, stale }) => !stale && ["waiting", "check"].includes(status);
 
-export const TABS = ["agents", "graph", "foremen", "quota", "chat"];
+export const TABS = ["agents", "graph", "bots", "quota", "chat"];
+
+const TAB_ALIASES = { foremen: "bots" };
 
 export const tabFromHash = (hash = location.hash) => {
-  const tab = hash.match(/^#tab=(.*)$/)?.[1];
+  const raw = hash.match(/^#tab=(.*)$/)?.[1];
+  const tab = TAB_ALIASES[raw] ?? raw;
   return TABS.includes(tab) ? tab : null;
 };
 
