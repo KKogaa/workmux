@@ -348,6 +348,11 @@ fn link_of(from_orchestrator: bool, kind: Kind) -> Link {
 }
 
 fn check_repo(bot: &Bot, dir: &Path) -> Result<()> {
+    let path = dir.to_string_lossy();
+    ensure!(
+        !path.contains("#(") && !path.contains("#{"),
+        "tmux would expand part of the path {path}, so nothing was started"
+    );
     let repo = bot_store::main_repo_root(dir)?;
     if bot.repos.contains(&repo) {
         return Ok(());

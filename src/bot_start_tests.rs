@@ -326,6 +326,25 @@ fn another_repository_is_refused_with_the_command_that_allows_it() {
 }
 
 #[test]
+fn a_folder_name_that_tmux_would_expand_is_refused() {
+    let starts = Starts::new();
+    ["#(id)", "#{pane_id}"].into_iter().for_each(|name| {
+        let dir = starts.repo.join(name);
+        fs::create_dir(&dir).unwrap();
+        let result = starts.begin_in(&starts.chat(), &dir, Kind::Orchestrator, 1, || true);
+        let told = refusal(result);
+        assert!(told.contains("tmux would expand"), "{told}");
+    });
+    let plain = starts.repo.join("c#");
+    fs::create_dir(&plain).unwrap();
+    assert!(
+        starts
+            .begin_in(&starts.chat(), &plain, Kind::Orchestrator, 1, || true)
+            .is_ok()
+    );
+}
+
+#[test]
 fn repository_and_pause_are_checked_before_anything_is_prepared() {
     let starts = Starts::new();
     let other = make_repo(starts.temp.path(), "other");
