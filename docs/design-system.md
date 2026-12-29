@@ -68,6 +68,7 @@ Bold marks what is active or what to press. The `DIM` modifier covers everything
 | Confirmation | A popup with the question, a blank line, consequences (`danger` for a loss, `dimmed` for the rest), a blank line and the action row |
 | Action row | ` y remove  n cancel`: key bold `text`, label `dimmed` (`render_modal_footer_row`) |
 | Picker | A popup with a `> ` cursor row in `accent` bold and an action row |
+| Form popup | 76 columns, or the whole width under 80. Labels in a column at the left, or above their field under 80 columns; the focused label is `accent` bold. `>` marks the choice, `[x]` a marked repository, `_` the cursor. An error is in `danger` under its field and the text stays. The body scrolls to the focused field; the action row, with any other error above it, always shows |
 | Footer | `key` in `dimmed` + label in `text` bold, separated by ` │ `; `? Help` fixed at the right |
 | Toggle in the footer | Label + `(on)` or `(off)`; the `on` is `success` for Web and `warning` for codemaxxing. The codemaxxing label names the switch `C` changes on the selected row: `Project codemaxxing` or `Orchestrator codemaxxing` |
 | Codemaxxing mark | `⚡` after a project name: the project switch is on. After an orchestrator name: `⚡ on` in `warning`, or `⚡ off` in `dimmed` when only its project is on; nothing when both are off. The mark is never cut by a long name |
@@ -102,6 +103,9 @@ agent, except in Chat and in a bot's chat (see [design.md](design.md)).
 On Bots, `h`/`l` fold and unfold, `H`/`L` fold and unfold all, `Enter` opens a bot or goes to a
 selected agent in Agents, `i` opens a chat bot and types to it, `Esc` returns to all bots,
 `s`/`p`/`r`/`X` start, pause, resume or stop a foreman bot, and `u` unparks a selected parked item.
+`c` opens the form for a new bot, `e` edits a bot or shows where a foreman bot's settings are, and `D`
+removes a chat bot after asking. In a form, `Tab` and `Shift+Tab` change the field, `Space` marks,
+`Ctrl+s` saves and `Esc` cancels; letters are text.
 An opened chat bot has the keys of Chat, except that `N` starts a new chat. `n` only means deny or
 cancel on Bots (leave it unbound outside popups).
 

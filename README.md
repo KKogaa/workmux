@@ -2163,7 +2163,8 @@ A bot is either a chat bot (name, job, git repositories and start rules, stored 
 `$XDG_STATE_HOME/workmux/foreman/<repo>-<hash>/`. `create`, `edit`, `remove` and
 `chat` are for chat bots, and only `chat` starts an agent. `start` and `stop`
 control foremen, and `pause` and `resume` work on both. Foremen follow the same
-logic as `workmux foreman`.
+logic as `workmux foreman`. The dashboard's Bots tab can also create (`c`), edit
+(`e`) and remove (`D`) a chat bot, and `c` can start a new foreman.
 
 ```bash
 workmux bot create triage --job "Label new issues" --repo ~/code/app --repo ~/code/lib

@@ -28,7 +28,7 @@ use super::dashboard::{footer_cmd, render_footer_input, render_pinned_footer};
 use super::popup::{centered_rect, popup_block, render_popup};
 use super::theme::ThemePalette;
 
-const WIDE_MIN_WIDTH: u16 = 80;
+pub(super) const WIDE_MIN_WIDTH: u16 = 80;
 const MIN_PANEL_HEIGHT: u16 = 11;
 const SMALL_HEIGHT: u16 = 24;
 const SMALL_MIN_PANEL: u16 = 4;
@@ -52,7 +52,7 @@ fn tone_color(tone: Tone, palette: &ThemePalette) -> Color {
     }
 }
 
-fn fit_width(text: &str, width: usize) -> String {
+pub(super) fn fit_width(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
@@ -73,7 +73,7 @@ fn fit_width(text: &str, width: usize) -> String {
     out
 }
 
-fn pad_to(text: &str, width: usize) -> String {
+pub(super) fn pad_to(text: &str, width: usize) -> String {
     let w = text.width();
     if w >= width {
         fit_width(text, width)
@@ -240,9 +240,8 @@ fn render_empty(f: &mut Frame, palette: &ThemePalette, area: Rect) {
         )),
         Line::raw(""),
         Line::from(vec![
-            Span::styled("  workmux bot create", bold),
-            Span::styled("    or    ", dim),
-            Span::styled("workmux foreman start", bold),
+            Span::styled("  c", bold),
+            Span::styled("  new bot", dim),
         ]),
         Line::raw(""),
         Line::from(vec![
@@ -261,8 +260,7 @@ fn render_empty(f: &mut Frame, palette: &ThemePalette, area: Rect) {
         ]),
         Line::from(vec![
             Span::raw("                "),
-            Span::styled("There is no chat with it. Start one with ", dim),
-            Span::styled("workmux foreman start", bold),
+            Span::styled("There is no chat with it.", dim),
         ]),
     ];
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
@@ -1615,7 +1613,12 @@ fn chat_hints(chat: &ChatTab) -> Vec<(&'static str, &'static str)> {
         ChatView::Ended { .. } => vec![("r", "Start again")],
         ChatView::Closed | ChatView::Starting | ChatView::Unavailable { .. } => Vec::new(),
     };
-    hints.extend([("Esc", "All bots"), ("q", "Quit")]);
+    hints.extend([
+        ("e", "Edit"),
+        ("D", "Remove"),
+        ("Esc", "All bots"),
+        ("q", "Quit"),
+    ]);
     hints
 }
 
@@ -1670,6 +1673,21 @@ fn bots_footer_hints(app: &App) -> Vec<(&'static str, &'static str)> {
         if offers.contains(&Offer::Stop) {
             hints.push(("X", "Stop"));
         }
+    }
+
+    if let Some(bot) = app.bots.selected_bot() {
+        let label = if bot.foreman.is_some() {
+            "Settings"
+        } else {
+            "Edit"
+        };
+        hints.push(("e", label));
+    }
+    if !is_opened {
+        hints.push(("c", "New bot"));
+    }
+    if app.bots.selected_bot().is_some() && !on_foreman {
+        hints.push(("D", "Remove"));
     }
 
     if is_opened {

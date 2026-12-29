@@ -17,6 +17,7 @@ use crate::github::{CheckState, CheckSummary, PrSummary};
 use crate::multiplexer::{AgentPane, AgentStatus};
 
 use super::App;
+use super::bot_form::{self, BotPopup, ListRepos, RunFormJob, Select};
 use super::types::AppEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +42,9 @@ pub enum BotsCommand {
     ConfirmStop,
     CancelStop,
     Unpark,
+    New,
+    Edit,
+    Remove,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +101,10 @@ pub struct BotsState {
     pub chat_phases: HashMap<String, ChatPhase>,
     pub chat_preview: Option<(String, String)>,
     pub load_bots: LoadBots,
+    pub popup: Option<BotPopup>,
+    pub run_form_job: RunFormJob,
+    pub list_repos: ListRepos,
+    pub select_when_listed: Option<Select>,
     loading: bool,
     again: bool,
     logs: Arc<Mutex<DecisionLogs>>,
@@ -126,6 +134,10 @@ impl Default for BotsState {
             chat_phases: HashMap::new(),
             chat_preview: None,
             load_bots: bots::load_bots,
+            popup: None,
+            run_form_job: bot_form::run_form_job,
+            list_repos: bot_form::list_repos,
+            select_when_listed: None,
             loading: false,
             again: false,
             logs: Arc::new(Mutex::new(DecisionLogs::default())),
@@ -548,20 +560,32 @@ pub fn build_pr_map(
     map
 }
 
-pub fn stop_agents_sentence(orchestrator_count: usize, worker_count: usize) -> Option<String> {
-    match (orchestrator_count, worker_count) {
-        (0, 0) => None,
-        (1, 0) => Some("Its orchestrator keeps running.".to_string()),
-        (o, 0) => Some(format!("Its {o} orchestrators keep running.")),
-        (0, 1) => Some("Its worker keeps running.".to_string()),
-        (0, w) => Some(format!("Its {w} workers keep running.")),
-        (1, 1) => Some("Its orchestrator and 1 worker keep running.".to_string()),
-        (1, w) => Some(format!("Its orchestrator and {w} workers keep running.")),
-        (o, 1) => Some(format!("Its {o} orchestrators and 1 worker keep running.")),
-        (o, w) => Some(format!(
-            "Its {o} orchestrators and {w} workers keep running."
-        )),
+pub(super) fn agents_phrase(orchestrators: usize, workers: usize) -> Option<String> {
+    let led = match orchestrators {
+        0 => None,
+        1 => Some("orchestrator".to_string()),
+        many => Some(format!("{many} orchestrators")),
+    };
+    let work = match workers {
+        0 => None,
+        1 if led.is_none() => Some("worker".to_string()),
+        1 => Some("1 worker".to_string()),
+        many => Some(format!("{many} workers")),
+    };
+    match (led, work) {
+        (Some(led), Some(work)) => Some(format!("{led} and {work}")),
+        (led, work) => led.or(work),
     }
+}
+
+pub fn stop_agents_sentence(orchestrator_count: usize, worker_count: usize) -> Option<String> {
+    let agents = agents_phrase(orchestrator_count, worker_count)?;
+    let keep = if orchestrator_count + worker_count == 1 {
+        "keeps"
+    } else {
+        "keep"
+    };
+    Some(format!("Its {agents} {keep} running."))
 }
 
 fn unavailable_reason(bot: &BotNode, offer: Offer) -> String {
@@ -610,7 +634,11 @@ impl App {
             self.status_message = Some((msg, Instant::now()));
         }
         self.settle_bot_chats();
-        self.read_bot_dialog();
+        if self.select_saved_bot() {
+            self.bot_selection_changed();
+        } else {
+            self.read_bot_dialog();
+        }
         if self.bots.finish_load() {
             self.request_bots();
         }
@@ -726,6 +754,9 @@ impl App {
                 self.bots.confirm_stop = None;
             }
             BotsCommand::Unpark => self.unpark_selected_bot(),
+            BotsCommand::New => self.open_new_bot(),
+            BotsCommand::Edit => self.edit_selected_bot(),
+            BotsCommand::Remove => self.ask_remove_bot(),
         }
     }
 

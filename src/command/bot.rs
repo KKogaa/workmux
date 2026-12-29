@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use clap::{ArgAction, ArgGroup, Args, Subcommand};
 
 use crate::bot_start::refuse_bots;
-use crate::bot_store::{Bot, BotStore, Changes, StartRules};
+use crate::bot_store::{Bot, BotStore, Changes, StartRules, check_job, unique_main_worktree_roots};
 use crate::command::bot_chat::{self, ChatStatus};
 use crate::command::bot_loop;
 use crate::command::bots::{
@@ -234,7 +234,35 @@ fn check_caller(mux: &dyn Multiplexer, action: &BotAction) -> Result<()> {
     Ok(())
 }
 
-fn create(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BotField {
+    Name,
+    Job,
+    Repos,
+}
+
+pub(crate) fn field_errors(
+    store: &BotStore,
+    foremen: &[ForemanBot],
+    own_id: Option<&str>,
+    changes: &Changes,
+) -> Vec<(BotField, String)> {
+    let name = changes.name.as_deref().map(|name| {
+        ensure_name_not_foreman(foremen, name).and_then(|()| store.check_name(name, own_id))
+    });
+    let job = changes.job.as_deref().map(check_job);
+    let repos = changes.repos.as_deref().map(unique_main_worktree_roots);
+    [
+        (BotField::Name, name.and_then(Result::err)),
+        (BotField::Job, job.and_then(Result::err)),
+        (BotField::Repos, repos.and_then(Result::err)),
+    ]
+    .into_iter()
+    .filter_map(|(field, error)| Some((field, format!("{:#}", error?))))
+    .collect()
+}
+
+pub(crate) fn create(
     store: &BotStore,
     foremen: &[ForemanBot],
     name: &str,
@@ -246,7 +274,12 @@ fn create(
     store.create(name, job, repos, start_rules)
 }
 
-fn edit(store: &BotStore, foremen: Vec<ForemanBot>, key: &str, changes: Changes) -> Result<Bot> {
+pub(crate) fn edit(
+    store: &BotStore,
+    foremen: Vec<ForemanBot>,
+    key: &str,
+    changes: Changes,
+) -> Result<Bot> {
     let id = match bots::pick(store, foremen.clone(), key)? {
         Pick::Chat(id) => id,
         Pick::Foreman(_) => bail!("'{key}' is a foreman; manage it with `workmux foreman`"),
@@ -293,7 +326,7 @@ fn open_chat(
     Ok(())
 }
 
-fn old_details_notice(mux: &dyn Multiplexer, bot: &Bot) -> Option<String> {
+pub(crate) fn old_details_notice(mux: &dyn Multiplexer, bot: &Bot) -> Option<String> {
     let status = bot_chat::statuses(mux, std::slice::from_ref(bot)).remove(&bot.id)?;
     matches!(&status, ChatStatus::Running { old, .. } if !old.is_empty())
         .then(|| format!("Its chat is {status}; the change applies when the chat next starts."))
@@ -675,7 +708,7 @@ fn remove(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::Ordering;
 
@@ -687,7 +720,7 @@ mod tests {
     use crate::test_support::init_repo;
     use crate::workflow::create::tests::TestMux;
 
-    fn store_with_bot() -> (tempfile::TempDir, BotStore, Bot) {
+    pub(crate) fn store_with_bot() -> (tempfile::TempDir, BotStore, Bot) {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("app");
         std::fs::create_dir(&repo).unwrap();
@@ -700,7 +733,7 @@ mod tests {
         (temp, store, bot)
     }
 
-    fn write_foreman(
+    pub(crate) fn write_foreman(
         state_dir: &std::path::Path,
         repo: &std::path::Path,
         loop_id: &str,
@@ -1228,5 +1261,54 @@ mod tests {
         .unwrap_err();
         assert!(create_err.to_string().contains("already in use"));
         assert!(store.list().unwrap().bots.is_empty());
+    }
+
+    #[test]
+    fn every_wrong_field_is_named_with_the_text_a_save_would_give() {
+        let (temp, store, bot) = store_with_bot();
+        let missing = temp.path().join("missing").to_string_lossy().into_owned();
+        let changes = Changes {
+            name: Some(" triage ".into()),
+            job: Some("  ".into()),
+            repos: Some(vec![missing.clone()]),
+            ..Changes::default()
+        };
+
+        let errors = field_errors(&store, &[], None, &changes);
+
+        let repo = bot.repos[0].to_string_lossy().into_owned();
+        let save = |name: &str, job: &str, repo: &str| {
+            let repos = [repo.to_string()];
+            let error = create(&store, &[], name, job, &repos, StartRules::default());
+            format!("{:#}", error.unwrap_err())
+        };
+        let expected = vec![
+            (BotField::Name, save(" triage ", "j", &repo)),
+            (BotField::Job, save("new", "  ", &repo)),
+            (BotField::Repos, save("new", "j", &missing)),
+        ];
+        assert_eq!(errors, expected);
+    }
+
+    #[test]
+    fn a_bot_keeps_its_own_name_but_not_the_name_of_a_foreman() {
+        let (temp, store, bot) = store_with_bot();
+        let repo = temp.path().join("alpha");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        write_foreman(temp.path(), &repo, "loop-keep", State::Stopped);
+        let foremen = bots::foremen(temp.path(), &empty_windows()).unwrap().bots;
+        let named = |name: &str| Changes {
+            name: Some(name.to_string()),
+            ..Changes::default()
+        };
+
+        let own = field_errors(&store, &foremen, Some(&bot.id), &named("triage"));
+        let taken = field_errors(&store, &foremen, Some(&bot.id), &named("alpha"));
+
+        assert!(own.is_empty());
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].0, BotField::Name);
+        assert!(taken[0].1.contains("in use by a foreman"));
     }
 }
