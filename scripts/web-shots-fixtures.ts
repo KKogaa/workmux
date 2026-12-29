@@ -264,7 +264,7 @@ const chatStatus = (chat: object | null = chatCard()) => ({ supported: true, har
 
 type Reply = { status: number; body: object } | 'never';
 
-const started = (notResumed: string | null = null): Reply => ({ status: 200, body: { pane_id: '%20', not_resumed: notResumed } });
+const started = (notice: string | null = null): Reply => ({ status: 200, body: { pane_id: '%20', notice } });
 
 const chatMessages = [
   message(0, 'user', 'text', 'What is ready to merge?'),
