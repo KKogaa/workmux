@@ -896,22 +896,24 @@ impl Cycle<'_> {
             return Ok(());
         }
         match self.held_by_cap(record) {
-            Ok(None) => match self.host.claim(&record.loop_id, &item) {
-                Ok(_claim) => self.dispatch(store, record, item, prompt, reason, spec),
-                Err(error) => {
-                    let logged = format!("refused: {error:#} ({reason})");
-                    log(store, record, Action::Idle, Some(item), &logged)
-                }
-            },
+            Ok(None) => {}
             Ok(Some((action, why))) => {
                 let logged = format!("{why}{reason}");
-                log(store, record, action, Some(item), &logged)
+                return log(store, record, action, Some(item), &logged);
             }
             Err(error) => {
                 let logged = format!("could not check the cap: {error:#}");
-                log(store, record, Action::Idle, Some(item), &logged)
+                return log(store, record, Action::Idle, Some(item), &logged);
             }
         }
+        let _claim = match self.host.claim(&record.loop_id, &item) {
+            Ok(claim) => claim,
+            Err(error) => {
+                let logged = format!("refused: {error:#} ({reason})");
+                return log(store, record, Action::Idle, Some(item), &logged);
+            }
+        };
+        self.dispatch(store, record, item, prompt, reason, spec)
     }
 
     pub(super) fn held_by_cap(&self, record: &Record) -> Result<Option<(Action, String)>> {

@@ -352,8 +352,8 @@ fn begin_with(
         });
     };
     check_allowed(store, caller, request.kind, request.dir)?;
-    let (lock, issue) = match link {
-        Link::Direct => {
+    let (lock, issue) = match (link, request.issue) {
+        (Link::Direct, _) => {
             let lock = lock_starts(&store.start_lock_file(), checks.lock_attempts)?;
             let bot_under_lock = load_bot(store, bot_id)?;
             check_direct_start(mux, &bot_under_lock, pane_id, request, checks)?;
@@ -362,14 +362,12 @@ fn begin_with(
             }
             (Some(lock), request.issue.cloned())
         }
-        Link::Orchestrator => match request.issue {
-            Some(issue) => {
-                let lock = lock_starts(&store.start_lock_file(), checks.lock_attempts)?;
-                issue_owner::check_free(mux, store, bot_id, issue, (checks.now)())?;
-                (Some(lock), Some(issue.clone()))
-            }
-            None => (None, inherited_issue(caller)),
-        },
+        (Link::Orchestrator, Some(issue)) => {
+            let lock = lock_starts(&store.start_lock_file(), checks.lock_attempts)?;
+            issue_owner::check_free(mux, store, bot_id, issue, (checks.now)())?;
+            (Some(lock), Some(issue.clone()))
+        }
+        (Link::Orchestrator, None) => (None, inherited_issue(caller)),
     };
     Ok(Grant {
         owner: Some((bot_id.to_string(), link, issue)),

@@ -2,7 +2,7 @@ use anyhow::{Context, Result, anyhow};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use crate::bot_start::BotOwner;
 use crate::cmd::Cmd;
@@ -1199,10 +1199,7 @@ impl Multiplexer for TmuxBackend {
     }
 
     fn set_window_bot_owner(&self, pane_id: &str, owner: &BotOwner) -> Result<()> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let now = crate::bot_start::unix_now();
         self.set_window_option(pane_id, "@workmux_bot_started", &now.to_string())?;
         self.set_window_option(pane_id, "@workmux_bot_owner", &owner.encode())
     }
