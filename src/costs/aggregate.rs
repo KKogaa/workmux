@@ -966,6 +966,7 @@ mod tests {
             ended_at,
             last_status: Some("done".into()),
             spawned_by: None,
+            bot: None,
             title: None,
             end_source: None,
             usage: None,

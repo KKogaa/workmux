@@ -157,6 +157,7 @@ mod tests {
             agent_kind: None,
             agent_session_id: None,
             prompt: None,
+            turn_from: None,
             remote: None,
             status_token: None,
         }

@@ -75,6 +75,7 @@ impl Fixture {
             link: Link::Direct,
             work_id: format!("w{}", pane_id.trim_start_matches('%')),
             issue: Some(issue.parse().unwrap()),
+            from_person: false,
         };
         self.mux
             .bot_owners

@@ -9,6 +9,7 @@ use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 
 use crate::agent_identity::classify_agent_kind;
+use crate::bot_news::Wake;
 use crate::bot_store::{self, Bot, BotStore};
 use crate::command::orchestrator::{is_command_on_path, is_shell_command};
 use crate::command::set_window_status::pane_of_this_process;
@@ -16,6 +17,7 @@ use crate::issue_owner;
 use crate::issue_ref::IssueRef;
 use crate::multiplexer::{BotPane, Multiplexer};
 use crate::shell::shell_quote;
+use crate::state::{self, StateStore, TurnFrom};
 
 // lint-allow(hardcoded-limit): one start holds the lock while it sets up a worktree, and a caller should hear back before its own command times out
 const LOCK_ATTEMPTS: u32 = 120;
@@ -79,9 +81,18 @@ pub struct BotOwner {
     pub work_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<IssueRef>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_person: bool,
 }
 
 impl BotOwner {
+    pub fn of_pane(pane: &BotPane) -> Option<Self> {
+        Some(Self {
+            from_person: pane.asked,
+            ..Self::decode(&pane.owner)?
+        })
+    }
+
     pub fn encode(&self) -> String {
         match &self.issue {
             Some(issue) => format!(
@@ -109,6 +120,7 @@ impl BotOwner {
             link: Link::parse(link)?,
             work_id: work_id.to_string(),
             issue,
+            from_person: false,
         })
     }
 }
@@ -157,7 +169,7 @@ pub fn owned_panes(mux: &dyn Multiplexer) -> Result<Vec<OwnedPane>> {
     mux.bot_owned_panes()?
         .into_iter()
         .map(|pane| {
-            let owner = BotOwner::decode(&pane.owner).with_context(|| {
+            let owner = BotOwner::of_pane(&pane).with_context(|| {
                 format!("The bot mark on window '{}' can't be read", pane.window)
             })?;
             Ok(OwnedPane { owner, pane })
@@ -171,7 +183,7 @@ pub fn owner_of_pane(mux: &dyn Multiplexer, pane_id: &str) -> Option<BotOwner> {
         .inspect_err(|error| tracing::warn!(%error, pane_id, "could not read the pane's bot mark"))
         .ok()?;
     let pane = panes.into_iter().find(|pane| pane.pane_id == pane_id)?;
-    BotOwner::decode(&pane.owner)
+    BotOwner::of_pane(&pane)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,7 +245,7 @@ impl Marks {
         let Some(pane) = self.work.get(pane_id) else {
             return Ok(Caller::Person);
         };
-        let owner = BotOwner::decode(&pane.owner)
+        let owner = BotOwner::of_pane(pane)
             .with_context(|| format!("The bot mark on window '{}' can't be read", pane.window))?;
         Ok(Caller::Work {
             owner,
@@ -284,8 +296,15 @@ pub struct Request<'a> {
     pub issue: Option<&'a IssueRef>,
 }
 
+struct Granted {
+    bot_id: String,
+    link: Link,
+    issue: Option<IssueRef>,
+    from_person: bool,
+}
+
 pub struct Grant {
-    owner: Option<(String, Link, Option<IssueRef>)>,
+    owner: Option<Granted>,
     _lock: Option<Flock<File>>,
 }
 
@@ -293,19 +312,20 @@ impl Grant {
     pub fn direct_bot(&self) -> Option<&str> {
         self.owner
             .as_ref()
-            .filter(|(_, link, _)| *link == Link::Direct)
-            .map(|(bot_id, ..)| bot_id.as_str())
+            .filter(|granted| granted.link == Link::Direct)
+            .map(|granted| granted.bot_id.as_str())
     }
 
     pub fn next_owner(&self) -> Result<Option<BotOwner>> {
-        let Some((bot_id, link, issue)) = &self.owner else {
+        let Some(granted) = &self.owner else {
             return Ok(None);
         };
         Ok(Some(BotOwner {
-            bot_id: bot_id.clone(),
-            link: *link,
+            bot_id: granted.bot_id.clone(),
+            link: granted.link,
             work_id: bot_store::new_id()?,
-            issue: issue.clone(),
+            issue: granted.issue.clone(),
+            from_person: granted.from_person,
         }))
     }
 }
@@ -359,6 +379,7 @@ fn begin_with(
         });
     };
     check_allowed(store, caller, request.kind, request.dir)?;
+    let from_person = is_from_person(mux, store, caller);
     let (lock, issue) = match (link, request.issue) {
         (Link::Direct, _) => {
             let lock = lock_starts(&store.start_lock_file(), checks.lock_attempts)?;
@@ -377,9 +398,40 @@ fn begin_with(
         (Link::Orchestrator, None) => (None, inherited_issue(caller)),
     };
     Ok(Grant {
-        owner: Some((bot_id.to_string(), link, issue)),
+        owner: Some(Granted {
+            bot_id: bot_id.to_string(),
+            link,
+            issue,
+            from_person,
+        }),
         _lock: lock,
     })
+}
+
+fn is_from_person(mux: &dyn Multiplexer, store: &BotStore, caller: &Caller) -> bool {
+    match caller {
+        Caller::Person => false,
+        Caller::Work { owner, .. } => owner.from_person,
+        Caller::Chat { bot_id, pane_id } => is_chat_asked(mux, store, bot_id, pane_id)
+            .inspect_err(|error| {
+                tracing::warn!(%error, bot_id, "could not tell why the bot starts work");
+            })
+            .unwrap_or(false),
+    }
+}
+
+fn is_chat_asked(
+    mux: &dyn Multiplexer,
+    store: &BotStore,
+    bot_id: &str,
+    pane_id: &str,
+) -> Result<bool> {
+    let state = StateStore::open_read_only_at(store.state_dir().to_path_buf());
+    match state::turn_in_pane(&state, mux, pane_id)? {
+        Some(TurnFrom::Person) => Ok(true),
+        Some(TurnFrom::Update) => Ok(Wake::load(&store.dir(bot_id))?.last_update_asked()),
+        None => Ok(false),
+    }
 }
 
 fn inherited_issue(caller: &Caller) -> Option<IssueRef> {

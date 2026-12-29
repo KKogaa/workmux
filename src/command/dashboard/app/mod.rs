@@ -1342,6 +1342,7 @@ mod tests {
             codemaxxing: false,
             agent_session_id: None,
             prompt: None,
+            turn_from: None,
             waiting_reason: None,
             remote: None,
             status_token: None,

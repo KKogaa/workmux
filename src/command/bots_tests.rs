@@ -460,6 +460,7 @@ fn work_runs_while_any_of_its_panes_runs_and_takes_the_state_of_its_agent() {
             link: Link::Direct,
             work_id: "w1".into(),
             issue: None,
+            from_person: false,
         },
         pane: crate::multiplexer::BotPane {
             pane_id: pane_id.into(),
@@ -467,6 +468,7 @@ fn work_runs_while_any_of_its_panes_runs_and_takes_the_state_of_its_agent() {
             dir: PathBuf::from("/repo/app"),
             orchestrator: false,
             owner: String::new(),
+            asked: false,
             command: Some(command.into()),
             marked_at: None,
         },

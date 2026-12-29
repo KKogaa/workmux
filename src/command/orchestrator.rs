@@ -1944,6 +1944,7 @@ mod tests {
             link: bot_start::Link::Direct,
             work_id: "w1".to_string(),
             issue: None,
+            from_person: false,
         };
         launch(
             mux,

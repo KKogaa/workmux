@@ -520,6 +520,7 @@ fn chat_state(mux: &TestMux, pane_id: &str, status: Option<AgentStatus>) -> Agen
         bot: None,
         agent_session_id: None,
         prompt: None,
+        turn_from: None,
         waiting_reason: None,
         status_token: None,
         remote: None,

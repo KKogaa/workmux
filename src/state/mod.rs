@@ -21,6 +21,7 @@ pub use store::StateStore;
 pub(crate) use store::{AgentStateCache, AgentStateSource, ResurrectionAgentState};
 pub use types::{
     AgentState, GlobalSettings, LastDoneCycleState, OrchestratorStateMeta, PaneKey, RuntimeState,
+    TurnFrom,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +29,13 @@ pub enum PromptUpdate {
     Keep,
     Set(String),
     Clear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnStart {
+    Person,
+    Update,
+    Brief,
 }
 
 #[derive(Debug, Clone)]
@@ -376,6 +384,80 @@ fn persist_agent_snapshot_in(
     }
 }
 
+pub(crate) fn record_turn_start(mux: &dyn Multiplexer, pane_id: &str, start: TurnStart) {
+    if let Err(error) =
+        StateStore::new().and_then(|store| record_turn_start_in(&store, mux, pane_id, start))
+    {
+        warn!(%pane_id, %error, "failed to save what started the bot's turn");
+    }
+}
+
+fn record_turn_start_in(
+    store: &StateStore,
+    mux: &dyn Multiplexer,
+    pane_id: &str,
+    start: TurnStart,
+) -> anyhow::Result<()> {
+    let is_bot_chat = mux
+        .bot_chat_panes()?
+        .values()
+        .any(|chat| chat.pane_id == pane_id);
+    if !is_bot_chat {
+        return Ok(());
+    }
+    let Some(live) = mux.get_live_pane_snapshot(pane_id)? else {
+        return Ok(());
+    };
+    store.with_agent_lock(|store| {
+        let Some(mut state) = agent_in_pane(store, mux, pane_id, &live)? else {
+            return Ok(());
+        };
+        state.turn_from = turn_after(start, &state);
+        store.upsert_agent_locked(&state)
+    })
+}
+
+fn turn_after(start: TurnStart, state: &AgentState) -> Option<TurnFrom> {
+    let is_busy = matches!(
+        state.status,
+        Some(AgentStatus::Working | AgentStatus::Waiting)
+    );
+    match start {
+        TurnStart::Brief => None,
+        TurnStart::Update => Some(TurnFrom::Update),
+        TurnStart::Person if is_busy => state.turn_from,
+        TurnStart::Person => Some(TurnFrom::Person),
+    }
+}
+
+pub(crate) fn turn_in_pane(
+    store: &StateStore,
+    mux: &dyn Multiplexer,
+    pane_id: &str,
+) -> anyhow::Result<Option<TurnFrom>> {
+    let Some(live) = mux.get_live_pane_snapshot(pane_id)? else {
+        return Ok(None);
+    };
+    let state = agent_in_pane(store, mux, pane_id, &live)?;
+    Ok(state.and_then(|state| state.turn_from))
+}
+
+fn agent_in_pane(
+    store: &StateStore,
+    mux: &dyn Multiplexer,
+    pane_id: &str,
+    live: &LivePaneSnapshot,
+) -> anyhow::Result<Option<AgentState>> {
+    let key = PaneKey {
+        backend: mux.name().to_string(),
+        instance: mux.instance_id(),
+        pane_id: pane_id.to_string(),
+    };
+    Ok(store.get_agent(&key)?.filter(|state| {
+        is_same_pane(state, live.pane.pid.unwrap_or(0), live.boot_id.as_deref())
+    }))
+}
+
 fn is_same_pane(state: &AgentState, live_pid: u32, boot_id: Option<&str>) -> bool {
     state.pane_key.backend != "tmux"
         || (state.pane_pid == live_pid
@@ -497,6 +579,7 @@ fn persist_agent_snapshot_locked(
     });
 
     let prompt = resolve_prompt(prompt, existing.as_ref());
+    let turn_from = existing.as_ref().and_then(|state| state.turn_from);
 
     let waiting_reason = match status {
         Some(_) => {
@@ -565,6 +648,7 @@ fn persist_agent_snapshot_locked(
         codemaxxing,
         agent_session_id,
         prompt,
+        turn_from,
         waiting_reason,
         remote,
         status_token,
@@ -683,6 +767,7 @@ mod tests {
     use super::*;
     use crate::multiplexer::LivePaneInfo;
     use crate::state::test_support::{default_pane_key, temp_store};
+    use crate::workflow::create::tests::TestMux;
 
     fn snapshot(pid: u32) -> LivePaneSnapshot {
         LivePaneSnapshot {
@@ -788,6 +873,97 @@ mod tests {
         store.get_agent(&default_pane_key()).unwrap().unwrap().label
     }
 
+    fn bot_chat(store: &StateStore, status: AgentStatus) -> TestMux {
+        let mux = TestMux::default();
+        mux.set_pane_bot_chat("%1", "abc123", None).unwrap();
+        let live = snapshot(7).pane;
+        mux.live_panes.lock().unwrap().insert("%1".into(), live);
+        report(store, 7, status);
+        let mut state = store.get_agent(&default_pane_key()).unwrap().unwrap();
+        state.pane_key.instance = mux.instance_id();
+        state.boot_id = Some("boot".into());
+        store.upsert_agent(&state).unwrap();
+        mux
+    }
+
+    fn turn_after_each(
+        store: &StateStore,
+        mux: &TestMux,
+        starts: &[TurnStart],
+    ) -> Vec<Option<TurnFrom>> {
+        starts
+            .iter()
+            .map(|start| {
+                record_turn_start_in(store, mux, "%1", *start).unwrap();
+                turn_in_pane(store, mux, "%1").unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_idle_chat_remembers_what_started_its_turn() {
+        let (store, _dir) = temp_store();
+        let mux = bot_chat(&store, AgentStatus::Done);
+
+        assert_eq!(turn_in_pane(&store, &mux, "%1").unwrap(), None);
+        assert_eq!(
+            turn_after_each(
+                &store,
+                &mux,
+                &[TurnStart::Person, TurnStart::Update, TurnStart::Brief]
+            ),
+            [Some(TurnFrom::Person), Some(TurnFrom::Update), None]
+        );
+    }
+
+    #[test]
+    fn a_message_during_a_turn_does_not_make_it_a_persons() {
+        [AgentStatus::Working, AgentStatus::Waiting]
+            .into_iter()
+            .for_each(|busy| {
+                let (store, _dir) = temp_store();
+                let mux = bot_chat(&store, busy);
+                assert_eq!(
+                    turn_after_each(
+                        &store,
+                        &mux,
+                        &[TurnStart::Person, TurnStart::Update, TurnStart::Person]
+                    ),
+                    [None, Some(TurnFrom::Update), Some(TurnFrom::Update)]
+                );
+            });
+    }
+
+    #[test]
+    fn only_a_bot_chat_remembers_what_started_its_turn() {
+        let (store, _dir) = temp_store();
+        let mux = bot_chat(&store, AgentStatus::Done);
+        mux.bot_chats.lock().unwrap().clear();
+
+        assert_eq!(
+            turn_after_each(&store, &mux, &[TurnStart::Person]),
+            [None]
+        );
+    }
+
+    #[test]
+    fn a_status_report_keeps_the_turn_and_a_new_registration_forgets_it() {
+        let (store, _dir) = temp_store();
+        report(&store, 7, AgentStatus::Done);
+        let mut state = store.get_agent(&default_pane_key()).unwrap().unwrap();
+        state.turn_from = Some(TurnFrom::Person);
+        store.upsert_agent(&state).unwrap();
+        let turn = || {
+            let state = store.get_agent(&default_pane_key()).unwrap().unwrap();
+            state.turn_from
+        };
+
+        report(&store, 7, AgentStatus::Working);
+        assert_eq!(turn(), Some(TurnFrom::Person));
+        report(&store, 8, AgentStatus::Working);
+        assert_eq!(turn(), None);
+    }
+
     fn start_run(store: &StateStore) -> crate::costs::RunLedger {
         let ledger = crate::costs::RunLedger::at(store.base_path().to_path_buf());
         ledger
@@ -802,6 +978,7 @@ mod tests {
                 agent_command: None,
                 overrides: Default::default(),
                 spawned_by: None,
+                bot: None,
                 started_at: 100,
             })
             .unwrap();

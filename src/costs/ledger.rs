@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::agent_display::{extract_project_name, is_injected_pane_title, strip_oc_title_prefix};
+use crate::bot_start::BotOwner;
 use crate::config::Config;
 use crate::events::{EventEnvelope, RunEndedPayload, Topic, publish_best_effort};
 use crate::git;
@@ -72,6 +73,8 @@ pub struct RunRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<OrchestratorRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotOwner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_source: Option<EndSource>,
@@ -99,6 +102,7 @@ pub struct RunStartInput {
     pub agent_command: Option<String>,
     pub overrides: RunMetaOverrides,
     pub spawned_by: Option<OrchestratorRef>,
+    pub bot: Option<BotOwner>,
     pub started_at: u64,
 }
 
@@ -115,6 +119,7 @@ impl RunStartInput {
             agent_command: None,
             overrides: meta,
             spawned_by: None,
+            bot: None,
             started_at: now_unix_secs(),
         }
     }
@@ -251,6 +256,12 @@ impl RunLedger {
                 }
             }
 
+            let bot = input.bot.or_else(|| {
+                runs.iter()
+                    .rev()
+                    .find(|run| run.worktree_path == worktree_path && run.branch == input.branch)
+                    .and_then(|run| run.bot.clone())
+            });
             let parsed = resolve_run_meta(
                 input.agent_command.as_deref(),
                 input.label.as_deref(),
@@ -275,6 +286,7 @@ impl RunLedger {
                 ended_at: None,
                 last_status: None,
                 spawned_by: input.spawned_by,
+                bot,
                 title: None,
                 end_source: None,
                 usage: None,
@@ -890,6 +902,7 @@ fn import_fleet_route_workers(path: &Path, runs: &mut Vec<RunRecord>) {
             ended_at: None,
             last_status: None,
             spawned_by: None,
+            bot: None,
             title: None,
             end_source: None,
             usage: None,
@@ -976,6 +989,7 @@ fn import_live_agents(live_agents: &[AgentState], runs: &mut Vec<RunRecord>) {
             ended_at: None,
             last_status: status,
             spawned_by: None,
+            bot: None,
             title: None,
             end_source: None,
             usage: None,
@@ -999,6 +1013,7 @@ fn fallback_dir_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bot_start::Link;
     use crate::multiplexer::AgentStatus;
     use crate::state::PaneKey;
 
@@ -1033,6 +1048,7 @@ mod tests {
             codemaxxing: false,
             agent_session_id: None,
             prompt: None,
+            turn_from: None,
             waiting_reason: None,
             remote: None,
             status_token: None,
@@ -1058,6 +1074,7 @@ mod tests {
                 agent_command: Some("claude --model sonnet --effort medium".into()),
                 overrides: RunMetaOverrides::default(),
                 spawned_by: None,
+                bot: None,
                 started_at: 1000,
             })
             .unwrap();
@@ -1087,6 +1104,7 @@ mod tests {
                 agent_command: Some("claude --model opus --effort high".into()),
                 overrides: RunMetaOverrides::default(),
                 spawned_by: None,
+                bot: None,
                 started_at: 2000,
             })
             .unwrap();
@@ -1208,6 +1226,7 @@ mod tests {
                 ..Default::default()
             },
             spawned_by: None,
+            bot: None,
             started_at: 1_700_000_000,
         };
 
@@ -1238,6 +1257,7 @@ mod tests {
                 agent_command: Some(harness.into()),
                 overrides: RunMetaOverrides::default(),
                 spawned_by: None,
+                bot: None,
                 started_at: 1000,
             })
             .unwrap();
@@ -1255,6 +1275,7 @@ mod tests {
             agent_command: None,
             overrides: RunMetaOverrides::default(),
             spawned_by,
+            bot: None,
             started_at: 1000,
         }
     }
@@ -1278,6 +1299,44 @@ mod tests {
         assert_eq!(ledger.load().unwrap()[0].spawned_by, Some(boss));
         let written = fs::read_to_string(ledger.runs_path()).unwrap();
         assert!(!written.lines().nth(1).unwrap().contains("spawned_by"));
+    }
+
+    #[test]
+    fn a_reopened_worktree_keeps_the_mark_of_its_last_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+        let worktree = dir.path().join("a");
+        let mark = |work_id: &str| BotOwner {
+            bot_id: "abc123".into(),
+            link: Link::Direct,
+            work_id: work_id.into(),
+            issue: None,
+            from_person: work_id == "w2",
+        };
+        let started = |worktree: &Path, branch: &str, bot: Option<BotOwner>| {
+            let input = RunStartInput {
+                branch: branch.into(),
+                bot,
+                ..run_input(worktree, None)
+            };
+            ledger.record_start(input).unwrap().bot
+        };
+
+        assert_eq!(
+            started(&worktree, "feat/a", Some(mark("w1"))),
+            Some(mark("w1"))
+        );
+        assert_eq!(
+            started(&worktree, "feat/a", Some(mark("w2"))),
+            Some(mark("w2"))
+        );
+        assert_eq!(started(&worktree, "feat/a", None), Some(mark("w2")));
+        assert_eq!(started(&worktree, "feat/b", None), None);
+        assert_eq!(started(&dir.path().join("b"), "feat/a", None), None);
+
+        assert_eq!(ledger.load().unwrap()[2].bot, Some(mark("w2")));
+        let written = fs::read_to_string(ledger.runs_path()).unwrap();
+        assert!(!written.lines().last().unwrap().contains("\"bot\""));
     }
 
     #[test]
@@ -1631,6 +1690,7 @@ mod tests {
                 agent_command: None,
                 overrides: RunMetaOverrides::default(),
                 spawned_by: None,
+                bot: None,
                 started_at: 1000,
             })
             .unwrap();
@@ -1658,6 +1718,7 @@ mod tests {
                 agent_command: None,
                 overrides: RunMetaOverrides::default(),
                 spawned_by: None,
+                bot: None,
                 started_at: 3000,
             })
             .unwrap();
@@ -1754,6 +1815,7 @@ mod tests {
                 agent_command: None,
                 overrides: RunMetaOverrides::default(),
                 spawned_by: None,
+                bot: None,
                 started_at: 3000,
             })
             .unwrap();

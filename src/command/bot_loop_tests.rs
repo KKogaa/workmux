@@ -85,6 +85,7 @@ impl Fixture {
             link,
             work_id: pane_id.replace('%', "a"),
             issue: None,
+            from_person: false,
         };
         self.mux.set_window_bot_owner(pane_id, &owner).unwrap();
     }
