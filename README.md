@@ -2173,7 +2173,7 @@ workmux bot create triage --job "Label new issues" --repo ~/code/app --repo ~/co
 workmux bot list                                           # --json for scripts
 workmux bot show triage                                    # By name or id; --json too
 workmux bot chat triage                                    # Start, find or resume its chat; --new replaces it
-workmux bot edit triage --name release                     # Also --job, --repo, --limit and --ask-first
+workmux bot edit triage --name release                     # Also --job, --repo, --limit, --ask-first and --trigger-wakes-per-day
 workmux bot edit release --limit 3 --ask-first true        # Up to 3 running at once, each start approved by you
 workmux bot pause release                                  # It starts no new work and gets no updates; resume undoes both
 workmux bot remove release                                 # Asks first
@@ -2301,8 +2301,9 @@ The same hook makes the chat ask before it deletes something, such as `rm`,
 `git branch -D`, `workmux remove` or `tmux kill-window`.
 
 A bot and its work can't change bots or codemaxxing. `workmux bot create`, `edit`,
-`remove`, `start`, `pause`, `resume` and `stop`, `workmux codemaxxing on` and `off`, and
-the codemaxxing flags are refused. The hook also refuses to edit the
+`remove`, `start`, `pause`, `resume` and `stop`, `workmux bot trigger add`, `pause`,
+`resume` and `remove`, `workmux codemaxxing on` and `off`, and the codemaxxing flags are
+refused. The hook also refuses to edit the
 bots folder, Claude's `settings.json` and `settings.local.json`, and workmux's own
 config. Removing a bot leaves its running work open, but that work can't start more.
 
@@ -2331,6 +2332,47 @@ on, and `workmux bot chat <name>` starts them.
 
 workmux types into a chat only when it can tell that the agent is idle, which needs a local
 Claude Code or Antigravity chat with the workmux status hooks. In any other chat the news waits.
+
+#### Triggers
+
+A trigger wakes a chat bot on its own when something happens, with one message that says
+what happened and what you asked it to do.
+
+```bash
+workmux bot trigger add coach --on run-ended --every 20 --all --do "Review these runs"
+workmux bot trigger list                                   # Or list one bot; --json for scripts
+workmux bot trigger pause coach <trigger-id>               # Also resume and remove
+workmux bot edit coach --trigger-wakes-per-day 10          # For all its triggers together; 5 by default
+```
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--on run-ended` | An agent's run ended, as in the run history of `workmux costs` | required |
+| `--every N` | Wake after this many | 1 |
+| `--min-gap TIME` | Shortest time between two wakes of this trigger: `0`, `30m`, `1h`, `7d` | `1h` |
+| `--project PATH` | Watch this repository (repeatable) | the bot's own repositories |
+| `--all` | Watch every project, and runs whose repository isn't known | |
+| `--do TEXT` | What the bot should do | required |
+
+- **What counts:** runs that end after you add the trigger, whoever started them. The bot's
+  own chat never counts, and neither does work it started without a person asking in its
+  chat. That needs an agent with a prompt hook: without one, work started from the chat
+  never counts.
+- **Watching isn't starting:** a trigger on another project doesn't let the bot start work
+  there. Only its own repositories do.
+- **Too soon or too often:** runs that end inside the gap or over the daily cap are kept and
+  go in one message at the next allowed time. The day is your local day, and one message for
+  several triggers is one wake.
+- **Pausing:** a paused trigger doesn't keep what happens, and `resume` counts from that
+  moment. A paused bot keeps it until `workmux bot resume`.
+- **Waiting:** `list` and `workmux bot show` give the count, the last wake and, under
+  `Held`, why a trigger waits. "Not watched yet" means that updates started by an older
+  workmux are still running; the text says which window to close. With `--json`, both have
+  the same facts for each trigger, and `held` is `null` or one of `unknown-event`,
+  `trigger-paused`, `bot-paused`, `updates-off`, `not-watched`, `gap`, `daily-cap` and
+  `chat-busy`.
+
+There is no `trigger edit`: remove the trigger and add it again.
 
 #### Limits of these rules
 
