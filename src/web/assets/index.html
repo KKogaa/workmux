@@ -26,6 +26,19 @@
     <button id="tab-chat" type="button" role="tab" data-tab="chat" aria-controls="panel-chat" hidden>Chat</button>
   </div>
 
+  <div id="bot-bar" hidden>
+    <div id="bot-row">
+      <button id="bot-fold" type="button" aria-expanded="false" aria-controls="bot-more"><span id="bot-state"></span></button>
+      <button id="bot-pause" type="button" hidden></button>
+    </div>
+    <p id="bot-result" role="status" hidden></p>
+    <div id="bot-more" hidden>
+      <h3 class="bot-section">Settings</h3>
+      <p id="bot-settings" class="muted"></p>
+    </div>
+    <p id="bot-paused" class="reason" hidden></p>
+  </div>
+
   <main id="main">
     <section id="pair" hidden>
       <h2>Pair this device</h2>
@@ -84,6 +97,7 @@
         <div id="quota"></div>
       </div>
       <div id="panel-chat" role="tabpanel" aria-labelledby="tab-chat" hidden></div>
+      <div id="panel-bot" hidden></div>
     </section>
 
     <section id="detail" hidden>

@@ -191,16 +191,6 @@ fn start(
     }
 }
 
-pub(super) fn start_updates(
-    mux: &dyn Multiplexer,
-    bots: &BotStore,
-    bot_id: &str,
-) -> Option<&'static str> {
-    let error = bot_loop::ensure(mux, bots, bot_id).err()?;
-    tracing::warn!(bot = bot_id, "the bot's updates did not start: {error:#}");
-    Some("This bot won't hear about its work")
-}
-
 pub(super) fn start_and_wait(
     mux: &dyn Multiplexer,
     config: &Config,
@@ -213,7 +203,7 @@ pub(super) fn start_and_wait(
         ChatId::Main => None,
         ChatId::Bot(bot_id) => {
             let state_dir = crate::xdg::state_dir().map_err(|err| format!("{err:#}"))?;
-            start_updates(mux, &BotStore::new(&state_dir), bot_id)
+            bot_loop::ensure_or_notice(mux, &BotStore::new(&state_dir), bot_id)
         }
     };
 

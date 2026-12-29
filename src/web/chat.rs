@@ -9,7 +9,7 @@ use crate::config::Config;
 use crate::multiplexer::{AgentPane, Multiplexer};
 use crate::state::StateStore;
 
-pub const UNSENT: &str = "Not sent. The dashboard has unsent text in this chat. \
+pub const UNSENT: &str = "Not sent: there is unsent text in the terminal dashboard. \
                       Send or clear it there, then try again.";
 pub const UNREADABLE: &str = "Not sent. Could not read the chat's input box. \
                           Send it from the dashboard instead.";
@@ -24,7 +24,7 @@ pub struct ChatStatus {
 #[derive(Serialize, Clone)]
 pub struct ChatStarted {
     pub pane_id: String,
-    pub not_resumed: Option<&'static str>,
+    pub notice: Option<&'static str>,
 }
 
 pub fn running_agent(

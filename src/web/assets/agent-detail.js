@@ -143,6 +143,13 @@ export const questionText = (message) => {
   return blocks.join("\n\n") || "Asking a question. Open Raw to read it.";
 };
 
+export const dialogButtons = (dialog, isPermissionCard = false) => {
+  const options = dialog?.options ?? [];
+  const isPermission = options.length > 0 && options.every(({ label }) => /^(Yes|No)\b/.test(label));
+  if (isPermissionCard && isPermission) return [{ key: "yes", label: "Allow once" }, { key: "no", label: "Deny" }];
+  return options.map(({ key, label }) => ({ key, label: `${key}. ${label}` }));
+};
+
 export const agentFacts = (agent) => [
   ["Role", agent.role],
   ["Item", agent.item],
@@ -287,19 +294,19 @@ export const createAgentDetail = (onRawChange) => {
   };
 
   const choiceButton = ({ key, label }) => {
-    const button = line("button", "", `${key}. ${label}`);
+    const button = line("button", "", label);
     button.type = "button";
     button.dataset.choice = key;
     return button;
   };
 
-  const renderDialog = (dialog) => {
+  const renderDialog = (dialog, isPermissionCard = false) => {
     if (dialog && dialog.id === view.dialog?.id) return;
     view.dialog = dialog;
     $("dialog").hidden = !dialog;
     $("question").textContent = dialog?.question ?? "";
     renderDetail(dialog?.detail ?? [], false);
-    $("choices").replaceChildren(...(dialog?.options ?? []).map(choiceButton));
+    $("choices").replaceChildren(...dialogButtons(dialog, isPermissionCard).map(choiceButton));
   };
 
   const startChat = (pane) => {
@@ -379,7 +386,7 @@ export const createAgentDetail = (onRawChange) => {
       showKeys();
       renderDialog(null);
     },
-    render({ pane, agent, detail, conversation, meta = detail.status, facts = true }) {
+    render({ pane, agent, detail, conversation, meta = detail.status, facts = true, isPermissionCard = false }) {
       const isChat = conversation?.source === "transcript";
       $("meta").textContent = meta;
       $("reason").hidden = !detail.waiting_reason || Boolean(detail.dialog);
@@ -387,7 +394,7 @@ export const createAgentDetail = (onRawChange) => {
       $("note").hidden = !wantsChat(agent) || isChat;
       if (isChat) renderChat(pane, conversation, detail);
       else renderOutput(detail.output);
-      renderDialog(detail.dialog);
+      renderDialog(detail.dialog, isPermissionCard);
       renderFacts(facts ? agent : null);
       view.asking = shouldShowYesNo(detail, isChat ? view.chat.lastKind : null);
       view.chat.list?.classList.toggle("unread-question", view.asking && !detail.dialog);

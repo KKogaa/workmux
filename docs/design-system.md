@@ -187,6 +187,8 @@ hue is decoration: the project's name is always written on the card, and a hue n
 | Main action | Full-width button at the top of the tab ("New orchestrator", "Start foreman bot") |
 | Bot card | `--card`, 4px left border (`--error` for `loop died`, `--waiting` for other bots needing you, else state tone), name, `kind bot · state`, note, optional top-right **Start** or **Resume** |
 | Agents row | `<details>` at least 44px high with status counts (`waiting`, `working`, `done`, `check`, `idle`, `ended`, `can't tell`, `parked`) and agent names cut at one line; closed at first, open state kept across refreshes |
+| Bot bar | Under the header on a bot's page: a fold button with the state word in its tone, then **Pause** or **Resume**. Unfolded, up to 44% of the screen: **Raw**, **New chat** and the settings in `--muted`. A paused bot adds a notice under the bar |
+| Back button with a count | On a bot's page, `←` and the number of other bots that need you in `--waiting`; the arrow alone at zero |
 | Toggle | Button with `aria-pressed`; border and text in `--working` when on |
 | Notice (`.reason`) | 1px `--waiting` border: a question, a confirmation, or why sending is off |
 | Dialog | `--bg`, 1px border, title, notice, then a row of equal buttons with Cancel first |

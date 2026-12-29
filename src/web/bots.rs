@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -8,6 +8,9 @@ use time::format_description::well_known::Rfc3339;
 use super::foreman::ForemanView;
 use super::nesting::ItemView;
 use super::pr::PrView;
+use crate::bot_store::Bot;
+use crate::command::bot_chat::ChatStatus;
+use crate::command::bots::AnyBot;
 use crate::command::dashboard::bots::{
     self, BotNode, Kind, Loaded, LoadedBot, Need, Node, NodeContent, Tone, Word,
 };
@@ -18,6 +21,7 @@ pub struct Found {
     pub loaded: Loaded,
     pub nodes: Vec<BotNode>,
     pub questions: HashMap<String, String>,
+    pub codemaxxing_repos: HashSet<PathBuf>,
 }
 
 impl Default for Found {
@@ -30,6 +34,7 @@ impl Default for Found {
             },
             nodes: Vec::new(),
             questions: HashMap::new(),
+            codemaxxing_repos: HashSet::new(),
         }
     }
 }
@@ -67,6 +72,14 @@ pub struct BotView {
     pub actions: Vec<&'static str>,
     pub main_action: Option<&'static str>,
     pub foreman: Option<ForemanView>,
+    pub chat: Option<ChatView>,
+}
+
+#[derive(Serialize)]
+pub struct ChatView {
+    pub is_paused: bool,
+    pub pause_reason: Option<String>,
+    pub settings: String,
 }
 
 #[derive(Serialize)]
@@ -148,7 +161,7 @@ pub fn view(
                 .then(|| by_id.remove(&node.id))
                 .flatten();
             let loaded = loaded_by_id.get(node.id.as_str()).copied();
-            bot_view(node, loaded, foreman, &found.questions, now)
+            bot_view(node, loaded, foreman, found, now)
         })
         .collect();
     let unreadable = bots::damaged_bots(&found.loaded.damaged)
@@ -171,7 +184,7 @@ fn bot_view(
     node: &BotNode,
     loaded: Option<&LoadedBot>,
     foreman: Option<ForemanView>,
-    questions: &HashMap<String, String>,
+    found: &Found,
     now: OffsetDateTime,
 ) -> BotView {
     let is_foreman = node.kind == Kind::Foreman;
@@ -188,10 +201,10 @@ fn bot_view(
         node.foreman.as_ref().map_or((0, 0, None), |fv| {
             (fv.orchestrator_count, fv.worker_count, fv.max_orchestrators)
         });
-    let (actions, main_action) = node
-        .foreman
-        .as_ref()
-        .map_or((Vec::new(), None), |fv| buttons_for(&fv.state));
+    let (actions, main_action) = match node.foreman.as_ref() {
+        Some(fv) => buttons_for(&fv.state),
+        None => loaded.map_or((Vec::new(), None), |entry| chat_buttons(&entry.bot)),
+    };
     BotView {
         id: node.id.clone(),
         name: node.name.clone(),
@@ -199,7 +212,7 @@ fn bot_view(
         state: state_view(&node.state),
         needs_you: node.needs_you(),
         note: web_note(node, loaded, now),
-        asks: first_asks(node, questions),
+        asks: first_asks(node, &found.questions),
         agents: is_foreman.then(|| agents_line(node)),
         items,
         max_items,
@@ -209,6 +222,55 @@ fn bot_view(
         actions,
         main_action,
         foreman,
+        chat: loaded.and_then(|entry| chat_view(&entry.bot, &found.codemaxxing_repos)),
+    }
+}
+
+fn chat_view(bot: &AnyBot, codemaxxing: &HashSet<PathBuf>) -> Option<ChatView> {
+    let AnyBot::Chat(chat) = bot else {
+        return None;
+    };
+    Some(ChatView {
+        is_paused: chat.bot.paused,
+        pause_reason: chat.bot.pause_reason.clone(),
+        settings: settings_line(&chat.bot, codemaxxing),
+    })
+}
+
+fn settings_line(bot: &Bot, codemaxxing: &HashSet<PathBuf>) -> String {
+    let repos = bot
+        .repos
+        .iter()
+        .map(|repo| {
+            let name = repo
+                .file_name()
+                .map_or_else(|| repo.to_string_lossy(), |name| name.to_string_lossy());
+            if codemaxxing.contains(repo) {
+                format!("{name} (codemaxxing on)")
+            } else {
+                name.into_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let starts = if bot.ask_first {
+        "asks before it starts work"
+    } else {
+        "starts work on its own"
+    };
+    format!(
+        "up to {} at once · {repos} · {starts}. Change them in the terminal.",
+        bot.limit
+    )
+}
+
+fn chat_buttons(bot: &AnyBot) -> (Vec<&'static str>, Option<&'static str>) {
+    match bot {
+        AnyBot::Chat(chat) if chat.bot.paused => (vec!["resume"], Some("resume")),
+        AnyBot::Chat(chat) if matches!(chat.chat, ChatStatus::Running { .. }) => {
+            (vec!["pause"], None)
+        }
+        _ => (Vec::new(), None),
     }
 }
 

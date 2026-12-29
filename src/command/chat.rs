@@ -158,7 +158,7 @@ enum ResumePlan {
     Resume(String),
 }
 
-pub(super) fn bot_window(id: &str) -> String {
+pub(crate) fn bot_window(id: &str) -> String {
     format!("{BOT_WINDOW_PREFIX}{id}")
 }
 
