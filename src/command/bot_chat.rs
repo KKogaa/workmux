@@ -128,6 +128,12 @@ pub fn stop_and(
     remove: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let _lock = lock(store, id)?;
+    if mux.name() != "tmux" && store.dir(id).join(chat::CHAT_STATE_FILE).exists() {
+        bail!(
+            "This bot's chat may still be running in tmux, but this is {}. Run the command inside tmux, or with WORKMUX_BACKEND=tmux",
+            mux.name()
+        );
+    }
     if let Some(pane) = panes(mux)?.remove(id) {
         mux.kill_pane(&pane.pane_id)
             .context("Failed to stop the bot's chat")?;

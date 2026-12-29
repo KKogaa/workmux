@@ -28,7 +28,7 @@ pub const BOT_SESSION: &str = "workmux-bots";
 const BOT_WINDOW_PREFIX: &str = "bot-";
 // lint-allow(hardcoded-limit): length of the ids that BotStore generates
 const BOT_ID_LENGTH: usize = 12;
-const CHAT_STATE_FILE: &str = "chat.json";
+pub(super) const CHAT_STATE_FILE: &str = "chat.json";
 const BRIEF_FILE: &str = "brief.md";
 // lint-allow(hardcoded-limit): how long a first message waits for the harness to come up
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -597,8 +597,10 @@ fn sync_record_session_id(state_dir: &Path, session_id: Option<&str>) -> Result<
     if record.session_id.as_deref() == Some(session_id) {
         return Ok(());
     }
-    record.session_id = Some(session_id.to_string());
-    let brief = saved_brief(state_dir)?;
+    let brief = match record.session_id.replace(session_id.to_string()) {
+        Some(_) => None,
+        None => saved_brief(state_dir)?,
+    };
     save_record(state_dir, &SavedChat { record, brief })
 }
 

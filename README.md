@@ -2216,7 +2216,8 @@ that open but fail to parse (or whose loop lock can't be probed) are excluded an
 reported on stderr. `edit` and `remove` refuse foremen and point to
 `workmux foreman`.
 
-`remove` says what it deletes, asks, and then stops the bot's chat and deletes the bot. Without a terminal to ask
+`remove` says what it deletes, asks, and then stops the bot's chat and deletes the bot.
+Once a bot has had a chat, remove it from tmux or with `WORKMUX_BACKEND=tmux`. Without a terminal to ask
 in, pass `--force`. A bot whose files can't be read is reported by `list` without
 hiding the others, and can be removed by its id (the folder name).
 

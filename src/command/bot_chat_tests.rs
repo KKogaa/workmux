@@ -353,7 +353,7 @@ fn an_edited_job_is_marked_until_the_next_start_uses_it() {
 }
 
 #[test]
-fn a_new_session_id_keeps_what_the_bot_was_told() {
+fn a_cleared_conversation_is_told_its_details_again() {
     let fixture = Fixture::new();
     let bot = fixture.bot("triage");
     let chat = fixture.ensure(&bot).unwrap();
@@ -361,11 +361,36 @@ fn a_new_session_id_keeps_what_the_bot_was_told() {
         .mux
         .set_pane_bot_chat(&chat.pane_id, &bot.id, Some("after-clear"))
         .unwrap();
+    let cleared = fixture.ensure(&bot).unwrap();
+    assert_eq!(fixture.status(&bot), ChatStatus::Unknown);
+    fixture.save_conversation(&cleared);
+    fixture.end(&cleared);
+
+    let resumed = fixture.ensure(&bot).unwrap();
+
+    assert_eq!(resumed.outcome, ChatOutcome::Resumed);
+    let command = fixture.sent().pop().unwrap();
+    assert!(command.contains("--resume after-clear"), "{command}");
+    assert!(command.contains("brief.md"), "{command}");
+    assert_eq!(fixture.status(&bot).to_string(), "running");
+}
+
+#[test]
+fn a_session_id_learned_later_keeps_what_the_bot_was_told() {
+    let mut fixture = Fixture::new();
+    fixture.config = config("other", fixture.home());
+    let bot = fixture.bot("triage");
+    let chat = fixture.ensure(&bot).unwrap();
+    assert_eq!(chat.session_id, None);
+    fixture
+        .mux
+        .set_pane_bot_chat(&chat.pane_id, &bot.id, Some("first-id"))
+        .unwrap();
 
     fixture.ensure(&bot).unwrap();
 
     let saved = String::from_utf8(record(&bot.dir)).unwrap();
-    assert!(saved.contains("after-clear"), "{saved}");
+    assert!(saved.contains("first-id"), "{saved}");
     assert_eq!(fixture.status(&bot).to_string(), "running");
 }
 
@@ -383,6 +408,27 @@ fn a_backend_other_than_tmux_is_refused_by_name() {
     );
     let status = statuses(kitty.as_ref(), std::slice::from_ref(&bot)).remove(&bot.id);
     assert_eq!(status, Some(ChatStatus::Unknown));
+}
+
+#[test]
+fn a_chat_that_cannot_be_stopped_from_here_keeps_its_bot() {
+    let fixture = Fixture::new();
+    let kitty = create_backend(BackendType::Kitty);
+    let chatted = fixture.bot("triage");
+    let unused = fixture.bot("release");
+    fixture.ensure(&chatted).unwrap();
+    let remove = |bot: &Bot| {
+        stop_and(kitty.as_ref(), &fixture.store, &bot.id, || {
+            fixture.store.remove(&bot.id)
+        })
+    };
+
+    let error = remove(&chatted).unwrap_err();
+    remove(&unused).unwrap();
+
+    assert!(error.to_string().contains("WORKMUX_BACKEND=tmux"));
+    assert!(chatted.dir.exists());
+    assert!(!unused.dir.exists());
 }
 
 #[test]
