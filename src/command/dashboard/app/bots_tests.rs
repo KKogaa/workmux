@@ -53,8 +53,12 @@ fn fake_load_empty(
 }
 
 fn test_app() -> (App, mpsc::Receiver<AppEvent>) {
+    test_app_on(std::sync::Arc::new(TestMux::default()))
+}
+
+pub fn test_app_on(mux: std::sync::Arc<TestMux>) -> (App, mpsc::Receiver<AppEvent>) {
     let (tx, rx) = mpsc::channel();
-    let mut app = App::new(std::sync::Arc::new(TestMux::default()), false, tx).unwrap();
+    let mut app = App::new(mux, false, tx).unwrap();
     for _ in 0..16 {
         if rx.try_recv().is_err() {
             break;
@@ -89,7 +93,7 @@ fn drain_job_events(app: &mut App, rx: &mpsc::Receiver<AppEvent>) {
     panic!("timed out waiting for background bot events");
 }
 
-fn render_text(app: &mut App, width: u16, height: u16) -> String {
+pub fn render_text(app: &mut App, width: u16, height: u16) -> String {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|f| ui(f, app)).unwrap();
@@ -104,7 +108,7 @@ fn render_text(app: &mut App, width: u16, height: u16) -> String {
         .join("\n")
 }
 
-fn sample_agent(
+pub fn sample_agent(
     pane_id: &str,
     name: &str,
     status: AgentStatus,
@@ -138,7 +142,7 @@ fn sample_agent(
     }
 }
 
-fn sample_foreman_loaded(
+pub fn sample_foreman_loaded(
     id: &str,
     name: &str,
     state: ForemanState,
@@ -197,7 +201,7 @@ fn sample_foreman_loaded(
     }
 }
 
-fn sample_chat_loaded(id: &str, name: &str) -> LoadedBot {
+pub fn sample_chat_loaded(id: &str, name: &str) -> LoadedBot {
     LoadedBot {
         bot: AnyBot::Chat(ChatBot {
             bot: Bot {
@@ -558,7 +562,7 @@ fn opened_dead_foreman_shows_alert_and_about_panel() {
 #[test]
 fn unbound_future_keys_stay_free_and_help_covers_bound_keys() {
     let exit = InputExitKey::default();
-    for free in ['n', 'e', 'c', 'D', 'd', 'i', 'y', 'A', 'N', 'w', 'o', '/'] {
+    for free in ['n', 'e', 'c', 'D', 'd', 'y', 'A', 'N', 'w', 'o', '/'] {
         assert_eq!(
             action_for_key(
                 Context::BotsNormal,
@@ -571,7 +575,9 @@ fn unbound_future_keys_stay_free_and_help_covers_bound_keys() {
     }
 
     let help = help_rows(Context::BotsNormal, exit);
-    for needed in ["h/l", "Enter", "Esc", "s", "p", "r", "X", "u", "Tab", "q"] {
+    for needed in [
+        "h/l", "Enter", "i", "Esc", "s", "p", "r", "X", "u", "Tab", "q",
+    ] {
         assert!(
             help.iter().any(|(keys, _)| keys.contains(needed)),
             "help missing {needed}"
@@ -817,7 +823,7 @@ fn long_failure_reason_wraps_so_its_cause_stays_visible() {
 }
 
 #[test]
-fn waiting_chat_says_where_to_answer_and_is_counted() {
+fn waiting_chat_is_counted_and_opens_with_enter() {
     let (mut app, _rx) = test_app();
     let mut chat = sample_chat_loaded("c1", "release helper");
     if let AnyBot::Chat(bot) = &mut chat.bot {
@@ -836,8 +842,8 @@ fn waiting_chat_says_where_to_answer_and_is_counted() {
 
     assert!(screen.contains("Bots 1"));
     assert!(screen.contains("needs you: its chat asks you something"));
-    assert!(screen.contains("Its chat asks you something. Answer it there:"));
-    assert!(screen.contains("workmux bot chat 'release helper'"));
+    assert!(screen.contains("Enter opens it"));
+    assert!(!screen.contains("workmux bot chat"));
 }
 
 fn normalized_text(screen: &str) -> String {

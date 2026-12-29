@@ -690,7 +690,9 @@ fn switch_label(next: DashboardTab) -> &'static str {
 
 fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
     match ctx {
-        Context::ChatNormal => {
+        Context::ChatNormal | Context::BotChatNormal => {
+            let in_a_bot = ctx == Context::BotChatNormal;
+            let chat = app.focused_chat_tab();
             let mut cmds = Vec::new();
             let mut add = |label, key_hint, action| {
                 cmds.push(PaletteCommand {
@@ -700,15 +702,19 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 })
             };
             add("Show help", "?", Action::ShowHelp);
-            if app.chat.pane_id().is_some() {
+            if chat.is_some_and(|chat| chat.pane_id().is_some()) {
                 add("Type to the chat", "i", Action::EnterInputMode);
-                add("New chat", "n", Action::NewChat);
+                let new_chat_key = if in_a_bot { "N" } else { "n" };
+                add("New chat", new_chat_key, Action::NewChat);
             }
-            if app.chat.can_retry() {
+            if chat.is_some_and(ChatTab::can_retry) {
                 add("Try the chat again", "r", Action::RetryChat);
             }
+            if in_a_bot {
+                add("Back to all bots", "Esc", Action::Bots(BotsCommand::Back));
+            }
             add(
-                switch_label(app.next_tab_from(DashboardTab::Chat)),
+                switch_label(app.next_tab_from(app.active_tab)),
                 "Tab",
                 Action::SwitchTab,
             );
@@ -952,6 +958,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 "Open / go to agent",
                 "Enter",
                 Action::Bots(BotsCommand::Open),
+            ),
+            (
+                "Type to chat bot",
+                "i",
+                Action::Bots(BotsCommand::OpenAndType),
             ),
             ("Back to all bots", "Esc", Action::Bots(BotsCommand::Back)),
             ("Fold", "h", Action::Bots(BotsCommand::Fold)),

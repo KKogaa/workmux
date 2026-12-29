@@ -2,8 +2,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::command::bot_chat::ChatStatus;
+use crate::command::bots::AnyBot;
 use crate::command::dashboard::bots::{
-    self, BotNode, DamagedBot, DecisionLogs, LoadBots, Loaded, Node, NodeContent, NodeId, PrInfo,
+    self, BotNode, ChatPhase, DamagedBot, DecisionLogs, LoadBots, Loaded, Node, NodeContent,
+    NodeId, PrInfo,
 };
 use crate::command::dashboard::foreman_panel::{
     ForemanJob, ForemanResult, ForemanTarget, Offer, offers_for,
@@ -11,7 +14,6 @@ use crate::command::dashboard::foreman_panel::{
 use crate::command::foreman_store::Store;
 use crate::dialog::{self, Dialog};
 use crate::github::{CheckState, CheckSummary, PrSummary};
-use crate::multiplexer::agent::shell_quote;
 use crate::multiplexer::{AgentPane, AgentStatus};
 
 use super::App;
@@ -30,6 +32,7 @@ pub enum BotsCommand {
     FoldAll,
     UnfoldAll,
     Open,
+    OpenAndType,
     Back,
     Start,
     Pause,
@@ -91,6 +94,8 @@ pub struct BotsState {
     pub scroll: usize,
     pub list_height: usize,
     pub dialog: Option<(String, Dialog)>,
+    pub chat_phases: HashMap<String, ChatPhase>,
+    pub chat_preview: Option<(String, String)>,
     pub load_bots: LoadBots,
     loading: bool,
     again: bool,
@@ -118,6 +123,8 @@ impl Default for BotsState {
             scroll: 0,
             list_height: 10,
             dialog: None,
+            chat_phases: HashMap::new(),
+            chat_preview: None,
             load_bots: bots::load_bots,
             loading: false,
             again: false,
@@ -131,7 +138,7 @@ impl BotsState {
         if let NodeId::Bot(bot_id) = id
             && self.opened.as_deref() == Some(bot_id.as_str())
         {
-            return true;
+            return self.opened_chat_bot().is_none();
         }
         let default = matches!(id, NodeId::Item(_, _));
         self.folds.get(id).copied().unwrap_or(default)
@@ -167,6 +174,12 @@ impl BotsState {
         {
             self.opened = None;
         }
+        bots::apply_chat_phases(
+            &mut self.nodes,
+            &self.chat_phases,
+            self.opened.as_deref(),
+            bots::now_secs(),
+        );
 
         let selectable = self.selectable_ids();
         self.selected = match self.selected.take() {
@@ -194,7 +207,9 @@ impl BotsState {
             && let Some(bot) = self.nodes.iter().find(|n| n.id == *opened_id)
         {
             rows.push(RowKind::Bot(bot.id.clone()));
-            push_children_rows(&bot.children, &self.folds, true, &mut rows);
+            if bot.chat.is_none() {
+                push_children_rows(&bot.children, &self.folds, true, &mut rows);
+            }
             if self.nodes.len() > 1 || !self.damaged.is_empty() {
                 rows.push(RowKind::MoreBots);
             }
@@ -283,6 +298,34 @@ impl BotsState {
     pub fn opened_chat_bot(&self) -> Option<String> {
         let bot = self.bot_by_id(self.opened.as_deref()?)?;
         bot.chat.is_some().then(|| bot.id.clone())
+    }
+
+    pub fn selected_chat_pane(&self) -> Option<(String, String)> {
+        let Some(NodeId::Bot(id)) = &self.selected else {
+            return None;
+        };
+        if self.opened.is_some() {
+            return None;
+        }
+        let pane_id = self.bot_by_id(id)?.chat.as_ref()?.pane_id.clone()?;
+        Some((id.clone(), pane_id))
+    }
+
+    pub fn mark_chat_running(&mut self, id: &str, pane_id: String) {
+        let loaded = self.loaded.iter_mut().flat_map(|loaded| &mut loaded.bots);
+        let chat = loaded
+            .filter_map(|loaded| match &mut loaded.bot {
+                AnyBot::Chat(chat) if chat.bot.id == id => Some(chat),
+                _ => None,
+            })
+            .next();
+        if let Some(chat) = chat {
+            chat.chat = ChatStatus::Running {
+                pane_id,
+                old: Vec::new(),
+            };
+            self.rebuild();
+        }
     }
 
     pub fn fold_parent_of(&self, id: &NodeId) -> Option<NodeId> {
@@ -566,6 +609,7 @@ impl App {
         if let Some(msg) = self.bots.apply_loaded(result) {
             self.status_message = Some((msg, Instant::now()));
         }
+        self.settle_bot_chats();
         self.read_bot_dialog();
         if self.bots.finish_load() {
             self.request_bots();
@@ -606,6 +650,11 @@ impl App {
         self.bots.dialog = dialog::read(self.mux.as_ref(), &agent).map(|d| (agent.pane_id, d));
     }
 
+    fn bot_selection_changed(&mut self) {
+        self.read_bot_dialog();
+        self.refresh_bot_preview();
+    }
+
     pub fn bots_command(&mut self, command: BotsCommand) {
         match command {
             BotsCommand::Next => self.move_bot_selection(1),
@@ -621,12 +670,12 @@ impl App {
             BotsCommand::First => {
                 let ids = self.bots.selectable_ids();
                 self.bots.selected = ids.first().cloned();
-                self.read_bot_dialog();
+                self.bot_selection_changed();
             }
             BotsCommand::Last => {
                 let ids = self.bots.selectable_ids();
                 self.bots.selected = ids.last().cloned();
-                self.read_bot_dialog();
+                self.bot_selection_changed();
             }
             BotsCommand::Fold => self.fold_selected_bot(false),
             BotsCommand::Unfold => self.fold_selected_bot(true),
@@ -638,7 +687,7 @@ impl App {
                     .as_ref()
                     .and_then(|sel| sel.bot_id().map(|id| NodeId::Bot(id.to_string())))
                     .or_else(|| self.bots.selected.take());
-                self.read_bot_dialog();
+                self.bot_selection_changed();
             }
             BotsCommand::UnfoldAll => {
                 let ids: Vec<NodeId> = self
@@ -653,11 +702,13 @@ impl App {
                 }
             }
             BotsCommand::Open => self.open_selected_bot(),
+            BotsCommand::OpenAndType => self.type_to_selected_bot(),
             BotsCommand::Back => {
                 if let Some(opened) = self.bots.opened.take() {
+                    self.leave_bot_chat(&opened);
                     self.bots.selected = Some(NodeId::Bot(opened));
                     self.bots.scroll = 0;
-                    self.read_bot_dialog();
+                    self.bot_selection_changed();
                 }
             }
             BotsCommand::Start => {
@@ -690,7 +741,7 @@ impl App {
             return;
         };
         self.bots.selected = Some(id.clone());
-        self.read_bot_dialog();
+        self.bot_selection_changed();
         if let Some(fold_end) = hit.fold_end_x
             && x <= fold_end
         {
@@ -716,7 +767,7 @@ impl App {
             .unwrap_or(0) as isize;
         let next = (current + delta).clamp(0, ids.len().saturating_sub(1) as isize) as usize;
         self.bots.selected = Some(ids[next].clone());
-        self.read_bot_dialog();
+        self.bot_selection_changed();
     }
 
     fn fold_selected_bot(&mut self, open: bool) {
@@ -740,7 +791,7 @@ impl App {
         }
         if let Some(parent) = self.bots.fold_parent_of(&selected) {
             self.bots.selected = Some(parent);
-            self.read_bot_dialog();
+            self.bot_selection_changed();
         }
     }
 
@@ -762,11 +813,7 @@ impl App {
                     self.bots.scroll = 0;
                     self.read_bot_dialog();
                 } else {
-                    let name = shell_quote(&bot.name);
-                    self.status_message = Some((
-                        format!("Open its chat with workmux bot chat {name}"),
-                        Instant::now(),
-                    ));
+                    self.open_bot_chat(id, false);
                 }
             }
             NodeId::Agent(_, pane_id) => {
@@ -805,6 +852,21 @@ impl App {
             }
             NodeId::Damaged(_) => {}
         }
+    }
+
+    fn type_to_selected_bot(&mut self) {
+        let Some(NodeId::Bot(id)) = self.bots.selected.clone() else {
+            return;
+        };
+        let Some(bot) = self.bots.bot_by_id(&id) else {
+            return;
+        };
+        if bot.chat.is_some() {
+            self.open_bot_chat(id, true);
+            return;
+        }
+        let message = format!("{} is a foreman bot, so it has no chat", bot.name);
+        self.status_message = Some((message, Instant::now()));
     }
 
     fn open_dialog_agent(&mut self) {
@@ -941,4 +1003,4 @@ impl App {
 
 #[cfg(test)]
 #[path = "bots_tests.rs"]
-mod tests;
+pub(super) mod tests;

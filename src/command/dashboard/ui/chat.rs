@@ -80,10 +80,7 @@ fn draw_chat(f: &mut Frame, tab: &mut ChatTab, look: ChatLook, area: Rect) {
 
     let text = match &tab.view {
         ChatView::Running { .. } => {
-            let screen = tab.screen.as_deref().unwrap_or_default().trim_end();
-            let text = screen
-                .into_text()
-                .unwrap_or_else(|_| Text::raw(strip_ansi_escapes(screen)));
+            let text = screen_text(tab.screen.as_deref().unwrap_or_default());
             tab.line_count = render_preview_text(f, area, block, text, &mut tab.scroll);
             return;
         }
@@ -107,13 +104,17 @@ fn draw_chat(f: &mut Frame, tab: &mut ChatTab, look: ChatLook, area: Rect) {
             ),
             "try again",
         ),
-        ChatView::Ended { reason } => no_chat_text(
+        ChatView::Ended { reason, .. } => no_chat_text(
             palette,
             "The chat ended.",
             reason,
             "Starting it again resumes the conversation.".to_string(),
             "start again",
         ),
+        ChatView::Unavailable { reason } => Text::from(vec![
+            Line::default(),
+            Line::styled(reason.clone(), Style::default().fg(palette.danger)),
+        ]),
     };
 
     f.render_widget(
@@ -122,6 +123,13 @@ fn draw_chat(f: &mut Frame, tab: &mut ChatTab, look: ChatLook, area: Rect) {
             .block(block.padding(Padding::horizontal(2))),
         area,
     );
+}
+
+pub(super) fn screen_text(screen: &str) -> Text<'static> {
+    let screen = screen.trim_end();
+    screen
+        .into_text()
+        .unwrap_or_else(|_| Text::raw(strip_ansi_escapes(screen)))
 }
 
 fn fitting_notice(notice: &str, title_width: usize, frame_width: u16) -> &str {

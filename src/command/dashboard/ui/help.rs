@@ -29,6 +29,7 @@ fn context_title(ctx: Context) -> &'static str {
         Context::UsageNormal => "Usage",
         Context::CostsNormal => "Costs",
         Context::ChatNormal => "Chat",
+        Context::BotChatNormal => "Bot chat",
         Context::DiffNormal => "Diff View",
         Context::Patch => "Patch Mode",
         Context::Comment => "Comment",

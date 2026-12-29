@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::KeyCode;
 
 use super::super::ansi::strip_ansi_escapes;
+use super::super::bots::now_secs;
 use super::App;
 use super::preview::PREVIEW_LINES;
 use super::types::{AppEvent, DashboardTab};
@@ -42,6 +43,10 @@ pub enum ChatView {
     },
     Ended {
         reason: String,
+        at: u64,
+    },
+    Unavailable {
+        reason: String,
     },
 }
 
@@ -62,7 +67,7 @@ pub struct ChatTab {
     pub frame: (u16, u16),
     pub confirm_new: bool,
     pub screen_mode: PaneScreenMode,
-    sized: Option<(String, (u16, u16))>,
+    pub(super) sized: Option<(String, (u16, u16))>,
 }
 
 impl ChatTab {
@@ -91,7 +96,7 @@ impl ChatTab {
         }
     }
 
-    fn show(&mut self, pane_id: String) {
+    pub(super) fn show(&mut self, pane_id: String) {
         self.view = ChatView::Running { pane_id };
         self.notice = None;
         self.screen = None;
@@ -99,7 +104,7 @@ impl ChatTab {
         self.screen_mode = PaneScreenMode::default();
     }
 
-    fn follow(&mut self, found: Option<String>, harness: &str) {
+    fn follow(&mut self, found: Option<String>, harness: &str, now: u64) {
         let Some(current) = self.pane_id() else {
             return;
         };
@@ -109,6 +114,7 @@ impl ChatTab {
             None => {
                 self.view = ChatView::Ended {
                     reason: format!("{harness} exited, or its window was closed."),
+                    at: now,
                 };
                 self.screen = None;
                 self.screen_mode = PaneScreenMode::default();
@@ -265,7 +271,6 @@ impl App {
         exit_key_for(self.active_tab, self.config.dashboard.input_exit_key())
     }
 
-    /// The chat that gets the keys. Only what is open decides it, never the selection.
     pub fn focused_chat(&self) -> Option<ChatId> {
         match self.active_tab {
             DashboardTab::Chat => Some(ChatId::Main),
@@ -293,7 +298,7 @@ impl App {
         }
     }
 
-    fn live_chat_pane(&self, id: &ChatId) -> anyhow::Result<Option<String>> {
+    pub(super) fn live_chat_pane(&self, id: &ChatId) -> anyhow::Result<Option<String>> {
         let pane: Option<ChatPane> = match id {
             ChatId::Main => self.mux.chat_pane()?,
             ChatId::Bot(id) => {
@@ -340,6 +345,7 @@ impl App {
             let result = start(mux.as_ref(), &config, &id, fresh, size);
             let _ = tx.send(AppEvent::ChatStarted(id, result));
         });
+        self.update_chat_phases();
     }
 
     pub(super) fn chat_started(&mut self, id: ChatId, result: Result<ChatReady, String>) {
@@ -347,6 +353,12 @@ impl App {
             return;
         };
         let take_input = tab.started(result);
+        let pane_id = tab.pane_id().map(str::to_string);
+        if let (ChatId::Bot(bot_id), Some(pane_id)) = (&id, pane_id) {
+            self.bots.mark_chat_running(bot_id, pane_id);
+            self.request_bots();
+        }
+        self.update_chat_phases();
         if self.focused_chat() == Some(id) {
             self.input_mode = take_input;
             self.refresh_chat();
@@ -376,11 +388,12 @@ impl App {
             return;
         };
         if let Ok(found) = live {
-            tab.follow(found, &harness);
+            tab.follow(found, &harness, now_secs());
         }
         tab.capture(mux.as_ref());
         if tab.pane_id().is_none() {
             self.input_mode = false;
+            self.update_chat_phases();
         }
     }
 
@@ -505,7 +518,7 @@ fn chat_scroll_command(
     }
 }
 
-fn capture_keeping_layout(mux: &dyn Multiplexer, pane_id: &str) -> Option<String> {
+pub(super) fn capture_keeping_layout(mux: &dyn Multiplexer, pane_id: &str) -> Option<String> {
     mux.capture_pane(pane_id, PREVIEW_LINES)
 }
 
@@ -633,12 +646,13 @@ mod tests {
     fn a_closed_pane_ends_the_chat() {
         let mut tab = running("%1");
 
-        tab.follow(None, "Claude");
+        tab.follow(None, "Claude", 7);
 
         assert_eq!(
             tab.view,
             ChatView::Ended {
-                reason: "Claude exited, or its window was closed.".into()
+                reason: "Claude exited, or its window was closed.".into(),
+                at: 7
             }
         );
         assert!(tab.can_retry());
@@ -649,7 +663,7 @@ mod tests {
         let mut tab = running("%1");
         tab.scroll = Some(3);
 
-        tab.follow(Some("%2".into()), "Claude");
+        tab.follow(Some("%2".into()), "Claude", 7);
 
         assert_eq!(tab.pane_id(), Some("%2"));
         assert_eq!(tab.scroll, None);
@@ -667,7 +681,7 @@ mod tests {
         tab.frame = (100, 30);
         assert_eq!(tab.take_resize(), Some(("%1".into(), (100, 30))));
 
-        tab.follow(Some("%2".into()), "Claude");
+        tab.follow(Some("%2".into()), "Claude", 7);
         assert_eq!(tab.take_resize(), Some(("%2".into(), (100, 30))));
     }
 
@@ -785,7 +799,7 @@ mod tests {
             mouse_sgr: true,
         };
 
-        tab.follow(None, "Claude");
+        tab.follow(None, "Claude", 7);
         assert_eq!(tab.screen_mode, PaneScreenMode::default());
 
         tab.screen_mode = PaneScreenMode {

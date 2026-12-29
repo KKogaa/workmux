@@ -97,12 +97,13 @@ orchestrator's tree, `Space` shows and hides the details, and `Esc` closes them,
 filter, then shows all trees again.
 
 `dashboard.input_exit_key` leaves input mode. It is `Esc` by default, so `Esc` never reaches the
-agent, except in Chat (see [design.md](design.md)).
+agent, except in Chat and in a bot's chat (see [design.md](design.md)).
 
-On Bots, `h`/`l` fold and unfold, `H`/`L` fold and unfold all, `Enter` opens a foreman bot or goes
-to a selected agent in Agents, `Esc` returns to all bots, `s`/`p`/`r`/`X` start, pause, resume or
-stop a foreman bot, and `u` unparks a selected parked item. `n` only means deny or cancel on Bots
-(leave it unbound outside popups).
+On Bots, `h`/`l` fold and unfold, `H`/`L` fold and unfold all, `Enter` opens a bot or goes to a
+selected agent in Agents, `i` opens a chat bot and types to it, `Esc` returns to all bots,
+`s`/`p`/`r`/`X` start, pause, resume or stop a foreman bot, and `u` unparks a selected parked item.
+An opened chat bot has the keys of Chat, except that `N` starts a new chat. `n` only means deny or
+cancel on Bots (leave it unbound outside popups).
 
 ### States
 
@@ -235,10 +236,10 @@ On Bots, every state pairs its shape, word and color:
 | `◆` | waiting | `accent` |
 | `●` | working, running | `info` |
 | `✓` | done | `success` |
-| `✗` | loop died, can't read it | `danger` |
+| `✗` | loop died, can't read it, not started, chat ended | `danger` |
 | `‖` | paused | `warning` |
 | `◌` | idle, sleeping | `text` |
-| `○` | stopping, stopped, not running, can't tell, ended, parked | `dimmed` |
+| `○` | stopping, stopped, starting, not running, can't tell, ended, parked | `dimmed` |
 
 ## Inconsistencies
 

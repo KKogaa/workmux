@@ -1874,7 +1874,7 @@ fn render_footer_filter<'a>(app: &'a App) -> Paragraph<'a> {
     render_footer_filter_mode(app, app.filter_text.as_str())
 }
 
-fn render_footer_input<'a>(app: &'a App) -> Paragraph<'a> {
+pub(super) fn render_footer_input<'a>(app: &'a App) -> Paragraph<'a> {
     Paragraph::new(Line::from(vec![
         Span::styled(
             "  INPUT MODE",

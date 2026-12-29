@@ -429,6 +429,13 @@ fn scroll_target(app: &mut App, target: MouseTarget, down: bool) -> bool {
                     }
                 }
                 DashboardTab::Graph => step_graph(app, down),
+                DashboardTab::Bots if app.focused_chat().is_some() => {
+                    app.scroll_preview_lines(if down {
+                        SCROLL_LINES as isize
+                    } else {
+                        -(SCROLL_LINES as isize)
+                    });
+                }
                 DashboardTab::Bots => {
                     app.bots_command(if down {
                         super::app::BotsCommand::Next
@@ -685,7 +692,7 @@ fn dashboard_footer_target(app: &App, column: u16) -> MouseTarget {
                 UnicodeWidthStr::width(app.filter_text.as_str()),
             );
         }
-        DashboardTab::Agents | DashboardTab::Chat if app.input_mode => {
+        DashboardTab::Agents | DashboardTab::Chat | DashboardTab::Bots if app.input_mode => {
             return input_footer_target(
                 app.terminal_area.x,
                 column,

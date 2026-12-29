@@ -3,6 +3,7 @@ pub(super) use agents::open_url;
 pub use agents::{PendingApprove, PendingKind, PendingOrchestrator};
 mod appearance;
 mod background;
+mod bot_chat;
 mod bots;
 mod chat;
 pub(super) mod costs;
@@ -1167,7 +1168,15 @@ impl App {
                         Context::GraphNormal
                     }
                 }
-                DashboardTab::Bots => Context::BotsNormal,
+                DashboardTab::Bots => {
+                    if self.input_mode {
+                        Context::DashboardInput
+                    } else if self.focused_chat().is_some() {
+                        Context::BotChatNormal
+                    } else {
+                        Context::BotsNormal
+                    }
+                }
                 DashboardTab::Usage => Context::UsageNormal,
                 DashboardTab::Costs => Context::CostsNormal,
                 DashboardTab::Chat => {

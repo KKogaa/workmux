@@ -42,6 +42,10 @@ impl App {
             self.read_graph_dialog();
             return;
         }
+        if self.active_tab == DashboardTab::Bots {
+            self.refresh_bot_preview();
+            return;
+        }
         self.preview = self
             .preview_pane_id
             .clone()

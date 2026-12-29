@@ -17,6 +17,7 @@ pub enum Context {
     GraphFilter,
     BotsNormal,
     ChatNormal,
+    BotChatNormal,
     DiffNormal,
     Patch,
     Comment,
@@ -35,6 +36,7 @@ pub fn action_for_key(ctx: Context, key: KeyEvent, exit_key: InputExitKey) -> Op
         Context::GraphFilter => dashboard_filter_key(key),
         Context::BotsNormal => bots_normal_key(key),
         Context::ChatNormal => chat_normal_key(key),
+        Context::BotChatNormal => bot_chat_normal_key(key),
         Context::DiffNormal => diff_normal_key(key),
         Context::Patch => patch_key(key),
         Context::Comment => comment_key(key),
@@ -252,6 +254,7 @@ fn bots_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('H') => bots(BotsCommand::FoldAll),
         KeyCode::Char('L') => bots(BotsCommand::UnfoldAll),
         KeyCode::Enter => bots(BotsCommand::Open),
+        KeyCode::Char('i') => bots(BotsCommand::OpenAndType),
         KeyCode::Esc => bots(BotsCommand::Back),
         KeyCode::Char('s') => bots(BotsCommand::Start),
         KeyCode::Char('p') => bots(BotsCommand::Pause),
@@ -288,6 +291,15 @@ fn chat_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('W') => Some(Action::ToggleWebPanel),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
         _ => None,
+    }
+}
+
+fn bot_chat_normal_key(key: KeyEvent) -> Option<Action> {
+    match key.code {
+        KeyCode::Esc => Some(Action::Bots(BotsCommand::Back)),
+        KeyCode::Char('N') => Some(Action::NewChat),
+        KeyCode::Char('n') => None,
+        _ => chat_normal_key(key),
     }
 }
 
@@ -484,6 +496,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("Home/End", "First/last row"),
             ("h/l H/L", "Fold/unfold, all"),
             ("Enter", "Open bot or go to agent"),
+            ("i", "Type to chat bot"),
             ("Esc", "Back to all bots"),
             ("s", "Start bot"),
             ("p", "Pause bot"),
@@ -539,6 +552,20 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("r", "Try again after the chat failed or ended"),
             ("j/k", "Scroll line"),
             ("PgUp/PgDn", "Scroll page"),
+            ("Tab", "Switch view"),
+            ("T", "Cycle theme"),
+            ("W", "Web panel"),
+            (":", "Command palette"),
+        ],
+        Context::BotChatNormal => vec![
+            ("?", "Show help"),
+            ("q", "Quit"),
+            ("Enter/i", "Type to the chat"),
+            ("N", "New chat"),
+            ("r", "Try again after the chat failed or ended"),
+            ("j/k", "Scroll line"),
+            ("PgUp/PgDn", "Scroll page"),
+            ("Esc", "Back to all bots"),
             ("Tab", "Switch view"),
             ("T", "Cycle theme"),
             ("W", "Web panel"),
@@ -816,6 +843,7 @@ mod tests {
             Context::CostsNormal,
             Context::GraphNormal,
             Context::ChatNormal,
+            Context::BotChatNormal,
             Context::DiffNormal,
             Context::Patch,
             Context::Comment,

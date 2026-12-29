@@ -135,7 +135,7 @@ pub(super) fn chat_footer_hints(
         ChatView::Ended { .. } => {
             vec![ChatFooterHint::new("r", "Start again", Action::RetryChat)]
         }
-        ChatView::Closed | ChatView::Starting => Vec::new(),
+        ChatView::Closed | ChatView::Starting | ChatView::Unavailable { .. } => Vec::new(),
     };
     let web = if web_running { "Web (on)" } else { "Web (off)" };
     hints.extend([
