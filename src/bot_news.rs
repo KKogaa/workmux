@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::bot_agents::{Reason, Watch};
 use crate::bot_start::Kind;
 use crate::bot_store::Bot;
-use crate::bot_trigger::{Found, Position, Trigger, TriggerEvent};
+use crate::bot_trigger::{Found, Position, Trigger, TriggerEvent, is_clock_event};
 use crate::command::bots::BotWork;
 use crate::issue_ref::IssueRef;
 use crate::multiplexer::AgentStatus;
@@ -239,6 +239,10 @@ impl TriggerState {
 
     fn add(&mut self, found: Found) {
         self.position = found.next;
+        // A newer time takes the place of one the bot hasn't heard of: it gets one message.
+        if found.events.iter().any(is_clock_event) {
+            self.drop_pending();
+        }
         self.count += found.events.len() as u64;
         self.items.extend(found.events);
         let older = self.items.len().saturating_sub(MAX_NAMED_EVENTS);
@@ -259,6 +263,10 @@ impl TriggerState {
             self.count = self.count.saturating_sub(carried.count);
             self.items
                 .retain(|item| carried.items.iter().all(|sent| sent.key != item.key));
+            // A time that came while the message went out replaced the one sent, and still waits.
+            if carried.items.iter().any(is_clock_event) {
+                self.count = self.items.len() as u64;
+            }
         }
     }
 }
@@ -266,6 +274,7 @@ impl TriggerState {
 pub struct Counted {
     pub runs: Option<u64>,
     pub last_wake: Option<u64>,
+    pub served_day: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,6 +293,9 @@ pub struct Carried {
 
 impl Carried {
     pub fn line(&self) -> String {
+        if let Some(came) = self.items.iter().find(|item| is_clock_event(item)) {
+            return format!("trigger {}: its time came, {}", self.id, came.name);
+        }
         let happened = happened_words(self.items.first(), self.count == 1);
         format!(
             "trigger {}: {} {happened} since its last wake",
@@ -299,7 +311,13 @@ impl Carried {
     }
 
     fn block(&self, instruction: &str) -> String {
-        let named: String = self.items.iter().rev().map(run_line).collect();
+        let named: String = self
+            .items
+            .iter()
+            .rev()
+            .filter(|item| !is_clock_event(item))
+            .map(run_line)
+            .collect();
         let unnamed = self.count.saturating_sub(self.items.len() as u64);
         let rest = if unnamed == 0 {
             String::new()
@@ -502,7 +520,8 @@ impl Wake {
         &mut self,
         bot: &Bot,
         source: impl Fn(&Trigger, &Position, &Watch) -> Found,
-    ) {
+    ) -> Vec<String> {
+        let mut skipped = Vec::new();
         let mut before = std::mem::take(&mut self.triggers);
         self.triggers = bot
             .triggers
@@ -512,11 +531,14 @@ impl Wake {
                 if trigger.paused {
                     state.drop_pending();
                 } else {
-                    state.add(source(trigger, &state.position, &self.watch));
+                    let found = source(trigger, &state.position, &self.watch);
+                    skipped.extend(found.skipped.clone());
+                    state.add(found);
                 }
                 (trigger.id.clone(), state)
             })
             .collect();
+        skipped
     }
 
     pub fn due(&self, bot: &Bot, now: u64, day: &str) -> Vec<Carried> {
@@ -544,6 +566,9 @@ impl Wake {
                 .filter(|state| state.round == trigger.round)
                 .map(|state| state.count),
             last_wake: state.and_then(|state| state.last_wake),
+            served_day: state
+                .filter(|state| state.round == trigger.round)
+                .and_then(|state| state.position.served_day()),
         }
     }
 

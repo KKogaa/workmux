@@ -172,6 +172,14 @@ pub struct CostsRunsPayload {
     pub to: String,
 }
 
+/// Kind `clock` on the `costs-runs` topic: the time of a time trigger came.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClockPayload {
+    pub bot_id: String,
+    pub trigger_id: String,
+    pub due: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunEndedPayload {
     pub run_id: String,

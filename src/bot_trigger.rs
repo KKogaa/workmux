@@ -7,11 +7,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::bot_agents::{Reason, Stop};
+use crate::bot_clock::{ClockTime, Schedule, Weekday};
 use crate::bot_start::BotOwner;
 use crate::bot_store::Bot;
 use crate::costs::ledger::{RunLedger, RunRecord};
 use crate::merged_prs::{Merge, used_since};
 
+const CLOCK_KEY: &str = "time:";
 // lint-allow(hardcoded-limit): how late a source may write a record that still counts
 const LATE_RECORD_SECS: u64 = 24 * 60 * 60;
 // lint-allow(hardcoded-limit): moving the position in steps saves an idle trigger from a write on every look
@@ -73,12 +75,31 @@ impl Trigger {
             SavedEvent::Known(
                 On::RunEnded { every } | On::AgentStopped { every } | On::PrMerged { every },
             ) => Some(u64::from(every.get())),
+            SavedEvent::Known(On::Time { .. }) => Some(1),
             SavedEvent::Unknown(_) => None,
+        }
+    }
+
+    pub fn time(&self) -> Option<(ClockTime, &BTreeSet<Weekday>)> {
+        match &self.on {
+            SavedEvent::Known(On::Time { at, weekdays, .. }) => Some((*at, weekdays)),
+            _ => None,
+        }
+    }
+
+    pub fn min_runs(&self) -> Option<NonZeroU32> {
+        match self.on {
+            SavedEvent::Known(On::Time { min_runs, .. }) => min_runs,
+            _ => None,
         }
     }
 
     pub fn reads_runs(&self) -> bool {
         !self.paused && matches!(self.on, SavedEvent::Known(On::RunEnded { .. }))
+    }
+
+    pub fn reads_clock(&self) -> bool {
+        !self.paused && self.time().is_some()
     }
 
     pub fn reads_agents(&self) -> bool {
@@ -145,6 +166,7 @@ impl SavedEvent {
             Self::Known(On::RunEnded { .. }) => "run-ended",
             Self::Known(On::AgentStopped { .. }) => "agent-stopped",
             Self::Known(On::PrMerged { .. }) => "pr-merged",
+            Self::Known(On::Time { .. }) => "time",
             Self::Unknown(value) => value["event"].as_str().unwrap_or("unknown"),
         }
     }
@@ -153,9 +175,23 @@ impl SavedEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum On {
-    RunEnded { every: NonZeroU32 },
-    AgentStopped { every: NonZeroU32 },
-    PrMerged { every: NonZeroU32 },
+    RunEnded {
+        every: NonZeroU32,
+    },
+    AgentStopped {
+        every: NonZeroU32,
+    },
+    PrMerged {
+        every: NonZeroU32,
+    },
+    Time {
+        at: ClockTime,
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        weekdays: BTreeSet<Weekday>,
+        /// The bot is woken only when this many runs ended since the trigger's last wake.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_runs: Option<NonZeroU32>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +241,13 @@ impl Position {
         at >= self.after && !self.seen.contains(key)
     }
 
+    /// The latest local date a time trigger came on, as a day number.
+    pub fn served_day(&self) -> Option<i64> {
+        let days = self.seen.iter();
+        days.filter_map(|key| key.strip_prefix(CLOCK_KEY)?.parse().ok())
+            .max()
+    }
+
     fn past<K: Into<String>>(&self, recorded: impl Iterator<Item = (K, u64)>, now: u64) -> Self {
         let oldest = now.saturating_sub(LATE_RECORD_SECS);
         let after = self.after.max(oldest - oldest % POSITION_STEP_SECS);
@@ -221,6 +264,8 @@ impl Position {
 pub struct Found {
     pub events: Vec<TriggerEvent>,
     pub next: Position,
+    /// Why something that happened doesn't wake the bot, for its log.
+    pub skipped: Option<String>,
 }
 
 impl Found {
@@ -228,6 +273,7 @@ impl Found {
         Self {
             events: Vec::new(),
             next: from.clone(),
+            skipped: None,
         }
     }
 }
@@ -253,6 +299,7 @@ pub fn ended_runs(
     Found {
         events,
         next: from.past(ended().map(|(run, at)| (run.id.as_str(), at)), now),
+        skipped: None,
     }
 }
 
@@ -276,6 +323,7 @@ pub fn stopped_agents(
     Found {
         events,
         next: from.past(recorded, now),
+        skipped: None,
     }
 }
 
@@ -321,6 +369,7 @@ pub fn merged_prs(
     Found {
         events,
         next: from.past(recorded, now),
+        skipped: None,
     }
 }
 
@@ -343,6 +392,87 @@ fn merge_event(merge: &Merge) -> TriggerEvent {
         stopped: None,
         link: Some(merge.url.clone()),
     }
+}
+
+/// What a time trigger counts: one event when its time came since it last looked, however many
+/// times were missed, and at most one for a local date.
+pub struct ClockLook<'a> {
+    pub trigger: &'a Trigger,
+    pub bot: &'a Bot,
+    pub chat_dir: &'a Path,
+    pub runs: &'a [RunRecord],
+    pub last_wake: Option<u64>,
+    pub now: u64,
+    pub offset_of: &'a dyn Fn(u64) -> i64,
+}
+
+impl ClockLook<'_> {
+    pub fn came(&self, from: &Position) -> Found {
+        let Some((at, weekdays)) = self.trigger.time() else {
+            return Found::nothing(from);
+        };
+        let schedule = Schedule {
+            at,
+            weekdays,
+            offset_of: self.offset_of,
+        };
+        let served = from.served_day();
+        let due = schedule
+            .latest(from.after, self.now)
+            .filter(|due| served.is_none_or(|served| due.day > served || served > due.day + 1));
+        let Some(due) = due else {
+            return Found::nothing(from);
+        };
+        let key = format!("{CLOCK_KEY}{}", due.day);
+        let words = schedule.words(due);
+        let next = Position {
+            after: from.after,
+            seen: BTreeSet::from([key.clone()]),
+        };
+        let skipped = self.too_few_runs().map(|(ended, wanted)| {
+            let id = &self.trigger.id;
+            format!(
+                "trigger {id} skipped its time, {words}: {ended} of {wanted} runs ended since its last wake"
+            )
+        });
+        let event = TriggerEvent {
+            key,
+            at: due.at,
+            project: None,
+            name: words,
+            id: self.trigger.id.clone(),
+            stopped: None,
+            link: None,
+        };
+        Found {
+            events: skipped.is_none().then_some(event).into_iter().collect(),
+            next,
+            skipped,
+        }
+    }
+
+    fn too_few_runs(&self) -> Option<(usize, u32)> {
+        let wanted = self.trigger.min_runs()?.get();
+        let since = self.last_wake.unwrap_or_default();
+        let from = Position {
+            after: since.max(self.trigger.since),
+            seen: self.trigger.skip.iter().cloned().collect(),
+        };
+        let found = ended_runs(
+            self.trigger,
+            self.bot,
+            self.chat_dir,
+            self.runs,
+            &from,
+            self.now,
+        );
+        let ended = found.events.len();
+        (ended < wanted as usize).then_some((ended, wanted))
+    }
+}
+
+pub fn is_clock_event(event: &TriggerEvent) -> bool {
+    event.key.starts_with(CLOCK_KEY)
 }
 
 pub fn check_instruction(text: &str) -> Result<String> {
