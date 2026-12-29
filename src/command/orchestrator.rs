@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use crate::bot_start::{self, BotOwner};
 use crate::bot_store::BotStore;
 use crate::command::chat::is_chat_window;
-use crate::command::orchestrator_lifecycle;
+use crate::command::{bot_loop, orchestrator_lifecycle};
 use crate::config::{Config, OrchestratorConfig, OrchestratorHarnessConfig};
 use crate::multiplexer::{
     CreateWindowInSessionParams, CreateWindowParams, LivePaneInfo, Multiplexer, OrchestratorRef,
@@ -1019,6 +1019,9 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         .transpose()?;
 
     crate::command::daemon::ensure_if_configured(&config);
+    if let Some(bot_id) = grant.direct_bot() {
+        bot_loop::ensure_or_warn(mux.as_ref(), &store, bot_id);
+    }
 
     apply_decision(
         mux.as_ref(),

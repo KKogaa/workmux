@@ -1,0 +1,458 @@
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use sha2::{Digest, Sha256};
+
+use crate::agent_error::{AgentErrorKind, kind_of};
+use crate::bot_news::{Fact, Facts, View, Wake, What};
+use crate::bot_start::{Kind, has_tmux_server};
+use crate::bot_store::{Bot, BotStore};
+use crate::cmd::Cmd;
+use crate::command::bots::{BotWork, WorkByBot};
+use crate::command::chat::{self, BOT_SESSION, Running};
+use crate::command::foreman::{EventWaiter, wait_for_loop};
+use crate::command::foreman_store::{self, Action, Decision, State, Store};
+use crate::command::{bot_chat, daemon, send};
+use crate::config::Config;
+use crate::multiplexer::{AgentPane, Multiplexer, create_backend, detect_backend};
+use crate::notifications::foreman::notify_watchdog;
+use crate::remote::cache;
+use crate::shell::shell_quote;
+use crate::state::StateStore;
+use crate::xdg;
+
+const WINDOW_PREFIX: &str = "loop-";
+// lint-allow(hardcoded-limit): safety net for a missed event; events wake the loop sooner
+const QUIET_WAIT: Duration = Duration::from_secs(30);
+// lint-allow(hardcoded-limit): clearing unsent text publishes no event, so waiting news looks again this often
+const NEWS_WAIT: Duration = Duration::from_secs(5);
+// lint-allow(hardcoded-limit): a chat that can't start or keeps ending is not opened again right away
+const CHAT_RETRY_SECS: u64 = 300;
+// lint-allow(hardcoded-limit): how long a command waits for the loop it started
+const START_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    Exit,
+    Quiet,
+    NewsWaits,
+}
+
+struct Deps<'a> {
+    now: &'a dyn Fn() -> u64,
+    folder_mark: &'a dyn Fn(&Path) -> Result<String>,
+    open_chat: &'a dyn Fn(&Config) -> Result<()>,
+    send: &'a dyn Fn(&Config, AgentPane, &str) -> Result<()>,
+    notify: &'a dyn Fn(&Config, &str, &str),
+}
+
+struct BotLoop<'a> {
+    mux: &'a dyn Multiplexer,
+    bots: &'a BotStore,
+    state: &'a StateStore,
+    home: &'a Path,
+    id: &'a str,
+    deps: Deps<'a>,
+    log: Store,
+    wake: Wake,
+    saved: Wake,
+    open_chat_at: u64,
+    said: Option<String>,
+}
+
+pub fn run(id: &str) -> Result<()> {
+    let bots = BotStore::new(&xdg::state_dir()?);
+    bots.load(id)?;
+    let log = Store::at(bots.dir(id));
+    if log.loop_alive()? {
+        return Ok(());
+    }
+    let _alive = log.lock_loop()?;
+    let mux = create_backend(detect_backend());
+    let state = StateStore::new()?;
+    let home = bot_chat::home_dir()?;
+    let deps = Deps {
+        now: &cache::now,
+        folder_mark: &folder_mark,
+        open_chat: &|config| bot_chat::ensure(mux.as_ref(), config, &bots, id).map(drop),
+        send: &|config, agent, text| send::send_text_if_free(config, mux.as_ref(), agent, text),
+        notify: &|config, title, text| {
+            notify_watchdog(config.notifications.ntfy.as_ref(), title, text);
+        },
+    };
+    let mut events = EventWaiter::new(Some(mux.instance_id()));
+    let mut bot_loop = BotLoop::new(mux.as_ref(), &bots, &state, &home, id, deps)?;
+    daemon::ensure_if_configured(&Config::load(None)?);
+    // lint-allow(unbounded-loop): a bot's updates run until the bot is removed
+    loop {
+        let next = Config::load(None).and_then(|config| bot_loop.pass(&config));
+        let wait = match next {
+            Ok(Next::Exit) => return Ok(()),
+            Ok(Next::Quiet) => QUIET_WAIT,
+            Ok(Next::NewsWaits) => NEWS_WAIT,
+            Err(error) => {
+                bot_loop.say_once(format!("{error:#}"));
+                QUIET_WAIT
+            }
+        };
+        events.wait(wait, NEWS_WAIT);
+    }
+}
+
+pub fn ensure_or_warn(mux: &dyn Multiplexer, bots: &BotStore, id: &str) {
+    if let Err(error) = ensure(mux, bots, id) {
+        eprintln!("Warning: bot {id} won't hear about its work: {error:#}");
+    }
+}
+
+pub fn stopped_with_work(bots: &BotStore) -> Result<Vec<Bot>> {
+    let mut found = bots.list()?.bots;
+    found.retain(|bot| {
+        !bot.paused
+            && !runs(bots, &bot.id).unwrap_or(false)
+            && Wake::load(&bot.dir).map_or(true, |wake| wake.has_work())
+    });
+    Ok(found)
+}
+
+pub fn restart_stopped(mux: &dyn Multiplexer) -> Result<()> {
+    let bots = BotStore::new(&xdg::state_dir()?);
+    stopped_with_work(&bots)?
+        .iter()
+        .for_each(|bot| ensure_or_warn(mux, &bots, &bot.id));
+    Ok(())
+}
+
+pub fn ensure(mux: &dyn Multiplexer, bots: &BotStore, id: &str) -> Result<()> {
+    if !has_tmux_server(mux)? {
+        return Ok(());
+    }
+    ensure_within(mux, bots, &bot_chat::home_dir()?, id, START_TIMEOUT)
+}
+
+pub fn restart(mux: &dyn Multiplexer, bots: &BotStore, id: &str) -> Result<()> {
+    ensure(mux, bots, id)?;
+    let reason = "restarted its missing updates".to_string();
+    let log = Store::at(bots.dir(id));
+    record(&log, State::Running, Action::Watchdog, reason)
+}
+
+pub fn runs(bots: &BotStore, id: &str) -> Result<bool> {
+    Store::at(bots.dir(id)).loop_alive()
+}
+
+fn ensure_within(
+    mux: &dyn Multiplexer,
+    bots: &BotStore,
+    home: &Path,
+    id: &str,
+    timeout: Duration,
+) -> Result<()> {
+    let store = Store::at(bots.dir(id));
+    if store.loop_alive()? {
+        return Ok(());
+    }
+    Wake::load(&bots.dir(id))?;
+    let _starting = store.lock_record()?;
+    if store.loop_alive()? {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().context("Failed to locate the workmux binary")?;
+    let command = format!(
+        "exec {} bot run {}",
+        shell_quote(&exe.to_string_lossy()),
+        shell_quote(id)
+    );
+    let window = format!("{WINDOW_PREFIX}{id}");
+    let pane_id = chat::open_window(mux, home, BOT_SESSION, &window)
+        .context("Failed to open the window for the bot's updates")?;
+    mux.send_keys(&pane_id, &command)
+        .context("Failed to start the bot's updates")?;
+    if !wait_for_loop(&store, true, timeout)? {
+        bail!("The bot's updates did not start; see window '{window}' in session '{BOT_SESSION}'");
+    }
+    Ok(())
+}
+
+impl<'a> BotLoop<'a> {
+    fn new(
+        mux: &'a dyn Multiplexer,
+        bots: &'a BotStore,
+        state: &'a StateStore,
+        home: &'a Path,
+        id: &'a str,
+        deps: Deps<'a>,
+    ) -> Result<Self> {
+        let wake = Wake::load(&bots.dir(id))?;
+        Ok(Self {
+            mux,
+            bots,
+            state,
+            home,
+            id,
+            deps,
+            log: Store::at(bots.dir(id)),
+            saved: wake.clone(),
+            wake,
+            open_chat_at: 0,
+            said: None,
+        })
+    }
+
+    fn pass(&mut self, config: &Config) -> Result<Next> {
+        if !self.bots.dir(self.id).exists() {
+            return Ok(Next::Exit);
+        }
+        let bot = self.bots.load(self.id)?;
+        self.wake.note_paused(bot.paused);
+        let works = self.read_works()?;
+        self.save()?;
+        let chat = bot_chat::running(self.mux, self.state, self.id)?;
+        if !self.settle(config, chat.as_ref())? {
+            return Ok(Next::NewsWaits);
+        }
+        if bot.paused || self.wake.news().is_empty() {
+            return Ok(Next::Quiet);
+        }
+        let Some(works) = works else {
+            return Ok(Next::NewsWaits);
+        };
+        let ready = match &chat {
+            Some(chat) => self.is_free(config, chat)?,
+            None => (self.deps.now)() >= self.open_chat_at,
+        };
+        if !ready {
+            return Ok(Next::NewsWaits);
+        }
+        let facts = self.facts(&works);
+        if let Some(reason) = self.wake.stuck(&facts) {
+            self.pause(config, &bot, &reason)?;
+            return Ok(Next::Quiet);
+        }
+        match chat {
+            Some(chat) => self.send(config, &chat.pane_id, facts),
+            None => {
+                self.open_chat(config);
+                Ok(Next::NewsWaits)
+            }
+        }
+    }
+
+    fn read_works(&mut self) -> Result<Option<Vec<BotWork>>> {
+        let Some(works) = WorkByBot::read(self.mux, self.state).take(self.id) else {
+            return Ok(None);
+        };
+        let Some(server) = self.mux.server_boot_id()? else {
+            return Ok(None);
+        };
+        self.wake.observe(&View {
+            works: &works,
+            server: &server,
+            now: (self.deps.now)(),
+        });
+        Ok(Some(works))
+    }
+
+    fn save(&mut self) -> Result<()> {
+        if self.wake != self.saved {
+            self.wake.save(&self.bots.dir(self.id))?;
+            self.saved = self.wake.clone();
+        }
+        Ok(())
+    }
+
+    fn settle(&mut self, config: &Config, chat: Option<&Running>) -> Result<bool> {
+        let Some(sending) = self.wake.sending().cloned() else {
+            return Ok(true);
+        };
+        if let Some(chat) = chat.filter(|chat| chat.pane_id == sending.pane_id) {
+            let turn = self
+                .state
+                .sent_turn(&chat::pane_key(self.mux, &chat.pane_id));
+            let status_ts = chat.state.as_ref().and_then(|state| state.status_ts);
+            if turn.is_some_and(|turn| turn.sent_at >= sending.at)
+                || (sending.maybe_typed && status_ts.is_some_and(|ts| ts >= sending.at))
+            {
+                self.delivered(&sending.facts)?;
+                return Ok(true);
+            }
+            if !self.is_free(config, chat)? {
+                return Ok(false);
+            }
+        }
+        self.wake.not_delivered();
+        self.save()?;
+        Ok(true)
+    }
+
+    fn delivered(&mut self, facts: &Facts) -> Result<()> {
+        let summary = self.wake.lines(facts).join("; ");
+        self.wake.delivered();
+        self.save()?;
+        record(&self.log, State::Running, Action::Woke, summary)
+    }
+
+    fn agent(&self, config: &Config, chat: &Running) -> AgentPane {
+        chat.agent(config, self.home, BOT_SESSION, &chat::bot_window(self.id))
+    }
+
+    fn is_free(&mut self, config: &Config, chat: &Running) -> Result<bool> {
+        let agent = self.agent(config, chat);
+        let turn = self
+            .state
+            .sent_turn(&chat::pane_key(self.mux, &chat.pane_id));
+        let now = (self.deps.now)();
+        if turn.is_some_and(|turn| !turn.admits(agent.status, agent.status_ts) && !turn.lapsed(now))
+        {
+            return Ok(false);
+        }
+        let Err(refusal) = send::check_free(self.mux, &agent) else {
+            return Ok(true);
+        };
+        if kind_of(&refusal) == Some(AgentErrorKind::StatusUnknown) {
+            self.say_once(format!("{refusal:#}"));
+        }
+        Ok(false)
+    }
+
+    fn facts(&self, works: &[BotWork]) -> Facts {
+        self.wake
+            .news()
+            .into_iter()
+            .map(|(id, outcome)| {
+                let work = works
+                    .iter()
+                    .find(|work| work.id == id && outcome.what != What::Closed);
+                let mark = work.map_or_else(String::new, |work| self.mark(work, works));
+                (id, Fact { outcome, mark })
+            })
+            .collect()
+    }
+
+    fn mark(&self, work: &BotWork, works: &[BotWork]) -> String {
+        match work.kind {
+            Kind::Worker => (self.deps.folder_mark)(&work.dir).unwrap_or_else(|error| {
+                tracing::warn!(dir = %work.dir.display(), "can't tell whether a bot's worker changed anything: {error:#}");
+                String::new()
+            }),
+            Kind::Orchestrator => orchestrator_mark(works),
+        }
+    }
+
+    fn pause(&mut self, config: &Config, bot: &Bot, reason: &str) -> Result<()> {
+        self.bots.pause_because(self.id, reason)?;
+        self.wake.note_paused(true);
+        self.save()?;
+        let title = format!("bot {} paused itself", bot.name);
+        (self.deps.notify)(config, &title, reason);
+        record(&self.log, State::Paused, Action::Paused, reason.to_string())
+    }
+
+    fn open_chat(&mut self, config: &Config) {
+        self.open_chat_at = (self.deps.now)() + CHAT_RETRY_SECS;
+        if let Err(error) = (self.deps.open_chat)(config) {
+            self.say_once(format!("Can't open the bot's chat: {error:#}"));
+        }
+    }
+
+    fn send(&mut self, config: &Config, pane_id: &str, facts: Facts) -> Result<Next> {
+        let chat = bot_chat::running(self.mux, self.state, self.id)?
+            .filter(|chat| chat.pane_id == pane_id);
+        let Some(chat) = chat else {
+            return Ok(Next::NewsWaits);
+        };
+        if self.bots.load(self.id)?.paused || !self.is_free(config, &chat)? {
+            return Ok(Next::NewsWaits);
+        }
+        let message = self.wake.message(&facts);
+        self.wake
+            .start_sending((self.deps.now)(), &chat.pane_id, facts.clone());
+        self.save()?;
+        match (self.deps.send)(config, self.agent(config, &chat), &message) {
+            Ok(()) => {
+                self.delivered(&facts)?;
+                Ok(Next::Quiet)
+            }
+            Err(error) => {
+                if error.is::<send::MaybeTyped>() {
+                    self.wake.maybe_typed();
+                } else {
+                    self.wake.not_delivered();
+                }
+                self.save()?;
+                if !chat_not_free(&error) {
+                    self.say_once(format!("Can't send the update: {error:#}"));
+                }
+                Ok(Next::NewsWaits)
+            }
+        }
+    }
+
+    fn say_once(&mut self, message: String) {
+        if self.said.as_ref() != Some(&message) {
+            tracing::warn!(bot = self.id, "{message}");
+            eprintln!("{message}");
+            self.said = Some(message);
+        }
+    }
+}
+
+fn record(log: &Store, state: State, action: Action, reason: String) -> Result<()> {
+    log.append(&Decision {
+        time: foreman_store::now()?,
+        cycle: 0,
+        state,
+        action,
+        item: None,
+        reason,
+    })
+}
+
+fn chat_not_free(error: &anyhow::Error) -> bool {
+    matches!(
+        kind_of(error),
+        Some(
+            AgentErrorKind::Busy
+                | AgentErrorKind::Waiting
+                | AgentErrorKind::StatusUnknown
+                | AgentErrorKind::Gone
+        )
+    )
+}
+
+fn folder_mark(dir: &Path) -> Result<String> {
+    let git = |args: &[&str]| {
+        Cmd::new("git")
+            .args(args)
+            .workdir(dir)
+            .run_and_capture_stdout()
+    };
+    let parts = [
+        git(&["rev-parse", "HEAD"])?,
+        git(&["status", "--porcelain"])?,
+        git(&["diff", "HEAD", "--shortstat"])?,
+    ];
+    Ok(hash(&parts.join("\n")))
+}
+
+fn orchestrator_mark(works: &[BotWork]) -> String {
+    let mut parts: Vec<String> = works
+        .iter()
+        .filter(|work| work.through_orchestrator)
+        .map(|work| {
+            let state = work.state.map_or("unknown", |state| state.name());
+            format!("{} {state}", work.id)
+        })
+        .collect();
+    parts.sort();
+    hash(&parts.join("\n"))
+}
+
+fn hash(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text))
+}
+
+#[cfg(test)]
+#[path = "bot_loop_tests.rs"]
+mod tests;

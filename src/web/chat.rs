@@ -36,31 +36,6 @@ pub fn running_agent(
     let Some(running) = chat::running(mux, store)? else {
         return Ok(None);
     };
-    let state = running.state.as_ref();
-    let agent = AgentPane {
-        name: None,
-        session: CHAT_SESSION.to_string(),
-        window_name: CHAT_WINDOW.to_string(),
-        pane_id: running.pane_id,
-        window_id: String::new(),
-        window_index: None,
-        path: state.map_or_else(|| home.to_path_buf(), |s| s.workdir.clone()),
-        pane_title: state.and_then(|s| s.pane_title.clone()),
-        status: state.and_then(|s| s.status),
-        status_ts: state.and_then(|s| s.status_ts),
-        activity_ts: state.and_then(|s| s.activity_ts()),
-        updated_ts: state.map(|s| s.updated_ts),
-        window_cmd: None,
-        agent_command: state.map(|s| s.command.clone()),
-        agent_kind: state
-            .and_then(|s| s.agent_kind.clone())
-            .or_else(|| Some(config.chat.harness().to_string())),
-        label: None,
-        parent: None,
-        codemaxxing: false,
-        waiting_reason: state.and_then(|s| s.waiting_reason.clone()),
-        prompt: None,
-        remote: None,
-    };
+    let agent = running.agent(config, home, CHAT_SESSION, CHAT_WINDOW);
     Ok(Some((agent, running.session_id)))
 }

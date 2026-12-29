@@ -46,6 +46,7 @@ pub struct ChatBot {
     pub bot: Bot,
     pub chat: ChatStatus,
     pub work: Option<Vec<BotWork>>,
+    pub updates: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -56,6 +57,8 @@ pub struct BotWork {
     pub pane_id: String,
     pub dir: PathBuf,
     pub state: Option<AgentStatus>,
+    pub since: Option<u64>,
+    pub runs: bool,
     pub through_orchestrator: bool,
     pub issue: Option<IssueRef>,
 }
@@ -93,7 +96,7 @@ fn work_by_bot(
     } else {
         mux.server_boot_id()?
     };
-    let status_of = |owned: &OwnedPane| -> Result<Option<AgentStatus>> {
+    let status_of = |owned: &OwnedPane| -> Result<Option<(AgentStatus, Option<u64>)>> {
         let key = PaneKey {
             backend: mux.name().to_string(),
             instance: mux.instance_id(),
@@ -102,7 +105,7 @@ fn work_by_bot(
         let state = agents.get_agent(&key)?;
         Ok(state
             .filter(|state| state.boot_id == boot_id)
-            .and_then(|state| state.status))
+            .and_then(|state| Some((state.status?, state.status_ts))))
     };
     let mut found: HashMap<String, Vec<BotWork>> = HashMap::new();
     for panes in panes_by_work.into_values() {
@@ -114,8 +117,10 @@ fn work_by_bot(
 
 fn one_work(
     panes: Vec<OwnedPane>,
-    status_of: &impl Fn(&OwnedPane) -> Result<Option<AgentStatus>>,
+    status_of: &impl Fn(&OwnedPane) -> Result<Option<(AgentStatus, Option<u64>)>>,
 ) -> Result<(String, BotWork)> {
+    let now = bot_start::unix_now();
+    let runs = panes.iter().any(|owned| owned.runs(now));
     let mut seen = panes
         .into_iter()
         .map(|owned| Ok((status_of(&owned)?, owned)))
@@ -131,7 +136,9 @@ fn one_work(
             window: owned.pane.window,
             pane_id: owned.pane.pane_id,
             dir: owned.pane.dir,
-            state,
+            state: state.map(|(status, _)| status),
+            since: state.and_then(|(_, since)| since),
+            runs,
             through_orchestrator: owned.owner.link == Link::Orchestrator,
             issue: owned.owner.issue,
         },

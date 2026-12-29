@@ -10,6 +10,12 @@ pub struct IssueRef {
     number: u64,
 }
 
+impl IssueRef {
+    pub fn url(&self) -> String {
+        format!("https://github.com/{}/issues/{}", self.slug, self.number)
+    }
+}
+
 impl fmt::Display for IssueRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}#{}", self.slug, self.number)

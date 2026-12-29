@@ -33,6 +33,8 @@ struct Record {
     ask_first: bool,
     #[serde(default)]
     paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pause_reason: Option<String>,
     #[serde(flatten)]
     unknown_fields: serde_json::Map<String, serde_json::Value>,
 }
@@ -46,6 +48,8 @@ pub struct Bot {
     pub limit: NonZeroUsize,
     pub ask_first: bool,
     pub paused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause_reason: Option<String>,
     pub dir: PathBuf,
     pub job_file: PathBuf,
 }
@@ -149,6 +153,7 @@ impl BotStore {
             limit: record.limit.unwrap_or(DEFAULT_LIMIT),
             ask_first: record.ask_first,
             paused: record.paused,
+            pause_reason: record.pause_reason,
             dir,
             job_file,
         })
@@ -232,6 +237,7 @@ impl BotStore {
             limit: start_rules.limit,
             ask_first: start_rules.ask_first,
             paused: false,
+            pause_reason: None,
             unknown_fields: Default::default(),
         };
         let id = new_id()?;
@@ -275,9 +281,18 @@ impl BotStore {
     }
 
     pub fn set_paused(&self, id: &str, paused: bool) -> Result<()> {
+        self.save_pause(id, paused, None)
+    }
+
+    pub fn pause_because(&self, id: &str, reason: &str) -> Result<()> {
+        self.save_pause(id, true, Some(reason.to_string()))
+    }
+
+    fn save_pause(&self, id: &str, paused: bool, reason: Option<String>) -> Result<()> {
         let _lock = self.lock()?;
         let mut record = self.record(id)?;
         record.paused = paused;
+        record.pause_reason = reason;
         write_record(&self.dir(id), &record)
     }
 

@@ -21,6 +21,7 @@ fn label(action: Action) -> &'static str {
     match action {
         Action::Start => "started",
         Action::Tick => "checked in",
+        Action::Woke => "woke",
         Action::Dispatch => "dispatched",
         Action::Idle => "idle",
         Action::PauseUntil => "paused until later",

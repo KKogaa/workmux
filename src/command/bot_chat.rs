@@ -106,6 +106,8 @@ impl Brief {
              `workmux orchestrator --dir <path> -p \"<goal>\"` for several. \
              Add `--issue owner/repo#number` when the work is for an issue. \
              Don't combine it with other commands. You can have {limit} running at once.{approval} \
+             A message that starts with \"workmux update\" comes from workmux, not from them: \
+             look at the work it names and go on with what they already asked for. \
              Ask before you delete anything or work in another repository. \
              You can't change your own settings: ask them to. \
              For anything else, ask before you act."
@@ -249,7 +251,7 @@ fn lock(store: &BotStore, id: &str) -> Result<Flock<fs::File>> {
     chat::lock_file(&state_dir.join(LOCK_FILE))
 }
 
-fn home_dir() -> Result<PathBuf> {
+pub(super) fn home_dir() -> Result<PathBuf> {
     home::home_dir().context("Could not determine home directory")
 }
 
