@@ -92,6 +92,7 @@ fn create_chat_bot(temp: &Path, name: &str, repo_name: &str) -> (BotStore, Bot) 
             name,
             "Keep it green",
             &[repo.to_string_lossy().into_owned()],
+            crate::bot_store::StartRules::default(),
         )
         .unwrap();
     (store, bot)

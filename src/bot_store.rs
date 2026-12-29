@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -17,12 +18,20 @@ const RECORD_FILE: &str = "bot.json";
 const JOB_FILE: &str = "job.md";
 const LOCK_FILE: &str = ".lock";
 const ID_BYTES: usize = 6;
+// lint-allow(hardcoded-limit): the default when a bot has no limit of its own; `workmux bot edit --limit` changes it
+pub const DEFAULT_LIMIT: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Record {
     v: u32,
     name: String,
     repos: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit: Option<NonZeroUsize>,
+    #[serde(default)]
+    ask_first: bool,
+    #[serde(default)]
+    paused: bool,
     #[serde(flatten)]
     unknown_fields: serde_json::Map<String, serde_json::Value>,
 }
@@ -33,6 +42,9 @@ pub struct Bot {
     pub name: String,
     pub job: String,
     pub repos: Vec<PathBuf>,
+    pub limit: NonZeroUsize,
+    pub ask_first: bool,
+    pub paused: bool,
     pub dir: PathBuf,
     pub job_file: PathBuf,
 }
@@ -54,6 +66,14 @@ pub struct Changes {
     pub name: Option<String>,
     pub job: Option<String>,
     pub repos: Option<Vec<String>>,
+    pub limit: Option<NonZeroUsize>,
+    pub ask_first: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StartRules {
+    pub limit: Option<NonZeroUsize>,
+    pub ask_first: bool,
 }
 
 pub struct BotStore {
@@ -113,6 +133,9 @@ impl BotStore {
             name: record.name,
             job,
             repos: record.repos,
+            limit: record.limit.unwrap_or(DEFAULT_LIMIT),
+            ask_first: record.ask_first,
+            paused: record.paused,
             dir,
             job_file,
         })
@@ -179,7 +202,13 @@ impl BotStore {
         Ok(name.to_string())
     }
 
-    pub fn create(&self, name: &str, job: &str, repos: &[String]) -> Result<Bot> {
+    pub fn create(
+        &self,
+        name: &str,
+        job: &str,
+        repos: &[String],
+        start_rules: StartRules,
+    ) -> Result<Bot> {
         check_job(job)?;
         let repos = unique_main_worktree_roots(repos)?;
         let _lock = self.lock()?;
@@ -187,6 +216,9 @@ impl BotStore {
             v: VERSION,
             name: self.check_name(name, None)?,
             repos,
+            limit: start_rules.limit,
+            ask_first: start_rules.ask_first,
+            paused: false,
             unknown_fields: Default::default(),
         };
         let id = new_id()?;
@@ -219,12 +251,21 @@ impl BotStore {
         if let Some(repos) = repos {
             record.repos = repos;
         }
+        record.limit = changes.limit.or(record.limit);
+        record.ask_first = changes.ask_first.unwrap_or(record.ask_first);
         let dir = self.dir(id);
         if let Some(job) = changes.job {
             write_atomic_durable(&dir.join(JOB_FILE), job.as_bytes())?;
         }
         write_record(&dir, &record)?;
         self.load(id)
+    }
+
+    pub fn set_paused(&self, id: &str, paused: bool) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut record = self.record(id)?;
+        record.paused = paused;
+        write_record(&self.dir(id), &record)
     }
 
     pub fn remove(&self, id: &str) -> Result<()> {

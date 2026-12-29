@@ -49,7 +49,7 @@ impl Fixture {
             self.repo(&format!("{name}-app")),
             self.repo(&format!("{name}-lib")),
         ];
-        self.store.create(name, JOB, &repos).unwrap()
+        self.store.create(name, JOB, &repos, crate::bot_store::StartRules::default()).unwrap()
     }
 
     fn ensure(&self, bot: &Bot) -> Result<Chat> {
@@ -149,9 +149,8 @@ fn config(harness: &str, home: &Path) -> Config {
 
 fn job(text: &str) -> Changes {
     Changes {
-        name: None,
         job: Some(text.to_string()),
-        repos: None,
+        ..Changes::default()
     }
 }
 

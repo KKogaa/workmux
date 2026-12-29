@@ -1,10 +1,11 @@
 use std::io::IsTerminal;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use clap::{ArgGroup, Args, Subcommand};
+use clap::{ArgAction, ArgGroup, Args, Subcommand};
 
-use crate::bot_store::{Bot, BotStore, Changes};
+use crate::bot_store::{Bot, BotStore, Changes, StartRules};
 use crate::command::bot_chat::{self, ChatStatus};
 use crate::command::bots::{
     self, AnyBot, ChatBot, ForemanBot, Foremen, Pick, Windows, Work, WorkStatus,
@@ -34,6 +35,12 @@ pub enum BotAction {
         /// Git repository the bot works on (repeatable)
         #[arg(long = "repo", value_name = "PATH", required = true)]
         repos: Vec<String>,
+        /// Workers and orchestrators it can have running at once [default: 2]
+        #[arg(long, value_name = "N")]
+        limit: Option<NonZeroUsize>,
+        /// Ask you before each start
+        #[arg(long, value_name = "true or false", default_value_t = false, action = ArgAction::Set)]
+        ask_first: bool,
     },
     /// List bots
     List {
@@ -49,7 +56,7 @@ pub enum BotAction {
         #[arg(long)]
         json: bool,
     },
-    /// Change a bot's name, job or repositories
+    /// Change a bot's name, job, repositories or start rules
     #[command(group = ArgGroup::new("change").required(true).multiple(true))]
     Edit {
         /// Name or id
@@ -61,6 +68,12 @@ pub enum BotAction {
         /// Replaces all repositories (repeatable)
         #[arg(long = "repo", value_name = "PATH", group = "change")]
         repos: Vec<String>,
+        /// Workers and orchestrators it can have running at once
+        #[arg(long, value_name = "N", group = "change")]
+        limit: Option<NonZeroUsize>,
+        /// Ask you before each start
+        #[arg(long, value_name = "true or false", group = "change")]
+        ask_first: Option<bool>,
     },
     /// Delete a bot, after asking
     Remove {
@@ -83,12 +96,12 @@ pub enum BotAction {
         /// Name or id
         bot: String,
     },
-    /// Pause a foreman bot
+    /// Pause a bot: it starts no new work, and running work goes on
     Pause {
         /// Name or id
         bot: String,
     },
-    /// Resume a foreman bot
+    /// Let a paused bot start work again
     Resume {
         /// Name or id
         bot: String,
@@ -114,8 +127,15 @@ pub fn run(args: BotArgs) -> Result<()> {
     let mux = create_backend(detect_backend());
     let found = bots::foremen(&state_dir, &Windows::from_mux(mux.clone()))?;
     match args.action {
-        BotAction::Create { name, job, repos } => {
-            let bot = create(&store, &found.bots, &name, &job, &repos)?;
+        BotAction::Create {
+            name,
+            job,
+            repos,
+            limit,
+            ask_first,
+        } => {
+            let start_rules = StartRules { limit, ask_first };
+            let bot = create(&store, &found.bots, &name, &job, &repos, start_rules)?;
             println!("Created bot '{}' ({})", bot.name, bot.id);
             println!("Job file: {}", bot.job_file.display());
         }
@@ -133,11 +153,15 @@ pub fn run(args: BotArgs) -> Result<()> {
             name,
             job,
             repos,
+            limit,
+            ask_first,
         } => {
             let changes = Changes {
                 name,
                 job,
                 repos: Some(repos).filter(|repos| !repos.is_empty()),
+                limit,
+                ask_first,
             };
             let bot = edit(&store, found.bots, &bot, changes)?;
             println!("Updated bot '{}' ({})", bot.name, bot.id);
@@ -180,9 +204,10 @@ fn create(
     name: &str,
     job: &str,
     repos: &[String],
+    start_rules: StartRules,
 ) -> Result<Bot> {
     ensure_name_not_foreman(foremen, name)?;
-    store.create(name, job, repos)
+    store.create(name, job, repos, start_rules)
 }
 
 fn edit(store: &BotStore, foremen: Vec<ForemanBot>, key: &str, changes: Changes) -> Result<Bot> {
@@ -261,22 +286,37 @@ fn control(
     key: &str,
     action: Control,
 ) -> Result<String> {
-    let bot = require_foreman(store, foremen, key)?;
+    match bots::pick(store, foremen, key)? {
+        Pick::Chat(id) => control_chat_bot(store, &id, key, action),
+        Pick::Foreman(bot) => control_foreman(&bot, action),
+    }
+}
+
+fn control_chat_bot(store: &BotStore, id: &str, key: &str, action: Control) -> Result<String> {
+    match action {
+        Control::Pause => {
+            store.set_paused(id, true)?;
+            Ok(format!(
+                "Paused '{key}': it can't start new work. Its running work and its chat go on."
+            ))
+        }
+        Control::Resume => {
+            store.set_paused(id, false)?;
+            Ok(format!("Resumed '{key}': it can start work again."))
+        }
+        Control::Start | Control::Stop => {
+            bail!("'{key}' is a chat bot; start and stop work only on foremen")
+        }
+    }
+}
+
+fn control_foreman(bot: &ForemanBot, action: Control) -> Result<String> {
     let foreman_store = bot.store();
     match action {
         Control::Start => foreman::run_start(&foreman_store, bot.repo(), None),
         Control::Pause => foreman::pause(&foreman_store),
         Control::Resume => foreman::resume(&foreman_store),
         Control::Stop => foreman::stop_repo(&foreman_store, bot.repo()),
-    }
-}
-
-fn require_foreman(store: &BotStore, foremen: Vec<ForemanBot>, key: &str) -> Result<ForemanBot> {
-    match bots::pick(store, foremen, key)? {
-        Pick::Foreman(bot) => Ok(bot),
-        Pick::Chat(_) => {
-            bail!("'{key}' is a chat bot; start, pause, resume and stop work only on foremen")
-        }
     }
 }
 
@@ -428,13 +468,21 @@ fn describe_any(bot: &AnyBot) -> String {
 
 fn describe(ChatBot { bot, chat }: &ChatBot) -> String {
     format!(
-        "Name: {}\nId: {}\nChat: {chat}\nRepositories: {}\nJob file: {}\n\n{}\n",
+        "Name: {}\nId: {}\nChat: {chat}\nRepositories: {}\nLimit: {} running at once\n\
+         Ask first: {}\nPaused: {}\nJob file: {}\n\n{}\n",
         bot.name,
         bot.id,
         repo_list(&bot.repos),
+        bot.limit,
+        yes_no(bot.ask_first),
+        yes_no(bot.paused),
         bot.job_file.display(),
         bot.job.trim_end()
     )
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
 }
 
 fn describe_foreman(bot: &ForemanBot) -> String {
@@ -481,7 +529,8 @@ fn remove(
     let dir = store.dir(&id);
     println!(
         "Removing bot '{key}' stops its chat if one is running, and deletes {} with its job, \
-         settings and every other file in it. Its repositories are not touched.",
+         settings and every other file in it. Its repositories are not touched, and work it \
+         started keeps running.",
         dir.display()
     );
     if !force {
@@ -515,7 +564,9 @@ mod tests {
         init_repo(&repo);
         let store = BotStore::new(temp.path());
         let repos = [repo.to_str().unwrap().to_string()];
-        let bot = store.create("triage", "Keep it green", &repos).unwrap();
+        let bot = store
+            .create("triage", "Keep it green", &repos, StartRules::default())
+            .unwrap();
         (temp, store, bot)
     }
 
@@ -725,7 +776,9 @@ mod tests {
         let store = BotStore::new(temp.path());
 
         let found = bots::foremen(temp.path(), &empty_windows()).unwrap();
-        let picked = require_foreman(&store, found.bots.clone(), "alpha").unwrap();
+        let Pick::Foreman(picked) = bots::pick(&store, found.bots.clone(), "alpha").unwrap() else {
+            panic!("alpha is a foreman");
+        };
         assert_eq!(
             picked.store().dir(),
             Store::for_repo(temp.path(), &repo).dir()
@@ -827,13 +880,67 @@ mod tests {
     }
 
     #[test]
-    fn control_commands_refuse_chat_bots() {
+    fn start_and_stop_refuse_chat_bots() {
         let (_temp, store, _chat) = store_with_bot();
-        let error = control(&store, Vec::new(), "triage", Control::Start).unwrap_err();
+        [Control::Start, Control::Stop]
+            .into_iter()
+            .for_each(|action| {
+                let error = control(&store, Vec::new(), "triage", action).unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    "'triage' is a chat bot; start and stop work only on foremen"
+                );
+            });
+    }
+
+    #[test]
+    fn pausing_a_chat_bot_changes_only_the_paused_setting() {
+        let (_temp, store, bot) = store_with_bot();
+
+        control(&store, Vec::new(), "triage", Control::Pause).unwrap();
+        let paused = store.load(&bot.id).unwrap();
+        assert!(describe(&ChatBot {
+            bot: paused.clone(),
+            chat: ChatStatus::NotRunning,
+        })
+        .contains("Paused: yes"));
         assert_eq!(
-            error.to_string(),
-            "'triage' is a chat bot; start, pause, resume and stop work only on foremen"
+            paused,
+            Bot {
+                paused: true,
+                ..bot.clone()
+            }
         );
+
+        control(&store, Vec::new(), "triage", Control::Resume).unwrap();
+        assert_eq!(store.load(&bot.id).unwrap(), bot);
+    }
+
+    #[test]
+    fn start_rules_are_read_from_the_command_line() {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            action: BotAction,
+        }
+        let parse = |args: &[&str]| {
+            <Cli as clap::Parser>::try_parse_from(["bot"].iter().chain(args)).map(|cli| cli.action)
+        };
+        let create = ["create", "triage", "--job", "j", "--repo", "."];
+
+        assert!(matches!(
+            parse(&create),
+            Ok(BotAction::Create { limit: None, ask_first: false, .. })
+        ));
+        assert!(matches!(
+            parse(&[&create[..], &["--limit", "3", "--ask-first", "true"]].concat()),
+            Ok(BotAction::Create { limit: Some(limit), ask_first: true, .. }) if limit.get() == 3
+        ));
+        assert!(matches!(
+            parse(&["edit", "triage", "--ask-first", "false"]),
+            Ok(BotAction::Edit { limit: None, ask_first: Some(false), .. })
+        ));
+        assert!(parse(&["edit", "triage", "--limit", "0"]).is_err());
     }
 
     #[test]
@@ -876,6 +983,7 @@ mod tests {
             "alpha",
             "Take over",
             &[repo.to_string_lossy().into_owned()],
+            StartRules::default(),
         )
         .unwrap_err();
         assert!(create_err.to_string().contains("already in use"));
