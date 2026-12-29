@@ -397,3 +397,14 @@ fn starting_updates_opens_one_window_in_the_bots_session() {
     start().unwrap();
     assert_eq!(fx.mux.opened_windows.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn only_stopped_bots_with_work_need_a_restart() {
+    let fx = Fixture::new();
+    let stopped = || stopped_with_work(&fx.bots).unwrap().len();
+    assert_eq!(stopped(), 0);
+    fx.pass_after_restart();
+    assert_eq!(stopped(), 1);
+    let _alive = Store::at(fx.bots.dir(&fx.id)).lock_loop().unwrap();
+    assert_eq!(stopped(), 0);
+}

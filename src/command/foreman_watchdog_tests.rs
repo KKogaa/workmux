@@ -79,6 +79,9 @@ fn noop_when_no_records_or_all_paused_or_stopped() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        stopped_bots: &|| Ok(Vec::new()),
+        restart_bot: &|_| bail!("must not restart a bot"),
+        home: Path::new("/home"),
         fallback_state: None,
     };
 
@@ -138,6 +141,9 @@ fn restores_server_once_and_restarts_running_foremen() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        stopped_bots: &|| Ok(Vec::new()),
+        restart_bot: &|_| bail!("must not restart a bot"),
+        home: Path::new("/home"),
         fallback_state: None,
     };
 
@@ -195,6 +201,9 @@ fn server_up_restarts_only_dead_foreman_and_logs_only_when_acted() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        stopped_bots: &|| Ok(Vec::new()),
+        restart_bot: &|_| bail!("must not restart a bot"),
+        home: Path::new("/home"),
         fallback_state: None,
     };
 
@@ -239,6 +248,9 @@ fn server_up_and_all_alive_is_noop() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        stopped_bots: &|| Ok(Vec::new()),
+        restart_bot: &|_| bail!("must not restart a bot"),
+        home: Path::new("/home"),
         fallback_state: None,
     };
 
@@ -266,6 +278,9 @@ fn overlapping_run_skips_when_already_restarted() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        stopped_bots: &|| Ok(Vec::new()),
+        restart_bot: &|_| bail!("must not restart a bot"),
+        home: Path::new("/home"),
         fallback_state: None,
     };
 
@@ -305,6 +320,9 @@ fn failure_pushes_once_per_streak_and_resets_after_recovery() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        stopped_bots: &|| Ok(Vec::new()),
+        restart_bot: &|_| bail!("must not restart a bot"),
+        home: Path::new("/home"),
         fallback_state: None,
     };
 
@@ -344,6 +362,9 @@ fn server_still_down_after_resurrect_fails_without_claiming_restored() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        stopped_bots: &|| Ok(Vec::new()),
+        restart_bot: &|_| bail!("must not restart a bot"),
+        home: Path::new("/home"),
         fallback_state: None,
     };
 
@@ -373,6 +394,9 @@ fn held_watchdog_lock_exits_quietly_without_double_logging_or_pushing() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        stopped_bots: &|| Ok(Vec::new()),
+        restart_bot: &|_| bail!("must not restart a bot"),
+        home: Path::new("/home"),
         fallback_state: None,
     };
 
@@ -403,6 +427,9 @@ fn unwritable_state_dir_deduplicates_failure_push_via_fallback() {
                 .borrow_mut()
                 .push((title.to_string(), msg.to_string()))
         },
+        stopped_bots: &|| Ok(Vec::new()),
+        restart_bot: &|_| bail!("must not restart a bot"),
+        home: Path::new("/home"),
         fallback_state: Some(&fallback),
     };
 
@@ -412,4 +439,61 @@ fn unwritable_state_dir_deduplicates_failure_push_via_fallback() {
 
     assert!(run_with(state_dir, &deps).is_err());
     assert_eq!(pushes.borrow().len(), 1);
+}
+
+fn bot(state_dir: &Path, name: &str) -> Bot {
+    let repo = state_dir.join("repos").join(name);
+    fs::create_dir_all(&repo).unwrap();
+    crate::test_support::init_repo(&repo);
+    let repos = [repo.to_str().unwrap().to_string()];
+    BotStore::new(state_dir)
+        .create(name, "Keep it green", &repos, Default::default())
+        .unwrap()
+}
+
+#[test]
+fn stopped_bots_come_back_with_or_without_foremen() {
+    for with_foreman in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let state_dir = tmp.path();
+        let triage = bot(state_dir, "triage");
+        let broken = bot(state_dir, "broken");
+        let foreman = with_foreman.then(|| seed_repo(state_dir, "alpha", State::Running, 5));
+        let server_up = Cell::new(false);
+        let started_in = RefCell::new(Vec::new());
+        let bots = RefCell::new(vec![triage.clone()]);
+
+        let deps = WatchdogDeps {
+            server_running: &|| Ok(server_up.get()),
+            start_server: &|cwd| {
+                started_in.borrow_mut().push(cwd.to_path_buf());
+                server_up.set(true);
+                Ok(())
+            },
+            resurrect: &|| Ok(()),
+            window_live: &|_| Ok(false),
+            restart: &|_, _| Ok(RestartOutcome::Restarted),
+            stopped_bots: &|| Ok(bots.borrow().clone()),
+            restart_bot: &|bot| {
+                if bot.name == "broken" {
+                    bail!("no window");
+                }
+                Ok(())
+            },
+            home: Path::new("/home"),
+            notify: &|_, _| {},
+            fallback_state: None,
+        };
+
+        let report = run_with(state_dir, &deps).unwrap();
+        let cwd = foreman.map_or(PathBuf::from("/home"), |(_, repo)| repo);
+        assert_eq!(*started_in.borrow(), [cwd]);
+        assert_eq!(report.restarted_bots, ["triage"]);
+        assert_eq!(report.restarted.len(), usize::from(with_foreman));
+        assert!(report.summary().ends_with("restarted bot: triage"));
+
+        bots.borrow_mut().insert(0, broken);
+        let error = run_with(state_dir, &deps).unwrap_err().to_string();
+        assert!(error.contains("bot broken: no window"), "{error}");
+    }
 }

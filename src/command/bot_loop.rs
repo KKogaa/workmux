@@ -102,8 +102,25 @@ pub fn run(id: &str) -> Result<()> {
 
 pub fn ensure_or_warn(mux: &dyn Multiplexer, bots: &BotStore, id: &str) {
     if let Err(error) = ensure(mux, bots, id) {
-        eprintln!("Warning: this bot won't hear about its work: {error:#}");
+        eprintln!("Warning: bot {id} won't hear about its work: {error:#}");
     }
+}
+
+pub fn stopped_with_work(bots: &BotStore) -> Result<Vec<Bot>> {
+    let mut found = bots.list()?.bots;
+    found.retain(|bot| {
+        !runs(bots, &bot.id).unwrap_or(false)
+            && Wake::load(&bot.dir).map_or(true, |wake| wake.has_work())
+    });
+    Ok(found)
+}
+
+pub fn restart_stopped(mux: &dyn Multiplexer) -> Result<()> {
+    let bots = BotStore::new(&xdg::state_dir()?);
+    stopped_with_work(&bots)?
+        .iter()
+        .for_each(|bot| ensure_or_warn(mux, &bots, &bot.id));
+    Ok(())
 }
 
 pub fn ensure(mux: &dyn Multiplexer, bots: &BotStore, id: &str) -> Result<()> {
@@ -111,6 +128,13 @@ pub fn ensure(mux: &dyn Multiplexer, bots: &BotStore, id: &str) -> Result<()> {
         return Ok(());
     }
     ensure_within(mux, bots, &bot_chat::home_dir()?, id, START_TIMEOUT)
+}
+
+pub fn restart(mux: &dyn Multiplexer, bots: &BotStore, id: &str) -> Result<()> {
+    ensure(mux, bots, id)?;
+    let reason = "restarted its missing updates".to_string();
+    let log = Store::at(bots.dir(id));
+    record(&log, State::Running, Action::Watchdog, reason)
 }
 
 pub fn runs(bots: &BotStore, id: &str) -> Result<bool> {
@@ -128,6 +152,7 @@ fn ensure_within(
     if store.loop_alive()? {
         return Ok(());
     }
+    Wake::load(&bots.dir(id))?;
     let _starting = store.lock_record()?;
     if store.loop_alive()? {
         return Ok(());
@@ -310,7 +335,7 @@ impl<'a> BotLoop<'a> {
         self.save()?;
         let title = format!("bot {} paused itself", bot.name);
         (self.deps.notify)(config, &title, reason);
-        self.record(State::Paused, Action::Paused, reason.to_string())
+        record(&self.log, State::Paused, Action::Paused, reason.to_string())
     }
 
     fn open_chat(&mut self, config: &Config) {
@@ -330,7 +355,7 @@ impl<'a> BotLoop<'a> {
             Ok(()) => {
                 self.wake.delivered();
                 self.save()?;
-                self.record(State::Running, Action::Woke, summary)?;
+                record(&self.log, State::Running, Action::Woke, summary)?;
                 Ok(Next::Quiet)
             }
             Err(error) if refused_before_typing(&error) => {
@@ -345,17 +370,6 @@ impl<'a> BotLoop<'a> {
         }
     }
 
-    fn record(&self, state: State, action: Action, reason: String) -> Result<()> {
-        self.log.append(&Decision {
-            time: foreman_store::now()?,
-            cycle: 0,
-            state,
-            action,
-            item: None,
-            reason,
-        })
-    }
-
     fn say_once(&mut self, message: String) {
         if self.said.as_ref() != Some(&message) {
             tracing::warn!(bot = self.id, "{message}");
@@ -363,6 +377,17 @@ impl<'a> BotLoop<'a> {
             self.said = Some(message);
         }
     }
+}
+
+fn record(log: &Store, state: State, action: Action, reason: String) -> Result<()> {
+    log.append(&Decision {
+        time: foreman_store::now()?,
+        cycle: 0,
+        state,
+        action,
+        item: None,
+        reason,
+    })
 }
 
 fn refused_before_typing(error: &anyhow::Error) -> bool {

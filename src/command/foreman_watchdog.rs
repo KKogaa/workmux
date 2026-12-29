@@ -8,6 +8,8 @@ use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 use tracing::{error, warn};
 
+use crate::bot_store::{Bot, BotStore};
+use crate::command::bot_loop;
 use crate::command::foreman::{self, RestartOutcome};
 use crate::command::foreman_store::{Action, Record, State, Store};
 use crate::command::resurrect;
@@ -29,11 +31,12 @@ struct WatchdogState {
 pub(crate) struct WatchdogReport {
     pub restored_server: bool,
     pub restarted: Vec<String>,
+    pub restarted_bots: Vec<String>,
 }
 
 impl WatchdogReport {
     pub(crate) fn acted(&self) -> bool {
-        self.restored_server || !self.restarted.is_empty()
+        self.restored_server || !self.restarted.is_empty() || !self.restarted_bots.is_empty()
     }
 
     pub(crate) fn summary(&self) -> String {
@@ -43,6 +46,9 @@ impl WatchdogReport {
         }
         if !self.restarted.is_empty() {
             parts.push(format!("restarted foreman: {}", self.restarted.join(", ")));
+        }
+        if !self.restarted_bots.is_empty() {
+            parts.push(format!("restarted bot: {}", self.restarted_bots.join(", ")));
         }
         parts.join("; ")
     }
@@ -54,6 +60,9 @@ struct WatchdogDeps<'a> {
     resurrect: &'a dyn Fn() -> Result<()>,
     window_live: &'a dyn Fn(&Record) -> Result<bool>,
     restart: &'a dyn Fn(&Store, &Record) -> Result<RestartOutcome>,
+    stopped_bots: &'a dyn Fn() -> Result<Vec<Bot>>,
+    restart_bot: &'a dyn Fn(&Bot) -> Result<()>,
+    home: &'a Path,
     notify: &'a dyn Fn(&str, &str),
     fallback_state: Option<&'a Path>,
 }
@@ -69,6 +78,8 @@ pub fn run() -> Result<()> {
         }
     };
     let fallback = fallback_state_path();
+    let bots = BotStore::new(&state_dir);
+    let home = home::home_dir().unwrap_or_else(|| state_dir.clone());
     let deps = WatchdogDeps {
         server_running: &|| mux.is_running(),
         start_server: &|cwd| {
@@ -85,6 +96,9 @@ pub fn run() -> Result<()> {
         restart: &|store, record| {
             foreman::restart_if_running_outcome(store, &record.repo, mux.as_ref())
         },
+        stopped_bots: &|| bot_loop::stopped_with_work(&bots),
+        restart_bot: &|bot| bot_loop::restart(mux.as_ref(), &bots, &bot.id),
+        home: &home,
         notify: &|title, message| notify_foreman::notify_watchdog(ntfy.as_ref(), title, message),
         fallback_state: fallback.as_deref(),
     };
@@ -104,7 +118,9 @@ pub(crate) fn window_live(mux: &dyn Multiplexer, record: &Record) -> Result<bool
 }
 
 fn try_lock_watchdog(state_dir: &Path) -> Result<Option<Flock<fs::File>>> {
-    let path = state_dir.join("foreman").join("watchdog.lock");
+    let dir = state_dir.join("foreman");
+    fs::create_dir_all(&dir).with_context(|| format!("Failed to create {}", dir.display()))?;
+    let path = dir.join("watchdog.lock");
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -133,9 +149,13 @@ fn run_with(state_dir: &Path, deps: &WatchdogDeps<'_>) -> Result<WatchdogReport>
             ));
         }
     };
-    if running.is_empty() {
-        clear_failure(state_dir, deps.fallback_state);
-        return Ok(WatchdogReport::default());
+    let mut errors = Vec::new();
+    let stopped_bots = (deps.stopped_bots)().unwrap_or_else(|error| {
+        errors.push(format!("bots: {error:#}"));
+        Vec::new()
+    });
+    if running.is_empty() && stopped_bots.is_empty() {
+        return finish(state_dir, deps, errors, WatchdogReport::default());
     }
 
     let _watchdog_lock = match try_lock_watchdog(state_dir) {
@@ -165,7 +185,6 @@ fn run_with(state_dir: &Path, deps: &WatchdogDeps<'_>) -> Result<WatchdogReport>
 
     let mut report = WatchdogReport::default();
     let mut was_down = BTreeSet::new();
-    let mut errors = Vec::new();
 
     if !server_up {
         for (store, _) in &running {
@@ -173,7 +192,10 @@ fn run_with(state_dir: &Path, deps: &WatchdogDeps<'_>) -> Result<WatchdogReport>
                 was_down.insert(store.dir().to_path_buf());
             }
         }
-        if let Err(err) = (deps.start_server)(&running[0].1.repo) {
+        let cwd = running
+            .first()
+            .map_or(deps.home, |(_, record)| &record.repo);
+        if let Err(err) = (deps.start_server)(cwd) {
             return Err(handle_failure(
                 state_dir,
                 deps.fallback_state,
@@ -217,7 +239,21 @@ fn run_with(state_dir: &Path, deps: &WatchdogDeps<'_>) -> Result<WatchdogReport>
             Err(err) => errors.push(format!("{}: {err:#}", repo_label(&record.repo))),
         }
     }
+    for bot in stopped_bots {
+        match (deps.restart_bot)(&bot) {
+            Ok(()) => report.restarted_bots.push(bot.name),
+            Err(err) => errors.push(format!("bot {}: {err:#}", bot.name)),
+        }
+    }
+    finish(state_dir, deps, errors, report)
+}
 
+fn finish(
+    state_dir: &Path,
+    deps: &WatchdogDeps<'_>,
+    errors: Vec<String>,
+    report: WatchdogReport,
+) -> Result<WatchdogReport> {
     if !errors.is_empty() {
         return Err(handle_failure(
             state_dir,

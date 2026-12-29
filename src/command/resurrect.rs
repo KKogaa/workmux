@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 
+use crate::command::bot_loop;
 use crate::git;
-use crate::multiplexer::{create_backend, detect_backend};
+use crate::multiplexer::{Multiplexer, create_backend, detect_backend};
 use crate::state::StateStore;
 use crate::workflow::resurrect::{
     ResurrectAction, ResurrectCandidate, ResurrectPlan, ResurrectScope, ResurrectTarget,
@@ -12,6 +13,14 @@ use crate::workflow::resurrect::{
 
 pub fn run(dry_run: bool, all: bool) -> Result<()> {
     let mux = create_backend(detect_backend());
+    let restored = restore(&mux, dry_run, all);
+    if !dry_run && let Err(error) = bot_loop::restart_stopped(mux.as_ref()) {
+        eprintln!("Warning: bots won't hear about their work: {error:#}");
+    }
+    restored
+}
+
+fn restore(mux: &Arc<dyn Multiplexer>, dry_run: bool, all: bool) -> Result<()> {
     let store = StateStore::new()?;
     let scope = if all {
         ResurrectScope::AllRepos
@@ -57,13 +66,7 @@ pub fn run(dry_run: bool, all: bool) -> Result<()> {
     }
 
     let session = mux.client_session().or_else(|| mux.current_session());
-    let outcomes = execute_batch(
-        &to_restore,
-        &store,
-        &Arc::clone(&mux),
-        session.as_deref(),
-        |_, _, _| {},
-    );
+    let outcomes = execute_batch(&to_restore, &store, mux, session.as_deref(), |_, _, _| {});
     let (restored, failed): (Vec<_>, Vec<_>) = outcomes.into_iter().partition(|o| o.result.is_ok());
     for outcome in &failed {
         if let Err(error) = &outcome.result {
