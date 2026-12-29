@@ -891,6 +891,7 @@ pub(crate) mod tests {
         pub(crate) bot_chats: Mutex<HashMap<String, ChatPane>>,
         pub(crate) bot_owners: Mutex<BTreeMap<String, String>>,
         pub(crate) fail_bot_query: AtomicBool,
+        pub(crate) current_pane: Mutex<Option<String>>,
         pub(crate) opened_panes: AtomicUsize,
         pub(crate) opened_windows: Mutex<Vec<(String, String)>>,
         pub(crate) owned_panes: Mutex<HashSet<String>>,
@@ -936,7 +937,7 @@ pub(crate) mod tests {
         }
 
         fn current_pane_id(&self) -> Option<String> {
-            None
+            self.current_pane.lock().unwrap().clone()
         }
 
         fn active_pane_id(&self) -> Option<String> {

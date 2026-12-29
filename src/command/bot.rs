@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use clap::{ArgAction, ArgGroup, Args, Subcommand};
 
+use crate::bot_start::refuse_bots;
 use crate::bot_store::{Bot, BotStore, Changes, StartRules};
 use crate::command::bot_chat::{self, ChatStatus};
 use crate::command::bots::{
@@ -114,6 +115,21 @@ pub enum BotAction {
     },
 }
 
+impl BotAction {
+    fn changes_a_bot(&self) -> bool {
+        match self {
+            Self::List { .. } | Self::Show { .. } | Self::Chat { .. } => false,
+            Self::Create { .. }
+            | Self::Edit { .. }
+            | Self::Remove { .. }
+            | Self::Start { .. }
+            | Self::Pause { .. }
+            | Self::Resume { .. }
+            | Self::Stop { .. } => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Control {
     Start,
@@ -127,6 +143,7 @@ pub fn run(args: BotArgs) -> Result<()> {
     let store = BotStore::new(&state_dir);
     let agents = StateStore::open_read_only()?;
     let mux = create_backend(detect_backend());
+    check_caller(mux.as_ref(), &args.action)?;
     let found = bots::foremen(&state_dir, &Windows::from_mux(mux.clone()))?;
     match args.action {
         BotAction::Create {
@@ -196,6 +213,13 @@ pub fn run(args: BotArgs) -> Result<()> {
         BotAction::Stop { bot } => {
             println!("{}", control(&store, found.bots, &bot, Control::Stop)?)
         }
+    }
+    Ok(())
+}
+
+fn check_caller(mux: &dyn Multiplexer, action: &BotAction) -> Result<()> {
+    if action.changes_a_bot() {
+        refuse_bots(mux, "change bots")?;
     }
     Ok(())
 }
@@ -999,16 +1023,48 @@ mod tests {
         assert_eq!(store.load(&bot.id).unwrap(), bot);
     }
 
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        action: BotAction,
+    }
+
+    fn parse(args: &[&str]) -> std::result::Result<BotAction, clap::Error> {
+        <Cli as clap::Parser>::try_parse_from(["bot"].iter().chain(args)).map(|cli| cli.action)
+    }
+
+    #[test]
+    fn a_bot_can_look_at_bots_but_not_change_one() {
+        let mux = TestMux::default();
+        mux.set_pane_bot_chat("%1", "abc123", None).unwrap();
+        *mux.current_pane.lock().unwrap() = Some("%1".to_string());
+        let check = |args: &[&str]| check_caller(&mux, &parse(args).unwrap());
+
+        [
+            &["create", "x", "--job", "j", "--repo", "."][..],
+            &["edit", "triage", "--ask-first", "false"],
+            &["edit", "triage", "--limit", "9"],
+            &["remove", "triage"],
+            &["start", "alpha"],
+            &["pause", "triage"],
+            &["resume", "triage"],
+            &["stop", "alpha"],
+        ]
+        .into_iter()
+        .for_each(|args| {
+            let error = check(args).unwrap_err().to_string();
+            assert!(
+                error.starts_with("Only a person can change bots"),
+                "{args:?}"
+            );
+        });
+        [&["list"][..], &["show", "triage"], &["chat", "triage"]]
+            .into_iter()
+            .for_each(|args| check(args).unwrap());
+    }
+
     #[test]
     fn start_rules_are_read_from_the_command_line() {
-        #[derive(clap::Parser)]
-        struct Cli {
-            #[command(subcommand)]
-            action: BotAction,
-        }
-        let parse = |args: &[&str]| {
-            <Cli as clap::Parser>::try_parse_from(["bot"].iter().chain(args)).map(|cli| cli.action)
-        };
         let create = ["create", "triage", "--job", "j", "--repo", "."];
 
         assert!(matches!(

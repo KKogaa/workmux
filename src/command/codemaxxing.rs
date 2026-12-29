@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
+use crate::bot_start::refuse_bots;
 use crate::codemaxxing::{self, ApplyReport, Scope, deny};
 use crate::codemaxxing_audit::{self, Guards, Report, Status, System};
 use crate::codemaxxing_env;
@@ -75,6 +76,7 @@ pub fn run(args: CodemaxxingArgs) -> Result<()> {
         }
         return run_check(cwd, &command);
     }
+    check_caller(create_backend(detect_backend()).as_ref(), &action)?;
     if args.global {
         return run_global(action);
     }
@@ -88,6 +90,13 @@ pub fn run(args: CodemaxxingArgs) -> Result<()> {
         CodemaxxingAction::Off => run_set(&cwd, false),
         _ => run_status(&cwd),
     }
+}
+
+fn check_caller(mux: &dyn Multiplexer, action: &CodemaxxingAction) -> Result<()> {
+    if matches!(action, CodemaxxingAction::On | CodemaxxingAction::Off) {
+        refuse_bots(mux, "turn codemaxxing on or off")?;
+    }
+    Ok(())
 }
 
 pub fn exposed_items_in(repo: &Path) -> Result<Vec<String>> {
@@ -351,12 +360,28 @@ fn run_status(cwd: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workflow::create::tests::TestMux;
     use clap::Parser;
 
     #[derive(Parser)]
     struct Wrapper {
         #[command(flatten)]
         args: CodemaxxingArgs,
+    }
+
+    #[test]
+    fn a_bot_can_only_read_the_switches() {
+        let mux = TestMux::default();
+        mux.set_pane_bot_chat("%1", "abc123", None).unwrap();
+        *mux.current_pane.lock().unwrap() = Some("%1".to_string());
+
+        [CodemaxxingAction::On, CodemaxxingAction::Off]
+            .into_iter()
+            .for_each(|action| {
+                let error = check_caller(&mux, &action).unwrap_err().to_string();
+                assert!(error.starts_with("Only a person can turn codemaxxing on or off"));
+            });
+        check_caller(&mux, &CodemaxxingAction::Status).unwrap();
     }
 
     #[test]
