@@ -28,6 +28,40 @@ pub(super) fn exposed_words(command: &str, mentions: &dyn Fn(&str) -> bool) -> O
     Some(analyzer.exposed)
 }
 
+pub(super) fn single_command(source: &str) -> Option<Vec<String>> {
+    if source.contains("\\\n") || source.contains(|ch: char| ch.is_control() && ch != '\n') {
+        return None;
+    }
+    let script = parse_script(source)?;
+    let [pipeline] = script.as_slice() else {
+        return None;
+    };
+    let [command] = pipeline.commands.as_slice() else {
+        return None;
+    };
+    let plain = command.redirects.is_empty()
+        && command.heredocs.is_empty()
+        && command.words.iter().all(Word::is_fixed)
+        && command.words.first()?.raw == "workmux"
+        && is_only_words(source, &command.words);
+    plain.then(|| {
+        command
+            .words
+            .iter()
+            .map(|word| word.value.clone())
+            .collect()
+    })
+}
+
+fn is_only_words(source: &str, words: &[Word]) -> bool {
+    words
+        .iter()
+        .try_fold(source, |rest, word| {
+            rest.trim_start_matches(' ').strip_prefix(word.raw.as_str())
+        })
+        .is_some_and(|rest| rest.trim_matches(' ').is_empty())
+}
+
 #[derive(Debug, Clone)]
 struct Word {
     raw: String,
@@ -38,6 +72,10 @@ struct Word {
 }
 
 impl Word {
+    fn is_fixed(&self) -> bool {
+        self.exact && self.substitutions.is_empty() && !self.starts_with_expansion
+    }
+
     fn is_literal(&self) -> bool {
         self.exact
             && self.substitutions.is_empty()
@@ -1591,6 +1629,88 @@ mod tests {
             regex::Regex::new(r#"(?:^|[\s/'"=<>(:@{,`])\.env[\w.*?\[\]-]*(?:$|[\s'";|&)<>},:`])"#)
                 .unwrap();
         re.is_match(s)
+    }
+
+    #[test]
+    fn single_command_reads_one_plain_workmux_command() {
+        let words = |command: &str| single_command(command).map(|words| words.join("|"));
+        [
+            ("workmux add x", "workmux|add|x"),
+            ("  workmux  add x  ", "workmux|add|x"),
+            (
+                r#"workmux add x -p "text; rm -rf y""#,
+                "workmux|add|x|-p|text; rm -rf y",
+            ),
+            (
+                "workmux add x -p 'costs $5 `now` $(id)'",
+                "workmux|add|x|-p|costs $5 `now` $(id)",
+            ),
+            (
+                "workmux add x -p 'one\ntwo & three'",
+                "workmux|add|x|-p|one\ntwo & three",
+            ),
+            (r"workmux add x -p a\;b", "workmux|add|x|-p|a;b"),
+        ]
+        .iter()
+        .for_each(|(command, expected)| {
+            assert_eq!(words(command).as_deref(), Some(*expected), "{command}");
+        });
+    }
+
+    #[test]
+    fn single_command_refuses_anything_more() {
+        [
+            "",
+            "workmux add x && id",
+            "workmux add x || id",
+            "workmux add x; id",
+            "workmux add x;",
+            "; workmux add x",
+            "workmux add x\nid",
+            "\nworkmux add x",
+            "workmux add x\n",
+            "workmux add x | tee log",
+            "workmux add x &",
+            "workmux add x & id",
+            "cd repo && workmux add x",
+            "sh -c 'workmux add x'",
+            "env workmux add x",
+            "A=1 workmux add x",
+            "/tmp/workmux add x",
+            "./workmux add x",
+            "sudo workmux add x",
+            "'workmux' add x",
+            "workmux\\\n add x",
+            "workmux add x \\\n; id",
+            "workmux add $(id)",
+            "workmux add x -p \"$(id)\"",
+            "workmux add `id`",
+            "workmux add x -p \"`id`\"",
+            "workmux add $BRANCH",
+            "workmux add x -p \"$HOME\"",
+            "workmux add x -p $'a'",
+            "workmux add *",
+            "workmux add x{a,b}",
+            "workmux add x?",
+            "workmux add ~/x",
+            "workmux add =ls",
+            "workmux add x # note",
+            "workmux add x -P <(id)",
+            "workmux add x > file",
+            "workmux add x 2>&1",
+            "workmux add x < file",
+            "workmux add x <<EOF\nbody\nEOF",
+            "workmux add x <<< text",
+            "(workmux add x)",
+            "{ workmux add x; }",
+            "! workmux add x",
+            "workmux add x -p 'open",
+            "workmux add x\r",
+            "workmux add x\0",
+            "workmux add x -p 'a\u{1b}b'",
+        ]
+        .iter()
+        .for_each(|command| assert_eq!(single_command(command), None, "{command:?}"));
     }
 
     #[test]

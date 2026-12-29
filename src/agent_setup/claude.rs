@@ -24,6 +24,13 @@ fn settings_path() -> Option<PathBuf> {
     claude_dir().map(|d| d.join("settings.json"))
 }
 
+pub(crate) fn settings_files() -> Vec<PathBuf> {
+    claude_dir()
+        .into_iter()
+        .flat_map(|dir| ["settings.json", "settings.local.json"].map(|name| dir.join(name)))
+        .collect()
+}
+
 pub fn detect() -> Option<&'static str> {
     if claude_dir().is_some_and(|d| d.is_dir()) {
         return Some("found Claude config directory");

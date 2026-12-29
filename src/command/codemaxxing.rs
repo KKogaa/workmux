@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
 use crate::bot_start::refuse_bots;
-use crate::codemaxxing::{self, ApplyReport, Scope, deny};
+use crate::codemaxxing::{self, ApplyReport, Scope, bot_guard, deny};
 use crate::codemaxxing_audit::{self, Guards, Report, Status, System};
 use crate::codemaxxing_env;
 use crate::command::orchestrator;
@@ -190,20 +190,22 @@ fn run_hook() -> Result<()> {
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_default();
+    let mut answer = None;
     let outcome = run_for_status_target(hook.as_ref(), |mux, pane_id| {
         let gate = codemaxxing::gate_for_pane(mux, pane_id, &cwd);
-        let answer =
-            codemaxxing::hook_response(gate, hook.as_ref(), &cwd, || deny::rules_for(&cwd));
-        if let Some(answer) = answer {
-            println!("{}", answer.json);
-            if let Some(message) = answer.denial {
-                record_denial(&cwd, &message, hook.as_ref());
-            }
-        }
+        answer = codemaxxing::hook_response(gate, hook.as_ref(), &cwd, || deny::rules_for(&cwd));
         Ok(())
     });
     if let Err(error) = outcome {
         tracing::warn!(%error, "codemaxxing hook failed; leaving the prompt to the user");
+    }
+    let permission_request = hook.as_ref().is_some_and(bot_guard::is_permission_request);
+    let answer = bot_guard::guard(hook.as_ref(), &cwd).answer(permission_request, answer);
+    if let Some(answer) = answer {
+        println!("{}", answer.json);
+        if let Some(message) = answer.denial {
+            record_denial(&cwd, &message, hook.as_ref());
+        }
     }
     Ok(())
 }

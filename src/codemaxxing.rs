@@ -9,6 +9,7 @@ use crate::git;
 use crate::multiplexer::{AgentPane, Multiplexer};
 use crate::state::StateStore;
 
+pub(crate) mod bot_guard;
 pub mod deny;
 mod shell_text;
 

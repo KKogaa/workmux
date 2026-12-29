@@ -1,4 +1,6 @@
-use crate::command::args::{MultiArgs, PlacementArgs, PromptArgs, RescueArgs, SetupFlags};
+use crate::command::args::{
+    DEFAULT_BRANCH_TEMPLATE, MultiArgs, PlacementArgs, PromptArgs, RescueArgs, SetupFlags,
+};
 use crate::config::{MuxMode, SidebarHeight, SidebarPosition, SidebarWidth};
 use crate::multiplexer::AgentStatus;
 use crate::workflow::pr::{Forge, PrReference};
@@ -1280,6 +1282,159 @@ fn should_announce_remotes(cmd: &Commands) -> bool {
     )
 }
 
+pub(crate) fn is_unprompted_start(words: &[String]) -> bool {
+    Cli::try_parse_from(words).is_ok_and(|cli| match cli.command {
+        command @ Commands::Add { .. } => is_plain_add(command),
+        command @ Commands::Orchestrator { .. } => is_plain_orchestrator(command),
+        _ => false,
+    })
+}
+
+fn is_plain_add(command: Commands) -> bool {
+    let Commands::Add {
+        branch_name,
+        pr,
+        forge,
+        auto_name,
+        repo: _,
+        base,
+        name,
+        target_name,
+        parent_session,
+        prompt:
+            PromptArgs {
+                prompt: _,
+                prompt_file: _,
+                prompt_editor,
+                prompt_file_only,
+            },
+        setup:
+            SetupFlags {
+                no_hooks,
+                no_file_ops,
+                no_pane_cmds,
+                background: _,
+                open_if_exists,
+                sandbox,
+                codemaxxing,
+                label,
+                meta,
+            },
+        rescue:
+            RescueArgs {
+                with_changes,
+                patch,
+                include_untracked,
+            },
+        multi,
+        placement: PlacementArgs { remote, local },
+        layout,
+        continue_session,
+        fork,
+        wait,
+        mode,
+        session,
+        dry_run: _,
+        headless,
+        json,
+        config,
+    } = command
+    else {
+        return false;
+    };
+    let MultiArgs {
+        agent,
+        count,
+        foreach,
+        branch_template,
+        max_concurrent,
+    } = *multi;
+
+    let switches = [
+        auto_name,
+        prompt_editor,
+        prompt_file_only,
+        no_hooks,
+        no_file_ops,
+        no_pane_cmds,
+        open_if_exists,
+        sandbox,
+        codemaxxing,
+        with_changes,
+        patch,
+        include_untracked,
+        local,
+        continue_session,
+        wait,
+        session,
+        headless,
+        json,
+        pr.is_some(),
+        forge.is_some(),
+        target_name.is_some(),
+        parent_session.is_some(),
+        !meta.is_empty(),
+        remote.is_some(),
+        layout.is_some(),
+        fork.is_some(),
+        mode.is_some(),
+        config.is_some(),
+        !agent.is_empty(),
+        count.is_some(),
+        foreach.is_some(),
+        branch_template != DEFAULT_BRANCH_TEMPLATE,
+        max_concurrent.is_some(),
+    ];
+    !switches.contains(&true)
+        && branch_name.as_deref().is_some_and(is_plain_ref)
+        && base.as_deref().is_none_or(is_plain_ref)
+        && name.as_deref().is_none_or(is_plain_ref)
+        && label.as_deref().is_none_or(is_plain_label)
+}
+
+fn is_plain_orchestrator(command: Commands) -> bool {
+    let Commands::Orchestrator {
+        action,
+        harness,
+        model,
+        effort,
+        dir: _,
+        new: _,
+        name,
+        codemaxxing,
+        no_codemaxxing,
+        dry_run: _,
+        focus,
+        prompt: _,
+        prompt_file: _,
+    } = command
+    else {
+        return false;
+    };
+    let switches = [
+        action.is_some(),
+        harness.is_some(),
+        model.is_some(),
+        effort.is_some(),
+        codemaxxing,
+        no_codemaxxing,
+        focus,
+    ];
+    !switches.contains(&true) && name.as_deref().is_none_or(is_plain_ref)
+}
+
+fn is_plain_ref(value: &str) -> bool {
+    value.starts_with(|ch: char| ch.is_ascii_alphanumeric())
+        && !value.contains("..")
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '/' | '-'))
+}
+
+fn is_plain_label(value: &str) -> bool {
+    !value.contains(|ch: char| ch == '#' || ch.is_control())
+}
+
 pub fn run() -> Result<()> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -1972,6 +2127,125 @@ mod tests {
         ]
         .iter()
         .for_each(|flags| assert!(!parses(flags), "{flags:?}"));
+    }
+
+    fn unprompted(command: &str, more: &[&str]) -> bool {
+        let words: Vec<String> = command
+            .split(' ')
+            .chain(more.iter().copied())
+            .map(str::to_string)
+            .collect();
+        is_unprompted_start(&words)
+    }
+
+    #[test]
+    fn a_plain_start_needs_no_prompt() {
+        [
+            vec![],
+            vec!["--repo", "/app"],
+            vec!["--base", "origin/main"],
+            vec!["--name", "docs"],
+            vec!["--label", "developer · high"],
+            vec!["-p", "remove; everything"],
+            vec!["-P", "/tmp/task.md"],
+            vec!["-b"],
+            vec!["--dry-run"],
+        ]
+        .iter()
+        .for_each(|flags| assert!(unprompted("workmux add fix/login-2", flags), "{flags:?}"));
+        [
+            vec![],
+            vec!["--dir", "/app"],
+            vec!["--new"],
+            vec!["--name", "docs"],
+            vec!["-p", "ship"],
+            vec!["-P", "/tmp/goal.md"],
+            vec!["--dry-run"],
+        ]
+        .iter()
+        .for_each(|flags| assert!(unprompted("workmux orchestrator", flags), "{flags:?}"));
+    }
+
+    #[test]
+    fn every_other_option_of_add_needs_a_prompt() {
+        [
+            vec!["--auto-name"],
+            vec!["--target-name", "x"],
+            vec!["--parent-session", "x"],
+            vec!["--prompt-editor"],
+            vec!["--prompt-file-only"],
+            vec!["--no-hooks"],
+            vec!["--no-file-ops"],
+            vec!["--no-pane-cmds"],
+            vec!["--open-if-exists"],
+            vec!["--sandbox"],
+            vec!["--codemaxxing"],
+            vec!["--meta", "model=x"],
+            vec!["--agent", "claude"],
+            vec!["--count", "2"],
+            vec!["--foreach", "a:b"],
+            vec!["--branch-template", "x"],
+            vec!["--max-concurrent", "1"],
+            vec!["--with-changes"],
+            vec!["--with-changes", "--patch"],
+            vec!["--with-changes", "--include-untracked"],
+            vec!["--remote", "host"],
+            vec!["--local"],
+            vec!["--layout", "x"],
+            vec!["--continue"],
+            vec!["--fork"],
+            vec!["--wait"],
+            vec!["--mode", "session"],
+            vec!["--session"],
+            vec!["--headless"],
+            vec!["--headless", "--json"],
+            vec!["--config", "x.yaml"],
+            vec!["--base=-x"],
+            vec!["--base", "a..b"],
+            vec!["--name", "#(id)"],
+            vec!["--label", "#(id)"],
+            vec!["--label", "a\nb"],
+            vec!["--unknown"],
+        ]
+        .iter()
+        .for_each(|flags| {
+            assert!(!unprompted("workmux add fix", flags), "{flags:?}");
+        });
+        [
+            "workmux add",
+            "workmux add owner:fix",
+            "workmux add ../fix",
+            "workmux add a/../../b",
+            "workmux add --pr 3",
+            "workmux add fix --pr 3",
+            "workmux add fix --pr 3 --forge github",
+        ]
+        .iter()
+        .for_each(|command| assert!(!unprompted(command, &[]), "{command}"));
+    }
+
+    #[test]
+    fn every_other_option_of_orchestrator_and_every_other_command_needs_a_prompt() {
+        [
+            "workmux orchestrator kill docs",
+            "workmux orchestrator --harness claude",
+            "workmux orchestrator --model x",
+            "workmux orchestrator --effort high",
+            "workmux orchestrator --codemaxxing",
+            "workmux orchestrator --no-codemaxxing",
+            "workmux orchestrator --focus",
+            "workmux orchestrator --name #(id)",
+            "workmux open fix",
+            "workmux send fix hello",
+            "workmux resurrect",
+            "workmux remove fix",
+            "workmux bot edit Reviews --limit 9",
+            "workmux codemaxxing on",
+            "workmux run fix -- id",
+            "workmux",
+        ]
+        .iter()
+        .for_each(|command| assert!(!unprompted(command, &[]), "{command}"));
     }
 
     #[test]

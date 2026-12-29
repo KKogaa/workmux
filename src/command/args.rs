@@ -76,6 +76,8 @@ pub struct SetupFlags {
     pub meta: Vec<String>,
 }
 
+pub const DEFAULT_BRANCH_TEMPLATE: &str = r#"{{ base_name }}{% if agent %}-{{ agent | slugify }}{% endif %}{% for key in foreach_vars %}-{{ foreach_vars[key] | slugify }}{% endfor %}{% if num %}-{{ num }}{% endif %}"#;
+
 #[derive(clap::Args, Debug)]
 pub struct MultiArgs {
     /// The agent(s) to use. Creates one worktree per agent if -n is not specified.
@@ -102,7 +104,7 @@ pub struct MultiArgs {
     /// Variables: {{ base_name }}, {{ agent }}, {{ num }}, {{ foreach_vars }}.
     #[arg(
         long,
-        default_value = r#"{{ base_name }}{% if agent %}-{{ agent | slugify }}{% endif %}{% for key in foreach_vars %}-{{ foreach_vars[key] | slugify }}{% endfor %}{% if num %}-{{ num }}{% endif %}"#
+        default_value = DEFAULT_BRANCH_TEMPLATE
     )]
     pub branch_template: String,
 

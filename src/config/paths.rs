@@ -34,6 +34,14 @@ pub fn global_config_path() -> Option<PathBuf> {
     Some(yaml)
 }
 
+pub(crate) fn global_config_candidates() -> Vec<PathBuf> {
+    crate::xdg::config_dir()
+        .into_iter()
+        .chain(home::home_dir().map(|home| home.join(".config/workmux")))
+        .flat_map(|dir| ["config.yaml", "config.yml"].map(|name| dir.join(name)))
+        .collect()
+}
+
 pub fn resolve_executable_path(executable: &str) -> Option<String> {
     let exec_path = Path::new(executable);
 
