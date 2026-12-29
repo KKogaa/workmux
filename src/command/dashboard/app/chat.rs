@@ -10,8 +10,8 @@ use super::App;
 use super::preview::PREVIEW_LINES;
 use super::types::{AppEvent, DashboardTab};
 use crate::bot_store::BotStore;
-use crate::command::bot_chat;
 use crate::command::chat::{self, ChatOutcome};
+use crate::command::{bot_chat, bot_loop};
 use crate::config::{Config, InputExitKey};
 use crate::multiplexer::{ChatPane, Multiplexer, PaneScreenMode};
 
@@ -53,7 +53,7 @@ pub enum ChatView {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChatReady {
     pub pane_id: String,
-    pub not_resumed: Option<&'static str>,
+    pub notice: Option<&'static str>,
     pub take_input: bool,
 }
 
@@ -86,7 +86,7 @@ impl ChatTab {
         match result {
             Ok(ready) => {
                 self.show(ready.pane_id);
-                self.notice = ready.not_resumed;
+                self.notice = ready.notice;
                 ready.take_input
             }
             Err(reason) => {
@@ -191,6 +191,16 @@ fn start(
     }
 }
 
+pub(super) fn start_updates(
+    mux: &dyn Multiplexer,
+    bots: &BotStore,
+    bot_id: &str,
+) -> Option<&'static str> {
+    let error = bot_loop::ensure(mux, bots, bot_id).err()?;
+    tracing::warn!(bot = bot_id, "the bot's updates did not start: {error:#}");
+    Some("This bot won't hear about its work")
+}
+
 pub(super) fn start_and_wait(
     mux: &dyn Multiplexer,
     config: &Config,
@@ -199,6 +209,13 @@ pub(super) fn start_and_wait(
     size: (u16, u16),
 ) -> Result<ChatReady, String> {
     let started = start(mux, config, id, fresh).map_err(|err| format!("{err:#}"))?;
+    let updates_notice = match id {
+        ChatId::Main => None,
+        ChatId::Bot(bot_id) => {
+            let state_dir = crate::xdg::state_dir().map_err(|err| format!("{err:#}"))?;
+            start_updates(mux, &BotStore::new(&state_dir), bot_id)
+        }
+    };
 
     let found = started.outcome == ChatOutcome::Found;
     if !found {
@@ -220,7 +237,10 @@ pub(super) fn start_and_wait(
     }
     Ok(ChatReady {
         pane_id: started.pane_id,
-        not_resumed: started.not_resumed.map(|why| why.message()),
+        notice: started
+            .not_resumed
+            .map(|why| why.message())
+            .or(updates_notice),
         take_input: !found,
     })
 }
@@ -537,7 +557,7 @@ mod tests {
     fn ready(pane_id: &str, take_input: bool) -> Result<ChatReady, String> {
         Ok(ChatReady {
             pane_id: pane_id.to_string(),
-            not_resumed: None,
+            notice: None,
             take_input,
         })
     }
@@ -635,7 +655,7 @@ mod tests {
 
         tab.started(Ok(ChatReady {
             pane_id: "%1".into(),
-            not_resumed: Some("Previous chat not found"),
+            notice: Some("Previous chat not found"),
             take_input: true,
         }));
 

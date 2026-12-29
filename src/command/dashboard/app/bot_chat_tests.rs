@@ -7,15 +7,17 @@ use super::super::bots::tests::{
     render_text, sample_agent, sample_chat_loaded, sample_foreman_loaded, test_app_on,
 };
 use super::*;
+use crate::bot_store::BotStore;
 use crate::command::bot_chat::ChatStatus;
 use crate::command::bots::AnyBot;
-use crate::command::dashboard::app::chat::ChatReady;
+use crate::command::dashboard::app::chat::{ChatReady, start_updates};
 use crate::command::dashboard::app::types::{AppEvent, DashboardTab};
 use crate::command::dashboard::app::{BotsCommand, StartChat};
 use crate::command::dashboard::bots::{Loaded, LoadedBot, NodeId};
 use crate::command::dashboard::handle_terminal_event;
 use crate::command::dashboard::keymap::Context;
 use crate::command::foreman_state::ForemanState;
+use crate::command::foreman_store::Store;
 use crate::config::Config;
 use crate::multiplexer::types::ChatPane;
 use crate::multiplexer::{AgentStatus, Multiplexer};
@@ -54,7 +56,7 @@ fn start_ok(
     mux.set_pane_bot_chat(&pane_id, &id, None).unwrap();
     Ok(ChatReady {
         pane_id,
-        not_resumed: (!fresh).then_some("Previous chat not found; started a new chat"),
+        notice: (!fresh).then_some("Previous chat not found; started a new chat"),
         take_input: true,
     })
 }
@@ -354,6 +356,21 @@ fn opening_a_stopped_bot_starts_it_once_and_types_when_it_is_ready() {
 }
 
 #[test]
+fn a_bot_whose_updates_cannot_start_says_so() {
+    let folder = tempfile::tempdir().unwrap();
+    let bots = BotStore::new(folder.path());
+    std::fs::create_dir_all(bots.dir("wake")).unwrap();
+    std::fs::write(bots.dir("wake").join("wake.json"), "{").unwrap();
+    let mux = TestMux::default();
+
+    let notice = start_updates(&mux, &bots, "wake");
+    assert_eq!(notice, Some("This bot won't hear about its work"));
+
+    let _alive = Store::at(bots.dir("wake")).lock_loop().unwrap();
+    assert_eq!(start_updates(&mux, &bots, "wake"), None);
+}
+
+#[test]
 fn a_failed_start_shows_the_reason_and_r_tries_again() {
     let mut bench = Bench::stopped("fail", start_fails);
     bench.press(KeyCode::Enter);
@@ -466,7 +483,7 @@ fn another_bot_that_needs_you_does_not_take_the_keys_or_move_the_chat() {
     bench.app.apply_bots_loaded(Ok(waiting));
     let ready = ChatReady {
         pane_id: "%other".to_string(),
-        not_resumed: None,
+        notice: None,
         take_input: true,
     };
     let started = AppEvent::ChatStarted(ChatId::Bot("other".to_string()), Ok(ready));

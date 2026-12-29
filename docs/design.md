@@ -113,6 +113,7 @@ An opened chat bot has the same chat as the Chat tab. Only this differs:
 |---|---|
 | Opening the bot | With its chat not running, it starts or resumes it. Keys go to the chat when it is ready, unless you left the bot first. A failed or ended chat starts again when you open the bot again, not when you come back to the tab |
 | Dashboard keys | The title line ends with `i to type`. Footer: `i Type`, `N New chat`, `j/k Scroll`, `Esc All bots`, `q Quit` |
+| Its updates can't start | The chat works, with the notice `This bot won't hear about its work` where the Chat tab says that the last chat was not resumed |
 | New chat | `N`, with the same popup. `n` stays free, because on Bots it only means deny or cancel |
 | Another bot needs you | Typing stays with the opened bot, and its chat keeps its place and size. Only the summary line and the count on the tab change |
 | The opened bot is removed | Back to all bots, with a message. Keys typed for it go nowhere until you leave input mode |
