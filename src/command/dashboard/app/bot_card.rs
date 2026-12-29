@@ -8,7 +8,7 @@ use super::bots::BotsState;
 use crate::command::dashboard::bots::{Asker, Question};
 use crate::command::dashboard::keymap::Context;
 use crate::dialog::{self, Answer, Dialog, NotSent};
-use crate::multiplexer::AgentStatus;
+use crate::multiplexer::{AgentStatus, Multiplexer};
 
 /// How long a question must be in view before a key can answer it.
 // lint-allow(hardcoded-limit): a safety rule, not a preference
@@ -19,14 +19,29 @@ const READ_TIME: Duration = Duration::from_secs(1);
 pub struct CardOnScreen {
     pub pane_id: String,
     pub dialog_id: String,
-    pub since: Instant,
-    /// The last frame drew the keys as working.
-    pub is_ready: bool,
+    pub reading: Reading,
+}
+
+/// How far the person is with the question. Times count from when a frame was on the screen, so a
+/// key that waited while the dashboard was busy is known to be older than the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    /// No frame with the question is on the screen yet.
+    New,
+    InView(Instant),
+    /// In view for long enough. The next frame draws the keys as working.
+    Read,
+    /// The keys are drawn as working since then.
+    Answers(Instant),
 }
 
 impl CardOnScreen {
     fn shows(&self, pane_id: &str, dialog: &Dialog) -> bool {
         self.pane_id == pane_id && self.dialog_id == dialog.id()
+    }
+
+    pub fn has_working_keys(&self) -> bool {
+        matches!(self.reading, Reading::Read | Reading::Answers(_))
     }
 }
 
@@ -46,24 +61,26 @@ impl BotsState {
     }
 }
 
-/// What a frame that draws `question` in full leaves on the screen. The time in view goes on
-/// only when the frame before, `seen`, showed the same dialog.
-pub fn card_on_screen(
-    question: &Question,
-    seen: Option<&CardOnScreen>,
-    now: Instant,
-) -> Option<CardOnScreen> {
+/// The key of an answer, and what to say once it is sent.
+fn key_and_result(answer: Answer) -> (&'static str, &'static str) {
+    match answer {
+        Answer::AllowOnce => ("y", "Allowed once"),
+        Answer::Deny => ("n", "Denied"),
+    }
+}
+
+/// What a frame that draws `question` in full leaves on the screen. Reading goes on only when the
+/// frame before, `seen`, showed the same dialog.
+pub fn card_on_screen(question: &Question, seen: Option<&CardOnScreen>) -> Option<CardOnScreen> {
     let dialog = question.dialog.as_ref()?;
     if question.asker != Asker::Chat {
         return None;
     }
     let seen = seen.filter(|card| card.shows(&question.pane_id, dialog));
-    let since = seen.map_or(now, |card| card.since);
     Some(CardOnScreen {
         pane_id: question.pane_id.clone(),
         dialog_id: dialog.id(),
-        since,
-        is_ready: now.saturating_duration_since(since) >= READ_TIME,
+        reading: seen.map_or(Reading::New, |card| card.reading),
     })
 }
 
@@ -81,7 +98,27 @@ impl App {
         }
     }
 
-    pub(super) fn answer_card(&mut self, answer: Answer, now: Instant) {
+    /// Counts the time a question is in view. Call it when a frame has reached the screen. It
+    /// starts again while the dashboard's own window is hidden.
+    pub fn card_was_drawn(&mut self, now: Instant) {
+        let Some(card) = &mut self.bots.card else {
+            return;
+        };
+        if !is_on_display(self.mux.as_ref()) {
+            card.reading = Reading::New;
+            return;
+        }
+        card.reading = match card.reading {
+            Reading::New => Reading::InView(now),
+            Reading::InView(since) if now.saturating_duration_since(since) >= READ_TIME => {
+                Reading::Read
+            }
+            Reading::Read => Reading::Answers(now),
+            reading @ (Reading::InView(_) | Reading::Answers(_)) => reading,
+        };
+    }
+
+    pub(super) fn answer_card(&mut self, answer: Answer) {
         let Some((pane_id, dialog)) = self.bots.answerable() else {
             return;
         };
@@ -92,13 +129,11 @@ impl App {
         let Some(card) = &mut self.bots.card else {
             return;
         };
-        if !card.is_ready || !card.shows(&pane_id, &dialog) {
-            card.since = now;
-            card.is_ready = false;
-            let key = match answer {
-                Answer::AllowOnce => "y",
-                Answer::Deny => "n",
-            };
+        let key_read_at = self.key_read_at;
+        let is_read = matches!(card.reading, Reading::Answers(since) if key_read_at > since);
+        if !is_read || !card.shows(&pane_id, &dialog) {
+            card.reading = Reading::New;
+            let (key, _) = key_and_result(answer);
             self.say(format!("Read it first, then press {key}"));
             return;
         }
@@ -118,11 +153,8 @@ impl App {
                 chat.status = Some(AgentStatus::Working);
                 self.bots.dialogs.remove(pane_id);
                 self.bots.rebuild();
-                let said = match answer {
-                    Answer::AllowOnce => "Allowed once",
-                    Answer::Deny => "Denied",
-                };
-                self.say(said);
+                let (_, result) = key_and_result(answer);
+                self.say(result);
             }
             Err(NotSent::Changed) => {
                 self.read_bot_dialogs();
@@ -134,19 +166,29 @@ impl App {
         }
     }
 
-    /// Says so when the question on the card was answered in the chat itself.
+    /// Takes away the card of a question that is gone, and says so when the chat went on with it.
     pub(super) fn notice_answered_card(&mut self) {
         let Some(card) = &self.bots.card else {
             return;
         };
         let pane_id = &card.pane_id;
+        if self.bots.dialogs.contains_key(pane_id) {
+            return;
+        }
         let mut chats = self.bots.loaded.iter().flat_map(|l| &l.chat_agents);
-        let is_open = chats.any(|agent| agent.pane_id == *pane_id);
-        if is_open && !self.bots.dialogs.contains_key(pane_id) {
-            self.bots.card = None;
+        let chat = chats.find(|agent| agent.pane_id == *pane_id);
+        let went_on = chat.is_some_and(|chat| chat.status != Some(AgentStatus::Waiting));
+        self.bots.card = None;
+        if went_on {
             self.say("Answered in the chat");
         }
     }
+}
+
+/// Someone can see the dashboard. Outside a pane, such as in a popup, it is always in view.
+fn is_on_display(mux: &dyn Multiplexer) -> bool {
+    let pane_id = mux.current_pane_id();
+    pane_id.is_none_or(|pane_id| mux.pane_is_on_display(&pane_id))
 }
 
 #[cfg(test)]

@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -403,10 +401,20 @@ fn note_spans(app: &App, bot: &BotNode, width: usize) -> Vec<Span<'static>> {
         )];
     }
 
-    let note = fit_width(&bot.note, width);
+    let more = bots::more_questions(&bot.questions);
+    let (note, more) = match bot.note.strip_suffix(&more) {
+        Some(note) => (note, more),
+        None => (bot.note.as_str(), String::new()),
+    };
+    let note = fit_width(note, width.saturating_sub(more.width()));
+    let more = Span::styled(more, Style::default().fg(palette.text));
+    let with_count = |mut spans: Vec<Span<'static>>| {
+        spans.push(more);
+        spans
+    };
     match bot.note_tone {
-        NoteTone::NeedsYou => needs_you_note_spans(note, palette),
-        NoteTone::WorkerAsks => worker_asks_note_spans(note, palette),
+        NoteTone::NeedsYou => with_count(needs_you_note_spans(note, palette)),
+        NoteTone::WorkerAsks => with_count(worker_asks_note_spans(note, palette)),
         NoteTone::Danger => vec![Span::styled(note, Style::default().fg(palette.danger))],
         NoteTone::Dimmed => vec![Span::styled(note, Style::default().fg(palette.dimmed))],
         NoteTone::Normal => vec![Span::styled(note, Style::default().fg(palette.text))],
@@ -1711,7 +1719,7 @@ fn answer_card(
     }
 
     let dialog = question.dialog.as_ref()?;
-    let on_screen = card_on_screen(question, seen, Instant::now());
+    let on_screen = card_on_screen(question, seen);
     let deletes = bot_guard::deletes(&dialog.detail.join(" "));
     let mut lines = wrapped(&dialog.question, bold, width);
     if deletes {
@@ -1722,7 +1730,9 @@ fn answer_card(
     if let Some(reason) = app.bots.card_error(question) {
         lines.extend(wrapped(&format!("Not sent: {reason}"), danger, width));
     }
-    let is_ready = on_screen.as_ref().is_some_and(|card| card.is_ready);
+    let is_ready = on_screen
+        .as_ref()
+        .is_some_and(CardOnScreen::has_working_keys);
     let key = if is_ready && app.card_has_the_keys() {
         bold
     } else {

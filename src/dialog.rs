@@ -193,20 +193,19 @@ pub fn parse(pane: &str) -> Option<Dialog> {
     let rule_at = lines[..question_at]
         .iter()
         .rposition(|line| line.starts_with('─'))?;
-    let body: Vec<&str> = lines[rule_at + 1..question_at]
-        .iter()
-        .map(|line| line.trim())
-        .collect();
+    let body = &lines[rule_at + 1..question_at];
     let body = match body
         .iter()
         .position(|line| *line == "Requesting permission for:")
     {
-        Some(header) => body[header + 1..].to_vec(),
+        Some(header) => &body[header + 1..],
         None => body,
     };
     let detail = body
-        .into_iter()
-        .filter(|line| !line.is_empty() && !line.starts_with('╌'))
+        .iter()
+        .filter(|line| !line.starts_with('╌'))
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
         .map(str::to_string)
         .collect();
 
@@ -277,6 +276,23 @@ esc to cancel                                                                   
         assert_eq!(dialog.detail, ["touch second.txt"]);
         assert_eq!(dialog.yes_key, "1");
         assert_eq!(dialog.reason(), "touch second.txt");
+    }
+
+    #[test]
+    fn no_line_of_a_command_is_taken_for_the_frame_around_it() {
+        let command =
+            " touch probe-file.txt\n ╌╌╌\n Requesting permission for:\n ───\n rm -rf build\n";
+        let dialog = parse(&CLAUDE_DIALOG.replace(" touch probe-file.txt\n", command)).unwrap();
+        assert_eq!(
+            dialog.detail[2..],
+            [
+                "touch probe-file.txt",
+                "╌╌╌",
+                "Requesting permission for:",
+                "───",
+                "rm -rf build"
+            ]
+        );
     }
 
     fn labels(dialog: &Dialog) -> Vec<(&str, &str)> {

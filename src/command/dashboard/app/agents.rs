@@ -518,14 +518,7 @@ impl App {
         let dialog_open = || dialog::read(self.mux.as_ref(), agent).is_some();
         let sent = match &pending.kind {
             PendingKind::Dialog(confirmed) => {
-                match dialog::answer(self.mux.as_ref(), agent, confirmed, Answer::AllowOnce) {
-                    Err(NotSent::Changed) => {
-                        self.hint("Not sent: the dialog changed or closed");
-                        return;
-                    }
-                    Err(NotSent::Failed(error)) => Err(error),
-                    Ok(()) => Ok(()),
-                }
+                dialog::answer(self.mux.as_ref(), agent, confirmed, Answer::AllowOnce)
             }
             PendingKind::Text { text, .. } => {
                 if dialog_open()
@@ -537,6 +530,7 @@ impl App {
                 }
                 self.mux
                     .send_prompt_to_agent(&pending.pane_id, text, pending.agent_kind.as_deref())
+                    .map_err(NotSent::Failed)
             }
             PendingKind::MergePr { number, text, .. } => {
                 let still_applies = merge_request(
@@ -552,10 +546,13 @@ impl App {
                 }
                 self.mux
                     .send_prompt_to_agent(&pending.pane_id, text, pending.agent_kind.as_deref())
+                    .map_err(NotSent::Failed)
             }
         };
-        if let Err(error) = sent {
-            self.hint(format!("Failed to send: {error}"));
+        match sent {
+            Ok(()) => {}
+            Err(NotSent::Changed) => self.hint("Not sent: the dialog changed or closed"),
+            Err(NotSent::Failed(error)) => self.hint(format!("Failed to send: {error}")),
         }
     }
 

@@ -15,7 +15,7 @@ fn sweep_complete_message(outcome: SweepOutcome) -> String {
 impl App {
     pub fn apply_event(&mut self, event: AppEvent) {
         match event {
-            AppEvent::Terminal(_) => {}
+            AppEvent::Terminal(..) => {}
             AppEvent::UsageOutput(result) => self.usage.apply_result(result),
             AppEvent::WebPanel(result) => self.apply_web_panel_result(result),
             AppEvent::Bots(result) => self.apply_bots_loaded(result),

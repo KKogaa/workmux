@@ -905,6 +905,7 @@ pub(crate) mod tests {
         pub(crate) killed_panes: Mutex<Vec<String>>,
         pub(crate) sent_keys: Mutex<Vec<String>>,
         pub(crate) fail_send_keys: AtomicBool,
+        pub(crate) is_window_hidden: AtomicBool,
         pub(crate) fail_setup_panes: AtomicBool,
         pub(crate) screen: Mutex<Option<String>>,
         pub(crate) typed: Mutex<Vec<(String, String)>>,
@@ -1156,6 +1157,10 @@ pub(crate) mod tests {
                 .unwrap()
                 .insert(bot_id.to_string(), pane);
             Ok(())
+        }
+
+        fn pane_is_on_display(&self, _pane_id: &str) -> bool {
+            !self.is_window_hidden.load(Ordering::SeqCst)
         }
 
         fn bot_chat_panes(&self) -> Result<HashMap<String, ChatPane>> {

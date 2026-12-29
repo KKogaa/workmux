@@ -97,7 +97,7 @@ fn sample_work() -> Option<Vec<BotWork>> {
 
 fn press(app: &mut App, code: KeyCode) {
     let key = KeyEvent::new(code, KeyModifiers::NONE);
-    handle_terminal_event(app, Event::Key(key), &mut Instant::now());
+    handle_terminal_event(app, Event::Key(key), Instant::now(), &mut Instant::now());
 }
 
 fn open(app: &mut App) {

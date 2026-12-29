@@ -181,6 +181,8 @@ pub struct App {
     pub worktree_preview: Option<String>,
     worktree_preview_path: Option<PathBuf>,
     pub status_message: Option<(String, std::time::Instant)>,
+    /// When the terminal event now handled was read. It can have waited while the app was busy.
+    pub key_read_at: std::time::Instant,
     pub show_sidebar_tip: bool,
     pub show_remote_tip: bool,
     remote_tip_counted: bool,
@@ -358,6 +360,7 @@ impl App {
             worktree_preview: None,
             worktree_preview_path: None,
             status_message: None,
+            key_read_at: std::time::Instant::now(),
             show_sidebar_tip,
             show_remote_tip,
             remote_tip_counted: false,

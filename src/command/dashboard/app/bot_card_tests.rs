@@ -99,6 +99,7 @@ impl Desk {
 
     fn draw_at(&mut self, (width, height): (u16, u16)) -> String {
         let screen = render_text(&mut self.app, width, height);
+        self.app.card_was_drawn(Instant::now());
         self.app.sync_chat();
         screen
     }
@@ -109,7 +110,10 @@ impl Desk {
 
     fn wait(&mut self, time: Duration) {
         if let Some(card) = &mut self.app.bots.card {
-            card.since -= time;
+            card.reading = match card.reading {
+                Reading::InView(since) => Reading::InView(since - time),
+                other => other,
+            };
         }
     }
 
@@ -117,15 +121,27 @@ impl Desk {
     fn read(&mut self) -> String {
         self.draw();
         self.wait(READ_TIME);
+        self.draw();
         self.draw()
     }
 
+    fn has_working_keys(&self) -> bool {
+        let card = self.app.bots.card.as_ref();
+        card.is_some_and(CardOnScreen::has_working_keys)
+    }
+
     fn event(&mut self, event: Event) {
-        handle_terminal_event(&mut self.app, event, &mut Instant::now());
+        handle_terminal_event(&mut self.app, event, Instant::now(), &mut Instant::now());
     }
 
     fn press(&mut self, code: KeyCode) {
-        self.event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+        self.press_read_at(code, Instant::now());
+    }
+
+    /// Handles a key now that was read at `read_at`.
+    fn press_read_at(&mut self, code: KeyCode, read_at: Instant) {
+        let event = Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        handle_terminal_event(&mut self.app, event, read_at, &mut Instant::now());
     }
 
     fn typed(&self) -> Vec<(String, String)> {
@@ -252,7 +268,7 @@ const STRAYS: [Stray; 15] = [
 fn sends_nothing(open: fn(&str) -> Desk, code: char, (doing, stray): Stray) {
     let mut desk = open(&delete_screen());
     desk.read();
-    assert!(desk.app.bots.card.as_ref().unwrap().is_ready);
+    assert!(desk.has_working_keys());
     stray(&mut desk);
     desk.press(KeyCode::Char(code));
     assert!(desk.typed().is_empty(), "{code} was sent while {doing}");
@@ -447,7 +463,75 @@ fn a_question_that_changed_is_not_answered_and_is_read_again() {
     assert_eq!(desk.said(), "Not sent: the question changed or closed");
     let screen = desk.draw();
     assert!(screen.contains("npm publish"), "{screen}");
-    assert!(!desk.app.bots.card.as_ref().unwrap().is_ready);
+    assert!(!desk.has_working_keys());
+}
+
+/// The dashboard stalls, so a key waits and is handled after the frame with working keys.
+fn a_waiting_key_sends_nothing(code: char, read_early: fn(&mut Desk) -> Instant) {
+    let mut desk = Desk::opened(&delete_screen());
+    let read_at = read_early(&mut desk);
+    desk.draw();
+    desk.draw();
+    assert!(desk.has_working_keys());
+
+    desk.press_read_at(KeyCode::Char(code), read_at);
+
+    assert!(desk.typed().is_empty(), "{code}");
+    assert!(desk.said().starts_with("Read it first"), "{}", desk.said());
+}
+
+#[test]
+fn a_key_read_before_the_keys_worked_does_not_answer_later() {
+    for code in ['y', 'n'] {
+        a_waiting_key_sends_nothing(code, |desk| {
+            let before_the_card = Instant::now();
+            desk.draw();
+            desk.wait(READ_TIME);
+            before_the_card
+        });
+        a_waiting_key_sends_nothing(code, |desk| {
+            desk.draw();
+            desk.wait(READ_TIME);
+            Instant::now()
+        });
+        a_waiting_key_sends_nothing(code, |desk| {
+            desk.draw();
+            desk.wait(READ_TIME);
+            desk.draw();
+            Instant::now()
+        });
+    }
+}
+
+#[test]
+fn a_question_nobody_can_see_is_not_read() {
+    let mut desk = Desk::opened(&delete_screen());
+    *desk.mux.current_pane.lock().unwrap() = Some("%1".to_string());
+    desk.read();
+    assert!(desk.has_working_keys());
+
+    desk.mux.is_window_hidden.store(true, Ordering::SeqCst);
+    desk.read();
+    assert!(!desk.has_working_keys());
+    desk.mux.is_window_hidden.store(false, Ordering::SeqCst);
+    desk.press(KeyCode::Char('y'));
+    desk.draw();
+    desk.press(KeyCode::Char('y'));
+    assert!(desk.typed().is_empty(), "right after the window is back");
+
+    desk.read();
+    desk.press(KeyCode::Char('y'));
+    assert_eq!(desk.typed(), to_chat("1"));
+}
+
+#[test]
+fn a_question_that_cannot_be_read_any_more_was_not_answered() {
+    let mut desk = Desk::opened(&delete_screen());
+    desk.read();
+    desk.show("Something new.\n");
+    assert_eq!(desk.said(), "");
+    let screen = desk.draw();
+    assert!(!screen.contains("Needs your answer"), "{screen}");
 }
 
 #[test]
@@ -574,4 +658,17 @@ fn enter_types_when_the_chat_asks_and_the_agents_list_has_no_answer_keys() {
     assert!(desk.typed().is_empty(), "the card was covered until now");
     desk.press(KeyCode::Enter);
     assert!(desk.app.input_mode);
+}
+
+#[test]
+fn a_long_question_does_not_hide_how_many_more_wait() {
+    let mut desk = desk_with_a_waiting_worker(true);
+    let long = "cargo test --workspace --all-features --no-fail-fast".repeat(3);
+    desk.show_only(&screen(&["Bash command", &long], &OPTIONS));
+    for size in [WIDE, (60, 30)] {
+        let screen = desk.draw_at(size);
+        let row = screen.lines().find(|line| line.contains("asks you: "));
+        let row = row.unwrap_or_else(|| panic!("{screen}"));
+        assert!(row.contains("…  +1"), "{screen}");
+    }
 }

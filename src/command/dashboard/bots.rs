@@ -1239,7 +1239,7 @@ fn foreman_note(
     }
 }
 
-fn more_questions(questions: &[Question]) -> String {
+pub fn more_questions(questions: &[Question]) -> String {
     match questions.len().saturating_sub(1) {
         0 => String::new(),
         more => format!("  +{more}"),

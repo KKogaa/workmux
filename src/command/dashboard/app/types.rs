@@ -12,7 +12,8 @@ pub enum AppEvent {
     UsageOutput(Result<String, String>),
     UsageQuota(Result<Vec<super::quota::QuotaPool>, String>),
     CostsData(super::costs::CostsFetchResult),
-    Terminal(crossterm::event::Event),
+    /// With the time it was read, because it can wait while the dashboard is busy.
+    Terminal(crossterm::event::Event, std::time::Instant),
     GitStatus(PathBuf, GitStatus),
     GithubStatus(PathBuf, BranchQueryOutcome),
     WorktreeList(Vec<WorktreeInfo>),

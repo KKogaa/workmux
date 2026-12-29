@@ -892,8 +892,8 @@ impl App {
             BotsCommand::ToggleWork if self.bots.in_work => self.leave_bot_work(),
             BotsCommand::ToggleWork => self.enter_bot_work(),
             BotsCommand::OpenPr => self.open_pr_for_selected(),
-            BotsCommand::AllowOnce => self.answer_card(Answer::AllowOnce, Instant::now()),
-            BotsCommand::Deny => self.answer_card(Answer::Deny, Instant::now()),
+            BotsCommand::AllowOnce => self.answer_card(Answer::AllowOnce),
+            BotsCommand::Deny => self.answer_card(Answer::Deny),
         }
     }
 

@@ -143,6 +143,9 @@ A key can approve a deletion, so a key meant for something else must never answe
 
 - `y` and `n` work only after the whole card was in view, with nothing over it, for one second. Before
   that they send nothing and the second starts again, so a held key never answers.
+- Only a key pressed after the card showed its keys as working counts. One that waited while the
+  dashboard was busy does not.
+- The second starts again while the dashboard's own tmux window is hidden.
 - A popup, typing, the list of agents, another tab, another selection or another question takes the
   card away, and the second starts again.
 - Before the key is sent, the question is read again. When it changed or closed, nothing is sent.

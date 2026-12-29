@@ -367,6 +367,12 @@ pub trait Multiplexer: Send + Sync {
         Ok(HashMap::new())
     }
 
+    /// Someone attached to the multiplexer can see this pane now.
+    fn pane_is_on_display(&self, pane_id: &str) -> bool {
+        let _ = pane_id;
+        true
+    }
+
     fn pane_is_chat(&self, pane_id: &str) -> bool {
         let _ = pane_id;
         false
