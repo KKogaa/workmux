@@ -2366,14 +2366,14 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
   pane, and a stopped tmux server or restarted computer report nothing. Quitting an agent
   yourself while it works looks the same as a crash, so it is reported. An agent whose pane
   closes with it is only seen while the tmux event hooks are installed (the sidebar or
-  `workmux events start`). A remote agent is only reported for a usage limit. An agent that
+  `workmux daemon on`). A remote agent is only reported for a usage limit. An agent that
   stops again and again with nothing changed in its folder pauses the bot, which says why.
 - **Pull request merged:** the bot gets the project, the number and the link, never the title
   or text. Closed or updated pull requests don't count, and it doesn't matter whether the
   worktree still exists. workmux reads the last 50 merged pull requests that changed in each
   watched project, so one that merged while GitHub couldn't be reached is still reported,
   once. This needs the `gh` CLI signed in and the background daemon (the sidebar or
-  `workmux events start`), and takes about a minute at most while GitHub answers. `--all`
+  `workmux daemon on`), and takes about a minute at most while GitHub answers. `--all`
   covers the projects with an agent run in the last 30 days.
 - **Watching isn't starting:** a trigger on another project doesn't let the bot start work
   there. Only its own repositories do.
