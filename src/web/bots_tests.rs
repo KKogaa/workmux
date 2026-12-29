@@ -120,6 +120,7 @@ fn build_found(
         loaded,
         nodes,
         questions,
+        codemaxxing_repos: Default::default(),
     }
 }
 
@@ -526,4 +527,73 @@ fn waiting_chat_bot_sorts_first_and_counts_in_need_you() {
     assert_eq!(plain.state.text, "running");
     assert_eq!(plain.state.tone, "working");
     assert!(!plain.needs_you);
+}
+
+#[test]
+fn only_chat_bots_carry_chat_details_with_their_settings() {
+    let mut found = build_found(
+        vec![
+            LoadedBot {
+                bot: AnyBot::Chat(sample_chat("aaa", "helper", ChatStatus::NotRunning)),
+                foreman: None,
+            },
+            LoadedBot {
+                bot: AnyBot::Foreman(sample_foreman("id-x", "lantern", ForemanState::Running)),
+                foreman: None,
+            },
+        ],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        HashMap::new(),
+    );
+    found
+        .codemaxxing_repos
+        .insert(PathBuf::from("/repos/harbor"));
+
+    let bots = view(&found, Vec::new(), Vec::new(), 5000, now()).bots;
+
+    let chat = |name: &str| &bots.iter().find(|bot| bot.name == name).unwrap().chat;
+    assert_eq!(
+        chat("helper").as_ref().unwrap().settings,
+        "up to 2 at once · harbor (codemaxxing on) · starts work on its own. \
+         Change them in the terminal."
+    );
+    assert!(chat("lantern").is_none());
+}
+
+#[test]
+fn chat_bot_buttons_follow_pause_and_the_running_chat() {
+    let running = || ChatStatus::Running {
+        pane_id: "%4".to_string(),
+        old: Vec::new(),
+    };
+    let mut paused = sample_chat("aaa", "paused", ChatStatus::NotRunning);
+    paused.bot.paused = true;
+    let bots = [
+        paused,
+        sample_chat("bbb", "running", running()),
+        sample_chat("ccc", "idle", ChatStatus::NotRunning),
+    ]
+    .map(|bot| LoadedBot {
+        bot: AnyBot::Chat(bot),
+        foreman: None,
+    });
+    let found = build_found(
+        bots.into(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        HashMap::new(),
+    );
+
+    let views = view(&found, Vec::new(), Vec::new(), 5000, now()).bots;
+
+    let buttons = |name: &str| {
+        let view = views.iter().find(|bot| bot.name == name).unwrap();
+        (view.actions.clone(), view.main_action)
+    };
+    assert_eq!(buttons("paused"), (vec!["resume"], Some("resume")));
+    assert_eq!(buttons("running"), (vec!["pause"], None));
+    assert_eq!(buttons("idle"), (Vec::new(), None));
 }

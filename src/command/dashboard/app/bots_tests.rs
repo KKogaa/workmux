@@ -450,7 +450,6 @@ fn failed_action_keeps_real_state_and_popup_closed_until_next_action() {
 
     app.bots_command(BotsCommand::Pause);
     drain_job_events(&mut app, &rx);
-    assert!(app.foreman_panel.is_none());
     assert_eq!(app.bots.nodes[0].state.text, "running");
     let screen = render_text(&mut app, 120, 30);
     assert!(screen.contains("could not pause it, p tries again"));
@@ -1012,4 +1011,141 @@ fn narrow_opened_foreman_cards_wrap_full_text_and_keep_panels_usable() {
             "panel above dialog card missing at {width} cols:\n{screen}"
         );
     }
+}
+
+#[test]
+fn go_to_bots_prefers_project_foreman_then_first_needing_you() {
+    let (mut app, _rx) = test_app();
+    app.active_tab = DashboardTab::Agents;
+    let project = PathBuf::from("/tmp/acme-app");
+    let other_repo = PathBuf::from("/tmp/other-app");
+    app.default_foreman_repo = Some(project.clone());
+
+    let mut waiting = sample_foreman_loaded(
+        "f-wait",
+        "alpha",
+        ForemanState::Paused,
+        Vec::new(),
+        Vec::new(),
+    );
+    if let AnyBot::Foreman(f) = &mut waiting.bot {
+        f.repos = [other_repo.clone()];
+    }
+    let mut own = sample_foreman_loaded(
+        "f-own",
+        "zeta",
+        ForemanState::Running,
+        Vec::new(),
+        Vec::new(),
+    );
+    if let AnyBot::Foreman(f) = &mut own.bot {
+        f.repos = [project.clone()];
+    }
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![waiting, own],
+        damaged: Vec::new(),
+        chat_agents: Vec::new(),
+    }));
+    app.go_to_bots();
+    assert_eq!(app.active_tab, DashboardTab::Bots);
+    assert_eq!(app.bots.selected, Some(NodeId::Bot("f-own".to_string())));
+
+    app.default_foreman_repo = Some(PathBuf::from("/tmp/missing"));
+    app.active_tab = DashboardTab::Agents;
+    app.go_to_bots();
+    assert_eq!(app.bots.selected, Some(NodeId::Bot("f-wait".to_string())));
+
+    app.default_foreman_repo = None;
+    app.bots.selected = Some(NodeId::Bot("f-own".to_string()));
+    app.go_to_bots();
+    assert_eq!(app.bots.selected, Some(NodeId::Bot("f-wait".to_string())));
+
+    app.bots.opened = Some("f-wait".to_string());
+    app.go_to_bots();
+    assert_eq!(app.bots.opened.as_deref(), Some("f-wait"));
+
+    app.bots.opened = Some("f-own".to_string());
+    app.go_to_bots();
+    assert_eq!(app.bots.opened, None);
+    assert_eq!(app.bots.selected, Some(NodeId::Bot("f-wait".to_string())));
+}
+
+#[test]
+fn go_to_bots_waits_for_first_load_and_cancels_on_move() {
+    let (mut app, _rx) = test_app();
+    app.active_tab = DashboardTab::Agents;
+    app.default_foreman_repo = Some(PathBuf::from("/tmp/acme-app"));
+    app.bots.loaded = None;
+
+    app.go_to_bots();
+    assert_eq!(app.active_tab, DashboardTab::Bots);
+    assert!(app.bots.select_on_load);
+
+    let mut own = sample_foreman_loaded(
+        "f-own",
+        "zeta",
+        ForemanState::Running,
+        Vec::new(),
+        Vec::new(),
+    );
+    if let AnyBot::Foreman(f) = &mut own.bot {
+        f.repos = [PathBuf::from("/tmp/acme-app")];
+    }
+    let other = sample_foreman_loaded(
+        "f-other",
+        "alpha",
+        ForemanState::Paused,
+        Vec::new(),
+        Vec::new(),
+    );
+    app.apply_bots_loaded(Ok(Loaded {
+        bots: vec![other, own],
+        damaged: Vec::new(),
+        chat_agents: Vec::new(),
+    }));
+    assert!(!app.bots.select_on_load);
+    assert_eq!(app.bots.selected, Some(NodeId::Bot("f-own".to_string())));
+
+    app.bots.loaded = None;
+    app.go_to_bots();
+    assert!(app.bots.select_on_load);
+    app.bots_command(BotsCommand::Next);
+    assert!(!app.bots.select_on_load);
+
+    app.bots.selected = Some(NodeId::Bot("f-other".to_string()));
+    app.default_foreman_repo = Some(PathBuf::from("/tmp/unknown"));
+    let running_only =
+        sample_foreman_loaded("f-ok", "ok", ForemanState::Running, Vec::new(), Vec::new());
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![running_only],
+        damaged: Vec::new(),
+        chat_agents: Vec::new(),
+    }));
+    app.bots.selected = Some(NodeId::Bot("f-ok".to_string()));
+    app.go_to_bots();
+    assert_eq!(app.bots.selected, Some(NodeId::Bot("f-ok".to_string())));
+}
+
+#[test]
+fn agents_tab_shows_bots_waiting_count() {
+    let (mut app, _rx) = test_app();
+    app.active_tab = DashboardTab::Agents;
+    let waiting = sample_foreman_loaded(
+        "f-wait",
+        "alpha",
+        ForemanState::Paused,
+        Vec::new(),
+        Vec::new(),
+    );
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![waiting],
+        damaged: Vec::new(),
+        chat_agents: Vec::new(),
+    }));
+    let screen = render_text(&mut app, 100, 24);
+    assert!(screen.contains("Bots 1"), "expected Bots 1 tab:\n{screen}");
+    assert!(
+        !screen.contains("foreman:"),
+        "unexpected foreman row:\n{screen}"
+    );
 }

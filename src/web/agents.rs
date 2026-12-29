@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,6 +16,7 @@ use super::reflow::join_wrapped;
 use crate::agent_display::{extract_project_name, extract_worktree_name, sanitize_pane_title};
 use crate::agent_error::{AgentError, AgentErrorKind};
 use crate::agent_staleness::is_stale;
+use crate::bot_store::BotStore;
 use crate::command::agent_scope::retain_workmux_agents;
 use crate::command::capture::capture_output_joined;
 use crate::command::chat::{self, ChatOutcome};
@@ -24,6 +25,7 @@ use crate::command::dashboard::keymap::modified_char;
 use crate::command::foreman_overview as overview;
 use crate::command::foreman_watchdog;
 use crate::command::send::send_text_now;
+use crate::command::{bot_chat, bot_loop};
 use crate::config::Config;
 use crate::dialog::{self, Choice, Dialog};
 use crate::input_guard::{self, Blocked, is_blocked};
@@ -194,6 +196,18 @@ pub trait AgentSource: Send + Sync {
         anyhow::bail!("this panel cannot start a chat")
     }
 
+    fn bot_chat_status(&self, _id: &str) -> Result<ChatStatus> {
+        Ok(ChatStatus::default())
+    }
+
+    fn start_bot_chat(&self, _id: &str, _new: bool) -> Result<ChatStarted> {
+        anyhow::bail!("this panel cannot start a chat")
+    }
+
+    fn pause_bot(&self, _id: &str, _paused: bool) -> Result<()> {
+        anyhow::bail!("this panel cannot pause a bot")
+    }
+
     fn graph(&self) -> Result<GraphResponse> {
         anyhow::bail!("this panel cannot read the graph")
     }
@@ -234,10 +248,71 @@ impl LiveAgents {
         }))
     }
 
+    fn bots_store(&self) -> BotStore {
+        BotStore::new(&self.state_dir)
+    }
+
+    fn bot_agent(
+        &self,
+        mux: &dyn Multiplexer,
+        id: &str,
+        running: chat::Running,
+    ) -> (AgentPane, Option<String>) {
+        let mut agent = running.agent(
+            &self.config,
+            &self.bots_store().dir(id),
+            chat::BOT_SESSION,
+            &chat::bot_window(id),
+        );
+        dialog::overlay(std::slice::from_mut(&mut agent), mux);
+        (agent, running.session_id)
+    }
+
+    fn chat_in_pane(
+        &self,
+        mux: &dyn Multiplexer,
+        pane_id: &str,
+    ) -> Result<Option<(AgentPane, Option<String>)>> {
+        let main = self
+            .chat_agent(mux)?
+            .filter(|(agent, _)| agent.pane_id == pane_id);
+        if main.is_some() {
+            return Ok(main);
+        }
+        self.bot_chat_in_pane(mux, &StateStore::open_read_only()?, pane_id)
+    }
+
+    fn bot_chat_in_pane(
+        &self,
+        mux: &dyn Multiplexer,
+        state: &StateStore,
+        pane_id: &str,
+    ) -> Result<Option<(AgentPane, Option<String>)>> {
+        Ok(bot_chat::running_in_pane(mux, state, pane_id)?
+            .map(|(id, running)| self.bot_agent(mux, &id, running)))
+    }
+
+    fn started(&self, mux: &dyn Multiplexer, started: chat::Chat) -> Result<ChatStarted> {
+        if started.outcome != ChatOutcome::Found {
+            chat::wait_until_harness_drawn(mux, &self.config, &started.pane_id)?;
+        }
+        Ok(ChatStarted {
+            pane_id: started.pane_id,
+            notice: started.not_resumed.map(|reason| reason.message()),
+        })
+    }
+
+    fn status_of(&self, mux: &dyn Multiplexer, agent: Option<AgentPane>) -> ChatStatus {
+        let now = now_secs();
+        ChatStatus {
+            supported: mux.name() == "tmux",
+            harness: chat::harness_display_name(self.config.chat.harness()),
+            chat: agent.map(|agent| card(&agent, &self.config, false, now)),
+        }
+    }
+
     fn find(&self, mux: &dyn Multiplexer, pane_id: &str) -> Result<Option<AgentPane>> {
-        if let Some((chat, _)) = self.chat_agent(mux)?
-            && chat.pane_id == pane_id
-        {
+        if let Some((chat, _)) = self.chat_in_pane(mux, pane_id)? {
             return Ok(Some(chat));
         }
         let agents = self.load(mux)?;
@@ -331,10 +406,12 @@ impl AgentSource for LiveAgents {
             now_secs(),
         );
         let questions = waiting_questions(mux.as_ref(), &nodes, &agents);
+        let codemaxxing_repos = codemaxxing_repos(mux.as_ref(), &nodes);
         Ok(bots::Found {
             loaded,
             nodes,
             questions,
+            codemaxxing_repos,
         })
     }
 
@@ -356,9 +433,7 @@ impl AgentSource for LiveAgents {
 
     fn messages(&self, pane_id: &str, after: &str) -> Result<Option<MessagesResponse>> {
         let mux = create_backend(detect_backend_strict()?);
-        let chat = self
-            .chat_agent(mux.as_ref())?
-            .filter(|(agent, _)| agent.pane_id == pane_id);
+        let chat = self.chat_in_pane(mux.as_ref(), pane_id)?;
         let (agent, chat_session) = match chat {
             Some((agent, session_id)) => (agent, Some(session_id)),
             None => match listed(&self.load(mux.as_ref())?, pane_id) {
@@ -384,9 +459,7 @@ impl AgentSource for LiveAgents {
 
     fn send_prompt(&self, pane_id: &str, text: &str) -> Result<bool> {
         let mux = create_backend(detect_backend_strict()?);
-        let chat = self
-            .chat_agent(mux.as_ref())?
-            .filter(|(agent, _)| agent.pane_id == pane_id);
+        let chat = self.chat_in_pane(mux.as_ref(), pane_id)?;
         if let Some((agent, _)) = chat {
             self.type_into_chat(mux.as_ref(), &agent, text)?;
             return Ok(true);
@@ -404,13 +477,8 @@ impl AgentSource for LiveAgents {
 
     fn chat_status(&self) -> Result<ChatStatus> {
         let mux = create_backend(detect_backend_strict()?);
-        let now = now_secs();
         let found = self.chat_agent(mux.as_ref())?;
-        Ok(ChatStatus {
-            supported: mux.name() == "tmux",
-            harness: chat::harness_display_name(self.config.chat.harness()),
-            chat: found.map(|(agent, _)| card(&agent, &self.config, false, now)),
-        })
+        Ok(self.status_of(mux.as_ref(), found.map(|(agent, _)| agent)))
     }
 
     fn start_chat(&self, new: bool) -> Result<ChatStarted> {
@@ -420,13 +488,35 @@ impl AgentSource for LiveAgents {
         } else {
             chat::ensure(mux.as_ref(), &self.config)?
         };
-        if started.outcome != ChatOutcome::Found {
-            chat::wait_until_harness_drawn(mux.as_ref(), &self.config, &started.pane_id)?;
-        }
+        self.started(mux.as_ref(), started)
+    }
+
+    fn bot_chat_status(&self, id: &str) -> Result<ChatStatus> {
+        let mux = create_backend(detect_backend_strict()?);
+        let found = bot_chat::running(mux.as_ref(), &StateStore::open_read_only()?, id)?
+            .map(|running| self.bot_agent(mux.as_ref(), id, running).0);
+        Ok(self.status_of(mux.as_ref(), found))
+    }
+
+    fn start_bot_chat(&self, id: &str, new: bool) -> Result<ChatStarted> {
+        let mux = create_backend(detect_backend_strict()?);
+        let store = self.bots_store();
+        let open = if new {
+            bot_chat::start_new
+        } else {
+            bot_chat::ensure
+        };
+        let started = open(mux.as_ref(), &self.config, &store, id)?;
+        let updates_notice = bot_loop::ensure_or_notice(mux.as_ref(), &store, id);
+        let reply = self.started(mux.as_ref(), started)?;
         Ok(ChatStarted {
-            pane_id: started.pane_id,
-            not_resumed: started.not_resumed.map(|reason| reason.message()),
+            notice: reply.notice.or(updates_notice),
+            ..reply
         })
+    }
+
+    fn pause_bot(&self, id: &str, paused: bool) -> Result<()> {
+        self.bots_store().set_paused(id, paused)
     }
 
     fn send_key(&self, pane_id: &str, key: WebKey, seen: Option<&str>) -> Result<KeyOutcome> {
@@ -495,6 +585,16 @@ fn waiting_questions(
         }
     }
     questions
+}
+
+fn codemaxxing_repos(mux: &dyn Multiplexer, nodes: &[dashboard_bots::BotNode]) -> HashSet<PathBuf> {
+    nodes
+        .iter()
+        .filter_map(|node| node.chat.as_ref())
+        .flat_map(|chat| &chat.repos)
+        .filter(|repo| crate::codemaxxing::orchestrator_default(mux, repo))
+        .cloned()
+        .collect()
 }
 
 fn recorded_session_id(mux: &dyn Multiplexer, pane_id: &str) -> Result<Option<String>> {
@@ -803,6 +903,64 @@ mod tests {
             assert_eq!(error.to_string(), text);
             assert!(mux.sent_keys.lock().unwrap().is_empty());
         }
+    }
+
+    fn with_bot_chat(mux: &TestMux, id: &str) {
+        mux.bot_chats.lock().unwrap().insert(
+            id.to_string(),
+            crate::multiplexer::ChatPane {
+                pane_id: "%7".to_string(),
+                session_id: Some("session-7".to_string()),
+            },
+        );
+    }
+
+    #[test]
+    fn a_bot_chat_takes_messages_by_its_pane_under_the_unsent_text_rule() {
+        let home = tempfile::tempdir().unwrap();
+        let live = LiveAgents::new(Config::default(), home.path().to_path_buf());
+        let state = StateStore::with_path(home.path().to_path_buf()).unwrap();
+        let mux = TestMux::default();
+        with_bot_chat(&mux, "abc");
+        *mux.screen.lock().unwrap() = Some("────────\n❯ Merge the\n────────".to_string());
+
+        let (chat, session) = live.bot_chat_in_pane(&mux, &state, "%7").unwrap().unwrap();
+        let error = live.type_into_chat(&mux, &chat, "merge it").unwrap_err();
+
+        assert_eq!(chat.pane_id, "%7");
+        assert_eq!(session.as_deref(), Some("session-7"));
+        assert_eq!(error.to_string(), web_chat::UNSENT);
+        assert!(mux.sent_keys.lock().unwrap().is_empty());
+        assert!(live.bot_chat_in_pane(&mux, &state, "%8").unwrap().is_none());
+    }
+
+    #[test]
+    fn pausing_writes_the_record_and_resuming_clears_the_reason() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        crate::test_support::init_repo(&repo);
+        let store = BotStore::new(home.path());
+        let id = store
+            .create(
+                "helper",
+                "Watch the repository",
+                &[repo.to_str().unwrap().to_string()],
+                crate::bot_store::StartRules::default(),
+            )
+            .unwrap()
+            .id;
+        let live = LiveAgents::new(Config::default(), home.path().to_path_buf());
+
+        live.pause_bot(&id, true).unwrap();
+        let paused = store.load(&id).unwrap();
+        store.pause_because(&id, "it failed three times").unwrap();
+        live.pause_bot(&id, false).unwrap();
+        let resumed = store.load(&id).unwrap();
+
+        assert!(paused.paused);
+        assert!(!resumed.paused);
+        assert_eq!(resumed.pause_reason, None);
     }
 
     #[test]

@@ -1004,7 +1004,7 @@ enum Commands {
     /// Manage per-project codemaxxing mode (launch agents with skip-permissions flag)
     Codemaxxing(command::codemaxxing::CodemaxxingArgs),
 
-    /// Run a supervisor loop for this repository with a durable decision log
+    /// Run this repository's foreman bot (see `workmux bot`)
     Foreman(command::foreman::ForemanArgs),
 
     #[command(about = "Read and update the local board store of a GitHub repository")]

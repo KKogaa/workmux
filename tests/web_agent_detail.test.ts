@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { agentFacts, classifyMessage, collapseDetail, questionText, shouldShowYesNo } from '../src/web/assets/agent-detail.js';
+import { agentFacts, classifyMessage, collapseDetail, dialogButtons, questionText, shouldShowYesNo } from '../src/web/assets/agent-detail.js';
 
 const message = (role: string, kind: string, text: string, tool?: string) => ({ id: '0', role, kind, text, tool });
 const user = (text: string) => message('user', 'text', text);
@@ -65,4 +65,17 @@ test('a dialog detail longer than six lines is collapsed until expanded', () => 
   expect(collapseDetail(lines.slice(0, 6), false)).toEqual({ text: '1\n2\n3\n4\n5\n6', more: null });
   expect(collapseDetail(lines, false)).toEqual({ text: '1\n2\n3\n4\n5\n6', more: 'Show more (2 more lines)' });
   expect(collapseDetail(lines, true)).toEqual({ text: lines.join('\n'), more: 'Show less' });
+});
+
+const options = (...labels: string[]) => ({ options: labels.map((label, index) => ({ key: String(index + 1), label })) });
+
+test('a permission prompt on a bot page is Allow once or Deny', () => {
+  const prompt = options('Yes', "Yes, and don't ask again for touch commands", 'No, and tell Claude what to do differently (esc)');
+  expect(dialogButtons(prompt, true)).toEqual([{ key: 'yes', label: 'Allow once' }, { key: 'no', label: 'Deny' }]);
+  expect(dialogButtons(prompt).map(({ label }) => label)[0]).toBe('1. Yes');
+});
+
+test('any other question on a bot page keeps its numbered choices', () => {
+  expect(dialogButtons(options('Yes', 'Type a message', 'No'), true).map(({ key }) => key)).toEqual(['1', '2', '3']);
+  expect(dialogButtons(null, true)).toEqual([]);
 });

@@ -11,7 +11,7 @@ For seeing many agents at once. The tabs, in order:
 
 | Screen | What it shows | What matters most |
 |---|---|---|
-| Agents | A row per agent, workers under their orchestrator, with a live preview of the selected one. Foreman lines go above the table | Which agent needs you, and answering it without leaving the dashboard |
+| Agents | A row per agent, workers under their orchestrator, with a live preview of the selected one | Which agent needs you, and answering it without leaving the dashboard |
 | Graph | Every orchestrator with the agents it spawned, across projects | Who spawned what, and what each one is doing |
 | Bots | Every bot (foreman and chat) as a tree with its work, parked items and last decisions | Which bot needs you, and pausing, resuming, stopping or starting a foreman bot |
 | Worktrees | A row per worktree with its git, PR and agent status, plus details and the git log of the selected one | What is unfinished and what can be removed. A removal says what is lost |
@@ -152,6 +152,20 @@ An opened chat bot has the same chat as the Chat tab. Only this differs:
 What matters most: it is the same conversation, and a message from the phone is never merged with
 half-typed text in the dashboard.
 
+### A bot on the web (#258)
+
+The bot's page is the Chat tab's chat under a **Bot bar**, with no tabs. Only this differs:
+
+| Moment | What happens |
+|---|---|
+| Loading | The bot's name in the bar, `Loading...` below |
+| Chat not running | `not running` in the bar, a "Start chat" button and "It goes on with the last conversation, if there is one. Its agents keep running either way." Opening the page does not start it |
+| Starting, failed, ended | The bar reads `starting`, `not started` or `chat ended 8m`, with the Chat tab's button and reason below |
+| Waiting on you | `waiting 4m · needs your answer`, and the question below the conversation in an orange card. A permission prompt has "Allow once" and "Deny" |
+| Paused | A "Resume" button and a notice under the bar. The chat still takes messages |
+| Unfolded bar | Status, Tools, Raw, New chat and the settings |
+| Removed bot | Title `Bot`, "This bot no longer exists." |
+
 ## Graph on the web (#221)
 
 A map of every orchestrator and the agents it spawned, in the web panel. It answers three questions, in
@@ -222,6 +236,7 @@ team. Opening the details moves the focus into them, and closing them returns it
 
 ## Out of scope
 
+- Bots on the Graph tab.
 - A replay of spawns and ends in the web Graph.
 - Several named chats, except one per chat bot, or a list of past chats inside workmux.
 - Starting the chat before anyone opens it.

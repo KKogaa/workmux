@@ -230,7 +230,7 @@ fn root_fields(app: &App, root: &Root, now: u64) -> Vec<Field> {
         pr.map(Field::Pr),
         agent_fact(app, agent, role, codemaxxing),
         project,
-        foreman.then(|| Field::Note("started by foreman".to_string())),
+        foreman.then(|| Field::Note("started by a foreman bot".to_string())),
         started.map(|at| Field::Started(stamp(at, now))),
         Some(agents),
     ]

@@ -2659,3 +2659,17 @@ fn event_waiter_handles_resync_and_disconnect_without_tight_spin() {
     server.join().unwrap();
     let _ = fs::remove_file(sock);
 }
+
+#[test]
+fn with_bot_hint_adds_one_line_and_leaves_json_unchanged() {
+    let text = with_bot_hint("foreman: running".to_string(), false);
+    assert_eq!(text, format!("foreman: running\n{BOT_HINT}"));
+    let json = r#"[{"repo":"acme","state":"running"}]"#;
+    assert_eq!(with_bot_hint(json.to_string(), true), json);
+
+    let (_dir, store, _alive) = started();
+    let paused = pause(&store).unwrap();
+    assert!(!paused.contains(BOT_HINT));
+    let resumed = resume(&store).unwrap();
+    assert!(!resumed.contains(BOT_HINT));
+}

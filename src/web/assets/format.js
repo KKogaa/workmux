@@ -63,3 +63,8 @@ export const paneFromHash = (hash = location.hash) => {
   const match = hash.match(/^#agent=(.*)$/);
   return match ? decodeURIComponent(match[1]) : null;
 };
+
+export const botFromHash = (hash = location.hash) => {
+  const match = hash.match(/^#bot=(.*)$/);
+  return match ? decodeURIComponent(match[1]) : null;
+};

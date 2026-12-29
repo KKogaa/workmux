@@ -5,7 +5,6 @@ mod costs;
 mod dashboard;
 mod details;
 mod diff;
-mod foreman;
 mod format;
 pub(crate) mod graph;
 mod help;
@@ -35,7 +34,6 @@ fn dim_buffer(f: &mut Frame) {
 pub use self::dashboard::render_dashboard;
 pub(super) use self::dashboard::{clean_pane_title, tab_header_items};
 pub use self::diff::render_diff_view;
-pub(super) use self::foreman::foreman_stack_height;
 pub(super) use self::graph::{click as graph_click, footer_hints as graph_footer_hints};
 pub use self::help::{
     render_add_worktree, render_base_picker, render_command_palette, render_confirm_approve,
@@ -75,8 +73,6 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         render_row_context(f, app);
     } else if app.web_panel.is_some() {
         web_panel::render_web_panel(f, app);
-    } else if app.foreman_panel.is_some() {
-        foreman::render_foreman_panel(f, app);
     } else if app.bots.confirm_stop.is_some() {
         bots::render_confirm_stop(f, app);
     } else if app.bots.popup.is_some() {

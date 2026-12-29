@@ -122,6 +122,7 @@ pub struct BotsState {
     pub run_form_job: RunFormJob,
     pub list_repos: ListRepos,
     pub select_when_listed: Option<Select>,
+    pub select_on_load: bool,
     loading: bool,
     again: bool,
     logs: Arc<Mutex<DecisionLogs>>,
@@ -160,6 +161,7 @@ impl Default for BotsState {
             run_form_job: bot_form::run_form_job,
             list_repos: bot_form::list_repos,
             select_when_listed: None,
+            select_on_load: false,
             loading: false,
             again: false,
             logs: Arc::new(Mutex::new(DecisionLogs::default())),
@@ -168,6 +170,22 @@ impl Default for BotsState {
 }
 
 impl BotsState {
+    pub(super) fn go_to_target(&self, project: Option<&std::path::Path>) -> Option<String> {
+        if let Some(project) = project
+            && let Some(bot) = self.nodes.iter().find(|node| {
+                node.foreman
+                    .as_ref()
+                    .is_some_and(|foreman| foreman.repo == project)
+            })
+        {
+            return Some(bot.id.clone());
+        }
+        self.nodes
+            .iter()
+            .find(|node| node.needs_you())
+            .map(|node| node.id.clone())
+    }
+
     pub fn is_open(&self, id: &NodeId) -> bool {
         if let NodeId::Bot(bot_id) = id
             && self.opened.as_deref() == Some(bot_id.as_str())
@@ -702,12 +720,43 @@ impl App {
         });
     }
 
+    pub fn go_to_bots(&mut self) {
+        if self.bots.loaded.is_some() {
+            self.bots.select_on_load = false;
+            self.select_go_to_target();
+        } else {
+            self.bots.select_on_load = true;
+        }
+        self.select_tab(super::DashboardTab::Bots);
+    }
+
+    fn select_go_to_target(&mut self) {
+        let Some(target) = self.bots.go_to_target(self.default_foreman_repo.as_deref()) else {
+            return;
+        };
+        if self.bots.opened.as_deref() == Some(target.as_str()) {
+            return;
+        }
+        let closed = self.bots.opened.take();
+        if let Some(opened) = &closed {
+            self.leave_bot_chat(opened);
+        }
+        self.bots.selected = Some(NodeId::Bot(target));
+        if closed.is_some() {
+            self.bots.scroll = 0;
+        }
+        self.bot_selection_changed();
+    }
+
     pub fn apply_bots_loaded(&mut self, result: Result<Loaded, String>) {
+        let loaded_ok = result.is_ok();
         if let Some(msg) = self.bots.apply_loaded(result) {
             self.status_message = Some((msg, Instant::now()));
         }
         self.settle_bot_chats();
-        if self.select_saved_bot() {
+        if loaded_ok && std::mem::take(&mut self.bots.select_on_load) {
+            self.select_go_to_target();
+        } else if self.select_saved_bot() {
             self.bot_selection_changed();
         } else {
             self.read_bot_dialogs();
@@ -772,11 +821,13 @@ impl App {
                 self.move_bot_selection(-step);
             }
             BotsCommand::First => {
+                self.bots.select_on_load = false;
                 let ids = self.bots.selectable_ids();
                 self.bots.selected = ids.first().cloned();
                 self.bot_selection_changed();
             }
             BotsCommand::Last => {
+                self.bots.select_on_load = false;
                 let ids = self.bots.selectable_ids();
                 self.bots.selected = ids.last().cloned();
                 self.bot_selection_changed();
@@ -809,6 +860,7 @@ impl App {
             BotsCommand::OpenAndType => self.type_to_selected_bot(),
             BotsCommand::Back if self.bots.in_work => self.leave_bot_work(),
             BotsCommand::Back => {
+                self.bots.select_on_load = false;
                 if let Some(opened) = self.bots.opened.take() {
                     self.leave_bot_chat(&opened);
                     self.bots.selected = Some(NodeId::Bot(opened));
@@ -887,6 +939,7 @@ impl App {
         let Some(id) = hit.node.node_id() else {
             return;
         };
+        self.bots.select_on_load = false;
         let on_fold = hit.fold_end_x.is_some_and(|fold_end| x <= fold_end);
         let is_opened_chat =
             matches!(&id, NodeId::Bot(id) if self.bots.opened_chat_bot().as_ref() == Some(id));
@@ -907,6 +960,7 @@ impl App {
     }
 
     fn move_bot_selection(&mut self, delta: isize) {
+        self.bots.select_on_load = false;
         let ids = self.bots.selectable_ids();
         if ids.is_empty() {
             return;
@@ -942,12 +996,14 @@ impl App {
             return;
         }
         if let Some(parent) = self.bots.fold_parent_of(&selected) {
+            self.bots.select_on_load = false;
             self.bots.selected = Some(parent);
             self.bot_selection_changed();
         }
     }
 
     fn open_selected_bot(&mut self) {
+        self.bots.select_on_load = false;
         let Some(selected) = self.bots.selected.clone() else {
             return;
         };
@@ -1015,6 +1071,7 @@ impl App {
     }
 
     fn type_to_selected_bot(&mut self) {
+        self.bots.select_on_load = false;
         let Some(NodeId::Bot(id)) = self.bots.selected.clone() else {
             return;
         };

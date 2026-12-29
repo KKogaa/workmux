@@ -24,14 +24,13 @@ use super::super::grouping;
 use super::super::layout::{
     AgentFooterHint, FOOTER_HELP_WIDTH, FooterToggleTone, RowLines, TABLE_HEADER_HEIGHT,
     agent_footer_command_count, agent_footer_hints, agent_row_height, chat_footer_hints,
-    dashboard_content_areas, dashboard_outer_areas, remote_tip_footer, split_foreman_row,
+    dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
 };
 use super::super::spinner::SPINNER_FRAMES;
 use super::bots::{render_bots, render_bots_footer};
 use super::chat::render_chat;
 use super::costs::{render_costs_preview, render_costs_table};
 use super::details::render_details;
-use super::foreman::{foreman_stack_height, render_foreman_stack};
 use super::format;
 use super::format::{format_git_status, format_pr_status, truncate};
 use super::graph::{render_graph, render_graph_footer};
@@ -315,17 +314,8 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
     let outer = dashboard_outer_areas(area);
     let tab_area = outer[0];
     let footer_area = outer[2];
-    let lines = if app.active_tab == DashboardTab::Agents {
-        foreman_stack_height(app, outer[1])
-    } else {
-        0
-    };
-    let (foreman_area, content) = split_foreman_row(outer[1], lines);
-    if lines > 0 {
-        render_foreman_stack(f, app, foreman_area);
-    }
     let (table_area, preview_area) = dashboard_content_areas(
-        content,
+        outer[1],
         supports_preview,
         app.preview_size,
         app.config.dashboard.layout.unwrap_or_default(),
@@ -873,10 +863,10 @@ fn origin_cell(row: &AgentRowData, palette: &ThemePalette, fit: ColumnFit) -> Ce
         return Cell::from("fm");
     }
     let Some(repo) = row.origin_repo.as_deref().filter(|repo| !repo.is_empty()) else {
-        return Cell::from("foreman");
+        return Cell::from("foreman bot");
     };
     Cell::from(Line::from(vec![
-        Span::raw("foreman"),
+        Span::raw("foreman bot"),
         Span::styled(format!(" · {repo}"), dimmed),
     ]))
 }
@@ -1392,15 +1382,15 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         .map(|r| {
             if r.origin_is_foreman {
                 match r.origin_repo.as_deref() {
-                    Some(repo) if !repo.is_empty() => format!("foreman · {repo}"),
-                    _ => "foreman".to_string(),
+                    Some(repo) if !repo.is_empty() => format!("foreman bot · {repo}"),
+                    _ => "foreman bot".to_string(),
                 }
             } else {
                 "manual".to_string()
             }
         })
         .collect();
-    let max_origin_width = format::calc_column_width(&origin_labels, 6, 28, 1);
+    let max_origin_width = format::calc_column_width(&origin_labels, 6, 32, 1);
     let titles: Vec<String> = row_data.iter().map(|r| r.title.clone()).collect();
     let max_title_width = format::calc_column_width(&titles, 5, 60, 1);
     let roles: Vec<String> = row_data
@@ -2524,7 +2514,7 @@ mod tests {
             AgentColumnWidths {
                 project: 8,
                 worktree: 9,
-                origin: 18,
+                origin: 22,
                 origin_compact: 8,
                 machine: 8,
                 git: 6,
@@ -2628,7 +2618,6 @@ mod tests {
             can_merge: true,
             codemaxxing: ("Project codemaxxing", true),
             web_running: true,
-            foreman: true,
             filter_text: "auth",
             next_tab: Some("Worktrees"),
             selected_recoverable: false,
@@ -2715,7 +2704,7 @@ mod tests {
         AgentColumnWidths {
             project: 8,
             worktree: 9,
-            origin: 18,
+            origin: 22,
             origin_compact: 8,
             machine: 8,
             git: 6,
@@ -2801,7 +2790,7 @@ mod tests {
     fn agents_table_header_follows_column_order() {
         assert_eq!(
             render_line(&local_default_columns(), 0),
-            "#  Project  Worktree  Origin             Git    PR    Status   Role       Model    Time       Title"
+            "#  Project  Worktree  Origin                 Git    PR    Status   Role       Model    Time       Title"
         );
         assert_eq!(
             render_line(&REORDERED, 0),
@@ -2813,7 +2802,7 @@ mod tests {
     fn agents_table_rows_follow_column_order() {
         assert_eq!(
             render_line(&local_default_columns(), 1),
-            "1  proj     wt        foreman · workmux  +1     #7    work     developer  sonnet   00:42      the title"
+            "1  proj     wt        foreman bot · workmux  +1     #7    work     developer  sonnet   00:42      the title"
         );
         assert_eq!(render_line(&REORDERED, 1), "the title    work     1  proj");
     }
@@ -2913,7 +2902,7 @@ mod tests {
             .collect::<String>()
             .trim_end()
             .to_string();
-        assert_eq!(line, "manual             -      -");
+        assert_eq!(line, "manual                 -      -");
     }
 
     #[test]
@@ -3108,11 +3097,11 @@ mod tests {
         let columns = expand_columns(&crate::config::DEFAULT_AGENT_COLUMNS, true, true);
         assert_eq!(
             render_line(&columns, 0),
-            "#  Project  Worktree  Origin             Machine  Git    PR    Status   Role       Model    Time       Title"
+            "#  Project  Worktree  Origin                 Machine  Git    PR    Status   Role       Model    Time       Title"
         );
         assert_eq!(
             render_line(&columns, 1),
-            "1  proj     wt        foreman · workmux  devbox   +1     #7    work     developer  sonnet   00:42      the title"
+            "1  proj     wt        foreman bot · workmux  devbox   +1     #7    work     developer  sonnet   00:42      the title"
         );
     }
 
@@ -3596,7 +3585,7 @@ mod tests {
         assert!(!wide[0].contains("hidden"), "{:?}", wide[0]);
         assert!(wide[1].contains("orchestrator"), "{:?}", wide[1]);
         assert!(wide[1].contains("main checkout"), "{:?}", wide[1]);
-        assert!(wide[2].contains("foreman · acme"), "{:?}", wide[2]);
+        assert!(wide[2].contains("foreman bot · acme"), "{:?}", wide[2]);
     }
 
     #[test]
@@ -3606,11 +3595,29 @@ mod tests {
             "feat-billing-export-retries",
             "developer",
             "sonnet 5.6 (medium)",
-            "foreman · acme",
+            "foreman bot · acme",
             "Add retries to the nightly billing export job",
         ] {
             let words = text.split(' ').all(|word| details.contains(word));
             assert!(words, "{text}: {details:?}");
         }
+    }
+
+    #[test]
+    fn origin_column_fits_eighteen_character_repo_name() {
+        let mut row = row(&palette());
+        row.origin_is_foreman = true;
+        row.origin_repo = Some("eighteen-char-repo".to_string());
+        let labels = vec!["foreman bot · eighteen-char-repo".to_string()];
+        assert_eq!(format::calc_column_width(&labels, 6, 32, 1), 33);
+        let cell = origin_cell(&row, &palette(), ColumnFit::default());
+        let mut buf = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 40, 1));
+        ratatui::widgets::Widget::render(
+            Table::new(vec![Row::new(vec![cell])], [Constraint::Length(33)]),
+            buf.area,
+            &mut buf,
+        );
+        let text: String = (0..32).map(|x| buf[(x, 0)].symbol()).collect();
+        assert_eq!(text, "foreman bot · eighteen-char-repo");
     }
 }
