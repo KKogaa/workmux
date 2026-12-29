@@ -1,0 +1,189 @@
+use super::*;
+use crate::test_support::init_repo;
+
+struct Fixture {
+    temp: tempfile::TempDir,
+    store: BotStore,
+    repo: String,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let store = BotStore::new(&temp.path().join("state"));
+        let repo = make_repo(temp.path(), "app");
+        Self { temp, store, repo }
+    }
+
+    fn create(&self, name: &str) -> Bot {
+        self.store
+            .create(name, "Keep it green", std::slice::from_ref(&self.repo))
+            .unwrap()
+    }
+}
+
+fn make_repo(parent: &Path, name: &str) -> String {
+    let dir = parent.join(name);
+    fs::create_dir(&dir).unwrap();
+    init_repo(&dir);
+    fs::canonicalize(dir).unwrap().to_str().unwrap().to_string()
+}
+
+fn names(listing: &Listing) -> Vec<&str> {
+    listing.bots.iter().map(|bot| bot.name.as_str()).collect()
+}
+
+#[test]
+fn a_created_bot_is_listed_with_its_job_in_a_text_file() {
+    let fixture = Fixture::new();
+    assert!(fixture.store.list().unwrap().bots.is_empty());
+
+    let bot = fixture.create("triage");
+
+    assert_eq!(fixture.store.list().unwrap().bots, vec![bot.clone()]);
+    assert_eq!(bot.repos, vec![PathBuf::from(&fixture.repo)]);
+    assert_eq!(fs::read_to_string(&bot.job_file).unwrap(), "Keep it green");
+    assert_eq!(bot.dir, fixture.store.dir(&bot.id));
+}
+
+#[test]
+fn a_repository_given_twice_is_saved_once() {
+    let fixture = Fixture::new();
+    let inner = Path::new(&fixture.repo).join("src");
+    fs::create_dir(&inner).unwrap();
+    let repos = [fixture.repo.clone(), inner.to_str().unwrap().to_string()];
+
+    let bot = fixture.store.create("triage", "job", &repos).unwrap();
+
+    assert_eq!(bot.repos, vec![PathBuf::from(&fixture.repo)]);
+}
+
+#[test]
+fn a_rejected_create_saves_nothing_and_names_the_problem() {
+    let fixture = Fixture::new();
+    fixture.create("triage");
+    let plain = fixture.temp.path().join("plain");
+    fs::create_dir(&plain).unwrap();
+    let good = vec![fixture.repo.clone()];
+    let bad = vec![fixture.repo.clone(), plain.to_str().unwrap().to_string()];
+
+    let cases = [
+        ("triage", "job", &good, "already in use"),
+        ("  ", "job", &good, "name is empty"),
+        ("other", " \n", &good, "job is empty"),
+        ("other", "job", &bad, "plain is not a git repository"),
+        ("other", "job", &Vec::new(), "at least one repository"),
+    ];
+    cases.iter().for_each(|(name, job, repos, problem)| {
+        let error = fixture.store.create(name, job, repos).unwrap_err();
+        assert!(format!("{error:#}").contains(problem), "{error:#}");
+    });
+
+    let listing = fixture.store.list().unwrap();
+    assert_eq!(names(&listing), vec!["triage"]);
+    assert!(listing.damaged.is_empty());
+}
+
+#[test]
+fn editing_keeps_the_id_and_what_the_bot_owns() {
+    let fixture = Fixture::new();
+    let bot = fixture.create("triage");
+    let record = bot.dir.join("bot.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    json["later"] = serde_json::json!("kept");
+    fs::write(&record, json.to_string()).unwrap();
+    fs::write(bot.dir.join("notes"), "mine").unwrap();
+    let other = make_repo(fixture.temp.path(), "lib");
+
+    let edited = fixture
+        .store
+        .edit(
+            &bot.id,
+            Changes {
+                name: Some("release".to_string()),
+                job: Some("Ship it".to_string()),
+                repos: Some(vec![other.clone()]),
+            },
+        )
+        .unwrap();
+
+    assert_eq!(edited.id, bot.id);
+    assert_eq!(edited.name, "release");
+    assert_eq!(edited.job, "Ship it");
+    assert_eq!(edited.repos, vec![PathBuf::from(other)]);
+    assert_eq!(fs::read_to_string(bot.dir.join("notes")).unwrap(), "mine");
+    assert!(fs::read_to_string(record).unwrap().contains("\"later\""));
+}
+
+#[test]
+fn editing_one_field_leaves_the_others() {
+    let fixture = Fixture::new();
+    let bot = fixture.create("triage");
+
+    let edited = fixture
+        .store
+        .edit(
+            &bot.id,
+            Changes {
+                name: Some("triage".to_string()),
+                ..Changes::default()
+            },
+        )
+        .unwrap();
+
+    assert_eq!(edited, bot);
+}
+
+#[test]
+fn a_rejected_edit_changes_nothing() {
+    let fixture = Fixture::new();
+    let bot = fixture.create("triage");
+    fixture.create("release");
+
+    let error = fixture
+        .store
+        .edit(
+            &bot.id,
+            Changes {
+                name: Some("release".to_string()),
+                job: Some("Ship it".to_string()),
+                repos: None,
+            },
+        )
+        .unwrap_err();
+
+    assert!(error.to_string().contains("already in use"));
+    assert_eq!(fixture.store.load(&bot.id).unwrap(), bot);
+}
+
+#[test]
+fn a_damaged_bot_is_named_and_the_others_are_listed() {
+    let fixture = Fixture::new();
+    let broken = fixture.create("broken");
+    fixture.create("triage");
+    fs::write(broken.dir.join("bot.json"), "{").unwrap();
+
+    let listing = fixture.store.list().unwrap();
+
+    assert_eq!(names(&listing), vec!["triage"]);
+    assert_eq!(listing.damaged.len(), 1);
+    assert_eq!(listing.damaged[0].dir, broken.dir);
+    assert!(listing.damaged[0].error.contains("bot.json"));
+}
+
+#[test]
+fn a_bot_resolves_by_id_or_name_and_is_removed() {
+    let fixture = Fixture::new();
+    let bot = fixture.create("triage");
+
+    assert_eq!(fixture.store.resolve("triage").unwrap(), bot.id);
+    assert_eq!(fixture.store.resolve(&bot.id).unwrap(), bot.id);
+    assert!(fixture.store.resolve("..").is_err());
+
+    fixture.store.remove(&bot.id).unwrap();
+
+    assert!(!bot.dir.exists());
+    assert!(Path::new(&fixture.repo).exists());
+    assert!(fixture.store.resolve("triage").is_err());
+}
