@@ -2193,7 +2193,8 @@ repository list.
 job and repositories. It needs tmux, runs in your home folder and uses the harness
 and model of [`workmux chat`](#workmux-chat). Each bot has its own conversation,
 separate from the other bots and from `workmux chat`. When the agent has exited,
-the command resumes that conversation, or says why it started a new one.
+the command resumes that conversation, or says why it started a new one. If the agent
+asks whether to trust the folder, open the chat and answer: it waits until then.
 
 ```bash
 tmux switch-client -t workmux-bots                         # Open the bot chats from inside tmux
