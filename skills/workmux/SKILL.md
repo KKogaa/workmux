@@ -293,7 +293,9 @@ In a bot's own chat, start work with one plain command and nothing else on the l
 the work is for an issue; workmux refuses if another bot already owns it or if it can't
 tell whether that work is still running. A refused start says why (limit, repository,
 pause or owner). Tell the person; don't try another form. Bots can't change bots or
-codemaxxing.
+codemaxxing. A message in a bot's chat that starts with "workmux update" comes from
+workmux: its work finished, stopped, closed or waits for an answer. Look at that work and
+go on with what the person already asked for.
 
 Run `orchestrator`, `chat`, `foreman`, `bot start`, `bot chat`, `web`, `resurrect` without `--dry-run` and
 `reap-agents --force` only when the user asks for it (or, for `orchestrator`, when you are a bot they asked to start work).

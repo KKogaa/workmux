@@ -364,6 +364,7 @@ fn a_bot_is_told_how_to_start_work_within_its_rules() {
         "`workmux orchestrator --dir <path> -p \"<goal>\"`",
         "You can have 2 running at once.",
         "can't change your own settings",
+        "\"workmux update\" comes from workmux",
     ]
     .iter()
     .for_each(|part| assert!(brief.contains(part), "{part} missing in {brief}"));

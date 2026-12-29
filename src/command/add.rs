@@ -1,5 +1,6 @@
 use crate::bot_start::{self, Caller, Grant};
 use crate::bot_store::BotStore;
+use crate::command::bot_loop;
 use crate::config::MuxMode;
 use crate::multiplexer::handle::mode_label;
 use crate::multiplexer::{
@@ -882,6 +883,10 @@ pub fn run(
     let grant = (!dry_run)
         .then(|| begin_for(mux.as_ref(), &caller, specs.len(), issue.as_ref()))
         .transpose()?;
+    if let Some(bot_id) = grant.as_ref().and_then(Grant::direct_bot) {
+        let bots = BotStore::new(&crate::xdg::state_dir()?);
+        bot_loop::ensure_or_warn(mux.as_ref(), &bots, bot_id);
+    }
 
     let mut plan = CreationPlan {
         specs: &specs,

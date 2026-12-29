@@ -122,7 +122,8 @@ fn load_chat_bots(
     mux: &dyn Multiplexer,
     damaged: &mut Vec<Damaged>,
 ) -> (Vec<AnyBot>, Vec<AgentPane>) {
-    let listing = match BotStore::new(state_dir).list() {
+    let store = BotStore::new(state_dir);
+    let listing = match store.list() {
         Ok(listing) => listing,
         Err(error) => {
             damaged.push(Damaged {
@@ -148,31 +149,33 @@ fn load_chat_bots(
                         bot,
                         chat: ChatStatus::Unknown,
                         work: None,
+                        updates: None,
                     })
                 })
                 .collect();
             return (bots, Vec::new());
         }
     };
-    read_chat_bots(mux, &agents, listing.bots)
+    read_chat_bots(mux, &agents, &store, listing.bots)
 }
 
 fn read_chat_bots(
     mux: &dyn Multiplexer,
-    store: &StateStore,
+    agents: &StateStore,
+    store: &BotStore,
     bots: Vec<Bot>,
 ) -> (Vec<AnyBot>, Vec<AgentPane>) {
-    let bots = bot::with_chats(mux, store, bots);
-    let agents = bots
+    let bots = bot::with_chats(mux, agents, store, bots);
+    let chat_agents = bots
         .iter()
         .filter_map(|bot| match bot {
             AnyBot::Chat(chat) if matches!(chat.chat, ChatStatus::Running { .. }) => {
-                chat_agent(mux, store, &chat.bot.id)
+                chat_agent(mux, agents, &chat.bot.id)
             }
             _ => None,
         })
         .collect();
-    (bots, agents)
+    (bots, chat_agents)
 }
 
 fn chat_agent(mux: &dyn Multiplexer, store: &StateStore, id: &str) -> Option<AgentPane> {

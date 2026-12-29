@@ -16,8 +16,8 @@ use crate::config::{Config, OrchestratorHarnessConfig};
 use crate::multiplexer::agent::{AgentProfile, PROFILES, resolve_profile_with_type, shell_quote};
 use crate::multiplexer::conversation::{ClaudeForker, ConversationForker};
 use crate::multiplexer::{
-    AgentStatus, ChatPane, CreateSessionParams, CreateWindowInSessionParams, Multiplexer,
-    create_backend, detect_backend,
+    AgentPane, AgentStatus, ChatPane, CreateSessionParams, CreateWindowInSessionParams,
+    Multiplexer, create_backend, detect_backend,
 };
 use crate::state::{AgentState, PaneKey, StateStore};
 use crate::util::write_atomic;
@@ -108,7 +108,7 @@ impl Target<'_> {
     fn window(&self) -> String {
         match self {
             Self::Main => CHAT_WINDOW.to_string(),
-            Self::Bot(bot) => format!("{BOT_WINDOW_PREFIX}{}", bot.id),
+            Self::Bot(bot) => bot_window(&bot.id),
         }
     }
 
@@ -156,6 +156,10 @@ impl Target<'_> {
 enum ResumePlan {
     Fresh(Option<NotResumed>),
     Resume(String),
+}
+
+pub(super) fn bot_window(id: &str) -> String {
+    format!("{BOT_WINDOW_PREFIX}{id}")
 }
 
 pub fn is_chat_window(session: Option<&str>, window: Option<&str>) -> bool {
@@ -262,6 +266,35 @@ impl Running {
         self.state
             .as_ref()
             .is_some_and(|state| state.status == Some(AgentStatus::Working))
+    }
+
+    pub fn agent(&self, config: &Config, home: &Path, session: &str, window: &str) -> AgentPane {
+        let state = self.state.as_ref();
+        AgentPane {
+            name: None,
+            session: session.to_string(),
+            window_name: window.to_string(),
+            pane_id: self.pane_id.clone(),
+            window_id: String::new(),
+            window_index: None,
+            path: state.map_or_else(|| home.to_path_buf(), |s| s.workdir.clone()),
+            pane_title: state.and_then(|s| s.pane_title.clone()),
+            status: state.and_then(|s| s.status),
+            status_ts: state.and_then(|s| s.status_ts),
+            activity_ts: state.and_then(|s| s.activity_ts()),
+            updated_ts: state.map(|s| s.updated_ts),
+            window_cmd: None,
+            agent_command: state.map(|s| s.command.clone()),
+            agent_kind: state
+                .and_then(|s| s.agent_kind.clone())
+                .or_else(|| Some(config.chat.harness().to_string())),
+            label: None,
+            parent: None,
+            codemaxxing: false,
+            waiting_reason: state.and_then(|s| s.waiting_reason.clone()),
+            prompt: None,
+            remote: None,
+        }
     }
 }
 
@@ -604,7 +637,7 @@ fn sync_record_session_id(state_dir: &Path, session_id: Option<&str>) -> Result<
     save_record(state_dir, &SavedChat { record, brief })
 }
 
-fn pane_key(mux: &dyn Multiplexer, pane_id: &str) -> PaneKey {
+pub(super) fn pane_key(mux: &dyn Multiplexer, pane_id: &str) -> PaneKey {
     PaneKey {
         backend: mux.name().to_string(),
         instance: mux.instance_id(),
@@ -621,7 +654,7 @@ fn launch_and_save(
     outcome: ChatOutcome,
     not_resumed: Option<NotResumed>,
 ) -> Result<Chat> {
-    let pane_id = open_window(mux, home, target)?;
+    let pane_id = open_window(mux, home, target.session(), &target.window())?;
     let sent = target
         .mark_pane(mux, &pane_id, launch.session_id.as_deref())
         .context("Failed to mark the chat pane")
@@ -653,20 +686,24 @@ fn launch_and_save(
     })
 }
 
-fn open_window(mux: &dyn Multiplexer, home: &Path, target: &Target) -> Result<String> {
-    let window = target.window();
-    if mux.session_exists(target.session())? {
+pub(super) fn open_window(
+    mux: &dyn Multiplexer,
+    home: &Path,
+    session: &str,
+    window: &str,
+) -> Result<String> {
+    if mux.session_exists(session)? {
         return mux.create_window_in_session(CreateWindowInSessionParams {
-            session_name: target.session(),
-            name: Some(&window),
+            session_name: session,
+            name: Some(window),
             cwd: home,
         });
     }
     mux.create_session(CreateSessionParams {
         prefix: "",
-        name: target.session(),
+        name: session,
         cwd: home,
-        initial_window_name: Some(&window),
+        initial_window_name: Some(window),
     })
 }
 

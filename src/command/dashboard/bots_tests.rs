@@ -72,11 +72,13 @@ fn sample_chat(id: &str, name: &str, chat: ChatStatus) -> ChatBot {
             limit: NonZeroUsize::new(2).unwrap(),
             ask_first: false,
             paused: false,
+            pause_reason: None,
             dir: PathBuf::from(format!("/state/bots/{id}")),
             job_file: PathBuf::from(format!("/state/bots/{id}/job.md")),
         },
         chat,
         work: None,
+        updates: None,
     }
 }
 
@@ -446,6 +448,7 @@ fn dead_bot_and_self_pause_beat_waiting_worker_in_note() {
 fn a_loaded_chat_row_follows_the_state_its_hooks_saved() {
     let root = tempfile::tempdir().unwrap();
     let store = StateStore::with_path(root.path().to_path_buf()).unwrap();
+    let bots_store = BotStore::new(root.path());
     let mux = TestMux::default();
     let mut bot = sample_chat("c1", "release", ChatStatus::Unknown).bot;
     bot.dir = root.path().to_path_buf();
@@ -457,7 +460,7 @@ fn a_loaded_chat_row_follows_the_state_its_hooks_saved() {
     mux.set_pane_bot_chat("%5", "c1", None).unwrap();
     let row_after = |status: Option<AgentStatus>| {
         store.upsert_agent(&chat_state(&mux, "%5", status)).unwrap();
-        let (bots, chat_agents) = read_chat_bots(&mux, &store, vec![bot.clone()]);
+        let (bots, chat_agents) = read_chat_bots(&mux, &store, &bots_store, vec![bot.clone()]);
         let loaded = Loaded {
             bots: bots
                 .into_iter()

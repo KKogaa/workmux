@@ -44,6 +44,8 @@ pub enum Action {
     Start,
     #[serde(rename = "tick")]
     Tick,
+    #[serde(rename = "woke")]
+    Woke,
     #[serde(rename = "dispatch")]
     Dispatch,
     #[serde(rename = "idle")]
@@ -478,7 +480,7 @@ impl Store {
         );
     }
 
-    fn append(&self, decision: &Decision) -> Result<()> {
+    pub(super) fn append(&self, decision: &Decision) -> Result<()> {
         let path = self.log_path();
         let mut line = serde_json::to_vec(decision)?;
         line.push(b'\n');

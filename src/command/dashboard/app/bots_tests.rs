@@ -208,11 +208,13 @@ fn sample_chat_loaded(id: &str, name: &str) -> LoadedBot {
                 limit: NonZeroUsize::new(2).unwrap(),
                 ask_first: false,
                 paused: false,
+                pause_reason: None,
                 dir: PathBuf::from(format!("/state/bots/{id}")),
                 job_file: PathBuf::from(format!("/state/bots/{id}/job.md")),
             },
             chat: ChatStatus::NotRunning,
             work: None,
+            updates: None,
         }),
         foreman: None,
     }
@@ -838,4 +840,152 @@ fn waiting_chat_says_where_to_answer_and_is_counted() {
     assert!(screen.contains("needs you: its chat asks you something"));
     assert!(screen.contains("Its chat asks you something. Answer it there:"));
     assert!(screen.contains("workmux bot chat 'release helper'"));
+}
+
+fn normalized_text(screen: &str) -> String {
+    screen
+        .lines()
+        .map(|line| {
+            line.trim_matches(|c: char| {
+                matches!(c, '│' | '╭' | '╮' | '╰' | '╯' | '─' | '┌' | '┐' | '└' | '┘')
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn narrow_opened_foreman_cards_wrap_full_text_and_keep_panels_usable() {
+    let widths = [60, 70, 120];
+
+    let (mut dead_app, _rx) = test_app();
+    dead_app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![sample_foreman_loaded(
+            "f-dead",
+            "tidepool",
+            ForemanState::Dead,
+            Vec::new(),
+            Vec::new(),
+        )],
+        damaged: Vec::new(),
+        chat_agents: Vec::new(),
+    }));
+    dead_app.bots_command(BotsCommand::Open);
+    for width in widths {
+        let screen = render_text(&mut dead_app, width, 30);
+        let text = normalized_text(&screen);
+        assert!(
+            text.contains(
+                "Its loop ended without being told to, so it is not picking up new work."
+            ),
+            "dead card cut at {width} cols:\n{screen}"
+        );
+        assert!(
+            text.contains(
+                "Agents it already started go on, but nobody follows them. s start it again"
+            ),
+            "dead card hint cut at {width} cols:\n{screen}"
+        );
+        assert!(
+            screen.contains("Last decisions"),
+            "panel below dead card missing at {width} cols:\n{screen}"
+        );
+    }
+
+    let (mut paused_app, _rx) = test_app();
+    let mut paused = sample_foreman_loaded(
+        "f-paused",
+        "tidepool",
+        ForemanState::Paused,
+        Vec::new(),
+        Vec::new(),
+    );
+    if let Some(foreman) = &mut paused.foreman {
+        foreman.last_pause = Some(Decision {
+            time: "2026-04-16T00:00:00Z".to_string(),
+            cycle: 1,
+            state: crate::command::foreman_store::State::Paused,
+            action: Action::Paused,
+            item: None,
+            reason: "three consecutive rate-limit failures from upstream".to_string(),
+        });
+    }
+    paused_app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![paused],
+        damaged: Vec::new(),
+        chat_agents: Vec::new(),
+    }));
+    paused_app.bots_command(BotsCommand::Open);
+    for width in widths {
+        let screen = render_text(&mut paused_app, width, 30);
+        let text = normalized_text(&screen);
+        assert!(
+            text.contains("It paused itself: three consecutive rate-limit failures from upstream."),
+            "paused card cut at {width} cols:\n{screen}"
+        );
+        assert!(
+            text.contains(
+                "Nothing new starts until you resume it. Its running work goes on. r resume it"
+            ),
+            "paused card hint cut at {width} cols:\n{screen}"
+        );
+        assert!(
+            screen.contains("Last decisions"),
+            "panel below paused card missing at {width} cols:\n{screen}"
+        );
+    }
+
+    let (mut dialog_app, _rx) = test_app();
+    let worker = sample_agent("%2", "fix-login", AgentStatus::Waiting, None);
+    dialog_app.bots.agents = vec![worker];
+    dialog_app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![sample_foreman_loaded(
+            "f-run",
+            "tidepool",
+            ForemanState::Running,
+            Vec::new(),
+            Vec::new(),
+        )],
+        damaged: Vec::new(),
+        chat_agents: Vec::new(),
+    }));
+    dialog_app.bots_command(BotsCommand::Open);
+    dialog_app.bots.dialog = Some((
+        "%2".to_string(),
+        crate::dialog::Dialog {
+            question: "Should the migration backfill historical rows before switching traffic?"
+                .to_string(),
+            detail: vec![
+                "Option A: backfill online in batches and then flip the feature flag.".to_string(),
+                "Option B: flip the flag now and backfill old rows lazily.".to_string(),
+            ],
+            yes_key: "1".to_string(),
+            options: Vec::new(),
+        },
+    ));
+    for width in widths {
+        let screen = render_text(&mut dialog_app, width, 30);
+        let text = normalized_text(&screen);
+        assert!(
+            text.contains(
+                "Should the migration backfill historical rows before switching traffic?"
+            ),
+            "dialog question cut at {width} cols:\n{screen}"
+        );
+        assert!(
+            text.contains("Option B: flip the flag now and backfill old rows lazily."),
+            "dialog detail cut at {width} cols:\n{screen}"
+        );
+        assert!(
+            text.contains("Enter go to it and answer there"),
+            "dialog hint cut at {width} cols:\n{screen}"
+        );
+        assert!(
+            screen.contains("Last decisions"),
+            "panel above dialog card missing at {width} cols:\n{screen}"
+        );
+    }
 }
