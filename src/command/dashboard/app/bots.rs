@@ -2,8 +2,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::bot_start::refuse_bots;
+use crate::bot_store::BotStore;
+use crate::command::bot::{Control, control_chat_bot};
 use crate::command::bot_chat::ChatStatus;
-use crate::command::bots::AnyBot;
+use crate::command::bots::{AnyBot, ChatBot};
 use crate::command::dashboard::bots::{
     self, Asker, BotNode, ChatPhase, DamagedBot, DecisionLogs, LoadBots, Loaded, Node, NodeContent,
     NodeId, PrInfo, Question,
@@ -14,10 +17,11 @@ use crate::command::dashboard::foreman_panel::{
 use crate::command::foreman_store::Store;
 use crate::dialog::{self, Dialog};
 use crate::github::{CheckState, CheckSummary, PrSummary};
-use crate::multiplexer::AgentPane;
+use crate::multiplexer::{AgentPane, Multiplexer};
 
 use super::App;
 use super::bot_form::{self, BotPopup, ListRepos, RunFormJob, Select};
+use super::chat::ChatTab;
 use super::types::AppEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +101,9 @@ pub struct BotsState {
     pub failed: HashMap<String, String>,
     pub failed_verb: HashMap<String, &'static str>,
     pub failed_retry: HashMap<String, (&'static str, &'static str)>,
+    /// The chat bots being paused (`true`) or resumed.
+    pausing: HashMap<String, bool>,
+    pub control_chat: ControlChat,
     pub confirm_stop: Option<String>,
     pub hits: Vec<HitArea>,
     pub scroll: usize,
@@ -131,6 +138,8 @@ impl Default for BotsState {
             failed: HashMap::new(),
             failed_verb: HashMap::new(),
             failed_retry: HashMap::new(),
+            pausing: HashMap::new(),
+            control_chat,
             confirm_stop: None,
             hits: Vec::new(),
             scroll: 0,
@@ -344,15 +353,23 @@ impl BotsState {
         Some((id.clone(), pane_id))
     }
 
+    fn loaded_chat(&mut self, id: &str) -> Option<&mut ChatBot> {
+        let mut loaded = self.loaded.iter_mut().flat_map(|loaded| &mut loaded.bots);
+        loaded.find_map(|loaded| match &mut loaded.bot {
+            AnyBot::Chat(chat) if chat.bot.id == id => Some(chat),
+            _ => None,
+        })
+    }
+
+    fn mark_chat_paused(&mut self, id: &str, paused: bool) {
+        if let Some(chat) = self.loaded_chat(id) {
+            chat.bot.paused = paused;
+            chat.bot.pause_reason = None;
+        }
+    }
+
     pub fn mark_chat_running(&mut self, id: &str, pane_id: String) {
-        let loaded = self.loaded.iter_mut().flat_map(|loaded| &mut loaded.bots);
-        let chat = loaded
-            .filter_map(|loaded| match &mut loaded.bot {
-                AnyBot::Chat(chat) if chat.bot.id == id => Some(chat),
-                _ => None,
-            })
-            .next();
-        if let Some(chat) = chat {
+        if let Some(chat) = self.loaded_chat(id) {
             chat.chat = ChatStatus::Running {
                 pane_id,
                 old: Vec::new(),
@@ -604,6 +621,34 @@ pub fn stop_agents_sentence(orchestrator_count: usize, worker_count: usize) -> O
     Some(format!("Its {agents} {keep} running."))
 }
 
+/// Pauses or resumes a chat bot by id. The name is for the message it answers with.
+type ControlChat = fn(&dyn Multiplexer, &str, &str, bool) -> anyhow::Result<String>;
+
+fn control_chat(
+    mux: &dyn Multiplexer,
+    id: &str,
+    name: &str,
+    pause: bool,
+) -> anyhow::Result<String> {
+    refuse_bots(mux, "change bots")?;
+    let store = BotStore::new(&crate::xdg::state_dir()?);
+    let action = if pause {
+        Control::Pause
+    } else {
+        Control::Resume
+    };
+    control_chat_bot(&store, id, name, action)
+}
+
+pub fn bot_offers(bot: &BotNode) -> Vec<Offer> {
+    match (&bot.foreman, &bot.chat) {
+        (Some(foreman), _) => offers_for(&foreman.state),
+        (None, Some(chat)) if chat.paused => vec![Offer::Resume],
+        (None, Some(_)) => vec![Offer::Pause],
+        (None, None) => Vec::new(),
+    }
+}
+
 fn unavailable_reason(bot: &BotNode, offer: Offer) -> String {
     let name = &bot.name;
     let state = &bot.state.text;
@@ -613,10 +658,14 @@ fn unavailable_reason(bot: &BotNode, offer: Offer) -> String {
         Offer::Resume => "resume",
         Offer::Stop => "stop",
     };
-    let Some(foreman) = &bot.foreman else {
-        return format!("{name} is a chat bot");
-    };
-    let available = offers_for(&foreman.state);
+    if bot.foreman.is_none() {
+        return match offer {
+            Offer::Pause => format!("{name} is paused, r resumes it"),
+            Offer::Resume => format!("{name} is not paused"),
+            Offer::Start | Offer::Stop => format!("{name} is a chat bot"),
+        };
+    }
+    let available = bot_offers(bot);
     if let Some(hint) = available.first() {
         let (key, verb) = match hint {
             Offer::Start => ("s", "starts it"),
@@ -761,6 +810,9 @@ impl App {
                 self.request_bot_offer(Offer::Start, ForemanJob::Start { objective: None })
             }
             BotsCommand::Pause => self.request_bot_offer(Offer::Pause, ForemanJob::Pause),
+            BotsCommand::Resume if self.focused_chat_tab().is_some_and(ChatTab::can_retry) => {
+                self.start_chat(false);
+            }
             BotsCommand::Resume => self.request_bot_offer(Offer::Resume, ForemanJob::Resume),
             BotsCommand::Stop => self.ask_stop_bot(),
             BotsCommand::ConfirmStop => {
@@ -982,15 +1034,15 @@ impl App {
             self.status_message = Some((format!("{} is {busy}", bot.name), Instant::now()));
             return;
         }
-        let Some(foreman) = &bot.foreman else {
-            self.status_message = Some((format!("{} is a chat bot", bot.name), Instant::now()));
-            return;
-        };
-        if !offers_for(&foreman.state).contains(&offer) {
+        if !bot_offers(&bot).contains(&offer) {
             self.status_message = Some((unavailable_reason(&bot, offer), Instant::now()));
             return;
         }
-        self.spawn_bot_job(&bot.id, job);
+        if bot.chat.is_some() {
+            self.spawn_chat_control(&bot, offer == Offer::Pause);
+        } else {
+            self.spawn_bot_job(&bot.id, job);
+        }
     }
 
     fn ask_stop_bot(&mut self) {
@@ -1063,10 +1115,38 @@ impl App {
         });
     }
 
+    fn spawn_chat_control(&mut self, bot: &BotNode, pause: bool) {
+        let (job, note) = if pause {
+            (ForemanJob::Pause, "being paused...")
+        } else {
+            (ForemanJob::Resume, "being resumed...")
+        };
+        let (id, name) = (bot.id.clone(), bot.name.clone());
+        self.bots.failed.remove(&id);
+        self.bots.failed_verb.insert(id.clone(), job_verb(&job));
+        self.bots.failed_retry.insert(id.clone(), job_retry(&job));
+        self.bots.busy.insert(id.clone(), note);
+        self.bots.pausing.insert(id.clone(), pause);
+        self.bots.rebuild();
+
+        let control = self.bots.control_chat;
+        let mux = self.mux.clone();
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let result = control(mux.as_ref(), &id, &name, pause);
+            let result = result.map_err(|error| format!("{error:#}"));
+            let _ = tx.send(AppEvent::BotJob(id, result));
+        });
+    }
+
     pub fn apply_bot_job_result(&mut self, bot_id: String, result: ForemanResult) {
         self.bots.busy.remove(&bot_id);
+        let pausing = self.bots.pausing.remove(&bot_id);
         match result {
             Ok(message) => {
+                if let Some(paused) = pausing {
+                    self.bots.mark_chat_paused(&bot_id, paused);
+                }
                 self.bots.failed.remove(&bot_id);
                 self.bots.failed_verb.remove(&bot_id);
                 self.bots.failed_retry.remove(&bot_id);

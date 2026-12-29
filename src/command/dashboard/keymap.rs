@@ -307,6 +307,8 @@ fn bot_chat_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('e') => Some(Action::Bots(BotsCommand::Edit)),
         KeyCode::Char('D') => Some(Action::Bots(BotsCommand::Remove)),
         KeyCode::Char('w') => Some(Action::Bots(BotsCommand::ToggleWork)),
+        KeyCode::Char('p') => Some(Action::Bots(BotsCommand::Pause)),
+        KeyCode::Char('r') => Some(Action::Bots(BotsCommand::Resume)),
         KeyCode::Char('n') => None,
         _ => chat_normal_key(key),
     }
@@ -595,7 +597,8 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("q", "Quit"),
             ("Enter/i", "Type to the chat"),
             ("N", "New chat"),
-            ("r", "Try again after the chat failed or ended"),
+            ("p", "Pause bot"),
+            ("r", "Resume bot, or start a failed or ended chat again"),
             ("w", "Go to its agents"),
             ("j/k", "Scroll line"),
             ("PgUp/PgDn", "Scroll page"),

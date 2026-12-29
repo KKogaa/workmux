@@ -20,7 +20,7 @@ mod worktrees;
 pub use bot_form::{
     BotForm, BotKind, BotPopup, FormField, FormMode, REPO_ROWS, RepoList, RepoPicker, RepoRow,
 };
-pub use bots::{BotsCommand, BotsState, HitArea, RowKind, stop_agents_sentence};
+pub use bots::{BotsCommand, BotsState, HitArea, RowKind, bot_offers, stop_agents_sentence};
 pub use chat::{ChatId, ChatTab, ChatView, StartChat};
 pub use graph::{FilterEdit, GraphCommand, GraphState};
 pub use types::*;

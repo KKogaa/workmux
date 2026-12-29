@@ -1,6 +1,6 @@
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
@@ -10,7 +10,7 @@ use super::tests::{render_text, sample_agent, sample_chat_loaded, show_dialog, t
 use crate::bot_start::Kind;
 use crate::command::bot_chat::ChatStatus;
 use crate::command::bots::{AnyBot, BotWork};
-use crate::command::dashboard::app::{App, DashboardTab};
+use crate::command::dashboard::app::{App, AppEvent, DashboardTab};
 use crate::command::dashboard::bots::{Loaded, NodeId, PrInfo};
 use crate::command::dashboard::handle_terminal_event;
 use crate::command::dashboard::ui::ui;
@@ -38,6 +38,10 @@ fn work(id: &str, kind: Kind, window: &str, pane_id: &str, nested: bool) -> BotW
 
 /// A bot with an orchestrator, its waiting worker, and a worker of its own.
 fn app_with_work(work_of_bot: Option<Vec<BotWork>>) -> App {
+    app_and_events(work_of_bot).0
+}
+
+fn app_and_events(work_of_bot: Option<Vec<BotWork>>) -> (App, mpsc::Receiver<AppEvent>) {
     let mux = TestMux::default();
     *mux.screen.lock().unwrap() = Some("Is lantern ready?\n".to_string());
     let pane = ChatPane {
@@ -47,7 +51,7 @@ fn app_with_work(work_of_bot: Option<Vec<BotWork>>) -> App {
     let mut panes = mux.bot_chats.lock().unwrap();
     panes.insert("c1".to_string(), pane);
     drop(panes);
-    let (mut app, _rx) = test_app_on(Arc::new(mux));
+    let (mut app, events) = test_app_on(Arc::new(mux));
     let mut chat = sample_chat_loaded("c1", "release helper");
     if let AnyBot::Chat(bot) = &mut chat.bot {
         bot.chat = ChatStatus::Running {
@@ -67,7 +71,20 @@ fn app_with_work(work_of_bot: Option<Vec<BotWork>>) -> App {
         damaged: Vec::new(),
         chat_agents: vec![sample_agent("%9", "chat", AgentStatus::Working, None)],
     }));
-    app
+    (app, events)
+}
+
+fn finish_job(app: &mut App, events: &mpsc::Receiver<AppEvent>) {
+    let done = (0..50)
+        .filter_map(|_| events.recv_timeout(Duration::from_secs(5)).ok())
+        .find(|event| matches!(event, AppEvent::BotJob(..)))
+        .expect("the bot job reports back");
+    app.apply_event(done);
+}
+
+fn state_and_note(app: &App) -> (&str, &str) {
+    let bot = app.bots.bot_by_id("c1").unwrap();
+    (&bot.state.text, &bot.note)
 }
 
 fn sample_work() -> Option<Vec<BotWork>> {
@@ -305,4 +322,73 @@ fn a_small_screen_keeps_six_rows_of_chat() {
         let bottom = lines.iter().position(|line| line.starts_with('└')).unwrap();
         assert!(bottom - top + 1 >= 6, "{screen}");
     }
+}
+
+#[test]
+fn p_and_r_pause_and_resume_a_chat_bot_before_the_list_reloads() {
+    let (mut app, events) = app_and_events(Some(Vec::new()));
+    app.bots.control_chat = |_, id, name, pause| Ok(format!("{id} {name} {pause}"));
+
+    press(&mut app, KeyCode::Char('p'));
+    assert_eq!(state_and_note(&app).1, "being paused...");
+    press(&mut app, KeyCode::Char('p'));
+    let (message, _) = app.status_message.clone().unwrap();
+    assert_eq!(message, "release helper is being paused...");
+    finish_job(&mut app, &events);
+
+    assert_eq!(state_and_note(&app), ("paused", "you paused it"));
+    let (message, _) = app.status_message.clone().unwrap();
+    assert_eq!(message, "c1 release helper true");
+    press(&mut app, KeyCode::Char('p'));
+    let (message, _) = app.status_message.clone().unwrap();
+    assert_eq!(message, "release helper is paused, r resumes it");
+
+    app.status_message = None;
+    open(&mut app);
+    let screen = render_text(&mut app, 120, 38);
+    assert!(screen.contains("r Resume"), "{screen}");
+    press(&mut app, KeyCode::Char('r'));
+    finish_job(&mut app, &events);
+    assert!(state_and_note(&app).0.starts_with("working"));
+    app.status_message = None;
+    let screen = render_text(&mut app, 120, 38);
+    assert!(screen.contains("p Pause"), "{screen}");
+}
+
+#[test]
+fn a_pause_that_fails_says_so_and_changes_nothing() {
+    let (mut app, events) = app_and_events(Some(Vec::new()));
+    app.bots.control_chat = |_, _, _, _| anyhow::bail!("disk is full");
+
+    press(&mut app, KeyCode::Char('p'));
+    finish_job(&mut app, &events);
+
+    assert!(state_and_note(&app).0.starts_with("working"));
+    let (message, _) = app.status_message.clone().unwrap();
+    assert_eq!(message, "Could not pause it: disk is full");
+    let screen = render_text(&mut app, 120, 38);
+    assert!(
+        screen.contains("could not pause it, p tries again"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn r_starts_a_failed_chat_again_and_does_not_resume_the_bot() {
+    let (mut app, events) = app_and_events(None);
+    app.bots.control_chat = |_, _, _, _| panic!("must not resume");
+    app.start_chat_with = |_, _, _, _, _| Err("claude is not installed".to_string());
+    app.bots.selected = Some(NodeId::Bot("c2".to_string()));
+    open(&mut app);
+    let started = (0..50)
+        .filter_map(|_| events.recv_timeout(Duration::from_secs(5)).ok())
+        .find(|event| matches!(event, AppEvent::ChatStarted(..)))
+        .expect("the chat start reports back");
+    app.apply_event(started);
+
+    press(&mut app, KeyCode::Char('r'));
+
+    assert!(app.bots.busy.is_empty());
+    let screen = render_text(&mut app, 120, 38);
+    assert!(screen.contains("Starting the chat"), "{screen}");
 }

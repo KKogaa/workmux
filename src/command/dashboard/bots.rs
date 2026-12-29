@@ -487,7 +487,6 @@ pub struct ChatDetails {
     pub limit: usize,
     pub ask_first: bool,
     pub paused: bool,
-    pub pause_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1552,7 +1551,6 @@ fn build_chat(
             limit: bot.bot.limit.get(),
             ask_first: bot.bot.ask_first,
             paused,
-            pause_reason: pause_reason.map(str::to_string),
         }),
     }
 }

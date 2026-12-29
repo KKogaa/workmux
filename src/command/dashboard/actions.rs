@@ -1,8 +1,9 @@
 use super::app::{
     App, BotsCommand, ChatTab, CommandPaletteState, DashboardTab, FilterEdit, GraphCommand,
-    PaletteCommand, ViewMode,
+    PaletteCommand, ViewMode, bot_offers,
 };
 use super::diff_ops::DiffOps;
+use super::foreman_panel::Offer;
 use super::keymap::Context;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -717,6 +718,13 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                         "w",
                         Action::Bots(BotsCommand::ToggleWork),
                     );
+                }
+                let offers = app.bots.selected_bot().map(bot_offers).unwrap_or_default();
+                if offers.contains(&Offer::Pause) {
+                    add("Pause bot", "p", Action::Bots(BotsCommand::Pause));
+                }
+                if offers.contains(&Offer::Resume) && !chat.is_some_and(ChatTab::can_retry) {
+                    add("Resume bot", "r", Action::Bots(BotsCommand::Resume));
                 }
                 add("Edit bot", "e", Action::Bots(BotsCommand::Edit));
                 add("Remove bot", "D", Action::Bots(BotsCommand::Remove));

@@ -69,6 +69,7 @@ pub fn test_app_on(mux: std::sync::Arc<TestMux>) -> (App, mpsc::Receiver<AppEven
     app.active_tab = DashboardTab::Bots;
     app.bots = super::BotsState::default();
     app.bots.load_bots = fake_load_empty;
+    app.bots.control_chat = |_, _, _, _| panic!("a test must bring its own answer");
     app.foreman_perform = record_ok;
     (app, rx)
 }
@@ -399,7 +400,7 @@ fn foreman_actions_stop_confirm_unpark_and_go_to_agent() {
     assert!(status.contains("mosswork is running"));
 
     app.bots.selected = Some(NodeId::Bot("helper".to_string()));
-    app.bots_command(BotsCommand::Pause);
+    app.bots_command(BotsCommand::Start);
     assert_eq!(RECORDED_JOBS.lock().unwrap().len(), before);
     assert!(app.status_message.as_ref().unwrap().0.contains("chat bot"));
 

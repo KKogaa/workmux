@@ -275,7 +275,7 @@ fn foreman_keys_do_nothing_in_an_opened_chat() {
     bench.press(KeyCode::Enter);
     bench.draw();
 
-    ['s', 'p', 'X', 'u', 'n', 'h', 'l']
+    ['s', 'X', 'u', 'n', 'h', 'l']
         .into_iter()
         .for_each(|key| bench.press(KeyCode::Char(key)));
 

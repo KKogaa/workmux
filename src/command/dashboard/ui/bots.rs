@@ -12,13 +12,13 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::agent_display::extract_project_name;
 use crate::command::dashboard::app::{
-    App, ChatTab, ChatView, HitArea, RowKind, stop_agents_sentence,
+    App, ChatTab, ChatView, HitArea, RowKind, bot_offers, stop_agents_sentence,
 };
 use crate::command::dashboard::bots::{
     self, AgentChip, Asker, BotNode, ChatDetails, ChatPhase, DamagedBot, ForemanView, Node,
     NodeContent, NodeId, NoteTone, Question, Tone, Word,
 };
-use crate::command::dashboard::foreman_panel::{Offer, offers_for};
+use crate::command::dashboard::foreman_panel::Offer;
 use crate::command::dashboard::layout::FOOTER_HELP_WIDTH;
 use crate::command::foreman_state::ForemanState;
 use crate::command::foreman_store::{Action, Decision};
@@ -1778,8 +1778,9 @@ fn work_hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str)> {
     hints
 }
 
-fn chat_hints(chat: &ChatTab, has_work: bool) -> Vec<(&'static str, &'static str)> {
-    let has_work = has_work.then_some(("w", "Work"));
+fn chat_hints(app: &App, chat: &ChatTab) -> Vec<(&'static str, &'static str)> {
+    let has_work = app.bots.opened_bot_has_work().then_some(("w", "Work"));
+    let offers = app.bots.selected_bot().map(bot_offers).unwrap_or_default();
     let is_running = matches!(chat.view, ChatView::Running { .. });
     let mut hints = match chat.view {
         ChatView::Running { .. } => vec![("i", "Type")],
@@ -1790,6 +1791,12 @@ fn chat_hints(chat: &ChatTab, has_work: bool) -> Vec<(&'static str, &'static str
     hints.extend(has_work);
     if is_running {
         hints.push(("j/k", "Scroll"));
+    }
+    if offers.contains(&Offer::Pause) {
+        hints.push(("p", "Pause"));
+    }
+    if offers.contains(&Offer::Resume) && !chat.can_retry() {
+        hints.push(("r", "Resume"));
     }
     hints.extend([("e", "Edit"), ("Esc", "All bots"), ("q", "Quit")]);
     if is_running {
@@ -1804,7 +1811,7 @@ fn bots_footer_hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static st
         return work_hints(app, is_wide);
     }
     if let Some(chat) = app.focused_chat_tab() {
-        return chat_hints(chat, app.bots.opened_bot_has_work());
+        return chat_hints(app, chat);
     }
     let mut hints = Vec::new();
     let is_opened = app.bots.opened.is_some();
@@ -1840,10 +1847,8 @@ fn bots_footer_hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static st
         hints.push(("u", "Unpark"));
     }
 
-    if let Some(bot) = app.bots.selected_bot()
-        && let Some(foreman) = &bot.foreman
-    {
-        let offers = offers_for(&foreman.state);
+    if let Some(bot) = app.bots.selected_bot() {
+        let offers = bot_offers(bot);
         if offers.contains(&Offer::Start) {
             hints.push(("s", "Start"));
         }
