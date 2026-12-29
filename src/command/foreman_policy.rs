@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::os::unix::process::CommandExt;
@@ -24,7 +24,7 @@ use crate::command::foreman_window::RunWindow;
 use crate::command::{capture, orchestrator, orchestrator_lifecycle};
 use crate::config::{BreakerConfig, Config, ForemanConfig, ThrashConfig};
 use crate::costs;
-use crate::multiplexer::{AgentStatus, Multiplexer, create_backend, detect_backend};
+use crate::multiplexer::{AgentStatus, LivePaneInfo, Multiplexer, create_backend, detect_backend};
 use crate::state::StateStore;
 
 const STDERR_LINES: usize = 5;
@@ -105,11 +105,7 @@ impl Host for MuxHost {
     fn state(&self, orchestrator: &InFlight) -> Result<OrchestratorState> {
         let mux = create_backend(detect_backend());
         let panes = mux.get_all_live_pane_info()?;
-        let alive = panes.get(&orchestrator.pane_id).is_some_and(|pane| {
-            pane.window.as_deref() == Some(orchestrator.window.as_str())
-                && !orchestrator::is_shell_command(pane.current_command.as_deref())
-        });
-        if !alive {
+        if !pane_runs(orchestrator, &panes) {
             costs::record_loop_orchestrator_end_best_effort(&self.repo, &orchestrator.window);
             return Ok(OrchestratorState::Gone);
         }
@@ -338,6 +334,13 @@ fn boot_start_time(boot_id: &str) -> Result<i64> {
     start
         .parse()
         .with_context(|| format!("Unknown server start time {boot_id:?}"))
+}
+
+pub(crate) fn pane_runs(flight: &InFlight, panes: &HashMap<String, LivePaneInfo>) -> bool {
+    panes.get(&flight.pane_id).is_some_and(|pane| {
+        pane.window.as_deref() == Some(flight.window.as_str())
+            && !orchestrator::is_shell_command(pane.current_command.as_deref())
+    })
 }
 
 fn live_state(done: bool) -> OrchestratorState {
