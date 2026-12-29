@@ -256,6 +256,8 @@ fn unique_main_worktree_roots(folders: &[String]) -> Result<Vec<PathBuf>> {
             let path = expand_tilde(folder);
             let root = git::get_main_worktree_root_in(Some(&path))
                 .with_context(|| format!("{} is not a git repository", path.display()))?;
+            // A submodule's main worktree is listed as its git directory.
+            let root = git::get_repo_root_for(&root).unwrap_or(root);
             fs::canonicalize(&root).with_context(|| format!("Failed to resolve {}", root.display()))
         })
         .collect::<Result<Vec<_>>>()?;

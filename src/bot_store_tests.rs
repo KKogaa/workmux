@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::init_repo;
+use crate::test_support::{init_repo, run_git};
 
 struct Fixture {
     temp: tempfile::TempDir,
@@ -56,6 +56,36 @@ fn a_repository_given_twice_is_saved_once() {
     let bot = fixture.store.create("triage", "job", &repos).unwrap();
 
     assert_eq!(bot.repos, vec![PathBuf::from(&fixture.repo)]);
+}
+
+#[test]
+fn a_submodule_is_saved_as_its_own_folder() {
+    let fixture = Fixture::new();
+    let parent = Path::new(&fixture.repo);
+    let library = make_repo(fixture.temp.path(), "lib");
+    run_git(
+        Path::new(&library),
+        &["commit", "--allow-empty", "-m", "start"],
+    );
+    run_git(
+        parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            &library,
+            "sub",
+        ],
+    );
+    let sub = parent.join("sub").to_str().unwrap().to_string();
+
+    let bot = fixture
+        .store
+        .create("triage", "job", std::slice::from_ref(&sub))
+        .unwrap();
+
+    assert_eq!(bot.repos, vec![PathBuf::from(sub)]);
 }
 
 #[test]
