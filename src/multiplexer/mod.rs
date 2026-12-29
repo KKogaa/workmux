@@ -343,6 +343,20 @@ pub trait Multiplexer: Send + Sync {
         Ok(None)
     }
 
+    fn set_pane_bot_chat(
+        &self,
+        pane_id: &str,
+        bot_id: &str,
+        session_id: Option<&str>,
+    ) -> Result<()> {
+        let _ = (pane_id, bot_id, session_id);
+        anyhow::bail!("Bot chats are not supported on {}", self.name())
+    }
+
+    fn bot_chat_panes(&self) -> Result<HashMap<String, ChatPane>> {
+        Ok(HashMap::new())
+    }
+
     fn pane_is_chat(&self, pane_id: &str) -> bool {
         let _ = pane_id;
         false

@@ -1253,15 +1253,45 @@ impl Multiplexer for TmuxBackend {
             .lines()
             .filter_map(|line| line.trim().split_once(' '))
             .next()
-            .map(|(pane_id, mark)| ChatPane {
-                pane_id: pane_id.to_string(),
-                session_id: (mark != CHAT_WITHOUT_SESSION_ID).then(|| mark.to_string()),
-            }))
+            .map(|(pane_id, mark)| marked_chat_pane(pane_id, mark)))
+    }
+
+    fn set_pane_bot_chat(
+        &self,
+        pane_id: &str,
+        bot_id: &str,
+        session_id: Option<&str>,
+    ) -> Result<()> {
+        let session_id = session_id.unwrap_or(CHAT_WITHOUT_SESSION_ID);
+        self.tmux_cmd(&[
+            "set-option",
+            "-p",
+            "-t",
+            pane_id,
+            "@workmux_bot_chat",
+            &format!("{bot_id}:{session_id}"),
+        ])
+    }
+
+    fn bot_chat_panes(&self) -> Result<HashMap<String, ChatPane>> {
+        self.tmux_query(&[
+            "list-panes",
+            "-a",
+            "-F",
+            "#{?pane_dead,,#{pane_id} #{@workmux_bot_chat}}",
+        ])
+        .map(|output| parse_bot_chat_panes(&output))
     }
 
     fn pane_is_chat(&self, pane_id: &str) -> bool {
-        self.tmux_query(&["display-message", "-t", pane_id, "-p", "#{@workmux_chat}"])
-            .map_or(true, |mark| !mark.trim().is_empty())
+        self.tmux_query(&[
+            "display-message",
+            "-t",
+            pane_id,
+            "-p",
+            "#{@workmux_chat}#{@workmux_bot_chat}",
+        ])
+        .map_or(true, |mark| !mark.trim().is_empty())
     }
 
     fn set_orchestrator_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
@@ -2059,6 +2089,24 @@ impl Multiplexer for TmuxBackend {
     }
 }
 
+fn marked_chat_pane(pane_id: &str, session_id: &str) -> ChatPane {
+    ChatPane {
+        pane_id: pane_id.to_string(),
+        session_id: (session_id != CHAT_WITHOUT_SESSION_ID).then(|| session_id.to_string()),
+    }
+}
+
+fn parse_bot_chat_panes(output: &str) -> HashMap<String, ChatPane> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (pane_id, mark) = line.trim().split_once(' ')?;
+            let (bot_id, session_id) = mark.split_once(':')?;
+            Some((bot_id.to_string(), marked_chat_pane(pane_id, session_id)))
+        })
+        .collect()
+}
+
 fn parse_agent_names(output: &str) -> HashMap<String, String> {
     output
         .lines()
@@ -2115,6 +2163,22 @@ mod tests {
     use super::*;
 
     const LIVE_PANE_LINE: &str = "%7\t12345\tnode\t/repo\tWorking\tmain\twork\t$1\t@2\t4";
+
+    #[test]
+    fn bot_chats_are_read_by_bot_and_skip_dead_and_unmarked_panes() {
+        let panes = parse_bot_chat_panes("%1 aaaaaaaaaaaa:s-1\n%2 \n\n%4 bbbbbbbbbbbb:1\n");
+        let pane = |pane_id: &str, session_id: Option<&str>| ChatPane {
+            pane_id: pane_id.to_string(),
+            session_id: session_id.map(str::to_string),
+        };
+        assert_eq!(
+            panes,
+            HashMap::from([
+                ("aaaaaaaaaaaa".to_string(), pane("%1", Some("s-1"))),
+                ("bbbbbbbbbbbb".to_string(), pane("%4", None)),
+            ])
+        );
+    }
 
     #[test]
     fn agent_names_skip_panes_without_one() {

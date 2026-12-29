@@ -884,6 +884,9 @@ pub(crate) mod tests {
         pub(crate) orchestrator_codemaxxing: Mutex<HashSet<String>>,
         pub(crate) pane_codemaxxing: Mutex<HashSet<String>>,
         pub(crate) chat: Mutex<Option<ChatPane>>,
+        pub(crate) bot_chats: Mutex<HashMap<String, ChatPane>>,
+        pub(crate) opened_panes: AtomicUsize,
+        pub(crate) opened_windows: Mutex<Vec<(String, String)>>,
         pub(crate) owned_panes: Mutex<HashSet<String>>,
         pub(crate) parents: Mutex<HashMap<String, OrchestratorRef>>,
         pub(crate) live_panes: Mutex<HashMap<String, LivePaneInfo>>,
@@ -901,6 +904,19 @@ pub(crate) mod tests {
         fn record_focus(&self) -> Result<()> {
             self.focus_calls.fetch_add(1, Ordering::SeqCst);
             Ok(())
+        }
+
+        fn open_pane(&self) -> String {
+            let opened = self.opened_panes.fetch_add(1, Ordering::SeqCst) + 1;
+            format!("pane-{opened}")
+        }
+
+        fn open_window(&self, session: &str, window: Option<&str>) -> String {
+            self.opened_windows
+                .lock()
+                .unwrap()
+                .push((session.to_string(), window.unwrap_or_default().to_string()));
+            self.open_pane()
         }
     }
 
@@ -926,15 +942,15 @@ pub(crate) mod tests {
         }
 
         fn create_window(&self, _params: CreateWindowParams) -> Result<String> {
-            Ok("pane-1".to_string())
+            Ok(self.open_pane())
         }
 
-        fn create_session(&self, _params: CreateSessionParams) -> Result<String> {
-            Ok("pane-1".to_string())
+        fn create_session(&self, params: CreateSessionParams) -> Result<String> {
+            Ok(self.open_window(params.name, params.initial_window_name))
         }
 
-        fn create_window_in_session(&self, _params: CreateWindowInSessionParams) -> Result<String> {
-            Ok("pane-1".to_string())
+        fn create_window_in_session(&self, params: CreateWindowInSessionParams) -> Result<String> {
+            Ok(self.open_window(params.session_name, params.name))
         }
 
         fn switch_to_session(&self, _prefix: &str, _name: &str) -> Result<()> {
@@ -1104,7 +1120,31 @@ pub(crate) mod tests {
 
         fn pane_is_chat(&self, pane_id: &str) -> bool {
             let chat = self.chat.lock().unwrap();
-            chat.as_ref().is_some_and(|chat| chat.pane_id == pane_id)
+            let bot_chats = self.bot_chats.lock().unwrap();
+            chat.iter()
+                .chain(bot_chats.values())
+                .any(|chat| chat.pane_id == pane_id)
+        }
+
+        fn set_pane_bot_chat(
+            &self,
+            pane_id: &str,
+            bot_id: &str,
+            session_id: Option<&str>,
+        ) -> Result<()> {
+            let pane = ChatPane {
+                pane_id: pane_id.to_string(),
+                session_id: session_id.map(str::to_string),
+            };
+            self.bot_chats
+                .lock()
+                .unwrap()
+                .insert(bot_id.to_string(), pane);
+            Ok(())
+        }
+
+        fn bot_chat_panes(&self) -> Result<HashMap<String, ChatPane>> {
+            Ok(self.bot_chats.lock().unwrap().clone())
         }
 
         fn set_orchestrator_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
@@ -1138,6 +1178,10 @@ pub(crate) mod tests {
             if chat.as_ref().is_some_and(|c| c.pane_id == pane_id) {
                 *chat = None;
             }
+            self.bot_chats
+                .lock()
+                .unwrap()
+                .retain(|_, chat| chat.pane_id != pane_id);
             Ok(())
         }
 
