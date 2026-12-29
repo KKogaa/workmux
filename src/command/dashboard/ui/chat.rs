@@ -20,6 +20,7 @@ struct ChatLook<'a> {
     typing: bool,
     harness: String,
     hint: Option<&'static str>,
+    failure_advice: &'static str,
 }
 
 pub(super) fn render_chat(f: &mut Frame, app: &mut App, id: &ChatId, area: Rect) {
@@ -29,6 +30,10 @@ pub(super) fn render_chat(f: &mut Frame, app: &mut App, id: &ChatId, area: Rect)
         spinner_frame: app.spinner_frame,
         typing: app.input_mode,
         hint: matches!(id, ChatId::Bot(_)).then_some("i to type"),
+        failure_advice: match id {
+            ChatId::Main => "",
+            ChatId::Bot(_) => " Press e to change this bot's job or repositories.",
+        },
     };
     let tab = match id {
         ChatId::Main => Some(&mut app.chat),
@@ -99,8 +104,8 @@ fn draw_chat(f: &mut Frame, tab: &mut ChatTab, look: ChatLook, area: Rect) {
             "The chat could not start.",
             reason,
             format!(
-                "Install {}, or change the chat settings in the workmux config.",
-                look.harness
+                "Install {}, or change the chat settings in the workmux config.{}",
+                look.harness, look.failure_advice
             ),
             "try again",
         ),

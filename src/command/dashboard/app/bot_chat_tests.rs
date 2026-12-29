@@ -380,6 +380,10 @@ fn a_failed_start_shows_the_reason_and_r_tries_again() {
     let screen = bench.draw();
     assert!(screen.contains("not started"), "{screen}");
     assert!(screen.contains("claude is not installed"), "{screen}");
+    assert!(
+        screen.contains("Press e to change this bot's job"),
+        "{screen}"
+    );
     assert!(screen.contains("r tries again"), "{screen}");
     assert!(screen.contains("r Try again"), "{screen}");
     assert!(!bench.app.input_mode);

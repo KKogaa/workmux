@@ -1,3 +1,4 @@
+mod bot_form;
 mod bots;
 mod chat;
 mod costs;
@@ -70,6 +71,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         || app.web_panel.is_some()
         || app.foreman_panel.is_some()
         || app.bots.confirm_stop.is_some()
+        || app.bots.popup.is_some()
         || asks_new_chat;
 
     if has_modal {
@@ -98,6 +100,8 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         foreman::render_foreman_panel(f, app);
     } else if app.bots.confirm_stop.is_some() {
         bots::render_confirm_stop(f, app);
+    } else if app.bots.popup.is_some() {
+        bot_form::render_bot_popup(f, app);
     } else if app.pending_command_palette.is_some() {
         render_command_palette(f, app);
     } else if app.pending_orchestrator_list.is_some() {

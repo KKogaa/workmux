@@ -22,6 +22,7 @@ mod session_model;
 mod settings;
 mod sort;
 pub mod spinner;
+mod text_field;
 pub mod ui;
 mod web_panel;
 #[cfg(test)]
@@ -325,7 +326,9 @@ fn handle_terminal_event(
     }
 
     if let Event::Paste(text) = &event {
-        if get_context(app) == Context::DashboardInput {
+        if app.bots.popup.is_some() {
+            app.bot_popup_paste(text);
+        } else if get_context(app) == Context::DashboardInput {
             app.paste_text_to_input(text);
             app.refresh_preview();
             *last_preview_refresh = std::time::Instant::now();
@@ -377,6 +380,11 @@ fn handle_terminal_event(
                 *last_preview_refresh = std::time::Instant::now();
             }
         }
+        return;
+    }
+
+    if app.bots.popup.is_some() {
+        app.bot_popup_key(key);
         return;
     }
 

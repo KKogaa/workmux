@@ -238,9 +238,9 @@ fn loading_and_empty_states_render_distinctly() {
     }));
     let empty = render_text(&mut app, 120, 30);
     assert!(empty.contains("No bots yet"));
-    assert!(empty.contains("workmux bot create"));
-    assert!(empty.contains("workmux foreman start"));
-    assert!(!empty.contains("c New bot"));
+    assert!(empty.contains("c  new bot"));
+    assert!(empty.contains("There is no chat with it."));
+    assert!(empty.contains("c New bot"));
 }
 
 #[test]
@@ -564,7 +564,7 @@ fn opened_dead_foreman_shows_alert_and_about_panel() {
 #[test]
 fn unbound_future_keys_stay_free_and_help_covers_bound_keys() {
     let exit = InputExitKey::default();
-    for free in ['n', 'e', 'c', 'D', 'd', 'y', 'A', 'N', 'w', 'o', '/'] {
+    for free in ['n', 'd', 'y', 'A', 'N', 'w', 'o', '/'] {
         assert_eq!(
             action_for_key(
                 Context::BotsNormal,
@@ -578,7 +578,7 @@ fn unbound_future_keys_stay_free_and_help_covers_bound_keys() {
 
     let help = help_rows(Context::BotsNormal, exit);
     for needed in [
-        "h/l", "Enter", "i", "Esc", "s", "p", "r", "X", "u", "Tab", "q",
+        "h/l", "Enter", "i", "Esc", "s", "p", "r", "X", "u", "c", "e", "D", "Tab", "q",
     ] {
         assert!(
             help.iter().any(|(keys, _)| keys.contains(needed)),

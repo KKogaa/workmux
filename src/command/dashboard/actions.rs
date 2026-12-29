@@ -711,6 +711,8 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 add("Try the chat again", "r", Action::RetryChat);
             }
             if in_a_bot {
+                add("Edit bot", "e", Action::Bots(BotsCommand::Edit));
+                add("Remove bot", "D", Action::Bots(BotsCommand::Remove));
                 add("Back to all bots", "Esc", Action::Bots(BotsCommand::Back));
             }
             add(
@@ -974,6 +976,9 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
             ("Resume bot", "r", Action::Bots(BotsCommand::Resume)),
             ("Stop bot", "X", Action::Bots(BotsCommand::Stop)),
             ("Unpark item", "u", Action::Bots(BotsCommand::Unpark)),
+            ("New bot", "c", Action::Bots(BotsCommand::New)),
+            ("Edit bot", "e", Action::Bots(BotsCommand::Edit)),
+            ("Remove bot", "D", Action::Bots(BotsCommand::Remove)),
             ("Cycle theme", "T", Action::CycleColorScheme),
             ("Toggle web panel", "W", Action::ToggleWebPanel),
         ]

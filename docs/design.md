@@ -44,6 +44,8 @@ The tab label is `Bots N` when `N` bots need you, and `Bots` when none do.
 - **Selected chat bot**: the lower part shows the end of its chat with `Enter opens it`. When its
   chat isn't running, it shows `Enter starts its chat` with its job and repos. Selecting a bot never
   starts its chat.
+- **Changing bots (#252)**: `c` opens a form for a new bot, `e` the same form for the selected bot,
+  and `D` asks before it removes one. See [Create, edit and remove a bot](#create-edit-and-remove-a-bot-252).
 - **Waiting agent card**: when the selected agent waits (or any agent waits inside an opened bot),
   a **Needs your answer** card with an `accent` border appears last above the footer.
 - **Narrow windows (< 80 columns)**: name and right-aligned state on line one (no kind word), an
@@ -111,6 +113,7 @@ An opened chat bot has the same chat as the Chat tab. Only this differs:
 
 | Moment | What happens |
 |---|---|
+| Failed start | The advice adds that `e` changes the bot's job or repositories |
 | Opening the bot | With its chat not running, it starts or resumes it. Keys go to the chat when it is ready, unless you left the bot first. A failed or ended chat starts again when you open the bot again, not when you come back to the tab |
 | Dashboard keys | The title line ends with `i to type`. Footer: `i Type`, `N New chat`, `j/k Scroll`, `Esc All bots`, `q Quit` |
 | Its updates can't start | The chat works, with the notice `This bot won't hear about its work` where the Chat tab says that the last chat was not resumed |
@@ -118,6 +121,19 @@ An opened chat bot has the same chat as the Chat tab. Only this differs:
 | Another bot needs you | Typing stays with the opened bot, and its chat keeps its place and size. Only the summary line and the count on the tab change |
 | The opened bot is removed | Back to all bots, with a message. Keys typed for it go nowhere until you leave input mode |
 | With a multiplexer other than tmux | The reason in `danger`, with no key to try again |
+
+### Create, edit and remove a bot (#252)
+
+| Moment | What happens |
+|---|---|
+| `c` in the list | The form **New bot**: Kind, Name, Job, Repos, At once and Start. The bot starts from the chat settings' agent, which the form shows but does not change |
+| Kind is Foreman bot | The form asks for one repository without a foreman bot and a goal. Its other settings are in the global config, and the form says so |
+| `e` on a chat bot, also when opened | The same form with its values and no Kind. Only what changed is saved. When its chat runs, the form says that the chat uses the old job and repositories until its next start |
+| `e` on a foreman bot | No form: a popup names the settings in `config.yaml`, under `foreman`. `o` opens the file in a new window |
+| A wrong value | The message goes under its field, that field gets the focus, and everything typed or marked stays |
+| `Esc` in the form | Closes it at once, and nothing is created. While a save runs, keys do nothing until it ends |
+| `D` on a chat bot | A confirmation that says what is deleted and what is kept. On a foreman bot it says that `X` stops it |
+| After a save | The change shows at once. A new bot is selected but not opened, so no chat starts |
 
 ### On the web (#189)
 

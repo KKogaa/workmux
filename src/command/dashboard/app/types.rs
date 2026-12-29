@@ -31,6 +31,11 @@ pub enum AppEvent {
     Foreman(PathBuf, super::super::foreman_panel::ForemanResult),
     Bots(Result<super::super::bots::Loaded, String>),
     BotJob(String, super::super::foreman_panel::ForemanResult),
+    BotForm(Result<super::bot_form::Saved, super::bot_form::FormError>),
+    BotRemoved(
+        String,
+        Result<super::bot_form::Saved, super::bot_form::FormError>,
+    ),
     ReposDiscovered(Vec<PathBuf>),
     SweepComplete(Result<SweepOutcome, String>),
     RemotePreview(String, Result<String, String>),

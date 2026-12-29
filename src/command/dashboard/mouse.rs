@@ -288,6 +288,7 @@ fn has_modal(app: &App) -> bool {
         || app.web_panel.is_some()
         || app.foreman_panel.is_some()
         || app.bots.confirm_stop.is_some()
+        || app.bots.popup.is_some()
         || app.focused_chat_tab().is_some_and(|tab| tab.confirm_new)
 }
 
