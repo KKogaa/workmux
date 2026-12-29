@@ -348,6 +348,23 @@ impl GraphSource {
         Ok(graph(&inputs))
     }
 
+    pub fn with_parents(
+        &self,
+        mux: &dyn Multiplexer,
+        mut agents: Vec<AgentPane>,
+        config: &Config,
+    ) -> Result<Vec<AgentPane>> {
+        let live_panes = mux.get_all_live_pane_info()?;
+        let orch_ids = mux.orchestrator_window_ids();
+        let orch_base = config.orchestrator.window_name().to_string();
+        let windows = grouping::orchestrator_windows(&live_panes, &orch_ids, &orch_base);
+        let (runs_index, history, _) = self.load_history();
+        if let Some(runs_index) = runs_index.as_ref() {
+            graph::attach_open_parents(&mut agents, &windows, runs_index, &history);
+        }
+        Ok(agents)
+    }
+
     fn load_history(&self) -> (Option<RunsIndex>, RunHistory, Option<String>) {
         let mut cache = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
         let ledger = match RunLedger::open_default() {
@@ -1614,5 +1631,51 @@ mod tests {
         let _ = prs.snapshot_and_refresh(&wanted, Instant::now(), |_| panic!("boom"));
         wait_for_idle(&prs);
         assert!(!prs.state.lock().unwrap().in_flight);
+    }
+
+    #[test]
+    fn attach_open_parents_gives_a_worker_its_parent_from_run_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch_path = dir.path().join("orch");
+        let worker_path = dir.path().join("worker");
+        let records = vec![
+            run_record(serde_json::json!({
+                "id": "run-orch",
+                "project": "app",
+                "worktree_path": orch_path,
+                "branch": "main",
+                "handle": "orch-1",
+                "agent": "orchestrator",
+                "started_at": 10,
+                "ended_at": null
+            })),
+            run_record(serde_json::json!({
+                "id": "run-worker",
+                "parent_run_id": "run-orch",
+                "project": "app",
+                "worktree_path": worker_path,
+                "branch": "feat/1-worker",
+                "handle": "feat-1",
+                "agent": "developer",
+                "started_at": 20,
+                "ended_at": null
+            })),
+        ];
+        let index = RunsIndex::from_records(&records);
+        let history = RunHistory::from_records(&records);
+
+        let worker = agent(
+            "%2",
+            "wm-feat-1",
+            worker_path.to_str().unwrap(),
+            Some("working"),
+        );
+        let orch_window = window("orch-1", "orch-1", &["%1"], true);
+        let mut agents = vec![worker];
+        graph::attach_open_parents(&mut agents, &[orch_window], &index, &history);
+
+        let parent = agents[0].parent.as_ref().expect("worker should get parent");
+        assert_eq!(parent.id, "orch-1");
+        assert_eq!(parent.name, "orch-1");
     }
 }

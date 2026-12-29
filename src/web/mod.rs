@@ -1,6 +1,7 @@
 mod agents;
 mod assets;
 mod auth;
+mod bots;
 mod chat;
 pub(crate) mod conversation;
 mod daemon;
