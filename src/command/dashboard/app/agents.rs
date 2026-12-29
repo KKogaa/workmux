@@ -841,7 +841,9 @@ impl App {
                 .and_then(|i| self.worktrees.get(i))
                 .and_then(|wt| wt.pr_info.clone()),
             DashboardTab::Usage => None,
-            DashboardTab::Graph | DashboardTab::Costs | DashboardTab::Chat => None,
+            DashboardTab::Graph | DashboardTab::Bots | DashboardTab::Costs | DashboardTab::Chat => {
+                None
+            }
         };
 
         match pr {

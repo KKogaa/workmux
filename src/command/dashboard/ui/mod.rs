@@ -1,3 +1,4 @@
+mod bots;
 mod chat;
 mod costs;
 mod dashboard;
@@ -30,8 +31,8 @@ fn dim_buffer(f: &mut Frame) {
     }
 }
 
-pub(super) use self::dashboard::clean_pane_title;
 pub use self::dashboard::render_dashboard;
+pub(super) use self::dashboard::{clean_pane_title, tab_header_items};
 pub use self::diff::render_diff_view;
 pub(super) use self::foreman::foreman_stack_height;
 pub(super) use self::graph::{click as graph_click, footer_hints as graph_footer_hints};
@@ -67,6 +68,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         || app.pending_row_context.is_some()
         || app.web_panel.is_some()
         || app.foreman_panel.is_some()
+        || app.bots.confirm_stop.is_some()
         || app.chat.confirm_new;
 
     if has_modal {
@@ -93,6 +95,8 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         web_panel::render_web_panel(f, app);
     } else if app.foreman_panel.is_some() {
         foreman::render_foreman_panel(f, app);
+    } else if app.bots.confirm_stop.is_some() {
+        bots::render_confirm_stop(f, app);
     } else if app.pending_command_palette.is_some() {
         render_command_palette(f, app);
     } else if app.pending_orchestrator_list.is_some() {

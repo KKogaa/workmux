@@ -1,0 +1,764 @@
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+use std::sync::{Mutex, mpsc};
+
+use anyhow::anyhow;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{Terminal, backend::TestBackend};
+
+use crate::bot_store::{Bot, Damaged};
+use crate::command::bot_chat::ChatStatus;
+use crate::command::bots::{AnyBot, ChatBot, ForemanBot, Work, WorkStatus};
+use crate::command::dashboard::app::{App, AppEvent, BotsCommand, DashboardTab};
+use crate::command::dashboard::bots::{ForemanDetail, Loaded, LoadedBot, NodeId};
+use crate::command::dashboard::foreman_panel::{ForemanJob, ForemanTarget};
+use crate::command::dashboard::keymap::{Context, action_for_key, help_rows};
+use crate::command::dashboard::ui::ui;
+use crate::command::foreman_state::ForemanState;
+use crate::command::foreman_store::{Action, Decision, InFlight, State};
+use crate::config::InputExitKey;
+use crate::multiplexer::{AgentPane, AgentStatus, OrchestratorRef};
+use crate::workflow::create::tests::TestMux;
+
+use super::stop_agents_sentence;
+
+static RECORDED_JOBS: Mutex<Vec<(String, ForemanJob)>> = Mutex::new(Vec::new());
+static JOB_LOCK: Mutex<()> = Mutex::new(());
+
+fn record_ok(job: &ForemanJob, target: &ForemanTarget) -> anyhow::Result<String> {
+    RECORDED_JOBS
+        .lock()
+        .unwrap()
+        .push((target.name.clone(), job.clone()));
+    Ok("ok".to_string())
+}
+
+fn record_err(job: &ForemanJob, target: &ForemanTarget) -> anyhow::Result<String> {
+    RECORDED_JOBS
+        .lock()
+        .unwrap()
+        .push((target.name.clone(), job.clone()));
+    Err(anyhow!("another workmux command holds its lock"))
+}
+
+fn fake_load_empty(
+    _mux: std::sync::Arc<dyn crate::multiplexer::Multiplexer>,
+    _logs: &Mutex<crate::command::dashboard::bots::DecisionLogs>,
+) -> Result<Loaded, String> {
+    Ok(Loaded {
+        bots: Vec::new(),
+        damaged: Vec::new(),
+    })
+}
+
+fn test_app() -> (App, mpsc::Receiver<AppEvent>) {
+    let (tx, rx) = mpsc::channel();
+    let mut app = App::new(std::sync::Arc::new(TestMux::default()), false, tx).unwrap();
+    for _ in 0..16 {
+        if rx.try_recv().is_err() {
+            break;
+        }
+    }
+    app.all_agents.clear();
+    app.agents.clear();
+    app.active_tab = DashboardTab::Bots;
+    app.bots = super::BotsState::default();
+    app.bots.load_bots = fake_load_empty;
+    app.foreman_perform = record_ok;
+    (app, rx)
+}
+
+fn drain_job_events(app: &mut App, rx: &mpsc::Receiver<AppEvent>) {
+    for _ in 0..400 {
+        if let Ok(event) = rx.try_recv() {
+            match event {
+                AppEvent::Bots(_) => {
+                    let _ = app.bots.finish_load();
+                }
+                other => app.apply_event(other),
+            }
+            continue;
+        }
+        if !app.bots.busy.is_empty() || app.bots.is_loading() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            continue;
+        }
+        return;
+    }
+    panic!("timed out waiting for background bot events");
+}
+
+fn render_text(app: &mut App, width: u16, height: u16) -> String {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| ui(f, app)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    (0..height)
+        .map(|y| {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn sample_agent(
+    pane_id: &str,
+    name: &str,
+    status: AgentStatus,
+    parent: Option<(&str, &str)>,
+) -> AgentPane {
+    AgentPane {
+        session: "main".to_string(),
+        window_name: name.to_string(),
+        pane_id: pane_id.to_string(),
+        window_id: format!("@{pane_id}"),
+        window_index: Some(1),
+        path: PathBuf::from("/repo"),
+        pane_title: None,
+        status: Some(status),
+        status_ts: Some(100),
+        activity_ts: Some(100),
+        updated_ts: Some(100),
+        window_cmd: None,
+        agent_command: None,
+        agent_kind: Some("claude".to_string()),
+        name: Some(name.to_string()),
+        label: None,
+        parent: parent.map(|(id, n)| OrchestratorRef {
+            id: id.to_string(),
+            name: n.to_string(),
+        }),
+        codemaxxing: false,
+        waiting_reason: None,
+        prompt: None,
+        remote: None,
+    }
+}
+
+fn sample_foreman_loaded(
+    id: &str,
+    name: &str,
+    state: ForemanState,
+    work: Vec<Work>,
+    parked: Vec<String>,
+) -> LoadedBot {
+    let mut parked_reason = std::collections::HashMap::new();
+    for item in &parked {
+        parked_reason.insert(item.clone(), "failed 3 times".to_string());
+    }
+    let flights = work
+        .iter()
+        .map(|w| InFlight {
+            item: w.item.clone(),
+            window: w.window.clone(),
+            pane_id: w.pane_id.clone(),
+            started_at: "2026-01-01T00:00:00Z".to_string(),
+            orchestrator_id: Some("orch-88".to_string()),
+            ..InFlight::default()
+        })
+        .collect();
+    LoadedBot {
+        bot: AnyBot::Foreman(ForemanBot {
+            id: id.to_string(),
+            name: name.to_string(),
+            job: "Ship 2.0".to_string(),
+            repos: [PathBuf::from(format!("/repos/{name}"))],
+            dir: PathBuf::from(format!("/state/{name}")),
+            state,
+            cycle: 2,
+            work,
+            parked,
+            last_decision: Some(Decision {
+                time: "2026-01-01T00:00:00Z".to_string(),
+                cycle: 2,
+                state: State::Running,
+                action: Action::Tick,
+                item: None,
+                reason: "waiting for a free slot".to_string(),
+            }),
+        }),
+        foreman: Some(ForemanDetail {
+            max_orchestrators: Some(2),
+            flights,
+            decisions: vec![Decision {
+                time: "2026-01-01T00:00:00Z".to_string(),
+                cycle: 2,
+                state: State::Running,
+                action: Action::Tick,
+                item: None,
+                reason: "Waiting for a free slot, next is #93".to_string(),
+            }],
+            parked_reason,
+            ..ForemanDetail::default()
+        }),
+    }
+}
+
+fn sample_chat_loaded(id: &str, name: &str) -> LoadedBot {
+    LoadedBot {
+        bot: AnyBot::Chat(ChatBot {
+            bot: Bot {
+                id: id.to_string(),
+                name: name.to_string(),
+                job: "Keep releases moving".to_string(),
+                repos: vec![PathBuf::from("/repos/harbor")],
+                limit: NonZeroUsize::new(2).unwrap(),
+                ask_first: false,
+                paused: false,
+                dir: PathBuf::from(format!("/state/bots/{id}")),
+                job_file: PathBuf::from(format!("/state/bots/{id}/job.md")),
+            },
+            chat: ChatStatus::NotRunning,
+            work: None,
+        }),
+        foreman: None,
+    }
+}
+
+#[test]
+fn loading_and_empty_states_render_distinctly() {
+    let (mut app, _rx) = test_app();
+    let loading = render_text(&mut app, 120, 30);
+    assert!(loading.contains("Loading bots..."));
+    assert!(!loading.contains("No bots yet"));
+
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: Vec::new(),
+        damaged: Vec::new(),
+    }));
+    let empty = render_text(&mut app, 120, 30);
+    assert!(empty.contains("No bots yet"));
+    assert!(empty.contains("workmux bot create"));
+    assert!(empty.contains("workmux foreman start"));
+    assert!(!empty.contains("c New bot"));
+}
+
+#[test]
+fn wide_and_narrow_screens_keep_name_and_state_readable() {
+    let (mut app, _rx) = test_app();
+    let orch = sample_agent("%1", "lantern-88", AgentStatus::Working, None);
+    let worker = sample_agent(
+        "%2",
+        "fix-login",
+        AgentStatus::Waiting,
+        Some(("orch-88", "lantern-88")),
+    );
+    app.bots.agents = vec![orch, worker];
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![
+            sample_foreman_loaded(
+                "f-long",
+                "a-very-long-repository-name-for-narrow-terminal",
+                ForemanState::Running,
+                vec![Work {
+                    item: "acme/lantern#88".to_string(),
+                    window: "lantern-88".to_string(),
+                    pane_id: "%1".to_string(),
+                    status: WorkStatus::Alive,
+                }],
+                vec!["acme/lantern#77".to_string()],
+            ),
+            sample_foreman_loaded(
+                "f-dead",
+                "tidepool",
+                ForemanState::Dead,
+                Vec::new(),
+                Vec::new(),
+            ),
+            sample_chat_loaded("release-helper", "release helper"),
+        ],
+        damaged: vec![Damaged {
+            dir: PathBuf::from("/state/juniper"),
+            error: "expected value at line 1".to_string(),
+        }],
+    }));
+
+    let wide = render_text(&mut app, 120, 30);
+    assert!(wide.contains("Agents │ Graph │ Bots 2"));
+    assert!(wide.contains("2 need you"));
+    assert!(wide.contains("fix-login"));
+    assert!(wide.contains("loop died"));
+    assert!(wide.contains("juniper"));
+    assert!(wide.contains("can't read it"));
+
+    for width in [79, 60] {
+        let narrow = render_text(&mut app, width, 24);
+        assert!(narrow.contains("running"), "missing running at {width}");
+        assert!(narrow.contains("loop died"), "missing loop died at {width}");
+        assert!(
+            narrow.contains("asks you"),
+            "missing asks you note at {width}"
+        );
+        assert!(
+            narrow.contains("s starts it"),
+            "missing start hint at {width}"
+        );
+    }
+}
+
+#[test]
+fn foreman_actions_stop_confirm_unpark_and_go_to_agent() {
+    let _guard = JOB_LOCK.lock().unwrap();
+    RECORDED_JOBS.lock().unwrap().clear();
+
+    let (mut app, rx) = test_app();
+    let orch = sample_agent("%1", "lantern-88", AgentStatus::Working, None);
+    let worker = sample_agent(
+        "%2",
+        "fix-login",
+        AgentStatus::Waiting,
+        Some(("orch-88", "lantern-88")),
+    );
+    app.all_agents = vec![orch.clone(), worker.clone()];
+    app.agents = vec![orch.clone(), worker.clone()];
+    app.bots.agents = vec![orch, worker];
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![
+            sample_foreman_loaded(
+                "f-run",
+                "mosswork",
+                ForemanState::Running,
+                vec![Work {
+                    item: "acme/mosswork#88".to_string(),
+                    window: "lantern-88".to_string(),
+                    pane_id: "%1".to_string(),
+                    status: WorkStatus::Alive,
+                }],
+                vec!["acme/mosswork#77".to_string()],
+            ),
+            sample_foreman_loaded(
+                "f-dead",
+                "tidepool",
+                ForemanState::Dead,
+                Vec::new(),
+                Vec::new(),
+            ),
+            sample_chat_loaded("helper", "helper"),
+        ],
+        damaged: Vec::new(),
+    }));
+
+    app.bots.selected = Some(NodeId::Bot("f-dead".to_string()));
+    app.bots_command(BotsCommand::Start);
+    drain_job_events(&mut app, &rx);
+    assert_eq!(
+        RECORDED_JOBS.lock().unwrap().last().cloned(),
+        Some((
+            "tidepool".to_string(),
+            ForemanJob::Start { objective: None }
+        ))
+    );
+
+    app.bots.selected = Some(NodeId::Bot("f-run".to_string()));
+    app.bots_command(BotsCommand::Pause);
+    drain_job_events(&mut app, &rx);
+    assert_eq!(
+        RECORDED_JOBS.lock().unwrap().last().cloned(),
+        Some(("mosswork".to_string(), ForemanJob::Pause))
+    );
+
+    let before = RECORDED_JOBS.lock().unwrap().len();
+    app.bots_command(BotsCommand::Stop);
+    assert_eq!(app.bots.confirm_stop.as_deref(), Some("f-run"));
+    let stop_screen = render_text(&mut app, 120, 30);
+    assert!(stop_screen.contains("Stop mosswork"));
+    assert!(stop_screen.contains("Its orchestrator and 1 worker keep running."));
+    app.bots_command(BotsCommand::CancelStop);
+    assert_eq!(app.bots.confirm_stop, None);
+    assert_eq!(RECORDED_JOBS.lock().unwrap().len(), before);
+
+    app.bots_command(BotsCommand::Stop);
+    app.bots_command(BotsCommand::ConfirmStop);
+    drain_job_events(&mut app, &rx);
+    assert_eq!(
+        RECORDED_JOBS.lock().unwrap().last().cloned(),
+        Some(("mosswork".to_string(), ForemanJob::Stop))
+    );
+
+    let before = RECORDED_JOBS.lock().unwrap().len();
+    app.bots_command(BotsCommand::Resume);
+    assert_eq!(RECORDED_JOBS.lock().unwrap().len(), before);
+    let status = app.status_message.as_ref().unwrap().0.clone();
+    assert!(status.contains("mosswork is running"));
+
+    app.bots.selected = Some(NodeId::Bot("helper".to_string()));
+    app.bots_command(BotsCommand::Pause);
+    assert_eq!(RECORDED_JOBS.lock().unwrap().len(), before);
+    assert!(app.status_message.as_ref().unwrap().0.contains("chat bot"));
+
+    app.bots.selected = Some(NodeId::Bot("f-run".to_string()));
+    app.bots_command(BotsCommand::Unfold);
+    app.bots.selected = Some(NodeId::ParkedItem(
+        "f-run".to_string(),
+        "acme/mosswork#77".to_string(),
+    ));
+    app.bots_command(BotsCommand::Unpark);
+    drain_job_events(&mut app, &rx);
+    assert_eq!(
+        RECORDED_JOBS.lock().unwrap().last().cloned(),
+        Some((
+            "mosswork".to_string(),
+            ForemanJob::Unpark("acme/mosswork#77".to_string())
+        ))
+    );
+
+    app.bots.selected = Some(NodeId::Agent("f-run".to_string(), "%2".to_string()));
+    app.bots_command(BotsCommand::Open);
+    assert_eq!(app.active_tab, DashboardTab::Agents);
+    assert_eq!(
+        app.agents[app.table_state.selected().unwrap()].pane_id,
+        "%2"
+    );
+}
+
+#[test]
+fn failed_action_keeps_real_state_and_popup_closed_until_next_action() {
+    let _guard = JOB_LOCK.lock().unwrap();
+    RECORDED_JOBS.lock().unwrap().clear();
+
+    let (mut app, rx) = test_app();
+    app.foreman_perform = record_err;
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![sample_foreman_loaded(
+            "f-run",
+            "mosswork",
+            ForemanState::Running,
+            Vec::new(),
+            Vec::new(),
+        )],
+        damaged: Vec::new(),
+    }));
+
+    app.bots_command(BotsCommand::Pause);
+    drain_job_events(&mut app, &rx);
+    assert!(app.foreman_panel.is_none());
+    assert_eq!(app.bots.nodes[0].state.text, "running");
+    let screen = render_text(&mut app, 120, 30);
+    assert!(screen.contains("could not pause it, p tries again"));
+    assert!(screen.contains("Could not pause it: another workmux command holds its lock"));
+    assert!(screen.contains("It is still running."));
+
+    app.foreman_perform = record_ok;
+    app.bots_command(BotsCommand::Pause);
+    drain_job_events(&mut app, &rx);
+    assert!(!app.bots.failed.contains_key("f-run"));
+}
+
+#[test]
+fn failed_load_keeps_last_list_and_shows_error() {
+    let (mut app, _rx) = test_app();
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![sample_foreman_loaded(
+            "f-run",
+            "mosswork",
+            ForemanState::Running,
+            Vec::new(),
+            Vec::new(),
+        )],
+        damaged: Vec::new(),
+    }));
+    app.bots.apply_loaded(Err("tmux is down".to_string()));
+    assert_eq!(app.bots.nodes.len(), 1);
+    let screen = render_text(&mut app, 120, 30);
+    assert!(screen.contains("mosswork"));
+    assert!(screen.contains("tmux is down"));
+}
+
+#[test]
+fn selection_survives_reorder_and_removed_child_falls_back_to_parent() {
+    let (mut app, _rx) = test_app();
+    let orch = sample_agent("%1", "lantern-88", AgentStatus::Working, None);
+    let worker = sample_agent(
+        "%2",
+        "fix-login",
+        AgentStatus::Working,
+        Some(("orch-88", "lantern-88")),
+    );
+    app.bots.agents = vec![orch, worker];
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![sample_foreman_loaded(
+            "f-1",
+            "lantern",
+            ForemanState::Running,
+            vec![Work {
+                item: "acme/lantern#88".to_string(),
+                window: "lantern-88".to_string(),
+                pane_id: "%1".to_string(),
+                status: WorkStatus::Alive,
+            }],
+            Vec::new(),
+        )],
+        damaged: Vec::new(),
+    }));
+    app.bots_command(BotsCommand::Unfold);
+    let worker_id = NodeId::Agent("f-1".to_string(), "%2".to_string());
+    app.bots.selected = Some(worker_id);
+
+    app.bots.agents.retain(|a| a.pane_id != "%2");
+    app.bots.rebuild();
+    assert_eq!(
+        app.bots.selected,
+        Some(NodeId::Item(
+            "f-1".to_string(),
+            "acme/lantern#88".to_string()
+        ))
+    );
+}
+
+#[test]
+fn concurrent_load_requests_run_exactly_one_follow_up() {
+    let (app, _rx) = test_app();
+    let mut state = app.bots;
+    assert!(state.begin_load());
+    assert!(!state.begin_load());
+    assert!(!state.begin_load());
+    assert!(state.finish_load());
+    assert!(!state.finish_load());
+}
+
+#[test]
+fn opened_dead_foreman_shows_alert_and_about_panel() {
+    let (mut app, _rx) = test_app();
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![
+            sample_foreman_loaded(
+                "f-dead",
+                "tidepool",
+                ForemanState::Dead,
+                Vec::new(),
+                Vec::new(),
+            ),
+            sample_chat_loaded("helper", "release helper"),
+        ],
+        damaged: Vec::new(),
+    }));
+    app.bots_command(BotsCommand::Open);
+    assert_eq!(app.bots.opened.as_deref(), Some("f-dead"));
+    let screen = render_text(&mut app, 120, 30);
+    assert!(screen.contains("Esc all bots"));
+    assert!(screen.contains("Its loop ended without being told to"));
+    assert!(screen.contains("About"));
+    assert!(screen.contains("Last decisions"));
+    assert!(screen.contains("1 more bot"));
+
+    app.bots_command(BotsCommand::Back);
+    assert_eq!(app.bots.opened, None);
+}
+
+#[test]
+fn unbound_future_keys_stay_free_and_help_covers_bound_keys() {
+    let exit = InputExitKey::default();
+    for free in ['n', 'e', 'c', 'D', 'd', 'i', 'y', 'A', 'N', 'w', 'o', '/'] {
+        assert_eq!(
+            action_for_key(
+                Context::BotsNormal,
+                KeyEvent::new(KeyCode::Char(free), KeyModifiers::NONE),
+                exit
+            ),
+            None,
+            "key {free:?} must stay unbound on Bots"
+        );
+    }
+
+    let help = help_rows(Context::BotsNormal, exit);
+    for needed in ["h/l", "Enter", "Esc", "s", "p", "r", "X", "u", "Tab", "q"] {
+        assert!(
+            help.iter().any(|(keys, _)| keys.contains(needed)),
+            "help missing {needed}"
+        );
+    }
+    assert_eq!(stop_agents_sentence(0, 0), None);
+    assert_eq!(
+        stop_agents_sentence(1, 3).as_deref(),
+        Some("Its orchestrator and 3 workers keep running.")
+    );
+}
+
+#[test]
+fn opened_foreman_shows_failed_action_reason_and_enter_opens_dialog_agent() {
+    let _guard = JOB_LOCK.lock().unwrap();
+    RECORDED_JOBS.lock().unwrap().clear();
+
+    let (mut app, rx) = test_app();
+    app.foreman_perform = record_err;
+    let orch = sample_agent("%1", "lantern-88", AgentStatus::Working, None);
+    let worker = sample_agent(
+        "%2",
+        "fix-login",
+        AgentStatus::Waiting,
+        Some(("orch-88", "lantern-88")),
+    );
+    app.all_agents = vec![orch.clone(), worker.clone()];
+    app.agents = vec![orch.clone(), worker.clone()];
+    app.bots.agents = vec![orch, worker];
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![sample_foreman_loaded(
+            "f-run",
+            "mosswork",
+            ForemanState::Running,
+            vec![Work {
+                item: "acme/mosswork#88".to_string(),
+                window: "lantern-88".to_string(),
+                pane_id: "%1".to_string(),
+                status: WorkStatus::Alive,
+            }],
+            Vec::new(),
+        )],
+        damaged: Vec::new(),
+    }));
+
+    app.bots_command(BotsCommand::Open);
+    assert_eq!(app.bots.opened.as_deref(), Some("f-run"));
+
+    app.bots_command(BotsCommand::Pause);
+    drain_job_events(&mut app, &rx);
+    let opened = render_text(&mut app, 120, 30);
+    assert!(opened.contains("Could not pause it: another workmux command holds its lock"));
+    assert!(opened.contains("It is still running."));
+
+    app.bots.dialog = Some((
+        "%2".to_string(),
+        crate::dialog::Dialog {
+            question: "Drop old cookie?".to_string(),
+            detail: Vec::new(),
+            yes_key: "y".to_string(),
+            options: Vec::new(),
+        },
+    ));
+    app.bots_command(BotsCommand::Open);
+    assert_eq!(app.active_tab, DashboardTab::Agents);
+    assert_eq!(
+        app.agents[app.table_state.selected().unwrap()].pane_id,
+        "%2"
+    );
+}
+
+#[test]
+fn item_default_open_matches_children_and_folds_on_h() {
+    let (mut app, _rx) = test_app();
+    let orch = sample_agent("%1", "lantern-88", AgentStatus::Working, None);
+    let worker = sample_agent(
+        "%2",
+        "fix-login",
+        AgentStatus::Working,
+        Some(("orch-88", "lantern-88")),
+    );
+    app.bots.agents = vec![orch, worker];
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![sample_foreman_loaded(
+            "f-1",
+            "lantern",
+            ForemanState::Running,
+            vec![Work {
+                item: "acme/lantern#88".to_string(),
+                window: "lantern-88".to_string(),
+                pane_id: "%1".to_string(),
+                status: WorkStatus::Alive,
+            }],
+            Vec::new(),
+        )],
+        damaged: Vec::new(),
+    }));
+    let item_id = NodeId::Item("f-1".to_string(), "acme/lantern#88".to_string());
+    assert!(app.bots.is_open(&item_id));
+
+    app.bots_command(BotsCommand::Unfold);
+    app.bots.selected = Some(item_id.clone());
+    app.bots_command(BotsCommand::Fold);
+    assert!(!app.bots.is_open(&item_id));
+    assert_eq!(app.bots.selected, Some(item_id));
+}
+
+#[test]
+fn scrolled_tree_keeps_selected_row_visible_and_counts_hidden_rows() {
+    let (mut app, _rx) = test_app();
+    let bots: Vec<LoadedBot> = (0..18)
+        .map(|i| {
+            sample_foreman_loaded(
+                &format!("f-{i:02}"),
+                &format!("bot-{i:02}"),
+                ForemanState::Stopped,
+                Vec::new(),
+                Vec::new(),
+            )
+        })
+        .collect();
+    app.bots.apply_loaded(Ok(Loaded {
+        bots,
+        damaged: Vec::new(),
+    }));
+    app.bots.scroll = 4;
+    app.bots.selected = Some(NodeId::Bot("f-08".to_string()));
+    let screen = render_text(&mut app, 120, 20);
+    assert!(screen.contains("bot-08"));
+    assert!(screen.contains("5 more above"));
+    assert!(screen.contains("3 more below"));
+
+    app.bots.selected = Some(NodeId::Bot("f-04".to_string()));
+    let scrolled_up = render_text(&mut app, 120, 20);
+    assert!(scrolled_up.contains("bot-04"));
+    assert!(scrolled_up.contains("4 more above"));
+
+    app.bots.selected = Some(NodeId::Bot("f-14".to_string()));
+    let scrolled_down = render_text(&mut app, 120, 20);
+    assert!(scrolled_down.contains("bot-14"));
+    assert!(scrolled_down.contains("3 more below"));
+}
+
+#[test]
+fn damaged_only_load_omits_zero_bots_count() {
+    let (mut app, _rx) = test_app();
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: Vec::new(),
+        damaged: vec![Damaged {
+            dir: PathBuf::from("/state/juniper"),
+            error: "bad json".to_string(),
+        }],
+    }));
+    let screen = render_text(&mut app, 120, 24);
+    assert!(screen.contains("1 unreadable"));
+    assert!(!screen.contains("0 bots"));
+}
+
+#[test]
+fn github_status_event_updates_bot_pr_metadata() {
+    let (mut app, _rx) = test_app();
+    let mut orch = sample_agent("%1", "lantern-88", AgentStatus::Working, None);
+    orch.path = PathBuf::from("/repo/wt");
+    app.repo_roots
+        .insert(PathBuf::from("/repo/wt"), PathBuf::from("/repo"));
+    app.bots.agents = vec![orch];
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![sample_foreman_loaded(
+            "f-1",
+            "lantern",
+            ForemanState::Running,
+            vec![Work {
+                item: "acme/lantern#88".to_string(),
+                window: "lantern-88".to_string(),
+                pane_id: "%1".to_string(),
+                status: WorkStatus::Alive,
+            }],
+            Vec::new(),
+        )],
+        damaged: Vec::new(),
+    }));
+    app.bots.prs.insert(
+        "%1".to_string(),
+        crate::command::dashboard::bots::PrInfo {
+            number: 402,
+            title: "Old title".to_string(),
+            ..Default::default()
+        },
+    );
+    app.apply_event(AppEvent::GithubStatus(
+        PathBuf::from("/repo"),
+        crate::github::BranchQueryOutcome {
+            requested: std::collections::HashSet::new(),
+            answered: std::collections::HashMap::new(),
+        },
+    ));
+    assert!(!app.bots.prs.contains_key("%1"));
+}

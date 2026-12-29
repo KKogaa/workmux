@@ -29,6 +29,8 @@ pub enum AppEvent {
     SweepProgressUpdate(usize, usize, String),
     WebPanel(super::super::web_panel::WebPanelResult),
     Foreman(PathBuf, super::super::foreman_panel::ForemanResult),
+    Bots(Result<super::super::bots::Loaded, String>),
+    BotJob(String, super::super::foreman_panel::ForemanResult),
     ReposDiscovered(Vec<PathBuf>),
     SweepComplete(Result<SweepOutcome, String>),
     RemotePreview(String, Result<String, String>),
@@ -59,6 +61,7 @@ pub enum DashboardTab {
     #[default]
     Agents,
     Graph,
+    Bots,
     Worktrees,
     Usage,
     Costs,
@@ -79,7 +82,8 @@ impl DashboardTab {
         };
         match self {
             DashboardTab::Agents => DashboardTab::Graph,
-            DashboardTab::Graph => DashboardTab::Worktrees,
+            DashboardTab::Graph => DashboardTab::Bots,
+            DashboardTab::Bots => DashboardTab::Worktrees,
             DashboardTab::Worktrees if has_usage => DashboardTab::Usage,
             DashboardTab::Worktrees => after_usage,
             DashboardTab::Usage => after_usage,
@@ -108,6 +112,7 @@ impl DashboardTab {
         match self {
             DashboardTab::Agents => "Agents",
             DashboardTab::Graph => "Graph",
+            DashboardTab::Bots => "Bots",
             DashboardTab::Worktrees => "Worktrees",
             DashboardTab::Usage => "Usage",
             DashboardTab::Costs => "Costs",
@@ -122,6 +127,7 @@ pub enum MouseRowId {
     Recoverable(crate::workflow::resurrect::RecoverableKey),
     Worktree(PathBuf),
     Cost(usize),
+    Bot(super::super::bots::NodeId),
 }
 
 #[derive(Debug, Clone)]
@@ -692,6 +698,10 @@ mod removal_tests {
         );
         assert_eq!(
             DashboardTab::Graph.next(false, false, false),
+            DashboardTab::Bots
+        );
+        assert_eq!(
+            DashboardTab::Bots.next(false, false, false),
             DashboardTab::Worktrees
         );
         assert_eq!(
@@ -707,15 +717,15 @@ mod removal_tests {
             DashboardTab::Graph
         );
         assert_eq!(
-            DashboardTab::Graph.next_visible(false, true, true, false),
+            DashboardTab::Bots.next_visible(false, true, true, false),
             DashboardTab::Usage
         );
         assert_eq!(
-            DashboardTab::Graph.next_visible(false, false, true, false),
+            DashboardTab::Bots.next_visible(false, false, true, false),
             DashboardTab::Costs
         );
         assert_eq!(
-            DashboardTab::Graph.next_visible(true, false, false, false),
+            DashboardTab::Bots.next_visible(true, false, false, false),
             DashboardTab::Worktrees
         );
         assert_eq!(

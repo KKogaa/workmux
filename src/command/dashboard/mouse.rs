@@ -82,6 +82,26 @@ pub(super) fn handle_mouse_event(app: &mut App, mouse: MouseEvent) -> bool {
     }
 
     let target = target_at(app, mouse.column, mouse.row);
+    if app.active_tab == DashboardTab::Bots
+        && matches!(route_mouse(mouse.kind), MouseInput::Activate)
+        && matches!(target, MouseTarget::None)
+    {
+        if let Some(hit) = app.bots.hits.iter().find(|hit| hit.y == mouse.row).cloned() {
+            let double = hit
+                .node
+                .node_id()
+                .map(|id| {
+                    register_row_click(
+                        &mut app.last_mouse_row_click,
+                        MouseRowId::Bot(id),
+                        Instant::now(),
+                    )
+                })
+                .unwrap_or(false);
+            app.bots_click(mouse.row, mouse.column, double);
+        }
+        return false;
+    }
     match route_mouse(mouse.kind) {
         MouseInput::Activate => activate_target(app, target),
         MouseInput::Context => open_row_context(app, target, mouse.column, mouse.row),
@@ -146,7 +166,11 @@ fn open_row_context(app: &mut App, target: MouseTarget, column: u16, row: u16) -
             app.select_worktree(index);
             (RowContextKind::Worktree, worktree_context_commands())
         }
-        DashboardTab::Graph | DashboardTab::Usage | DashboardTab::Costs | DashboardTab::Chat => {
+        DashboardTab::Graph
+        | DashboardTab::Bots
+        | DashboardTab::Usage
+        | DashboardTab::Costs
+        | DashboardTab::Chat => {
             return false;
         }
     };
@@ -263,6 +287,7 @@ fn has_modal(app: &App) -> bool {
         || app.pending_command_palette.is_some()
         || app.web_panel.is_some()
         || app.foreman_panel.is_some()
+        || app.bots.confirm_stop.is_some()
         || app.chat.confirm_new
 }
 
@@ -287,7 +312,10 @@ fn activate_target(app: &mut App, target: MouseTarget) -> bool {
                 }
                 DashboardTab::Worktrees => app.select_worktree(index),
                 DashboardTab::Costs => app.select_costs_row(index),
-                DashboardTab::Graph | DashboardTab::Usage | DashboardTab::Chat => {}
+                DashboardTab::Graph
+                | DashboardTab::Bots
+                | DashboardTab::Usage
+                | DashboardTab::Chat => {}
             }
             false
         }
@@ -331,7 +359,7 @@ fn row_id(app: &App, index: usize) -> Option<MouseRowId> {
             .worktrees
             .get(index)
             .map(|worktree| MouseRowId::Worktree(worktree.path.clone())),
-        DashboardTab::Graph | DashboardTab::Usage | DashboardTab::Chat => None,
+        DashboardTab::Graph | DashboardTab::Bots | DashboardTab::Usage | DashboardTab::Chat => None,
         DashboardTab::Costs => (index < app.costs.row_count()).then_some(MouseRowId::Cost(index)),
     }
 }
@@ -401,6 +429,13 @@ fn scroll_target(app: &mut App, target: MouseTarget, down: bool) -> bool {
                     }
                 }
                 DashboardTab::Graph => step_graph(app, down),
+                DashboardTab::Bots => {
+                    app.bots_command(if down {
+                        super::app::BotsCommand::Next
+                    } else {
+                        super::app::BotsCommand::Previous
+                    });
+                }
                 DashboardTab::Usage => app.usage.scroll_by(down, SCROLL_LINES),
                 DashboardTab::Chat => {}
                 DashboardTab::Costs => {
@@ -465,19 +500,20 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
     let offset = match app.active_tab {
         DashboardTab::Agents => app.table_state.offset(),
         DashboardTab::Worktrees => app.worktree_table_state.offset(),
-        DashboardTab::Graph | DashboardTab::Usage | DashboardTab::Chat => 0,
+        DashboardTab::Graph | DashboardTab::Bots | DashboardTab::Usage | DashboardTab::Chat => 0,
         DashboardTab::Costs => app.costs.table_state.offset(),
     };
     let count = match app.active_tab {
         DashboardTab::Agents => app.layout.display_len(app.total_agent_rows()),
         DashboardTab::Worktrees => app.worktrees.len(),
-        DashboardTab::Graph | DashboardTab::Usage | DashboardTab::Chat => 0,
+        DashboardTab::Graph | DashboardTab::Bots | DashboardTab::Usage | DashboardTab::Chat => 0,
         DashboardTab::Costs => app.costs.row_count(),
     };
     let target = dashboard_surface_target(
         &SurfaceLayout {
             area,
             active_tab: app.active_tab,
+            bots_label: app.bots.tab_label(),
             has_worktrees_tab: app.has_worktrees_tab(),
             has_usage_tab: app.has_usage_tab(),
             has_costs_tab: app.has_costs_tab(),
@@ -512,9 +548,11 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
     }
 }
 
+#[derive(Clone)]
 struct SurfaceLayout {
     area: Rect,
     active_tab: DashboardTab,
+    bots_label: String,
     has_worktrees_tab: bool,
     has_usage_tab: bool,
     has_costs_tab: bool,
@@ -535,33 +573,25 @@ fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> Mo
     let area = surface.area;
     let outer = dashboard_outer_areas(area);
     if row == outer[0].y {
-        if (area.x + 2..area.x + 8).contains(&column) {
-            return MouseTarget::Tab(DashboardTab::Agents);
-        }
-        if (area.x + 11..area.x + 16).contains(&column) {
-            return MouseTarget::Tab(DashboardTab::Graph);
-        }
-        let mut next_start = area.x + 19;
-        if surface.has_worktrees_tab {
-            if (next_start..next_start + 9).contains(&column) {
-                return MouseTarget::Tab(DashboardTab::Worktrees);
+        let mut cursor = area.x + 2;
+        for (idx, (tab, label)) in super::ui::tab_header_items(
+            surface.bots_label.clone(),
+            surface.has_worktrees_tab,
+            surface.has_usage_tab,
+            surface.has_costs_tab,
+            surface.has_chat_tab,
+        )
+        .into_iter()
+        .enumerate()
+        {
+            if idx > 0 {
+                cursor = cursor.saturating_add(3);
             }
-            next_start += 12;
-        }
-        if surface.has_usage_tab {
-            if (next_start..next_start + 5).contains(&column) {
-                return MouseTarget::Tab(DashboardTab::Usage);
+            let width = unicode_width::UnicodeWidthStr::width(label.as_str()) as u16;
+            if (cursor..cursor.saturating_add(width)).contains(&column) {
+                return MouseTarget::Tab(tab);
             }
-            next_start += 8;
-        }
-        if surface.has_costs_tab {
-            if (next_start..next_start + 5).contains(&column) {
-                return MouseTarget::Tab(DashboardTab::Costs);
-            }
-            next_start += 8;
-        }
-        if surface.has_chat_tab && (next_start..next_start + 4).contains(&column) {
-            return MouseTarget::Tab(DashboardTab::Chat);
+            cursor = cursor.saturating_add(width);
         }
     }
 
@@ -573,7 +603,7 @@ fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> Mo
         };
     }
 
-    if surface.active_tab == DashboardTab::Graph {
+    if surface.active_tab == DashboardTab::Graph || surface.active_tab == DashboardTab::Bots {
         return MouseTarget::None;
     }
 
@@ -692,6 +722,7 @@ fn dashboard_footer_target(app: &App, column: u16) -> MouseTarget {
         DashboardTab::Graph => {
             footer_target_at(footer.x + 2, column, &graph_footer_items(app, footer))
         }
+        DashboardTab::Bots => MouseTarget::None,
         DashboardTab::Usage => footer_target_at(
             footer.x + 2,
             column,
@@ -1093,6 +1124,7 @@ mod tests {
         let surface = SurfaceLayout {
             area: Rect::new(0, 0, 100, 24),
             active_tab: DashboardTab::Agents,
+            bots_label: "Bots".to_string(),
             has_worktrees_tab: false,
             has_usage_tab: true,
             has_costs_tab: true,
@@ -1117,14 +1149,18 @@ mod tests {
         );
         assert_eq!(
             dashboard_surface_target(&surface, (20, 0)),
+            MouseTarget::Tab(DashboardTab::Bots)
+        );
+        assert_eq!(
+            dashboard_surface_target(&surface, (27, 0)),
             MouseTarget::Tab(DashboardTab::Usage)
         );
         assert_eq!(
-            dashboard_surface_target(&surface, (28, 0)),
+            dashboard_surface_target(&surface, (35, 0)),
             MouseTarget::Tab(DashboardTab::Costs)
         );
         assert_eq!(
-            dashboard_surface_target(&surface, (34, 0)),
+            dashboard_surface_target(&surface, (41, 0)),
             MouseTarget::None
         );
     }
@@ -1134,6 +1170,7 @@ mod tests {
         let surface = SurfaceLayout {
             area: Rect::new(0, 0, 100, 24),
             active_tab: DashboardTab::Agents,
+            bots_label: "Bots".to_string(),
             has_worktrees_tab: false,
             has_usage_tab: false,
             has_costs_tab: false,
@@ -1172,6 +1209,7 @@ mod tests {
         let surface = SurfaceLayout {
             area: Rect::new(0, 0, 80, 24),
             active_tab: DashboardTab::Agents,
+            bots_label: "Bots".to_string(),
             has_worktrees_tab: false,
             has_usage_tab: false,
             has_costs_tab: false,
@@ -1206,6 +1244,7 @@ mod tests {
         let surface = SurfaceLayout {
             area: Rect::new(0, 0, 100, 24),
             active_tab: DashboardTab::Agents,
+            bots_label: "Bots".to_string(),
             has_worktrees_tab: true,
             has_usage_tab: false,
             has_costs_tab: false,
@@ -1231,10 +1270,14 @@ mod tests {
         );
         assert_eq!(
             dashboard_surface_target(&surface, (20, 0)),
+            MouseTarget::Tab(DashboardTab::Bots)
+        );
+        assert_eq!(
+            dashboard_surface_target(&surface, (27, 0)),
             MouseTarget::Tab(DashboardTab::Worktrees)
         );
         assert_eq!(
-            dashboard_surface_target(&surface, (32, 0)),
+            dashboard_surface_target(&surface, (39, 0)),
             MouseTarget::None
         );
         assert_eq!(
@@ -1243,48 +1286,69 @@ mod tests {
         );
 
         let with_usage = SurfaceLayout {
+            bots_label: surface.bots_label.clone(),
             has_worktrees_tab: true,
             has_usage_tab: true,
             heading_rows: Vec::new(),
-            ..surface
+            ..surface.clone()
         };
         assert_eq!(
-            dashboard_surface_target(&with_usage, (31, 0)),
+            dashboard_surface_target(&with_usage, (38, 0)),
             MouseTarget::Tab(DashboardTab::Usage)
         );
         assert_eq!(
-            dashboard_surface_target(&with_usage, (35, 0)),
+            dashboard_surface_target(&with_usage, (42, 0)),
             MouseTarget::Tab(DashboardTab::Usage)
         );
         assert_eq!(
-            dashboard_surface_target(&with_usage, (36, 0)),
+            dashboard_surface_target(&with_usage, (43, 0)),
             MouseTarget::None
         );
         let with_costs = SurfaceLayout {
+            bots_label: surface.bots_label.clone(),
             has_costs_tab: true,
             has_chat_tab: false,
             heading_rows: Vec::new(),
-            ..surface
+            ..surface.clone()
         };
         assert_eq!(
-            dashboard_surface_target(&with_costs, (31, 0)),
+            dashboard_surface_target(&with_costs, (38, 0)),
             MouseTarget::Tab(DashboardTab::Costs)
         );
         let with_both = SurfaceLayout {
+            bots_label: surface.bots_label.clone(),
             has_worktrees_tab: true,
             has_usage_tab: true,
             has_costs_tab: true,
             has_chat_tab: false,
             heading_rows: Vec::new(),
-            ..surface
+            ..surface.clone()
         };
         assert_eq!(
-            dashboard_surface_target(&with_both, (39, 0)),
+            dashboard_surface_target(&with_both, (46, 0)),
             MouseTarget::Tab(DashboardTab::Costs)
         );
         assert_eq!(
-            dashboard_surface_target(&with_both, (43, 0)),
+            dashboard_surface_target(&with_both, (50, 0)),
             MouseTarget::Tab(DashboardTab::Costs)
+        );
+
+        let with_bots_count = SurfaceLayout {
+            bots_label: "Bots 12".to_string(),
+            has_worktrees_tab: true,
+            has_usage_tab: false,
+            has_costs_tab: false,
+            has_chat_tab: false,
+            heading_rows: Vec::new(),
+            ..surface.clone()
+        };
+        assert_eq!(
+            dashboard_surface_target(&with_bots_count, (25, 0)),
+            MouseTarget::Tab(DashboardTab::Bots)
+        );
+        assert_eq!(
+            dashboard_surface_target(&with_bots_count, (29, 0)),
+            MouseTarget::Tab(DashboardTab::Worktrees)
         );
 
         let on_costs = SurfaceLayout {
@@ -1318,6 +1382,7 @@ mod tests {
         let surface = SurfaceLayout {
             area: Rect::new(0, 0, 100, 24),
             active_tab: DashboardTab::Agents,
+            bots_label: "Bots".to_string(),
             has_worktrees_tab: true,
             has_usage_tab: false,
             has_costs_tab: false,
@@ -1344,6 +1409,7 @@ mod tests {
         let surface = SurfaceLayout {
             area: Rect::new(0, 0, 100, 24),
             active_tab: DashboardTab::Agents,
+            bots_label: "Bots".to_string(),
             has_worktrees_tab: true,
             has_usage_tab: false,
             has_costs_tab: false,

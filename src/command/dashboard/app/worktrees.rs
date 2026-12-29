@@ -259,6 +259,7 @@ impl App {
             }
             DashboardTab::Chat => self.open_chat(),
             DashboardTab::Graph => self.graph.arrange(),
+            DashboardTab::Bots => self.request_bots(),
             DashboardTab::Agents => self.refresh_preview(),
         }
     }
@@ -415,7 +416,7 @@ impl App {
                     .find(|w| w.path == *agent_path)
                     .cloned()
             }
-            DashboardTab::Graph | DashboardTab::Usage => None,
+            DashboardTab::Graph | DashboardTab::Bots | DashboardTab::Usage => None,
             DashboardTab::Costs | DashboardTab::Chat => None,
         };
 
@@ -817,7 +818,7 @@ impl App {
                 let base = git::get_branch_base_in(&branch, Some(&path)).ok();
                 (path, branch, base)
             }
-            DashboardTab::Graph | DashboardTab::Usage => return,
+            DashboardTab::Graph | DashboardTab::Bots | DashboardTab::Usage => return,
             DashboardTab::Costs | DashboardTab::Chat => return,
         };
 

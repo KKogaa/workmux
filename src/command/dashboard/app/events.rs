@@ -19,6 +19,8 @@ impl App {
             AppEvent::UsageOutput(result) => self.usage.apply_result(result),
             AppEvent::WebPanel(result) => self.apply_web_panel_result(result),
             AppEvent::Foreman(repo, result) => self.apply_foreman_result(repo, result),
+            AppEvent::Bots(result) => self.apply_bots_loaded(result),
+            AppEvent::BotJob(bot_id, result) => self.apply_bot_job_result(bot_id, result),
             AppEvent::ReposDiscovered(_paths) => self.reload_known_repos(),
             AppEvent::UsageQuota(result) => self.usage.apply_quota(result),
             AppEvent::CostsData(result) => self.apply_costs_event(result),
@@ -57,6 +59,7 @@ impl App {
                 if !self.all_worktrees.is_empty() {
                     self.apply_worktree_filters();
                 }
+                self.refresh_bots_prs();
             }
             AppEvent::WorktreeList(mut worktrees) => {
                 self.removals.filter_snapshot(&mut worktrees);
