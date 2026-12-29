@@ -46,7 +46,7 @@ Bold marks what is active or what to press. The `DIM` modifier covers everything
 ### Layout
 
 - **Tab header**, 2 rows: two spaces, labels separated by ` │ `, then a full-width `─` rule. The
-  active tab is `header` bold, the others `dimmed`. Tabs run Agents, Graph,
+  active tab is `header` bold, the others `dimmed`. Tabs run Agents, Graph, Bots,
   Worktrees, Usage, Costs, Chat. A tab that is off or has no source is left out.
 - **Content**: the rest. Agents, Worktrees and Costs split it into a table and a preview, stacked or
   side by side. Usage uses all of it. Graph is trees: an orchestrator's box
@@ -81,6 +81,8 @@ Bold marks what is active or what to press. The `DIM` modifier covers everything
 | Graph folded tree | One line: shape and name, `+N` for the running agents it hides, a shape for each of the first 12, and `2 waiting` or `1 check` when there are any |
 | Graph selection | The border of the node in `text` bold, its line on `highlight_row_bg`. Nodes that a filter leaves out are in `border` |
 | Graph details | `Space`. A rounded frame in `help_border`: the name in `header` bold at the top left, the position in `dimmed` at the top right, `Esc closes` at the bottom right. From 120 columns, 48 columns at the right; the graph slides left so the selected tree stays in view. Narrower, a sheet of 11 lines at the bottom that drops from the end. Labels in `dimmed`, values in `text`; a question in `text` bold, its command in `info`, option numbers in `accent` bold. No key in it answers |
+| Bot line and agents line | Bot line: fold mark (`▸`/`▾`/space), shape, name, dimmed kind (`foreman` or `chat`), state word (15 cells), note. Cut the note first, then the name, never the state. Under 80 columns, drop the kind word and put an urgent note on its own line. Agents line: `╰─ ` rail in `help_border`, waiting chips first, `orch` and `#pr` dimmed, failing counts in `danger`, overflow as `+N`, parked count at the end. Not selectable; clicking it selects its bot |
+| Card "Needs your answer" | Rounded frame in `accent`, always last above the footer. Title `Needs your answer` in `accent` bold, right title `asked <age> ago, stays until you answer` (narrow: `asked <age> ago`), question in `text` bold, and `Enter go to it and answer there` |
 
 Square corners mean part of the screen. Rounded corners mean on top of it.
 
@@ -97,6 +99,11 @@ filter, then shows all trees again.
 `dashboard.input_exit_key` leaves input mode. It is `Esc` by default, so `Esc` never reaches the
 agent, except in Chat (see [design.md](design.md)).
 
+On Bots, `h`/`l` fold and unfold, `H`/`L` fold and unfold all, `Enter` opens a foreman bot or goes
+to a selected agent in Agents, `Esc` returns to all bots, `s`/`p`/`r`/`X` start, pause, resume or
+stop a foreman bot, and `u` unparks a selected parked item. `n` only means deny or cancel on Bots
+(leave it unbound outside popups).
+
 ### States
 
 | State | Look |
@@ -108,6 +115,7 @@ agent, except in Chat (see [design.md](design.md)).
 | Disconnected or stale | The same content, `dimmed` |
 | Ended (the agent's pane is gone) | The row in `dimmed`, and the word "ended" where the status icon would be |
 | Too small | One line in `text` that names the size needed and the size there is |
+| Damaged bot record | One row at the end named after its folder, with `✗ can't read it` in `danger` and the reason; not counted as needing you, no key acts on it, and the rest stays |
 
 ## Web panel
 
@@ -220,6 +228,18 @@ Color never stands alone: the status is also written or has an icon. A node in t
 cell wide, so it takes a fixed shape and not the configured `status_icons`, which can be two cells wide:
 `●` working, `◆` waiting, `▲` check, `✓` done, `◌` idle, `○` ended. The web Graph draws the same shapes.
 
+On Bots, every state pairs its shape, word and color:
+
+| Shape | Words | Color |
+|---|---|---|
+| `◆` | waiting | `accent` |
+| `●` | working, running | `info` |
+| `✓` | done | `success` |
+| `✗` | loop died, can't read it | `danger` |
+| `‖` | paused | `warning` |
+| `◌` | idle, sleeping | `text` |
+| `○` | stopping, stopped, not running, can't tell, ended, parked | `dimmed` |
+
 ## Inconsistencies
 
 What new work follows where the code has two ways. Nothing here asks for a change to old screens.
@@ -237,7 +257,9 @@ What new work follows where the code has two ways. Nothing here asks for a chang
 ## Do and don't
 
 - Do say why something failed and give one key or button to go on.
+- Do fold to one line and let the person unfold.
 - Do show in both the panel and the footer when typing goes to an agent.
 - Do put the consequence in a confirmation, not only the question.
+- Don't move or resize the screen when another bot needs you.
 - Don't redraw what an agent already draws in its own pane.
 - Don't use color as the only sign, or an animation without a still version.

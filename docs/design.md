@@ -13,6 +13,7 @@ For seeing many agents at once. The tabs, in order:
 |---|---|---|
 | Agents | A row per agent, workers under their orchestrator, with a live preview of the selected one. Foreman lines go above the table | Which agent needs you, and answering it without leaving the dashboard |
 | Graph | Every orchestrator with the agents it spawned, across projects | Who spawned what, and what each one is doing |
+| Bots | Every bot (foreman and chat) as a tree with its work, parked items and last decisions | Which bot needs you, and pausing, resuming, stopping or starting a foreman bot |
 | Worktrees | A row per worktree with its git, PR and agent status, plus details and the git log of the selected one | What is unfinished and what can be removed. A removal says what is lost |
 | Usage | Quota left in each pool, or the output of the configured command | Which pools are free, which are blocked and when the next one opens |
 | Costs | Total for the chosen period, a table by run, task, project and more, and the detail of the selected row | What was spent, and on what |
@@ -20,6 +21,41 @@ For seeing many agents at once. The tabs, in order:
 
 Agents is always there. Worktrees can be turned off, Usage needs a source and Costs needs a
 command. The diff opens over the whole screen from Agents.
+
+## Bots tab (#248)
+
+All bots (foreman and chat) sit in one list, third in the dashboard after Graph, always visible.
+The tab label is `Bots N` when `N` bots need you, and `Bots` when none do.
+
+- **One line per bot**: fold mark, shape, name, kind (`foreman` or `chat`), state word, and note.
+  When a bot is folded and has agents or parked items, one agents line hangs under it with waiting
+  agents first, then working, then the rest, and `· N parked` at the end.
+- **Order**: bots that need you first, then running or working, then the rest; alphabetical within
+  each group. Everything starts folded.
+- **Split by content**: the tree takes the rows it needs while leaving at least 11 rows below for
+  the lower part (no resize key on this tab). When the tree does not fit, it scrolls with the
+  selection and shows `N more above` / `M more below`.
+- **Opened foreman bot**: `Enter` on a foreman bot shrinks the tree to that bot (unfolded) plus a
+  summary line for the rest; below sit **Last decisions** (62%) and **About** (38%), or **Last
+  decisions** alone under 80 columns. `Esc` returns to all bots.
+- **Waiting agent card**: when the selected agent waits (or any agent waits inside an opened bot),
+  a **Needs your answer** card with an `accent` border appears last above the footer.
+- **Narrow windows (< 80 columns)**: name and right-aligned state on line one (no kind word), an
+  optional note on line two for urgent states, and the agents line below.
+
+| Source | Word | Note |
+|---|---|---|
+| Running | `running` | last decision, or `worker <name> asks you, <age>` when an agent waits |
+| PausedByPolicy | `sleeping` | `<reason> until <HH:MM>` |
+| OutsideWindow | `sleeping` | `outside its working hours` |
+| Paused by the user | `paused` | `you paused it <age> ago, r resumes it` |
+| Paused for another reason | `paused` | `needs you: <reason>, r resumes it` |
+| Dead | `loop died` | `needs you: s starts it again` |
+| Stopping / Stopped | `stopping` / `stopped` | `finishing its last cycle` / `s starts it` |
+| Damaged record | `can't read it` | the reason |
+| Chat running, agent known | Agents' word with age | `needs you: its chat asks you something` when waiting, else its job |
+| Chat running, agent unknown | `running` | its job |
+| Chat not running / unknown | `not running` / `can't tell` | its job |
 
 ## Web panel
 

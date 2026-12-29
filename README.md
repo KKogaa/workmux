@@ -1917,10 +1917,12 @@ to agents through the preview pane.
 #### Mouse controls
 
 The dashboard captures mouse input while it is open. Click the **Agents**,
-**Graph** and **Worktrees** tabs to switch views, click a table row to select it, and
+**Graph**, **Bots** and **Worktrees** tabs to switch views, click a table row to select it, and
 double-click an agent row to enter input mode. In Graph, click a box or an agent to
 select it, a line of ended agents to open or close it, and the `need you` count to
-go to the next one. Right-click a row to open its action menu, then click an action
+go to the next one. In Bots, click a bot or its agents line to select it, click the
+fold mark to fold or unfold it, and double-click to open a foreman bot or go to a
+selected agent. Right-click a row to open its action menu, then click an action
 or use `j`/`k` and `Enter`. Click a footer command to run it. Use the mouse wheel over a table to change the selection
 without wrapping, or over the live preview to scroll its output.
 

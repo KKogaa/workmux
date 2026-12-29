@@ -288,7 +288,11 @@ fn old_details_notice(mux: &dyn Multiplexer, bot: &Bot) -> Option<String> {
         .then(|| format!("Its chat is {status}; the change applies when the chat next starts."))
 }
 
-fn with_chats(mux: &dyn Multiplexer, agents: &StateStore, bots: Vec<Bot>) -> Vec<AnyBot> {
+pub(crate) fn with_chats(
+    mux: &dyn Multiplexer,
+    agents: &StateStore,
+    bots: Vec<Bot>,
+) -> Vec<AnyBot> {
     let mut statuses = bot_chat::statuses(mux, &bots);
     let mut work = WorkByBot::read(mux, agents);
     bots.into_iter()

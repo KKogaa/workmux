@@ -642,6 +642,8 @@ fn update<T>(store: &Store, change: impl FnOnce(&mut Record) -> Result<T>) -> Re
     change(&mut record)
 }
 
+pub(crate) const PAUSED_BY_USER: &str = "paused by user";
+
 pub(crate) fn pause(store: &Store) -> Result<String> {
     update(store, |record| match record.state {
         State::Stopped => bail!("foreman is stopped"),
@@ -649,7 +651,7 @@ pub(crate) fn pause(store: &Store) -> Result<String> {
         State::Running => {
             record.state = State::Paused;
             record.paused_at = Some(now()?);
-            store.record_decision(record, Action::Paused, "paused by user")?;
+            store.record_decision(record, Action::Paused, PAUSED_BY_USER)?;
             Ok("foreman paused".to_string())
         }
     })

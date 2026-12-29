@@ -1,7 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::actions::Action;
-use super::app::GraphCommand;
+use super::app::{BotsCommand, GraphCommand};
 use crate::config::InputExitKey;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +15,7 @@ pub enum Context {
     CostsNormal,
     GraphNormal,
     GraphFilter,
+    BotsNormal,
     ChatNormal,
     DiffNormal,
     Patch,
@@ -32,6 +33,7 @@ pub fn action_for_key(ctx: Context, key: KeyEvent, exit_key: InputExitKey) -> Op
         Context::CostsNormal => costs_normal_key(key),
         Context::GraphNormal => graph_normal_key(key),
         Context::GraphFilter => dashboard_filter_key(key),
+        Context::BotsNormal => bots_normal_key(key),
         Context::ChatNormal => chat_normal_key(key),
         Context::DiffNormal => diff_normal_key(key),
         Context::Patch => patch_key(key),
@@ -220,6 +222,42 @@ fn graph_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('r') => graph(GraphCommand::Retry),
         KeyCode::Char('/') => Some(Action::EnterFilterMode),
         KeyCode::Esc => graph(GraphCommand::ShowAll),
+        KeyCode::Char('T') => Some(Action::CycleColorScheme),
+        KeyCode::Char('W') => Some(Action::ToggleWebPanel),
+        KeyCode::Char(':') => Some(Action::ShowCommandPalette),
+        _ => None,
+    }
+}
+
+fn bots_normal_key(key: KeyEvent) -> Option<Action> {
+    let bots = |command| Some(Action::Bots(command));
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Char('?') => Some(Action::ShowHelp),
+        KeyCode::Char('q') => Some(Action::Quit),
+        KeyCode::Char('c') if ctrl => Some(Action::Quit),
+        KeyCode::Tab => Some(Action::SwitchTab),
+        KeyCode::Char('n') if ctrl => bots(BotsCommand::Next),
+        KeyCode::Char('p') if ctrl => bots(BotsCommand::Previous),
+        KeyCode::Char('d') if ctrl => bots(BotsCommand::PageDown),
+        KeyCode::Char('u') if ctrl => bots(BotsCommand::PageUp),
+        KeyCode::Char('j') | KeyCode::Down => bots(BotsCommand::Next),
+        KeyCode::Char('k') | KeyCode::Up => bots(BotsCommand::Previous),
+        KeyCode::PageDown => bots(BotsCommand::PageDown),
+        KeyCode::PageUp => bots(BotsCommand::PageUp),
+        KeyCode::Home => bots(BotsCommand::First),
+        KeyCode::End => bots(BotsCommand::Last),
+        KeyCode::Char('h') => bots(BotsCommand::Fold),
+        KeyCode::Char('l') => bots(BotsCommand::Unfold),
+        KeyCode::Char('H') => bots(BotsCommand::FoldAll),
+        KeyCode::Char('L') => bots(BotsCommand::UnfoldAll),
+        KeyCode::Enter => bots(BotsCommand::Open),
+        KeyCode::Esc => bots(BotsCommand::Back),
+        KeyCode::Char('s') => bots(BotsCommand::Start),
+        KeyCode::Char('p') => bots(BotsCommand::Pause),
+        KeyCode::Char('r') => bots(BotsCommand::Resume),
+        KeyCode::Char('X') => bots(BotsCommand::Stop),
+        KeyCode::Char('u') => bots(BotsCommand::Unpark),
         KeyCode::Char('T') => Some(Action::CycleColorScheme),
         KeyCode::Char('W') => Some(Action::ToggleWebPanel),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
@@ -439,6 +477,25 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("T", "Cycle theme"),
             ("W", "Web panel"),
             (":", "Command palette"),
+        ],
+        Context::BotsNormal => vec![
+            ("j/k", "Navigate up/down"),
+            ("^d/^u", "Page down/up"),
+            ("Home/End", "First/last row"),
+            ("h/l H/L", "Fold/unfold, all"),
+            ("Enter", "Open bot or go to agent"),
+            ("Esc", "Back to all bots"),
+            ("s", "Start bot"),
+            ("p", "Pause bot"),
+            ("r", "Resume bot"),
+            ("X", "Stop bot"),
+            ("u", "Unpark selected item"),
+            ("Tab", "Switch view"),
+            ("T", "Cycle theme"),
+            ("W", "Web panel"),
+            (":", "Command palette"),
+            ("?", "Show help"),
+            ("q", "Quit"),
         ],
         Context::GraphNormal => vec![
             ("j/k", "Navigate up/down"),
