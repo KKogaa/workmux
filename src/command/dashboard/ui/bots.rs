@@ -17,13 +17,12 @@ use crate::command::dashboard::app::{
     stop_agents_sentence,
 };
 use crate::command::dashboard::bots::{
-    self, AgentChip, Asker, BotNode, ChatDetails, ChatPhase, DamagedBot, ForemanView, Node,
-    NodeContent, NodeId, NoteTone, Question, Tone, Word,
+    self, AgentChip, Asker, BotNode, ChatDetails, ChatPhase, DamagedBot, DecisionRun, ForemanView,
+    Node, NodeContent, NodeId, NoteTone, Question, Tone, Word,
 };
 use crate::command::dashboard::foreman_panel::Offer;
 use crate::command::dashboard::layout::FOOTER_HELP_WIDTH;
 use crate::command::foreman_state::ForemanState;
-use crate::command::foreman_store::{Action, Decision};
 use crate::util::format_compact_age;
 
 use super::chat::{render_chat, screen_text};
@@ -88,6 +87,8 @@ pub(super) fn pad_to(text: &str, width: usize) -> String {
     }
 }
 
+const AGE_WIDTH: usize = 4;
+
 fn decision_age(raw: &str, now: u64) -> String {
     let Some(parsed) = OffsetDateTime::parse(raw, &Rfc3339).ok() else {
         return String::new();
@@ -99,14 +100,16 @@ fn decision_age(raw: &str, now: u64) -> String {
     format_compact_age(now.saturating_sub(ts as u64))
 }
 
-fn decision_line_text(decision: &Decision) -> String {
-    let item = decision.item.as_deref().map(bots::short_item);
-    match (&decision.action, item) {
-        (Action::Parked, Some(item)) => format!("{item} parked: {}", decision.reason),
-        (Action::Merged, Some(item)) => format!("{item} merged"),
-        (Action::Paused, _) => format!("Paused: {}", decision.reason),
-        _ => decision.reason.clone(),
+fn run_text(run: &DecisionRun, width: usize) -> String {
+    let text = bots::decision_text(&run.latest);
+    if run.count == 1 {
+        return text;
     }
+    let count = format!(" ×{}", run.count);
+    format!(
+        "{}{count}",
+        fit_width(&text, width.saturating_sub(count.width()))
+    )
 }
 
 struct TreeRow {
@@ -1457,7 +1460,8 @@ fn render_foreman_list_panel(
     let now = bots::now_secs();
     let mut lines = Vec::new();
     push_failure_lines(app, bot, foreman, palette, &mut lines);
-    push_decision_lines(&foreman.decisions, now, palette, &mut lines);
+    let width = block.inner(area).width;
+    push_decision_lines(&foreman.decisions, now, width, palette, &mut lines);
     f.render_widget(decisions_panel(lines, block, foreman), area);
 }
 
@@ -1540,7 +1544,8 @@ fn render_opened_foreman_panel(
         .title(" Last decisions ");
     let mut dec_lines = Vec::new();
     push_failure_lines(app, bot, foreman, palette, &mut dec_lines);
-    push_decision_lines(&foreman.decisions, now, palette, &mut dec_lines);
+    let width = dec_block.inner(decisions_area).width;
+    push_decision_lines(&foreman.decisions, now, width, palette, &mut dec_lines);
     f.render_widget(
         decisions_panel(dec_lines, dec_block, foreman),
         decisions_area,
@@ -1594,8 +1599,9 @@ fn render_opened_foreman_panel(
 }
 
 fn push_decision_lines(
-    decisions: &[Decision],
+    decisions: &[DecisionRun],
     now: u64,
+    width: u16,
     palette: &ThemePalette,
     lines: &mut Vec<Line<'static>>,
 ) {
@@ -1606,15 +1612,13 @@ fn push_decision_lines(
         )));
         return;
     }
-    for decision in decisions {
-        let age = pad_to(&decision_age(&decision.time, now), 4);
+    let text_width = usize::from(width).saturating_sub(AGE_WIDTH + 1);
+    for run in decisions {
+        let age = pad_to(&decision_age(&run.latest.time, now), AGE_WIDTH);
         lines.push(Line::from(vec![
             Span::styled(age, Style::default().fg(palette.dimmed)),
             Span::raw(" "),
-            Span::styled(
-                decision_line_text(decision),
-                Style::default().fg(palette.text),
-            ),
+            Span::styled(run_text(run, text_width), Style::default().fg(palette.text)),
         ]));
     }
 }

@@ -10,7 +10,7 @@ use crate::bot_store::{Bot, Damaged};
 use crate::command::bot_chat::ChatStatus;
 use crate::command::bots::{AnyBot, ChatBot, ForemanBot, Work, WorkStatus};
 use crate::command::dashboard::app::{App, AppEvent, BotsCommand, DashboardTab};
-use crate::command::dashboard::bots::{ForemanDetail, Loaded, LoadedBot, NodeId};
+use crate::command::dashboard::bots::{DecisionRun, ForemanDetail, Loaded, LoadedBot, NodeId};
 use crate::command::dashboard::foreman_panel::{ForemanJob, ForemanTarget};
 use crate::command::dashboard::keymap::{Context, action_for_key, help_rows};
 use crate::command::dashboard::ui::ui;
@@ -193,13 +193,16 @@ pub fn sample_foreman_loaded(
         foreman: Some(ForemanDetail {
             max_orchestrators: Some(2),
             flights,
-            decisions: vec![Decision {
-                time: "2026-01-01T00:00:00Z".to_string(),
-                cycle: 2,
-                state: State::Running,
-                action: Action::Tick,
-                item: None,
-                reason: "Waiting for a free slot, next is #93".to_string(),
+            decisions: vec![DecisionRun {
+                latest: Decision {
+                    time: "2026-01-01T00:00:00Z".to_string(),
+                    cycle: 2,
+                    state: State::Running,
+                    action: Action::Tick,
+                    item: None,
+                    reason: "Waiting for a free slot, next is #93".to_string(),
+                },
+                count: 1,
             }],
             parked_reason,
             ..ForemanDetail::default()
@@ -227,6 +230,52 @@ pub fn sample_chat_loaded(id: &str, name: &str) -> LoadedBot {
             updates: None,
         }),
         foreman: None,
+    }
+}
+
+#[test]
+fn both_decision_panels_show_the_count_of_a_repeated_run_only() {
+    let run = |reason: &str, count| DecisionRun {
+        latest: Decision {
+            time: "2026-01-01T00:00:00Z".to_string(),
+            cycle: 1,
+            state: State::Running,
+            action: Action::Tick,
+            item: None,
+            reason: reason.to_string(),
+        },
+        count,
+    };
+    let mut loaded = sample_foreman_loaded(
+        "f-idle",
+        "tidepool",
+        ForemanState::Running,
+        Vec::new(),
+        Vec::new(),
+    );
+    loaded.foreman.as_mut().unwrap().decisions = vec![
+        run("backlog empty", 770),
+        run("picked the next story", 1),
+        run(&"waiting for usage to reset ".repeat(8), 12),
+    ];
+    let (mut app, _rx) = test_app();
+    app.apply_bots_loaded(Ok(Loaded {
+        bots: vec![loaded],
+        damaged: Vec::new(),
+        chat_agents: Vec::new(),
+    }));
+
+    app.bots_command(BotsCommand::Open);
+    let opened = render_text(&mut app, 120, 30);
+    app.bots_command(BotsCommand::Back);
+    let listed = render_text(&mut app, 120, 30);
+
+    assert!(opened.contains("Last decisions"), "{opened}");
+    assert!(listed.contains("last decisions"), "{listed}");
+    for screen in [opened, listed] {
+        assert!(screen.contains("backlog empty ×770"), "{screen}");
+        assert!(screen.contains("… ×12"), "{screen}");
+        assert!(!screen.contains("×1 "), "{screen}");
     }
 }
 
