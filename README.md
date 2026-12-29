@@ -2154,16 +2154,17 @@ chat:
 
 ### `workmux bot`
 
-A bot is either a saved chat bot (name, job and git repositories, stored under
+A bot is either a chat bot (name, job and git repositories, stored under
 `$XDG_STATE_HOME/workmux/bots/<id>/`) or an existing foreman read in place from
-`$XDG_STATE_HOME/workmux/foreman/<repo>-<hash>/`. `create`, `edit` and `remove`
-only manage chat bots and start no agent; `start`, `pause`, `resume` and `stop`
-control foremen through the same logic as `workmux foreman`.
+`$XDG_STATE_HOME/workmux/foreman/<repo>-<hash>/`. `create`, `edit`, `remove` and
+`chat` are for chat bots, and only `chat` starts an agent; `start`, `pause`,
+`resume` and `stop` control foremen through the same logic as `workmux foreman`.
 
 ```bash
 workmux bot create triage --job "Label new issues" --repo ~/code/app --repo ~/code/lib
 workmux bot list                                           # --json for scripts
 workmux bot show triage                                    # By name or id; --json too
+workmux bot chat triage                                    # Start, find or resume its chat; --new replaces it
 workmux bot edit triage --name release                     # Also --job and --repo
 workmux bot remove release                                 # Asks first
 workmux bot start my-repo                                  # Start, pause, resume or stop a foreman
@@ -2173,7 +2174,9 @@ workmux bot stop my-repo
 ```
 
 In `list --json` and `show --json`, each entry includes `"kind"` (`"chat"` or
-`"foreman"`). Chat bots keep their existing fields. A foreman bot uses its
+`"foreman"`). Chat bots also have `"chat"`, whose `state` is `running` (with its
+`pane_id`, and in `old` the details that changed since it started),
+`not_running` or `unknown`. A foreman bot uses its
 repository folder name as its name, its loop id as its id, and reports its
 state (`running`, `paused`, `outside_window`, `paused_by_policy` with
 `paused_until`, `stopping`, `stopped` or `dead`) and work items (`alive`,
@@ -2185,13 +2188,34 @@ can edit directly. The id stays the same when you rename a bot. Names are unique
 and cannot match an existing foreman's name; `edit --repo` replaces the whole
 repository list.
 
+`workmux bot chat <name>` starts the bot's agent in the background, in window
+`bot-<id>` of the detached tmux session `workmux-bots`, and tells it the bot's name,
+job and repositories. It needs tmux, runs in your home folder and uses the harness
+and model of [`workmux chat`](#workmux-chat). Each bot has its own conversation,
+separate from the other bots and from `workmux chat`. When the agent has exited,
+the command resumes that conversation, or says why it started a new one.
+
+```bash
+tmux switch-client -t workmux-bots                         # Open the bot chats from inside tmux
+tmux attach -t workmux-bots                                # Open them from outside tmux
+```
+
+An edited name, job or repository list reaches the agent the next time its chat
+starts. Until then `list` and `show` report it as, for example,
+`running with the old job`.
+
+A bot's chat asks before it uses a tool, like `workmux chat`: codemaxxing never
+applies to it and the known skip-permissions flags are dropped. Allow rules in the
+harness `extra_args` or in the agent's own settings still apply. Foremen have no
+chat, because their policy command decides what they do.
+
 Foremen stay where `workmux foreman` stores them and are never copied or started
 when listed. Backup folders and records that can't be opened are skipped; records
 that open but fail to parse (or whose loop lock can't be probed) are excluded and
 reported on stderr. `edit` and `remove` refuse foremen and point to
 `workmux foreman`.
 
-`remove` says what it deletes and asks before doing it. Without a terminal to ask
+`remove` says what it deletes, asks, and then stops the bot's chat and deletes the bot. Without a terminal to ask
 in, pass `--force`. A bot whose files can't be read is reported by `list` without
 hiding the others, and can be removed by its id (the folder name).
 
