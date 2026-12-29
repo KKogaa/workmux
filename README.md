@@ -2154,8 +2154,11 @@ chat:
 
 ### `workmux bot`
 
-A bot is a saved name, a job and the git repositories it works on. It exists until
-you remove it. These commands only manage that record: they start no agent.
+A bot is either a saved chat bot (name, job and git repositories, stored under
+`$XDG_STATE_HOME/workmux/bots/<id>/`) or an existing foreman read in place from
+`$XDG_STATE_HOME/workmux/foreman/<repo>-<hash>/`. `create`, `edit` and `remove`
+only manage chat bots and start no agent; `start`, `pause`, `resume` and `stop`
+control foremen through the same logic as `workmux foreman`.
 
 ```bash
 workmux bot create triage --job "Label new issues" --repo ~/code/app --repo ~/code/lib
@@ -2163,12 +2166,30 @@ workmux bot list                                           # --json for scripts
 workmux bot show triage                                    # By name or id; --json too
 workmux bot edit triage --name release                     # Also --job and --repo
 workmux bot remove release                                 # Asks first
+workmux bot start my-repo                                  # Start, pause, resume or stop a foreman
+workmux bot pause my-repo
+workmux bot resume my-repo
+workmux bot stop my-repo
 ```
 
-Each bot has a folder in `$XDG_STATE_HOME/workmux/bots/<id>/`
+In `list --json` and `show --json`, each entry includes `"kind"` (`"chat"` or
+`"foreman"`). Chat bots keep their existing fields. A foreman bot uses its
+repository folder name as its name, its loop id as its id, and reports its
+state (`running`, `paused`, `outside_window`, `paused_by_policy` with
+`paused_until`, `stopping`, `stopped` or `dead`) and work items (`alive`,
+`gone` or `unknown`).
+
+Each chat bot has a folder in `$XDG_STATE_HOME/workmux/bots/<id>/`
 (`~/.local/state` by default). The job is the text file `job.md` in it, which you
-can edit directly. The id stays the same when you rename a bot. Names are unique,
-and `edit --repo` replaces the whole repository list.
+can edit directly. The id stays the same when you rename a bot. Names are unique
+and cannot match an existing foreman's name; `edit --repo` replaces the whole
+repository list.
+
+Foremen stay where `workmux foreman` stores them and are never copied or started
+when listed. Backup folders and records that can't be opened are skipped; records
+that open but fail to parse (or whose loop lock can't be probed) are excluded and
+reported on stderr. `edit` and `remove` refuse foremen and point to
+`workmux foreman`.
 
 `remove` says what it deletes and asks before doing it. Without a terminal to ask
 in, pass `--force`. A bot whose files can't be read is reported by `list` without

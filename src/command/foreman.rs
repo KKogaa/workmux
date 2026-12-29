@@ -150,10 +150,7 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         ForemanAction::Pause => pause(&store)?,
         ForemanAction::Resume => resume(&store)?,
         ForemanAction::Unpark { item } => unpark_item(&store, &repo, &item)?,
-        ForemanAction::Stop => {
-            let foreman_cfg = Config::load_with_location_from(&repo, None)?.0.foreman;
-            stop(&store, &foreman_cfg)?
-        }
+        ForemanAction::Stop => stop_repo(&store, &repo)?,
         ForemanAction::Watchdog { .. } | ForemanAction::Run { .. } => bail!("handled above"),
     };
     println!("{message}");
@@ -722,6 +719,11 @@ pub(crate) fn request_stop(store: &Store) -> Result<()> {
     })
 }
 
+pub(crate) fn stop_repo(store: &Store, repo: &Path) -> Result<String> {
+    let foreman_cfg = Config::load_with_location_from(repo, None)?.0.foreman;
+    stop(store, &foreman_cfg)
+}
+
 fn stop(store: &Store, config: &ForemanConfig) -> Result<String> {
     request_stop(store)?;
     let timeout = config.handover_timeout() + Duration::from_secs(config.boundary_poll_secs());
@@ -740,7 +742,7 @@ fn status_all(state_dir: &Path, json: bool) -> Result<String> {
     foreman_overview::report(&rows, json)
 }
 
-fn status(store: &Store, repo: &Path) -> Result<String> {
+pub(crate) fn status(store: &Store, repo: &Path) -> Result<String> {
     let Some(record) = store.load()? else {
         return Ok(format!("foreman: never started for {}", repo.display()));
     };

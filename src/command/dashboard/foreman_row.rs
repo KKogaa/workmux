@@ -2,8 +2,10 @@ use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::command::foreman_policy::{is_owned, sleeping};
-use crate::command::foreman_store::{Record, State, Store};
+use crate::command::foreman_policy::is_owned;
+pub use crate::command::foreman_state::ForemanState;
+use crate::command::foreman_state::state;
+use crate::command::foreman_store::{Record, Store};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ForemanRow {
@@ -21,31 +23,6 @@ pub struct ForemanStatus {
     pub max_orchestrators: Option<u32>,
     pub parked: Vec<String>,
     pub last_reason: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ForemanState {
-    Running,
-    Paused,
-    OutsideWindow,
-    PausedByPolicy { until: String },
-    Stopping,
-    Stopped,
-    Dead,
-}
-
-impl std::fmt::Display for ForemanState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Running => f.write_str("running"),
-            Self::Paused => f.write_str("paused"),
-            Self::OutsideWindow => f.write_str("outside window"),
-            Self::PausedByPolicy { until } => write!(f, "paused by policy until {until}"),
-            Self::Stopping => f.write_str("stopping"),
-            Self::Stopped => f.write_str("stopped"),
-            Self::Dead => f.write_str("dead"),
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -100,25 +77,6 @@ fn status(
         last_reason: record.last_decision.map(|decision| decision.reason),
         objective: record.objective,
     }))
-}
-
-fn state(record: &Record, loop_alive: bool) -> ForemanState {
-    match record.state {
-        State::Stopped if loop_alive => return ForemanState::Stopping,
-        State::Stopped => return ForemanState::Stopped,
-        _ if !loop_alive => return ForemanState::Dead,
-        State::Paused => return ForemanState::Paused,
-        State::Running => {}
-    }
-    if let Some(pause) = record.paused_until.as_ref().filter(|pause| sleeping(pause)) {
-        return ForemanState::PausedByPolicy {
-            until: pause.until.clone(),
-        };
-    }
-    match record.logged_window_opening {
-        Some(_) => ForemanState::OutsideWindow,
-        None => ForemanState::Running,
-    }
 }
 
 #[cfg(test)]

@@ -286,7 +286,7 @@ workmux foreman status        # supervisor loop: start, status, pause, resume, s
 workmux repos list            # known repositories (scan, add, rm, focus, unfocus)
 ```
 
-Run `orchestrator`, `chat`, `foreman`, `web`, `resurrect` without `--dry-run` and
+Run `orchestrator`, `chat`, `foreman`, `bot start`, `web`, `resurrect` without `--dry-run` and
 `reap-agents --force` only when the user asks for it.
 
 ### Other commands
