@@ -136,7 +136,7 @@ impl BotAction {
 }
 
 #[derive(Clone, Copy)]
-enum Control {
+pub(crate) enum Control {
     Start,
     Pause,
     Resume,
@@ -377,7 +377,12 @@ fn control(
     }
 }
 
-fn control_chat_bot(store: &BotStore, id: &str, key: &str, action: Control) -> Result<String> {
+pub(crate) fn control_chat_bot(
+    store: &BotStore,
+    id: &str,
+    key: &str,
+    action: Control,
+) -> Result<String> {
     match action {
         Control::Pause => {
             store.set_paused(id, true)?;

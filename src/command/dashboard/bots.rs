@@ -6,13 +6,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use crate::agent_display::{extract_project_name, sanitize_pane_title};
+use crate::bot_start;
 use crate::bot_store::{Bot, BotStore, Damaged};
 use crate::command::bot;
 use crate::command::bot_chat::{self, ChatStatus};
-use crate::command::bots::{AnyBot, ChatBot, ForemanBot, Windows, Work, WorkStatus, foremen};
+use crate::command::bots::{
+    AnyBot, BotWork, ChatBot, ForemanBot, Windows, Work, WorkStatus, foremen,
+};
 use crate::command::foreman::PAUSED_BY_USER;
 use crate::command::foreman_state::ForemanState;
 use crate::command::foreman_store::{Action, Decision, InFlight, Store};
+use crate::dialog::Dialog;
 use crate::multiplexer::{AgentPane, AgentStatus, Multiplexer};
 use crate::state::StateStore;
 use crate::util::format_compact_age;
@@ -393,6 +398,60 @@ pub enum Need {
     ChatWaiting,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asker {
+    Chat,
+    Orchestrator(String),
+    Worker(String),
+}
+
+impl Asker {
+    pub fn who(&self) -> String {
+        match self {
+            Self::Chat => "its chat".to_string(),
+            Self::Orchestrator(name) => format!("orch {name}"),
+            Self::Worker(name) => format!("worker {name}"),
+        }
+    }
+}
+
+/// Something that waits for the person's answer. Without a `dialog` its text can't be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    pub pane_id: String,
+    pub asker: Asker,
+    pub asked_at: Option<u64>,
+    pub dialog: Option<Dialog>,
+}
+
+impl Question {
+    fn of(agent: &AgentPane, asker: Asker) -> Option<Self> {
+        (agent.status == Some(AgentStatus::Waiting)).then(|| Self {
+            pane_id: agent.pane_id.clone(),
+            asker,
+            asked_at: agent.status_ts,
+            dialog: None,
+        })
+    }
+
+    pub fn age(&self, now: u64) -> Option<u64> {
+        Some(now.saturating_sub(self.asked_at?))
+    }
+
+    fn need(&self) -> Need {
+        match self.asker {
+            Asker::Chat => Need::ChatWaiting,
+            Asker::Orchestrator(_) | Asker::Worker(_) => Need::AgentWaiting {
+                pane_id: self.pane_id.clone(),
+            },
+        }
+    }
+}
+
+fn sort_oldest_first(questions: &mut [Question]) {
+    questions.sort_by_key(|question| question.asked_at.unwrap_or(u64::MAX));
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrInfo {
     pub number: u32,
@@ -424,6 +483,10 @@ pub struct ChatDetails {
     pub job: String,
     pub repos: Vec<PathBuf>,
     pub pane_id: Option<String>,
+    pub running: Option<usize>,
+    pub limit: usize,
+    pub ask_first: bool,
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -442,6 +505,7 @@ pub struct BotNode {
     pub note: String,
     pub note_tone: NoteTone,
     pub needs_you: Vec<Need>,
+    pub questions: Vec<Question>,
     pub children: Vec<Node>,
     pub foreman: Option<ForemanView>,
     pub chat: Option<ChatDetails>,
@@ -590,6 +654,17 @@ pub struct Node {
     pub children: Vec<Node>,
 }
 
+impl Node {
+    pub fn has_pr(&self) -> bool {
+        match &self.content {
+            NodeContent::Item { pr_number, .. } | NodeContent::Worker { pr_number, .. } => {
+                pr_number.is_some()
+            }
+            NodeContent::ParkedItem { .. } => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum NodeContent {
     Item {
@@ -602,13 +677,18 @@ pub enum NodeContent {
         pr_number: Option<u32>,
         pr_note: Option<String>,
         failing_checks: usize,
+        repo: Option<String>,
+        codemaxxing: bool,
     },
     Worker {
         name: String,
         pane_id: String,
         state: Word,
         pr_number: Option<u32>,
+        pr_note: Option<String>,
         failing_checks: usize,
+        repo: Option<String>,
+        codemaxxing: bool,
     },
     ParkedItem {
         item: String,
@@ -673,6 +753,8 @@ pub fn build_at(
             AnyBot::Chat(bot) => build_chat(
                 bot,
                 &loaded.chat_agents,
+                agents,
+                prs,
                 busy.get(&bot.bot.id).copied(),
                 failed.get(&bot.bot.id).map(String::as_str),
                 now,
@@ -739,13 +821,19 @@ fn local_clock(raw: &str) -> Option<String> {
 }
 
 fn agent_word(agent: &AgentPane, now: u64) -> Word {
-    let age = agent.status_ts.map(|ts| now.saturating_sub(ts));
     match agent.status {
-        Some(AgentStatus::Waiting) => Word::waiting(age),
-        Some(AgentStatus::Working) => Word::working(age),
-        Some(AgentStatus::Check) => Word::check(age),
-        Some(AgentStatus::Done) => Word::done(age),
+        Some(status) => status_word(status, agent.status_ts, now),
         None => Word::idle(agent.activity_ts.map(|ts| now.saturating_sub(ts))),
+    }
+}
+
+fn status_word(status: AgentStatus, since: Option<u64>, now: u64) -> Word {
+    let age = since.map(|ts| now.saturating_sub(ts));
+    match status {
+        AgentStatus::Waiting => Word::waiting(age),
+        AgentStatus::Working => Word::working(age),
+        AgentStatus::Check => Word::check(age),
+        AgentStatus::Done => Word::done(age),
     }
 }
 
@@ -769,13 +857,7 @@ fn build_foreman(
     now: u64,
 ) -> BotNode {
     let built = build_foreman_children(bot, detail, agents, prs, now);
-    let mut needs_you: Vec<Need> = built
-        .waiting
-        .iter()
-        .map(|w| Need::AgentWaiting {
-            pane_id: w.pane_id.clone(),
-        })
-        .collect();
+    let mut needs_you: Vec<Need> = built.questions.iter().map(Question::need).collect();
 
     let (paused_by_user, pause_reason) = pause_info(&bot.state, detail);
     if matches!(bot.state, ForemanState::Dead) {
@@ -789,7 +871,7 @@ fn build_foreman(
     let (note, note_tone) = foreman_note(
         bot,
         detail,
-        &built.waiting,
+        &built.questions,
         paused_by_user,
         pause_reason.as_deref(),
         busy,
@@ -820,6 +902,7 @@ fn build_foreman(
         note,
         note_tone,
         needs_you,
+        questions: built.questions,
         children: built.children,
         foreman: Some(view),
         chat: None,
@@ -827,15 +910,9 @@ fn build_foreman(
     }
 }
 
-struct WaitingAgent {
-    pane_id: String,
-    who: String,
-    age: Option<u64>,
-}
-
 struct BuiltChildren {
     children: Vec<Node>,
-    waiting: Vec<WaitingAgent>,
+    questions: Vec<Question>,
     orchestrators: usize,
     workers: usize,
 }
@@ -848,7 +925,7 @@ fn build_foreman_children(
     now: u64,
 ) -> BuiltChildren {
     let mut children = Vec::new();
-    let mut waiting = Vec::new();
+    let mut questions = Vec::new();
     let mut orchestrators = 0usize;
     let mut workers = 0usize;
     let mut claimed_workers: HashSet<String> = HashSet::new();
@@ -873,7 +950,7 @@ fn build_foreman_children(
             orchestrators += 1;
         }
         workers += built.worker_count;
-        waiting.extend(built.waiting);
+        questions.extend(built.questions);
         children.push(built.node);
     }
 
@@ -890,9 +967,10 @@ fn build_foreman_children(
         });
     }
 
+    sort_oldest_first(&mut questions);
     BuiltChildren {
         children,
-        waiting,
+        questions,
         orchestrators,
         workers,
     }
@@ -900,7 +978,7 @@ fn build_foreman_children(
 
 struct BuiltItem {
     node: Node,
-    waiting: Vec<WaitingAgent>,
+    questions: Vec<Question>,
     is_live_orch: bool,
     worker_count: usize,
 }
@@ -914,7 +992,7 @@ fn build_item_node(
     claimed_workers: &mut HashSet<String>,
     now: u64,
 ) -> BuiltItem {
-    let mut waiting = Vec::new();
+    let mut questions = Vec::new();
     let orch_agent = if work.status == WorkStatus::Alive {
         agents.iter().find(|agent| agent.pane_id == work.pane_id)
     } else {
@@ -923,14 +1001,10 @@ fn build_item_node(
 
     let (state, pane_id, is_live_orch) = match (work.status, orch_agent) {
         (WorkStatus::Alive, Some(agent)) => {
-            let age = agent.status_ts.map(|ts| now.saturating_sub(ts));
-            if agent.status == Some(AgentStatus::Waiting) {
-                waiting.push(WaitingAgent {
-                    pane_id: agent.pane_id.clone(),
-                    who: format!("orch {}", work.window),
-                    age,
-                });
-            }
+            questions.extend(Question::of(
+                agent,
+                Asker::Orchestrator(work.window.clone()),
+            ));
             (agent_word(agent, now), Some(agent.pane_id.clone()), true)
         }
         (WorkStatus::Alive, None) => (Word::cant_tell(), None, false),
@@ -954,24 +1028,20 @@ fn build_item_node(
     );
     let mut worker_nodes = Vec::with_capacity(workers.len());
     for worker in &workers {
-        let age = worker.status_ts.map(|ts| now.saturating_sub(ts));
         let name = display_worker_name(worker);
-        if worker.status == Some(AgentStatus::Waiting) {
-            waiting.push(WaitingAgent {
-                pane_id: worker.pane_id.clone(),
-                who: format!("worker {name}"),
-                age,
-            });
-        }
-        let w_pr = prs.get(&worker.pane_id);
+        questions.extend(Question::of(worker, Asker::Worker(name.clone())));
+        let (pr_number, pr_note, failing_checks) = format_pr_meta(prs.get(&worker.pane_id));
         worker_nodes.push(Node {
             id: NodeId::Agent(bot_id.to_string(), worker.pane_id.clone()),
             content: NodeContent::Worker {
                 name,
                 pane_id: worker.pane_id.clone(),
                 state: agent_word(worker, now),
-                pr_number: w_pr.map(|p| p.number),
-                failing_checks: w_pr.map_or(0, |p| p.failing_checks),
+                pr_number,
+                pr_note,
+                failing_checks,
+                repo: None,
+                codemaxxing: worker.codemaxxing,
             },
             children: Vec::new(),
         });
@@ -989,12 +1059,14 @@ fn build_item_node(
             pr_number,
             pr_note,
             failing_checks,
+            repo: None,
+            codemaxxing: orch_agent.is_some_and(|agent| agent.codemaxxing),
         },
         children: worker_nodes,
     };
     BuiltItem {
         node,
-        waiting,
+        questions,
         is_live_orch,
         worker_count: workers.len(),
     }
@@ -1089,7 +1161,7 @@ fn foreman_word(state: &ForemanState) -> Word {
 fn foreman_note(
     bot: &ForemanBot,
     detail: Option<&ForemanDetail>,
-    waiting_workers: &[WaitingAgent],
+    questions: &[Question],
     paused_by_user: bool,
     pause_reason: Option<&str>,
     busy: Option<&'static str>,
@@ -1118,19 +1190,14 @@ fn foreman_note(
         }
         _ => {}
     }
-    if let Some(first) = waiting_workers.first() {
+    if let Some(first) = questions.first() {
         let age_part = first
-            .age
+            .age(now)
             .map(|secs| format!(", {}", format_compact_age(secs)))
             .unwrap_or_default();
-        let more = waiting_workers.len().saturating_sub(1);
-        let extra = if more > 0 {
-            format!("  +{more}")
-        } else {
-            String::new()
-        };
+        let more = more_questions(questions);
         return (
-            format!("{} asks you{age_part}{extra}", first.who),
+            format!("{} asks you{age_part}{more}", first.asker.who()),
             NoteTone::WorkerAsks,
         );
     }
@@ -1172,6 +1239,64 @@ fn foreman_note(
     }
 }
 
+pub fn more_questions(questions: &[Question]) -> String {
+    match questions.len().saturating_sub(1) {
+        0 => String::new(),
+        more => format!("  +{more}"),
+    }
+}
+
+fn question_note(questions: &[Question]) -> Option<(String, NoteTone)> {
+    let first = questions.first()?;
+    let more = more_questions(questions);
+    Some(match (&first.asker, &first.dialog) {
+        (Asker::Chat, Some(dialog)) => (
+            format!("asks you: {}{more}", dialog.reason()),
+            NoteTone::NeedsYou,
+        ),
+        (Asker::Chat, None) => (
+            format!("needs you: its chat asks you something{more}"),
+            NoteTone::NeedsYou,
+        ),
+        (asker, _) => (
+            format!("{} asks you{more}", asker.who()),
+            NoteTone::WorkerAsks,
+        ),
+    })
+}
+
+/// Fills in the text of the questions, which `build_at` can't read from the panes.
+pub fn attach_dialogs(nodes: &mut [BotNode], dialogs: &HashMap<String, Dialog>) {
+    for node in nodes {
+        let unread = question_note(&node.questions);
+        node.questions
+            .iter_mut()
+            .for_each(|question| question.dialog = dialogs.get(&question.pane_id).cloned());
+        let shows_question = unread.is_some_and(|(note, _)| note == node.note);
+        if node.chat.is_some()
+            && shows_question
+            && let Some((note, tone)) = question_note(&node.questions)
+        {
+            (node.note, node.note_tone) = (note, tone);
+        }
+    }
+}
+
+/// The agents behind the questions of `nodes`: the only panes whose text is worth reading.
+pub fn waiting_agents<'a>(
+    nodes: &[BotNode],
+    loaded: &'a Loaded,
+    agents: &'a [AgentPane],
+) -> Vec<&'a AgentPane> {
+    let questions = nodes.iter().flat_map(|node| &node.questions);
+    questions
+        .filter_map(|question| {
+            let mut known = agents.iter().chain(&loaded.chat_agents);
+            known.find(|agent| agent.pane_id == question.pane_id)
+        })
+        .collect()
+}
+
 pub fn apply_chat_phases(
     nodes: &mut [BotNode],
     phases: &HashMap<String, ChatPhase>,
@@ -1188,7 +1313,7 @@ pub fn apply_chat_phases(
             "Enter"
         };
         let job = node.chat.as_ref().map_or("", |chat| first_line(&chat.job));
-        (node.state, node.note, node.note_tone) = match phase {
+        let (state, note, note_tone) = match phase {
             ChatPhase::Starting => (Word::starting(), job.to_string(), NoteTone::Dimmed),
             ChatPhase::Failed => (
                 Word::not_started(),
@@ -1201,6 +1326,10 @@ pub fn apply_chat_phases(
                 NoteTone::Normal,
             ),
         };
+        node.state = state;
+        if node.questions.is_empty() {
+            (node.note, node.note_tone) = (note, note_tone);
+        }
     }
 }
 
@@ -1208,53 +1337,205 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or("").trim()
 }
 
+struct ChatWork {
+    children: Vec<Node>,
+    questions: Vec<Question>,
+    following: Option<(String, Word)>,
+}
+
+fn build_chat_work(
+    bot_id: &str,
+    work: &[BotWork],
+    agents: &[AgentPane],
+    prs: &HashMap<String, PrInfo>,
+    now: u64,
+) -> ChatWork {
+    let mut built = ChatWork {
+        children: Vec::new(),
+        questions: Vec::new(),
+        following: None,
+    };
+    let (led, leaders): (Vec<_>, Vec<_>) = work.iter().partition(|work| work.through_orchestrator);
+    for work in leaders.into_iter().chain(led) {
+        let live = agents.iter().find(|agent| agent.pane_id == work.pane_id);
+        let agent = live.filter(|_| work.runs);
+        let node = work_node(bot_id, work, live, agent, prs, now);
+        let (asker, state) = match &node.content {
+            NodeContent::Item { window, state, .. } => {
+                (Asker::Orchestrator(window.clone()), state.clone())
+            }
+            NodeContent::Worker { name, state, .. } => (Asker::Worker(name.clone()), state.clone()),
+            NodeContent::ParkedItem { .. } => continue,
+        };
+        if state.tone == Tone::Working && built.following.is_none() {
+            let (Asker::Orchestrator(name) | Asker::Worker(name)) = &asker else {
+                continue;
+            };
+            built.following = Some((name.clone(), state.clone()));
+        }
+        if state.tone == Tone::Waiting {
+            built.questions.push(Question {
+                pane_id: work.pane_id.clone(),
+                asker,
+                asked_at: agent.map_or(work.since, |agent| agent.status_ts),
+                dialog: None,
+            });
+        }
+        let leader = live
+            .filter(|_| work.through_orchestrator)
+            .and_then(|agent| leader_of(agent, &mut built.children));
+        match leader {
+            Some(leader) => leader.children.push(node),
+            None => built.children.push(node),
+        }
+    }
+    built
+}
+
+/// The one orchestrator an agent names as its parent. With none, or several, it isn't guessed.
+fn leader_of<'a>(agent: &AgentPane, nodes: &'a mut [Node]) -> Option<&'a mut Node> {
+    let parent = agent.parent.as_ref()?;
+    let mut named = nodes.iter_mut().filter(|node| match &node.content {
+        NodeContent::Item { window, .. } => !window.is_empty() && *window == parent.name,
+        _ => false,
+    });
+    let leader = named.next()?;
+    named.next().is_none().then_some(leader)
+}
+
+fn work_node(
+    bot_id: &str,
+    work: &BotWork,
+    live: Option<&AgentPane>,
+    running: Option<&AgentPane>,
+    prs: &HashMap<String, PrInfo>,
+    now: u64,
+) -> Node {
+    let state = match (running, work.state) {
+        _ if !work.runs => Word::ended(None),
+        (Some(agent), _) => agent_word(agent, now),
+        (None, Some(status)) => status_word(status, work.since, now),
+        (None, None) => Word::running(),
+    };
+    let (pr_number, pr_note, failing_checks) = format_pr_meta(prs.get(&work.pane_id));
+    let repo = Some(extract_project_name(&work.dir));
+    let codemaxxing = running.is_some_and(|agent| agent.codemaxxing);
+    match work.kind {
+        bot_start::Kind::Orchestrator => Node {
+            id: NodeId::Item(bot_id.to_string(), work.id.clone()),
+            content: NodeContent::Item {
+                item: work.id.clone(),
+                label: work.window.clone(),
+                window: work.window.clone(),
+                pane_id: Some(work.pane_id.clone()),
+                state,
+                started_age: None,
+                pr_number,
+                pr_note,
+                failing_checks,
+                repo,
+                codemaxxing,
+            },
+            children: Vec::new(),
+        },
+        bot_start::Kind::Worker => Node {
+            id: NodeId::Agent(bot_id.to_string(), work.pane_id.clone()),
+            content: NodeContent::Worker {
+                name: live.map_or_else(|| work.window.clone(), display_worker_name),
+                pane_id: work.pane_id.clone(),
+                state,
+                pr_number,
+                pr_note,
+                failing_checks,
+                repo,
+                codemaxxing,
+            },
+            children: Vec::new(),
+        },
+    }
+}
+
+fn thinking_note(agent: &AgentPane) -> String {
+    sanitize_pane_title(agent.pane_title.as_deref(), "", "")
+        .unwrap_or("thinking")
+        .to_string()
+}
+
 fn build_chat(
     bot: &ChatBot,
+    chat_agents: &[AgentPane],
     agents: &[AgentPane],
+    prs: &HashMap<String, PrInfo>,
     busy: Option<&'static str>,
     failed: Option<&str>,
     now: u64,
 ) -> BotNode {
     let chat_agent = match &bot.chat {
-        ChatStatus::Running { pane_id, .. } => agents.iter().find(|a| a.pane_id == *pane_id),
+        ChatStatus::Running { pane_id, .. } => chat_agents.iter().find(|a| a.pane_id == *pane_id),
         _ => None,
     };
-    let state = match (&bot.chat, chat_agent) {
-        (ChatStatus::Running { .. }, Some(agent)) => agent_word(agent, now),
-        (ChatStatus::Running { .. }, None) => Word::running(),
-        (ChatStatus::NotRunning, _) => Word::not_running(),
-        (ChatStatus::Unknown, _) => Word::cant_tell(),
+    let work = bot.work.as_deref().unwrap_or_default();
+    let built = build_chat_work(&bot.bot.id, work, agents, prs, now);
+    let mut questions = built.questions;
+    questions.extend(chat_agent.and_then(|agent| Question::of(agent, Asker::Chat)));
+    sort_oldest_first(&mut questions);
+
+    let chat_works = chat_agent.filter(|agent| agent.status == Some(AgentStatus::Working));
+    let following = built
+        .following
+        .filter(|_| matches!(bot.chat, ChatStatus::Running { .. }));
+    let paused = bot.bot.paused;
+    let pause_reason = bot.bot.pause_reason.as_deref().filter(|_| paused);
+    let job = || (first_line(&bot.bot.job).to_string(), NoteTone::Dimmed);
+
+    let (state, own_note) = if let Some(first) = questions.first() {
+        (Word::waiting(first.age(now)), job())
+    } else if paused {
+        let note = match pause_reason {
+            Some(reason) => (
+                format!("paused itself: {}", first_line(reason)),
+                NoteTone::NeedsYou,
+            ),
+            None => ("you paused it".to_string(), NoteTone::Normal),
+        };
+        (Word::paused(None), note)
+    } else if let Some(agent) = chat_works {
+        let note = (thinking_note(agent), NoteTone::Normal);
+        (agent_word(agent, now), note)
+    } else if let Some((name, word)) = following {
+        (word, (format!("following {name}"), NoteTone::Normal))
+    } else {
+        let word = match (&bot.chat, chat_agent) {
+            (ChatStatus::Running { .. }, Some(agent)) => agent_word(agent, now),
+            (ChatStatus::Running { .. }, None) => Word::running(),
+            (ChatStatus::NotRunning, _) => Word::not_running(),
+            (ChatStatus::Unknown, _) => Word::cant_tell(),
+        };
+        (word, job())
     };
-    let waiting = chat_agent.is_some_and(|a| a.status == Some(AgentStatus::Waiting));
-    let mut needs_you = Vec::new();
-    if waiting {
-        needs_you.push(Need::ChatWaiting);
-    }
-    let is_active = matches!(bot.chat, ChatStatus::Running { .. })
-        && matches!(state.tone, Tone::Working | Tone::Waiting);
-    let job_line = first_line(&bot.bot.job);
     let (note, note_tone) = if let Some(label) = busy {
         (label.to_string(), NoteTone::Normal)
     } else if let Some(reason) = failed {
         (reason.to_string(), NoteTone::Danger)
-    } else if waiting {
-        (
-            "needs you: its chat asks you something".to_string(),
-            NoteTone::NeedsYou,
-        )
     } else {
-        (job_line.to_string(), NoteTone::Dimmed)
+        question_note(&questions).unwrap_or(own_note)
     };
+    let mut needs_you: Vec<Need> = questions.iter().map(Question::need).collect();
+    if pause_reason.is_some() {
+        needs_you.push(Need::PausedItself);
+    }
 
     BotNode {
         id: bot.bot.id.clone(),
         name: bot.bot.name.clone(),
         kind: Kind::Chat,
+        is_active: matches!(state.tone, Tone::Working | Tone::Waiting),
         state,
         note,
         note_tone,
         needs_you,
-        children: Vec::new(),
+        questions,
+        children: built.children,
         foreman: None,
         chat: Some(ChatDetails {
             job: bot.bot.job.clone(),
@@ -1263,8 +1544,14 @@ fn build_chat(
                 ChatStatus::Running { pane_id, .. } => Some(pane_id.clone()),
                 _ => None,
             },
+            running: bot.work.as_ref().map(|work| {
+                let own = work.iter().filter(|work| !work.through_orchestrator);
+                own.count()
+            }),
+            limit: bot.bot.limit.get(),
+            ask_first: bot.bot.ask_first,
+            paused,
         }),
-        is_active,
     }
 }
 

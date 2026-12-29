@@ -2,9 +2,10 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
+use crate::bot_start::Kind as WorkKind;
 use crate::bot_store::Bot;
 use crate::command::bot_chat::ChatStatus;
-use crate::command::bots::{AnyBot, ChatBot, ForemanBot, Work, WorkStatus};
+use crate::command::bots::{AnyBot, BotWork, ChatBot, ForemanBot, Work, WorkStatus};
 use crate::command::foreman::PAUSED_BY_USER;
 use crate::command::foreman_state::ForemanState;
 use crate::command::foreman_store::{Action, Decision, InFlight, State, Store};
@@ -523,4 +524,289 @@ fn chat_state(mux: &TestMux, pane_id: &str, status: Option<AgentStatus>) -> Agen
         status_token: None,
         remote: None,
     }
+}
+
+fn bot_work(id: &str, kind: WorkKind, window: &str, pane_id: &str) -> BotWork {
+    BotWork {
+        id: id.to_string(),
+        kind,
+        window: window.to_string(),
+        pane_id: pane_id.to_string(),
+        dir: PathBuf::from("/repos/harbor"),
+        state: None,
+        since: None,
+        runs: true,
+        through_orchestrator: false,
+        issue: None,
+    }
+}
+
+fn running_chat(work: Option<Vec<BotWork>>) -> ChatBot {
+    let chat = ChatStatus::Running {
+        pane_id: "%9".to_string(),
+        old: Vec::new(),
+    };
+    ChatBot {
+        work,
+        ..sample_chat("c1", "release", chat)
+    }
+}
+
+fn chat_loaded(bot: ChatBot, chat_status: Option<AgentStatus>) -> Loaded {
+    Loaded {
+        chat_agents: vec![sample_agent("%9", "chat", chat_status)],
+        ..loaded_of(vec![LoadedBot {
+            bot: AnyBot::Chat(bot),
+            foreman: None,
+        }])
+    }
+}
+
+fn nodes_of(loaded: &Loaded, agents: &[AgentPane], prs: &HashMap<String, PrInfo>) -> Vec<BotNode> {
+    build_at(loaded, agents, prs, &HashMap::new(), &HashMap::new(), 1_020)
+}
+
+fn dialog(question: &str) -> Dialog {
+    Dialog {
+        question: question.to_string(),
+        detail: vec!["git worktree remove changelog".to_string()],
+        yes_key: "1".to_string(),
+        options: Vec::new(),
+    }
+}
+
+fn worker_parts(node: &Node) -> (&str, &str, Option<&str>) {
+    let NodeContent::Worker {
+        name,
+        state,
+        pr_note,
+        ..
+    } = &node.content
+    else {
+        panic!("not a worker: {node:?}");
+    };
+    (name, &state.text, pr_note.as_deref())
+}
+
+#[test]
+fn a_chat_bot_lists_its_agents_with_state_and_pull_request() {
+    let mut nested = bot_work("w3", WorkKind::Worker, "notes", "%3");
+    nested.through_orchestrator = true;
+    let mut lost = bot_work("w4", WorkKind::Worker, "stray", "%4");
+    lost.through_orchestrator = true;
+    let mut recorded = bot_work("w5", WorkKind::Worker, "from-record", "%5");
+    recorded.state = Some(AgentStatus::Done);
+    recorded.since = Some(960);
+    let work = vec![
+        nested,
+        bot_work("w1", WorkKind::Orchestrator, "release-1.9", "%1"),
+        bot_work("w2", WorkKind::Worker, "changelog", "%2"),
+        lost,
+        recorded,
+    ];
+    let mut orchestrator = sample_agent("%1", "release-1.9", Some(AgentStatus::Working));
+    orchestrator.codemaxxing = true;
+    let mut notes = sample_agent("%3", "notes", Some(AgentStatus::Working));
+    notes.parent = Some(OrchestratorRef {
+        id: "run-7".to_string(),
+        name: "release-1.9".to_string(),
+    });
+    let mut stray = sample_agent("%4", "stray", Some(AgentStatus::Working));
+    stray.parent = Some(OrchestratorRef {
+        id: "run-8".to_string(),
+        name: "another".to_string(),
+    });
+    let changelog = sample_agent("%2", "changelog", Some(AgentStatus::Done));
+    let prs = HashMap::from([(
+        "%2".to_string(),
+        PrInfo {
+            number: 421,
+            is_draft: true,
+            ..PrInfo::default()
+        },
+    )]);
+
+    let nodes = nodes_of(
+        &chat_loaded(running_chat(Some(work)), None),
+        &[orchestrator, notes, stray, changelog],
+        &prs,
+    );
+
+    let children = &nodes[0].children;
+    assert_eq!(children.len(), 4);
+    let NodeContent::Item {
+        window,
+        state,
+        repo,
+        codemaxxing,
+        ..
+    } = &children[0].content
+    else {
+        panic!("the orchestrator is an item");
+    };
+    assert_eq!(
+        (window.as_str(), state.text.as_str(), repo.as_deref()),
+        ("release-1.9", "working 2m", Some("harbor"))
+    );
+    assert!(codemaxxing);
+    assert_eq!(children[0].children.len(), 1);
+    assert_eq!(
+        worker_parts(&children[0].children[0]),
+        ("notes", "working 2m", None)
+    );
+    let (name, state, pr_note) = worker_parts(&children[1]);
+    assert_eq!((name, state), ("changelog", "done 2m"));
+    assert!(pr_note.is_some_and(|note| note.contains("draft")));
+    assert_eq!(worker_parts(&children[2]), ("from-record", "done 1m", None));
+    assert_eq!(worker_parts(&children[3]).0, "stray");
+
+    let details = nodes[0].chat.as_ref().unwrap();
+    assert_eq!((details.running, details.limit), (Some(3), 2));
+    assert_eq!(nodes[0].state.text, "working 2m");
+    assert_eq!(nodes[0].note, "following release-1.9");
+}
+
+#[test]
+fn unknown_work_is_not_shown_as_no_work() {
+    let unknown = nodes_of(&chat_loaded(running_chat(None), None), &[], &HashMap::new());
+    let none = nodes_of(
+        &chat_loaded(running_chat(Some(Vec::new())), None),
+        &[],
+        &HashMap::new(),
+    );
+
+    assert_eq!(unknown[0].chat.as_ref().unwrap().running, None);
+    assert_eq!(none[0].chat.as_ref().unwrap().running, Some(0));
+}
+
+#[test]
+fn questions_are_counted_oldest_first_and_named_in_the_note() {
+    let work = vec![bot_work("w2", WorkKind::Worker, "changelog", "%2")];
+    let mut worker = sample_agent("%2", "changelog", Some(AgentStatus::Waiting));
+    worker.status_ts = Some(840);
+    let loaded = chat_loaded(running_chat(Some(work)), Some(AgentStatus::Waiting));
+
+    let mut both = nodes_of(&loaded, std::slice::from_ref(&worker), &HashMap::new());
+    assert_eq!(both[0].note, "worker changelog asks you  +1");
+    assert_eq!(both[0].state.text, "waiting 3m");
+    assert_eq!(
+        both[0].needs_you,
+        [
+            Need::AgentWaiting {
+                pane_id: "%2".to_string()
+            },
+            Need::ChatWaiting
+        ]
+    );
+    assert_eq!(needs_you_count(&both), 1);
+
+    worker.status_ts = Some(1_000);
+    both = nodes_of(&loaded, std::slice::from_ref(&worker), &HashMap::new());
+    assert_eq!(both[0].note, "needs you: its chat asks you something  +1");
+    let readable = HashMap::from([("%9".to_string(), dialog("Do you want to proceed?"))]);
+    attach_dialogs(&mut both, &readable);
+    assert_eq!(
+        both[0].note,
+        format!(
+            "asks you: {}  +1",
+            dialog("Do you want to proceed?").reason()
+        )
+    );
+    assert_eq!(both[0].questions[1].dialog, None);
+
+    attach_dialogs(&mut both, &HashMap::new());
+    assert_eq!(both[0].note, "needs you: its chat asks you something  +1");
+
+    let panes: Vec<_> = waiting_agents(&both, &loaded, std::slice::from_ref(&worker))
+        .iter()
+        .map(|agent| agent.pane_id.as_str())
+        .collect();
+    assert_eq!(panes, ["%9", "%2"]);
+}
+
+#[test]
+fn a_failed_chat_and_a_failed_action_do_not_hide_what_they_must_not() {
+    let work = vec![bot_work("w2", WorkKind::Worker, "changelog", "%2")];
+    let worker = sample_agent("%2", "changelog", Some(AgentStatus::Waiting));
+    let bot = ChatBot {
+        chat: ChatStatus::NotRunning,
+        ..running_chat(Some(work))
+    };
+    let loaded = chat_loaded(bot, None);
+    let mut nodes = nodes_of(&loaded, std::slice::from_ref(&worker), &HashMap::new());
+    let phases = HashMap::from([("c1".to_string(), ChatPhase::Failed)]);
+    apply_chat_phases(&mut nodes, &phases, None, 1_020);
+    assert_eq!(nodes[0].state.text, Word::not_started().text);
+    assert_eq!(nodes[0].note, "worker changelog asks you");
+
+    let failed = HashMap::from([("c1".to_string(), "no such bot".to_string())]);
+    let mut nodes = build_at(
+        &chat_loaded(running_chat(None), Some(AgentStatus::Waiting)),
+        &[],
+        &HashMap::new(),
+        &HashMap::new(),
+        &failed,
+        1_020,
+    );
+    let readable = HashMap::from([("%9".to_string(), dialog("Do you want to proceed?"))]);
+    attach_dialogs(&mut nodes, &readable);
+    assert_eq!(nodes[0].note, "no such bot");
+}
+
+#[test]
+fn an_agent_that_ended_is_not_a_question() {
+    let mut ended = bot_work("w1", WorkKind::Worker, "ended", "%1");
+    ended.runs = false;
+    ended.state = Some(AgentStatus::Waiting);
+    let mut finished = bot_work("w2", WorkKind::Worker, "finished", "%2");
+    finished.state = Some(AgentStatus::Done);
+    let agents = [sample_agent("%1", "ended", Some(AgentStatus::Waiting))];
+
+    let nodes = nodes_of(
+        &chat_loaded(running_chat(Some(vec![ended, finished])), None),
+        &agents,
+        &HashMap::new(),
+    );
+
+    assert_eq!(worker_parts(&nodes[0].children[0]).1, "ended");
+    assert_eq!(worker_parts(&nodes[0].children[1]).1, "done");
+    assert!(nodes[0].questions.is_empty());
+    assert!(!nodes[0].needs_you());
+    assert_eq!(nodes[0].state.text, "idle 2m");
+}
+
+#[test]
+fn a_paused_chat_bot_says_who_paused_it() {
+    let paused = |reason: Option<&str>, status| {
+        let mut bot = running_chat(None);
+        bot.bot.paused = true;
+        bot.bot.pause_reason = reason.map(str::to_string);
+        nodes_of(&chat_loaded(bot, status), &[], &HashMap::new()).remove(0)
+    };
+
+    let by_you = paused(None, Some(AgentStatus::Working));
+    assert_eq!(
+        (by_you.state.text.as_str(), by_you.note.as_str()),
+        ("paused", "you paused it")
+    );
+    assert!(!by_you.needs_you());
+
+    let by_itself = paused(Some("5 failures in a row"), None);
+    assert_eq!(by_itself.note, "paused itself: 5 failures in a row");
+    assert_eq!(by_itself.needs_you, [Need::PausedItself]);
+    assert!(by_itself.questions.is_empty());
+
+    let asking = paused(None, Some(AgentStatus::Waiting));
+    assert_eq!(asking.state.text, "waiting 2m");
+}
+
+#[test]
+fn a_working_chat_shows_what_it_works_on() {
+    let mut loaded = chat_loaded(running_chat(None), Some(AgentStatus::Working));
+    assert_eq!(nodes_of(&loaded, &[], &HashMap::new())[0].note, "thinking");
+    loaded.chat_agents[0].pane_title = Some("✳ Reading the release notes".to_string());
+    assert_eq!(
+        nodes_of(&loaded, &[], &HashMap::new())[0].note,
+        "Reading the release notes"
+    );
 }

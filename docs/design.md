@@ -13,7 +13,7 @@ For seeing many agents at once. The tabs, in order:
 |---|---|---|
 | Agents | A row per agent, workers under their orchestrator, with a live preview of the selected one | Which agent needs you, and answering it without leaving the dashboard |
 | Graph | Every orchestrator with the agents it spawned, across projects | Who spawned what, and what each one is doing |
-| Bots | Every bot (foreman and chat) as a tree with its work, parked items and last decisions | Which bot needs you, and pausing, resuming, stopping or starting a foreman bot |
+| Bots | Every bot (foreman and chat) as a tree with its work, parked items and last decisions | Which bot needs you, answering a chat bot's question, and pausing, resuming, stopping or starting a bot |
 | Worktrees | A row per worktree with its git, PR and agent status, plus details and the git log of the selected one | What is unfinished and what can be removed. A removal says what is lost |
 | Usage | Quota left in each pool, or the output of the configured command | Which pools are free, which are blocked and when the next one opens |
 | Costs | Total for the chosen period, a table by run, task, project and more, and the detail of the selected row | What was spent, and on what |
@@ -46,8 +46,11 @@ The tab label is `Bots N` when `N` bots need you, and `Bots` when none do.
   starts its chat.
 - **Changing bots (#252)**: `c` opens a form for a new bot, `e` the same form for the selected bot,
   and `D` asks before it removes one. See [Create, edit and remove a bot](#create-edit-and-remove-a-bot-252).
-- **Waiting agent card**: when the selected agent waits (or any agent waits inside an opened bot),
-  a **Needs your answer** card with an `accent` border appears last above the footer.
+- **A chat bot's agents (#256)**: they are listed under it like a foreman's, and above its chat when
+  `w` opens them. See [A chat bot's work and questions](#a-chat-bots-work-and-questions-256).
+- **Needs your answer card**: when the selected bot's chat or one of its agents asks something, a card
+  with an `accent` border appears last above the footer, with the oldest question first. An agent's
+  question is answered where it runs; a chat bot's own question is answered on the card.
 - **Narrow windows (< 80 columns)**: name and right-aligned state on line one (no kind word), an
   optional note on line two for urgent states, and the agents line below.
 
@@ -61,7 +64,9 @@ The tab label is `Bots N` when `N` bots need you, and `Bots` when none do.
 | Dead | `loop died` | `needs you: s starts it again` |
 | Stopping / Stopped | `stopping` / `stopped` | `finishing its last cycle` / `s starts it` |
 | Damaged record | `can't read it` | the reason |
-| Chat running, agent known | Agents' word with age | `needs you: its chat asks you something` when waiting, else its job |
+| Chat bot paused by the user | `paused` | `you paused it` |
+| Chat running, agent known | Agents' word with age | `asks you: <what it asks to run>`, or `needs you: its chat asks you something` when the question can't be read, else its job |
+| Chat bot whose agent waits | its own word | `worker <name> asks you` |
 | Chat running, agent unknown | `running` | its job |
 | Chat not running / unknown | `not running` / `can't tell` | its job |
 | Chat starting from this dashboard | `starting` | its job |
@@ -121,6 +126,32 @@ An opened chat bot has the same chat as the Chat tab. Only this differs:
 | Another bot needs you | Typing stays with the opened bot, and its chat keeps its place and size. Only the summary line and the count on the tab change |
 | The opened bot is removed | Back to all bots, with a message. Keys typed for it go nowhere until you leave input mode |
 | With a multiplexer other than tmux | The reason in `danger`, with no key to try again |
+
+### A chat bot's work and questions (#256)
+
+| Moment | What happens |
+|---|---|
+| Its agents | `w` on an opened chat bot lists them above the chat and moves the keys there, first to the one that waits. The line below says how many run, its limit, its repositories and whether it starts work on its own or asks first. `Enter` goes to an agent, `o` opens its pull request, `w` or `Esc` goes back to the chat |
+| Its chat asks permission | The card shows the whole question, and `This deletes something.` in `danger` when the command deletes. `y` allows it once and `n` denies it, both sent to the chat |
+| "Always allow", or two ways to say no | Never on the card. The chat above still offers them, with `i` |
+| One of its agents asks | The same card with `Enter go to it and answer there`, without `y` or `n` |
+| The question doesn't fit | `Too long to show here`, without `y` or `n`. `i` answers it in the chat |
+| The question can't be read | No card for a chat's question; the chat shows it. It still counts as needing you |
+| Pause and resume | `p` and `r`, as for a foreman bot. The chat stays open and still takes messages |
+
+A key can approve a deletion, so a key meant for something else must never answer:
+
+- `y` and `n` work only after the whole card was in view, with nothing over it, for one second. Before
+  that they send nothing and the second starts again, so a held key never answers.
+- Only a key pressed after the card showed its keys as working counts. One that waited while the
+  dashboard was busy does not.
+- The second starts again while the dashboard's own tmux window is hidden, or its pane is in copy mode.
+- A popup, typing, the list of agents, another tab, another selection or another question takes the
+  card away, and the second starts again.
+- Before the key is sent, the question is read again. When it changed or closed, nothing is sent.
+- `Y`, `Enter`, a paste, a click and the command palette never answer.
+
+What matters most: you know what you allow before you allow it.
 
 ### Create, edit and remove a bot (#252)
 

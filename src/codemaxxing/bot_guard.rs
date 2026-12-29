@@ -42,6 +42,11 @@ static DELETES: LazyLock<Regex> = LazyLock::new(|| {
 });
 static DELETING_TOOL: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)^mcp__.*(?:delete|remove)"));
 
+/// The text names a command that deletes something. A text without one may still delete.
+pub(crate) fn deletes(text: &str) -> bool {
+    DELETES.is_match(text)
+}
+
 fn pattern(source: &str) -> Regex {
     Regex::new(source).expect("the guard's patterns are valid")
 }

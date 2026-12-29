@@ -88,6 +88,7 @@ fn running_bot(id: &str, name: &str) -> LoadedBot {
             pane_id: format!("%{id}"),
             old: Vec::new(),
         };
+        chat.work = Some(Vec::new());
     }
     bot
 }
@@ -139,7 +140,7 @@ impl Bench {
     }
 
     fn event(&mut self, event: Event) {
-        handle_terminal_event(&mut self.app, event, &mut Instant::now());
+        handle_terminal_event(&mut self.app, event, Instant::now(), &mut Instant::now());
     }
 
     fn press(&mut self, code: KeyCode) {
@@ -275,7 +276,7 @@ fn foreman_keys_do_nothing_in_an_opened_chat() {
     bench.press(KeyCode::Enter);
     bench.draw();
 
-    ['s', 'p', 'X', 'u', 'n', 'h', 'l']
+    ['s', 'X', 'u', 'n', 'h', 'l']
         .into_iter()
         .for_each(|key| bench.press(KeyCode::Char(key)));
 

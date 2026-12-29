@@ -2,6 +2,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
 
+use anyhow::anyhow;
 use regex::Regex;
 use serde::Serialize;
 
@@ -51,6 +52,44 @@ impl Dialog {
         cut.push('…');
         cut
     }
+
+    /// The key of the only option that says no. With several, none is picked for the person.
+    pub fn deny_key(&self) -> Option<&str> {
+        let mut denials = self.options.iter().filter(|o| o.label.starts_with("No"));
+        let only = denials.next()?;
+        denials.next().is_none().then_some(only.key.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    AllowOnce,
+    Deny,
+}
+
+#[derive(Debug)]
+pub enum NotSent {
+    Changed,
+    Failed(anyhow::Error),
+}
+
+/// Reads the pane again and sends the key only if the same dialog is still open.
+pub fn answer(
+    mux: &dyn Multiplexer,
+    agent: &AgentPane,
+    seen: &Dialog,
+    answer: Answer,
+) -> Result<(), NotSent> {
+    if read(mux, agent).as_ref() != Some(seen) {
+        return Err(NotSent::Changed);
+    }
+    let key = match answer {
+        Answer::AllowOnce => seen.yes_key.as_str(),
+        Answer::Deny => seen
+            .deny_key()
+            .ok_or_else(|| NotSent::Failed(anyhow!("it has no single way to say no")))?,
+    };
+    mux.send_key(&agent.pane_id, key).map_err(NotSent::Failed)
 }
 
 struct DialogOption {
@@ -154,20 +193,19 @@ pub fn parse(pane: &str) -> Option<Dialog> {
     let rule_at = lines[..question_at]
         .iter()
         .rposition(|line| line.starts_with('─'))?;
-    let body: Vec<&str> = lines[rule_at + 1..question_at]
-        .iter()
-        .map(|line| line.trim())
-        .collect();
+    let body = &lines[rule_at + 1..question_at];
     let body = match body
         .iter()
         .position(|line| *line == "Requesting permission for:")
     {
-        Some(header) => body[header + 1..].to_vec(),
+        Some(header) => &body[header + 1..],
         None => body,
     };
     let detail = body
-        .into_iter()
-        .filter(|line| !line.is_empty() && !line.starts_with('╌'))
+        .iter()
+        .filter(|line| !line.starts_with('╌'))
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
         .map(str::to_string)
         .collect();
 
@@ -191,6 +229,7 @@ pub fn parse(pane: &str) -> Option<Dialog> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::workflow::create::tests::TestMux;
 
     pub(crate) const AGY_DIALOG: &str = "\
 ● Ran (touch second.txt) (ctrl+o to expand)
@@ -237,6 +276,23 @@ esc to cancel                                                                   
         assert_eq!(dialog.detail, ["touch second.txt"]);
         assert_eq!(dialog.yes_key, "1");
         assert_eq!(dialog.reason(), "touch second.txt");
+    }
+
+    #[test]
+    fn no_line_of_a_command_is_taken_for_the_frame_around_it() {
+        let command =
+            " touch probe-file.txt\n ╌╌╌\n Requesting permission for:\n ───\n rm -rf build\n";
+        let dialog = parse(&CLAUDE_DIALOG.replace(" touch probe-file.txt\n", command)).unwrap();
+        assert_eq!(
+            dialog.detail[2..],
+            [
+                "touch probe-file.txt",
+                "╌╌╌",
+                "Requesting permission for:",
+                "───",
+                "rm -rf build"
+            ]
+        );
     }
 
     fn labels(dialog: &Dialog) -> Vec<(&str, &str)> {
@@ -376,5 +432,71 @@ esc to cancel                                                                   
         assert_eq!(parse(trust), None);
         let list = "──────\nWhich one?\n1. Yes\n2. No\n";
         assert_eq!(parse(list), None);
+    }
+
+    fn agent() -> AgentPane {
+        serde_json::from_value(serde_json::json!({
+            "session": "main",
+            "window_name": "release",
+            "pane_id": "%7",
+            "window_id": "@7",
+            "path": "/repo",
+            "agent_kind": "claude",
+            "status": "waiting",
+        }))
+        .unwrap()
+    }
+
+    fn mux_showing(screen: &str) -> TestMux {
+        let mux = TestMux::default();
+        *mux.screen.lock().unwrap() = Some(screen.to_string());
+        mux
+    }
+
+    fn typed(mux: &TestMux) -> Vec<(String, String)> {
+        mux.typed.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn an_answer_sends_the_key_of_the_one_time_yes_or_of_the_no() {
+        for (screen, choice, key) in [
+            (CLAUDE_DIALOG, Answer::AllowOnce, "1"),
+            (CLAUDE_DIALOG, Answer::Deny, "4"),
+            (AGY_DIALOG, Answer::AllowOnce, "1"),
+            (AGY_DIALOG, Answer::Deny, "4"),
+        ] {
+            let mux = mux_showing(screen);
+            answer(&mux, &agent(), &parse(screen).unwrap(), choice).unwrap();
+            assert_eq!(typed(&mux), [("%7".to_string(), key.to_string())]);
+        }
+    }
+
+    #[test]
+    fn an_answer_is_not_sent_when_the_dialog_changed_or_closed() {
+        let seen = parse(CLAUDE_DIALOG).unwrap();
+        let other = CLAUDE_DIALOG.replace("touch probe-file.txt", "rm -rf build");
+        for (screen, choice) in [
+            (other.as_str(), Answer::AllowOnce),
+            (other.as_str(), Answer::Deny),
+            ("$ ls\n", Answer::AllowOnce),
+            ("$ ls\n", Answer::Deny),
+        ] {
+            let mux = mux_showing(screen);
+            let result = answer(&mux, &agent(), &seen, choice);
+            assert!(matches!(result, Err(NotSent::Changed)));
+            assert_eq!(typed(&mux), []);
+        }
+    }
+
+    #[test]
+    fn several_ways_to_say_no_leave_none_to_pick() {
+        let screen = CLAUDE_DIALOG.replace("4. No\n", "4. No\n   5. No, and say why\n");
+        let seen = parse(&screen).unwrap();
+        assert_eq!(seen.deny_key(), None);
+
+        let mux = mux_showing(&screen);
+        let result = answer(&mux, &agent(), &seen, Answer::Deny);
+        assert!(matches!(result, Err(NotSent::Failed(_))));
+        assert_eq!(typed(&mux), []);
     }
 }

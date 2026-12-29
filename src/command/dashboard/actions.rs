@@ -1,8 +1,9 @@
 use super::app::{
     App, BotsCommand, ChatTab, CommandPaletteState, DashboardTab, FilterEdit, GraphCommand,
-    PaletteCommand, ViewMode,
+    PaletteCommand, ViewMode, bot_offers,
 };
 use super::diff_ops::DiffOps;
+use super::foreman_panel::Offer;
 use super::keymap::Context;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,8 +230,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
         }
         Action::EnterInputMode => {
             if app.focused_chat().is_some() {
-                app.input_mode = app.input_target().is_some();
-                app.follow_chat_bottom();
+                app.type_to_chat();
             } else if app.table_state.selected().is_some() && !app.agents.is_empty() {
                 app.input_mode = true;
             }
@@ -706,6 +706,20 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 add("Try the chat again", "r", Action::RetryChat);
             }
             if in_a_bot {
+                if app.bots.opened_bot_has_work() {
+                    add(
+                        "Go to its agents",
+                        "w",
+                        Action::Bots(BotsCommand::ToggleWork),
+                    );
+                }
+                let offers = app.bots.selected_bot().map(bot_offers).unwrap_or_default();
+                if offers.contains(&Offer::Pause) {
+                    add("Pause bot", "p", Action::Bots(BotsCommand::Pause));
+                }
+                if offers.contains(&Offer::Resume) && !chat.is_some_and(ChatTab::can_retry) {
+                    add("Resume bot", "r", Action::Bots(BotsCommand::Resume));
+                }
                 add("Edit bot", "e", Action::Bots(BotsCommand::Edit));
                 add("Remove bot", "D", Action::Bots(BotsCommand::Remove));
                 add("Back to all bots", "Esc", Action::Bots(BotsCommand::Back));
@@ -974,6 +988,33 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
             ("New bot", "c", Action::Bots(BotsCommand::New)),
             ("Edit bot", "e", Action::Bots(BotsCommand::Edit)),
             ("Remove bot", "D", Action::Bots(BotsCommand::Remove)),
+            ("Open pull request", "o", Action::Bots(BotsCommand::OpenPr)),
+            ("Cycle theme", "T", Action::CycleColorScheme),
+            ("Toggle web panel", "W", Action::ToggleWebPanel),
+        ]
+        .into_iter()
+        .map(|(label, key_hint, action)| PaletteCommand {
+            label,
+            key_hint,
+            action,
+        })
+        .collect(),
+        Context::BotWorkNormal => [
+            ("Show help", "?", Action::ShowHelp),
+            ("Quit", "q", Action::Quit),
+            (
+                switch_label(app.next_tab_from(DashboardTab::Bots)),
+                "Tab",
+                Action::SwitchTab,
+            ),
+            ("Go to agent", "Enter", Action::Bots(BotsCommand::Open)),
+            ("Open pull request", "o", Action::Bots(BotsCommand::OpenPr)),
+            (
+                "Back to the chat",
+                "w",
+                Action::Bots(BotsCommand::ToggleWork),
+            ),
+            ("Edit bot", "e", Action::Bots(BotsCommand::Edit)),
             ("Cycle theme", "T", Action::CycleColorScheme),
             ("Toggle web panel", "W", Action::ToggleWebPanel),
         ]

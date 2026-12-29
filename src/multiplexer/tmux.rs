@@ -1286,6 +1286,11 @@ impl Multiplexer for TmuxBackend {
         ])
     }
 
+    fn pane_is_on_display(&self, pane_id: &str) -> bool {
+        self.tmux_query(&["list-panes", "-a", "-F", DISPLAYED_PANE_FORMAT])
+            .is_ok_and(|output| output.lines().any(|displayed| displayed == pane_id))
+    }
+
     fn bot_chat_panes(&self) -> Result<HashMap<String, ChatPane>> {
         self.tmux_query(&[
             "list-panes",
@@ -2169,6 +2174,10 @@ fn parse_agent_names(output: &str) -> HashMap<String, String> {
 }
 
 const FOCUSED_PANE_FORMAT: &str = "#{&&:#{pane_active},#{&&:#{window_active},#{session_attached}}}";
+
+/// The id of a pane that a client shows live, empty for the others. A zoomed pane hides its
+/// neighbours, and copy mode shows a still copy.
+const DISPLAYED_PANE_FORMAT: &str = "#{?#{&&:#{&&:#{window_active},#{session_attached}},#{&&:#{==:#{pane_in_mode},0},#{||:#{pane_active},#{==:#{window_zoomed_flag},0}}}},#{pane_id},}";
 
 fn auto_clear_status_hook() -> String {
     "if-shell -F \"#{&&:#{!=:#{@workmux_ack_status},},#{==:#{@workmux_status},#{@workmux_ack_status}}}\" \"set-option -uw @workmux_status\" ; set-option -up @workmux_pane_status ; set-option -up @workmux_ack_status ; run-shell -b 'kill -USR1 $(tmux show-option -gqv @workmux_sidebar_daemon_pid) 2>/dev/null || true'".to_string()

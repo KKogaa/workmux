@@ -52,7 +52,7 @@ fn fake_load_empty(
     })
 }
 
-fn test_app() -> (App, mpsc::Receiver<AppEvent>) {
+pub fn test_app() -> (App, mpsc::Receiver<AppEvent>) {
     test_app_on(std::sync::Arc::new(TestMux::default()))
 }
 
@@ -69,8 +69,14 @@ pub fn test_app_on(mux: std::sync::Arc<TestMux>) -> (App, mpsc::Receiver<AppEven
     app.active_tab = DashboardTab::Bots;
     app.bots = super::BotsState::default();
     app.bots.load_bots = fake_load_empty;
+    app.bots.control_chat = |_, _, _, _| panic!("a test must bring its own answer");
     app.foreman_perform = record_ok;
     (app, rx)
+}
+
+pub fn show_dialog(app: &mut App, pane_id: &str, dialog: crate::dialog::Dialog) {
+    app.bots.dialogs.insert(pane_id.to_string(), dialog);
+    app.bots.rebuild();
 }
 
 fn drain_job_events(app: &mut App, rx: &mpsc::Receiver<AppEvent>) {
@@ -394,7 +400,7 @@ fn foreman_actions_stop_confirm_unpark_and_go_to_agent() {
     assert!(status.contains("mosswork is running"));
 
     app.bots.selected = Some(NodeId::Bot("helper".to_string()));
-    app.bots_command(BotsCommand::Pause);
+    app.bots_command(BotsCommand::Start);
     assert_eq!(RECORDED_JOBS.lock().unwrap().len(), before);
     assert!(app.status_message.as_ref().unwrap().0.contains("chat bot"));
 
@@ -563,7 +569,7 @@ fn opened_dead_foreman_shows_alert_and_about_panel() {
 #[test]
 fn unbound_future_keys_stay_free_and_help_covers_bound_keys() {
     let exit = InputExitKey::default();
-    for free in ['n', 'd', 'y', 'A', 'N', 'w', 'o', '/'] {
+    for free in ['d', 'A', 'Y', 'N', 'w', '/'] {
         assert_eq!(
             action_for_key(
                 Context::BotsNormal,
@@ -577,7 +583,7 @@ fn unbound_future_keys_stay_free_and_help_covers_bound_keys() {
 
     let help = help_rows(Context::BotsNormal, exit);
     for needed in [
-        "h/l", "Enter", "i", "Esc", "s", "p", "r", "X", "u", "c", "e", "D", "Tab", "q",
+        "h/l", "Enter", "i", "Esc", "s", "p", "r", "X", "u", "c", "e", "D", "o", "Tab", "q",
     ] {
         assert!(
             help.iter().any(|(keys, _)| keys.contains(needed)),
@@ -634,15 +640,16 @@ fn opened_foreman_shows_failed_action_reason_and_enter_opens_dialog_agent() {
     assert!(opened.contains("Could not pause it: another workmux command holds its lock"));
     assert!(opened.contains("It is still running."));
 
-    app.bots.dialog = Some((
-        "%2".to_string(),
+    show_dialog(
+        &mut app,
+        "%2",
         crate::dialog::Dialog {
             question: "Drop old cookie?".to_string(),
             detail: Vec::new(),
             yes_key: "y".to_string(),
             options: Vec::new(),
         },
-    ));
+    );
     app.bots_command(BotsCommand::Open);
     assert_eq!(app.active_tab, DashboardTab::Agents);
     assert_eq!(
@@ -944,22 +951,33 @@ fn narrow_opened_foreman_cards_wrap_full_text_and_keep_panels_usable() {
     }
 
     let (mut dialog_app, _rx) = test_app();
-    let worker = sample_agent("%2", "fix-login", AgentStatus::Waiting, None);
+    let worker = sample_agent(
+        "%2",
+        "fix-login",
+        AgentStatus::Waiting,
+        Some(("orch-88", "tidepool-88")),
+    );
     dialog_app.bots.agents = vec![worker];
     dialog_app.bots.apply_loaded(Ok(Loaded {
         bots: vec![sample_foreman_loaded(
             "f-run",
             "tidepool",
             ForemanState::Running,
-            Vec::new(),
+            vec![Work {
+                item: "acme/tidepool#88".to_string(),
+                window: "tidepool-88".to_string(),
+                pane_id: "%1".to_string(),
+                status: WorkStatus::Alive,
+            }],
             Vec::new(),
         )],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
     }));
     dialog_app.bots_command(BotsCommand::Open);
-    dialog_app.bots.dialog = Some((
-        "%2".to_string(),
+    show_dialog(
+        &mut dialog_app,
+        "%2",
         crate::dialog::Dialog {
             question: "Should the migration backfill historical rows before switching traffic?"
                 .to_string(),
@@ -970,7 +988,7 @@ fn narrow_opened_foreman_cards_wrap_full_text_and_keep_panels_usable() {
             yes_key: "1".to_string(),
             options: Vec::new(),
         },
-    ));
+    );
     for width in widths {
         let screen = render_text(&mut dialog_app, width, 30);
         let text = normalized_text(&screen);

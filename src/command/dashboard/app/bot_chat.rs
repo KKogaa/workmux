@@ -19,6 +19,11 @@ fn stays_in_the_list(tab: &ChatTab) -> bool {
 }
 
 impl App {
+    pub fn type_to_chat(&mut self) {
+        self.input_mode = self.input_target().is_some();
+        self.follow_chat_bottom();
+    }
+
     pub(super) fn open_bot_chat(&mut self, id: String, type_now: bool) {
         if let Some(view) = self.opening_view(&id) {
             let tab = ChatTab {
@@ -28,8 +33,9 @@ impl App {
             self.bot_chats.insert(id.clone(), tab);
         }
         self.bots.opened = Some(id);
+        self.bots.in_work = false;
         self.bots.scroll = 0;
-        self.read_bot_dialog();
+        self.read_bot_dialogs();
         self.refresh_chat();
         self.input_mode = type_now && self.input_target().is_some();
         self.show_chat_phases();
@@ -57,6 +63,7 @@ impl App {
 
     pub(super) fn leave_bot_chat(&mut self, id: &str) {
         self.input_mode = false;
+        self.bots.in_work = false;
         if !self.bot_chats.get(id).is_some_and(stays_in_the_list) {
             self.bot_chats.remove(id);
         }

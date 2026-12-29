@@ -2165,7 +2165,8 @@ A bot is either a chat bot (name, job, git repositories and start rules, stored 
 `chat` are for chat bots, and only `chat` starts an agent. `start` and `stop`
 control foremen, and `pause` and `resume` work on both. Foremen follow the same
 logic as `workmux foreman`. The dashboard's Bots tab can also create (`c`), edit
-(`e`) and remove (`D`) a chat bot, and `c` can start a new foreman.
+(`e`), pause (`p`), resume (`r`) and remove (`D`) a chat bot, list its agents
+(`w`) and answer its question (`y` or `n`), and `c` can start a new foreman.
 
 ```bash
 workmux bot create triage --job "Label new issues" --repo ~/code/app --repo ~/code/lib

@@ -29,7 +29,11 @@ pub(super) fn render_chat(f: &mut Frame, app: &mut App, id: &ChatId, area: Rect)
         palette: &app.palette,
         spinner_frame: app.spinner_frame,
         typing: app.input_mode,
-        hint: matches!(id, ChatId::Bot(_)).then_some("i to type"),
+        hint: match id {
+            ChatId::Main => None,
+            ChatId::Bot(_) if app.bots.in_work => Some("w to the chat"),
+            ChatId::Bot(_) => Some("i to type"),
+        },
         failure_advice: match id {
             ChatId::Main => "",
             ChatId::Bot(_) => " Press e to change this bot's job or repositories.",

@@ -2,22 +2,27 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::bot_start::refuse_bots;
+use crate::bot_store::BotStore;
+use crate::command::bot::{Control, control_chat_bot};
 use crate::command::bot_chat::ChatStatus;
-use crate::command::bots::AnyBot;
+use crate::command::bots::{AnyBot, ChatBot};
 use crate::command::dashboard::bots::{
-    self, BotNode, ChatPhase, DamagedBot, DecisionLogs, LoadBots, Loaded, Node, NodeContent,
-    NodeId, PrInfo,
+    self, Asker, BotNode, ChatPhase, DamagedBot, DecisionLogs, LoadBots, Loaded, Node, NodeContent,
+    NodeId, PrInfo, Question,
 };
 use crate::command::dashboard::foreman_panel::{
     ForemanJob, ForemanResult, ForemanTarget, Offer, offers_for,
 };
 use crate::command::foreman_store::Store;
-use crate::dialog::{self, Dialog};
+use crate::dialog::{self, Answer, Dialog};
 use crate::github::{CheckState, CheckSummary, PrSummary};
-use crate::multiplexer::{AgentPane, AgentStatus};
+use crate::multiplexer::{AgentPane, Multiplexer};
 
 use super::App;
+use super::bot_card::CardOnScreen;
 use super::bot_form::{self, BotPopup, ListRepos, RunFormJob, Select};
+use super::chat::ChatTab;
 use super::types::AppEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +50,10 @@ pub enum BotsCommand {
     New,
     Edit,
     Remove,
+    ToggleWork,
+    OpenPr,
+    AllowOnce,
+    Deny,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,16 +97,24 @@ pub struct BotsState {
     pub prs: HashMap<String, PrInfo>,
     pub selected: Option<NodeId>,
     pub opened: Option<String>,
+    /// The agents of the opened chat bot are listed above its chat, and have the keys.
+    pub in_work: bool,
     pub folds: HashMap<NodeId, bool>,
     pub busy: HashMap<String, &'static str>,
     pub failed: HashMap<String, String>,
     pub failed_verb: HashMap<String, &'static str>,
     pub failed_retry: HashMap<String, (&'static str, &'static str)>,
+    /// The chat bots being paused (`true`) or resumed.
+    pausing: HashMap<String, bool>,
+    pub control_chat: ControlChat,
     pub confirm_stop: Option<String>,
     pub hits: Vec<HitArea>,
     pub scroll: usize,
     pub list_height: usize,
-    pub dialog: Option<(String, Dialog)>,
+    pub dialogs: HashMap<String, Dialog>,
+    pub card: Option<CardOnScreen>,
+    /// The dialog whose answer was not sent, and why.
+    pub card_error: Option<(String, String)>,
     pub chat_phases: HashMap<String, ChatPhase>,
     pub chat_preview: Option<(String, String)>,
     pub load_bots: LoadBots,
@@ -122,16 +139,21 @@ impl Default for BotsState {
             prs: HashMap::new(),
             selected: None,
             opened: None,
+            in_work: false,
             folds: HashMap::new(),
             busy: HashMap::new(),
             failed: HashMap::new(),
             failed_verb: HashMap::new(),
             failed_retry: HashMap::new(),
+            pausing: HashMap::new(),
+            control_chat,
             confirm_stop: None,
             hits: Vec::new(),
             scroll: 0,
             list_height: 10,
-            dialog: None,
+            dialogs: HashMap::new(),
+            card: None,
+            card_error: None,
             chat_phases: HashMap::new(),
             chat_preview: None,
             load_bots: bots::load_bots,
@@ -168,7 +190,7 @@ impl BotsState {
         if let NodeId::Bot(bot_id) = id
             && self.opened.as_deref() == Some(bot_id.as_str())
         {
-            return self.opened_chat_bot().is_none();
+            return self.in_work || self.opened_chat_bot().is_none();
         }
         let default = matches!(id, NodeId::Item(_, _));
         self.folds.get(id).copied().unwrap_or(default)
@@ -197,6 +219,7 @@ impl BotsState {
             &self.failed,
             bots::now_secs(),
         );
+        bots::attach_dialogs(&mut self.nodes, &self.dialogs);
         self.damaged = bots::damaged_bots(&loaded.damaged);
 
         if let Some(opened_id) = &self.opened
@@ -204,6 +227,7 @@ impl BotsState {
         {
             self.opened = None;
         }
+        self.in_work = self.in_work && self.opened_bot_has_work();
         bots::apply_chat_phases(
             &mut self.nodes,
             &self.chat_phases,
@@ -237,7 +261,7 @@ impl BotsState {
             && let Some(bot) = self.nodes.iter().find(|n| n.id == *opened_id)
         {
             rows.push(RowKind::Bot(bot.id.clone()));
-            if bot.chat.is_none() {
+            if bot.chat.is_none() || self.in_work {
                 push_children_rows(&bot.children, &self.folds, true, &mut rows);
             }
             if self.nodes.len() > 1 || !self.damaged.is_empty() {
@@ -261,6 +285,7 @@ impl BotsState {
     pub fn selectable_ids(&self) -> Vec<NodeId> {
         self.selectable_rows()
             .into_iter()
+            .filter(|row| !(self.in_work && matches!(row, RowKind::Bot(_))))
             .filter_map(|row| row.node_id())
             .collect()
     }
@@ -278,7 +303,11 @@ impl BotsState {
     }
 
     pub fn selected_agent_pane_id(&self) -> Option<&str> {
-        match self.selected.as_ref()? {
+        self.agent_pane_id(self.selected.as_ref()?)
+    }
+
+    fn agent_pane_id<'a>(&'a self, id: &'a NodeId) -> Option<&'a str> {
+        match id {
             NodeId::Agent(_, pane_id) => Some(pane_id.as_str()),
             NodeId::Item(bot_id, item) => {
                 let bot = self.nodes.iter().find(|n| n.id == *bot_id)?;
@@ -295,23 +324,17 @@ impl BotsState {
         }
     }
 
-    pub fn selected_waiting_pane_id(&self) -> Option<String> {
-        if let Some(pane_id) = self.selected_agent_pane_id()
-            && self
-                .agents
-                .iter()
-                .any(|a| a.pane_id == pane_id && a.status == Some(AgentStatus::Waiting))
-        {
-            return Some(pane_id.to_string());
-        }
-        if let Some(opened_id) = &self.opened {
-            let bot = self.nodes.iter().find(|n| n.id == *opened_id)?;
-            return bot.needs_you.iter().find_map(|need| match need {
-                bots::Need::AgentWaiting { pane_id } => Some(pane_id.clone()),
-                _ => None,
-            });
-        }
-        None
+    /// The question the card shows. An unreadable question of a chat has no card: the chat has it.
+    pub fn card_question(&self) -> Option<&Question> {
+        let bot = self.selected_bot()?;
+        let on_row = self
+            .selected_agent_pane_id()
+            .and_then(|pane_id| bot.questions.iter().find(|q| q.pane_id == pane_id));
+        let is_opened_foreman = self.opened.is_some() && bot.foreman.is_some();
+        let shows_oldest = is_opened_foreman || matches!(self.selected, Some(NodeId::Bot(_)));
+        on_row
+            .or_else(|| bot.questions.first().filter(|_| shows_oldest))
+            .filter(|question| question.asker != Asker::Chat || question.dialog.is_some())
     }
 
     pub fn selected_parked_item(&self) -> Option<(String, String)> {
@@ -330,6 +353,21 @@ impl BotsState {
         bot.chat.is_some().then(|| bot.id.clone())
     }
 
+    pub fn opened_bot_has_work(&self) -> bool {
+        self.opened_chat_bot()
+            .and_then(|id| self.bot_by_id(&id))
+            .is_some_and(BotNode::has_children)
+    }
+
+    pub fn selected_has_pr(&self) -> bool {
+        let Some(bot) = self.selected_bot() else {
+            return false;
+        };
+        let nested = bot.children.iter().flat_map(|child| &child.children);
+        let mut nodes = bot.children.iter().chain(nested);
+        nodes.any(|node| Some(&node.id) == self.selected.as_ref() && node.has_pr())
+    }
+
     pub fn selected_chat_pane(&self) -> Option<(String, String)> {
         let Some(NodeId::Bot(id)) = &self.selected else {
             return None;
@@ -341,15 +379,23 @@ impl BotsState {
         Some((id.clone(), pane_id))
     }
 
+    fn loaded_chat(&mut self, id: &str) -> Option<&mut ChatBot> {
+        let mut loaded = self.loaded.iter_mut().flat_map(|loaded| &mut loaded.bots);
+        loaded.find_map(|loaded| match &mut loaded.bot {
+            AnyBot::Chat(chat) if chat.bot.id == id => Some(chat),
+            _ => None,
+        })
+    }
+
+    fn mark_chat_paused(&mut self, id: &str, paused: bool) {
+        if let Some(chat) = self.loaded_chat(id) {
+            chat.bot.paused = paused;
+            chat.bot.pause_reason = None;
+        }
+    }
+
     pub fn mark_chat_running(&mut self, id: &str, pane_id: String) {
-        let loaded = self.loaded.iter_mut().flat_map(|loaded| &mut loaded.bots);
-        let chat = loaded
-            .filter_map(|loaded| match &mut loaded.bot {
-                AnyBot::Chat(chat) if chat.bot.id == id => Some(chat),
-                _ => None,
-            })
-            .next();
-        if let Some(chat) = chat {
+        if let Some(chat) = self.loaded_chat(id) {
             chat.chat = ChatStatus::Running {
                 pane_id,
                 old: Vec::new(),
@@ -396,11 +442,6 @@ impl BotsState {
                 .is_some_and(|node| !node.children.is_empty()),
             _ => false,
         }
-    }
-
-    pub fn has_live_waiting_agent(&self) -> Option<&AgentPane> {
-        let pane_id = self.selected_waiting_pane_id()?;
-        self.agents.iter().find(|a| a.pane_id == pane_id)
     }
 
     pub fn apply_loaded(&mut self, result: Result<Loaded, String>) -> Option<String> {
@@ -480,7 +521,7 @@ fn push_children_rows(
                     item: item.clone(),
                 });
             }
-            _ => {}
+            NodeContent::Worker { .. } => push_worker_rows(std::slice::from_ref(node), rows),
         }
     }
 }
@@ -606,6 +647,34 @@ pub fn stop_agents_sentence(orchestrator_count: usize, worker_count: usize) -> O
     Some(format!("Its {agents} {keep} running."))
 }
 
+/// Pauses or resumes a chat bot by id. The name is for the message it answers with.
+type ControlChat = fn(&dyn Multiplexer, &str, &str, bool) -> anyhow::Result<String>;
+
+fn control_chat(
+    mux: &dyn Multiplexer,
+    id: &str,
+    name: &str,
+    pause: bool,
+) -> anyhow::Result<String> {
+    refuse_bots(mux, "change bots")?;
+    let store = BotStore::new(&crate::xdg::state_dir()?);
+    let action = if pause {
+        Control::Pause
+    } else {
+        Control::Resume
+    };
+    control_chat_bot(&store, id, name, action)
+}
+
+pub fn bot_offers(bot: &BotNode) -> Vec<Offer> {
+    match (&bot.foreman, &bot.chat) {
+        (Some(foreman), _) => offers_for(&foreman.state),
+        (None, Some(chat)) if chat.paused => vec![Offer::Resume],
+        (None, Some(_)) => vec![Offer::Pause],
+        (None, None) => Vec::new(),
+    }
+}
+
 fn unavailable_reason(bot: &BotNode, offer: Offer) -> String {
     let name = &bot.name;
     let state = &bot.state.text;
@@ -615,10 +684,14 @@ fn unavailable_reason(bot: &BotNode, offer: Offer) -> String {
         Offer::Resume => "resume",
         Offer::Stop => "stop",
     };
-    let Some(foreman) = &bot.foreman else {
-        return format!("{name} is a chat bot");
-    };
-    let available = offers_for(&foreman.state);
+    if bot.foreman.is_none() {
+        return match offer {
+            Offer::Pause => format!("{name} is paused, r resumes it"),
+            Offer::Resume => format!("{name} is not paused"),
+            Offer::Start | Offer::Stop => format!("{name} is a chat bot"),
+        };
+    }
+    let available = bot_offers(bot);
     if let Some(hint) = available.first() {
         let (key, verb) = match hint {
             Offer::Start => ("s", "starts it"),
@@ -686,7 +759,7 @@ impl App {
         } else if self.select_saved_bot() {
             self.bot_selection_changed();
         } else {
-            self.read_bot_dialog();
+            self.read_bot_dialogs();
         }
         if self.bots.finish_load() {
             self.request_bots();
@@ -712,23 +785,26 @@ impl App {
         );
         self.bots.agents = agents;
         self.refresh_bots_prs();
-        self.read_bot_dialog();
+        self.read_bot_dialogs();
     }
 
-    pub(super) fn read_bot_dialog(&mut self) {
-        let Some(agent) = self.bots.has_live_waiting_agent().cloned() else {
-            self.bots.dialog = None;
+    pub(super) fn read_bot_dialogs(&mut self) {
+        let Some(loaded) = &self.bots.loaded else {
             return;
         };
-        if !dialog::supports(&agent) {
-            self.bots.dialog = None;
-            return;
-        }
-        self.bots.dialog = dialog::read(self.mux.as_ref(), &agent).map(|d| (agent.pane_id, d));
+        let mux = self.mux.as_ref();
+        self.bots.dialogs = bots::waiting_agents(&self.bots.nodes, loaded, &self.bots.agents)
+            .into_iter()
+            .filter(|agent| dialog::supports(agent))
+            .filter_map(|agent| Some((agent.pane_id.clone(), dialog::read(mux, agent)?)))
+            .collect();
+        bots::attach_dialogs(&mut self.bots.nodes, &self.bots.dialogs);
+        self.notice_answered_card();
     }
 
     fn bot_selection_changed(&mut self) {
-        self.read_bot_dialog();
+        self.bots.card = None;
+        self.read_bot_dialogs();
         self.refresh_bot_preview();
     }
 
@@ -782,6 +858,7 @@ impl App {
             }
             BotsCommand::Open => self.open_selected_bot(),
             BotsCommand::OpenAndType => self.type_to_selected_bot(),
+            BotsCommand::Back if self.bots.in_work => self.leave_bot_work(),
             BotsCommand::Back => {
                 self.bots.select_on_load = false;
                 if let Some(opened) = self.bots.opened.take() {
@@ -795,6 +872,9 @@ impl App {
                 self.request_bot_offer(Offer::Start, ForemanJob::Start { objective: None })
             }
             BotsCommand::Pause => self.request_bot_offer(Offer::Pause, ForemanJob::Pause),
+            BotsCommand::Resume if self.focused_chat_tab().is_some_and(ChatTab::can_retry) => {
+                self.start_chat(false);
+            }
             BotsCommand::Resume => self.request_bot_offer(Offer::Resume, ForemanJob::Resume),
             BotsCommand::Stop => self.ask_stop_bot(),
             BotsCommand::ConfirmStop => {
@@ -809,7 +889,42 @@ impl App {
             BotsCommand::New => self.open_new_bot(),
             BotsCommand::Edit => self.edit_selected_bot(),
             BotsCommand::Remove => self.ask_remove_bot(),
+            BotsCommand::ToggleWork if self.bots.in_work => self.leave_bot_work(),
+            BotsCommand::ToggleWork => self.enter_bot_work(),
+            BotsCommand::OpenPr => self.open_pr_for_selected(),
+            BotsCommand::AllowOnce => self.answer_card(Answer::AllowOnce),
+            BotsCommand::Deny => self.answer_card(Answer::Deny),
         }
+    }
+
+    /// Gives the keys to the opened chat bot's agents, starting at the one that waits longest.
+    fn enter_bot_work(&mut self) {
+        if !self.bots.opened_bot_has_work() {
+            return;
+        }
+        let waiting = self.bots.selected_bot().and_then(|bot| {
+            let mut questions = bot.questions.iter();
+            questions.find(|question| question.asker != Asker::Chat)
+        });
+        let waiting = waiting.map(|question| question.pane_id.clone());
+        self.input_mode = false;
+        self.bots.in_work = true;
+        let ids = self.bots.selectable_ids();
+        self.bots.selected = ids.first().cloned();
+        if let Some(pane_id) = waiting {
+            let asks = |id: &&NodeId| self.bots.agent_pane_id(id) == Some(pane_id.as_str());
+            let asking = ids.iter().find(asks).cloned();
+            self.bots.selected = asking.or(self.bots.selected.take());
+        }
+        self.bots.scroll = 0;
+        self.bot_selection_changed();
+    }
+
+    fn leave_bot_work(&mut self) {
+        self.bots.in_work = false;
+        self.bots.selected = self.bots.opened.clone().map(NodeId::Bot);
+        self.bots.scroll = 0;
+        self.bot_selection_changed();
     }
 
     pub fn bots_click(&mut self, y: u16, x: u16, is_double: bool) {
@@ -817,6 +932,7 @@ impl App {
             return;
         };
         if hit.node == RowKind::MoreBots {
+            self.bots.in_work = false;
             self.bots_command(BotsCommand::Back);
             return;
         }
@@ -824,11 +940,16 @@ impl App {
             return;
         };
         self.bots.select_on_load = false;
+        let on_fold = hit.fold_end_x.is_some_and(|fold_end| x <= fold_end);
+        let is_opened_chat =
+            matches!(&id, NodeId::Bot(id) if self.bots.opened_chat_bot().as_ref() == Some(id));
+        if is_opened_chat && (on_fold || self.bots.in_work) {
+            self.bots_command(BotsCommand::ToggleWork);
+            return;
+        }
         self.bots.selected = Some(id.clone());
         self.bot_selection_changed();
-        if let Some(fold_end) = hit.fold_end_x
-            && x <= fold_end
-        {
+        if on_fold {
             let next = !self.bots.is_open(&id);
             self.bots.folds.insert(id, next);
             return;
@@ -892,13 +1013,21 @@ impl App {
                     return;
                 };
                 if self.bots.opened.as_deref() == Some(id.as_str()) {
-                    self.open_dialog_agent();
+                    let agent_asks = self
+                        .bots
+                        .card_question()
+                        .is_some_and(|question| question.asker != Asker::Chat);
+                    if bot.chat.is_some() && !agent_asks {
+                        self.type_to_chat();
+                    } else {
+                        self.open_dialog_agent();
+                    }
                     return;
                 }
                 if bot.foreman.is_some() {
                     self.bots.opened = Some(id);
                     self.bots.scroll = 0;
-                    self.read_bot_dialog();
+                    self.read_bot_dialogs();
                 } else {
                     self.open_bot_chat(id, false);
                 }
@@ -958,10 +1087,10 @@ impl App {
     }
 
     fn open_dialog_agent(&mut self) {
-        let Some((pane_id, _)) = &self.bots.dialog else {
+        let Some(question) = self.bots.card_question() else {
             return;
         };
-        let pane_id = pane_id.clone();
+        let pane_id = question.pane_id.clone();
         if !self.open_agent_pane(&pane_id) {
             self.status_message =
                 Some(("That agent is no longer open".to_string(), Instant::now()));
@@ -982,15 +1111,15 @@ impl App {
             self.status_message = Some((format!("{} is {busy}", bot.name), Instant::now()));
             return;
         }
-        let Some(foreman) = &bot.foreman else {
-            self.status_message = Some((format!("{} is a chat bot", bot.name), Instant::now()));
-            return;
-        };
-        if !offers_for(&foreman.state).contains(&offer) {
+        if !bot_offers(&bot).contains(&offer) {
             self.status_message = Some((unavailable_reason(&bot, offer), Instant::now()));
             return;
         }
-        self.spawn_bot_job(&bot.id, job);
+        if bot.chat.is_some() {
+            self.spawn_chat_control(&bot, offer == Offer::Pause);
+        } else {
+            self.spawn_bot_job(&bot.id, job);
+        }
     }
 
     fn ask_stop_bot(&mut self) {
@@ -1063,10 +1192,38 @@ impl App {
         });
     }
 
+    fn spawn_chat_control(&mut self, bot: &BotNode, pause: bool) {
+        let (job, note) = if pause {
+            (ForemanJob::Pause, "being paused...")
+        } else {
+            (ForemanJob::Resume, "being resumed...")
+        };
+        let (id, name) = (bot.id.clone(), bot.name.clone());
+        self.bots.failed.remove(&id);
+        self.bots.failed_verb.insert(id.clone(), job_verb(&job));
+        self.bots.failed_retry.insert(id.clone(), job_retry(&job));
+        self.bots.busy.insert(id.clone(), note);
+        self.bots.pausing.insert(id.clone(), pause);
+        self.bots.rebuild();
+
+        let control = self.bots.control_chat;
+        let mux = self.mux.clone();
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let result = control(mux.as_ref(), &id, &name, pause);
+            let result = result.map_err(|error| format!("{error:#}"));
+            let _ = tx.send(AppEvent::BotJob(id, result));
+        });
+    }
+
     pub fn apply_bot_job_result(&mut self, bot_id: String, result: ForemanResult) {
         self.bots.busy.remove(&bot_id);
+        let pausing = self.bots.pausing.remove(&bot_id);
         match result {
             Ok(message) => {
+                if let Some(paused) = pausing {
+                    self.bots.mark_chat_paused(&bot_id, paused);
+                }
                 self.bots.failed.remove(&bot_id);
                 self.bots.failed_verb.remove(&bot_id);
                 self.bots.failed_retry.remove(&bot_id);
@@ -1092,3 +1249,7 @@ impl App {
 #[cfg(test)]
 #[path = "bots_tests.rs"]
 pub(super) mod tests;
+
+#[cfg(test)]
+#[path = "bot_work_tests.rs"]
+mod work_tests;

@@ -186,7 +186,8 @@ pub fn run(
     let input_tx = event_tx;
     std::thread::spawn(move || {
         while let Ok(ev) = event::read() {
-            if input_tx.send(AppEvent::Terminal(ev)).is_err() {
+            let read_at = std::time::Instant::now();
+            if input_tx.send(AppEvent::Terminal(ev, read_at)).is_err() {
                 break;
             }
         }
@@ -201,6 +202,7 @@ pub fn run(
 
     loop {
         terminal.draw(|f| ui(f, &mut app))?;
+        app.card_was_drawn(std::time::Instant::now());
         app.sync_chat();
 
         let current_preview_interval = app.mux.supports_preview().then_some(if app.input_mode {
@@ -276,14 +278,25 @@ pub fn run(
 
 fn handle_event(app: &mut App, event: AppEvent, last_preview_refresh: &mut std::time::Instant) {
     match event {
-        AppEvent::Terminal(terminal_event) => {
-            handle_terminal_event(app, terminal_event, last_preview_refresh);
+        AppEvent::Terminal(terminal_event, read_at) => {
+            handle_terminal_event(app, terminal_event, read_at, last_preview_refresh);
         }
         bg_event => app.apply_event(bg_event),
     }
 }
 
 fn handle_terminal_event(
+    app: &mut App,
+    event: Event,
+    read_at: std::time::Instant,
+    last_preview_refresh: &mut std::time::Instant,
+) {
+    app.key_read_at = read_at;
+    route_terminal_event(app, event, last_preview_refresh);
+    app.forget_covered_card();
+}
+
+fn route_terminal_event(
     app: &mut App,
     event: Event,
     last_preview_refresh: &mut std::time::Instant,

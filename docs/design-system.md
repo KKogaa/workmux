@@ -83,7 +83,7 @@ Bold marks what is active or what to press. The `DIM` modifier covers everything
 | Graph selection | The border of the node in `text` bold, its line on `highlight_row_bg`. Nodes that a filter leaves out are in `border` |
 | Graph details | `Space`. A rounded frame in `help_border`: the name in `header` bold at the top left, the position in `dimmed` at the top right, `Esc closes` at the bottom right. From 120 columns, 48 columns at the right; the graph slides left so the selected tree stays in view. Narrower, a sheet of 11 lines at the bottom that drops from the end. Labels in `dimmed`, values in `text`; a question in `text` bold, its command in `info`, option numbers in `accent` bold. No key in it answers |
 | Bot line and agents line | Bot line: fold mark (`▸`/`▾`/space), shape, name, dimmed kind (`foreman` or `chat`), state word (15 cells), note. Cut the note first, then the name, never the state. Under 80 columns, drop the kind word and put an urgent note on its own line. Agents line: `╰─ ` rail in `help_border`, waiting chips first, `orch` and `#pr` dimmed, failing counts in `danger`, overflow as `+N`, parked count at the end. Not selectable; clicking it selects its bot |
-| Card "Needs your answer" | Rounded frame in `accent`, always last above the footer. Title `Needs your answer` in `accent` bold, right title `asked <age> ago, stays until you answer` (narrow: `asked <age> ago`), question in `text` bold, and `Enter go to it and answer there` |
+| Card "Needs your answer" | Rounded frame in `accent`, always last above the footer. Title `Needs your answer` in `accent` bold, right title `asked <age> ago, stays until you answer` (narrow: `asked <age> ago`), question in `text` bold, then its text, in `danger` when it deletes something. A chat bot's own question ends with ` y allow once   n deny`, the keys in `dimmed` until they work; an agent's ends with `Enter go to it and answer there`. With more than one question the right title starts with `1 of 2` |
 
 Square corners mean part of the screen. Rounded corners mean on top of it.
 
@@ -102,12 +102,14 @@ agent, except in Chat and in a bot's chat (see [design.md](design.md)).
 
 On Bots, `h`/`l` fold and unfold, `H`/`L` fold and unfold all, `Enter` opens a bot or goes to a
 selected agent in Agents, `i` opens a chat bot and types to it, `Esc` returns to all bots,
-`s`/`p`/`r`/`X` start, pause, resume or stop a foreman bot, and `u` unparks a selected parked item.
+`s`/`p`/`r`/`X` start, pause, resume or stop a foreman bot, `p` and `r` also pause and resume a chat bot, and `u` unparks a selected parked item.
 `c` opens the form for a new bot, `e` edits a bot or shows where a foreman bot's settings are, and `D`
 removes a chat bot after asking. In a form, `Tab` and `Shift+Tab` change the field, `Space` marks,
 `Ctrl+s` saves and `Esc` cancels; letters are text.
 An opened chat bot has the keys of Chat, except that `N` starts a new chat. `n` only means deny or
-cancel on Bots (leave it unbound outside popups).
+cancel on Bots: with `y` it answers the "Needs your answer" card of a chat bot, and without that card
+both do nothing. `w` moves the keys between the chat and the bot's agents, and `o` opens the pull
+request of the selected agent.
 
 ### States
 
@@ -269,6 +271,8 @@ What new work follows where the code has two ways. Nothing here asks for a chang
 - Do fold to one line and let the person unfold.
 - Do show in both the panel and the footer when typing goes to an agent.
 - Do put the consequence in a confirmation, not only the question.
+- Do say what is lost before asking, and leave out the keys when the whole question can't be shown.
 - Don't move or resize the screen when another bot needs you.
 - Don't redraw what an agent already draws in its own pane.
+- Don't offer "always allow" for a bot. It is one answer that approves every later question.
 - Don't use color as the only sign, or an animation without a still version.

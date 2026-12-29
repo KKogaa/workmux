@@ -276,7 +276,12 @@ mod tests {
     fn press(app: &mut App, code: KeyCode) {
         let event = Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
         let mut last_preview_refresh = Instant::now();
-        crate::command::dashboard::handle_terminal_event(app, event, &mut last_preview_refresh);
+        crate::command::dashboard::handle_terminal_event(
+            app,
+            event,
+            Instant::now(),
+            &mut last_preview_refresh,
+        );
     }
 
     fn screen(app: &mut App) -> String {

@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ratatui::style::Style;
 
-use crate::dialog::{self, Dialog};
+use crate::dialog::{self, Answer, Dialog, NotSent};
 use crate::github::{CheckSummary, PrSummary};
 use crate::multiplexer::{AgentPane, AgentStatus, RemoteAgent};
 
@@ -515,17 +515,13 @@ impl App {
             self.hint("Not sent: the agent is gone");
             return;
         };
-        let dialog = dialog::read(self.mux.as_ref(), agent);
+        let dialog_open = || dialog::read(self.mux.as_ref(), agent).is_some();
         let sent = match &pending.kind {
             PendingKind::Dialog(confirmed) => {
-                if dialog.as_ref() != Some(confirmed) {
-                    self.hint("Not sent: the dialog changed or closed");
-                    return;
-                }
-                self.mux.send_key(&pending.pane_id, &confirmed.yes_key)
+                dialog::answer(self.mux.as_ref(), agent, confirmed, Answer::AllowOnce)
             }
             PendingKind::Text { text, .. } => {
-                if dialog.is_some()
+                if dialog_open()
                     || agent.status != Some(AgentStatus::Waiting)
                     || agent.waiting_reason.is_none()
                 {
@@ -534,13 +530,14 @@ impl App {
                 }
                 self.mux
                     .send_prompt_to_agent(&pending.pane_id, text, pending.agent_kind.as_deref())
+                    .map_err(NotSent::Failed)
             }
             PendingKind::MergePr { number, text, .. } => {
                 let still_applies = merge_request(
                     agent,
                     self.get_pr_for_agent(agent)
                         .filter(|pr| pr.number == *number),
-                    dialog.is_some() || self.dialog_panes.contains(&pending.pane_id),
+                    dialog_open() || self.dialog_panes.contains(&pending.pane_id),
                     text,
                 );
                 if let Err(reason) = still_applies {
@@ -549,10 +546,13 @@ impl App {
                 }
                 self.mux
                     .send_prompt_to_agent(&pending.pane_id, text, pending.agent_kind.as_deref())
+                    .map_err(NotSent::Failed)
             }
         };
-        if let Err(error) = sent {
-            self.hint(format!("Failed to send: {error}"));
+        match sent {
+            Ok(()) => {}
+            Err(NotSent::Changed) => self.hint("Not sent: the dialog changed or closed"),
+            Err(NotSent::Failed(error)) => self.hint(format!("Failed to send: {error}")),
         }
     }
 
@@ -840,10 +840,16 @@ impl App {
                 .selected()
                 .and_then(|i| self.worktrees.get(i))
                 .and_then(|wt| wt.pr_info.clone()),
-            DashboardTab::Usage => None,
-            DashboardTab::Graph | DashboardTab::Bots | DashboardTab::Costs | DashboardTab::Chat => {
-                None
-            }
+            DashboardTab::Bots => self
+                .bots
+                .selected_agent_pane_id()
+                .and_then(|pane_id| self.bots.agents.iter().find(|a| a.pane_id == pane_id))
+                .and_then(|agent| self.get_pr_for_agent(agent))
+                .cloned(),
+            DashboardTab::Usage
+            | DashboardTab::Graph
+            | DashboardTab::Costs
+            | DashboardTab::Chat => None,
         };
 
         match pr {

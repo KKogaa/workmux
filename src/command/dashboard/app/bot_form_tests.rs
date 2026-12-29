@@ -121,7 +121,7 @@ impl Bench {
     }
 
     fn event(&mut self, event: Event) {
-        handle_terminal_event(&mut self.app, event, &mut Instant::now());
+        handle_terminal_event(&mut self.app, event, Instant::now(), &mut Instant::now());
     }
 
     fn press(&mut self, code: KeyCode) {

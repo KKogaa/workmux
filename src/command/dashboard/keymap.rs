@@ -18,6 +18,7 @@ pub enum Context {
     BotsNormal,
     ChatNormal,
     BotChatNormal,
+    BotWorkNormal,
     DiffNormal,
     Patch,
     Comment,
@@ -37,6 +38,7 @@ pub fn action_for_key(ctx: Context, key: KeyEvent, exit_key: InputExitKey) -> Op
         Context::BotsNormal => bots_normal_key(key),
         Context::ChatNormal => chat_normal_key(key),
         Context::BotChatNormal => bot_chat_normal_key(key),
+        Context::BotWorkNormal => bot_work_normal_key(key),
         Context::DiffNormal => diff_normal_key(key),
         Context::Patch => patch_key(key),
         Context::Comment => comment_key(key),
@@ -241,6 +243,7 @@ fn bots_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Tab => Some(Action::SwitchTab),
         KeyCode::Char('n') if ctrl => bots(BotsCommand::Next),
         KeyCode::Char('p') if ctrl => bots(BotsCommand::Previous),
+        KeyCode::Char('y' | 'n') => card_key(key),
         KeyCode::Char('d') if ctrl => bots(BotsCommand::PageDown),
         KeyCode::Char('u') if ctrl => bots(BotsCommand::PageUp),
         KeyCode::Char('j') | KeyCode::Down => bots(BotsCommand::Next),
@@ -264,6 +267,7 @@ fn bots_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('c') => bots(BotsCommand::New),
         KeyCode::Char('e') => bots(BotsCommand::Edit),
         KeyCode::Char('D') => bots(BotsCommand::Remove),
+        KeyCode::Char('o') => bots(BotsCommand::OpenPr),
         KeyCode::Char('T') => Some(Action::CycleColorScheme),
         KeyCode::Char('W') => Some(Action::ToggleWebPanel),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
@@ -297,14 +301,47 @@ fn chat_normal_key(key: KeyEvent) -> Option<Action> {
     }
 }
 
+/// Answers a bot's question, which can allow a deletion: only the plain key does.
+fn card_key(key: KeyEvent) -> Option<Action> {
+    match (key.code, key.modifiers) {
+        (KeyCode::Char('y'), KeyModifiers::NONE) => Some(Action::Bots(BotsCommand::AllowOnce)),
+        (KeyCode::Char('n'), KeyModifiers::NONE) => Some(Action::Bots(BotsCommand::Deny)),
+        _ => None,
+    }
+}
+
 fn bot_chat_normal_key(key: KeyEvent) -> Option<Action> {
     match key.code {
         KeyCode::Esc => Some(Action::Bots(BotsCommand::Back)),
         KeyCode::Char('N') => Some(Action::NewChat),
         KeyCode::Char('e') => Some(Action::Bots(BotsCommand::Edit)),
         KeyCode::Char('D') => Some(Action::Bots(BotsCommand::Remove)),
-        KeyCode::Char('n') => None,
+        KeyCode::Char('w') => Some(Action::Bots(BotsCommand::ToggleWork)),
+        KeyCode::Char('p') => Some(Action::Bots(BotsCommand::Pause)),
+        KeyCode::Char('r') => Some(Action::Bots(BotsCommand::Resume)),
+        KeyCode::Enter => Some(Action::Bots(BotsCommand::Open)),
+        KeyCode::Char('y' | 'n') => card_key(key),
         _ => chat_normal_key(key),
+    }
+}
+
+fn bot_work_normal_key(key: KeyEvent) -> Option<Action> {
+    let bots = |command| Some(Action::Bots(command));
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Char('n' | 'p' | 'd' | 'u' | 'c') if ctrl => bots_normal_key(key),
+        KeyCode::Char('w') => bots(BotsCommand::ToggleWork),
+        KeyCode::Char('?' | 'q' | 'j' | 'k' | 'o' | 'e' | 'T' | 'W' | ':')
+        | KeyCode::Tab
+        | KeyCode::Down
+        | KeyCode::Up
+        | KeyCode::PageDown
+        | KeyCode::PageUp
+        | KeyCode::Home
+        | KeyCode::End
+        | KeyCode::Enter
+        | KeyCode::Esc => bots_normal_key(key),
+        _ => None,
     }
 }
 
@@ -501,6 +538,8 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("Home/End", "First/last row"),
             ("h/l H/L", "Fold/unfold, all"),
             ("Enter", "Open bot or go to agent"),
+            ("y/n", "Allow once or deny what a chat bot asks"),
+            ("o", "Open the agent's pull request"),
             ("i", "Type to chat bot"),
             ("Esc", "Back to all bots"),
             ("s", "Start bot"),
@@ -568,14 +607,33 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
         Context::BotChatNormal => vec![
             ("?", "Show help"),
             ("q", "Quit"),
-            ("Enter/i", "Type to the chat"),
+            ("y/n", "Allow once or deny what the bot asks"),
+            ("i", "Type to the chat"),
+            ("Enter", "Type to the chat, or go to the agent that asks"),
             ("N", "New chat"),
-            ("r", "Try again after the chat failed or ended"),
+            ("p", "Pause bot"),
+            ("r", "Resume bot, or start a failed or ended chat again"),
+            ("w", "Go to its agents"),
             ("j/k", "Scroll line"),
             ("PgUp/PgDn", "Scroll page"),
             ("e", "Edit bot"),
             ("D", "Remove bot"),
             ("Esc", "Back to all bots"),
+            ("Tab", "Switch view"),
+            ("T", "Cycle theme"),
+            ("W", "Web panel"),
+            (":", "Command palette"),
+        ],
+        Context::BotWorkNormal => vec![
+            ("?", "Show help"),
+            ("q", "Quit"),
+            ("j/k", "Navigate up/down"),
+            ("^d/^u", "Page down/up"),
+            ("Home/End", "First/last row"),
+            ("Enter", "Go to agent"),
+            ("o", "Open the agent's pull request"),
+            ("w/Esc", "Back to the chat"),
+            ("e", "Edit bot"),
             ("Tab", "Switch view"),
             ("T", "Cycle theme"),
             ("W", "Web panel"),
@@ -853,7 +911,9 @@ mod tests {
             Context::CostsNormal,
             Context::GraphNormal,
             Context::ChatNormal,
+            Context::BotsNormal,
             Context::BotChatNormal,
+            Context::BotWorkNormal,
             Context::DiffNormal,
             Context::Patch,
             Context::Comment,
