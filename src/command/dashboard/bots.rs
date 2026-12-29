@@ -655,6 +655,17 @@ pub struct Node {
     pub children: Vec<Node>,
 }
 
+impl Node {
+    pub fn has_pr(&self) -> bool {
+        match &self.content {
+            NodeContent::Item { pr_number, .. } | NodeContent::Worker { pr_number, .. } => {
+                pr_number.is_some()
+            }
+            NodeContent::ParkedItem { .. } => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum NodeContent {
     Item {

@@ -1175,6 +1175,8 @@ impl App {
                 DashboardTab::Bots => {
                     if self.input_mode {
                         Context::DashboardInput
+                    } else if self.bots.in_work {
+                        Context::BotWorkNormal
                     } else if self.focused_chat().is_some() {
                         Context::BotChatNormal
                     } else {

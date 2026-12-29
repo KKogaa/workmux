@@ -87,6 +87,7 @@ fn running_bot(id: &str, name: &str) -> LoadedBot {
             pane_id: format!("%{id}"),
             old: Vec::new(),
         };
+        chat.work = Some(Vec::new());
     }
     bot
 }

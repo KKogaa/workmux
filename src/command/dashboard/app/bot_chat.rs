@@ -28,6 +28,7 @@ impl App {
             self.bot_chats.insert(id.clone(), tab);
         }
         self.bots.opened = Some(id);
+        self.bots.in_work = false;
         self.bots.scroll = 0;
         self.read_bot_dialogs();
         self.refresh_chat();
@@ -57,6 +58,7 @@ impl App {
 
     pub(super) fn leave_bot_chat(&mut self, id: &str) {
         self.input_mode = false;
+        self.bots.in_work = false;
         if !self.bot_chats.get(id).is_some_and(stays_in_the_list) {
             self.bot_chats.remove(id);
         }

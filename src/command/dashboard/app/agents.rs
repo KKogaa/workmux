@@ -843,10 +843,16 @@ impl App {
                 .selected()
                 .and_then(|i| self.worktrees.get(i))
                 .and_then(|wt| wt.pr_info.clone()),
-            DashboardTab::Usage => None,
-            DashboardTab::Graph | DashboardTab::Bots | DashboardTab::Costs | DashboardTab::Chat => {
-                None
-            }
+            DashboardTab::Bots => self
+                .bots
+                .selected_agent_pane_id()
+                .and_then(|pane_id| self.bots.agents.iter().find(|a| a.pane_id == pane_id))
+                .and_then(|agent| self.get_pr_for_agent(agent))
+                .cloned(),
+            DashboardTab::Usage
+            | DashboardTab::Graph
+            | DashboardTab::Costs
+            | DashboardTab::Chat => None,
         };
 
         match pr {

@@ -711,6 +711,13 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 add("Try the chat again", "r", Action::RetryChat);
             }
             if in_a_bot {
+                if app.bots.opened_bot_has_work() {
+                    add(
+                        "Go to its agents",
+                        "w",
+                        Action::Bots(BotsCommand::ToggleWork),
+                    );
+                }
                 add("Edit bot", "e", Action::Bots(BotsCommand::Edit));
                 add("Remove bot", "D", Action::Bots(BotsCommand::Remove));
                 add("Back to all bots", "Esc", Action::Bots(BotsCommand::Back));
@@ -979,6 +986,33 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
             ("New bot", "c", Action::Bots(BotsCommand::New)),
             ("Edit bot", "e", Action::Bots(BotsCommand::Edit)),
             ("Remove bot", "D", Action::Bots(BotsCommand::Remove)),
+            ("Open pull request", "o", Action::Bots(BotsCommand::OpenPr)),
+            ("Cycle theme", "T", Action::CycleColorScheme),
+            ("Toggle web panel", "W", Action::ToggleWebPanel),
+        ]
+        .into_iter()
+        .map(|(label, key_hint, action)| PaletteCommand {
+            label,
+            key_hint,
+            action,
+        })
+        .collect(),
+        Context::BotWorkNormal => [
+            ("Show help", "?", Action::ShowHelp),
+            ("Quit", "q", Action::Quit),
+            (
+                switch_label(app.next_tab_from(DashboardTab::Bots)),
+                "Tab",
+                Action::SwitchTab,
+            ),
+            ("Go to agent", "Enter", Action::Bots(BotsCommand::Open)),
+            ("Open pull request", "o", Action::Bots(BotsCommand::OpenPr)),
+            (
+                "Back to the chat",
+                "w",
+                Action::Bots(BotsCommand::ToggleWork),
+            ),
+            ("Edit bot", "e", Action::Bots(BotsCommand::Edit)),
             ("Cycle theme", "T", Action::CycleColorScheme),
             ("Toggle web panel", "W", Action::ToggleWebPanel),
         ]
