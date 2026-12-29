@@ -27,6 +27,7 @@ use crate::repos::{self, RepoSource};
 use crate::{git, shell, xdg};
 
 pub(crate) const WINDOW_NAME: &str = "foreman";
+const BOT_HINT: &str = "This is a bot. See all bots with workmux bot list.";
 const HANDOVER_POLLS: u32 = 200;
 const STATUS_DECISIONS: usize = 5;
 const SUBSCRIBED_TOPICS: &[Topic] = &[
@@ -132,7 +133,10 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         return serve(&store, &cycle, notifier);
     }
     if let ForemanAction::Status { all: true, json } = args.action {
-        println!("{}", status_all(&xdg::state_dir()?, json)?);
+        println!(
+            "{}",
+            with_bot_hint(status_all(&xdg::state_dir()?, json)?, json)
+        );
         return Ok(());
     }
     let state_dir = xdg::state_dir()?;
@@ -153,8 +157,15 @@ pub fn run(args: ForemanArgs) -> Result<()> {
         ForemanAction::Stop => stop_repo(&store, &repo)?,
         ForemanAction::Watchdog { .. } | ForemanAction::Run { .. } => bail!("handled above"),
     };
-    println!("{message}");
+    println!("{}", with_bot_hint(message, false));
     Ok(())
+}
+
+fn with_bot_hint(output: String, json: bool) -> String {
+    if json {
+        return output;
+    }
+    format!("{output}\n{BOT_HINT}")
 }
 
 struct StartRequest<'a> {

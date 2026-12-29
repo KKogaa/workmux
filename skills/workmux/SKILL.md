@@ -283,7 +283,7 @@ workmux web --detach          # mobile panel of running agents (web status, web 
 workmux orchestrator          # start or report an orchestrator here (kill to stop it)
 workmux chat                  # start or report the one chat session (tmux only)
 workmux bot chat <name>       # start, find or resume a chat bot's own chat (tmux only)
-workmux foreman status        # supervisor loop: start, status, pause, resume, stop
+workmux foreman status        # foreman bot: start, status, pause, resume, stop
 workmux repos list            # known repositories (scan, add, rm, focus, unfocus)
 ```
 

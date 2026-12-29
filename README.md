@@ -358,7 +358,7 @@ Each matching entry supports `codemaxxing` (`enabled`, `accept`, `deny`, `env`,
 - The runtime toggle (`workmux codemaxxing on/off`) continues to override config files.
 - `foreman.policy_command` remains user-only: ignored with a warning in
   `.workmux.yaml`, and honored from `~/.config/workmux/config.yaml` (top-level
-  or under `projects.<key>`).
+  or under `projects.<key>`). See [Foreman bots](#foreman-bots).
 
 ### Configuration options
 
@@ -699,7 +699,7 @@ alias wm='workmux'
 - [`claude prune`](#workmux-claude-prune) - Clean up stale Claude Code entries
 - [`completions`](#workmux-completions-shell) - Generate shell completions
 - [`docs`](#workmux-docs) - Show detailed documentation
-- [`bot`](#workmux-bot) - Create and manage bots
+- [`bot`](#workmux-bot) - Create and manage bots (including [foreman bots](#foreman-bots))
 
 ### `workmux add <branch-name>`
 
@@ -1901,6 +1901,7 @@ and shows each agent's status, role, model and time:
 | `s`       | Cycle sort mode                         |
 | `/`       | Filter agents by name                   |
 | `v`       | View the selected agent in the Graph tab |
+| `F`       | Go to the Bots tab (project foreman bot, or first waiting bot) |
 | `C`       | Toggle codemaxxing: the orchestrator's on its row, the project's elsewhere |
 | `Ctrl+u`  | Scroll preview up                       |
 | `Ctrl+d`  | Scroll preview down                     |
@@ -2232,6 +2233,31 @@ hiding the others, and can be removed by its id (the folder name).
 
 Bots belong to you: a repository's `.workmux.yaml` can't define or change one.
 
+#### Foreman bots
+
+A foreman is a foreman bot: a supervisor loop that runs a repository's policy
+command and keeps a durable decision log. `workmux foreman` still works and
+controls the same state as the matching `workmux bot` commands:
+
+| `workmux foreman` | Matching `workmux bot` command |
+| --- | --- |
+| `workmux foreman start` | `workmux bot start <name>` |
+| `workmux foreman status` | `workmux bot show <name>` |
+| `workmux foreman pause` | `workmux bot pause <name>` |
+| `workmux foreman resume` | `workmux bot resume <name>` |
+| `workmux foreman stop` | `workmux bot stop <name>` |
+
+Text output from `workmux foreman` ends with a reminder pointing to
+`workmux bot list`; `--json` output and `workmux foreman watchdog` are unchanged.
+
+These names still say `foreman`:
+
+- Configuration keys: `foreman` and `projects.<key>.foreman` (including `policy_command`).
+- The CLI command `workmux foreman` and its watchdog timer.
+- `"foreman"` as the bot kind in JSON output.
+- The state folder (`$XDG_STATE_HOME/workmux/foreman/<repo>-<hash>/`).
+- The tmux window name (`foreman`).
+
 #### Work a bot starts
 
 A chat bot can start workers and orchestrators in its repositories. They open in
@@ -2427,7 +2453,7 @@ orchestrator:
 ### `workmux daemon`
 
 Runs the multi-topic event broker and tmux pane-lifecycle hooks headless,
-independent of the sidebar UI. This lets `dashboard`, `foreman`, `wait`,
+independent of the sidebar UI. This lets `dashboard`, foreman bots, `wait`,
 `send --wait`, and `web` wake immediately on broker events without keeping
 sidebar panes open.
 
@@ -3165,11 +3191,11 @@ accepted, and the command exits non-zero while it is above zero.
 When codemaxxing is enabled, `workmux foreman start` still runs the audit, logs
 any unaccepted exposed items as a warning (and records them in the `start`
 decision reason), and proceeds instead of refusing to start. Under codemaxxing,
-foreman also does not auto-pause or park items on `gated` outcomes, stall or
+a foreman bot also does not auto-pause or park items on `gated` outcomes, stall or
 `quota_per_merge` thrash checks, circuit-breaker trips, or repeated policy
 errors; it records each auto-decision in the decision log and keeps running.
 Manual `workmux foreman pause` and automatic `pause_until` quota sleeps still
-work as before. When codemaxxing is off, foreman keeps its refusal and
+work as before. When codemaxxing is off, a foreman bot keeps its refusal and
 auto-pause behavior.
 
 ### Enabling per orchestrator

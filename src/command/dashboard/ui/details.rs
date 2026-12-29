@@ -92,8 +92,8 @@ fn origin_spans(meta: Option<&AgentRowMeta>, dimmed: Style) -> Vec<Span<'static>
         return vec![Span::styled("manual", dimmed)];
     };
     match meta.origin.repo().filter(|repo| !repo.is_empty()) {
-        Some(repo) => plain(format!("foreman · {repo}")),
-        None => plain("foreman".to_string()),
+        Some(repo) => plain(format!("foreman bot · {repo}")),
+        None => plain("foreman bot".to_string()),
     }
 }
 

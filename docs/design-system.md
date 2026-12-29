@@ -13,7 +13,7 @@ Two surfaces, one product:
 | Input | Keys, listed in the footer | Touch, targets of 44px or more |
 | Goal | See many agents at once | Answer one agent from a phone |
 
-They share words (Agents, Foreman, Codemaxxing, status names) and order, not colors: each keeps
+They share words (Agents, Bots, Codemaxxing, status names) and order, not colors: each keeps
 its own palette.
 
 ## Terminal dashboard
@@ -89,7 +89,7 @@ Square corners mean part of the screen. Rounded corners mean on top of it.
 
 ### Keys
 
-`Tab` goes to the next tab only. `i` or `Enter` starts input mode, `?` opens help, `:` the command
+`Tab` goes to the next tab only. `F` in Agents goes to Bots (the project's foreman bot, or the first bot that needs you). `i` or `Enter` starts input mode, `?` opens help, `:` the command
 palette, `q` quits. In input mode, typed text, `Enter`, `Backspace`, `Tab` and the arrows go to the
 agent. Shift+Tab, Page Up, Page Down, Home, End and Delete are dropped today.
 `h` and `l` fold and unfold a tree node; in Graph they also close and open a line of ended agents.

@@ -13,9 +13,9 @@ use super::layout::{
     AgentFooterHint, FOOTER_HELP_WIDTH, REMOTE_TIP_GUIDE_COLUMNS, REMOTE_TIP_HIDE_COLUMNS,
     RemoteTipFooter, RowLines, TABLE_HEADER_HEIGHT, agent_footer_command_count, agent_footer_hints,
     agent_row_height, chat_footer_hints, dashboard_content_areas, dashboard_outer_areas,
-    remote_tip_footer, split_foreman_row,
+    remote_tip_footer,
 };
-use super::ui::{foreman_stack_height, graph_click, graph_footer_hints};
+use super::ui::{graph_click, graph_footer_hints};
 use crate::config::DashboardLayout;
 
 const SCROLL_LINES: usize = 3;
@@ -286,7 +286,6 @@ fn has_modal(app: &App) -> bool {
         || app.pending_add_worktree.is_some()
         || app.pending_command_palette.is_some()
         || app.web_panel.is_some()
-        || app.foreman_panel.is_some()
         || app.bots.confirm_stop.is_some()
         || app.bots.popup.is_some()
         || app.focused_chat_tab().is_some_and(|tab| tab.confirm_new)
@@ -532,9 +531,6 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
             offset,
             count,
             heading_rows: app.layout.heading_rows(),
-            foreman_lines: foreman_stack_height(app, dashboard_outer_areas(area)[1]),
-            foreman_multi: !app.is_single_default_foreman_view(),
-            foreman_visible_count: app.visible_foreman_entries().len(),
         },
         (column, row),
     );
@@ -571,9 +567,6 @@ struct SurfaceLayout {
     offset: usize,
     count: usize,
     heading_rows: Vec<usize>,
-    foreman_lines: u16,
-    foreman_multi: bool,
-    foreman_visible_count: usize,
 }
 
 fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> MouseTarget {
@@ -623,25 +616,8 @@ fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> Mo
         };
     }
 
-    let lines = if surface.active_tab == DashboardTab::Agents {
-        surface.foreman_lines
-    } else {
-        0
-    };
-    let (foreman_area, content) = split_foreman_row(outer[1], lines);
-    if lines > 0 && contains(foreman_area, column, row) {
-        if surface.foreman_multi {
-            let idx = usize::from(row - foreman_area.y);
-            let capped = surface.foreman_visible_count > usize::from(lines);
-            if capped && idx + 1 >= usize::from(lines) {
-                return MouseTarget::Action(Action::OpenForeman);
-            }
-            return MouseTarget::Action(Action::OpenForemanRepo(idx));
-        }
-        return MouseTarget::Action(Action::OpenForeman);
-    }
     let (table_area, preview_area) = dashboard_content_areas(
-        content,
+        outer[1],
         surface.supports_preview,
         surface.preview_size,
         surface.layout,
@@ -1143,9 +1119,6 @@ mod tests {
             offset: 0,
             count: 20,
             heading_rows: Vec::new(),
-            foreman_lines: 0,
-            foreman_multi: false,
-            foreman_visible_count: 0,
         };
         assert_eq!(
             dashboard_surface_target(&surface, (3, 0)),
@@ -1174,80 +1147,6 @@ mod tests {
     }
 
     #[test]
-    fn the_foreman_row_shifts_the_agent_rows_down() {
-        let surface = SurfaceLayout {
-            area: Rect::new(0, 0, 100, 24),
-            active_tab: DashboardTab::Agents,
-            bots_label: "Bots".to_string(),
-            has_worktrees_tab: false,
-            has_usage_tab: false,
-            has_costs_tab: false,
-            has_chat_tab: false,
-            supports_preview: true,
-            preview_size: 40,
-            layout: DashboardLayout::Stacked,
-            offset: 0,
-            count: 5,
-            heading_rows: Vec::new(),
-            foreman_lines: 2,
-            foreman_multi: false,
-            foreman_visible_count: 1,
-        };
-        let first_row = dashboard_outer_areas(surface.area)[1].y + TABLE_HEADER_HEIGHT;
-
-        let foreman_row = dashboard_outer_areas(surface.area)[1].y;
-        for line in 0..2 {
-            assert_eq!(
-                dashboard_surface_target(&surface, (3, foreman_row + line)),
-                MouseTarget::Action(Action::OpenForeman)
-            );
-        }
-        assert_eq!(
-            dashboard_surface_target(&surface, (3, foreman_row + 2)),
-            MouseTarget::None
-        );
-        assert_eq!(
-            dashboard_surface_target(&surface, (3, first_row + 2)),
-            MouseTarget::Row(0)
-        );
-    }
-
-    #[test]
-    fn clicking_multi_repo_foreman_rows_targets_each_repo_and_overflow() {
-        let surface = SurfaceLayout {
-            area: Rect::new(0, 0, 80, 24),
-            active_tab: DashboardTab::Agents,
-            bots_label: "Bots".to_string(),
-            has_worktrees_tab: false,
-            has_usage_tab: false,
-            has_costs_tab: false,
-            has_chat_tab: false,
-            supports_preview: true,
-            preview_size: 40,
-            layout: DashboardLayout::Stacked,
-            offset: 0,
-            count: 5,
-            heading_rows: Vec::new(),
-            foreman_lines: 4,
-            foreman_multi: true,
-            foreman_visible_count: 6,
-        };
-        let foreman_y = dashboard_outer_areas(surface.area)[1].y;
-        assert_eq!(
-            dashboard_surface_target(&surface, (3, foreman_y)),
-            MouseTarget::Action(Action::OpenForemanRepo(0))
-        );
-        assert_eq!(
-            dashboard_surface_target(&surface, (3, foreman_y + 2)),
-            MouseTarget::Action(Action::OpenForemanRepo(2))
-        );
-        assert_eq!(
-            dashboard_surface_target(&surface, (3, foreman_y + 3)),
-            MouseTarget::Action(Action::OpenForeman)
-        );
-    }
-
-    #[test]
     fn dashboard_tabs_and_visible_rows_are_hit_tested() {
         let surface = SurfaceLayout {
             area: Rect::new(0, 0, 100, 24),
@@ -1263,9 +1162,6 @@ mod tests {
             offset: 7,
             count: 20,
             heading_rows: Vec::new(),
-            foreman_lines: 0,
-            foreman_multi: false,
-            foreman_visible_count: 0,
         };
 
         assert_eq!(
@@ -1401,9 +1297,6 @@ mod tests {
             offset: 0,
             count: 10,
             heading_rows: Vec::new(),
-            foreman_lines: 0,
-            foreman_multi: false,
-            foreman_visible_count: 0,
         };
 
         assert_eq!(
@@ -1428,9 +1321,6 @@ mod tests {
             offset: 7,
             count: 30,
             heading_rows: Vec::new(),
-            foreman_lines: 0,
-            foreman_multi: false,
-            foreman_visible_count: 0,
         };
         assert_eq!(
             dashboard_surface_target(&surface, (20, 3)),
@@ -1690,6 +1580,7 @@ mod tests {
                     ("o PR", Action::OpenPr),
                     ("n Orchestrator", Action::LaunchOrchestrator),
                     ("C Project codemaxxing (off)", Action::ToggleCodemaxxing),
+                    ("F Bots", Action::GoToBots),
                     ("W Web (off)", Action::ToggleWebPanel),
                     ("X Kill", Action::KillSelected),
                     ("Tab Worktrees", Action::SwitchTab),
@@ -1706,6 +1597,7 @@ mod tests {
                     ("o PR", Action::OpenPr),
                     ("n Orchestrator", Action::LaunchOrchestrator),
                     ("C Project codemaxxing (off)", Action::ToggleCodemaxxing),
+                    ("F Bots", Action::GoToBots),
                     ("W Web (off)", Action::ToggleWebPanel),
                     ("X Kill", Action::KillSelected),
                     ("Tab Worktrees", Action::SwitchTab),
@@ -1722,6 +1614,7 @@ mod tests {
                     ("o PR", Action::OpenPr),
                     ("n Orchestrator", Action::LaunchOrchestrator),
                     ("C Project codemaxxing (off)", Action::ToggleCodemaxxing),
+                    ("F Bots", Action::GoToBots),
                     ("W Web (off)", Action::ToggleWebPanel),
                     ("X Kill", Action::KillSelected),
                     ("Tab Worktrees", Action::SwitchTab),
@@ -1736,7 +1629,6 @@ mod tests {
                 can_merge,
                 codemaxxing: ("Project codemaxxing", false),
                 web_running: false,
-                foreman: false,
                 filter_text: "",
                 next_tab: Some("Worktrees"),
                 selected_recoverable: false,
@@ -1780,7 +1672,6 @@ mod tests {
             can_merge: true,
             codemaxxing: ("Project codemaxxing", false),
             web_running: false,
-            foreman: false,
             filter_text: "",
             next_tab: Some("Worktrees"),
             selected_recoverable: false,
@@ -1814,7 +1705,6 @@ mod tests {
             can_merge: false,
             codemaxxing: ("Project codemaxxing", false),
             web_running: false,
-            foreman: false,
             filter_text: "",
             next_tab: None,
             selected_recoverable: true,

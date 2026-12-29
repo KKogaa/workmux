@@ -18,13 +18,11 @@ impl App {
             AppEvent::Terminal(_) => {}
             AppEvent::UsageOutput(result) => self.usage.apply_result(result),
             AppEvent::WebPanel(result) => self.apply_web_panel_result(result),
-            AppEvent::Foreman(repo, result) => self.apply_foreman_result(repo, result),
             AppEvent::Bots(result) => self.apply_bots_loaded(result),
             AppEvent::BotJob(bot_id, result) => self.apply_bot_job_result(bot_id, result),
             AppEvent::BotForm(result) => self.apply_bot_form(result),
             AppEvent::BotFormRepos(own, listed) => self.apply_form_repos(&own, listed),
             AppEvent::BotRemoved(bot_id, result) => self.apply_bot_removed(bot_id, result),
-            AppEvent::ReposDiscovered(_paths) => self.reload_known_repos(),
             AppEvent::UsageQuota(result) => self.usage.apply_quota(result),
             AppEvent::CostsData(result) => self.apply_costs_event(result),
             AppEvent::ChatStarted(id, result) => self.chat_started(id, result),

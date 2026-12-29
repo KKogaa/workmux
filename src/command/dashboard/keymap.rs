@@ -87,7 +87,7 @@ fn dashboard_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('r') => Some(Action::RemoveSelectedWorktree),
         KeyCode::Char('R') => Some(Action::StartSweep),
         KeyCode::Char('W') => Some(Action::ToggleWebPanel),
-        KeyCode::Char('F') => Some(Action::OpenForeman),
+        KeyCode::Char('F') => Some(Action::GoToBots),
         KeyCode::Char(':') => Some(Action::ShowCommandPalette),
         KeyCode::Char(c @ '1'..='9') => Some(Action::SelectIndex((c as u8 - b'1') as usize)),
         _ => None,
@@ -451,7 +451,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("⚡ on/off", "Orchestrator codemaxxing: unattended run"),
             ("Status ⚡", "Agent was started with codemaxxing"),
             ("W", "Web panel"),
-            ("F", "Foreman controls"),
+            ("F", "Go to bots"),
             (":", "Command palette"),
             ("1-9", "Quick select"),
         ],
@@ -946,10 +946,10 @@ mod tests {
     }
 
     #[test]
-    fn shift_f_opens_the_foreman_popup_from_the_agents_tab_only() {
+    fn shift_f_goes_to_bots_from_the_agents_tab_only() {
         let shift_f = KeyEvent::new(KeyCode::Char('F'), KeyModifiers::NONE);
         let action = |context| action_for_key(context, shift_f, InputExitKey::default());
-        assert_eq!(action(Context::DashboardNormal), Some(Action::OpenForeman));
+        assert_eq!(action(Context::DashboardNormal), Some(Action::GoToBots));
         for context in [
             Context::WorktreeNormal,
             Context::UsageNormal,
@@ -957,7 +957,7 @@ mod tests {
             Context::DiffNormal,
             Context::DashboardFilter,
         ] {
-            assert_ne!(action(context), Some(Action::OpenForeman));
+            assert_ne!(action(context), Some(Action::GoToBots));
         }
     }
 
