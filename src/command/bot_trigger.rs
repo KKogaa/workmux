@@ -243,6 +243,7 @@ enum Held {
     UnknownEvent,
     TriggerPaused,
     BotPaused,
+    CountsUnreadable,
     UpdatesOff,
     NotWatched,
     Gap,
@@ -257,10 +258,10 @@ pub struct TriggerView {
     every: Option<u64>,
     projects: Projects,
     instruction: String,
-    count: u64,
+    count: Option<u64>,
     last_wake: Option<u64>,
     min_gap_secs: u64,
-    wakes_today: u32,
+    wakes_today: Option<u32>,
     wakes_per_day: u32,
     held: Option<Held>,
     held_until: Option<u64>,
@@ -270,36 +271,34 @@ pub fn views_or_warn(bot: &Bot, updates: Option<bool>, now: u64) -> Vec<TriggerV
     if bot.triggers.is_empty() {
         return Vec::new();
     }
-    match Wake::load(&bot.dir) {
-        Ok(wake) => views(bot, &wake, updates, now),
-        Err(error) => {
-            eprintln!("Can't tell the triggers of '{}': {error:#}", bot.name);
-            Vec::new()
-        }
-    }
+    let wake = Wake::load(&bot.dir)
+        .inspect_err(|error| eprintln!("Can't tell the counts of '{}': {error:#}", bot.name))
+        .ok();
+    views(bot, wake.as_ref(), updates, now)
 }
 
-fn views(bot: &Bot, wake: &Wake, updates: Option<bool>, now: u64) -> Vec<TriggerView> {
-    let wakes_today = wake.wakes_on(&local_day(now));
+fn views(bot: &Bot, wake: Option<&Wake>, updates: Option<bool>, now: u64) -> Vec<TriggerView> {
+    let wakes_today = wake.map(|wake| wake.wakes_on(&local_day(now)));
     bot.triggers
         .iter()
         .map(|trigger| {
-            let counted = wake.counted(trigger);
-            let held = held(bot, trigger, &counted, wakes_today, updates, now);
+            let counted = wake.map(|wake| wake.counted(trigger));
+            let held = held(bot, trigger, counted.as_ref(), wakes_today, updates, now);
+            let last_wake = counted.as_ref().and_then(|counted| counted.last_wake);
             TriggerView {
                 id: trigger.id.clone(),
                 event: trigger.on.name().to_string(),
                 every: trigger.threshold(),
                 projects: trigger.projects.clone(),
                 instruction: trigger.instruction.clone(),
-                count: counted.runs.unwrap_or(0),
-                last_wake: counted.last_wake,
+                count: counted.map(|counted| counted.runs.unwrap_or(0)),
+                last_wake,
                 min_gap_secs: trigger.min_gap_secs,
                 wakes_today,
                 wakes_per_day: bot.trigger_wakes_per_day,
                 held,
                 held_until: trigger
-                    .gap_end(counted.last_wake)
+                    .gap_end(last_wake)
                     .filter(|_| held == Some(Held::Gap)),
             }
         })
@@ -309,8 +308,8 @@ fn views(bot: &Bot, wake: &Wake, updates: Option<bool>, now: u64) -> Vec<Trigger
 fn held(
     bot: &Bot,
     trigger: &Trigger,
-    counted: &Counted,
-    wakes_today: u32,
+    counted: Option<&Counted>,
+    wakes_today: Option<u32>,
     updates: Option<bool>,
     now: u64,
 ) -> Option<Held> {
@@ -318,15 +317,16 @@ fn held(
         return Some(Held::UnknownEvent);
     };
     let is_new = now < trigger.since.saturating_add(NOT_WATCHED_AFTER_SECS);
-    let not_watched = counted.runs.is_none() && updates == Some(true) && !is_new;
-    let enough = counted.runs.is_some_and(|runs| runs >= every);
-    let in_gap = trigger
-        .gap_end(counted.last_wake)
-        .is_some_and(|end| now < end);
-    let over_cap = wakes_today >= bot.trigger_wakes_per_day;
+    let runs = counted.and_then(|counted| counted.runs);
+    let last_wake = counted.and_then(|counted| counted.last_wake);
+    let not_watched = runs.is_none() && updates == Some(true) && !is_new;
+    let enough = runs.is_some_and(|runs| runs >= every);
+    let in_gap = trigger.gap_end(last_wake).is_some_and(|end| now < end);
+    let over_cap = wakes_today.is_some_and(|wakes| wakes >= bot.trigger_wakes_per_day);
     [
         (trigger.paused, Held::TriggerPaused),
         (bot.paused, Held::BotPaused),
+        (counted.is_none(), Held::CountsUnreadable),
         (updates == Some(false), Held::UpdatesOff),
         (not_watched, Held::NotWatched),
         (enough && in_gap, Held::Gap),
@@ -346,14 +346,22 @@ pub fn section(bot: &Bot, updates: Option<bool>) -> String {
 }
 
 fn lines(bot: &Bot, views: &[TriggerView]) -> String {
-    views.iter().map(|view| view.lines(bot)).collect()
+    let triggers: String = views.iter().map(|view| view.lines(bot)).collect();
+    let wakes_today = views.first().and_then(|view| view.wakes_today);
+    format!(
+        "Wakes today: {} of {}\n{triggers}",
+        or_unknown(wakes_today),
+        bot.trigger_wakes_per_day
+    )
+}
+
+fn or_unknown(count: Option<impl ToString>) -> String {
+    count.map_or_else(|| "?".to_string(), |count| count.to_string())
 }
 
 impl TriggerView {
     fn lines(&self, bot: &Bot) -> String {
-        let every = self
-            .every
-            .map_or_else(|| "?".to_string(), |every| every.to_string());
+        let never = if self.count.is_some() { "never" } else { "?" };
         let projects = match &self.projects {
             Projects::Bot => "its own projects".to_string(),
             Projects::Named(repos) => repo_list(repos),
@@ -364,12 +372,12 @@ impl TriggerView {
             .map(|held| format!("  Held: {}\n", self.reason(held, bot)))
             .unwrap_or_default();
         format!(
-            "- {}: {} in {projects}, {} of {every}\n  Last wake: {}, gap: {}\n{held}  Asks: {}\n",
+            "- {}: {} in {projects}, {} of {}\n  Last wake: {}, gap: {}\n{held}  Asks: {}\n",
             self.id,
             self.event,
-            self.count,
-            self.last_wake
-                .map_or_else(|| "never".to_string(), local_time),
+            or_unknown(self.count),
+            or_unknown(self.every),
+            self.last_wake.map_or_else(|| never.to_string(), local_time),
             format_duration_compact(self.min_gap_secs),
             self.instruction.replace('\n', "\n  "),
         )
@@ -384,9 +392,14 @@ impl TriggerView {
             Held::UpdatesOff => {
                 format!("the bot's updates are off, run 'workmux bot chat {name}' to start them")
             }
+            Held::CountsUnreadable => format!(
+                "its counts can't be read from {}",
+                Wake::path(&bot.dir).display()
+            ),
             Held::NotWatched => format!(
-                "not watched yet. This bot's updates run an older workmux. Close window {} in the \
-                 {BOT_SESSION} session, then run 'workmux bot resume {name}'.",
+                "not watched yet. Look at window {} in the {BOT_SESSION} session: it says so if \
+                 the run history can't be read. If it doesn't, the bot's updates run an older \
+                 workmux: close that window, then run 'workmux bot resume {name}'.",
                 bot_loop::window_name(&bot.id)
             ),
             Held::Gap => format!(
@@ -395,7 +408,8 @@ impl TriggerView {
             ),
             Held::DailyCap => format!(
                 "daily cap reached ({} of {} today)",
-                self.wakes_today, self.wakes_per_day
+                or_unknown(self.wakes_today),
+                self.wakes_per_day
             ),
             Held::ChatBusy => "waiting for the chat to be free".to_string(),
         }

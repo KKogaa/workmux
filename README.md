@@ -2365,12 +2365,12 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
   several triggers is one wake.
 - **Pausing:** a paused trigger doesn't keep what happens, and `resume` counts from that
   moment. A paused bot keeps it until `workmux bot resume`.
-- **Waiting:** `list` and `workmux bot show` give the count, the last wake and, under
-  `Held`, why a trigger waits. "Not watched yet" means that updates started by an older
-  workmux are still running; the text says which window to close. With `--json`, both have
-  the same facts for each trigger, and `held` is `null` or one of `unknown-event`,
-  `trigger-paused`, `bot-paused`, `updates-off`, `not-watched`, `gap`, `daily-cap` and
-  `chat-busy`.
+- **Waiting:** `list` and `workmux bot show` give the wakes of the day, and for each
+  trigger the count, the last wake and, under `Held`, why it waits. "Not watched yet" mostly
+  means that updates started by an older workmux are still running; the text says what to do.
+  With `--json`, both have the same facts for each trigger, and `held` is `null` or one of
+  `unknown-event`, `trigger-paused`, `bot-paused`, `counts-unreadable`, `updates-off`,
+  `not-watched`, `gap`, `daily-cap` and `chat-busy`. Counts that can't be read are `null`.
 
 There is no `trigger edit`: remove the trigger and add it again.
 

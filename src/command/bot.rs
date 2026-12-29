@@ -1306,7 +1306,7 @@ pub(crate) mod tests {
             .unwrap();
         let (text, json, _) = shown();
         assert!(
-            text.contains("Keep it green\n\nTriggers:\n- t1: run-ended in all projects, 0 of 3\n"),
+            text.contains("Keep it green\n\nTriggers:\nWakes today: 0 of 5\n- t1: run-ended"),
             "{text}"
         );
         let json: serde_json::Value = serde_json::from_str(&json).unwrap();

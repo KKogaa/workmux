@@ -65,7 +65,7 @@ fn wake_up(wake: &mut Wake, bot: &Bot, at: u64) {
 }
 
 fn view(bot: &Bot, wake: &Wake, updates: bool, now: u64) -> TriggerView {
-    views(bot, wake, Some(updates), now).remove(0)
+    views(bot, Some(wake), Some(updates), now).remove(0)
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn a_trigger_can_be_added_listed_paused_resumed_and_removed() {
     assert_eq!(
         listed(),
         format!(
-            "triage ({id})\n- {trigger_id}: run-ended in its own projects, 0 of 20\n  \
+            "triage ({id})\nWakes today: 0 of 5\n- {trigger_id}: run-ended in its own projects, 0 of 20\n  \
              Last wake: never, gap: 1h\n  \
              Held: the bot's updates are off, run 'workmux bot chat triage' to start them\n  \
              Asks: Review them\n"
@@ -262,7 +262,7 @@ fn a_trigger_says_why_it_waits() {
     let mut wake = Wake::default();
     see(&mut wake, &bot, 1);
     let counting = view(&bot, &wake, true, LATER);
-    assert_eq!((counting.count, counting.held), (1, None));
+    assert_eq!((counting.count, counting.held), (Some(1), None));
 
     see(&mut wake, &bot, 2);
     let held = |bot: &Bot, wake: &Wake, now| view(bot, wake, true, now).held;
@@ -309,22 +309,50 @@ fn a_trigger_over_the_daily_cap_says_how_many_wakes_the_day_had() {
 }
 
 #[test]
-fn updates_that_never_look_at_a_trigger_are_reported_as_an_older_workmux() {
+fn updates_that_never_look_at_a_trigger_are_reported_with_what_to_do() {
     let mut bot = bot(vec![trigger("t1", 1)]);
     let mut wake = Wake::default();
     assert_eq!(view(&bot, &wake, true, LATER - 1).held, None);
 
     let unwatched = view(&bot, &wake, true, LATER);
     assert_eq!(unwatched.held, Some(Held::NotWatched));
-    assert!(unwatched.lines(&bot).contains(
-        "Close window loop-b1 in the workmux-bots session, then run 'workmux bot resume coach'."
-    ));
+    assert!(
+        unwatched
+            .lines(&bot)
+            .contains("close that window, then run 'workmux bot resume coach'.")
+    );
     assert_eq!(view(&bot, &wake, false, LATER).held, Some(Held::UpdatesOff));
 
     see(&mut wake, &bot, 0);
     assert_eq!(view(&bot, &wake, true, LATER).held, None);
     bot.triggers[0].round += 1;
     assert_eq!(view(&bot, &wake, true, LATER).held, Some(Held::NotWatched));
+}
+
+#[test]
+fn triggers_are_listed_when_their_counts_cannot_be_read() {
+    let (temp, store, bot) = store_with_bot();
+    let ledger = RunLedger::at(temp.path().join("runs"));
+    let (_, trigger_id) = add(&store, Vec::new(), &ledger, &add_args(&[]), SINCE).unwrap();
+    let wake_file = Wake::path(&bot.dir);
+    fs::write(&wake_file, "{").unwrap();
+
+    let text = list(&store, Vec::new(), None, false, LATER).unwrap();
+    let json = list(&store, Vec::new(), None, true, LATER).unwrap();
+
+    assert!(
+        text.contains(&format!(
+            "Wakes today: ? of 5\n- {trigger_id}: run-ended in its own projects, ? of 1\n  \
+             Last wake: ?, gap: 1h\n  \
+             Held: its counts can't be read from {}\n",
+            wake_file.display()
+        )),
+        "{text}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json[0]["id"], trigger_id);
+    assert_eq!(json[0]["held"], "counts-unreadable");
+    assert!(json[0]["count"].is_null() && json[0]["wakes_today"].is_null());
 }
 
 #[test]

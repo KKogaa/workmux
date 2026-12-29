@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -363,8 +363,12 @@ impl Default for Wake {
 }
 
 impl Wake {
+    pub fn path(bot_dir: &Path) -> PathBuf {
+        bot_dir.join(WAKE_FILE)
+    }
+
     pub fn load(bot_dir: &Path) -> Result<Self> {
-        let path = bot_dir.join(WAKE_FILE);
+        let path = Self::path(bot_dir);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
