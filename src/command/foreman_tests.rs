@@ -36,6 +36,8 @@ struct FakeHost {
     relinked: Mutex<Vec<(String, String)>>,
     specs: Mutex<Vec<crate::command::foreman_policy::OrchestratorSpec>>,
     captures: Mutex<Option<String>>,
+    claim_error: Mutex<Option<String>>,
+    claimed_items: Mutex<Vec<String>>,
 }
 
 impl Host for FakeHost {
@@ -98,6 +100,14 @@ impl Host for FakeHost {
             .unwrap()
             .push((pane_id.to_string(), orchestrator_id.to_string()));
         Ok(())
+    }
+
+    fn claim(&self, _: &str, item: &str) -> Result<crate::issue_owner::Claim> {
+        self.claimed_items.lock().unwrap().push(item.to_string());
+        if let Some(error) = self.claim_error.lock().unwrap().clone() {
+            bail!("{error}");
+        }
+        Ok(crate::issue_owner::Claim::empty())
     }
 
     fn dispatch(
@@ -2002,6 +2012,75 @@ fn revive_uses_new_spec_and_logs_launch_tag() {
     assert_eq!(
         revived.reason,
         "orchestrator gone [opencode zai-coding-plan/glm-5.4]"
+    );
+}
+
+#[test]
+fn refused_dispatch_logs_reason_without_launching_or_counting_attempt() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    *host.claim_error.lock().unwrap() = Some(
+        "octo/repo#11 already belongs to bot 'triage' (window fix-11), so nothing was started."
+            .to_string(),
+    );
+    let policy = answering(
+        r#"{"v":1,"action":"dispatch","item":"octo/repo#11","prompt":"go","reason":"board"}"#,
+    );
+    run_cycle(&store, &policy, &host);
+
+    let rec = record(&store);
+    assert!(rec.in_flight.is_empty());
+    assert!(rec.attempts.is_empty());
+    assert_eq!(rec.breaker.failure_streak, 0);
+    assert!(host.prompts.lock().unwrap().is_empty());
+    let decision = store
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.action == Action::Idle)
+        .unwrap();
+    assert_eq!(decision.item.as_deref(), Some("octo/repo#11"));
+    assert_eq!(
+        decision.reason,
+        "refused: octo/repo#11 already belongs to bot 'triage' (window fix-11), so nothing was started. (board)"
+    );
+}
+
+#[test]
+fn refused_revive_keeps_flight_and_adds_no_extra_attempt() {
+    let (_dir, store, _alive) = started();
+    let host = FakeHost::default();
+    let first = answering(
+        r#"{"v":1,"action":"dispatch","item":"octo/repo#11","prompt":"go","reason":"board"}"#,
+    );
+    run_cycle(&store, &first, &host);
+
+    let dead_pane = record(&store).in_flight[0].pane_id.clone();
+    host.gone.lock().unwrap().push(dead_pane);
+    host.running.lock().unwrap().clear();
+    *host.claim_error.lock().unwrap() = Some(
+        "octo/repo#11 already belongs to bot 'triage' (window fix-11), so nothing was started."
+            .to_string(),
+    );
+
+    run_cycle(&store, &answering(IDLE), &host);
+
+    let rec = record(&store);
+    assert_eq!(rec.in_flight.len(), 1);
+    assert_eq!(rec.in_flight[0].item, "octo/repo#11");
+    assert_eq!(rec.attempts.get("octo/repo#11").copied(), Some(1));
+    assert_eq!(host.prompts.lock().unwrap().len(), 1);
+    let refused = store
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.reason.starts_with("refused:"))
+        .unwrap();
+    assert_eq!(refused.action, Action::Idle);
+    assert!(
+        refused.reason.contains("bot 'triage'"),
+        "{}",
+        refused.reason
     );
 }
 

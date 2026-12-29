@@ -110,6 +110,7 @@ fn work(orchestrator: bool) -> Result<Caller> {
             bot_id: "abc123".to_string(),
             link: Link::Direct,
             work_id: "w1".to_string(),
+            issue: None,
         },
         orchestrator,
         pane_id: "%2".to_string(),

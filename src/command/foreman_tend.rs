@@ -168,6 +168,13 @@ impl Cycle<'_> {
                 return store.save(record);
             }
         }
+        let _claim = match self.host.claim(&record.loop_id, &item) {
+            Ok(claim) => claim,
+            Err(error) => {
+                let reason = format!("refused: {error:#}");
+                return log(store, record, Action::Idle, Some(item), &reason);
+            }
+        };
         store.save(record)?;
         let launched =
             write_resume_prompt(store, record.cycle, position, flight).and_then(|prompt_file| {

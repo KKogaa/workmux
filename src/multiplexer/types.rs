@@ -325,6 +325,8 @@ pub struct BotPane {
     pub dir: PathBuf,
     pub orchestrator: bool,
     pub owner: String,
+    pub command: Option<String>,
+    pub marked_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

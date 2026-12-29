@@ -890,7 +890,11 @@ pub(crate) mod tests {
         pub(crate) chat: Mutex<Option<ChatPane>>,
         pub(crate) bot_chats: Mutex<HashMap<String, ChatPane>>,
         pub(crate) bot_owners: Mutex<BTreeMap<String, String>>,
+        pub(crate) bot_pane_commands: Mutex<HashMap<String, String>>,
+        pub(crate) bot_pane_marked_at: Mutex<HashMap<String, i64>>,
+        pub(crate) foreman_loops: Mutex<HashMap<String, String>>,
         pub(crate) fail_bot_query: AtomicBool,
+        pub(crate) fail_live_panes: AtomicBool,
         pub(crate) current_pane: Mutex<Option<String>>,
         pub(crate) opened_panes: AtomicUsize,
         pub(crate) opened_windows: Mutex<Vec<(String, String)>>,
@@ -1169,6 +1173,8 @@ pub(crate) mod tests {
             }
             let orchestrators = self.orchestrator_ids.lock().unwrap();
             let owners = self.bot_owners.lock().unwrap();
+            let commands = self.bot_pane_commands.lock().unwrap();
+            let marked_at = self.bot_pane_marked_at.lock().unwrap();
             Ok(owners
                 .iter()
                 .map(|(pane_id, owner)| BotPane {
@@ -1177,6 +1183,13 @@ pub(crate) mod tests {
                     dir: PathBuf::from("/repo"),
                     orchestrator: orchestrators.contains_key(pane_id),
                     owner: owner.clone(),
+                    command: Some(
+                        commands
+                            .get(pane_id)
+                            .cloned()
+                            .unwrap_or_else(|| "claude".to_string()),
+                    ),
+                    marked_at: marked_at.get(pane_id).copied(),
                 })
                 .collect())
         }
@@ -1333,7 +1346,14 @@ pub(crate) mod tests {
             )
         }
 
+        fn pane_foreman_loop(&self, pane_id: &str) -> Option<String> {
+            self.foreman_loops.lock().unwrap().get(pane_id).cloned()
+        }
+
         fn get_all_live_pane_info(&self) -> Result<HashMap<String, LivePaneInfo>> {
+            if self.fail_live_panes.load(Ordering::SeqCst) {
+                anyhow::bail!("tmux panes unreadable");
+            }
             Ok(self.live_panes.lock().unwrap().clone())
         }
 
@@ -1963,6 +1983,7 @@ pub(crate) mod tests {
                 bot_id: "abc123".to_string(),
                 link: Link::Direct,
                 work_id: work_id.to_string(),
+                issue: None,
             })
         };
         let listed = |mux: &TestMux| -> Vec<String> {

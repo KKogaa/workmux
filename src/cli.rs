@@ -334,6 +334,10 @@ enum Commands {
         #[arg(long, conflicts_with_all = ["with_changes", "fork", "continue_session", "config", "remote"], value_hint = clap::ValueHint::DirPath)]
         repo: Option<PathBuf>,
 
+        /// Issue this bot work belongs to (owner/repo#number)
+        #[arg(long, value_name = "OWNER/REPO#N")]
+        issue: Option<crate::issue_ref::IssueRef>,
+
         /// Base branch/commit/tag to branch from (overrides config base_branch; config may use "auto"; defaults to current branch)
         #[arg(long)]
         base: Option<String>,
@@ -351,7 +355,7 @@ enum Commands {
         parent_session: Option<String>,
 
         #[command(flatten)]
-        prompt: PromptArgs,
+        prompt: Box<PromptArgs>,
 
         #[command(flatten)]
         setup: SetupFlags,
@@ -450,7 +454,7 @@ enum Commands {
         continue_session: bool,
 
         #[command(flatten)]
-        prompt: PromptArgs,
+        prompt: Box<PromptArgs>,
 
         /// Use an alternate config file for this invocation (still merges with global config)
         #[arg(long, value_hint = clap::ValueHint::FilePath)]
@@ -928,6 +932,10 @@ enum Commands {
         #[arg(long)]
         dir: Option<PathBuf>,
 
+        /// Issue this bot work belongs to (owner/repo#number)
+        #[arg(long, value_name = "OWNER/REPO#N")]
+        issue: Option<crate::issue_ref::IssueRef>,
+
         /// Start another orchestrator even if one is already running
         #[arg(long, conflicts_with = "name")]
         new: bool,
@@ -1297,17 +1305,12 @@ fn is_plain_add(command: Commands) -> bool {
         forge,
         auto_name,
         repo,
+        issue: _,
         base,
         name,
         target_name,
         parent_session,
-        prompt:
-            PromptArgs {
-                prompt: _,
-                prompt_file: _,
-                prompt_editor,
-                prompt_file_only,
-            },
+        prompt,
         setup:
             SetupFlags {
                 no_hooks,
@@ -1342,6 +1345,12 @@ fn is_plain_add(command: Commands) -> bool {
     else {
         return false;
     };
+    let PromptArgs {
+        prompt: _,
+        prompt_file: _,
+        prompt_editor,
+        prompt_file_only,
+    } = *prompt;
     let MultiArgs {
         agent,
         count,
@@ -1400,6 +1409,7 @@ fn is_plain_orchestrator(command: Commands) -> bool {
         model,
         effort,
         dir,
+        issue: _,
         new: _,
         name,
         codemaxxing,
@@ -1590,6 +1600,7 @@ pub fn run() -> Result<()> {
             forge,
             auto_name,
             repo: _,
+            issue,
             base,
             name,
             target_name,
@@ -1623,7 +1634,7 @@ pub fn run() -> Result<()> {
                 name,
                 target_name,
                 parent_session,
-                prompt,
+                *prompt,
                 setup,
                 rescue,
                 *multi,
@@ -1637,6 +1648,7 @@ pub fn run() -> Result<()> {
                 json,
                 config.as_deref(),
                 remote,
+                issue,
             )
         }
         Commands::Open {
@@ -1666,7 +1678,7 @@ pub fn run() -> Result<()> {
                 target_name,
                 parent_session,
                 continue_session,
-                prompt,
+                *prompt,
                 config.as_deref(),
             )
         }
@@ -1909,6 +1921,7 @@ pub fn run() -> Result<()> {
             model,
             effort,
             dir,
+            issue,
             new,
             name,
             codemaxxing,
@@ -1922,6 +1935,7 @@ pub fn run() -> Result<()> {
             model,
             effort,
             dir,
+            issue,
             new,
             name,
             codemaxxing: explicit_switch(codemaxxing, no_codemaxxing),
@@ -2150,6 +2164,7 @@ mod tests {
         [
             vec![],
             vec!["--repo", "/app"],
+            vec!["--issue", "acme/app#12"],
             vec!["--base", "origin/main"],
             vec!["--name", "docs"],
             vec!["--label", "developer · high"],
@@ -2163,6 +2178,7 @@ mod tests {
         [
             vec![],
             vec!["--dir", "/app"],
+            vec!["--issue", "acme/app#12"],
             vec!["--new"],
             vec!["--name", "docs"],
             vec!["-p", "ship"],
@@ -2245,6 +2261,8 @@ mod tests {
             "workmux orchestrator --focus",
             "workmux orchestrator --name #(id)",
             "workmux orchestrator --dir /app/#(id)",
+            "workmux orchestrator --issue bad",
+            "workmux add fix --issue bad",
             "workmux open fix",
             "workmux send fix hello",
             "workmux resurrect",

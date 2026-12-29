@@ -2236,6 +2236,14 @@ the background in the `workmux-bots` session, and `workmux bot show` lists them 
 their state under `Working on`. The list comes from the open tmux windows, so a start
 that failed isn't in it, and work restored with `workmux resurrect` is.
 
+- **One owner per issue:** pass `--issue owner/repo#number` (case-insensitive) when
+  starting work for an issue. workmux checks chat bots and foreman bots under one
+  machine-wide lock and refuses if another bot's live work already holds that issue, or
+  if it can't tell whether the work is still running (an unreadable mark, unreadable live
+  panes, an untagged window with a foreman flight's name, or a damaged foreman folder).
+  Work started by a person ignores `--issue` with a note. Work without `--issue` starts
+  and shows as `no issue`. A worker started by an orchestrator inherits the
+  orchestrator's issue when `--issue` is omitted.
 - **Limit:** `--limit` is how many workers and orchestrators it can have running at once
   (2 by default). Finished work counts until its window is closed. The workers of its
   orchestrators are listed as its work but don't count.
@@ -2250,8 +2258,8 @@ without a prompt, unless the bot asks first:
 
 | Command | Options that need no prompt |
 | --- | --- |
-| `workmux add <branch>` | `--repo`, `--base`, `--name`, `--label`, `--prompt`, `--prompt-file`, `--background`, `--dry-run` |
-| `workmux orchestrator` | `--dir`, `--new`, `--name`, `--prompt`, `--prompt-file`, `--dry-run` |
+| `workmux add <branch>` | `--repo`, `--base`, `--name`, `--label`, `--issue`, `--prompt`, `--prompt-file`, `--background`, `--dry-run` |
+| `workmux orchestrator` | `--dir`, `--new`, `--name`, `--issue`, `--prompt`, `--prompt-file`, `--dry-run` |
 
 It has to be that one command alone. Any other option, a second command, a pipe, a
 redirect, a variable or a command substitution brings the prompt back, and so does a

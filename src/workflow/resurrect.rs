@@ -1488,7 +1488,8 @@ mod tests {
         seed(&store, &old, 2, &main, Some(("orchestrator", "claude")));
         let mark = |mut state: AgentState| {
             let id = state.pane_key.pane_id.trim_start_matches('%');
-            state.bot = BotOwner::decode(&format!("abc123:direct:w{id}"));
+            let suffix = if id == "1" { ":acme/app#12" } else { "" };
+            state.bot = BotOwner::decode(&format!("abc123:direct:w{id}{suffix}"));
             store.upsert_agent(&state).unwrap();
         };
         store.list_all_agents().unwrap().into_iter().for_each(mark);
@@ -1507,7 +1508,7 @@ mod tests {
             .map(|work| work.owner.encode())
             .collect();
         owned.sort();
-        assert_eq!(owned, ["abc123:direct:w1", "abc123:direct:w2"]);
+        assert_eq!(owned, ["abc123:direct:w1:acme/app#12", "abc123:direct:w2"]);
     }
 
     #[test]

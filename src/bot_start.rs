@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 use nix::errno::Errno;
@@ -10,14 +10,29 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent_identity::classify_agent_kind;
 use crate::bot_store::{self, Bot, BotStore};
-use crate::command::orchestrator::is_command_on_path;
+use crate::command::orchestrator::{is_command_on_path, is_shell_command};
 use crate::command::set_window_status::pane_of_this_process;
+use crate::issue_owner;
+use crate::issue_ref::IssueRef;
 use crate::multiplexer::{BotPane, Multiplexer};
 use crate::shell::shell_quote;
 
 // lint-allow(hardcoded-limit): one start holds the lock while it sets up a worktree, and a caller should hear back before its own command times out
 const LOCK_ATTEMPTS: u32 = 120;
 const LOCK_RETRY: Duration = Duration::from_millis(250); // lint-allow(hardcoded-limit): how often to look at the lock again, nothing a person would tune
+// lint-allow(hardcoded-limit): a launch returns once keys are sent, so give the agent a moment to replace the shell
+const START_GRACE_SECS: i64 = 60;
+
+pub(crate) fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+pub(crate) fn just_started(started: i64, now: i64) -> bool {
+    now.saturating_sub(started) < START_GRACE_SECS
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,16 +77,30 @@ pub struct BotOwner {
     pub bot_id: String,
     pub link: Link,
     pub work_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<IssueRef>,
 }
 
 impl BotOwner {
     pub fn encode(&self) -> String {
-        format!("{}:{}:{}", self.bot_id, self.link.as_str(), self.work_id)
+        match &self.issue {
+            Some(issue) => format!(
+                "{}:{}:{}:{issue}",
+                self.bot_id,
+                self.link.as_str(),
+                self.work_id
+            ),
+            None => format!("{}:{}:{}", self.bot_id, self.link.as_str(), self.work_id),
+        }
     }
 
     pub fn decode(value: &str) -> Option<Self> {
         let (bot_id, rest) = value.trim().split_once(':')?;
-        let (link, work_id) = rest.split_once(':')?;
+        let (link, rest) = rest.split_once(':')?;
+        let (work_id, issue) = match rest.split_once(':') {
+            Some((work_id, raw_issue)) => (work_id, Some(raw_issue.parse().ok()?)),
+            None => (rest, None),
+        };
         if !is_id(bot_id) || !is_id(work_id) {
             return None;
         }
@@ -79,6 +108,7 @@ impl BotOwner {
             bot_id: bot_id.to_string(),
             link: Link::parse(link)?,
             work_id: work_id.to_string(),
+            issue,
         })
     }
 }
@@ -99,6 +129,14 @@ impl OwnedPane {
         } else {
             Kind::Worker
         }
+    }
+
+    pub fn runs(&self, now: i64) -> bool {
+        !is_shell_command(self.pane.command.as_deref())
+            || self
+                .pane
+                .marked_at
+                .is_some_and(|started| just_started(started, now))
     }
 }
 
@@ -243,22 +281,24 @@ pub struct Request<'a> {
     pub dir: &'a Path,
     pub kind: Kind,
     pub count: usize,
+    pub issue: Option<&'a IssueRef>,
 }
 
 pub struct Grant {
-    owner: Option<(String, Link)>,
+    owner: Option<(String, Link, Option<IssueRef>)>,
     _lock: Option<Flock<File>>,
 }
 
 impl Grant {
     pub fn next_owner(&self) -> Result<Option<BotOwner>> {
-        let Some((bot_id, link)) = &self.owner else {
+        let Some((bot_id, link, issue)) = &self.owner else {
             return Ok(None);
         };
         Ok(Some(BotOwner {
             bot_id: bot_id.clone(),
             link: *link,
             work_id: bot_store::new_id()?,
+            issue: issue.clone(),
         }))
     }
 }
@@ -266,6 +306,7 @@ impl Grant {
 struct Checks {
     hook_installed: fn() -> bool,
     lock_attempts: u32,
+    now: fn() -> i64,
 }
 
 pub fn begin(
@@ -277,6 +318,22 @@ pub fn begin(
     let checks = Checks {
         hook_installed: crate::codemaxxing::hook_installed,
         lock_attempts: LOCK_ATTEMPTS,
+        now: unix_now,
+    };
+    begin_with(mux, store, caller, request, &checks)
+}
+
+#[cfg(test)]
+pub(crate) fn begin_single_try(
+    mux: &dyn Multiplexer,
+    store: &BotStore,
+    caller: &Caller,
+    request: &Request,
+) -> Result<Grant> {
+    let checks = Checks {
+        hook_installed: || true,
+        lock_attempts: 1,
+        now: unix_now,
     };
     begin_with(mux, store, caller, request, &checks)
 }
@@ -295,19 +352,34 @@ fn begin_with(
         });
     };
     check_allowed(store, caller, request.kind, request.dir)?;
-    let lock = match link {
-        Link::Orchestrator => None,
-        Link::Direct => {
+    let (lock, issue) = match (link, request.issue) {
+        (Link::Direct, _) => {
             let lock = lock_starts(&store.start_lock_file(), checks.lock_attempts)?;
             let bot_under_lock = load_bot(store, bot_id)?;
             check_direct_start(mux, &bot_under_lock, pane_id, request, checks)?;
-            Some(lock)
+            if let Some(issue) = request.issue {
+                issue_owner::check_free(mux, store, bot_id, issue, (checks.now)())?;
+            }
+            (Some(lock), request.issue.cloned())
         }
+        (Link::Orchestrator, Some(issue)) => {
+            let lock = lock_starts(&store.start_lock_file(), checks.lock_attempts)?;
+            issue_owner::check_free(mux, store, bot_id, issue, (checks.now)())?;
+            (Some(lock), Some(issue.clone()))
+        }
+        (Link::Orchestrator, None) => (None, inherited_issue(caller)),
     };
     Ok(Grant {
-        owner: Some((bot_id.to_string(), link)),
+        owner: Some((bot_id.to_string(), link, issue)),
         _lock: lock,
     })
+}
+
+fn inherited_issue(caller: &Caller) -> Option<IssueRef> {
+    match caller {
+        Caller::Work { owner, .. } => owner.issue.clone(),
+        Caller::Person | Caller::Chat { .. } => None,
+    }
 }
 
 pub fn check_allowed(store: &BotStore, caller: &Caller, kind: Kind, dir: &Path) -> Result<()> {
@@ -434,7 +506,7 @@ fn named(running: &BTreeMap<String, String>) -> String {
     format!(" ({})", windows.join(", "))
 }
 
-fn lock_starts(path: &Path, attempts: u32) -> Result<Flock<File>> {
+pub(crate) fn lock_starts(path: &Path, attempts: u32) -> Result<Flock<File>> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).with_context(|| format!("Failed to create {}", dir.display()))?;
     }

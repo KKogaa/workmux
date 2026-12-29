@@ -26,7 +26,7 @@ const LIVE_PANE_ESCAPED_RECORD_SEPARATOR: &str = "\\036";
 const LIVE_PANE_ESCAPED_FIELD_SEPARATOR: &str = "\\037";
 const LIVE_PANE_FORMAT: &str = "\x1e#{pane_id}\x1f#{pane_pid}\x1f#{pane_current_command}\x1f#{pane_current_path}\x1f#{pane_title}\x1f#{session_name}\x1f#{window_name}\x1f#{session_id}\x1f#{window_id}\x1f#{window_index}";
 const WINDOW_OWNERSHIP_FORMAT: &str = "\x1e#{window_id}\x1f#{window_name}\x1f#{session_name}\x1f#{@workmux_token}\x1f#{pane_current_path}";
-const BOT_PANE_FORMAT: &str = "\x1e#{pane_id}\x1f#{pane_dead}\x1f#{@workmux_bot_owner}\x1f#{@workmux_orchestrator}\x1f#{window_name}\x1f#{pane_current_path}";
+const BOT_PANE_FORMAT: &str = "\x1e#{pane_id}\x1f#{pane_dead}\x1f#{@workmux_bot_owner}\x1f#{@workmux_orchestrator}\x1f#{window_name}\x1f#{pane_current_path}\x1f#{pane_current_command}\x1f#{@workmux_bot_started}";
 macro_rules! server_boot_format {
     () => {
         "#{start_time}:#{pid}"
@@ -1199,6 +1199,8 @@ impl Multiplexer for TmuxBackend {
     }
 
     fn set_window_bot_owner(&self, pane_id: &str, owner: &BotOwner) -> Result<()> {
+        let now = crate::bot_start::unix_now();
+        self.set_window_option(pane_id, "@workmux_bot_started", &now.to_string())?;
         self.set_window_option(pane_id, "@workmux_bot_owner", &owner.encode())
     }
 
@@ -2130,7 +2132,17 @@ fn parse_bot_pane(record: &str) -> Result<Option<BotPane>> {
         .strip_prefix(LIVE_PANE_RECORD_SEPARATOR)
         .or_else(|| record.strip_prefix(LIVE_PANE_ESCAPED_RECORD_SEPARATOR))
         .unwrap_or(record);
-    let [pane_id, dead, owner, orchestrator, window, dir] = live_pane_fields(line)[..] else {
+    let [
+        pane_id,
+        dead,
+        owner,
+        orchestrator,
+        window,
+        dir,
+        command,
+        marked_at,
+    ] = live_pane_fields(line)[..]
+    else {
         return Err(anyhow!("tmux returned malformed bot marks: {record:?}"));
     };
     if owner.is_empty() || dead == "1" {
@@ -2142,6 +2154,8 @@ fn parse_bot_pane(record: &str) -> Result<Option<BotPane>> {
         dir: PathBuf::from(dir),
         orchestrator: !orchestrator.is_empty(),
         owner: owner.to_string(),
+        command: nonempty(command),
+        marked_at: marked_at.parse().ok(),
     }))
 }
 
@@ -2220,20 +2234,36 @@ mod tests {
 
     #[test]
     fn bot_work_is_read_from_live_marked_panes() {
-        let output = "\x1e%1\x1f0\x1faaaa:direct:w1\x1f\x1fwm-fix it\x1f/repo a\n\
-                      \x1e%2\x1f0\x1f\x1f\x1fshell\x1f/home\n\
-                      \x1e%3\x1f1\x1faaaa:direct:w2\x1f\x1fwm-dead\x1f/repo\n\
-                      \x1e%4\x1f0\x1fbbbb:direct:w3\x1forch-1\x1fwm-orch\x1f/repo\n";
-        let pane = |pane_id: &str, window: &str, dir: &str, orchestrator, owner: &str| BotPane {
+        let output = "\x1e%1\x1f0\x1faaaa:direct:w1:acme/app#12\x1f\x1fwm-fix it\x1f/repo a\x1fclaude\x1f1700000000\n\
+                      \x1e%2\x1f0\x1f\x1f\x1fshell\x1f/home\x1fbash\x1f\n\
+                      \x1e%3\x1f1\x1faaaa:direct:w2\x1f\x1fwm-dead\x1f/repo\x1fbash\x1f1700000000\n\
+                      \x1e%4\x1f0\x1fbbbb:direct:w3\x1forch-1\x1fwm-orch\x1f/repo\x1f\x1f\n";
+        let pane = |pane_id: &str,
+                    window: &str,
+                    dir: &str,
+                    orchestrator,
+                    owner: &str,
+                    command: Option<&str>,
+                    marked_at| BotPane {
             pane_id: pane_id.to_string(),
             window: window.to_string(),
             dir: PathBuf::from(dir),
             orchestrator,
             owner: owner.to_string(),
+            command: command.map(str::to_string),
+            marked_at,
         };
         let expected = vec![
-            pane("%1", "wm-fix it", "/repo a", false, "aaaa:direct:w1"),
-            pane("%4", "wm-orch", "/repo", true, "bbbb:direct:w3"),
+            pane(
+                "%1",
+                "wm-fix it",
+                "/repo a",
+                false,
+                "aaaa:direct:w1:acme/app#12",
+                Some("claude"),
+                Some(1_700_000_000),
+            ),
+            pane("%4", "wm-orch", "/repo", true, "bbbb:direct:w3", None, None),
         ];
 
         assert_eq!(parse_bot_panes(output).unwrap(), expected);

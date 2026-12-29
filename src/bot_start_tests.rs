@@ -12,6 +12,7 @@ fn owner(link: Link) -> BotOwner {
         bot_id: "abc123".to_string(),
         link,
         work_id: "w1".to_string(),
+        issue: None,
     }
 }
 
@@ -22,6 +23,25 @@ fn an_owner_mark_reads_back_and_a_malformed_one_does_not() {
         .into_iter()
         .for_each(|owner| assert_eq!(BotOwner::decode(&owner.encode()), Some(owner)));
 
+    let with_issue = BotOwner {
+        issue: Some("Acme/App#12".parse().unwrap()),
+        ..owner(Link::Direct)
+    };
+    assert_eq!(with_issue.encode(), "abc123:direct:w1:acme/app#12");
+    assert_eq!(BotOwner::decode(&with_issue.encode()), Some(with_issue));
+    assert_eq!(
+        BotOwner::decode("abc123:direct:w1:Acme/App#12")
+            .unwrap()
+            .issue
+            .unwrap()
+            .to_string(),
+        "acme/app#12"
+    );
+
+    let legacy: BotOwner =
+        serde_json::from_str(r#"{"bot_id":"abc123","link":"direct","work_id":"w1"}"#).unwrap();
+    assert_eq!(legacy.issue, None);
+
     [
         "",
         "abc123",
@@ -30,7 +50,10 @@ fn an_owner_mark_reads_back_and_a_malformed_one_does_not() {
         ":direct:w1",
         "abc123:other:w1",
         "../x:direct:w1",
+        "abc123:direct:w1:",
         "abc123:direct:w1:more",
+        "abc123:direct:w1:acme/app#0",
+        "abc123:direct:w1:acme/app#12:extra",
     ]
     .into_iter()
     .for_each(|value| assert_eq!(BotOwner::decode(value), None, "{value}"));
@@ -213,6 +236,7 @@ impl Starts {
             bot_id: self.bot.id.clone(),
             link: Link::Direct,
             work_id: work_id.to_string(),
+            issue: None,
         }
     }
 
@@ -240,11 +264,31 @@ impl Starts {
         count: usize,
         hook_installed: fn() -> bool,
     ) -> Result<Grant> {
+        self.begin_issue(caller, dir, kind, count, None, hook_installed, unix_now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin_issue(
+        &self,
+        caller: &Caller,
+        dir: &Path,
+        kind: Kind,
+        count: usize,
+        issue: Option<&IssueRef>,
+        hook_installed: fn() -> bool,
+        now: fn() -> i64,
+    ) -> Result<Grant> {
         let checks = Checks {
             hook_installed,
             lock_attempts: 1,
+            now,
         };
-        let request = Request { dir, kind, count };
+        let request = Request {
+            dir,
+            kind,
+            count,
+            issue,
+        };
         begin_with(&self.mux, &self.store, caller, &request, &checks)
     }
 }
@@ -472,4 +516,125 @@ fn a_bot_cannot_use_an_option_only_a_person_may() {
     assert!(error.to_string().contains("--headless"));
     assert!(refuse_options(&Caller::Person, &options).is_ok());
     assert!(refuse_options(&starts.chat(), &options[..1]).is_ok());
+}
+
+#[test]
+fn orchestrator_worker_checks_explicit_issue_and_inherits_when_omitted() {
+    let starts = Starts::new();
+    let issue: IssueRef = "Acme/App#12".parse().unwrap();
+    let other_issue: IssueRef = "acme/app#13".parse().unwrap();
+    let other_bot = starts
+        .store
+        .create(
+            "reviewer",
+            "Review PRs",
+            &[starts.repo.to_str().unwrap().to_string()],
+            StartRules::default(),
+        )
+        .unwrap();
+    let held_owner = BotOwner {
+        bot_id: other_bot.id.clone(),
+        link: Link::Direct,
+        work_id: "w9".to_string(),
+        issue: Some(other_issue.clone()),
+    };
+    starts
+        .mux
+        .set_window_bot_owner("%other", &held_owner)
+        .unwrap();
+
+    let orch_caller = Caller::Work {
+        owner: BotOwner {
+            issue: Some(issue.clone()),
+            ..starts.owner("w0")
+        },
+        orchestrator: true,
+        pane_id: "%orch".to_string(),
+    };
+
+    let told = refusal(starts.begin_issue(
+        &orch_caller,
+        &starts.repo,
+        Kind::Worker,
+        1,
+        Some(&other_issue),
+        || true,
+        unix_now,
+    ));
+    assert!(
+        told.contains("acme/app#13 already belongs to bot 'reviewer' (window window-%other)"),
+        "{told}"
+    );
+
+    let hold = starts.begin(&starts.chat(), Kind::Worker, 1).unwrap();
+    let inherited = starts
+        .begin_issue(
+            &orch_caller,
+            &starts.repo,
+            Kind::Worker,
+            1,
+            None,
+            || true,
+            unix_now,
+        )
+        .unwrap();
+    assert_eq!(inherited.next_owner().unwrap().unwrap().issue, Some(issue));
+    drop(hold);
+}
+
+#[test]
+fn two_threads_starting_one_issue_only_let_one_succeed() {
+    use std::sync::{Arc, Barrier};
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = Arc::new(BotStore::new(&temp.path().join("state")));
+    let repo = make_repo(temp.path(), "app");
+    let repos = [repo.to_str().unwrap().to_string()];
+    let bot_a = store
+        .create("alpha", "Work", &repos, StartRules::default())
+        .unwrap();
+    let bot_b = store
+        .create("beta", "Work", &repos, StartRules::default())
+        .unwrap();
+    let mux = Arc::new(TestMux::default());
+    let issue: IssueRef = "acme/app#77".parse().unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+
+    let spawn_start = |bot_id: String, pane: &'static str| {
+        let store = Arc::clone(&store);
+        let mux = Arc::clone(&mux);
+        let repo = repo.clone();
+        let issue = issue.clone();
+        let barrier = Arc::clone(&barrier);
+        std::thread::spawn(move || {
+            let caller = Caller::Chat {
+                bot_id,
+                pane_id: pane.to_string(),
+            };
+            let request = Request {
+                dir: &repo,
+                kind: Kind::Worker,
+                count: 1,
+                issue: Some(&issue),
+            };
+            let checks = Checks {
+                hook_installed: || true,
+                lock_attempts: 1,
+                now: unix_now,
+            };
+            barrier.wait();
+            let grant = begin_with(mux.as_ref(), &store, &caller, &request, &checks)?;
+            let owner = grant.next_owner()?.unwrap();
+            mux.set_window_bot_owner(pane, &owner)?;
+            drop(grant);
+            Ok::<_, anyhow::Error>(())
+        })
+    };
+
+    let t1 = spawn_start(bot_a.id, "%a");
+    let t2 = spawn_start(bot_b.id, "%b");
+    let results = [t1.join().unwrap(), t2.join().unwrap()];
+    let ok_count = results.iter().filter(|r| r.is_ok()).count();
+    let err_count = results.iter().filter(|r| r.is_err()).count();
+    assert_eq!((ok_count, err_count), (1, 1), "{results:?}");
 }

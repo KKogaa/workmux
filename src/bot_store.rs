@@ -92,6 +92,10 @@ impl BotStore {
         &self.root
     }
 
+    pub(crate) fn state_dir(&self) -> &Path {
+        self.root.parent().unwrap_or(&self.root)
+    }
+
     pub fn dir(&self, id: &str) -> PathBuf {
         self.root.join(id)
     }
