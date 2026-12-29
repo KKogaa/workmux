@@ -354,6 +354,68 @@ fn an_edited_job_is_marked_until_the_next_start_uses_it() {
 }
 
 #[test]
+fn a_bot_is_told_how_to_start_work_within_its_rules() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    fixture.ensure(&bot).unwrap();
+    let brief = brief_file(&bot);
+    [
+        "`workmux add <branch> --repo <path> -p \"<task>\"`",
+        "`workmux orchestrator --dir <path> -p \"<goal>\"`",
+        "You can have 2 running at once.",
+        "can't change your own settings",
+    ]
+    .iter()
+    .for_each(|part| assert!(brief.contains(part), "{part} missing in {brief}"));
+    assert!(!brief.contains("Ask first"), "{brief}");
+
+    let careful = fixture.edit(
+        &bot,
+        Changes {
+            limit: NonZeroUsize::new(5),
+            ask_first: Some(true),
+            ..Changes::default()
+        },
+    );
+    let message = Brief::of(&careful).message(false).unwrap();
+    assert!(
+        message.contains("You can have 5 running at once. Ask first: they approve each start."),
+        "{message}"
+    );
+    assert_eq!(
+        fixture.status(&careful).to_string(),
+        "running with the old limit and ask-first setting"
+    );
+}
+
+#[test]
+fn a_chat_started_before_start_rules_existed_counts_as_old() {
+    let saved: Brief =
+        serde_json::from_str(r#"{"name": "triage", "job": "Label", "repos": ["/app"]}"#).unwrap();
+    let now = Brief {
+        limit: Some(DEFAULT_LIMIT),
+        ask_first: Some(false),
+        ..saved.clone()
+    };
+    assert_eq!(saved.changed(&now), ["limit", "ask-first setting"]);
+    assert_eq!(now.changed(&now), Vec::<&str>::new());
+}
+
+#[test]
+fn a_paused_bot_keeps_its_chat_and_can_open_a_new_one() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    let first = fixture.ensure(&bot).unwrap();
+    fixture.store.set_paused(&bot.id, true).unwrap();
+    assert_eq!(fixture.status(&bot).to_string(), "running");
+    assert_eq!(fixture.ensure(&bot).unwrap().outcome, ChatOutcome::Found);
+
+    fixture.end(&first);
+    let reopened = fixture.ensure(&bot).unwrap();
+    assert_eq!(reopened.outcome, ChatOutcome::Started);
+}
+
+#[test]
 fn a_cleared_conversation_is_told_its_details_again() {
     let fixture = Fixture::new();
     let bot = fixture.bot("triage");
