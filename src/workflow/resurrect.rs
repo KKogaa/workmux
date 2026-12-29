@@ -1458,6 +1458,15 @@ mod tests {
         store.upsert_agent(&state).unwrap();
 
         assert_eq!(candidates(), 0);
+
+        state.session_name = Some("workmux-bots".to_string());
+        state.window_name = Some("orchestrator".to_string());
+        store.upsert_agent(&state).unwrap();
+        assert_eq!(candidates(), 1);
+
+        state.window_name = Some("bot-0123456789ab".to_string());
+        store.upsert_agent(&state).unwrap();
+        assert_eq!(candidates(), 0);
     }
 
     #[test]

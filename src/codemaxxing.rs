@@ -619,6 +619,13 @@ mod tests {
     }
 
     #[test]
+    fn pane_gate_never_approves_for_a_bot_chat() {
+        let mux = owned_mux();
+        mux.set_pane_bot_chat("%1", "0123456789ab", None).unwrap();
+        assert!(!pane_gate(&mux, "%1", || true));
+    }
+
+    #[test]
     fn pane_gate_follows_orchestrator_and_parent_and_fails_closed() {
         let mux = owned_mux();
         assert!(!pane_gate(&mux, "%1", || false));

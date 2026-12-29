@@ -1,0 +1,226 @@
+use std::collections::HashMap;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use nix::fcntl::Flock;
+use serde::{Deserialize, Serialize};
+
+use crate::bot_store::{Bot, BotStore};
+use crate::command::chat::{self, Chat, Running, Target};
+use crate::command::orchestrator::is_command_on_path;
+use crate::config::Config;
+use crate::multiplexer::{ChatPane, Multiplexer};
+use crate::state::StateStore;
+
+const LOCK_FILE: &str = "bot-chat.lock";
+const SUBJECT: &str = "A bot chat";
+// lint-allow(hardcoded-limit): Linux rejects a single command argument over 128 KiB
+const MAX_BRIEF_KIB: usize = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ChatStatus {
+    Running {
+        pane_id: String,
+        old: Vec<&'static str>,
+    },
+    NotRunning,
+    Unknown,
+}
+
+impl fmt::Display for ChatStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Running { old, .. } if old.is_empty() => write!(f, "running"),
+            Self::Running { old, .. } => write!(f, "running with the old {}", old.join(" and ")),
+            Self::NotRunning => write!(f, "not running"),
+            Self::Unknown => write!(f, "can't tell"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Brief {
+    name: String,
+    job: String,
+    repos: Vec<PathBuf>,
+}
+
+impl Brief {
+    pub(super) fn of(bot: &Bot) -> Self {
+        Self {
+            name: bot.name.clone(),
+            job: bot.job.trim_end().to_string(),
+            repos: bot.repos.clone(),
+        }
+    }
+
+    pub(super) fn message(&self, replaces_earlier: bool) -> Result<String> {
+        let opening = if replaces_earlier {
+            "Your details changed. This replaces the name, repositories and job you were given before.\n\n"
+        } else {
+            ""
+        };
+        let repos: String = self
+            .repos
+            .iter()
+            .map(|repo| format!("- {}\n", repo.display()))
+            .collect();
+        let message = format!(
+            "{opening}You are the bot \"{}\". This is a chat with your owner.\n\n\
+             Your repositories:\n{repos}\n\
+             Your job:\n{}\n\n\
+             Wait for their messages. Don't start on the job until they ask, and ask before you act.\n",
+            self.name, self.job
+        );
+        if message.len() > MAX_BRIEF_KIB * 1024 {
+            bail!(
+                "The bot's job is too long for a chat: with its name and repositories it must stay under {MAX_BRIEF_KIB} KiB. Shorten its job.md"
+            );
+        }
+        Ok(message)
+    }
+
+    fn changed(&self, now: &Brief) -> Vec<&'static str> {
+        [
+            ("name", self.name != now.name),
+            ("job", self.job != now.job),
+            ("repositories", self.repos != now.repos),
+        ]
+        .into_iter()
+        .filter_map(|(detail, changed)| changed.then_some(detail))
+        .collect()
+    }
+}
+
+pub fn ensure(mux: &dyn Multiplexer, config: &Config, store: &BotStore, id: &str) -> Result<Chat> {
+    chat::check_tmux(mux, SUBJECT)?;
+    ensure_in(mux, config, store, &StateStore::new()?, &home_dir()?, id)
+}
+
+pub fn start_new(
+    mux: &dyn Multiplexer,
+    config: &Config,
+    store: &BotStore,
+    id: &str,
+) -> Result<Chat> {
+    chat::check_tmux(mux, SUBJECT)?;
+    start_new_in(mux, config, store, &StateStore::new()?, &home_dir()?, id)
+}
+
+pub fn running(mux: &dyn Multiplexer, state: &StateStore, id: &str) -> Result<Option<Running>> {
+    panes(mux)?
+        .remove(id)
+        .map(|pane| chat::running_in(mux, state, pane))
+        .transpose()
+}
+
+pub fn is_working(mux: &dyn Multiplexer, id: &str) -> Result<bool> {
+    Ok(running(mux, &StateStore::new()?, id)?.is_some_and(|running| running.is_working()))
+}
+
+pub fn stop_and(
+    mux: &dyn Multiplexer,
+    store: &BotStore,
+    id: &str,
+    remove: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let _lock = lock(store, id)?;
+    if let Some(pane) = panes(mux)?.remove(id) {
+        mux.kill_pane(&pane.pane_id)
+            .context("Failed to stop the bot's chat")?;
+    }
+    remove()
+}
+
+pub fn statuses(mux: &dyn Multiplexer, bots: &[Bot]) -> HashMap<String, ChatStatus> {
+    let panes = if mux.name() == "tmux" {
+        panes(mux)
+            .inspect_err(|error| tracing::warn!(%error, "could not look for bot chats"))
+            .ok()
+    } else {
+        None
+    };
+    bots.iter()
+        .map(|bot| {
+            let status = panes
+                .as_ref()
+                .map_or(ChatStatus::Unknown, |panes| status(bot, panes.get(&bot.id)));
+            (bot.id.clone(), status)
+        })
+        .collect()
+}
+
+fn status(bot: &Bot, pane: Option<&ChatPane>) -> ChatStatus {
+    let Some(pane) = pane else {
+        return ChatStatus::NotRunning;
+    };
+    match chat::saved_brief(&bot.dir) {
+        Ok(Some(told)) => ChatStatus::Running {
+            pane_id: pane.pane_id.clone(),
+            old: told.changed(&Brief::of(bot)),
+        },
+        Ok(None) => ChatStatus::Unknown,
+        Err(error) => {
+            tracing::warn!(bot = bot.id, %error, "could not read what the bot was told");
+            ChatStatus::Unknown
+        }
+    }
+}
+
+fn ensure_in(
+    mux: &dyn Multiplexer,
+    config: &Config,
+    store: &BotStore,
+    state: &StateStore,
+    home: &Path,
+    id: &str,
+) -> Result<Chat> {
+    let _lock = lock(store, id)?;
+    let bot = store.load(id)?;
+    chat::ensure_locked(mux, config, state, home, &Target::Bot(&bot))
+}
+
+fn start_new_in(
+    mux: &dyn Multiplexer,
+    config: &Config,
+    store: &BotStore,
+    state: &StateStore,
+    home: &Path,
+    id: &str,
+) -> Result<Chat> {
+    let _lock = lock(store, id)?;
+    let bot = store.load(id)?;
+    chat::start_new_locked(mux, config, state, home, &Target::Bot(&bot))
+}
+
+fn panes(mux: &dyn Multiplexer) -> Result<HashMap<String, ChatPane>> {
+    if mux.name() != "tmux" {
+        return Ok(HashMap::new());
+    }
+    match mux.is_running() {
+        Ok(true) => mux.bot_chat_panes(),
+        Ok(false) => Ok(HashMap::new()),
+        Err(_) if !is_command_on_path("tmux") => Ok(HashMap::new()),
+        Err(error) => Err(error),
+    }
+}
+
+fn lock(store: &BotStore, id: &str) -> Result<Flock<fs::File>> {
+    let bot_dir = store.dir(id);
+    let state_dir = bot_dir
+        .ancestors()
+        .nth(2)
+        .context("The bot folder is not inside a state folder")?;
+    chat::lock_file(&state_dir.join(LOCK_FILE))
+}
+
+fn home_dir() -> Result<PathBuf> {
+    home::home_dir().context("Could not determine home directory")
+}
+
+#[cfg(test)]
+#[path = "bot_chat_tests.rs"]
+mod tests;

@@ -262,6 +262,14 @@ mod tests {
                 .insert(pane_id.into(), live);
         }
 
+        fn open_bot_chat(&self, pane_id: &str, pid: u32, workdir: &Path) {
+            self.open_pane(pane_id, pid, workdir);
+            let mut panes = self.mux.live_panes.lock().unwrap();
+            let live = panes.get_mut(pane_id).unwrap();
+            live.session = Some("workmux-bots".into());
+            live.window = Some("bot-0123456789ab".into());
+        }
+
         fn report(&self, pane_id: &str, preserve_existing: bool) -> Option<String> {
             persist_agent_snapshot_in(
                 &self.store,
@@ -329,6 +337,13 @@ mod tests {
         assert_eq!(first.as_deref(), Some("shop:orchestrator-ui"));
         assert_eq!(second.as_deref(), Some("shop:orchestrator-deps"));
         assert_eq!(fleet.mux.agent_names()["%2"], "shop:orchestrator-deps");
+    }
+
+    #[test]
+    fn a_bot_chat_is_not_named() {
+        let fleet = Fleet::new();
+        fleet.open_bot_chat("%1", 1, &fleet.repo);
+        assert_eq!(fleet.report("%1", false), None);
     }
 
     #[test]

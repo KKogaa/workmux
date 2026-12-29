@@ -1478,9 +1478,11 @@ mod tests {
         let live = panes(&[
             ("%1", "workmux-chat", "chat", "claude"),
             ("%2", "workmux-chat", "chat-2", "claude"),
+            ("%3", "workmux-bots", "bot-0123456789ab", "claude"),
         ]);
         let found = running_orchestrators(&live, "chat", None);
         assert_eq!(window_names(&found), ["chat-2"]);
+        assert!(running_orchestrators(&live, "bot", None).is_empty());
     }
 
     fn focus(pane_id: &str, window_name: &str, others: &[&str]) -> OrchestratorDecision {

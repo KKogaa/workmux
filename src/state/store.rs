@@ -2699,14 +2699,14 @@ mod tests {
     fn the_chat_is_not_an_agent_row() {
         let (store, _dir) = test_store();
         let mux = crate::workflow::create::tests::TestMux::default();
-        let rows = |session: &str| {
+        let rows = |session: &str, window: &str| {
             let live = LivePaneInfo {
                 pid: Some(12345),
                 current_command: Some("node".to_string()),
                 working_dir: PathBuf::from("/home/user"),
                 title: None,
                 session: Some(session.to_string()),
-                window: Some("chat".to_string()),
+                window: Some(window.to_string()),
                 session_id: None,
                 window_id: None,
                 window_index: None,
@@ -2723,8 +2723,10 @@ mod tests {
                 .unwrap()
                 .len()
         };
-        assert_eq!(rows("main"), 1);
-        assert_eq!(rows("workmux-chat"), 0);
+        assert_eq!(rows("main", "chat"), 1);
+        assert_eq!(rows("workmux-chat", "chat"), 0);
+        assert_eq!(rows("workmux-bots", "bot-0123456789ab"), 0);
+        assert_eq!(rows("workmux-bots", "orchestrator"), 1);
     }
 
     #[test]

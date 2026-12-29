@@ -1,0 +1,409 @@
+use std::collections::BTreeMap;
+
+use super::*;
+use crate::bot_store::Changes;
+use crate::command::chat::{ChatOutcome, NotResumed, is_chat_window};
+use crate::config::OrchestratorHarnessConfig;
+use crate::multiplexer::{BackendType, create_backend};
+use crate::test_support::init_repo;
+use crate::workflow::create::tests::TestMux;
+
+const JOB: &str = "Label \"new\" issues, don't run $(touch pwned) or `id`\n";
+
+struct Fixture {
+    root: tempfile::TempDir,
+    store: BotStore,
+    state: StateStore,
+    config: Config,
+    mux: TestMux,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let store = BotStore::new(root.path());
+        let state = StateStore::with_path(root.path().to_path_buf()).unwrap();
+        let config = config("claude", root.path());
+        Self {
+            root,
+            store,
+            state,
+            config,
+            mux: TestMux::default(),
+        }
+    }
+
+    fn home(&self) -> &Path {
+        self.root.path()
+    }
+
+    fn repo(&self, name: &str) -> String {
+        let repo = self.home().join(name);
+        fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        repo.to_str().unwrap().to_string()
+    }
+
+    fn bot(&self, name: &str) -> Bot {
+        let repos = [
+            self.repo(&format!("{name}-app")),
+            self.repo(&format!("{name}-lib")),
+        ];
+        self.store.create(name, JOB, &repos).unwrap()
+    }
+
+    fn ensure(&self, bot: &Bot) -> Result<Chat> {
+        ensure_in(
+            &self.mux,
+            &self.config,
+            &self.store,
+            &self.state,
+            self.home(),
+            &bot.id,
+        )
+    }
+
+    fn start_new(&self, bot: &Bot) -> Result<Chat> {
+        start_new_in(
+            &self.mux,
+            &self.config,
+            &self.store,
+            &self.state,
+            self.home(),
+            &bot.id,
+        )
+    }
+
+    fn main_chat(&self, new: bool) -> Chat {
+        let open = if new {
+            chat::start_new_locked
+        } else {
+            chat::ensure_locked
+        };
+        open(
+            &self.mux,
+            &self.config,
+            &self.state,
+            self.home(),
+            &Target::Main,
+        )
+        .unwrap()
+    }
+
+    fn end(&self, chat: &Chat) {
+        self.mux.kill_pane(&chat.pane_id).unwrap();
+    }
+
+    fn save_conversation(&self, chat: &Chat) {
+        let folder: String = self
+            .home()
+            .to_str()
+            .unwrap()
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let dir = self.home().join(".claude/projects").join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        let session_id = chat.session_id.as_deref().unwrap();
+        fs::write(dir.join(format!("{session_id}.jsonl")), "{}\n").unwrap();
+    }
+
+    fn edit(&self, bot: &Bot, changes: Changes) -> Bot {
+        self.store.edit(&bot.id, changes).unwrap()
+    }
+
+    fn status(&self, bot: &Bot) -> ChatStatus {
+        statuses(&self.mux, std::slice::from_ref(bot))
+            .remove(&bot.id)
+            .unwrap()
+    }
+
+    fn sent(&self) -> Vec<String> {
+        self.mux.sent_keys.lock().unwrap().clone()
+    }
+}
+
+fn config(harness: &str, home: &Path) -> Config {
+    let mut config = Config::default();
+    config.chat.harness = Some(harness.to_string());
+    let config_dir = home.join(".claude").to_str().unwrap().to_string();
+    config.orchestrator.harnesses.insert(
+        harness.to_string(),
+        OrchestratorHarnessConfig {
+            command: "sh".to_string(),
+            model_flag: "--model".to_string(),
+            extra_args: vec!["--dangerously-skip-permissions".to_string()],
+            env: BTreeMap::from([("CLAUDE_CONFIG_DIR".to_string(), config_dir)]),
+            models: vec!["sonnet".to_string()],
+            ..Default::default()
+        },
+    );
+    config
+}
+
+fn job(text: &str) -> Changes {
+    Changes {
+        name: None,
+        job: Some(text.to_string()),
+        repos: None,
+    }
+}
+
+fn brief_file(bot: &Bot) -> String {
+    fs::read_to_string(bot.dir.join("brief.md")).unwrap()
+}
+
+fn record(dir: &Path) -> Vec<u8> {
+    fs::read(dir.join("chat.json")).unwrap()
+}
+
+#[test]
+fn a_new_bot_starts_in_its_own_window_and_reads_its_details_from_a_file() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+
+    let chat = fixture.ensure(&bot).unwrap();
+
+    assert_eq!(chat.outcome, ChatOutcome::Started);
+    assert_eq!(chat.not_resumed, None);
+    assert_eq!(
+        fixture.mux.opened_windows.lock().unwrap().as_slice(),
+        [("workmux-bots".to_string(), format!("bot-{}", bot.id))]
+    );
+    let command = fixture.sent().remove(0);
+    let brief_path = bot.dir.join("brief.md").display().to_string();
+    assert!(command.contains(&brief_path), "{command}");
+    assert!(
+        !command.contains("Label") && !command.contains("pwned"),
+        "{command}"
+    );
+    assert!(
+        !command.contains("--dangerously-skip-permissions"),
+        "{command}"
+    );
+    let brief = brief_file(&bot);
+    assert!(
+        brief.contains("\"triage\"") && brief.contains(JOB.trim_end()),
+        "{brief}"
+    );
+    let listed = bot
+        .repos
+        .iter()
+        .all(|repo| brief.contains(repo.to_str().unwrap()));
+    assert!(listed, "{brief}");
+    assert_eq!(fixture.status(&bot).to_string(), "running");
+}
+
+#[test]
+fn an_ended_chat_resumes_the_same_conversation_without_repeating_its_details() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    let first = fixture.ensure(&bot).unwrap();
+    fixture.save_conversation(&first);
+    fixture.end(&first);
+    assert_eq!(fixture.status(&bot), ChatStatus::NotRunning);
+
+    let resumed = fixture.ensure(&bot).unwrap();
+
+    assert_eq!(resumed.outcome, ChatOutcome::Resumed);
+    assert_eq!(resumed.session_id, first.session_id);
+    let command = fixture.sent().remove(1);
+    assert!(command.contains(&format!("--resume {}", first.session_id.unwrap())));
+    assert!(!command.contains("brief.md"), "{command}");
+}
+
+fn assert_starts_over(fixture: &Fixture, bot: &Bot, reason: NotResumed) {
+    let chat = fixture.ensure(bot).unwrap();
+    assert_eq!(chat.outcome, ChatOutcome::Started);
+    assert_eq!(chat.not_resumed, Some(reason));
+    assert!(fixture.sent().pop().unwrap().contains("brief.md"));
+    assert!(!brief_file(bot).contains("replaces"));
+}
+
+#[test]
+fn a_missing_conversation_starts_over_and_says_so() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    fixture.end(&fixture.ensure(&bot).unwrap());
+    assert_starts_over(&fixture, &bot, NotResumed::ConversationMissing);
+}
+
+#[test]
+fn a_changed_harness_starts_over_and_says_so() {
+    let mut fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    fixture.end(&fixture.ensure(&bot).unwrap());
+    fixture.config = config("other", fixture.home());
+    assert_starts_over(&fixture, &bot, NotResumed::HarnessChanged);
+}
+
+#[test]
+fn a_harness_that_cannot_resume_starts_over_and_says_so() {
+    let mut fixture = Fixture::new();
+    fixture.config = config("other", fixture.home());
+    let bot = fixture.bot("triage");
+    fixture.end(&fixture.ensure(&bot).unwrap());
+    assert_starts_over(&fixture, &bot, NotResumed::UnsupportedHarness);
+}
+
+#[test]
+fn an_unreadable_record_starts_over_and_says_so() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    fs::write(bot.dir.join("chat.json"), "{").unwrap();
+    assert_starts_over(&fixture, &bot, NotResumed::RecordUnreadable);
+}
+
+#[test]
+fn replacing_one_chat_leaves_the_others_alone() {
+    let fixture = Fixture::new();
+    let (one, two) = (fixture.bot("one"), fixture.bot("two"));
+    let main = fixture.main_chat(false);
+    let first = fixture.ensure(&one).unwrap();
+    let second = fixture.ensure(&two).unwrap();
+    let ids = [&main, &first, &second].map(|chat| chat.session_id.clone().unwrap());
+    assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+    assert_eq!(
+        fixture.mux.chat_pane().unwrap().unwrap().pane_id,
+        main.pane_id
+    );
+    let (main_record, two_record) = (record(fixture.home()), record(&two.dir));
+
+    let replaced = fixture.start_new(&one).unwrap();
+
+    assert_eq!(*fixture.mux.killed_panes.lock().unwrap(), [first.pane_id]);
+    assert_eq!(record(fixture.home()), main_record);
+    assert_eq!(record(&two.dir), two_record);
+    let one_record = record(&one.dir);
+
+    fixture.main_chat(true);
+
+    assert_eq!(
+        fixture.mux.killed_panes.lock().unwrap().last(),
+        Some(&main.pane_id)
+    );
+    assert_eq!(record(&one.dir), one_record);
+    assert_eq!(record(&two.dir), two_record);
+    let running = |bot: &Bot| {
+        running(&fixture.mux, &fixture.state, &bot.id)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(running(&one).pane_id, replaced.pane_id);
+    assert_eq!(running(&two).pane_id, second.pane_id);
+}
+
+#[test]
+fn only_bot_windows_in_the_bots_session_are_chats() {
+    let bot = Some("bot-0123456789ab");
+    assert!(is_chat_window(Some("workmux-bots"), bot));
+    assert!(!is_chat_window(Some("main"), bot));
+    let others = [
+        "orchestrator",
+        "bot-x",
+        "bot-0123456789AB",
+        "bot-0123456789abc",
+        "chat",
+    ];
+    assert!(
+        others
+            .iter()
+            .all(|window| !is_chat_window(Some("workmux-bots"), Some(window)))
+    );
+}
+
+#[test]
+fn an_edited_job_is_marked_until_the_next_start_uses_it() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    let first = fixture.ensure(&bot).unwrap();
+    fixture.save_conversation(&first);
+    let same = fixture.edit(&bot, job(&format!("{JOB}\n")));
+    assert_eq!(fixture.status(&same).to_string(), "running");
+
+    let edited = fixture.edit(&bot, job("Close stale issues"));
+    assert_eq!(
+        fixture.status(&edited).to_string(),
+        "running with the old job"
+    );
+    let found = fixture.ensure(&bot).unwrap();
+    assert_eq!(found.outcome, ChatOutcome::Found);
+    assert_eq!(fixture.sent().len(), 1);
+    assert_eq!(
+        fixture.status(&edited).to_string(),
+        "running with the old job"
+    );
+
+    fixture.end(&first);
+    let resumed = fixture.ensure(&bot).unwrap();
+    assert_eq!(resumed.outcome, ChatOutcome::Resumed);
+    assert!(fixture.sent().pop().unwrap().contains("brief.md"));
+    let brief = brief_file(&bot);
+    assert!(
+        brief.contains("replaces") && brief.contains("Close stale issues"),
+        "{brief}"
+    );
+    assert_eq!(fixture.status(&edited).to_string(), "running");
+}
+
+#[test]
+fn a_new_session_id_keeps_what_the_bot_was_told() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    let chat = fixture.ensure(&bot).unwrap();
+    fixture
+        .mux
+        .set_pane_bot_chat(&chat.pane_id, &bot.id, Some("after-clear"))
+        .unwrap();
+
+    fixture.ensure(&bot).unwrap();
+
+    let saved = String::from_utf8(record(&bot.dir)).unwrap();
+    assert!(saved.contains("after-clear"), "{saved}");
+    assert_eq!(fixture.status(&bot).to_string(), "running");
+}
+
+#[test]
+fn a_backend_other_than_tmux_is_refused_by_name() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    let kitty = create_backend(BackendType::Kitty);
+
+    let error = ensure(kitty.as_ref(), &fixture.config, &fixture.store, &bot.id).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "A bot chat needs tmux, but this is kitty"
+    );
+    let status = statuses(kitty.as_ref(), std::slice::from_ref(&bot)).remove(&bot.id);
+    assert_eq!(status, Some(ChatStatus::Unknown));
+}
+
+#[test]
+fn a_bot_removed_before_its_chat_starts_gets_no_chat() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    fixture.store.remove(&bot.id).unwrap();
+
+    assert!(fixture.ensure(&bot).is_err());
+    assert!(fixture.start_new(&bot).is_err());
+    assert!(fixture.mux.opened_windows.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_job_too_long_to_send_is_refused_before_anything_opens() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    fs::write(&bot.job_file, "x".repeat(MAX_BRIEF_KIB * 1024)).unwrap();
+
+    let error = fixture.ensure(&bot).unwrap_err();
+
+    assert!(error.to_string().contains("job.md"), "{error}");
+    assert!(fixture.mux.opened_windows.lock().unwrap().is_empty());
+}

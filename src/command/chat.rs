@@ -9,19 +9,27 @@ use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
+use crate::bot_store::Bot;
+use crate::command::bot_chat::Brief;
 use crate::command::orchestrator::{build_command, is_command_on_path, resolve_selection};
 use crate::config::{Config, OrchestratorHarnessConfig};
-use crate::multiplexer::agent::{AgentProfile, PROFILES, resolve_profile_with_type};
+use crate::multiplexer::agent::{AgentProfile, PROFILES, resolve_profile_with_type, shell_quote};
 use crate::multiplexer::conversation::{ClaudeForker, ConversationForker};
 use crate::multiplexer::{
     AgentStatus, ChatPane, CreateSessionParams, CreateWindowInSessionParams, Multiplexer,
     create_backend, detect_backend,
 };
 use crate::state::{AgentState, PaneKey, StateStore};
+use crate::util::write_atomic;
 
 pub const CHAT_SESSION: &str = "workmux-chat";
 pub const CHAT_WINDOW: &str = "chat";
+pub const BOT_SESSION: &str = "workmux-bots";
+const BOT_WINDOW_PREFIX: &str = "bot-";
+// lint-allow(hardcoded-limit): length of the ids that BotStore generates
+const BOT_ID_LENGTH: usize = 12;
 const CHAT_STATE_FILE: &str = "chat.json";
+const BRIEF_FILE: &str = "brief.md";
 // lint-allow(hardcoded-limit): how long a first message waits for the harness to come up
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
 // lint-allow(hardcoded-limit): how often the starting pane is looked at
@@ -40,6 +48,7 @@ pub enum NotResumed {
     ConversationMissing,
     UnsupportedHarness,
     HarnessChanged,
+    RecordUnreadable,
 }
 
 impl NotResumed {
@@ -48,6 +57,7 @@ impl NotResumed {
             Self::ConversationMissing => "Previous chat not found; started a new chat",
             Self::UnsupportedHarness => "Harness cannot resume by id; started a new chat",
             Self::HarnessChanged => "Chat harness changed; started a new chat",
+            Self::RecordUnreadable => "Chat record could not be read; started a new chat",
         }
     }
 }
@@ -68,26 +78,136 @@ struct ChatRecord {
     harness: Option<String>,
 }
 
+#[derive(Default, Serialize, Deserialize)]
+struct SavedChat {
+    #[serde(flatten)]
+    record: ChatRecord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    brief: Option<Brief>,
+}
+
+enum Saved {
+    Missing,
+    Unreadable,
+    Read(SavedChat),
+}
+
+pub(super) enum Target<'a> {
+    Main,
+    Bot(&'a Bot),
+}
+
+impl Target<'_> {
+    fn session(&self) -> &'static str {
+        match self {
+            Self::Main => CHAT_SESSION,
+            Self::Bot(_) => BOT_SESSION,
+        }
+    }
+
+    fn window(&self) -> String {
+        match self {
+            Self::Main => CHAT_WINDOW.to_string(),
+            Self::Bot(bot) => format!("{BOT_WINDOW_PREFIX}{}", bot.id),
+        }
+    }
+
+    fn record_dir<'a>(&'a self, store: &'a StateStore) -> &'a Path {
+        match self {
+            Self::Main => store.base_path(),
+            Self::Bot(bot) => &bot.dir,
+        }
+    }
+
+    fn pane(&self, mux: &dyn Multiplexer) -> Result<Option<ChatPane>> {
+        match self {
+            Self::Main => mux.chat_pane(),
+            Self::Bot(bot) => Ok(mux.bot_chat_panes()?.remove(&bot.id)),
+        }
+    }
+
+    fn mark_pane(
+        &self,
+        mux: &dyn Multiplexer,
+        pane_id: &str,
+        session_id: Option<&str>,
+    ) -> Result<()> {
+        match self {
+            Self::Main => mux.set_pane_chat(pane_id, session_id),
+            Self::Bot(bot) => mux.set_pane_bot_chat(pane_id, &bot.id, session_id),
+        }
+    }
+
+    fn brief(&self) -> Option<Brief> {
+        match self {
+            Self::Main => None,
+            Self::Bot(bot) => Some(Brief::of(bot)),
+        }
+    }
+
+    fn unreadable_record(&self) -> Option<NotResumed> {
+        match self {
+            Self::Main => None,
+            Self::Bot(_) => Some(NotResumed::RecordUnreadable),
+        }
+    }
+}
+
 enum ResumePlan {
     Fresh(Option<NotResumed>),
     Resume(String),
 }
 
 pub fn is_chat_window(session: Option<&str>, window: Option<&str>) -> bool {
-    session == Some(CHAT_SESSION) && window == Some(CHAT_WINDOW)
+    match (session, window) {
+        (Some(CHAT_SESSION), Some(window)) => window == CHAT_WINDOW,
+        (Some(BOT_SESSION), Some(window)) => window
+            .strip_prefix(BOT_WINDOW_PREFIX)
+            .is_some_and(is_bot_id),
+        _ => false,
+    }
+}
+
+fn is_bot_id(text: &str) -> bool {
+    let is_lower_hex = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    text.len() == BOT_ID_LENGTH && text.bytes().all(is_lower_hex)
 }
 
 struct Launch {
     command: String,
     session_id: Option<String>,
     harness: String,
+    profile: &'static dyn AgentProfile,
+    brief: Option<Brief>,
+}
+
+impl Launch {
+    fn with_brief(self, dir: &Path, brief: Option<Brief>, message: Option<String>) -> Result<Self> {
+        let command = match message {
+            Some(message) => {
+                let path = dir.join(BRIEF_FILE);
+                write_atomic(&path, message.as_bytes())?;
+                let file = path
+                    .to_str()
+                    .context("Bot folder path contains non-UTF8 characters")?;
+                let argument = self.profile.prompt_argument(&shell_quote(file));
+                format!("{} {argument}", self.command)
+            }
+            None => self.command,
+        };
+        Ok(Self {
+            command,
+            brief,
+            ..self
+        })
+    }
 }
 
 pub fn run(new: bool) -> Result<()> {
     let config = Config::load(None)?;
     let mux = create_backend(detect_backend());
     let chat = if new {
-        if is_working(mux.as_ref())? && !confirm_replace(&config)? {
+        if is_working(mux.as_ref())? && !confirm_replace("The chat", &config)? {
             println!("Kept the running chat.");
             return Ok(());
         }
@@ -95,30 +215,38 @@ pub fn run(new: bool) -> Result<()> {
     } else {
         ensure(mux.as_ref(), &config)?
     };
-    if let Some(reason) = chat.not_resumed {
-        eprintln!("Warning: {}", reason.message());
-    }
-    let verb = match chat.outcome {
-        ChatOutcome::Started => "Started the chat",
-        ChatOutcome::Found => "The chat is already running",
-        ChatOutcome::Resumed => "Resumed the chat",
-    };
-    println!(
-        "{verb} in tmux session {CHAT_SESSION} (pane {}, session id {})",
-        chat.pane_id,
-        chat.session_id.as_deref().unwrap_or("not known yet")
-    );
+    report(&chat, "", CHAT_SESSION);
     Ok(())
 }
 
+pub(super) fn report(chat: &Chat, with: &str, session: &str) {
+    if let Some(reason) = chat.not_resumed {
+        eprintln!("Warning: {}", reason.message());
+    }
+    println!("{}", summary(chat, with, session));
+}
+
+fn summary(chat: &Chat, with: &str, session: &str) -> String {
+    let verb = match chat.outcome {
+        ChatOutcome::Started => format!("Started the chat{with}"),
+        ChatOutcome::Found => format!("The chat{with} is already running"),
+        ChatOutcome::Resumed => format!("Resumed the chat{with}"),
+    };
+    format!(
+        "{verb} in tmux session {session} (pane {}, session id {})",
+        chat.pane_id,
+        chat.session_id.as_deref().unwrap_or("not known yet")
+    )
+}
+
 pub fn ensure(mux: &dyn Multiplexer, config: &Config) -> Result<Chat> {
-    check_tmux(mux)?;
+    check_tmux(mux, "workmux chat")?;
     let home = home::home_dir().context("Could not determine home directory")?;
     ensure_in(mux, config, &StateStore::new()?, &home)
 }
 
 pub fn start_new(mux: &dyn Multiplexer, config: &Config) -> Result<Chat> {
-    check_tmux(mux)?;
+    check_tmux(mux, "workmux chat")?;
     let home = home::home_dir().context("Could not determine home directory")?;
     start_new_in(mux, config, &StateStore::new()?, &home)
 }
@@ -129,13 +257,27 @@ pub struct Running {
     pub state: Option<AgentState>,
 }
 
+impl Running {
+    pub(super) fn is_working(&self) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|state| state.status == Some(AgentStatus::Working))
+    }
+}
+
 pub fn running(mux: &dyn Multiplexer, store: &StateStore) -> Result<Option<Running>> {
     if mux.name() != "tmux" || !mux.is_running()? {
         return Ok(None);
     }
-    let Some(pane) = mux.chat_pane()? else {
-        return Ok(None);
-    };
+    let pane = mux.chat_pane()?;
+    pane.map(|pane| running_in(mux, store, pane)).transpose()
+}
+
+pub(super) fn running_in(
+    mux: &dyn Multiplexer,
+    store: &StateStore,
+    pane: ChatPane,
+) -> Result<Running> {
     let boot_id = mux.server_boot_id()?;
     let state = store
         .get_agent(&pane_key(mux, &pane.pane_id))?
@@ -144,11 +286,11 @@ pub fn running(mux: &dyn Multiplexer, store: &StateStore) -> Result<Option<Runni
         .as_ref()
         .and_then(|state| state.agent_session_id.clone())
         .or(pane.session_id);
-    Ok(Some(Running {
+    Ok(Running {
         pane_id: pane.pane_id,
         session_id,
         state,
-    }))
+    })
 }
 
 pub fn wait_until_harness_drawn(
@@ -196,24 +338,24 @@ pub fn is_working(mux: &dyn Multiplexer) -> Result<bool> {
     is_working_in(mux, &StateStore::new()?)
 }
 
-fn check_tmux(mux: &dyn Multiplexer) -> Result<()> {
+pub(super) fn check_tmux(mux: &dyn Multiplexer, subject: &str) -> Result<()> {
     if mux.name() != "tmux" {
-        bail!("workmux chat needs tmux, but this is {}", mux.name());
+        bail!("{subject} needs tmux, but this is {}", mux.name());
     }
     if !is_command_on_path("tmux") {
-        bail!("workmux chat needs tmux, which is not installed (not found on PATH)");
+        bail!("{subject} needs tmux, which is not installed (not found on PATH)");
     }
     Ok(())
 }
 
-fn confirm_replace(config: &Config) -> Result<bool> {
+pub(super) fn confirm_replace(subject: &str, config: &Config) -> Result<bool> {
     if !io::stdin().is_terminal() {
-        bail!("The chat is working on a reply; re-run interactively to confirm replacing it.");
+        bail!("{subject} is working on a reply; re-run interactively to confirm replacing it.");
     }
     let harness = config.chat.harness();
     let label = harness_display_name(harness);
     eprint!(
-        "The chat is working on a reply. Stop it and start a new chat? (The old chat stays in {label}'s own history.) [y/N] "
+        "{subject} is working on a reply. Stop it and start a new chat? (The old chat stays in {label}'s own history.) [y/N] "
     );
     io::stderr().flush().ok();
     let mut answer = String::new();
@@ -238,12 +380,7 @@ fn is_working_in(mux: &dyn Multiplexer, store: &StateStore) -> Result<bool> {
     let Some(pane) = mux.chat_pane()? else {
         return Ok(false);
     };
-    let key = pane_key(mux, &pane.pane_id);
-    let boot_id = mux.server_boot_id()?;
-    Ok(store
-        .get_agent(&key)?
-        .filter(|state| state.boot_id == boot_id)
-        .is_some_and(|state| state.status == Some(AgentStatus::Working)))
+    Ok(running_in(mux, store, pane)?.is_working())
 }
 
 fn ensure_in(
@@ -253,11 +390,22 @@ fn ensure_in(
     home: &Path,
 ) -> Result<Chat> {
     let _lock = lock_start(store.base_path())?;
+    ensure_locked(mux, config, store, home, &Target::Main)
+}
+
+pub(super) fn ensure_locked(
+    mux: &dyn Multiplexer,
+    config: &Config,
+    store: &StateStore,
+    home: &Path,
+    target: &Target,
+) -> Result<Chat> {
+    let record_dir = target.record_dir(store);
     if mux.is_running()?
-        && let Some(pane) = mux.chat_pane()?
+        && let Some(pane) = target.pane(mux)?
     {
-        let session_id = current_session_id(mux, store, &pane)?;
-        sync_record_session_id(store.base_path(), session_id.as_deref())?;
+        let session_id = running_in(mux, store, pane.clone())?.session_id;
+        sync_record_session_id(record_dir, session_id.as_deref())?;
         return Ok(Chat {
             session_id,
             pane_id: pane.pane_id,
@@ -265,32 +413,49 @@ fn ensure_in(
             not_resumed: None,
         });
     }
-    let record = load_record(store.base_path())?;
-    let plan = plan_resume(config, home, record.as_ref())?;
+    let (told, plan) = match read_saved(record_dir)? {
+        Saved::Missing => (None, ResumePlan::Fresh(None)),
+        Saved::Unreadable => (None, ResumePlan::Fresh(target.unreadable_record())),
+        Saved::Read(saved) => (saved.brief, plan_resume(config, home, &saved.record)?),
+    };
+    let brief = target.brief();
     match plan {
         ResumePlan::Resume(session_id) => {
-            let launch = prepare_launch(config, home, Some(&session_id))?;
-            launch_and_save(
-                mux,
-                store.base_path(),
-                home,
-                launch,
-                ChatOutcome::Resumed,
-                None,
-            )
+            let message = brief
+                .as_ref()
+                .filter(|now| told.as_ref() != Some(*now))
+                .map(|now| now.message(true))
+                .transpose()?;
+            let launch = prepare_launch(config, home, Some(&session_id))?
+                .with_brief(record_dir, brief, message)?;
+            launch_and_save(mux, store, home, target, launch, ChatOutcome::Resumed, None)
         }
         ResumePlan::Fresh(not_resumed) => {
-            let launch = prepare_launch(config, home, None)?;
+            let launch = prepare_new(config, home, record_dir, brief)?;
             launch_and_save(
                 mux,
-                store.base_path(),
+                store,
                 home,
+                target,
                 launch,
                 ChatOutcome::Started,
                 not_resumed,
             )
         }
     }
+}
+
+fn prepare_new(
+    config: &Config,
+    home: &Path,
+    record_dir: &Path,
+    brief: Option<Brief>,
+) -> Result<Launch> {
+    let message = brief
+        .as_ref()
+        .map(|brief| brief.message(false))
+        .transpose()?;
+    prepare_launch(config, home, None)?.with_brief(record_dir, brief, message)
 }
 
 fn start_new_in(
@@ -300,27 +465,27 @@ fn start_new_in(
     home: &Path,
 ) -> Result<Chat> {
     let _lock = lock_start(store.base_path())?;
-    let launch = prepare_launch(config, home, None)?;
+    start_new_locked(mux, config, store, home, &Target::Main)
+}
+
+pub(super) fn start_new_locked(
+    mux: &dyn Multiplexer,
+    config: &Config,
+    store: &StateStore,
+    home: &Path,
+    target: &Target,
+) -> Result<Chat> {
+    let launch = prepare_new(config, home, target.record_dir(store), target.brief())?;
     if mux.is_running()?
-        && let Some(pane) = mux.chat_pane()?
+        && let Some(pane) = target.pane(mux)?
     {
         mux.kill_pane(&pane.pane_id)
             .context("Failed to stop the running chat")?;
     }
-    launch_and_save(
-        mux,
-        store.base_path(),
-        home,
-        launch,
-        ChatOutcome::Started,
-        None,
-    )
+    launch_and_save(mux, store, home, target, launch, ChatOutcome::Started, None)
 }
 
-fn plan_resume(config: &Config, home: &Path, record: Option<&ChatRecord>) -> Result<ResumePlan> {
-    let Some(record) = record else {
-        return Ok(ResumePlan::Fresh(None));
-    };
+fn plan_resume(config: &Config, home: &Path, record: &ChatRecord) -> Result<ResumePlan> {
     let (selection, harness) = resolve_selection(
         &config.orchestrator,
         Some(config.chat.harness()),
@@ -360,12 +525,15 @@ fn claude_forker(harness: &OrchestratorHarnessConfig, home: &Path) -> ClaudeFork
 }
 
 fn lock_start(state_dir: &Path) -> Result<Flock<fs::File>> {
-    let path = state_dir.join("chat.lock");
+    lock_file(&state_dir.join("chat.lock"))
+}
+
+pub(super) fn lock_file(path: &Path) -> Result<Flock<fs::File>> {
     let file = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&path)
+        .open(path)
         .with_context(|| format!("Failed to open {}", path.display()))?;
     Flock::lock(file, FlockArg::LockExclusive)
         .map_err(|(_file, errno)| errno)
@@ -377,24 +545,38 @@ fn record_path(state_dir: &Path) -> PathBuf {
 }
 
 fn load_record(state_dir: &Path) -> Result<Option<ChatRecord>> {
+    Ok(match read_saved(state_dir)? {
+        Saved::Read(saved) => Some(saved.record),
+        Saved::Missing | Saved::Unreadable => None,
+    })
+}
+
+pub(super) fn saved_brief(record_dir: &Path) -> Result<Option<Brief>> {
+    Ok(match read_saved(record_dir)? {
+        Saved::Read(saved) => saved.brief,
+        Saved::Missing | Saved::Unreadable => None,
+    })
+}
+
+fn read_saved(state_dir: &Path) -> Result<Saved> {
     let path = record_path(state_dir);
     let content = match fs::read_to_string(&path) {
         Ok(content) => content,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Saved::Missing),
         Err(error) => {
             return Err(error).with_context(|| format!("Failed to read {}", path.display()));
         }
     };
     match serde_json::from_str(&content) {
-        Ok(record) => Ok(Some(record)),
+        Ok(saved) => Ok(Saved::Read(saved)),
         Err(error) => {
             tracing::warn!(path = %path.display(), %error, "ignoring unreadable chat state file");
-            Ok(None)
+            Ok(Saved::Unreadable)
         }
     }
 }
 
-fn save_record(state_dir: &Path, record: &ChatRecord) -> Result<()> {
+fn save_record(state_dir: &Path, record: &impl Serialize) -> Result<()> {
     let path = record_path(state_dir);
     let json = serde_json::to_string_pretty(record).context("Failed to serialize chat state")?;
     let mut temp = NamedTempFile::new_in(state_dir)
@@ -416,7 +598,8 @@ fn sync_record_session_id(state_dir: &Path, session_id: Option<&str>) -> Result<
         return Ok(());
     }
     record.session_id = Some(session_id.to_string());
-    save_record(state_dir, &record)
+    let brief = saved_brief(state_dir)?;
+    save_record(state_dir, &SavedChat { record, brief })
 }
 
 fn pane_key(mux: &dyn Multiplexer, pane_id: &str) -> PaneKey {
@@ -427,31 +610,18 @@ fn pane_key(mux: &dyn Multiplexer, pane_id: &str) -> PaneKey {
     }
 }
 
-fn current_session_id(
-    mux: &dyn Multiplexer,
-    store: &StateStore,
-    pane: &ChatPane,
-) -> Result<Option<String>> {
-    let key = pane_key(mux, &pane.pane_id);
-    let boot_id = mux.server_boot_id()?;
-    Ok(store
-        .get_agent(&key)?
-        .filter(|state| state.boot_id == boot_id)
-        .and_then(|state| state.agent_session_id)
-        .or_else(|| pane.session_id.clone()))
-}
-
 fn launch_and_save(
     mux: &dyn Multiplexer,
-    state_dir: &Path,
+    store: &StateStore,
     home: &Path,
+    target: &Target,
     launch: Launch,
     outcome: ChatOutcome,
     not_resumed: Option<NotResumed>,
 ) -> Result<Chat> {
-    let pane_id = open_window(mux, home)?;
-    let sent = mux
-        .set_pane_chat(&pane_id, launch.session_id.as_deref())
+    let pane_id = open_window(mux, home, target)?;
+    let sent = target
+        .mark_pane(mux, &pane_id, launch.session_id.as_deref())
         .context("Failed to mark the chat pane")
         .and_then(|()| {
             mux.send_keys(&pane_id, &launch.command)
@@ -464,10 +634,13 @@ fn launch_and_save(
         return Err(error);
     }
     save_record(
-        state_dir,
-        &ChatRecord {
-            session_id: launch.session_id.clone(),
-            harness: Some(launch.harness),
+        target.record_dir(store),
+        &SavedChat {
+            record: ChatRecord {
+                session_id: launch.session_id.clone(),
+                harness: Some(launch.harness),
+            },
+            brief: launch.brief,
         },
     )?;
     Ok(Chat {
@@ -478,19 +651,20 @@ fn launch_and_save(
     })
 }
 
-fn open_window(mux: &dyn Multiplexer, home: &Path) -> Result<String> {
-    if mux.session_exists(CHAT_SESSION)? {
+fn open_window(mux: &dyn Multiplexer, home: &Path, target: &Target) -> Result<String> {
+    let window = target.window();
+    if mux.session_exists(target.session())? {
         return mux.create_window_in_session(CreateWindowInSessionParams {
-            session_name: CHAT_SESSION,
-            name: Some(CHAT_WINDOW),
+            session_name: target.session(),
+            name: Some(&window),
             cwd: home,
         });
     }
     mux.create_session(CreateSessionParams {
         prefix: "",
-        name: CHAT_SESSION,
+        name: target.session(),
         cwd: home,
-        initial_window_name: Some(CHAT_WINDOW),
+        initial_window_name: Some(&window),
     })
 }
 
@@ -539,6 +713,8 @@ fn prepare_launch(config: &Config, home: &Path, resume_id: Option<&str>) -> Resu
         command: format!("exec env {command}"),
         session_id,
         harness: selection.harness,
+        profile,
+        brief: None,
     })
 }
 
