@@ -189,10 +189,17 @@ struct Tick {
 
 /// Looks at every time trigger: which came after `seen`, and how long until the next one does.
 fn tick(bots: &BotStore, seen: u64, now: u64, offset_of: &dyn Fn(u64) -> i64) -> Tick {
-    let listing = bots
-        .list()
-        .inspect_err(|error| tracing::warn!("the clock can't read the bots: {error:#}"))
-        .unwrap_or_default();
+    let listing = match bots.list() {
+        Ok(listing) => listing,
+        Err(error) => {
+            tracing::warn!("the clock can't read the bots: {error:#}");
+            // Without this it would wait for a record to change, with triggers still set.
+            return Tick {
+                due: Vec::new(),
+                wait: Some(MAX_SLEEP),
+            };
+        }
+    };
     let schedules = listing.bots.iter().flat_map(|bot| {
         bot.triggers.iter().filter_map(move |trigger| {
             let (at, weekdays) = trigger.time().filter(|_| !trigger.paused)?;

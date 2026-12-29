@@ -2383,8 +2383,8 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
   its first agent run.
 - **Set time:** the background daemon (the sidebar or `workmux daemon on`) publishes one
   event when a time comes; it sleeps until then instead of checking every minute, and reads
-  the clock again at least every 5 minutes, so after a suspend or a clock change a wake can
-  be up to 5 minutes late. Times that passed while the computer or the daemon was off give
+  the clock again at least every 5 minutes, so after a suspend or a clock change the event
+  can be up to 5 minutes late. The bot's updates still see the time within 30 seconds. Times that passed while the computer or the daemon was off give
   one wake, for the latest. A time fires once on its day: one that summer time skips fires
   as much later as the clock jumps, and one that happens twice fires the first time. Times
   before you add or resume the trigger don't fire. With `--min-runs`, a time with fewer
