@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ratatui::style::Style;
 
-use crate::dialog::{self, Dialog};
+use crate::dialog::{self, Answer, Dialog, NotSent};
 use crate::github::{CheckSummary, PrSummary};
 use crate::multiplexer::{AgentPane, AgentStatus, RemoteAgent};
 
@@ -515,17 +515,20 @@ impl App {
             self.hint("Not sent: the agent is gone");
             return;
         };
-        let dialog = dialog::read(self.mux.as_ref(), agent);
+        let dialog_open = || dialog::read(self.mux.as_ref(), agent).is_some();
         let sent = match &pending.kind {
             PendingKind::Dialog(confirmed) => {
-                if dialog.as_ref() != Some(confirmed) {
-                    self.hint("Not sent: the dialog changed or closed");
-                    return;
+                match dialog::answer(self.mux.as_ref(), agent, confirmed, Answer::AllowOnce) {
+                    Err(NotSent::Changed) => {
+                        self.hint("Not sent: the dialog changed or closed");
+                        return;
+                    }
+                    Err(NotSent::Failed(error)) => Err(error),
+                    Ok(()) => Ok(()),
                 }
-                self.mux.send_key(&pending.pane_id, &confirmed.yes_key)
             }
             PendingKind::Text { text, .. } => {
-                if dialog.is_some()
+                if dialog_open()
                     || agent.status != Some(AgentStatus::Waiting)
                     || agent.waiting_reason.is_none()
                 {
@@ -540,7 +543,7 @@ impl App {
                     agent,
                     self.get_pr_for_agent(agent)
                         .filter(|pr| pr.number == *number),
-                    dialog.is_some() || self.dialog_panes.contains(&pending.pane_id),
+                    dialog_open() || self.dialog_panes.contains(&pending.pane_id),
                     text,
                 );
                 if let Err(reason) = still_applies {
