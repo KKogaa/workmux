@@ -280,6 +280,11 @@ impl BotsState {
         self.nodes.iter().find(|node| node.id == id)
     }
 
+    pub fn opened_chat_bot(&self) -> Option<String> {
+        let bot = self.bot_by_id(self.opened.as_deref()?)?;
+        bot.chat.is_some().then(|| bot.id.clone())
+    }
+
     pub fn fold_parent_of(&self, id: &NodeId) -> Option<NodeId> {
         match id {
             NodeId::Agent(bot_id, pane_id) => {

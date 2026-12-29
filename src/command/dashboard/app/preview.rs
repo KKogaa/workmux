@@ -34,7 +34,7 @@ impl App {
         if !self.mux.supports_preview() {
             return;
         }
-        if self.active_tab == DashboardTab::Chat {
+        if self.focused_chat().is_some() {
             self.refresh_chat();
             return;
         }
@@ -96,7 +96,7 @@ impl App {
     }
 
     pub fn scroll_preview_lines(&mut self, delta: isize) {
-        if self.active_tab == DashboardTab::Chat {
+        if self.focused_chat().is_some() {
             self.scroll_chat_lines(delta);
         } else {
             self.preview_scroll = scrolled(

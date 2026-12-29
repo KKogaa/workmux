@@ -34,7 +34,7 @@ pub enum AppEvent {
     ReposDiscovered(Vec<PathBuf>),
     SweepComplete(Result<SweepOutcome, String>),
     RemotePreview(String, Result<String, String>),
-    ChatStarted(Result<super::chat::ChatReady, String>),
+    ChatStarted(super::chat::ChatId, Result<super::chat::ChatReady, String>),
     RemoteDiff(
         String,
         bool,

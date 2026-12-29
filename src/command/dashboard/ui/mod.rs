@@ -51,6 +51,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         ViewMode::Diff(diff_view) => render_diff_view(f, diff_view, app.diff_layout, &app.palette),
     }
 
+    let asks_new_chat = app.focused_chat_tab().is_some_and(|tab| tab.confirm_new);
     let has_modal = app.sweep_progress.is_some()
         || app.show_help
         || app.pending_kill_pane_id.is_some()
@@ -69,7 +70,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         || app.web_panel.is_some()
         || app.foreman_panel.is_some()
         || app.bots.confirm_stop.is_some()
-        || app.chat.confirm_new;
+        || asks_new_chat;
 
     if has_modal {
         dim_buffer(f);
@@ -111,7 +112,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         render_sweep(f, app);
     } else if app.pending_add_worktree.is_some() {
         render_add_worktree(f, app);
-    } else if app.chat.confirm_new {
+    } else if asks_new_chat {
         chat::render_confirm_new_chat(f, app);
     }
 }

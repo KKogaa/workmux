@@ -19,7 +19,7 @@ use crate::multiplexer::{AgentPane, AgentStatus};
 
 use super::super::actions::Action;
 use super::super::app::usage::{TOKTOP_LABEL, UsageSource, UsageState, format_elapsed_since};
-use super::super::app::{App, DashboardTab};
+use super::super::app::{App, ChatId, DashboardTab};
 use super::super::grouping;
 use super::super::layout::{
     AgentFooterHint, FOOTER_HELP_WIDTH, FooterToggleTone, RowLines, TABLE_HEADER_HEIGHT,
@@ -349,7 +349,7 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
         DashboardTab::Graph => render_graph(f, app, outer[1]),
         DashboardTab::Bots => render_bots(f, app, outer[1]),
         DashboardTab::Usage => render_usage_panel(f, app, outer[1]),
-        DashboardTab::Chat => render_chat(f, app, outer[1]),
+        DashboardTab::Chat => render_chat(f, app, &ChatId::Main, outer[1]),
         DashboardTab::Costs => {
             render_costs_table(f, app, table_area);
             if let Some(preview) = preview_area {

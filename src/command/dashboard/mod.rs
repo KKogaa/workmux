@@ -393,8 +393,10 @@ fn handle_terminal_event(
         return;
     }
 
-    if app.chat.confirm_new {
-        if app.chat.confirm_new_chat(key.code) {
+    if let Some(tab) = app.focused_chat_tab_mut()
+        && tab.confirm_new
+    {
+        if tab.confirm_new_chat(key.code) {
             app.start_chat(true);
         }
         return;

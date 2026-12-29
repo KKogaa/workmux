@@ -1,6 +1,6 @@
 use super::app::{
-    App, BotsCommand, CommandPaletteState, DashboardTab, FilterEdit, GraphCommand, PaletteCommand,
-    ViewMode,
+    App, BotsCommand, ChatTab, CommandPaletteState, DashboardTab, FilterEdit, GraphCommand,
+    PaletteCommand, ViewMode,
 };
 use super::diff_ops::DiffOps;
 use super::keymap::Context;
@@ -233,9 +233,9 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
         Action::EnterInputMode => {
-            if app.active_tab == DashboardTab::Chat {
-                app.input_mode = app.chat.pane_id().is_some();
-                app.chat.scroll = None;
+            if app.focused_chat().is_some() {
+                app.input_mode = app.input_target().is_some();
+                app.follow_chat_bottom();
             } else if app.table_state.selected().is_some() && !app.agents.is_empty() {
                 app.input_mode = true;
             }
@@ -477,11 +477,13 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
         Action::NewChat => {
-            app.chat.confirm_new = app.chat.pane_id().is_some();
+            if let Some(tab) = app.focused_chat_tab_mut() {
+                tab.confirm_new = tab.pane_id().is_some();
+            }
             false
         }
         Action::RetryChat => {
-            if app.chat.can_retry() {
+            if app.focused_chat_tab().is_some_and(ChatTab::can_retry) {
                 app.start_chat(false);
             }
             false
@@ -619,6 +621,7 @@ enum ScrollDirection {
 }
 
 fn scroll_active_view(app: &mut App, direction: ScrollDirection) {
+    let is_chat = app.focused_chat().is_some();
     match &mut app.view_mode {
         ViewMode::Diff(diff) => scroll_diff_view(diff, direction),
         ViewMode::Dashboard if app.active_tab == DashboardTab::Usage => {
@@ -627,7 +630,7 @@ fn scroll_active_view(app: &mut App, direction: ScrollDirection) {
         ViewMode::Dashboard if app.active_tab == DashboardTab::Costs => {
             scroll_costs_view(&mut app.costs, direction);
         }
-        ViewMode::Dashboard if app.active_tab == DashboardTab::Chat => match direction {
+        ViewMode::Dashboard if is_chat => match direction {
             ScrollDirection::Up => app.scroll_chat_lines(-1),
             ScrollDirection::Down => app.scroll_chat_lines(1),
             ScrollDirection::PageUp => app.scroll_chat_page(false),

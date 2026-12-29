@@ -16,7 +16,7 @@ pub(super) mod usage;
 mod worktrees;
 
 pub use bots::{BotsCommand, BotsState, HitArea, RowKind, stop_agents_sentence};
-pub use chat::{ChatTab, ChatView};
+pub use chat::{ChatId, ChatTab, ChatView, StartChat};
 pub use graph::{FilterEdit, GraphCommand, GraphState};
 pub use types::*;
 
@@ -161,6 +161,8 @@ pub struct App {
     pub preview: Option<String>,
     preview_pane_id: Option<String>,
     pub chat: ChatTab,
+    pub bot_chats: HashMap<String, ChatTab>,
+    pub start_chat_with: StartChat,
     remote_previews: HashMap<String, String>,
     remote_preview_fetch: Option<(std::time::Instant, bool)>,
     pub input_mode: bool,
@@ -352,6 +354,8 @@ impl App {
             preview: None,
             preview_pane_id: None,
             chat: ChatTab::default(),
+            bot_chats: HashMap::new(),
+            start_chat_with: chat::start_and_wait,
             remote_previews: HashMap::new(),
             remote_preview_fetch: None,
             input_mode: false,
