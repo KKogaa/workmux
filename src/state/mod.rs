@@ -418,10 +418,11 @@ fn record_turn_start_in(
 }
 
 fn turn_after(start: TurnStart, state: &AgentState) -> Option<TurnFrom> {
-    let is_busy = matches!(
-        state.status,
-        Some(AgentStatus::Working | AgentStatus::Waiting)
-    );
+    let is_busy = match state.status {
+        Some(AgentStatus::Working) => true,
+        Some(AgentStatus::Waiting) => state.waiting_reason.is_none(),
+        _ => false,
+    };
     match start {
         TurnStart::Brief => None,
         TurnStart::Update => Some(TurnFrom::Update),
@@ -453,9 +454,9 @@ fn agent_in_pane(
         instance: mux.instance_id(),
         pane_id: pane_id.to_string(),
     };
-    Ok(store.get_agent(&key)?.filter(|state| {
-        is_same_pane(state, live.pane.pid.unwrap_or(0), live.boot_id.as_deref())
-    }))
+    Ok(store
+        .get_agent(&key)?
+        .filter(|state| is_same_pane(state, live.pane.pid.unwrap_or(0), live.boot_id.as_deref())))
 }
 
 fn is_same_pane(state: &AgentState, live_pid: u32, boot_id: Option<&str>) -> bool {
@@ -886,6 +887,14 @@ mod tests {
         mux
     }
 
+    fn chat_state(store: &StateStore, mux: &TestMux) -> AgentState {
+        let key = PaneKey {
+            instance: mux.instance_id(),
+            ..default_pane_key()
+        };
+        store.get_agent(&key).unwrap().unwrap()
+    }
+
     fn turn_after_each(
         store: &StateStore,
         mux: &TestMux,
@@ -935,15 +944,27 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_to_a_turn_that_ended_in_a_question_is_a_persons() {
+        let (store, _dir) = temp_store();
+        let mux = bot_chat(&store, AgentStatus::Waiting);
+        turn_after_each(&store, &mux, &[TurnStart::Update]);
+        let mut state = chat_state(&store, &mux);
+        state.waiting_reason = Some("Shall I start the fix?".into());
+        store.upsert_agent(&state).unwrap();
+
+        assert_eq!(
+            turn_after_each(&store, &mux, &[TurnStart::Person]),
+            [Some(TurnFrom::Person)]
+        );
+    }
+
+    #[test]
     fn only_a_bot_chat_remembers_what_started_its_turn() {
         let (store, _dir) = temp_store();
         let mux = bot_chat(&store, AgentStatus::Done);
         mux.bot_chats.lock().unwrap().clear();
 
-        assert_eq!(
-            turn_after_each(&store, &mux, &[TurnStart::Person]),
-            [None]
-        );
+        assert_eq!(turn_after_each(&store, &mux, &[TurnStart::Person]), [None]);
     }
 
     #[test]

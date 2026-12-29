@@ -711,10 +711,7 @@ fn work_started_for_an_unknown_reason_is_not_from_a_person() {
     let broken_wake = Starts::new();
     broken_wake.turn_from(Some("update"), 0);
     fs::write(
-        broken_wake
-            .store
-            .dir(&broken_wake.bot.id)
-            .join("wake.json"),
+        broken_wake.store.dir(&broken_wake.bot.id).join("wake.json"),
         "{",
     )
     .unwrap();
