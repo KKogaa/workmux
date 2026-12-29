@@ -252,7 +252,7 @@ fn wrong_options_are_refused_before_anything_runs() {
         .into_iter()
         .for_each(|(text, secs)| assert_eq!(add_args(&["--min-gap", text]).min_gap, secs));
     assert_eq!(add_args(&[]).min_gap, 3_600);
-    assert_eq!(add_args(&[]).every.get(), 1);
+    assert_eq!(add_args(&[]).every, None);
 }
 
 #[test]
@@ -381,4 +381,72 @@ fn every_project_and_line_of_an_instruction_is_shown() {
 
     assert!(lines.contains("in /repos/a, /repos/b, 0 of 1"), "{lines}");
     assert!(lines.ends_with("  Asks: First\n  Second\n"), "{lines}");
+}
+
+fn time_args(extra: &[&str]) -> std::result::Result<AddArgs, String> {
+    let base = ["add", "triage", "--on", "time", "--do", "Review them"];
+    match parse(&[&base, extra].concat()) {
+        Ok(TriggerAction::Add(args)) => Ok(args),
+        Ok(other) => panic!("{other:?}"),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[test]
+fn an_invalid_time_or_weekday_is_refused_with_the_reason() {
+    let refused: [(&[&str], &str); 4] = [
+        (&[], "--at <HH:MM>"),
+        (&["--at", "25:00"], "'25:00' is not a time of day"),
+        (
+            &["--at", "09:00", "--weekday", "monday"],
+            "possible values: mon",
+        ),
+        (&["--at", "09:00", "--min-runs", "0"], "--min-runs"),
+    ];
+    refused.into_iter().for_each(|(options, problem)| {
+        let error = time_args(options).unwrap_err();
+        assert!(error.contains(problem), "{error}");
+    });
+}
+
+#[test]
+fn options_of_one_kind_of_event_are_refused_on_another() {
+    let refused: [(&[&str], &str); 3] = [
+        (&["--at", "09:00", "--every", "2"], "takes --min-runs"),
+        (&["--at", "09:00", "--all"], "only with --min-runs"),
+        (&["--at", "09:00", "--project", "."], "only with --min-runs"),
+    ];
+    refused.into_iter().for_each(|(options, problem)| {
+        let error = event(&time_args(options).unwrap()).unwrap_err().to_string();
+        assert!(error.contains(problem), "{error}");
+    });
+    [["--at", "09:00"], ["--weekday", "mon"], ["--min-runs", "2"]]
+        .iter()
+        .for_each(|options| {
+            let error = event(&add_args(options)).unwrap_err().to_string();
+            assert!(error.contains("need --on time"), "{error}");
+        });
+}
+
+#[test]
+fn a_time_trigger_is_listed_with_its_next_time() {
+    let (temp, store, _) = store_with_bot();
+    let ledger = RunLedger::at(temp.path().join("runs"));
+    let options = ["--at", "09:00", "--weekday", "mon,fri", "--min-runs", "3"];
+    let args = time_args(&options).unwrap();
+    let (id, _) = add(&store, Vec::new(), &ledger, &args, SINCE).unwrap();
+    let bot = store.load(&id).unwrap();
+
+    // 1 January 1970 was a Thursday.
+    let view = views_at(&bot, Some(&Wake::default()), Some(true), SINCE, &|_| 0).remove(0);
+
+    assert_eq!(view.next, Some(86_400 + 9 * 3_600));
+    let lines = view.lines(&bot);
+    let what = "at 09:00 on mon, fri, if 3 or more runs ended in its own projects\n  Next: ";
+    assert!(lines.contains(what), "{lines}");
+    let json = serde_json::to_value(&view).unwrap();
+    assert_eq!(json["at"], "09:00");
+    assert_eq!(json["weekdays"], serde_json::json!(["mon", "fri"]));
+    assert_eq!(json["next"], 118_800);
+    assert!(json["every"].is_null());
 }

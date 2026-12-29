@@ -134,6 +134,7 @@ impl Fixture {
             },
             notify: &|_, title, text| self.notes.borrow_mut().push(format!("{title}: {text}")),
             local_day: &|at| format!("day {}", at / 86_400),
+            offset_of: &|_| 0,
             runs: &|| {
                 if self.ledger_unreadable.get() {
                     bail!("no permission");
@@ -846,4 +847,103 @@ fn a_merged_pull_request_wakes_the_bot_once_with_its_number_and_link() {
     let line = "  - app: pull request #42 https://github.com/me/app/pull/42\n";
     assert!(sent[0].contains(line), "{}", sent[0]);
     assert!(!sent[0].contains("feat/42"), "{}", sent[0]);
+}
+
+const DAY: u64 = 86_400;
+// The first 00:30 after the trigger was added.
+const FIRST: u64 = 1_800;
+
+impl Fixture {
+    fn watch_time(&self, min_runs: Option<u32>) {
+        let mut trigger = serde_json::json!(trigger("t1", 1));
+        trigger["on"] = serde_json::json!({"event": "time", "at": "00:30"});
+        if let Some(runs) = min_runs {
+            trigger["on"]["min_runs"] = serde_json::json!(runs);
+        }
+        let path = self.bots.dir(&self.id).join("bot.json");
+        let mut record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        record["triggers"] = serde_json::json!([trigger]);
+        std::fs::write(&path, record.to_string()).unwrap();
+    }
+
+    fn pass_at(&self, now: u64) {
+        self.now.set(now);
+        self.pass_after_restart();
+    }
+}
+
+#[test]
+fn a_set_time_wakes_the_bot_once_when_it_comes() {
+    let fx = Fixture::new();
+    fx.watch_time(None);
+
+    fx.pass_at(FIRST - 1);
+    assert!(fx.sent().is_empty());
+    fx.pass_at(FIRST);
+    fx.pass_at(FIRST + 60);
+
+    let sent = fx.sent();
+    assert_eq!(sent.len(), 1);
+    let block = "- trigger t1: its time came, 1970-01-01 00:30\n  The person who set this trigger";
+    assert!(sent[0].contains(block), "{}", sent[0]);
+}
+
+#[test]
+fn the_times_missed_while_off_give_one_wake() {
+    let fx = Fixture::new();
+    fx.watch_time(None);
+
+    fx.pass_at(FIRST + 4 * DAY);
+    fx.set_status(CHAT, "done", FIRST + 4 * DAY + 1);
+    fx.pass_at(FIRST + 4 * DAY + 60);
+
+    let sent = fx.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0].contains("its time came, 1970-01-05 00:30"),
+        "{}",
+        sent[0]
+    );
+}
+
+#[test]
+fn times_that_come_while_the_bot_is_busy_give_one_message() {
+    let fx = Fixture::new();
+    fx.watch_time(None);
+    fx.set_status(CHAT, "working", 10);
+
+    fx.pass_at(FIRST);
+    fx.pass_at(FIRST + DAY);
+    assert!(fx.sent().is_empty());
+    fx.set_status(CHAT, "done", FIRST + DAY + 1);
+    fx.pass_at(FIRST + DAY + 60);
+    fx.pass_at(FIRST + DAY + 120);
+
+    let sent = fx.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].matches("its time came").count(), 1, "{}", sent[0]);
+    assert!(sent[0].contains("1970-01-02 00:30"), "{}", sent[0]);
+}
+
+#[test]
+fn a_time_with_too_few_ended_runs_is_skipped_and_logged() {
+    let fx = Fixture::new();
+    fx.watch_time(Some(2));
+    fx.end_run("r1");
+
+    fx.pass_at(FIRST);
+    fx.pass_at(FIRST + 60);
+
+    assert!(fx.sent().is_empty());
+    let why =
+        "trigger t1 skipped its time, 1970-01-01 00:30: 1 of 2 runs ended since its last wake";
+    assert_eq!(fx.log(), [(Action::Idle, why.to_string())]);
+
+    // A second run doesn't bring back the time that passed; the next one counts both.
+    fx.end_run("r2");
+    fx.pass_at(FIRST + 120);
+    assert!(fx.sent().is_empty());
+    fx.pass_at(FIRST + DAY);
+    assert_eq!(fx.sent().len(), 1);
 }

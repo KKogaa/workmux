@@ -16,7 +16,7 @@ use crate::util::{expand_tilde, write_atomic_durable};
 
 const VERSION: u32 = 1;
 const ROOT_DIR: &str = "bots";
-const RECORD_FILE: &str = "bot.json";
+pub(crate) const RECORD_FILE: &str = "bot.json";
 const JOB_FILE: &str = "job.md";
 const LOCK_FILE: &str = ".lock";
 const START_LOCK_FILE: &str = "bot-start.lock";

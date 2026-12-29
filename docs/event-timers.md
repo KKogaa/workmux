@@ -25,6 +25,9 @@ Each consumer keeps an automatic fallback when the broker is unavailable, discon
 | --- | --- | --- |
 | `status` | The agent of an open run changes status | `run_id`, `workdir`, `from`, `to` |
 | `ended` | A run in `runs.jsonl` goes from open to ended, whichever command or cleanup ended it | `run_id`, `project`, `ended_at` (Unix seconds) |
+| `clock` | The local time of a bot's time trigger comes (`src/bot_clock.rs`, in the daemon) | `bot_id`, `trigger_id`, `due` (Unix seconds) |
+
+`clock` uses this topic instead of its own because an older broker refuses a subscription that names a topic it doesn't know, which would cost a newer bot loop all its events.
 
 `ended` is published once per run, after the ledger is saved and its lock is released. It is best effort: an event can be missed, so a consumer uses it as a signal to read `runs.jsonl`, which is the record.
 
@@ -34,6 +37,7 @@ These timers stay by design even when the broker is healthy:
 
 | Timer | Location | Interval | Reason |
 | --- | --- | --- | --- |
+| Time triggers | `src/bot_clock.rs` | Until the next due time, at most `5m`; no timer without one | A set time has no event source. The sleep is capped because it doesn't count a suspend or a clock change. Changes to the bot records wake it through a file watcher. |
 | Dashboard preview capture | `src/command/dashboard/mod.rs` | `500ms` normal / `100ms` input mode | tmux pane terminal capture has no push event source. |
 | Dashboard spinner tick | `src/command/dashboard/mod.rs` | `250ms` | UI animation frame advance only (no I/O). |
 | Dashboard safety-net reconcile | `src/command/dashboard/events.rs` | `30s` | Slow reconciliation in case an event or external change was missed. |

@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -9,10 +10,11 @@ use sha2::{Digest, Sha256};
 
 use crate::agent_error::{AgentErrorKind, kind_of};
 use crate::bot_agents::{Lookup, Observed};
+use crate::bot_clock::system_offset;
 use crate::bot_news::{Carried, Fact, Facts, Sending, View, Wake, What};
 use crate::bot_start::{BotOwner, Kind, has_tmux_server};
 use crate::bot_store::{Bot, BotStore};
-use crate::bot_trigger::{Found, Trigger, ended_runs, merged_prs, stopped_agents};
+use crate::bot_trigger::{ClockLook, Found, Trigger, ended_runs, merged_prs, stopped_agents};
 use crate::cmd::Cmd;
 use crate::command::bots::{BotWork, WorkByBot};
 use crate::command::chat::{self, BOT_SESSION, Running};
@@ -65,6 +67,7 @@ struct Deps<'a> {
     send: &'a dyn Fn(&Config, AgentPane, &str) -> Result<()>,
     notify: &'a dyn Fn(&Config, &str, &str),
     local_day: &'a dyn Fn(u64) -> String,
+    offset_of: &'a dyn Fn(u64) -> i64,
     runs: &'a dyn Fn() -> Result<Rc<Vec<RunRecord>>>,
     agents: &'a dyn Fn() -> Result<Option<Observed>>,
     merges: &'a dyn Fn() -> Result<Vec<Merge>>,
@@ -169,6 +172,7 @@ pub fn run(id: &str) -> Result<()> {
             notify_watchdog(config.notifications.ntfy.as_ref(), title, text);
         },
         local_day: &local_day,
+        offset_of: &system_offset,
         runs: &|| runs.read(cache::now()),
         agents: &|| observed(mux.as_ref(), &state),
         merges: &|| merges.load(),
@@ -378,7 +382,10 @@ impl<'a> BotLoop<'a> {
 
     fn take_events(&mut self, bot: &Bot) -> Result<()> {
         let reads_merges = bot.triggers.iter().any(Trigger::reads_merges);
-        let runs = if reads_merges || bot.triggers.iter().any(Trigger::reads_runs) {
+        let counts_runs = |trigger: &Trigger| {
+            trigger.reads_runs() || (trigger.reads_clock() && trigger.min_runs().is_some())
+        };
+        let runs = if reads_merges || bot.triggers.iter().any(counts_runs) {
             (self.deps.runs)()?
         } else {
             Rc::default()
@@ -391,8 +398,28 @@ impl<'a> BotLoop<'a> {
         let now = (self.deps.now)();
         let chat_dir = canonical_ledger_path(self.home);
         let watched = self.watch_agents(bot, now);
-        self.wake.take_events(bot, |trigger, from, watch| {
-            if trigger.reads_runs() {
+        let last_wakes: HashMap<&str, u64> = bot
+            .triggers
+            .iter()
+            .filter_map(|trigger| {
+                let last_wake = self.wake.counted(trigger).last_wake?;
+                Some((trigger.id.as_str(), last_wake))
+            })
+            .collect();
+        let offset_of = self.deps.offset_of;
+        let skipped = self.wake.take_events(bot, |trigger, from, watch| {
+            if trigger.reads_clock() {
+                let look = ClockLook {
+                    trigger,
+                    bot,
+                    chat_dir: &chat_dir,
+                    runs: &runs,
+                    last_wake: last_wakes.get(trigger.id.as_str()).copied(),
+                    now,
+                    offset_of,
+                };
+                look.came(from)
+            } else if trigger.reads_runs() {
                 ended_runs(trigger, bot, &chat_dir, &runs, from, now)
             } else if trigger.reads_agents() {
                 stopped_agents(trigger, bot, &chat_dir, watch.stops(), from, now)
@@ -402,6 +429,13 @@ impl<'a> BotLoop<'a> {
                 Found::nothing(from)
             }
         });
+        if !skipped.is_empty() {
+            // Saved first, so a time is written to the log only once.
+            self.save()?;
+            skipped
+                .into_iter()
+                .try_for_each(|reason| record(&self.log, State::Running, Action::Idle, reason))?;
+        }
         watched
     }
 

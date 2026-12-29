@@ -173,6 +173,13 @@ pub fn run() -> Result<()> {
         None
     };
 
+    if let Some(broker) = &event_broker
+        && let Err(error) = crate::xdg::state_dir()
+            .and_then(|state_dir| crate::bot_clock::spawn(broker.clone(), &state_dir))
+    {
+        tracing::warn!(%error, "time triggers get no clock events");
+    }
+
     let previous_boot_id = event_broker
         .as_ref()
         .and_then(|_| last_recorded_boot_id(store.base_path(), events_cfg.max_log_bytes));

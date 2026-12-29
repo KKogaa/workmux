@@ -2342,6 +2342,7 @@ what happened and what you asked it to do.
 workmux bot trigger add coach --on run-ended --every 20 --all --do "Review these runs"
 workmux bot trigger add coach --on agent-stopped --all --do "Find out what stopped it"
 workmux bot trigger add coach --on pr-merged --all --do "Check what this merge needs next"
+workmux bot trigger add coach --on time --at 09:00 --weekday mon,fri --do "Review the week's runs"
 workmux bot trigger list                                   # Or list one bot; --json for scripts
 workmux bot trigger pause coach <trigger-id>               # Also resume and remove
 workmux bot edit coach --trigger-wakes-per-day 10          # For all its triggers together; 5 by default
@@ -2349,11 +2350,14 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--on EVENT` | `run-ended`: an agent's run ended, as in the run history of `workmux costs`. `agent-stopped`: an agent stopped at a usage limit or exited unexpectedly (tmux only). `pr-merged`: a pull request merged on GitHub | required |
-| `--every N` | Wake after this many | 1 |
+| `--on EVENT` | `run-ended`: an agent's run ended, as in the run history of `workmux costs`. `agent-stopped`: an agent stopped at a usage limit or exited unexpectedly (tmux only). `pr-merged`: a pull request merged on GitHub. `time`: a set local time came | required |
+| `--every N` | Wake after this many; not for `time` | 1 |
+| `--at HH:MM` | The local time, on a 24-hour clock; only for `time` | required for `time` |
+| `--weekday DAY` | Only on these days: `mon` to `sun` (repeatable, or `mon,fri`) | every day |
+| `--min-runs N` | Skip the time unless this many runs ended since the trigger's last wake | no minimum |
 | `--min-gap TIME` | Shortest time between two wakes of this trigger: `0`, `30m`, `1h`, `7d` | `1h` |
 | `--project PATH` | Watch this repository (repeatable) | the bot's own repositories |
-| `--all` | Watch every project, and runs whose repository isn't known | |
+| `--all` | Watch every project, and runs whose repository isn't known. With `time`, `--project` and `--all` need `--min-runs` | |
 | `--do TEXT` | What the bot should do | required |
 
 - **What counts:** what happens after you add the trigger, whoever started the agent. The bot's
@@ -2377,6 +2381,17 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
   covers the projects with an agent run in the last 30 days. A project
   that is added to the bot later counts from then on, and with `--all` a project counts from
   its first agent run.
+- **Set time:** the background daemon (the sidebar or `workmux daemon on`) publishes one
+  event when a time comes; it sleeps until then instead of checking every minute, and reads
+  the clock again at least every 5 minutes, so after a suspend or a clock change the event
+  can be up to 5 minutes late. The bot's updates still see the time within 30 seconds. Times that passed while the computer or the daemon was off give
+  one wake, for the latest. A time fires once on its day: one that summer time skips fires
+  as much later as the clock jumps, and one that happens twice fires the first time. Times
+  before you add or resume the trigger don't fire. With `--min-runs`, a time with fewer
+  ended runs is skipped, not postponed, and the bot's log says so; the runs stay counted
+  for the next time. Runs count from the trigger's last wake, or from when you added it,
+  with the same rules as `run-ended`. `list` shows the next time. No command or script of
+  yours is ever run to decide. The gap and the daily cap apply as to any trigger.
 - **Watching isn't starting:** a trigger on another project doesn't let the bot start work
   there. Only its own repositories do.
 - **Too soon or too often:** what happens inside the gap or over the daily cap is kept and
@@ -2390,6 +2405,8 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
   With `--json`, both have the same facts for each trigger, and `held` is `null` or one of
   `unknown-event`, `trigger-paused`, `bot-paused`, `counts-unreadable`, `updates-off`,
   `not-watched`, `gap`, `daily-cap` and `chat-busy`. Counts that can't be read are `null`.
+  A `time` trigger has `every: null` and also `at`, `weekdays`, `min_runs` and `next` (Unix
+  seconds).
 
 There is no `trigger edit`: remove the trigger and add it again.
 

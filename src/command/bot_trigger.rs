@@ -4,6 +4,7 @@ use anyhow::{Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 
+use crate::bot_clock::{ClockTime, Schedule, Weekday, system_offset};
 use crate::bot_news::{Counted, Wake};
 use crate::bot_store::{Bot, BotStore, new_id, unique_main_worktree_roots};
 use crate::bot_trigger::{On, Projects, Start, Trigger, check_instruction};
@@ -58,9 +59,18 @@ pub struct AddArgs {
     /// What to count
     #[arg(long, value_enum)]
     on: Event,
-    /// Wake the bot after this many
-    #[arg(long, value_name = "N", default_value = "1")]
-    every: NonZeroU32,
+    /// Wake the bot after this many [default: 1]
+    #[arg(long, value_name = "N")]
+    every: Option<NonZeroU32>,
+    /// With --on time: the local time, such as 09:00
+    #[arg(long, value_name = "HH:MM", required_if_eq("on", "time"))]
+    at: Option<ClockTime>,
+    /// With --on time: only on these days, such as mon,fri [default: every day]
+    #[arg(long = "weekday", value_name = "DAY", value_delimiter = ',')]
+    weekdays: Vec<Weekday>,
+    /// With --on time: wake the bot only when this many runs ended since the trigger's last wake
+    #[arg(long, value_name = "N")]
+    min_runs: Option<NonZeroU32>,
     /// Shortest time between two wakes of this trigger, such as 30m, 1h or 7d; 0 for none
     #[arg(long, value_name = "TIME", default_value = "1h", value_parser = parse_duration_secs)]
     min_gap: u64,
@@ -83,6 +93,8 @@ enum Event {
     AgentStopped,
     /// A pull request merged on GitHub
     PrMerged,
+    /// A set local time came
+    Time,
 }
 
 impl TriggerAction {
@@ -152,17 +164,13 @@ fn add(
 ) -> Result<(String, String)> {
     let id = chat_bot(store, foremen, &args.bot)?;
     let instruction = check_instruction(&args.instruction)?;
+    let on = event(args)?;
     let projects = if args.all {
         Projects::All
     } else if args.projects.is_empty() {
         Projects::Bot
     } else {
         Projects::Named(unique_main_worktree_roots(&args.projects)?)
-    };
-    let on = match args.on {
-        Event::RunEnded => On::RunEnded { every: args.every },
-        Event::AgentStopped => On::AgentStopped { every: args.every },
-        Event::PrMerged => On::PrMerged { every: args.every },
     };
     let trigger_id = new_id()?;
     let start = Start::now(ledger, now)?;
@@ -176,6 +184,37 @@ fn add(
     );
     store.add_trigger(&id, trigger)?;
     Ok((id, trigger_id))
+}
+
+fn event(args: &AddArgs) -> Result<On> {
+    let every = args.every.unwrap_or(NonZeroU32::MIN);
+    let counted = match args.on {
+        Event::RunEnded => On::RunEnded { every },
+        Event::AgentStopped => On::AgentStopped { every },
+        Event::PrMerged => On::PrMerged { every },
+        Event::Time => return time(args),
+    };
+    if args.at.is_some() || !args.weekdays.is_empty() || args.min_runs.is_some() {
+        bail!("--at, --weekday and --min-runs need --on time");
+    }
+    Ok(counted)
+}
+
+fn time(args: &AddArgs) -> Result<On> {
+    let Some(at) = args.at else {
+        bail!("--on time needs --at HH:MM");
+    };
+    if args.every.is_some() {
+        bail!("--every counts events; --on time takes --min-runs");
+    }
+    if (args.all || !args.projects.is_empty()) && args.min_runs.is_none() {
+        bail!("--on time takes --project or --all only with --min-runs, to say which runs count");
+    }
+    Ok(On::Time {
+        at,
+        weekdays: args.weekdays.iter().copied().collect(),
+        min_runs: args.min_runs,
+    })
 }
 
 fn list(
@@ -264,6 +303,15 @@ pub struct TriggerView {
     every: Option<u64>,
     projects: Projects,
     instruction: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<ClockTime>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    weekdays: Vec<Weekday>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_runs: Option<NonZeroU32>,
+    /// When a time trigger comes next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<u64>,
     count: Option<u64>,
     last_wake: Option<u64>,
     min_gap_secs: u64,
@@ -284,6 +332,31 @@ pub fn views_or_warn(bot: &Bot, updates: Option<bool>, now: u64) -> Vec<TriggerV
 }
 
 fn views(bot: &Bot, wake: Option<&Wake>, updates: Option<bool>, now: u64) -> Vec<TriggerView> {
+    views_at(bot, wake, updates, now, &system_offset)
+}
+
+fn next_time(
+    trigger: &Trigger,
+    served: Option<i64>,
+    now: u64,
+    offset_of: &dyn Fn(u64) -> i64,
+) -> Option<u64> {
+    let (at, weekdays) = trigger.time().filter(|_| !trigger.paused)?;
+    let schedule = Schedule {
+        at,
+        weekdays,
+        offset_of,
+    };
+    schedule.next(served, now).map(|found| found.at)
+}
+
+fn views_at(
+    bot: &Bot,
+    wake: Option<&Wake>,
+    updates: Option<bool>,
+    now: u64,
+    offset_of: &dyn Fn(u64) -> i64,
+) -> Vec<TriggerView> {
     let wakes_today = wake.map(|wake| wake.wakes_on(&local_day(now)));
     bot.triggers
         .iter()
@@ -291,10 +364,18 @@ fn views(bot: &Bot, wake: Option<&Wake>, updates: Option<bool>, now: u64) -> Vec
             let counted = wake.map(|wake| wake.counted(trigger));
             let held = held(bot, trigger, counted.as_ref(), wakes_today, updates, now);
             let last_wake = counted.as_ref().and_then(|counted| counted.last_wake);
+            let served = counted.as_ref().and_then(|counted| counted.served_day);
+            let time = trigger.time();
             TriggerView {
                 id: trigger.id.clone(),
                 event: trigger.on.name().to_string(),
-                every: trigger.threshold(),
+                every: trigger.threshold().filter(|_| time.is_none()),
+                at: time.map(|(at, _)| at),
+                weekdays: time
+                    .map(|(_, days)| days.iter().copied().collect())
+                    .unwrap_or_default(),
+                min_runs: trigger.min_runs(),
+                next: next_time(trigger, served, now, offset_of),
                 projects: trigger.projects.clone(),
                 instruction: trigger.instruction.clone(),
                 count: counted.map(|counted| counted.runs.unwrap_or(0)),
@@ -377,16 +458,40 @@ impl TriggerView {
             .held
             .map(|held| format!("  Held: {}\n", self.reason(held, bot)))
             .unwrap_or_default();
+        let what = match self.at {
+            Some(at) => self.time_words(at, &projects),
+            None => format!(
+                "{} in {projects}, {} of {}",
+                self.event,
+                or_unknown(self.count),
+                or_unknown(self.every),
+            ),
+        };
+        let next = self
+            .next
+            .map(|next| format!("  Next: {}\n", local_time(next)))
+            .unwrap_or_default();
         format!(
-            "- {}: {} in {projects}, {} of {}\n  Last wake: {}, gap: {}\n{held}  Asks: {}\n",
+            "- {}: {what}\n{next}  Last wake: {}, gap: {}\n{held}  Asks: {}\n",
             self.id,
-            self.event,
-            or_unknown(self.count),
-            or_unknown(self.every),
             self.last_wake.map_or_else(|| never.to_string(), local_time),
             format_duration_compact(self.min_gap_secs),
             self.instruction.replace('\n', "\n  "),
         )
+    }
+
+    fn time_words(&self, at: ClockTime, projects: &str) -> String {
+        let days: Vec<&str> = self.weekdays.iter().map(|day| day.name()).collect();
+        let days = if days.is_empty() {
+            "every day".to_string()
+        } else {
+            format!("on {}", days.join(", "))
+        };
+        let wanted = self
+            .min_runs
+            .map(|runs| format!(", if {runs} or more runs ended in {projects}"))
+            .unwrap_or_default();
+        format!("at {at} {days}{wanted}")
     }
 
     fn reason(&self, held: Held, bot: &Bot) -> String {
