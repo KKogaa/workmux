@@ -211,6 +211,79 @@ fn work_status_follows_pane_and_loop_rules() {
 }
 
 #[test]
+fn work_status_treats_just_started_and_restored_flights_as_alive() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("alpha");
+    let mut record = sample_record(&repo, "loop-a", State::Running);
+    let started_at = "2026-06-01T12:00:00Z";
+    let base_now = OffsetDateTime::parse(started_at, &Rfc3339)
+        .unwrap()
+        .unix_timestamp();
+    record.in_flight = vec![
+        InFlight {
+            started_at: started_at.to_string(),
+            ..flight("o/r#1", "win-shell-fresh", "%1")
+        },
+        InFlight {
+            started_at: "2026-01-01T00:00:00Z".to_string(),
+            restored_at: Some(started_at.to_string()),
+            ..flight("o/r#2", "win-restored-shell", "%2")
+        },
+        InFlight {
+            started_at: started_at.to_string(),
+            ..flight("o/r#3", "win-repointed", "%3-old")
+        },
+        InFlight {
+            started_at: started_at.to_string(),
+            ..flight("o/r#4", "win-untagged-other", "%4-old")
+        },
+        InFlight {
+            started_at: started_at.to_string(),
+            ..flight("o/r#5", "win-foreign-other", "%5-old")
+        },
+    ];
+    write_foreman(temp.path(), &record);
+
+    let mut panes = HashMap::new();
+    panes.insert("%1".into(), live_pane("win-shell-fresh", "bash"));
+    panes.insert("%2".into(), live_pane("win-restored-shell", "bash"));
+    panes.insert("%3-new".into(), live_pane("win-repointed", "claude"));
+    panes.insert("%4-new".into(), live_pane("win-untagged-other", "claude"));
+    panes.insert("%5-new".into(), live_pane("win-foreign-other", "claude"));
+    let loop_of = |pane: &str| match pane {
+        "%3-new" => Some("loop-a".to_string()),
+        "%5-new" => Some("loop-other".to_string()),
+        _ => None,
+    };
+
+    let within_grace = foremen(
+        temp.path(),
+        &Windows::fake(Some(panes.clone()), loop_of).at(base_now + 5),
+    )
+    .unwrap();
+    let statuses: Vec<WorkStatus> = within_grace.bots[0].work.iter().map(|w| w.status).collect();
+    assert_eq!(
+        statuses,
+        vec![
+            WorkStatus::Alive,
+            WorkStatus::Alive,
+            WorkStatus::Alive,
+            WorkStatus::Unknown,
+            WorkStatus::Gone,
+        ]
+    );
+
+    let past_grace = foremen(
+        temp.path(),
+        &Windows::fake(Some(panes), loop_of).at(base_now + 60),
+    )
+    .unwrap();
+    assert_eq!(past_grace.bots[0].work[0].status, WorkStatus::Gone);
+    assert_eq!(past_grace.bots[0].work[1].status, WorkStatus::Gone);
+    assert_eq!(past_grace.bots[0].work[2].status, WorkStatus::Alive);
+}
+
+#[test]
 fn listing_a_stopped_foreman_leaves_its_folder_untouched() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("alpha");
@@ -329,6 +402,7 @@ fn any_bot_json_adds_kind_and_preserves_chat_fields() {
             dir: PathBuf::from("/repo/app"),
             state: Some(AgentStatus::Waiting),
             through_orchestrator: false,
+            issue: None,
         }]),
     }))
     .unwrap();
@@ -342,7 +416,8 @@ fn any_bot_json_adds_kind_and_preserves_chat_fields() {
         "work".to_string(),
         json!([{
             "id": "a1", "kind": "orchestrator", "window": "wm-orch", "pane_id": "%2",
-            "dir": "/repo/app", "state": "waiting", "through_orchestrator": false
+            "dir": "/repo/app", "state": "waiting", "through_orchestrator": false,
+            "issue": null
         }]),
     );
     assert_eq!(wrapped, Value::Object(expected));

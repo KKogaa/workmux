@@ -80,6 +80,7 @@ pub trait Host {
     fn idle(&self, secs: u64) -> Result<Vec<Idle>>;
     fn prune_after(&self) -> Option<u64>;
     fn relink(&self, pane_id: &str, orchestrator_id: &str) -> Result<()>;
+    fn claim(&self, loop_id: &str, item: &str) -> Result<crate::issue_owner::Claim>;
     fn dispatch(
         &self,
         cycle: u64,
@@ -170,6 +171,13 @@ impl Host for MuxHost {
 
     fn relink(&self, pane_id: &str, orchestrator_id: &str) -> Result<()> {
         create_backend(detect_backend()).set_window_orchestrator_id(pane_id, orchestrator_id)
+    }
+
+    fn claim(&self, loop_id: &str, item: &str) -> Result<crate::issue_owner::Claim> {
+        let state_dir = crate::xdg::state_dir()?;
+        let store = crate::bot_store::BotStore::new(&state_dir);
+        let mux = create_backend(detect_backend());
+        crate::issue_owner::claim_for_foreman(mux.as_ref(), &store, loop_id, item)
     }
 
     fn prune_after(&self) -> Option<u64> {
@@ -888,16 +896,24 @@ impl Cycle<'_> {
             return Ok(());
         }
         match self.held_by_cap(record) {
-            Ok(None) => self.dispatch(store, record, item, prompt, reason, spec),
+            Ok(None) => {}
             Ok(Some((action, why))) => {
                 let logged = format!("{why}{reason}");
-                log(store, record, action, Some(item), &logged)
+                return log(store, record, action, Some(item), &logged);
             }
             Err(error) => {
                 let logged = format!("could not check the cap: {error:#}");
-                log(store, record, Action::Idle, Some(item), &logged)
+                return log(store, record, Action::Idle, Some(item), &logged);
             }
         }
+        let _claim = match self.host.claim(&record.loop_id, &item) {
+            Ok(claim) => claim,
+            Err(error) => {
+                let logged = format!("refused: {error:#} ({reason})");
+                return log(store, record, Action::Idle, Some(item), &logged);
+            }
+        };
+        self.dispatch(store, record, item, prompt, reason, spec)
     }
 
     pub(super) fn held_by_cap(&self, record: &Record) -> Result<Option<(Action, String)>> {

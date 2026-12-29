@@ -104,6 +104,7 @@ impl Brief {
              To start work, run one plain command: \
              `workmux add <branch> --repo <path> -p \"<task>\"` for one task, or \
              `workmux orchestrator --dir <path> -p \"<goal>\"` for several. \
+             Add `--issue owner/repo#number` when the work is for an issue. \
              Don't combine it with other commands. You can have {limit} running at once.{approval} \
              Ask before you delete anything or work in another repository. \
              You can't change your own settings: ask them to. \

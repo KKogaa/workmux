@@ -14,6 +14,7 @@ use crate::command::bots::{
 use crate::command::chat::{self, BOT_SESSION, ChatOutcome};
 use crate::command::foreman;
 use crate::config::Config;
+use crate::issue_ref::IssueRef;
 use crate::multiplexer::{AgentStatus, Multiplexer, create_backend, detect_backend};
 use crate::state::StateStore;
 use crate::ui::confirm::{ConfirmDefault, confirm};
@@ -506,13 +507,17 @@ fn bot_work_list(work: Option<&[BotWork]>) -> String {
     work.iter()
         .map(|entry| {
             let state = entry.state.map_or("state unknown", AgentStatus::name);
+            let issue = entry
+                .issue
+                .as_ref()
+                .map_or_else(|| "no issue".to_string(), IssueRef::to_string);
             let through = if entry.through_orchestrator {
                 ", through its orchestrator"
             } else {
                 ""
             };
             format!(
-                "{} ({}, {state}{through})",
+                "{} ({}, {state}, {issue}{through})",
                 entry.window,
                 entry.kind.as_str()
             )
@@ -678,7 +683,7 @@ mod tests {
         Some(move || Ok(yes))
     }
 
-    fn empty_windows() -> Windows {
+    fn empty_windows() -> Windows<'static> {
         Windows::fake(Some(HashMap::new()), |_| None)
     }
 
@@ -838,19 +843,20 @@ mod tests {
         let (temp, store, bot) = store_with_bot();
         let agents = StateStore::with_path(temp.path().join("agent-state")).unwrap();
         let mux = TestMux::default();
-        let mark = |pane_id: &str, bot_id: &str, link, work_id: &str| {
+        let mark = |pane_id: &str, bot_id: &str, link, work_id: &str, issue: Option<&str>| {
             let owner = BotOwner {
                 bot_id: bot_id.to_string(),
                 link,
                 work_id: work_id.to_string(),
+                issue: issue.map(|raw| raw.parse().unwrap()),
             };
             mux.set_window_bot_owner(pane_id, &owner).unwrap();
         };
-        mark("%1", &bot.id, Link::Direct, "a1");
-        mark("%2", &bot.id, Link::Direct, "a1");
-        mark("%3", &bot.id, Link::Direct, "a2");
-        mark("%4", &bot.id, Link::Orchestrator, "a3");
-        mark("%5", "0123456789ab", Link::Direct, "a4");
+        mark("%1", &bot.id, Link::Direct, "a1", Some("acme/app#12"));
+        mark("%2", &bot.id, Link::Direct, "a1", Some("acme/app#12"));
+        mark("%3", &bot.id, Link::Direct, "a2", None);
+        mark("%4", &bot.id, Link::Orchestrator, "a3", Some("acme/app#12"));
+        mark("%5", "0123456789ab", Link::Direct, "a4", None);
         mux.set_window_orchestrator_id("%3", "orch-1").unwrap();
         let working: AgentState = serde_json::from_value(serde_json::json!({
             "pane_key": {"backend": "tmux", "instance": mux.instance_id(), "pane_id": "%2"},
@@ -865,8 +871,8 @@ mod tests {
             describe_any(&selected)
         };
         assert!(shown(&mux).contains(
-            "Working on: window-%2 (worker, working), window-%3 (orchestrator, state unknown), \
-             window-%4 (worker, state unknown, through its orchestrator)\n"
+            "Working on: window-%2 (worker, working, acme/app#12), window-%3 (orchestrator, state unknown, no issue), \
+             window-%4 (worker, state unknown, acme/app#12, through its orchestrator)\n"
         ));
 
         mux.fail_bot_query.store(true, Ordering::SeqCst);

@@ -295,6 +295,17 @@ mod tests {
         let loaded: AgentState = serde_json::from_str(&json).unwrap();
         assert!(loaded.bot.is_some());
         assert_eq!(loaded.bot, state.bot);
+        assert!(
+            loaded
+                .bot
+                .as_ref()
+                .is_some_and(|owner| owner.issue.is_none())
+        );
+
+        let mut legacy_json = serde_json::to_value(&state).unwrap();
+        legacy_json["bot"].as_object_mut().unwrap().remove("issue");
+        let from_legacy: AgentState = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(from_legacy.bot, state.bot);
     }
 
     #[test]

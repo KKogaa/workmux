@@ -26,6 +26,8 @@ mod github;
 mod github_identity;
 mod gitlab;
 mod input_guard;
+mod issue_owner;
+mod issue_ref;
 mod jj;
 mod llm;
 mod logger;
