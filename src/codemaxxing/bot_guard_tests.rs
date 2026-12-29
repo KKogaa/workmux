@@ -72,6 +72,7 @@ impl Asked {
                     name: "Reviews".to_string(),
                     job: "Review".to_string(),
                     repos: vec![PathBuf::from("/app")],
+                    repos_added: Default::default(),
                     limit: crate::bot_store::DEFAULT_LIMIT,
                     ask_first: self.ask_first,
                     paused: false,

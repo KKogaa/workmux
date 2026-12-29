@@ -149,6 +149,7 @@ impl App {
                     repo_key,
                     repo_root,
                     branches,
+                    merged: false,
                 })
                 .collect();
             for (repo_key, outcome) in list_branch_summaries_batch(requests) {

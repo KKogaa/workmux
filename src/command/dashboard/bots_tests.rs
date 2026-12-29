@@ -70,6 +70,7 @@ fn sample_chat(id: &str, name: &str, chat: ChatStatus) -> ChatBot {
             name: name.to_string(),
             job: "Keep releases moving\nSecond line".to_string(),
             repos: vec![PathBuf::from("/repos/harbor")],
+            repos_added: Default::default(),
             limit: NonZeroUsize::new(2).unwrap(),
             ask_first: false,
             paused: false,

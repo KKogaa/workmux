@@ -11,6 +11,7 @@ use crate::bot_news::WAKE_LIMIT;
 use crate::bot_start::{BotOwner, Link};
 use crate::bot_store::StartRules;
 use crate::bot_trigger::tests::{SINCE, run, trigger};
+use crate::merged_prs::tests::{merge, merge_trigger};
 use crate::multiplexer::{AgentStatus, LivePaneInfo};
 use crate::state::AgentState;
 use crate::state::sent::TurnFence;
@@ -39,6 +40,7 @@ struct Fixture {
     notes: RefCell<Vec<String>>,
     ended: RefCell<Vec<RunRecord>>,
     ledger_unreadable: Cell<bool>,
+    merges: RefCell<Vec<Merge>>,
     panes: RefCell<HashMap<String, LivePaneInfo>>,
 }
 
@@ -68,6 +70,7 @@ impl Fixture {
             notes: RefCell::default(),
             ended: RefCell::default(),
             ledger_unreadable: Cell::new(false),
+            merges: RefCell::default(),
             panes: RefCell::default(),
         };
         fixture.show(EMPTY_BOX);
@@ -147,6 +150,7 @@ impl Fixture {
                     tags: HashMap::new(),
                 }))
             },
+            merges: &|| Ok(self.merges.borrow().clone()),
         };
         let home = self.root.path();
         let mut bot_loop =
@@ -175,6 +179,14 @@ impl Fixture {
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         record["triggers"] = serde_json::json!([trigger]);
         record["trigger_wakes_per_day"] = serde_json::json!(u64::from(WAKE_LIMIT) * 2);
+        std::fs::write(&path, record.to_string()).unwrap();
+    }
+
+    fn watch_merges(&self) {
+        let path = self.bots.dir(&self.id).join("bot.json");
+        let mut record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        record["triggers"] = serde_json::json!([merge_trigger("t1", serde_json::json!("all"))]);
         std::fs::write(&path, record.to_string()).unwrap();
     }
 
@@ -815,4 +827,23 @@ fn a_paused_stop_trigger_forgets_the_agents_it_watched() {
     let saved = std::fs::read_to_string(fx.bots.dir(&fx.id).join("wake.json")).unwrap();
     let wake: serde_json::Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(wake["watch"]["agents"], serde_json::json!({}));
+}
+
+#[test]
+fn a_merged_pull_request_wakes_the_bot_once_with_its_number_and_link() {
+    let fx = Fixture::new();
+    fx.watch_merges();
+    fx.merges.borrow_mut().push(merge(42, SINCE + 5));
+    fx.now.set(SINCE + 10);
+
+    fx.pass_after_restart();
+    fx.pass_after_restart();
+
+    let sent = fx.sent();
+    assert_eq!(sent.len(), 1);
+    let count = "trigger t1: 1 pull request merged since its last wake";
+    assert!(sent[0].contains(count), "{}", sent[0]);
+    let line = "  - app: pull request #42 https://github.com/me/app/pull/42\n";
+    assert!(sent[0].contains(line), "{}", sent[0]);
+    assert!(!sent[0].contains("feat/42"), "{}", sent[0]);
 }

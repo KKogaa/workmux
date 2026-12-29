@@ -218,6 +218,7 @@ pub fn sample_chat_loaded(id: &str, name: &str) -> LoadedBot {
                 name: name.to_string(),
                 job: "Keep releases moving".to_string(),
                 repos: vec![PathBuf::from("/repos/harbor")],
+                repos_added: Default::default(),
                 limit: NonZeroUsize::new(2).unwrap(),
                 ask_first: false,
                 paused: false,
@@ -836,6 +837,7 @@ fn github_status_event_updates_bot_pr_metadata() {
         crate::github::BranchQueryOutcome {
             requested: std::collections::HashSet::new(),
             answered: std::collections::HashMap::new(),
+            merged: None,
         },
     ));
     assert!(!app.bots.prs.contains_key("%1"));

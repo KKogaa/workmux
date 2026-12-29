@@ -205,6 +205,7 @@ impl EndedPrs {
                     repo_key: repo_root.clone(),
                     repo_root,
                     branches,
+                    merged: false,
                 })
                 .collect();
             let shared = Arc::clone(&self.state);
@@ -1543,6 +1544,7 @@ mod tests {
         let outcome = github::BranchQueryOutcome {
             requested: HashSet::from(["feat/keep".to_string(), "feat/missing".to_string()]),
             answered: HashMap::new(),
+            merged: None,
         };
         record_outcome(&mut state, &repo, outcome, t0);
         assert_eq!(

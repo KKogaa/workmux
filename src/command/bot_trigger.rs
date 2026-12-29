@@ -81,6 +81,8 @@ enum Event {
     RunEnded,
     /// An agent stopped at a usage limit or exited unexpectedly
     AgentStopped,
+    /// A pull request merged on GitHub
+    PrMerged,
 }
 
 impl TriggerAction {
@@ -160,6 +162,7 @@ fn add(
     let on = match args.on {
         Event::RunEnded => On::RunEnded { every: args.every },
         Event::AgentStopped => On::AgentStopped { every: args.every },
+        Event::PrMerged => On::PrMerged { every: args.every },
     };
     let trigger_id = new_id()?;
     let start = Start::now(ledger, now)?;

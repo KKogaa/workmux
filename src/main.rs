@@ -35,6 +35,7 @@ mod jj;
 mod llm;
 mod logger;
 mod markdown;
+mod merged_prs;
 mod multiplexer;
 mod naming;
 mod nerdfont;

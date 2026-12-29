@@ -106,11 +106,21 @@ pub struct BranchQueryRequest {
     pub repo_key: PathBuf,
     pub repo_root: PathBuf,
     pub branches: Vec<String>,
+    pub merged: bool,
 }
 
 pub struct BranchQueryOutcome {
     pub requested: HashSet<String>,
     pub answered: HashMap<String, BranchSummary>,
+    pub merged: Option<Vec<MergedPr>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedPr {
+    pub number: u64,
+    pub url: String,
+    pub branch: String,
+    pub merged_at: u64,
 }
 
 pub fn merge_branch_outcome(
@@ -722,6 +732,23 @@ const REPOSITORY_NOT_FOUND_RETRY: Duration = Duration::from_secs(60 * 60);
 #[error("repository not found on GitHub")]
 struct RepositoryNotFound;
 
+// lint-allow(hardcoded-limit): soon enough after someone adds a remote, without a lookup on every fetch
+const NO_GITHUB_REMOTE_RETRY: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug, thiserror::Error)]
+#[error("no git remote on GitHub")]
+struct NoGithubRemote;
+
+fn lookup_retry(error: &anyhow::Error) -> Option<Duration> {
+    if error.is::<RepositoryNotFound>() {
+        Some(REPOSITORY_NOT_FOUND_RETRY)
+    } else if error.is::<NoGithubRemote>() {
+        Some(NO_GITHUB_REMOTE_RETRY)
+    } else {
+        None
+    }
+}
+
 enum CachedRepoLookup {
     Found(ResolvedRepoContext),
     NotFound { retry_at: Instant },
@@ -765,17 +792,24 @@ fn resolve_repo_context(
         Ok(context) => Some(CachedRepoLookup::Found(context.clone())),
         Err(error) => {
             warn!(repo = %cache_key.display(), %error, "github:repository lookup failed");
-            error
-                .is::<RepositoryNotFound>()
-                .then(|| CachedRepoLookup::NotFound {
-                    retry_at: now + REPOSITORY_NOT_FOUND_RETRY,
-                })
+            lookup_retry(error).map(|delay| CachedRepoLookup::NotFound {
+                retry_at: now + delay,
+            })
         }
     };
     if let Some(cached) = cached {
         lock_ignoring_poison(cache).insert(cache_key, cached);
     }
     result
+}
+
+fn has_no_github_remote(stderr: &str) -> bool {
+    [
+        "no git remotes found",
+        "none of the git remotes configured for this repository point to a known GitHub host",
+    ]
+    .iter()
+    .any(|message| stderr.contains(message))
 }
 
 fn lookup_repo_context(repo_root: &Path) -> Result<ResolvedRepoContext> {
@@ -792,6 +826,9 @@ fn lookup_repo_context(repo_root: &Path) -> Result<ResolvedRepoContext> {
         }
         if stderr.contains("Could not resolve to a Repository") {
             return Err(RepositoryNotFound.into());
+        }
+        if has_no_github_remote(&stderr) {
+            return Err(NoGithubRemote.into());
         }
         return Err(anyhow!("gh repo view failed: {stderr}"));
     }
@@ -853,10 +890,13 @@ static RATE_LIMIT_BACKOFF: Mutex<RateLimitBackoff> = Mutex::new(RateLimitBackoff
 
 const MAX_BATCH_BRANCHES: usize = 32;
 const MAX_BATCH_BODY_BYTES: usize = 64 * 1024;
+// lint-allow(hardcoded-limit): enough for the merges of a long outage without a second page
+const MERGED_PAGE: usize = 50;
 
 struct LocalQuery {
     repo_key: PathBuf,
     branches: BTreeSet<String>,
+    merged: bool,
 }
 
 struct RemoteQuery {
@@ -867,7 +907,16 @@ struct RemoteQuery {
     locals: Vec<LocalQuery>,
 }
 
-type RemoteQueryOutcome = HashMap<String, BranchSummary>;
+impl RemoteQuery {
+    fn merged(&self) -> bool {
+        self.locals.iter().any(|local| local.merged)
+    }
+}
+
+struct RemoteQueryOutcome {
+    branches: HashMap<String, BranchSummary>,
+    merged: Option<Vec<MergedPr>>,
+}
 
 #[derive(Debug, Deserialize)]
 struct BatchGraphqlResponse {
@@ -953,6 +1002,7 @@ fn fetch_branch_summaries(
         remote.locals.push(LocalQuery {
             repo_key: request.repo_key,
             branches: requested.clone(),
+            merged: request.merged,
         });
         remote.branches.extend(requested);
     }
@@ -982,16 +1032,19 @@ fn fetch_branch_summaries(
                 };
                 for local in remote.locals {
                     let answered: HashMap<String, BranchSummary> = remote_outcome
+                        .branches
                         .iter()
                         .filter(|(branch, _)| local.branches.contains(*branch))
                         .map(|(branch, summary)| (branch.clone(), summary.clone()))
                         .collect();
-                    if !answered.is_empty() {
+                    let merged = remote_outcome.merged.clone().filter(|_| local.merged);
+                    if !answered.is_empty() || merged.is_some() {
                         outcomes.insert(
                             local.repo_key,
                             BranchQueryOutcome {
                                 requested: local.branches.into_iter().collect(),
                                 answered,
+                                merged,
                             },
                         );
                     }
@@ -1011,7 +1064,7 @@ fn pack_remote_queries(remotes: Vec<RemoteQuery>) -> Vec<Vec<RemoteQuery>> {
     let mut branch_count = 0usize;
 
     for remote in remotes {
-        let remote_branches = remote.branches.len();
+        let remote_branches = remote.branches.len() + usize::from(remote.merged());
         chunk.push(remote);
         let candidate_bytes = build_batch_body(&chunk)
             .map(|body| body.len())
@@ -1069,6 +1122,11 @@ fn build_batch_body(remotes: &[RemoteQuery]) -> Result<Vec<u8>> {
         nodes {{ __typename ... on CheckRun {{ name status conclusion startedAt }} ... on StatusContext {{ context state createdAt }} }}
       }} }} }} }}
     }}"#
+            ));
+        }
+        if remote.merged() {
+            branches.push(format!(
+                "    merged_r{repo_index}: pullRequests(first: {MERGED_PAGE}, states: [MERGED], orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ nodes {{ number url headRefName mergedAt }} }}"
             ));
         }
         repositories.push(format!(
@@ -1225,7 +1283,37 @@ fn parse_remote_query(
         }
     }
 
-    Some(answered)
+    Some(RemoteQueryOutcome {
+        branches: answered,
+        merged: parse_merged_prs(repo.get(&format!("merged_r{repo_index}"))),
+    })
+}
+
+#[derive(Deserialize)]
+struct GraphqlMergedConnection {
+    nodes: Vec<Option<GraphqlMergedNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphqlMergedNode {
+    number: u64,
+    url: String,
+    head_ref_name: String,
+    merged_at: String,
+}
+
+fn parse_merged_prs(value: Option<&serde_json::Value>) -> Option<Vec<MergedPr>> {
+    let connection = GraphqlMergedConnection::deserialize(value?).ok()?;
+    let merged = connection.nodes.into_iter().flatten().filter_map(|node| {
+        Some(MergedPr {
+            merged_at: parse_github_timestamp(&node.merged_at)?,
+            number: node.number,
+            url: node.url,
+            branch: node.head_ref_name,
+        })
+    });
+    Some(merged.collect())
 }
 
 fn parse_branch_summary_values(
@@ -1737,9 +1825,9 @@ mod tests {
         }];
 
         let outcome = parse_remote_query(&data, &errors, 0, &remote).unwrap();
-        assert_eq!(outcome["feature"].pr.as_ref().unwrap().number, 42);
+        assert_eq!(outcome.branches["feature"].pr.as_ref().unwrap().number, 42);
         assert!(
-            outcome["feature"]
+            outcome.branches["feature"]
                 .pr
                 .as_ref()
                 .unwrap()
@@ -1930,6 +2018,7 @@ mod tests {
             repo_key: PathBuf::from(format!("/{name}/.git")),
             repo_root: PathBuf::from(format!("/{name}")),
             branches: vec!["main".to_string()],
+            merged: false,
         }
     }
 
@@ -2076,6 +2165,16 @@ mod tests {
     }
 
     #[test]
+    fn a_project_without_a_github_remote_is_looked_up_again_after_five_minutes() {
+        assert!(has_no_github_remote("no git remotes found\n"));
+        assert!(!has_no_github_remote("error connecting to api.github.com"));
+        let minutes = |error| lookup_retry(&error).map(|delay| delay.as_secs() / 60);
+        assert_eq!(minutes(NoGithubRemote.into()), Some(5));
+        assert_eq!(minutes(RepositoryNotFound.into()), Some(60));
+        assert_eq!(minutes(anyhow!("error connecting")), None);
+    }
+
+    #[test]
     fn failed_lookup_is_retried_and_success_is_kept() {
         let cache = RepoContextCache::default();
         let now = Instant::now();
@@ -2163,11 +2262,9 @@ mod tests {
 
         assert_eq!(calls, 4);
         assert_eq!(outcomes.len(), 3);
-        assert!(
-            outcomes
-                .into_iter()
-                .all(|outcome| { outcome.is_some_and(|outcome| outcome.contains_key("main")) })
-        );
+        assert!(outcomes.into_iter().all(|outcome| {
+            outcome.is_some_and(|outcome| outcome.branches.contains_key("main"))
+        }));
     }
 
     #[test]
@@ -2197,7 +2294,7 @@ mod tests {
 
         assert!(outcomes[0].is_none());
         assert_eq!(
-            outcomes[1].as_ref().unwrap().get("feature"),
+            outcomes[1].as_ref().unwrap().branches.get("feature"),
             Some(&BranchSummary {
                 pr: None,
                 checks: None,
@@ -2276,14 +2373,15 @@ mod tests {
             let outcomes =
                 execute_remote_chunk(&remotes, &mut |_, _| Ok(response.take().unwrap())).unwrap();
 
-            let first = outcomes[0].as_ref().unwrap();
+            let first = &outcomes[0].as_ref().unwrap().branches;
             assert!(!first.contains_key("failed"), "{failed_alias}: {first:?}");
             let healthy = BranchSummary {
                 pr: None,
                 checks: None,
             };
             assert_eq!(first.get("healthy"), Some(&healthy));
-            assert_eq!(outcomes[1].as_ref().unwrap().get("healthy"), Some(&healthy));
+            let second = &outcomes[1].as_ref().unwrap().branches;
+            assert_eq!(second.get("healthy"), Some(&healthy));
         }
     }
 
@@ -2305,7 +2403,77 @@ mod tests {
         let outcome =
             parse_remote_query(&response.data.unwrap(), &response.errors, 0, &remote).unwrap();
 
-        assert!(outcome.is_empty());
+        assert!(outcome.branches.is_empty());
+    }
+
+    fn merged_request(name: &str) -> BranchQueryRequest {
+        BranchQueryRequest {
+            branches: Vec::new(),
+            merged: true,
+            ..branch_request(name)
+        }
+    }
+
+    fn fetch_merged(
+        requests: Vec<BranchQueryRequest>,
+        answer: serde_json::Value,
+    ) -> (HashMap<PathBuf, BranchQueryOutcome>, Vec<String>) {
+        let mut queries = Vec::new();
+        let outcomes = fetch_unless_backing_off(
+            &Mutex::new(RateLimitBackoff::new()),
+            Instant::now(),
+            requests,
+            &mut resolve_by_directory,
+            &mut |_, body| {
+                let body: serde_json::Value = serde_json::from_slice(body).unwrap();
+                queries.push(body["query"].as_str().unwrap().to_string());
+                Ok(serde_json::from_value(answer.clone()).unwrap())
+            },
+        );
+        (outcomes, queries)
+    }
+
+    #[test]
+    fn merged_pull_requests_come_with_the_branches_in_one_request() {
+        let node = serde_json::json!({
+            "number": 7,
+            "url": "https://github.com/owner/app/pull/7",
+            "headRefName": "fix/login",
+            "mergedAt": "2026-03-24T14:05:00Z"
+        });
+        let answer = serde_json::json!({"data": {
+            "repo_0": { "merged_r0": { "nodes": [node, null] } },
+            "repo_1": { "pr_r1_b0": { "nodes": [] }, "ref_r1_b0": null }
+        }});
+
+        let (outcomes, queries) =
+            fetch_merged(vec![merged_request("app"), branch_request("web")], answer);
+
+        assert_eq!(queries.len(), 1);
+        assert_eq!(queries[0].matches("states: [MERGED]").count(), 1);
+        let app = &outcomes[Path::new("/app/.git")];
+        assert_eq!(
+            app.merged,
+            Some(vec![MergedPr {
+                number: 7,
+                url: "https://github.com/owner/app/pull/7".to_string(),
+                branch: "fix/login".to_string(),
+                merged_at: 1_774_361_100,
+            }])
+        );
+        assert_eq!(outcomes[Path::new("/web/.git")].merged, None);
+    }
+
+    #[test]
+    fn a_failed_list_of_merged_pull_requests_is_not_an_empty_one() {
+        let answer = serde_json::json!({
+            "data": { "repo_0": { "merged_r0": null } },
+            "errors": [{ "message": "field failed", "path": ["repo_0", "merged_r0"] }]
+        });
+
+        let (outcomes, _) = fetch_merged(vec![merged_request("app")], answer);
+
+        assert!(outcomes.is_empty());
     }
 
     #[test]
