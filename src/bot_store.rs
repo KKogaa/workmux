@@ -1,5 +1,3 @@
-//! Bots: one folder per bot under the state directory, keyed by a generated id.
-
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
@@ -24,9 +22,8 @@ struct Record {
     v: u32,
     name: String,
     repos: Vec<PathBuf>,
-    /// Fields this version doesn't know, kept across edits.
     #[serde(flatten)]
-    extra: serde_json::Map<String, serde_json::Value>,
+    unknown_fields: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -120,7 +117,6 @@ impl BotStore {
         })
     }
 
-    /// Every readable bot by name, plus the folders that could not be read.
     pub fn list(&self) -> Result<Listing> {
         let mut listing = self
             .ids()?
@@ -139,7 +135,6 @@ impl BotStore {
         Ok(listing)
     }
 
-    /// The id of the bot with this id or name.
     pub fn resolve(&self, key: &str) -> Result<String> {
         let ids = self.ids()?;
         if ids.iter().any(|id| id == key) {
@@ -185,30 +180,36 @@ impl BotStore {
 
     pub fn create(&self, name: &str, job: &str, repos: &[String]) -> Result<Bot> {
         check_job(job)?;
-        let repos = resolve_repos(repos)?;
+        let repos = unique_main_worktree_roots(repos)?;
         let _lock = self.lock()?;
         let record = Record {
             v: VERSION,
             name: self.check_name(name, None)?,
             repos,
-            extra: Default::default(),
+            unknown_fields: Default::default(),
         };
         let id = new_id()?;
-        // Built aside and renamed, so a failed create leaves no half bot behind.
+        self.publish_atomically(&id, job, &record)?;
+        self.load(&id)
+    }
+
+    fn publish_atomically(&self, id: &str, job: &str, record: &Record) -> Result<()> {
         let staging = tempfile::Builder::new()
             .prefix(".new-")
             .tempdir_in(&self.root)
             .context("Failed to create a bot folder")?;
         write_atomic_durable(&staging.path().join(JOB_FILE), job.as_bytes())?;
-        write_record(staging.path(), &record)?;
-        fs::rename(staging.path(), self.dir(&id)).context("Failed to save the bot")?;
-        self.load(&id)
+        write_record(staging.path(), record)?;
+        fs::rename(staging.path(), self.dir(id)).context("Failed to save the bot")
     }
 
-    /// Rewrites only what changes; every other file in the folder stays.
     pub fn edit(&self, id: &str, changes: Changes) -> Result<Bot> {
         changes.job.as_deref().map(check_job).transpose()?;
-        let repos = changes.repos.as_deref().map(resolve_repos).transpose()?;
+        let repos = changes
+            .repos
+            .as_deref()
+            .map(unique_main_worktree_roots)
+            .transpose()?;
         let _lock = self.lock()?;
         let mut record = self.record(id)?;
         if let Some(name) = changes.name {
@@ -244,8 +245,7 @@ fn check_job(job: &str) -> Result<()> {
     Ok(())
 }
 
-/// The main worktree of each folder, without repeats.
-fn resolve_repos(folders: &[String]) -> Result<Vec<PathBuf>> {
+fn unique_main_worktree_roots(folders: &[String]) -> Result<Vec<PathBuf>> {
     if folders.is_empty() {
         bail!("A bot needs at least one repository");
     }

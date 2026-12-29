@@ -157,12 +157,11 @@ fn describe(bot: &Bot) -> String {
     )
 }
 
-/// `ask` is `None` when there is no terminal to ask in.
 fn remove(
     store: &BotStore,
     key: &str,
     force: bool,
-    ask: Option<impl FnOnce() -> Result<bool>>,
+    ask_in_terminal: Option<impl FnOnce() -> Result<bool>>,
 ) -> Result<()> {
     let id = store.resolve(key)?;
     let dir = store.dir(&id);
@@ -172,7 +171,7 @@ fn remove(
         dir.display()
     );
     if !force {
-        let Some(ask) = ask else {
+        let Some(ask) = ask_in_terminal else {
             bail!("No terminal to ask in; pass --force to delete the bot");
         };
         if !ask()? {
