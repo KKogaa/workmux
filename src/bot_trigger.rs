@@ -10,6 +10,8 @@ use crate::costs::ledger::RunRecord;
 
 // lint-allow(hardcoded-limit): how late a source may write a record that still counts
 const LATE_RECORD_SECS: u64 = 24 * 60 * 60;
+// lint-allow(hardcoded-limit): moving the position in steps saves an idle trigger from a write on every look
+const POSITION_STEP_SECS: u64 = 60 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trigger {
@@ -101,7 +103,8 @@ impl Position {
     }
 
     fn past<'r>(&self, recorded: impl Iterator<Item = (&'r str, u64)>, now: u64) -> Self {
-        let after = self.after.max(now.saturating_sub(LATE_RECORD_SECS));
+        let oldest = now.saturating_sub(LATE_RECORD_SECS);
+        let after = self.after.max(oldest - oldest % POSITION_STEP_SECS);
         Self {
             after,
             seen: recorded

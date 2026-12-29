@@ -286,7 +286,9 @@ impl<'a> BotLoop<'a> {
         let bot = self.bots.load(self.id)?;
         self.wake.note_paused(bot.paused);
         let works = self.read_works(&bot)?;
-        self.take_events(&bot)?;
+        if let Err(error) = self.take_events(&bot) {
+            self.say_once(format!("Can't count the ended runs: {error:#}"));
+        }
         self.save()?;
         let chat = bot_chat::running(self.mux, self.state, self.id)?;
         if !self.settle(config, chat.as_ref())? {

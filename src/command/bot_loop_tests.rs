@@ -36,6 +36,7 @@ struct Fixture {
     opened: Cell<u32>,
     notes: RefCell<Vec<String>>,
     ended: RefCell<Vec<RunRecord>>,
+    ledger_unreadable: Cell<bool>,
 }
 
 impl Fixture {
@@ -63,6 +64,7 @@ impl Fixture {
             opened: Cell::new(0),
             notes: RefCell::default(),
             ended: RefCell::default(),
+            ledger_unreadable: Cell::new(false),
         };
         fixture.show(EMPTY_BOX);
         fixture.open_chat();
@@ -125,7 +127,12 @@ impl Fixture {
             },
             notify: &|_, title, text| self.notes.borrow_mut().push(format!("{title}: {text}")),
             local_day: &|at| format!("day {}", at / 86_400),
-            runs: &|| Ok(Rc::new(self.ended.borrow().clone())),
+            runs: &|| {
+                if self.ledger_unreadable.get() {
+                    bail!("no permission");
+                }
+                Ok(Rc::new(self.ended.borrow().clone()))
+            },
         };
         let home = self.root.path();
         let mut bot_loop =
@@ -647,6 +654,50 @@ fn a_stopped_bot_with_only_a_trigger_needs_a_restart() {
     assert_eq!(stopped(), 1);
     fx.bots.set_paused(&fx.id, true).unwrap();
     assert_eq!(stopped(), 0);
+}
+
+#[test]
+fn work_news_goes_out_while_the_run_ledger_cannot_be_read() {
+    let fx = Fixture::new();
+    fx.watch(1);
+    fx.end_run("r1");
+    fx.set_status(WORKER, "done", 10);
+    fx.ledger_unreadable.set(true);
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert_eq!(fx.sent().len(), 1);
+    assert!(!fx.sent()[0].contains("trigger"), "{}", fx.sent()[0]);
+
+    fx.ledger_unreadable.set(false);
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert!(fx.sent()[1].contains("1 run ended"));
+}
+
+#[test]
+fn the_run_reader_ends_runs_of_removed_worktrees_every_five_minutes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = RunLedger::at(dir.path().to_path_buf());
+    let [first, second] = ["first", "second"].map(|id| {
+        let worktree_path = dir.path().join(id);
+        std::fs::create_dir(&worktree_path).unwrap();
+        RunRecord {
+            worktree_path,
+            ended_at: None,
+            ..run(id, SINCE)
+        }
+    });
+    let rows = [&first, &second].map(|run| serde_json::to_string(run).unwrap());
+    std::fs::write(ledger.runs_path(), rows.join("\n")).unwrap();
+    let reader = RunsReader::new(ledger);
+    let ended = |now| -> Vec<Option<u64>> {
+        let runs = reader.read(now).unwrap();
+        runs.iter().map(|run| run.ended_at).collect()
+    };
+
+    std::fs::remove_dir(&first.worktree_path).unwrap();
+    assert_eq!(ended(1_000), [Some(1_000), None]);
+    std::fs::remove_dir(&second.worktree_path).unwrap();
+    assert_eq!(ended(1_299), [Some(1_000), None]);
+    assert_eq!(ended(1_300), [Some(1_000), Some(1_300)]);
 }
 
 #[test]

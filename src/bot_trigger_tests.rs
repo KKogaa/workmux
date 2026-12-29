@@ -145,12 +145,25 @@ fn a_run_is_found_once_even_when_its_row_is_written_late() {
     assert_eq!(ids(&first), ["a"]);
 
     runs.push(run("late", now - DAY + 100));
-    runs.push(run("too-late", now - DAY - 1));
+    runs.push(run("too-late", now - DAY - POSITION_STEP_SECS));
     let second = look(&trigger, &bot, &runs, &first.next, now + 60);
     assert_eq!(ids(&second), ["late"]);
     let third = look(&trigger, &bot, &runs, &second.next, now + 2 * DAY);
     assert!(third.events.is_empty());
     assert!(third.next.seen.is_empty());
+}
+
+#[test]
+fn an_idle_trigger_keeps_its_position_for_an_hour() {
+    let trigger = trigger("t1", 1);
+    let bot = bot(Vec::new());
+    let hour = 1_000 * POSITION_STEP_SECS;
+    let after = |now| {
+        let start = Position::starting(&trigger);
+        look(&trigger, &bot, &[], &start, now).next
+    };
+    assert_eq!(after(hour), after(hour + POSITION_STEP_SECS - 1));
+    assert_ne!(after(hour), after(hour + POSITION_STEP_SECS));
 }
 
 #[test]
