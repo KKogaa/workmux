@@ -11,13 +11,15 @@ use std::sync::mpsc;
 use std::time::Duration;
 use tracing::warn;
 
+use crate::bot_news::UPDATE_OPENING;
+use crate::command::bot_chat::BRIEF_OPENINGS;
 use crate::config::Config;
 use crate::multiplexer::{
     AgentStatus, BackendType, LivePaneInfo, Multiplexer, STATUS_TARGET_BACKEND_ENV,
     STATUS_TARGET_INSTANCE_ENV, STATUS_TARGET_PANE_ENV, create_backend,
     create_backend_for_instance, detect_backend,
 };
-use crate::state::{AgentState, PromptUpdate, RemoteUpdate, StateStore};
+use crate::state::{AgentState, PromptUpdate, RemoteUpdate, StateStore, TurnStart};
 
 #[derive(ValueEnum, Debug, Clone)]
 pub enum SetWindowStatusCommand {
@@ -248,6 +250,9 @@ fn apply_status_update(
         }
         _ => (change, None),
     };
+    if let (SetWindowStatusCommand::Working, Some(start)) = (cmd, prompt.and_then(turn_start)) {
+        crate::state::record_turn_start(mux, pane_id, start);
+    }
     apply_status(
         config,
         mux,
@@ -699,6 +704,23 @@ fn is_injected_turn(text: &str) -> bool {
     !name.is_empty()
         && rest[name_len..].starts_with(['>', ' '])
         && text.ends_with(&format!("</{name}>"))
+}
+
+fn turn_start(prompt: &str) -> Option<TurnStart> {
+    let text = prompt.trim();
+    if text.is_empty() || is_injected_turn(text) {
+        return None;
+    }
+    if text.starts_with(UPDATE_OPENING) {
+        return Some(TurnStart::Update);
+    }
+    if BRIEF_OPENINGS
+        .iter()
+        .any(|opening| text.starts_with(opening))
+    {
+        return Some(TurnStart::Brief);
+    }
+    Some(TurnStart::Person)
 }
 
 /// Decide how a status write changes the stored prompt. Capture follows the
@@ -1164,6 +1186,7 @@ mod tests {
             agent_kind: Some("claude".to_string()),
             agent_session_id: Some(agent_session_id.to_string()),
             prompt: None,
+            turn_from: None,
             remote: None,
             status_token: None,
         }
@@ -1512,6 +1535,30 @@ mod tests {
         assert!(long.ends_with("word…"));
         let exact = "x".repeat(MAX_PROMPT_CHARS);
         assert_eq!(normalize_prompt(&exact), Some(exact));
+    }
+
+    #[test]
+    fn a_prompt_tells_what_started_the_turn() {
+        [
+            ("fix the login", Some(TurnStart::Person)),
+            ("what is a workmux update?", Some(TurnStart::Person)),
+            (
+                "workmux update, sent by workmux and not by a person:\n- fix-login",
+                Some(TurnStart::Update),
+            ),
+            (
+                "You are the bot \"triage\". This is a chat",
+                Some(TurnStart::Brief),
+            ),
+            (
+                "Your details changed. This replaces the name",
+                Some(TurnStart::Brief),
+            ),
+            ("<task-notification>done</task-notification>", None),
+            ("  \n", None),
+        ]
+        .into_iter()
+        .for_each(|(prompt, expected)| assert_eq!(turn_start(prompt), expected, "{prompt}"));
     }
 
     #[test]

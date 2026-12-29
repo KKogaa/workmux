@@ -57,6 +57,13 @@ pub struct OrchestratorStateMeta {
     pub foreman_loop: Option<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnFrom {
+    Person,
+    Update,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AgentState {
     pub pane_key: PaneKey,
@@ -110,6 +117,9 @@ pub struct AgentState {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_from: Option<TurnFrom>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_reason: Option<String>,

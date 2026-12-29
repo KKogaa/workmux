@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use nix::fcntl::Flock;
 use serde::{Deserialize, Serialize};
 
+use crate::bot_news::UPDATE_OPENING;
 use crate::bot_start::has_tmux_server;
 use crate::bot_store::{Bot, BotStore, DEFAULT_LIMIT};
 use crate::command::chat::{self, Chat, Running, Target};
@@ -16,6 +17,9 @@ use crate::multiplexer::{ChatPane, Multiplexer};
 use crate::state::StateStore;
 
 const LOCK_FILE: &str = "bot-chat.lock";
+const DETAILS_CHANGED: &str = "Your details changed";
+const INTRODUCTION: &str = "You are the bot";
+pub(super) const BRIEF_OPENINGS: [&str; 2] = [DETAILS_CHANGED, INTRODUCTION];
 const SUBJECT: &str = "A bot chat";
 // lint-allow(hardcoded-limit): Linux rejects a single command argument over 128 KiB
 const MAX_BRIEF_KIB: usize = 100;
@@ -66,9 +70,11 @@ impl Brief {
 
     pub(super) fn message(&self, replaces_earlier: bool) -> Result<String> {
         let opening = if replaces_earlier {
-            "Your details changed. This replaces the name, repositories, job and limit you were given before.\n\n"
+            format!(
+                "{DETAILS_CHANGED}. This replaces the name, repositories, job and limit you were given before.\n\n"
+            )
         } else {
-            ""
+            String::new()
         };
         let repos: String = self
             .repos
@@ -76,7 +82,7 @@ impl Brief {
             .map(|repo| format!("- {}\n", repo.display()))
             .collect();
         let message = format!(
-            "{opening}You are the bot \"{}\". This is a chat with your owner.\n\n\
+            "{opening}{INTRODUCTION} \"{}\". This is a chat with your owner.\n\n\
              Your repositories:\n{repos}\n\
              Your job:\n{}\n\n\
              {}\n",
@@ -106,7 +112,7 @@ impl Brief {
              `workmux orchestrator --dir <path> -p \"<goal>\"` for several. \
              Add `--issue owner/repo#number` when the work is for an issue. \
              Don't combine it with other commands. You can have {limit} running at once.{approval} \
-             A message that starts with \"workmux update\" comes from workmux, not from them: \
+             A message that starts with \"{UPDATE_OPENING}\" comes from workmux, not from them: \
              look at the work it names and go on with what they already asked for. \
              Ask before you delete anything or work in another repository. \
              You can't change your own settings: ask them to. \

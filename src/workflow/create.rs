@@ -890,6 +890,7 @@ pub(crate) mod tests {
         pub(crate) chat: Mutex<Option<ChatPane>>,
         pub(crate) bot_chats: Mutex<HashMap<String, ChatPane>>,
         pub(crate) bot_owners: Mutex<BTreeMap<String, String>>,
+        pub(crate) bot_asked: Mutex<BTreeMap<String, bool>>,
         pub(crate) bot_pane_commands: Mutex<HashMap<String, String>>,
         pub(crate) bot_pane_marked_at: Mutex<HashMap<String, i64>>,
         pub(crate) foreman_loops: Mutex<HashMap<String, String>>,
@@ -1172,6 +1173,10 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .insert(pane_id.to_string(), owner.encode());
+            self.bot_asked
+                .lock()
+                .unwrap()
+                .insert(pane_id.to_string(), owner.from_person);
             Ok(())
         }
 
@@ -1181,6 +1186,7 @@ pub(crate) mod tests {
             }
             let orchestrators = self.orchestrator_ids.lock().unwrap();
             let owners = self.bot_owners.lock().unwrap();
+            let asked = self.bot_asked.lock().unwrap();
             let commands = self.bot_pane_commands.lock().unwrap();
             let marked_at = self.bot_pane_marked_at.lock().unwrap();
             Ok(owners
@@ -1191,6 +1197,7 @@ pub(crate) mod tests {
                     dir: PathBuf::from("/repo"),
                     orchestrator: orchestrators.contains_key(pane_id),
                     owner: owner.clone(),
+                    asked: asked.get(pane_id).copied().unwrap_or(false),
                     command: Some(
                         commands
                             .get(pane_id)
@@ -2005,6 +2012,7 @@ pub(crate) mod tests {
                 link: Link::Direct,
                 work_id: work_id.to_string(),
                 issue: None,
+                from_person: false,
             })
         };
         let listed = |mux: &TestMux| -> Vec<String> {

@@ -14,6 +14,7 @@ use crate::util::write_atomic_durable;
 
 const VERSION: u32 = 1;
 const WAKE_FILE: &str = "wake.json";
+pub const UPDATE_OPENING: &str = "workmux update";
 // lint-allow(hardcoded-limit): how long restored windows may take to come back before their work counts as closed
 const RESTORE_GRACE_SECS: u64 = 600;
 // lint-allow(hardcoded-limit): identical wakes in a row before a bot pauses itself, so it can't spend tokens forever
@@ -216,6 +217,8 @@ pub struct Wake {
     works: BTreeMap<String, Seen>,
     sending: Option<Sending>,
     was_paused: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    last_update_asked: bool,
 }
 
 impl Default for Wake {
@@ -225,6 +228,7 @@ impl Default for Wake {
             works: BTreeMap::new(),
             sending: None,
             was_paused: false,
+            last_update_asked: false,
         }
     }
 }
@@ -249,6 +253,10 @@ impl Wake {
 
     pub fn save(&self, bot_dir: &Path) -> Result<()> {
         write_atomic_durable(&bot_dir.join(WAKE_FILE), &serde_json::to_vec_pretty(self)?)
+    }
+
+    pub fn last_update_asked(&self) -> bool {
+        self.last_update_asked
     }
 
     pub fn has_work(&self) -> bool {
@@ -304,7 +312,7 @@ impl Wake {
             .map(|line| format!("- {line}\n"))
             .collect();
         format!(
-            "workmux update, sent by workmux and not by a person:\n{lines}Look at each one and go on with what you were asked to do."
+            "{UPDATE_OPENING}, sent by workmux and not by a person:\n{lines}Look at each one and go on with what you were asked to do."
         )
     }
 

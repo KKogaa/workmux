@@ -922,6 +922,7 @@ mod tests {
             bot: None,
             agent_session_id: session_id.map(str::to_string),
             prompt: None,
+            turn_from: None,
             waiting_reason: None,
             status_token: None,
             remote: None,

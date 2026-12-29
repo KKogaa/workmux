@@ -1055,6 +1055,7 @@ pub(crate) mod tests {
                 link,
                 work_id: work_id.to_string(),
                 issue: issue.map(|raw| raw.parse().unwrap()),
+                from_person: false,
             };
             mux.set_window_bot_owner(pane_id, &owner).unwrap();
         };

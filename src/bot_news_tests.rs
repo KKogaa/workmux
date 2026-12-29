@@ -282,3 +282,15 @@ fn news_that_was_not_delivered_stays() {
     assert!(wake.sending().is_none());
     assert_eq!(whats(&wake), [What::Finished]);
 }
+
+#[test]
+fn a_wake_saved_without_the_new_key_loads_and_does_not_gain_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(WAKE_FILE);
+    let saved = r#"{"v":1,"works":{},"sending":null,"was_paused":true}"#;
+    fs::write(&path, saved).unwrap();
+
+    let wake = Wake::load(dir.path()).unwrap();
+    assert!(!wake.last_update_asked());
+    assert_eq!(serde_json::to_string(&wake).unwrap(), saved);
+}

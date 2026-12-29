@@ -1,6 +1,7 @@
 use super::*;
 use crate::bot_store::{Changes, StartRules};
 use crate::multiplexer::LivePaneInfo;
+use crate::state::AgentState;
 use crate::test_support::{init_repo, run_git};
 use crate::workflow::create::tests::TestMux;
 use std::num::NonZeroUsize;
@@ -13,6 +14,7 @@ fn owner(link: Link) -> BotOwner {
         link,
         work_id: "w1".to_string(),
         issue: None,
+        from_person: false,
     }
 }
 
@@ -237,6 +239,7 @@ impl Starts {
             link: Link::Direct,
             work_id: work_id.to_string(),
             issue: None,
+            from_person: false,
         }
     }
 
@@ -537,6 +540,7 @@ fn orchestrator_worker_checks_explicit_issue_and_inherits_when_omitted() {
         link: Link::Direct,
         work_id: "w9".to_string(),
         issue: Some(other_issue.clone()),
+        from_person: false,
     };
     starts
         .mux
@@ -637,4 +641,114 @@ fn two_threads_starting_one_issue_only_let_one_succeed() {
     let ok_count = results.iter().filter(|r| r.is_ok()).count();
     let err_count = results.iter().filter(|r| r.is_err()).count();
     assert_eq!((ok_count, err_count), (1, 1), "{results:?}");
+}
+
+impl Starts {
+    fn turn_from(&self, turn: Option<&str>, pid: u32) {
+        let state: AgentState = serde_json::from_value(serde_json::json!({
+            "pane_key": {"backend": "tmux", "instance": "test", "pane_id": "%chat"},
+            "workdir": "/repo",
+            "pane_pid": pid,
+            "boot_id": "boot",
+            "command": "claude",
+            "updated_ts": 1,
+            "turn_from": turn,
+        }))
+        .unwrap();
+        StateStore::with_path(self.store.state_dir().to_path_buf())
+            .unwrap()
+            .upsert_agent(&state)
+            .unwrap();
+    }
+
+    fn save_wake(&self, extra: &str) {
+        let wake = format!(r#"{{"v":1,"works":{{}},"sending":null,"was_paused":false{extra}}}"#);
+        fs::write(self.store.dir(&self.bot.id).join("wake.json"), wake).unwrap();
+    }
+
+    fn starts_from_person(&self, caller: &Caller) -> bool {
+        let grant = self.begin(caller, Kind::Worker, 1).unwrap();
+        grant.next_owner().unwrap().unwrap().from_person
+    }
+}
+
+#[test]
+fn work_from_the_chat_remembers_if_a_person_asked_for_it() {
+    [
+        (Some("person"), "", true),
+        (Some("person"), r#","last_update_asked":false"#, true),
+        (Some("update"), r#","last_update_asked":true"#, true),
+        (Some("update"), r#","last_update_asked":false"#, false),
+        (Some("update"), "", false),
+        (None, r#","last_update_asked":true"#, false),
+    ]
+    .into_iter()
+    .for_each(|(turn, wake, expected)| {
+        let starts = Starts::new();
+        starts.turn_from(turn, 0);
+        starts.save_wake(wake);
+        assert_eq!(
+            starts.starts_from_person(&starts.chat()),
+            expected,
+            "{turn:?} {wake}"
+        );
+    });
+}
+
+#[test]
+fn work_started_for_an_unknown_reason_is_not_from_a_person() {
+    let no_state = Starts::new();
+    assert!(!no_state.starts_from_person(&no_state.chat()));
+
+    let another_process = Starts::new();
+    another_process.turn_from(Some("person"), 7);
+    assert!(!another_process.starts_from_person(&another_process.chat()));
+
+    let no_wake = Starts::new();
+    no_wake.turn_from(Some("update"), 0);
+    assert!(!no_wake.starts_from_person(&no_wake.chat()));
+
+    let broken_wake = Starts::new();
+    broken_wake.turn_from(Some("update"), 0);
+    fs::write(
+        broken_wake.store.dir(&broken_wake.bot.id).join("wake.json"),
+        "{",
+    )
+    .unwrap();
+    assert!(!broken_wake.starts_from_person(&broken_wake.chat()));
+}
+
+#[test]
+fn work_started_by_work_copies_its_starter() {
+    [true, false].into_iter().for_each(|from_person| {
+        let starts = Starts::new();
+        starts.turn_from(Some(if from_person { "update" } else { "person" }), 0);
+        let starter = Caller::Work {
+            owner: BotOwner {
+                from_person,
+                ..starts.owner("w0")
+            },
+            orchestrator: true,
+            pane_id: "%work".to_string(),
+        };
+        assert_eq!(starts.starts_from_person(&starter), from_person);
+    });
+}
+
+#[test]
+fn a_pane_mark_reads_back_who_asked_for_the_work() {
+    let mux = TestMux::default();
+    let asked = BotOwner {
+        from_person: true,
+        ..owner(Link::Direct)
+    };
+    mux.set_window_bot_owner("%1", &asked).unwrap();
+    assert_eq!(owner_of_pane(&mux, "%1"), Some(asked.clone()));
+    assert_eq!(owned_panes(&mux).unwrap()[0].owner, asked);
+
+    mux.set_window_bot_owner("%1", &owner(Link::Direct))
+        .unwrap();
+    assert_eq!(owner_of_pane(&mux, "%1"), Some(owner(Link::Direct)));
+    let saved = serde_json::to_string(&owner(Link::Direct)).unwrap();
+    assert!(!saved.contains("from_person"), "{saved}");
 }

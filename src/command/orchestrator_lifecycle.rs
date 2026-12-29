@@ -257,6 +257,7 @@ mod tests {
             codemaxxing: false,
             waiting_reason: None,
             prompt: None,
+            turn_from: None,
             remote: None,
             agent_session_id: None,
             status_token: None,
@@ -280,6 +281,7 @@ mod tests {
                 agent_command: None,
                 overrides: Default::default(),
                 spawned_by: None,
+                bot: None,
                 started_at: 1,
             })
             .unwrap();

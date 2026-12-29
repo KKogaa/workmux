@@ -133,6 +133,7 @@ mod tests {
                 agent_command: None,
                 overrides: RunMetaOverrides::default(),
                 spawned_by: None,
+                bot: None,
                 started_at,
             })
             .unwrap();

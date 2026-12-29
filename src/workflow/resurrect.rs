@@ -1192,6 +1192,7 @@ mod tests {
             agent_kind: agent_kind.map(|kind| kind.to_string()),
             agent_session_id: None,
             prompt: None,
+            turn_from: None,
             remote: None,
             status_token: None,
         }

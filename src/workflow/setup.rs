@@ -490,6 +490,7 @@ fn open_environment(
         agent_command: recorded_agent_cmd,
         overrides: options.run_meta.clone(),
         spawned_by: options.parent.clone(),
+        bot: options.bot.clone(),
         started_at: crate::costs::now_unix_secs(),
     });
 

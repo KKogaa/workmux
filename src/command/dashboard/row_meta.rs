@@ -548,6 +548,7 @@ mod tests {
             ended_at: None,
             last_status: None,
             spawned_by: None,
+            bot: None,
             title: None,
             end_source: None,
             usage: None,

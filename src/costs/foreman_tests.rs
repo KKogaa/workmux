@@ -39,6 +39,7 @@ fn spawn(
             ..Default::default()
         },
         spawned_by: None,
+        bot: None,
         started_at: 100,
     };
     let input = ledger
