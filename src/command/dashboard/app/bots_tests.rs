@@ -575,3 +575,190 @@ fn unbound_future_keys_stay_free_and_help_covers_bound_keys() {
         Some("Its orchestrator and 3 workers keep running.")
     );
 }
+
+#[test]
+fn opened_foreman_shows_failed_action_reason_and_enter_opens_dialog_agent() {
+    let _guard = JOB_LOCK.lock().unwrap();
+    RECORDED_JOBS.lock().unwrap().clear();
+
+    let (mut app, rx) = test_app();
+    app.foreman_perform = record_err;
+    let orch = sample_agent("%1", "lantern-88", AgentStatus::Working, None);
+    let worker = sample_agent(
+        "%2",
+        "fix-login",
+        AgentStatus::Waiting,
+        Some(("orch-88", "lantern-88")),
+    );
+    app.all_agents = vec![orch.clone(), worker.clone()];
+    app.agents = vec![orch.clone(), worker.clone()];
+    app.bots.agents = vec![orch, worker];
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![sample_foreman_loaded(
+            "f-run",
+            "mosswork",
+            ForemanState::Running,
+            vec![Work {
+                item: "acme/mosswork#88".to_string(),
+                window: "lantern-88".to_string(),
+                pane_id: "%1".to_string(),
+                status: WorkStatus::Alive,
+            }],
+            Vec::new(),
+        )],
+        damaged: Vec::new(),
+    }));
+
+    app.bots_command(BotsCommand::Open);
+    assert_eq!(app.bots.opened.as_deref(), Some("f-run"));
+
+    app.bots_command(BotsCommand::Pause);
+    drain_job_events(&mut app, &rx);
+    let opened = render_text(&mut app, 120, 30);
+    assert!(opened.contains("Could not pause it: another workmux command holds its lock"));
+    assert!(opened.contains("It is still running."));
+
+    app.bots.dialog = Some((
+        "%2".to_string(),
+        crate::dialog::Dialog {
+            question: "Drop old cookie?".to_string(),
+            detail: Vec::new(),
+            yes_key: "y".to_string(),
+            options: Vec::new(),
+        },
+    ));
+    app.bots_command(BotsCommand::Open);
+    assert_eq!(app.active_tab, DashboardTab::Agents);
+    assert_eq!(
+        app.agents[app.table_state.selected().unwrap()].pane_id,
+        "%2"
+    );
+}
+
+#[test]
+fn item_default_open_matches_children_and_folds_on_h() {
+    let (mut app, _rx) = test_app();
+    let orch = sample_agent("%1", "lantern-88", AgentStatus::Working, None);
+    let worker = sample_agent(
+        "%2",
+        "fix-login",
+        AgentStatus::Working,
+        Some(("orch-88", "lantern-88")),
+    );
+    app.bots.agents = vec![orch, worker];
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![sample_foreman_loaded(
+            "f-1",
+            "lantern",
+            ForemanState::Running,
+            vec![Work {
+                item: "acme/lantern#88".to_string(),
+                window: "lantern-88".to_string(),
+                pane_id: "%1".to_string(),
+                status: WorkStatus::Alive,
+            }],
+            Vec::new(),
+        )],
+        damaged: Vec::new(),
+    }));
+    let item_id = NodeId::Item("f-1".to_string(), "acme/lantern#88".to_string());
+    assert!(app.bots.is_open(&item_id));
+
+    app.bots_command(BotsCommand::Unfold);
+    app.bots.selected = Some(item_id.clone());
+    app.bots_command(BotsCommand::Fold);
+    assert!(!app.bots.is_open(&item_id));
+    assert_eq!(app.bots.selected, Some(item_id));
+}
+
+#[test]
+fn scrolled_tree_keeps_selected_row_visible_and_counts_hidden_rows() {
+    let (mut app, _rx) = test_app();
+    let bots: Vec<LoadedBot> = (0..18)
+        .map(|i| {
+            sample_foreman_loaded(
+                &format!("f-{i:02}"),
+                &format!("bot-{i:02}"),
+                ForemanState::Stopped,
+                Vec::new(),
+                Vec::new(),
+            )
+        })
+        .collect();
+    app.bots.apply_loaded(Ok(Loaded {
+        bots,
+        damaged: Vec::new(),
+    }));
+    app.bots.scroll = 4;
+    app.bots.selected = Some(NodeId::Bot("f-08".to_string()));
+    let screen = render_text(&mut app, 120, 20);
+    assert!(screen.contains("bot-08"));
+    assert!(screen.contains("5 more above"));
+    assert!(screen.contains("3 more below"));
+
+    app.bots.selected = Some(NodeId::Bot("f-04".to_string()));
+    let scrolled_up = render_text(&mut app, 120, 20);
+    assert!(scrolled_up.contains("bot-04"));
+    assert!(scrolled_up.contains("4 more above"));
+
+    app.bots.selected = Some(NodeId::Bot("f-14".to_string()));
+    let scrolled_down = render_text(&mut app, 120, 20);
+    assert!(scrolled_down.contains("bot-14"));
+    assert!(scrolled_down.contains("3 more below"));
+}
+
+#[test]
+fn damaged_only_load_omits_zero_bots_count() {
+    let (mut app, _rx) = test_app();
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: Vec::new(),
+        damaged: vec![Damaged {
+            dir: PathBuf::from("/state/juniper"),
+            error: "bad json".to_string(),
+        }],
+    }));
+    let screen = render_text(&mut app, 120, 24);
+    assert!(screen.contains("1 unreadable"));
+    assert!(!screen.contains("0 bots"));
+}
+
+#[test]
+fn github_status_event_updates_bot_pr_metadata() {
+    let (mut app, _rx) = test_app();
+    let mut orch = sample_agent("%1", "lantern-88", AgentStatus::Working, None);
+    orch.path = PathBuf::from("/repo/wt");
+    app.repo_roots
+        .insert(PathBuf::from("/repo/wt"), PathBuf::from("/repo"));
+    app.bots.agents = vec![orch];
+    app.bots.apply_loaded(Ok(Loaded {
+        bots: vec![sample_foreman_loaded(
+            "f-1",
+            "lantern",
+            ForemanState::Running,
+            vec![Work {
+                item: "acme/lantern#88".to_string(),
+                window: "lantern-88".to_string(),
+                pane_id: "%1".to_string(),
+                status: WorkStatus::Alive,
+            }],
+            Vec::new(),
+        )],
+        damaged: Vec::new(),
+    }));
+    app.bots.prs.insert(
+        "%1".to_string(),
+        crate::command::dashboard::bots::PrInfo {
+            number: 402,
+            title: "Old title".to_string(),
+            ..Default::default()
+        },
+    );
+    app.apply_event(AppEvent::GithubStatus(
+        PathBuf::from("/repo"),
+        crate::github::BranchQueryOutcome {
+            requested: std::collections::HashSet::new(),
+            answered: std::collections::HashMap::new(),
+        },
+    ));
+    assert!(!app.bots.prs.contains_key("%1"));
+}

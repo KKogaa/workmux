@@ -290,14 +290,20 @@ fn render_count_line(f: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(palette.danger),
         ));
     }
-    let right_text = if total == 1 {
-        "1 bot".to_string()
-    } else {
-        format!("{total} bots")
+    let right_text = match (total, app.bots.damaged.len()) {
+        (0, 0) => String::new(),
+        (0, 1) => "1 unreadable".to_string(),
+        (0, n) => format!("{n} unreadable"),
+        (1, _) => "1 bot".to_string(),
+        (n, _) => format!("{n} bots"),
     };
     let [left_area, right_area] = Layout::horizontal([
         Constraint::Min(0),
-        Constraint::Length(right_text.len() as u16 + 2),
+        Constraint::Length(if right_text.is_empty() {
+            0
+        } else {
+            right_text.len() as u16 + 2
+        }),
     ])
     .areas(area);
     f.render_widget(Paragraph::new(Line::from(left)), left_area);
@@ -361,46 +367,41 @@ fn note_spans(app: &App, bot: &BotNode, width: usize) -> Vec<Span<'static>> {
 
     let note = fit_width(&bot.note, width);
     match bot.note_tone {
-        NoteTone::NeedsYou => {
-            if let Some(rest) = note.strip_prefix("needs you: ") {
-                vec![
-                    Span::styled(
-                        "needs you: ",
-                        Style::default()
-                            .fg(palette.accent)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(rest.to_string(), Style::default().fg(palette.text)),
-                ]
-            } else {
-                vec![Span::styled(
-                    note,
-                    Style::default()
-                        .fg(palette.accent)
-                        .add_modifier(Modifier::BOLD),
-                )]
-            }
-        }
-        NoteTone::WorkerAsks => {
-            if let Some((before, after)) = note.split_once("asks you") {
-                vec![
-                    Span::styled(before.to_string(), Style::default().fg(palette.text)),
-                    Span::styled(
-                        "asks you",
-                        Style::default()
-                            .fg(palette.accent)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(after.to_string(), Style::default().fg(palette.text)),
-                ]
-            } else {
-                vec![Span::styled(note, Style::default().fg(palette.accent))]
-            }
-        }
+        NoteTone::NeedsYou => needs_you_note_spans(note, palette),
+        NoteTone::WorkerAsks => worker_asks_note_spans(note, palette),
         NoteTone::Danger => vec![Span::styled(note, Style::default().fg(palette.danger))],
         NoteTone::Dimmed => vec![Span::styled(note, Style::default().fg(palette.dimmed))],
         NoteTone::Normal => vec![Span::styled(note, Style::default().fg(palette.text))],
     }
+}
+
+fn needs_you_note_spans(note: String, palette: &ThemePalette) -> Vec<Span<'static>> {
+    let accent_bold = Style::default()
+        .fg(palette.accent)
+        .add_modifier(Modifier::BOLD);
+    let Some(rest) = note.strip_prefix("needs you: ") else {
+        return vec![Span::styled(note, accent_bold)];
+    };
+    vec![
+        Span::styled("needs you: ", accent_bold),
+        Span::styled(rest.to_string(), Style::default().fg(palette.text)),
+    ]
+}
+
+fn worker_asks_note_spans(note: String, palette: &ThemePalette) -> Vec<Span<'static>> {
+    let Some((before, after)) = note.split_once("asks you") else {
+        return vec![Span::styled(note, Style::default().fg(palette.accent))];
+    };
+    vec![
+        Span::styled(before.to_string(), Style::default().fg(palette.text)),
+        Span::styled(
+            "asks you",
+            Style::default()
+                .fg(palette.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(after.to_string(), Style::default().fg(palette.text)),
+    ]
 }
 
 fn build_bot_row(app: &App, bot: &BotNode, width: u16, is_wide: bool, opened: bool) -> TreeRow {
@@ -957,7 +958,16 @@ fn render_tree(f: &mut Frame, app: &mut App, rows: &mut [TreeRow], area: Rect) {
     let selected_idx = rows.iter().position(|row| row.is_selected).unwrap_or(0);
     let max_scroll = total.saturating_sub(height);
     let mut scroll = app.bots.scroll.min(max_scroll);
-    if selected_idx < scroll {
+    if height > 2 {
+        let top_pad = usize::from(scroll > 0);
+        if selected_idx < scroll + top_pad {
+            scroll = selected_idx.saturating_sub(1);
+        }
+        let bottom_pad = usize::from(scroll + height < total);
+        if selected_idx >= scroll + height - bottom_pad {
+            scroll = (selected_idx + 2).saturating_sub(height).min(max_scroll);
+        }
+    } else if selected_idx < scroll {
         scroll = selected_idx;
     } else if height > 0 && selected_idx >= scroll + height {
         scroll = selected_idx + 1 - height;
@@ -973,9 +983,10 @@ fn render_tree(f: &mut Frame, app: &mut App, rows: &mut [TreeRow], area: Rect) {
         let y = area.y + offset as u16;
         let line_area = Rect::new(area.x, y, area.width, 1);
         if show_above && offset == 0 {
+            let above = scroll + 1;
             f.render_widget(
                 Paragraph::new(Line::from(Span::styled(
-                    format!("  {scroll} more above"),
+                    format!("  {above} more above"),
                     Style::default().fg(palette.dimmed),
                 ))),
                 line_area,
@@ -1104,7 +1115,7 @@ pub fn render_bot_panel(f: &mut Frame, app: &App, area: Rect) {
         && *opened_id == bot.id
         && let Some(foreman) = &bot.foreman
     {
-        render_opened_foreman_panel(f, bot, foreman, palette, area);
+        render_opened_foreman_panel(f, app, bot, foreman, palette, area);
         return;
     }
     if let Some(foreman) = &bot.foreman {
@@ -1228,44 +1239,56 @@ fn render_foreman_list_panel(
         );
     let now = bots::now_secs();
     let mut lines = Vec::new();
-    if let Some(reason) = &foreman.failed_action {
-        let verb = app
-            .bots
-            .failed_verb
-            .get(&bot.id)
-            .copied()
-            .unwrap_or("update");
-        let (retry_key, _) = app
-            .bots
-            .failed_retry
-            .get(&bot.id)
-            .copied()
-            .unwrap_or(("r", "tries again"));
-        lines.push(Line::from(Span::styled(
-            format!("Could not {verb} it: {reason}"),
-            Style::default().fg(palette.danger),
-        )));
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("It is still {}.   ", bot.state.text),
-                Style::default().fg(palette.text),
-            ),
-            Span::styled(
-                retry_key,
-                Style::default()
-                    .fg(palette.text)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" try again", Style::default().fg(palette.dimmed)),
-        ]));
-        lines.push(Line::raw(""));
-    }
+    push_failure_lines(app, bot, foreman, palette, &mut lines);
     push_decision_lines(&foreman.decisions, now, palette, &mut lines);
     f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
+fn push_failure_lines(
+    app: &App,
+    bot: &BotNode,
+    foreman: &ForemanView,
+    palette: &ThemePalette,
+    lines: &mut Vec<Line<'static>>,
+) {
+    let Some(reason) = &foreman.failed_action else {
+        return;
+    };
+    let verb = app
+        .bots
+        .failed_verb
+        .get(&bot.id)
+        .copied()
+        .unwrap_or("update");
+    let (retry_key, _) = app
+        .bots
+        .failed_retry
+        .get(&bot.id)
+        .copied()
+        .unwrap_or(("r", "tries again"));
+    lines.push(Line::from(Span::styled(
+        format!("Could not {verb} it: {reason}"),
+        Style::default().fg(palette.danger),
+    )));
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("It is still {}.   ", bot.state.text),
+            Style::default().fg(palette.text),
+        ),
+        Span::styled(
+            retry_key,
+            Style::default()
+                .fg(palette.text)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" try again", Style::default().fg(palette.dimmed)),
+    ]));
+    lines.push(Line::raw(""));
+}
+
 fn render_opened_foreman_panel(
     f: &mut Frame,
+    app: &App,
     bot: &BotNode,
     foreman: &ForemanView,
     palette: &ThemePalette,
@@ -1286,6 +1309,7 @@ fn render_opened_foreman_panel(
         .padding(Padding::horizontal(1))
         .title(" Last decisions ");
     let mut dec_lines = Vec::new();
+    push_failure_lines(app, bot, foreman, palette, &mut dec_lines);
     push_decision_lines(&foreman.decisions, now, palette, &mut dec_lines);
     f.render_widget(Paragraph::new(dec_lines).block(dec_block), decisions_area);
 
@@ -1530,7 +1554,7 @@ fn bots_footer_hints(app: &App) -> Vec<(&'static str, &'static str)> {
     let on_bot = matches!(app.bots.selected, Some(NodeId::Bot(_)));
     let on_foreman = app.bots.selected_bot().is_some_and(|b| b.foreman.is_some());
 
-    if on_agent {
+    if on_agent || (is_opened && app.bots.dialog.is_some() && (on_bot || on_parked)) {
         hints.push(("Enter", "Go to agent"));
     } else if on_bot && on_foreman && !is_opened {
         hints.push(("Enter", "Open"));

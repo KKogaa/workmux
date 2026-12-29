@@ -59,6 +59,7 @@ impl App {
                 if !self.all_worktrees.is_empty() {
                     self.apply_worktree_filters();
                 }
+                self.refresh_bots_prs();
             }
             AppEvent::WorktreeList(mut worktrees) => {
                 self.removals.filter_snapshot(&mut worktrees);

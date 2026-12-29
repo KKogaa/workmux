@@ -65,7 +65,13 @@ impl DecisionLogs {
         {
             self.reads += 1;
         }
-        let decisions = store.decisions().unwrap_or_default();
+        let decisions = match store.decisions() {
+            Ok(decisions) => decisions,
+            Err(error) => {
+                tracing::warn!(dir = %dir.display(), %error, "could not read foreman decisions");
+                return Vec::new();
+            }
+        };
         self.entries.insert(
             dir,
             CachedDecisions {
@@ -88,11 +94,8 @@ pub fn load_bots(mux: Arc<dyn Multiplexer>, logs: &Mutex<DecisionLogs>) -> Resul
     let state_dir = crate::xdg::state_dir().map_err(|error| format!("{error:#}"))?;
     let windows = Windows::from_mux(mux.clone());
     let found = foremen(&state_dir, &windows).map_err(|error| format!("{error:#}"))?;
-    let listing = BotStore::new(&state_dir)
-        .list()
-        .map_err(|error| format!("{error:#}"))?;
-    let agents = StateStore::open_read_only().map_err(|error| format!("{error:#}"))?;
-    let chat_bots = bot::with_chats(mux.as_ref(), &agents, listing.bots);
+    let mut damaged = found.damaged;
+    let chat_bots = load_chat_bots(&state_dir, mux.as_ref(), &mut damaged);
 
     let mut bots = Vec::with_capacity(found.bots.len() + chat_bots.len());
     for bot in found.bots {
@@ -106,9 +109,46 @@ pub fn load_bots(mux: Arc<dyn Multiplexer>, logs: &Mutex<DecisionLogs>) -> Resul
         bots.push(LoadedBot { bot, foreman: None });
     }
 
-    let mut damaged = found.damaged;
-    damaged.extend(listing.damaged);
     Ok(Loaded { bots, damaged })
+}
+
+fn load_chat_bots(
+    state_dir: &std::path::Path,
+    mux: &dyn Multiplexer,
+    damaged: &mut Vec<Damaged>,
+) -> Vec<AnyBot> {
+    let listing = match BotStore::new(state_dir).list() {
+        Ok(listing) => listing,
+        Err(error) => {
+            damaged.push(Damaged {
+                dir: state_dir.join("bots"),
+                error: format!("{error:#}"),
+            });
+            return Vec::new();
+        }
+    };
+    damaged.extend(listing.damaged);
+    let agents = match StateStore::open_read_only() {
+        Ok(agents) => agents,
+        Err(error) => {
+            damaged.push(Damaged {
+                dir: state_dir.join("agents"),
+                error: format!("{error:#}"),
+            });
+            return listing
+                .bots
+                .into_iter()
+                .map(|bot| {
+                    AnyBot::Chat(ChatBot {
+                        bot,
+                        chat: ChatStatus::Unknown,
+                        work: None,
+                    })
+                })
+                .collect();
+        }
+    };
+    bot::with_chats(mux, &agents, listing.bots)
 }
 
 pub fn load_foreman_detail(bot: &ForemanBot, logs: &Mutex<DecisionLogs>) -> ForemanDetail {

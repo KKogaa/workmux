@@ -132,7 +132,8 @@ impl BotsState {
         {
             return true;
         }
-        self.folds.get(id).copied().unwrap_or(false)
+        let default = matches!(id, NodeId::Item(_, _));
+        self.folds.get(id).copied().unwrap_or(default)
     }
 
     #[cfg(test)]
@@ -468,12 +469,9 @@ fn job_retry(job: &ForemanJob) -> (&'static str, &'static str) {
 
 pub fn build_pr_map(
     agents: &[AgentPane],
-    pr_statuses: &HashMap<std::path::PathBuf, HashMap<String, PrSummary>>,
-    check_statuses: &HashMap<std::path::PathBuf, HashMap<String, CheckSummary>>,
     get_pr: impl Fn(&AgentPane) -> Option<PrSummary>,
     get_checks: impl Fn(&AgentPane) -> Option<CheckSummary>,
 ) -> HashMap<String, PrInfo> {
-    let _ = (pr_statuses, check_statuses);
     let mut map = HashMap::new();
     for agent in agents {
         let Some(pr) = get_pr(agent) else {
@@ -568,6 +566,15 @@ impl App {
         }
     }
 
+    pub(super) fn refresh_bots_prs(&mut self) {
+        self.bots.prs = build_pr_map(
+            &self.bots.agents,
+            |a| self.get_pr_for_agent(a).cloned(),
+            |a| self.get_checks_for_agent(a).cloned(),
+        );
+        self.bots.rebuild();
+    }
+
     pub(super) fn sync_bots_agents(&mut self, all_agents: &[AgentPane]) {
         let mut agents = all_agents.to_vec();
         crate::command::dashboard::graph::attach_open_parents(
@@ -576,16 +583,8 @@ impl App {
             self.runs_cache.index(),
             self.runs_cache.history(),
         );
-        let prs = build_pr_map(
-            &agents,
-            &self.pr_statuses,
-            &self.check_statuses,
-            |a| self.get_pr_for_agent(a).cloned(),
-            |a| self.get_checks_for_agent(a).cloned(),
-        );
         self.bots.agents = agents;
-        self.bots.prs = prs;
-        self.bots.rebuild();
+        self.refresh_bots_prs();
         self.read_bot_dialog();
     }
 
@@ -596,14 +595,6 @@ impl App {
         };
         if !dialog::supports(&agent) {
             self.bots.dialog = None;
-            return;
-        }
-        if self
-            .bots
-            .dialog
-            .as_ref()
-            .is_some_and(|(id, _)| *id == agent.pane_id)
-        {
             return;
         }
         self.bots.dialog = dialog::read(self.mux.as_ref(), &agent).map(|d| (agent.pane_id, d));
@@ -756,6 +747,10 @@ impl App {
                 let Some(bot) = self.bots.bot_by_id(&id) else {
                     return;
                 };
+                if self.bots.opened.as_deref() == Some(id.as_str()) {
+                    self.open_dialog_agent();
+                    return;
+                }
                 if bot.foreman.is_some() {
                     self.bots.opened = Some(id);
                     self.bots.scroll = 0;
@@ -796,7 +791,23 @@ impl App {
                     ));
                 }
             }
-            NodeId::ParkedItem(_, _) | NodeId::Damaged(_) => {}
+            NodeId::ParkedItem(_, _) => {
+                if self.bots.opened.is_some() {
+                    self.open_dialog_agent();
+                }
+            }
+            NodeId::Damaged(_) => {}
+        }
+    }
+
+    fn open_dialog_agent(&mut self) {
+        let Some((pane_id, _)) = &self.bots.dialog else {
+            return;
+        };
+        let pane_id = pane_id.clone();
+        if !self.open_agent_pane(&pane_id) {
+            self.status_message =
+                Some(("That agent is no longer open".to_string(), Instant::now()));
         }
     }
 
