@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { foremanStatus, offlineNotice, prStatus, waitReason } from '../src/web/assets/bots-view.js';
+import { askTitle, askWhen, foremanStatus, offlineNotice, prStatus, waitReason } from '../src/web/assets/bots-view.js';
 
 const foreman = (repo: string, state: string, loop_alive = true) => ({ repo, state, loop_alive });
 
@@ -70,4 +70,18 @@ test('the PR status names only what stands out', () => {
 test('a merged PR shows how long ago', () => {
   const merged_at = new Date(Date.now() - 2 * 3_600_000 - 1000).toISOString();
   expect(prStatus(openPr({}, { state: 'merged', merged_at }))).toBe('merged 2h ago');
+});
+
+test('a chat bot card is titled by its own question, or by who asks', () => {
+  const ask = (fields: object) => askTitle({ who: 'worker changelog', is_own: false, question: null, ...fields });
+  expect(ask({ who: 'its chat', is_own: true, question: 'Remove it?' })).toBe('Remove it?');
+  expect(ask({ who: 'its chat', is_own: true })).toBe('Its chat asks you something');
+  expect(ask({ question: 'By date?' })).toBe('worker changelog asks: By date?');
+  expect(ask({})).toBe('worker changelog waits for your answer');
+});
+
+test('a chat bot card says how old the question is and that others follow', () => {
+  expect(askWhen({ total: 2, age: '4m' })).toBe('1 of 2 · 4m ago');
+  expect(askWhen({ total: 1, age: '4m' })).toBe('4m ago');
+  expect(askWhen({ total: 1, age: null })).toBe('');
 });

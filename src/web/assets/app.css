@@ -238,6 +238,17 @@ h1 {
 .bot-body { display: grid; gap: 0.5rem; padding-top: 0.25rem; }
 .bot-asks p { margin: 0 0 0.5rem; }
 .bot-asks .bot-open-agent { width: 100%; }
+.chat-ask { margin: 0.5rem 0; padding: 0.75rem; border: 1px solid var(--waiting); border-radius: 8px; overflow-wrap: anywhere; }
+.bot-ask-head { display: flex; align-items: baseline; gap: 0.5rem; margin-bottom: 0.25rem; }
+.bot-ask-head strong { flex: 1; min-width: 0; }
+.bot-ask-head span { flex: none; }
+.chat-ask .bot-deletes { margin-bottom: 0; }
+.chat-ask pre { max-height: 30vh; margin: 0 0 0.5rem; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre.muted { color: var(--muted); }
+pre.error { color: var(--error); }
+.bot-answers { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.bot-answers button { flex: 1; min-height: 44px; }
+.bot-row-ask, .bot-body .bot-deletes, #bot-work .bot-deletes { margin: -0.25rem 0 0 0.75rem; overflow-wrap: anywhere; }
 .bot-section { margin: 0.25rem 0 0; color: var(--muted); font-size: 0.85rem; font-weight: 600; }
 .bot .item { display: grid; gap: 0.25rem; margin-bottom: 0.5rem; }
 .bot .item-label { padding: 0.1rem 0 0.2rem; font-size: 0.85rem; color: var(--muted); overflow-wrap: anywhere; }
@@ -272,6 +283,7 @@ h1 {
 .nested.border-error { border-left-color: var(--error); }
 .nested.stale { opacity: 0.55; }
 .nested.static { opacity: 0.75; }
+.nested.led { width: calc(100% - 1rem); margin-left: 1rem; }
 .bots-empty { padding: 0.5rem 0; }
 .bots-empty h2 { margin: 0 0 0.5rem; font-size: 1.15rem; }
 .bots-empty p { margin: 0 0 0.75rem; }
@@ -287,7 +299,15 @@ h1 {
 #back .badge { margin-left: 0.3rem; }
 #bot-bar { flex: none; padding: 0 calc(0.75rem + env(safe-area-inset-right)) 0 calc(0.75rem + env(safe-area-inset-left)); border-bottom: 1px solid var(--card); }
 #bot-row { display: flex; align-items: center; gap: 0.5rem; min-height: 52px; }
-#bot-fold { flex: 1; min-width: 0; overflow: hidden; padding: 0; border: 0; background: none; font-size: 0.9rem; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+#bot-fold { flex: 1; min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; padding: 0; border: 0; background: none; font-size: 0.9rem; text-align: left; }
+#bot-state, #bot-counts { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#bot-counts { grid-column: 2; font-size: 0.85rem; }
+#bot-counts .state-waiting { font-weight: 600; font-size: inherit; }
+#bot-counts .muted { font-size: inherit; }
+#bot-more:not([hidden]) { display: flex; flex-direction: column; }
+#bot-more > * { flex: none; }
+#bot-work { order: -1; }
+#bot-work:not(:empty) { display: grid; gap: 0.5rem; margin-bottom: 0.75rem; }
 #bot-fold::before { content: "▸"; margin-right: 0.5rem; color: var(--muted); }
 #bot-fold[aria-expanded="true"]::before { content: "▾"; }
 #bot-pause { flex: none; padding: 0 0.75rem; }
@@ -300,6 +320,8 @@ h1 {
 .bot-page #reason, .bot-page #dialog { order: 2; }
 .bot-page #actions { order: 3; }
 .bot-page #dialog { padding: 0.75rem; border: 1px solid var(--waiting); border-radius: 8px; background: var(--card); }
+#dialog-deletes { margin: 0.25rem 0 0; }
+#dialog.deletes pre { color: var(--error); }
 .bot-page #choices { flex-direction: row; flex-wrap: wrap; }
 .bot-page #choices button { flex: 1; width: auto; text-align: center; }
 

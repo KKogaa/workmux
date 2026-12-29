@@ -17,6 +17,7 @@ use crate::agent_display::{extract_project_name, extract_worktree_name, sanitize
 use crate::agent_error::{AgentError, AgentErrorKind};
 use crate::agent_staleness::is_stale;
 use crate::bot_store::BotStore;
+use crate::codemaxxing::bot_guard;
 use crate::command::agent_scope::retain_workmux_agents;
 use crate::command::capture::capture_output_joined;
 use crate::command::chat::{self, ChatOutcome};
@@ -100,12 +101,15 @@ pub struct DialogInfo {
     pub detail: Vec<String>,
     pub yes_key: String,
     pub options: Vec<Choice>,
+    /// Known to delete something, by the same check the terminal's card uses.
+    pub deletes: bool,
 }
 
 impl From<Dialog> for DialogInfo {
     fn from(dialog: Dialog) -> Self {
         Self {
             id: dialog.id(),
+            deletes: bot_guard::deletes(&dialog.detail.join(" ")),
             question: dialog.question,
             detail: dialog.detail,
             yes_key: dialog.yes_key,
@@ -405,7 +409,8 @@ impl AgentSource for LiveAgents {
             &HashMap::new(),
             now_secs(),
         );
-        let questions = waiting_questions(mux.as_ref(), &nodes, &agents);
+        let known: Vec<&AgentPane> = agents.iter().chain(&loaded.chat_agents).collect();
+        let questions = waiting_questions(mux.as_ref(), &nodes, &known);
         let codemaxxing_repos = codemaxxing_repos(mux.as_ref(), &nodes);
         Ok(bots::Found {
             loaded,
@@ -567,24 +572,17 @@ impl AgentSource for LiveAgents {
 fn waiting_questions(
     mux: &dyn Multiplexer,
     nodes: &[dashboard_bots::BotNode],
-    agents: &[AgentPane],
-) -> HashMap<String, String> {
-    let mut questions = HashMap::new();
-    for node in nodes {
-        if node.kind != dashboard_bots::Kind::Foreman {
-            continue;
-        }
-        let Some(pane_id) = bots::first_waiting_pane(node) else {
-            continue;
-        };
-        if let Some(agent) = agents.iter().find(|agent| agent.pane_id == pane_id)
-            && let Some(shown) = dialog::read(mux, agent)
-            && !shown.question.is_empty()
-        {
-            questions.insert(pane_id.to_string(), shown.question);
-        }
-    }
-    questions
+    agents: &[&AgentPane],
+) -> HashMap<String, DialogInfo> {
+    nodes
+        .iter()
+        .filter_map(|node| {
+            let pane_id = bots::card_pane(node)?;
+            let agent = agents.iter().find(|agent| agent.pane_id == pane_id)?;
+            let shown = dialog::read(mux, agent)?;
+            Some((pane_id.to_string(), DialogInfo::from(shown)))
+        })
+        .collect()
 }
 
 fn codemaxxing_repos(mux: &dyn Multiplexer, nodes: &[dashboard_bots::BotNode]) -> HashSet<PathBuf> {

@@ -194,7 +194,9 @@ The bot's page is the Chat tab's chat under a **Bot bar**, with no tabs. Only th
 | Starting, failed, ended | The bar reads `starting`, `not started` or `chat ended 8m`, with the Chat tab's button and reason below |
 | Waiting on you | `waiting 4m · needs your answer`, and the question below the conversation in an orange card. A permission prompt has "Allow once" and "Deny" |
 | Paused | A "Resume" button and a notice under the bar. The chat still takes messages |
-| Unfolded bar | Status, Tools, Raw, New chat and the settings |
+| Its agents | The bar counts them under the state. Unfolded, it lists each with the workers it leads, and the oldest question of an agent under its row |
+| Unfolded bar | The agents, then Status, Tools, Raw, New chat and the settings |
+| On its card in Bots | The agents row, and the oldest question. The chat's own has "Allow once" and "Deny"; an agent's has a button to open it. `This deletes something.` in `danger` when the command deletes. No "Always allow" |
 | Removed bot | Title `Bot`, "This bot no longer exists." |
 
 ## Graph on the web (#221)

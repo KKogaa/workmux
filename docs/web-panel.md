@@ -35,11 +35,24 @@ permission prompt is answered with **Allow once** or **Deny**.
 
 The bar under the header says what the chat is doing. **Pause** stops the bot from starting new work and
 **Resume** lets it go on; both are saved with the bot, so the terminal shows the same. Unfolding the bar
-shows **Raw**, **New chat** and the bot's settings, which are changed in the terminal. The back button
-counts the other bots that need you.
+shows the bot's agents, **Raw**, **New chat** and its settings, which are changed in the terminal. The
+back button counts the other bots that need you.
 
-As in the Chat tab, a message is refused while unsent text is left in that chat's input box. The bar does
-not show the bot's agents or their questions yet.
+Under its state the bar counts the bot's agents (`1 waiting · 2 working · 1 done`). Unfolded, it lists
+them, each orchestrator with the workers it leads. An agent that ended reads `ended`. The waiting agent
+that asked first shows its question under its row; selecting a row opens that agent.
+
+As in the Chat tab, a message is refused while unsent text is left in that chat's input box.
+
+## A chat bot's card
+
+A chat bot's card in the **Bots** tab has the same agents row as a foreman bot's and, while something
+waits, its oldest question with `1 of 2` when more follow. The chat's own permission prompt is answered on
+the card with **Allow once** or **Deny**. An agent's question has an **Open** button and is answered on the
+agent's page. A command known to delete shows `This deletes something.`, as in the terminal. The panel
+never offers to allow a command from now on. An answer names the prompt it was shown for, so a prompt that
+changed is refused, and the reason stays on the card. The line about deleting shows wherever the panel shows
+a prompt, also on an agent's page and in the Chat tab.
 
 ## Graph tab
 
@@ -94,7 +107,9 @@ sets an `ETag` (returning `304` on matching `If-None-Match`), and returns `200` 
 no bots exist. Actions keep using `POST /api/foreman/{pause,resume,stop,start}` with `{loop_id}`.
 `GET /api/foreman` stays unchanged for already-open pages.
 
-A chat bot also carries `chat`: `is_paused`, `pause_reason` and `settings`.
+A chat bot also carries `chat` (`is_paused`, `pause_reason`, `settings`), `rows` (its agents) and, while
+something waits, `asks`: `who`, `pane_id`, `question`, `detail`, `deletes`, `dialog` (only for the
+chat's own prompt), `is_own`, `age` and `total`.
 `GET /api/bots/{id}/chat` answers like `GET /api/chat` for that bot's chat,
 `POST /api/bots/{id}/chat/start` starts it, and `POST /api/bots/{id}/pause` and `/resume` pause and
 resume the bot.
