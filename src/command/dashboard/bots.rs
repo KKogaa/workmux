@@ -348,6 +348,18 @@ impl Word {
         Self::plain("can't tell", Tone::Dimmed, "○")
     }
 
+    pub fn starting() -> Self {
+        Self::plain("starting", Tone::Dimmed, "○")
+    }
+
+    pub fn not_started() -> Self {
+        Self::plain("not started", Tone::Danger, "✗")
+    }
+
+    pub fn chat_ended(age: Option<u64>) -> Self {
+        Self::with_age("chat ended", Tone::Danger, "✗", age)
+    }
+
     pub fn ended(age: Option<u64>) -> Self {
         Self::with_age("ended", Tone::Dimmed, "○", age)
     }
@@ -408,10 +420,17 @@ pub struct ForemanView {
 }
 
 #[derive(Debug, Clone)]
-pub struct ChatView {
+pub struct ChatDetails {
     pub job: String,
     pub repos: Vec<PathBuf>,
-    pub waiting: bool,
+    pub pane_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatPhase {
+    Starting,
+    Failed,
+    Ended { at: u64 },
 }
 
 #[derive(Debug, Clone)]
@@ -425,7 +444,7 @@ pub struct BotNode {
     pub needs_you: Vec<Need>,
     pub children: Vec<Node>,
     pub foreman: Option<ForemanView>,
-    pub chat: Option<ChatView>,
+    pub chat: Option<ChatDetails>,
     pub is_active: bool,
 }
 
@@ -1153,6 +1172,42 @@ fn foreman_note(
     }
 }
 
+pub fn apply_chat_phases(
+    nodes: &mut [BotNode],
+    phases: &HashMap<String, ChatPhase>,
+    opened: Option<&str>,
+    now: u64,
+) {
+    for node in nodes {
+        let Some(phase) = phases.get(&node.id) else {
+            continue;
+        };
+        let key = if opened == Some(node.id.as_str()) {
+            "r"
+        } else {
+            "Enter"
+        };
+        let job = node.chat.as_ref().map_or("", |chat| first_line(&chat.job));
+        (node.state, node.note, node.note_tone) = match phase {
+            ChatPhase::Starting => (Word::starting(), job.to_string(), NoteTone::Dimmed),
+            ChatPhase::Failed => (
+                Word::not_started(),
+                format!("{key} tries again"),
+                NoteTone::Normal,
+            ),
+            ChatPhase::Ended { at } => (
+                Word::chat_ended(Some(now.saturating_sub(*at))),
+                format!("{key} starts it again"),
+                NoteTone::Normal,
+            ),
+        };
+    }
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or("").trim()
+}
+
 fn build_chat(
     bot: &ChatBot,
     agents: &[AgentPane],
@@ -1177,7 +1232,7 @@ fn build_chat(
     }
     let is_active = matches!(bot.chat, ChatStatus::Running { .. })
         && matches!(state.tone, Tone::Working | Tone::Waiting);
-    let job_line = bot.bot.job.lines().next().unwrap_or("").trim();
+    let job_line = first_line(&bot.bot.job);
     let (note, note_tone) = if let Some(label) = busy {
         (label.to_string(), NoteTone::Normal)
     } else if let Some(reason) = failed {
@@ -1201,10 +1256,13 @@ fn build_chat(
         needs_you,
         children: Vec::new(),
         foreman: None,
-        chat: Some(ChatView {
+        chat: Some(ChatDetails {
             job: bot.bot.job.clone(),
             repos: bot.bot.repos.clone(),
-            waiting,
+            pane_id: match &bot.chat {
+                ChatStatus::Running { pane_id, .. } => Some(pane_id.clone()),
+                _ => None,
+            },
         }),
         is_active,
     }

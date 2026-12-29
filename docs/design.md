@@ -38,6 +38,12 @@ The tab label is `Bots N` when `N` bots need you, and `Bots` when none do.
 - **Opened foreman bot**: `Enter` on a foreman bot shrinks the tree to that bot (unfolded) plus a
   summary line for the rest; below sit **Last decisions** (62%) and **About** (38%), or **Last
   decisions** alone under 80 columns. `Esc` returns to all bots.
+- **Opened chat bot (#251)**: `Enter` shrinks the list to that bot plus the summary line, and its
+  chat takes every row below, never less than 6. `i` in the list opens it and types at once. See
+  [In a bot](#in-a-bot-251).
+- **Selected chat bot**: the lower part shows the end of its chat with `Enter opens it`. When its
+  chat isn't running, it shows `Enter starts its chat` with its job and repos. Selecting a bot never
+  starts its chat.
 - **Waiting agent card**: when the selected agent waits (or any agent waits inside an opened bot),
   a **Needs your answer** card with an `accent` border appears last above the footer.
 - **Narrow windows (< 80 columns)**: name and right-aligned state on line one (no kind word), an
@@ -56,6 +62,9 @@ The tab label is `Bots N` when `N` bots need you, and `Bots` when none do.
 | Chat running, agent known | Agents' word with age | `needs you: its chat asks you something` when waiting, else its job |
 | Chat running, agent unknown | `running` | its job |
 | Chat not running / unknown | `not running` / `can't tell` | its job |
+| Chat starting from this dashboard | `starting` | its job |
+| Chat that could not start | `not started` | `r tries again`, or `Enter tries again` in the list |
+| Chat that ended while this dashboard showed it | `chat ended <age>` | `r starts it again`, or `Enter starts it again` in the list |
 
 ## Web panel
 
@@ -95,6 +104,20 @@ not a row in Agents.
 What matters most: it behaves like the session itself, and it is always clear who gets the keys.
 Input mode today drops Shift+Tab, Page Up, Page Down, Home, End and Delete. Chat needs them:
 Shift+Tab changes Claude's permission mode.
+
+### In a bot (#251)
+
+An opened chat bot has the same chat as the Chat tab. Only this differs:
+
+| Moment | What happens |
+|---|---|
+| Opening the bot | With its chat not running, it starts or resumes it. Keys go to the chat when it is ready, unless you left the bot first. A failed or ended chat starts again when you open the bot again, not when you come back to the tab |
+| Dashboard keys | The title line ends with `i to type`. Footer: `i Type`, `N New chat`, `j/k Scroll`, `Esc All bots`, `q Quit` |
+| Its updates can't start | The chat works, with the notice `This bot won't hear about its work` where the Chat tab says that the last chat was not resumed |
+| New chat | `N`, with the same popup. `n` stays free, because on Bots it only means deny or cancel |
+| Another bot needs you | Typing stays with the opened bot, and its chat keeps its place and size. Only the summary line and the count on the tab change |
+| The opened bot is removed | Back to all bots, with a message. Keys typed for it go nowhere until you leave input mode |
+| With a multiplexer other than tmux | The reason in `danger`, with no key to try again |
 
 ### On the web (#189)
 

@@ -10,18 +10,21 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::command::dashboard::app::{App, HitArea, RowKind, stop_agents_sentence};
+use crate::command::dashboard::app::{
+    App, ChatTab, ChatView, HitArea, RowKind, stop_agents_sentence,
+};
 use crate::command::dashboard::bots::{
-    self, AgentChip, BotNode, DamagedBot, ForemanView, Node, NodeContent, NodeId, NoteTone, Tone,
+    self, AgentChip, BotNode, ChatDetails, ChatPhase, DamagedBot, ForemanView, Node, NodeContent,
+    NodeId, NoteTone, Tone,
 };
 use crate::command::dashboard::foreman_panel::{Offer, offers_for};
 use crate::command::dashboard::layout::FOOTER_HELP_WIDTH;
 use crate::command::foreman_state::ForemanState;
 use crate::command::foreman_store::{Action, Decision};
-use crate::multiplexer::agent::shell_quote;
 use crate::util::format_compact_age;
 
-use super::dashboard::{footer_cmd, render_pinned_footer};
+use super::chat::{render_chat, screen_text};
+use super::dashboard::{footer_cmd, render_footer_input, render_pinned_footer};
 use super::popup::{centered_rect, popup_block, render_popup};
 use super::theme::ThemePalette;
 
@@ -29,6 +32,8 @@ const WIDE_MIN_WIDTH: u16 = 80;
 const MIN_PANEL_HEIGHT: u16 = 11;
 const SMALL_HEIGHT: u16 = 24;
 const SMALL_MIN_PANEL: u16 = 4;
+// lint-allow(hardcoded-limit): the design keeps two borders and four rows of conversation
+const MIN_CHAT_HEIGHT: u16 = 6;
 const TOO_SMALL_WIDTH: u16 = 30;
 const TOO_SMALL_HEIGHT: u16 = 8;
 const NAME_KIND_COL: usize = 50;
@@ -163,7 +168,10 @@ pub fn render_bots(f: &mut Frame, app: &mut App, area: Rect) {
     } else {
         0
     };
-    let min_panel = if body.height < SMALL_HEIGHT {
+    let chat_id = app.focused_chat();
+    let min_panel = if chat_id.is_some() {
+        MIN_CHAT_HEIGHT
+    } else if body.height < SMALL_HEIGHT {
         SMALL_MIN_PANEL
     } else {
         MIN_PANEL_HEIGHT.saturating_sub(card_height)
@@ -194,7 +202,9 @@ pub fn render_bots(f: &mut Frame, app: &mut App, area: Rect) {
         rest,
         rest.height.saturating_sub(card_height.min(rest.height)),
     );
-    if panel_area.height > 0 {
+    if let Some(id) = &chat_id {
+        render_chat(f, app, id, panel_area);
+    } else if panel_area.height > 0 {
         render_bot_panel(f, app, panel_area);
     }
     if card_height > 0 && card_area.height > 0 {
@@ -323,7 +333,11 @@ fn build_tree_rows(app: &App, width: u16, is_wide: bool, drop_agents: bool) -> V
         && let Some(bot) = app.bots.nodes.iter().find(|b| b.id == *opened_id)
     {
         rows.push(build_bot_row(app, bot, width, is_wide, true));
-        push_bot_children(app, bot, width, is_wide, true, &mut rows);
+        if bot.chat.is_none() {
+            push_bot_children(app, bot, width, is_wide, true, &mut rows);
+        } else if !is_wide {
+            rows.extend(narrow_note_row(app, bot, width));
+        }
         if app.bots.nodes.len() > 1 || !app.bots.damaged.is_empty() {
             rows.push(build_more_bots_row(app, opened_id, width));
         }
@@ -1134,64 +1148,85 @@ pub fn render_bot_panel(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
     if let Some(chat) = &bot.chat {
-        let block = Block::bordered()
-            .border_style(Style::default().fg(palette.border))
-            .padding(Padding::horizontal(1))
-            .title(Line::from(vec![
-                Span::raw(" "),
-                Span::styled(
-                    format!("{} · chat bot", bot.name),
-                    Style::default().fg(palette.text),
-                ),
-                Span::raw(" "),
-            ]));
-        let mut lines = Vec::new();
-        if chat.waiting {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    "Its chat asks you something.",
-                    Style::default()
-                        .fg(palette.accent)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" Answer it there:", Style::default().fg(palette.text)),
-            ]));
-        }
-        lines.push(Line::from(Span::styled(
-            format!("workmux bot chat {}", shell_quote(&bot.name)),
-            Style::default()
-                .fg(palette.text)
-                .add_modifier(Modifier::BOLD),
-        )));
-        lines.push(Line::raw(""));
-        lines.push(Line::from(vec![
-            Span::styled("Job    ", Style::default().fg(palette.dimmed)),
-            Span::styled(
-                chat.job.lines().next().unwrap_or("").trim().to_string(),
-                Style::default().fg(palette.text),
-            ),
-        ]));
-        let repos = chat
-            .repos
-            .iter()
-            .map(|r| {
-                r.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| r.display().to_string())
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        lines.push(Line::from(vec![
-            Span::styled("Repos  ", Style::default().fg(palette.dimmed)),
-            Span::styled(repos, Style::default().fg(palette.text)),
-        ]));
-        f.render_widget(
-            Paragraph::new(lines)
-                .block(block)
-                .wrap(Wrap { trim: false }),
-            area,
-        );
+        render_chat_list_panel(f, app, bot, chat, palette, area);
     }
+}
+
+fn render_chat_list_panel(
+    f: &mut Frame,
+    app: &App,
+    bot: &BotNode,
+    chat: &ChatDetails,
+    palette: &ThemePalette,
+    area: Rect,
+) {
+    let block = Block::bordered()
+        .border_style(Style::default().fg(palette.border))
+        .padding(Padding::horizontal(1));
+    let phase = app.bots.chat_phases.get(&bot.id);
+    if chat.pane_id.is_some() && phase.is_none() {
+        let block = block
+            .title(Line::styled(
+                format!(" {} ", bot.name),
+                Style::default().fg(palette.text),
+            ))
+            .title_top(enter_opens_it(palette));
+        let screen = app
+            .bots
+            .chat_preview
+            .as_ref()
+            .filter(|(id, _)| *id == bot.id)
+            .map_or("", |(_, screen)| screen);
+        let mut lines = screen_text(screen).lines;
+        let visible = usize::from(block.inner(area).height);
+        lines.drain(..lines.len().saturating_sub(visible));
+        f.render_widget(Paragraph::new(lines).block(block), area);
+        return;
+    }
+
+    let block = block.title(Line::styled(
+        format!(" {} · chat bot ", bot.name),
+        Style::default().fg(palette.text),
+    ));
+    let mut lines = Vec::new();
+    if phase != Some(&ChatPhase::Starting) {
+        lines.push(Line::from(vec![
+            Span::styled("Enter", Style::default().fg(palette.keycap)),
+            Span::styled(" starts its chat", Style::default().fg(palette.text)),
+        ]));
+        lines.push(Line::raw(""));
+    }
+    lines.push(Line::from(vec![
+        Span::styled("Job    ", Style::default().fg(palette.dimmed)),
+        Span::styled(
+            chat.job.lines().next().unwrap_or("").trim().to_string(),
+            Style::default().fg(palette.text),
+        ),
+    ]));
+    let repos = chat
+        .repos
+        .iter()
+        .map(|r| {
+            r.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| r.display().to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    lines.push(Line::from(vec![
+        Span::styled("Repos  ", Style::default().fg(palette.dimmed)),
+        Span::styled(repos, Style::default().fg(palette.text)),
+    ]));
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn enter_opens_it(palette: &ThemePalette) -> Line<'static> {
+    Line::styled(" Enter opens it ", Style::default().fg(palette.dimmed)).right_aligned()
 }
 
 fn render_damaged_panel(f: &mut Frame, dmg: &DamagedBot, palette: &ThemePalette, area: Rect) {
@@ -1241,13 +1276,7 @@ fn render_foreman_list_panel(
             ),
             Span::raw(" "),
         ]))
-        .title_top(
-            Line::from(Span::styled(
-                " Enter opens it ",
-                Style::default().fg(palette.dimmed),
-            ))
-            .right_aligned(),
-        );
+        .title_top(enter_opens_it(palette));
     let now = bots::now_secs();
     let mut lines = Vec::new();
     push_failure_lines(app, bot, foreman, palette, &mut lines);
@@ -1555,6 +1584,10 @@ pub fn render_confirm_stop(f: &mut Frame, app: &App) {
 }
 
 pub fn render_bots_footer(f: &mut Frame, app: &App, area: Rect) {
+    if app.input_mode {
+        f.render_widget(render_footer_input(app), area);
+        return;
+    }
     let hints = bots_footer_hints(app);
     let p = &app.palette;
     let dimmed = Style::default().fg(p.dimmed);
@@ -1575,7 +1608,21 @@ pub fn render_bots_footer(f: &mut Frame, app: &App, area: Rect) {
     render_pinned_footer(f, area, &items, dimmed, bold_text, pipe_style);
 }
 
+fn chat_hints(chat: &ChatTab) -> Vec<(&'static str, &'static str)> {
+    let mut hints = match chat.view {
+        ChatView::Running { .. } => vec![("i", "Type"), ("N", "New chat"), ("j/k", "Scroll")],
+        ChatView::Failed { .. } => vec![("r", "Try again")],
+        ChatView::Ended { .. } => vec![("r", "Start again")],
+        ChatView::Closed | ChatView::Starting | ChatView::Unavailable { .. } => Vec::new(),
+    };
+    hints.extend([("Esc", "All bots"), ("q", "Quit")]);
+    hints
+}
+
 fn bots_footer_hints(app: &App) -> Vec<(&'static str, &'static str)> {
+    if let Some(chat) = app.focused_chat_tab() {
+        return chat_hints(chat);
+    }
     let mut hints = Vec::new();
     let is_opened = app.bots.opened.is_some();
     let on_agent = app.bots.selected_agent_pane_id().is_some();
@@ -1585,8 +1632,11 @@ fn bots_footer_hints(app: &App) -> Vec<(&'static str, &'static str)> {
 
     if on_agent || (is_opened && app.bots.dialog.is_some() && (on_bot || on_parked)) {
         hints.push(("Enter", "Go to agent"));
-    } else if on_bot && on_foreman && !is_opened {
+    } else if on_bot && !is_opened {
         hints.push(("Enter", "Open"));
+        if !on_foreman {
+            hints.push(("i", "Type"));
+        }
     }
 
     if app.bots.selected_node_has_children()

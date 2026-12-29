@@ -8,14 +8,41 @@ use ratatui::{
 };
 
 use super::super::ansi::strip_ansi_escapes;
-use super::super::app::{App, ChatView};
+use super::super::app::{App, ChatId, ChatTab, ChatView};
 use super::super::spinner::SPINNER_FRAMES;
 use super::dashboard::render_preview_text;
 use super::popup::{centered_rect, popup_block, render_popup};
+use super::theme::ThemePalette;
 
-pub(super) fn render_chat(f: &mut Frame, app: &mut App, area: Rect) {
-    let (title, title_style, border_style) = if app.input_mode {
-        let success = Style::default().fg(app.palette.success);
+struct ChatLook<'a> {
+    palette: &'a ThemePalette,
+    spinner_frame: u8,
+    typing: bool,
+    harness: String,
+    hint: Option<&'static str>,
+}
+
+pub(super) fn render_chat(f: &mut Frame, app: &mut App, id: &ChatId, area: Rect) {
+    let look = ChatLook {
+        harness: app.chat_harness_name(),
+        palette: &app.palette,
+        spinner_frame: app.spinner_frame,
+        typing: app.input_mode,
+        hint: matches!(id, ChatId::Bot(_)).then_some("i to type"),
+    };
+    let tab = match id {
+        ChatId::Main => Some(&mut app.chat),
+        ChatId::Bot(id) => app.bot_chats.get_mut(id),
+    };
+    if let Some(tab) = tab {
+        draw_chat(f, tab, look, area);
+    }
+}
+
+fn draw_chat(f: &mut Frame, tab: &mut ChatTab, look: ChatLook, area: Rect) {
+    let palette = look.palette;
+    let (title, title_style, border_style) = if look.typing {
+        let success = Style::default().fg(palette.success);
         (
             " INPUT: chat ",
             success.add_modifier(Modifier::BOLD),
@@ -24,63 +51,70 @@ pub(super) fn render_chat(f: &mut Frame, app: &mut App, area: Rect) {
     } else {
         (
             " Chat ",
-            Style::default().fg(app.palette.header),
-            Style::default().fg(app.palette.border),
+            Style::default().fg(palette.header),
+            Style::default().fg(palette.border),
         )
     };
     let mut block = Block::bordered()
         .title(title)
         .title_style(title_style)
         .border_style(border_style);
-    if let Some(notice) = app.chat.notice {
-        let notice = fitting_notice(notice, title.len(), area.width);
-        let warning = Style::default().fg(app.palette.warning);
-        block = block
-            .title_top(Line::from(Span::styled(format!(" {notice} "), warning)).right_aligned());
+    let can_type = tab.pane_id().is_some() && !look.typing;
+    let corner = match tab.notice {
+        Some(notice) => Some((
+            fitting_notice(notice, title.len(), area.width),
+            palette.warning,
+        )),
+        None => look
+            .hint
+            .filter(|_| can_type)
+            .map(|hint| (hint, palette.dimmed)),
+    };
+    if let Some((text, color)) = corner {
+        let span = Span::styled(format!(" {text} "), Style::default().fg(color));
+        block = block.title_top(Line::from(span).right_aligned());
     }
 
     let inner = block.inner(area);
-    app.chat.frame = (inner.width, inner.height);
+    tab.frame = (inner.width, inner.height);
 
-    let text = match &app.chat.view {
+    let text = match &tab.view {
         ChatView::Running { .. } => {
-            let screen = app.chat.screen.as_deref().unwrap_or_default().trim_end();
-            let text = screen
-                .into_text()
-                .unwrap_or_else(|_| Text::raw(strip_ansi_escapes(screen)));
-            app.chat.line_count = render_preview_text(f, area, block, text, &mut app.chat.scroll);
+            let text = screen_text(tab.screen.as_deref().unwrap_or_default());
+            tab.line_count = render_preview_text(f, area, block, text, &mut tab.scroll);
             return;
         }
         ChatView::Closed | ChatView::Starting => {
-            let frame = SPINNER_FRAMES[app.spinner_frame as usize % SPINNER_FRAMES.len()];
+            let frame = SPINNER_FRAMES[look.spinner_frame as usize % SPINNER_FRAMES.len()];
             Text::from(vec![
                 Line::default(),
                 Line::from(vec![
-                    Span::styled(format!("{frame} "), Style::default().fg(app.palette.accent)),
-                    Span::styled(
-                        "Starting the chat...",
-                        Style::default().fg(app.palette.text),
-                    ),
+                    Span::styled(format!("{frame} "), Style::default().fg(palette.accent)),
+                    Span::styled("Starting the chat...", Style::default().fg(palette.text)),
                 ]),
             ])
         }
         ChatView::Failed { reason } => no_chat_text(
-            app,
+            palette,
             "The chat could not start.",
             reason,
             format!(
                 "Install {}, or change the chat settings in the workmux config.",
-                app.chat_harness_name()
+                look.harness
             ),
             "try again",
         ),
-        ChatView::Ended { reason } => no_chat_text(
-            app,
+        ChatView::Ended { reason, .. } => no_chat_text(
+            palette,
             "The chat ended.",
             reason,
             "Starting it again resumes the conversation.".to_string(),
             "start again",
         ),
+        ChatView::Unavailable { reason } => Text::from(vec![
+            Line::default(),
+            Line::styled(reason.clone(), Style::default().fg(palette.danger)),
+        ]),
     };
 
     f.render_widget(
@@ -89,6 +123,13 @@ pub(super) fn render_chat(f: &mut Frame, app: &mut App, area: Rect) {
             .block(block.padding(Padding::horizontal(2))),
         area,
     );
+}
+
+pub(super) fn screen_text(screen: &str) -> Text<'static> {
+    let screen = screen.trim_end();
+    screen
+        .into_text()
+        .unwrap_or_else(|_| Text::raw(strip_ansi_escapes(screen)))
 }
 
 fn fitting_notice(notice: &str, title_width: usize, frame_width: u16) -> &str {
@@ -101,28 +142,28 @@ fn fitting_notice(notice: &str, title_width: usize, frame_width: u16) -> &str {
 }
 
 fn no_chat_text(
-    app: &App,
+    palette: &ThemePalette,
     heading: &'static str,
     reason: &str,
     advice: String,
     retry: &'static str,
 ) -> Text<'static> {
-    let danger = Style::default().fg(app.palette.danger);
+    let danger = Style::default().fg(palette.danger);
     Text::from(vec![
         Line::default(),
         Line::styled(heading, danger.add_modifier(Modifier::BOLD)),
         Line::styled(reason.to_string(), danger),
         Line::default(),
-        Line::styled(advice, Style::default().fg(app.palette.text)),
+        Line::styled(advice, Style::default().fg(palette.text)),
         Line::default(),
         Line::from(vec![
             Span::styled(
                 "r",
                 Style::default()
-                    .fg(app.palette.text)
+                    .fg(palette.text)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!(" {retry}"), Style::default().fg(app.palette.dimmed)),
+            Span::styled(format!(" {retry}"), Style::default().fg(palette.dimmed)),
         ]),
     ])
 }

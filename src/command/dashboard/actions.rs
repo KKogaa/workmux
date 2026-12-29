@@ -1,6 +1,6 @@
 use super::app::{
-    App, BotsCommand, CommandPaletteState, DashboardTab, FilterEdit, GraphCommand, PaletteCommand,
-    ViewMode,
+    App, BotsCommand, ChatTab, CommandPaletteState, DashboardTab, FilterEdit, GraphCommand,
+    PaletteCommand, ViewMode,
 };
 use super::diff_ops::DiffOps;
 use super::keymap::Context;
@@ -233,9 +233,9 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
         Action::EnterInputMode => {
-            if app.active_tab == DashboardTab::Chat {
-                app.input_mode = app.chat.pane_id().is_some();
-                app.chat.scroll = None;
+            if app.focused_chat().is_some() {
+                app.input_mode = app.input_target().is_some();
+                app.follow_chat_bottom();
             } else if app.table_state.selected().is_some() && !app.agents.is_empty() {
                 app.input_mode = true;
             }
@@ -477,11 +477,13 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
         Action::NewChat => {
-            app.chat.confirm_new = app.chat.pane_id().is_some();
+            if let Some(tab) = app.focused_chat_tab_mut() {
+                tab.confirm_new = tab.pane_id().is_some();
+            }
             false
         }
         Action::RetryChat => {
-            if app.chat.can_retry() {
+            if app.focused_chat_tab().is_some_and(ChatTab::can_retry) {
                 app.start_chat(false);
             }
             false
@@ -619,6 +621,7 @@ enum ScrollDirection {
 }
 
 fn scroll_active_view(app: &mut App, direction: ScrollDirection) {
+    let is_chat = app.focused_chat().is_some();
     match &mut app.view_mode {
         ViewMode::Diff(diff) => scroll_diff_view(diff, direction),
         ViewMode::Dashboard if app.active_tab == DashboardTab::Usage => {
@@ -627,7 +630,7 @@ fn scroll_active_view(app: &mut App, direction: ScrollDirection) {
         ViewMode::Dashboard if app.active_tab == DashboardTab::Costs => {
             scroll_costs_view(&mut app.costs, direction);
         }
-        ViewMode::Dashboard if app.active_tab == DashboardTab::Chat => match direction {
+        ViewMode::Dashboard if is_chat => match direction {
             ScrollDirection::Up => app.scroll_chat_lines(-1),
             ScrollDirection::Down => app.scroll_chat_lines(1),
             ScrollDirection::PageUp => app.scroll_chat_page(false),
@@ -687,7 +690,9 @@ fn switch_label(next: DashboardTab) -> &'static str {
 
 fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
     match ctx {
-        Context::ChatNormal => {
+        Context::ChatNormal | Context::BotChatNormal => {
+            let in_a_bot = ctx == Context::BotChatNormal;
+            let chat = app.focused_chat_tab();
             let mut cmds = Vec::new();
             let mut add = |label, key_hint, action| {
                 cmds.push(PaletteCommand {
@@ -697,15 +702,19 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 })
             };
             add("Show help", "?", Action::ShowHelp);
-            if app.chat.pane_id().is_some() {
+            if chat.is_some_and(|chat| chat.pane_id().is_some()) {
                 add("Type to the chat", "i", Action::EnterInputMode);
-                add("New chat", "n", Action::NewChat);
+                let new_chat_key = if in_a_bot { "N" } else { "n" };
+                add("New chat", new_chat_key, Action::NewChat);
             }
-            if app.chat.can_retry() {
+            if chat.is_some_and(ChatTab::can_retry) {
                 add("Try the chat again", "r", Action::RetryChat);
             }
+            if in_a_bot {
+                add("Back to all bots", "Esc", Action::Bots(BotsCommand::Back));
+            }
             add(
-                switch_label(app.next_tab_from(DashboardTab::Chat)),
+                switch_label(app.next_tab_from(app.active_tab)),
                 "Tab",
                 Action::SwitchTab,
             );
@@ -949,6 +958,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 "Open / go to agent",
                 "Enter",
                 Action::Bots(BotsCommand::Open),
+            ),
+            (
+                "Type to chat bot",
+                "i",
+                Action::Bots(BotsCommand::OpenAndType),
             ),
             ("Back to all bots", "Esc", Action::Bots(BotsCommand::Back)),
             ("Fold", "h", Action::Bots(BotsCommand::Fold)),

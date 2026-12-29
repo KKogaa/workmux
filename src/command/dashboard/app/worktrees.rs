@@ -259,7 +259,10 @@ impl App {
             }
             DashboardTab::Chat => self.open_chat(),
             DashboardTab::Graph => self.graph.arrange(),
-            DashboardTab::Bots => self.request_bots(),
+            DashboardTab::Bots => {
+                self.request_bots();
+                self.refresh_preview();
+            }
             DashboardTab::Agents => self.refresh_preview(),
         }
     }

@@ -907,6 +907,9 @@ pub(crate) mod tests {
         pub(crate) fail_send_keys: AtomicBool,
         pub(crate) fail_setup_panes: AtomicBool,
         pub(crate) screen: Mutex<Option<String>>,
+        pub(crate) typed: Mutex<Vec<(String, String)>>,
+        pub(crate) resized: Mutex<Vec<(String, u16, u16)>>,
+        pub(crate) other_multiplexer: Option<&'static str>,
         pub(crate) no_preview: bool,
         pub(crate) agent_names: Mutex<HashMap<String, String>>,
         pub(crate) orchestrator_meta: Mutex<HashMap<String, crate::state::OrchestratorStateMeta>>,
@@ -934,7 +937,7 @@ pub(crate) mod tests {
 
     impl Multiplexer for TestMux {
         fn name(&self) -> &'static str {
-            "tmux"
+            self.other_multiplexer.unwrap_or("tmux")
         }
 
         fn is_running(&self) -> Result<bool> {
@@ -1262,11 +1265,21 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn send_key(&self, _pane_id: &str, _key: &str) -> Result<()> {
+        fn send_key(&self, pane_id: &str, key: &str) -> Result<()> {
+            let typed = (pane_id.to_string(), key.to_string());
+            self.typed.lock().unwrap().push(typed);
             Ok(())
         }
 
-        fn paste_text(&self, _pane_id: &str, _content: &str) -> Result<()> {
+        fn paste_text(&self, pane_id: &str, content: &str) -> Result<()> {
+            let typed = (pane_id.to_string(), content.to_string());
+            self.typed.lock().unwrap().push(typed);
+            Ok(())
+        }
+
+        fn resize_window(&self, pane_id: &str, cols: u16, rows: u16) -> Result<()> {
+            let resized = (pane_id.to_string(), cols, rows);
+            self.resized.lock().unwrap().push(resized);
             Ok(())
         }
 

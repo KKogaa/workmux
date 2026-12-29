@@ -1,21 +1,34 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::KeyCode;
 
 use super::super::ansi::strip_ansi_escapes;
+use super::super::bots::now_secs;
 use super::App;
 use super::preview::PREVIEW_LINES;
 use super::types::{AppEvent, DashboardTab};
+use crate::bot_store::BotStore;
 use crate::command::chat::{self, ChatOutcome};
+use crate::command::{bot_chat, bot_loop};
 use crate::config::{Config, InputExitKey};
-use crate::multiplexer::{Multiplexer, PaneScreenMode};
+use crate::multiplexer::{ChatPane, Multiplexer, PaneScreenMode};
 
 // lint-allow(hardcoded-limit): a harness that is itself a shell script never leaves the shell
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
 // lint-allow(hardcoded-limit): how often to look at a harness that is starting
 const READY_POLL: Duration = Duration::from_millis(100);
 const SHELLS: [&str; 8] = ["sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "env"];
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ChatId {
+    Main,
+    Bot(String),
+}
+
+pub type StartChat =
+    fn(&dyn Multiplexer, &Config, &ChatId, bool, (u16, u16)) -> Result<ChatReady, String>;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub enum ChatView {
@@ -30,13 +43,17 @@ pub enum ChatView {
     },
     Ended {
         reason: String,
+        at: u64,
+    },
+    Unavailable {
+        reason: String,
     },
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChatReady {
     pub pane_id: String,
-    pub not_resumed: Option<&'static str>,
+    pub notice: Option<&'static str>,
     pub take_input: bool,
 }
 
@@ -50,7 +67,7 @@ pub struct ChatTab {
     pub frame: (u16, u16),
     pub confirm_new: bool,
     pub screen_mode: PaneScreenMode,
-    sized: Option<(String, (u16, u16))>,
+    pub(super) sized: Option<(String, (u16, u16))>,
 }
 
 impl ChatTab {
@@ -69,7 +86,7 @@ impl ChatTab {
         match result {
             Ok(ready) => {
                 self.show(ready.pane_id);
-                self.notice = ready.not_resumed;
+                self.notice = ready.notice;
                 ready.take_input
             }
             Err(reason) => {
@@ -79,7 +96,7 @@ impl ChatTab {
         }
     }
 
-    fn show(&mut self, pane_id: String) {
+    pub(super) fn show(&mut self, pane_id: String) {
         self.view = ChatView::Running { pane_id };
         self.notice = None;
         self.screen = None;
@@ -87,7 +104,7 @@ impl ChatTab {
         self.screen_mode = PaneScreenMode::default();
     }
 
-    fn follow(&mut self, found: Option<String>, harness: &str) {
+    fn follow(&mut self, found: Option<String>, harness: &str, now: u64) {
         let Some(current) = self.pane_id() else {
             return;
         };
@@ -97,11 +114,24 @@ impl ChatTab {
             None => {
                 self.view = ChatView::Ended {
                     reason: format!("{harness} exited, or its window was closed."),
+                    at: now,
                 };
                 self.screen = None;
                 self.screen_mode = PaneScreenMode::default();
             }
         }
+    }
+
+    fn capture(&mut self, mux: &dyn Multiplexer) {
+        let Some(pane_id) = self.pane_id().map(str::to_string) else {
+            return;
+        };
+        self.screen = capture_keeping_layout(mux, &pane_id);
+        self.screen_mode = mux.pane_screen_mode(&pane_id);
+    }
+
+    fn scroll_by(&mut self, delta: isize) {
+        self.scroll = App::scroll_local(self.scroll, self.line_count, self.frame.1, delta);
     }
 
     /// Closes the New chat popup; true when the answer was yes.
@@ -140,18 +170,52 @@ fn wait_until_ready(mut probe: impl FnMut() -> Readiness, timeout: Duration) -> 
     true
 }
 
-fn start_and_wait(
+fn start(
     mux: &dyn Multiplexer,
     config: &Config,
+    id: &ChatId,
+    fresh: bool,
+) -> anyhow::Result<chat::Chat> {
+    let ChatId::Bot(bot_id) = id else {
+        return if fresh {
+            chat::start_new(mux, config)
+        } else {
+            chat::ensure(mux, config)
+        };
+    };
+    let store = BotStore::new(&crate::xdg::state_dir()?);
+    if fresh {
+        bot_chat::start_new(mux, config, &store, bot_id)
+    } else {
+        bot_chat::ensure(mux, config, &store, bot_id)
+    }
+}
+
+pub(super) fn start_updates(
+    mux: &dyn Multiplexer,
+    bots: &BotStore,
+    bot_id: &str,
+) -> Option<&'static str> {
+    let error = bot_loop::ensure(mux, bots, bot_id).err()?;
+    tracing::warn!(bot = bot_id, "the bot's updates did not start: {error:#}");
+    Some("This bot won't hear about its work")
+}
+
+pub(super) fn start_and_wait(
+    mux: &dyn Multiplexer,
+    config: &Config,
+    id: &ChatId,
     fresh: bool,
     size: (u16, u16),
 ) -> Result<ChatReady, String> {
-    let started = if fresh {
-        chat::start_new(mux, config)
-    } else {
-        chat::ensure(mux, config)
-    }
-    .map_err(|err| format!("{err:#}"))?;
+    let started = start(mux, config, id, fresh).map_err(|err| format!("{err:#}"))?;
+    let updates_notice = match id {
+        ChatId::Main => None,
+        ChatId::Bot(bot_id) => {
+            let state_dir = crate::xdg::state_dir().map_err(|err| format!("{err:#}"))?;
+            start_updates(mux, &BotStore::new(&state_dir), bot_id)
+        }
+    };
 
     let found = started.outcome == ChatOutcome::Found;
     if !found {
@@ -173,7 +237,10 @@ fn start_and_wait(
     }
     Ok(ChatReady {
         pane_id: started.pane_id,
-        not_resumed: started.not_resumed.map(|why| why.message()),
+        notice: started
+            .not_resumed
+            .map(|why| why.message())
+            .or(updates_notice),
         take_input: !found,
     })
 }
@@ -224,39 +291,95 @@ impl App {
         exit_key_for(self.active_tab, self.config.dashboard.input_exit_key())
     }
 
-    pub(in crate::command::dashboard) fn sync_chat(&mut self) {
-        if self.active_tab != DashboardTab::Chat {
-            return;
+    pub fn focused_chat(&self) -> Option<ChatId> {
+        match self.active_tab {
+            DashboardTab::Chat => Some(ChatId::Main),
+            DashboardTab::Bots => self.bots.opened_chat_bot().map(ChatId::Bot),
+            _ => None,
         }
-        if self.chat.view == ChatView::Closed && self.chat.frame != (0, 0) {
+    }
+
+    pub fn focused_chat_tab(&self) -> Option<&ChatTab> {
+        match self.focused_chat()? {
+            ChatId::Main => Some(&self.chat),
+            ChatId::Bot(id) => self.bot_chats.get(&id),
+        }
+    }
+
+    pub fn focused_chat_tab_mut(&mut self) -> Option<&mut ChatTab> {
+        let id = self.focused_chat()?;
+        self.chat_tab_mut(&id)
+    }
+
+    pub(super) fn chat_tab_mut(&mut self, id: &ChatId) -> Option<&mut ChatTab> {
+        match id {
+            ChatId::Main => Some(&mut self.chat),
+            ChatId::Bot(id) => self.bot_chats.get_mut(id),
+        }
+    }
+
+    pub(super) fn live_chat_pane(&self, id: &ChatId) -> anyhow::Result<Option<String>> {
+        let pane: Option<ChatPane> = match id {
+            ChatId::Main => self.mux.chat_pane()?,
+            ChatId::Bot(id) => {
+                let mut panes: HashMap<String, ChatPane> = self.mux.bot_chat_panes()?;
+                panes.remove(id)
+            }
+        };
+        Ok(pane.map(|pane| pane.pane_id))
+    }
+
+    pub(in crate::command::dashboard) fn sync_chat(&mut self) {
+        let Some(tab) = self.focused_chat_tab() else {
+            return;
+        };
+        if tab.view == ChatView::Closed && tab.frame != (0, 0) {
             self.start_chat(false);
         }
-        if let Some((pane_id, (cols, rows))) = self.chat.take_resize() {
+        let resize = self.focused_chat_tab_mut().and_then(ChatTab::take_resize);
+        if let Some((pane_id, (cols, rows))) = resize {
             let _ = self.mux.resize_window(&pane_id, cols, rows);
             self.refresh_chat();
         }
     }
 
     pub fn start_chat(&mut self, fresh: bool) {
-        if self.chat.view == ChatView::Starting {
+        let Some(id) = self.focused_chat() else {
+            return;
+        };
+        let Some(tab) = self.chat_tab_mut(&id) else {
+            return;
+        };
+        if tab.view == ChatView::Starting {
             return;
         }
-        self.chat.view = ChatView::Starting;
-        self.chat.notice = None;
+        tab.view = ChatView::Starting;
+        tab.notice = None;
+        let size = tab.frame;
         self.input_mode = false;
+        let start = self.start_chat_with;
         let mux = Arc::clone(&self.mux);
         let config = self.config.clone();
-        let size = self.chat.frame;
         let tx = self.event_tx.clone();
         std::thread::spawn(move || {
-            let result = start_and_wait(mux.as_ref(), &config, fresh, size);
-            let _ = tx.send(AppEvent::ChatStarted(result));
+            let result = start(mux.as_ref(), &config, &id, fresh, size);
+            let _ = tx.send(AppEvent::ChatStarted(id, result));
         });
+        self.update_chat_phases();
     }
 
-    pub(super) fn chat_started(&mut self, result: Result<ChatReady, String>) {
-        let take_input = self.chat.started(result);
-        if self.active_tab == DashboardTab::Chat {
+    pub(super) fn chat_started(&mut self, id: ChatId, result: Result<ChatReady, String>) {
+        let Some(tab) = self.chat_tab_mut(&id) else {
+            return;
+        };
+        let take_input = tab.started(result);
+        let pane_id = tab.pane_id().map(str::to_string);
+        if let (ChatId::Bot(bot_id), Some(pane_id)) = (&id, pane_id) {
+            self.bots.mark_chat_running(bot_id, pane_id);
+            self.request_bots();
+        }
+        self.update_chat_phases();
+        if self.focused_chat() == Some(id) {
             self.input_mode = take_input;
             self.refresh_chat();
         }
@@ -264,37 +387,39 @@ impl App {
 
     pub(super) fn open_chat(&mut self) {
         if self.chat.can_retry()
-            && let Ok(Some(pane)) = self.mux.chat_pane()
+            && let Ok(Some(pane_id)) = self.live_chat_pane(&ChatId::Main)
         {
-            self.chat.show(pane.pane_id);
+            self.chat.show(pane_id);
         }
         self.refresh_chat();
     }
 
     pub(super) fn refresh_chat(&mut self) {
-        if self.chat.pane_id().is_none() {
+        let Some(id) = self.focused_chat() else {
+            return;
+        };
+        if self.focused_chat_tab().and_then(ChatTab::pane_id).is_none() {
             return;
         }
-        if let Ok(found) = self.mux.chat_pane() {
-            let harness = self.chat_harness_name();
-            self.chat.follow(found.map(|pane| pane.pane_id), &harness);
+        let live = self.live_chat_pane(&id);
+        let harness = self.chat_harness_name();
+        let mux = Arc::clone(&self.mux);
+        let Some(tab) = self.chat_tab_mut(&id) else {
+            return;
+        };
+        if let Ok(found) = live {
+            tab.follow(found, &harness, now_secs());
         }
-        match self.chat.pane_id() {
-            Some(pane_id) => {
-                let pane_id = pane_id.to_string();
-                self.chat.screen = capture_keeping_layout(self.mux.as_ref(), &pane_id);
-                self.chat.screen_mode = self.mux.pane_screen_mode(&pane_id);
-            }
-            None => {
-                self.input_mode = false;
-                self.chat.screen_mode = PaneScreenMode::default();
-            }
+        tab.capture(mux.as_ref());
+        if tab.pane_id().is_none() {
+            self.input_mode = false;
+            self.update_chat_phases();
         }
     }
 
-    pub(super) fn input_target(&self) -> Option<&str> {
-        if self.active_tab == DashboardTab::Chat {
-            return self.chat.pane_id();
+    pub fn input_target(&self) -> Option<&str> {
+        if matches!(self.active_tab, DashboardTab::Chat | DashboardTab::Bots) {
+            return self.focused_chat_tab()?.pane_id();
         }
         let selected = self.table_state.selected()?;
         self.agents
@@ -306,36 +431,37 @@ impl App {
         if self.forward_scroll(ChatScroll::Lines(delta)) {
             return;
         }
-        let height = self.chat.frame.1;
-        self.chat.scroll =
-            Self::scroll_local(self.chat.scroll, self.chat.line_count, height, delta);
+        if let Some(tab) = self.focused_chat_tab_mut() {
+            tab.scroll_by(delta);
+        }
     }
 
     pub fn scroll_chat_page(&mut self, down: bool) {
         if self.forward_scroll(ChatScroll::Page(down)) {
             return;
         }
-        let height = self.chat.frame.1;
-        let page = (height / 2).max(1) as isize;
-        let delta = if down { page } else { -page };
-        self.chat.scroll =
-            Self::scroll_local(self.chat.scroll, self.chat.line_count, height, delta);
+        if let Some(tab) = self.focused_chat_tab_mut() {
+            let page = (tab.frame.1 / 2).max(1) as isize;
+            tab.scroll_by(if down { page } else { -page });
+        }
     }
 
     fn forward_scroll(&mut self, scroll: ChatScroll) -> bool {
-        let Some(command) = chat_scroll_command(self.chat.screen_mode, self.chat.frame, scroll)
-        else {
-            return self.chat.screen_mode.alternate_screen;
+        let Some(tab) = self.focused_chat_tab() else {
+            return false;
         };
-        let Some(pane_id) = self.chat.pane_id().map(str::to_string) else {
+        let Some(command) = chat_scroll_command(tab.screen_mode, tab.frame, scroll) else {
+            return tab.screen_mode.alternate_screen;
+        };
+        let Some(pane_id) = tab.pane_id() else {
             return false;
         };
         match command {
             ForwardedScroll::Key(key) => {
-                let _ = self.mux.send_key(&pane_id, key);
+                let _ = self.mux.send_key(pane_id, key);
             }
             ForwardedScroll::Text(seq) => {
-                let _ = self.mux.send_text_fragment(&pane_id, &seq);
+                let _ = self.mux.send_text_fragment(pane_id, &seq);
             }
         }
         self.follow_chat_bottom();
@@ -348,13 +474,13 @@ impl App {
         if let Some((pane_id, key)) = self.input_target().zip(key) {
             let _ = self.mux.send_key(pane_id, &key);
         }
-        if self.active_tab == DashboardTab::Chat {
-            self.follow_chat_bottom();
-        }
+        self.follow_chat_bottom();
     }
 
-    fn follow_chat_bottom(&mut self) {
-        self.chat.scroll = None;
+    pub fn follow_chat_bottom(&mut self) {
+        if let Some(tab) = self.focused_chat_tab_mut() {
+            tab.scroll = None;
+        }
     }
 
     pub fn paste_text_to_input(&self, text: &str) {
@@ -412,13 +538,13 @@ fn chat_scroll_command(
     }
 }
 
-fn capture_keeping_layout(mux: &dyn Multiplexer, pane_id: &str) -> Option<String> {
+pub(super) fn capture_keeping_layout(mux: &dyn Multiplexer, pane_id: &str) -> Option<String> {
     mux.capture_pane(pane_id, PREVIEW_LINES)
 }
 
 fn exit_key_for(tab: DashboardTab, configured: InputExitKey) -> InputExitKey {
     match (tab, configured) {
-        (DashboardTab::Chat, InputExitKey::Escape) => InputExitKey::Ctrl('q'),
+        (DashboardTab::Chat | DashboardTab::Bots, InputExitKey::Escape) => InputExitKey::Ctrl('q'),
         _ => configured,
     }
 }
@@ -431,7 +557,7 @@ mod tests {
     fn ready(pane_id: &str, take_input: bool) -> Result<ChatReady, String> {
         Ok(ChatReady {
             pane_id: pane_id.to_string(),
-            not_resumed: None,
+            notice: None,
             take_input,
         })
     }
@@ -529,7 +655,7 @@ mod tests {
 
         tab.started(Ok(ChatReady {
             pane_id: "%1".into(),
-            not_resumed: Some("Previous chat not found"),
+            notice: Some("Previous chat not found"),
             take_input: true,
         }));
 
@@ -540,12 +666,13 @@ mod tests {
     fn a_closed_pane_ends_the_chat() {
         let mut tab = running("%1");
 
-        tab.follow(None, "Claude");
+        tab.follow(None, "Claude", 7);
 
         assert_eq!(
             tab.view,
             ChatView::Ended {
-                reason: "Claude exited, or its window was closed.".into()
+                reason: "Claude exited, or its window was closed.".into(),
+                at: 7
             }
         );
         assert!(tab.can_retry());
@@ -556,7 +683,7 @@ mod tests {
         let mut tab = running("%1");
         tab.scroll = Some(3);
 
-        tab.follow(Some("%2".into()), "Claude");
+        tab.follow(Some("%2".into()), "Claude", 7);
 
         assert_eq!(tab.pane_id(), Some("%2"));
         assert_eq!(tab.scroll, None);
@@ -574,7 +701,7 @@ mod tests {
         tab.frame = (100, 30);
         assert_eq!(tab.take_resize(), Some(("%1".into(), (100, 30))));
 
-        tab.follow(Some("%2".into()), "Claude");
+        tab.follow(Some("%2".into()), "Claude", 7);
         assert_eq!(tab.take_resize(), Some(("%2".into(), (100, 30))));
     }
 
@@ -602,6 +729,10 @@ mod tests {
         let escape = InputExitKey::Escape;
         assert_eq!(
             exit_key_for(DashboardTab::Chat, escape),
+            InputExitKey::Ctrl('q')
+        );
+        assert_eq!(
+            exit_key_for(DashboardTab::Bots, escape),
             InputExitKey::Ctrl('q')
         );
         assert_eq!(exit_key_for(DashboardTab::Agents, escape), escape);
@@ -688,7 +819,7 @@ mod tests {
             mouse_sgr: true,
         };
 
-        tab.follow(None, "Claude");
+        tab.follow(None, "Claude", 7);
         assert_eq!(tab.screen_mode, PaneScreenMode::default());
 
         tab.screen_mode = PaneScreenMode {
