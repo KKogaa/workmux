@@ -1,15 +1,17 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use anyhow::anyhow;
 
 use super::*;
 use crate::agent_error::AgentError;
+use crate::bot_agents::Observed;
 use crate::bot_news::WAKE_LIMIT;
 use crate::bot_start::{BotOwner, Link};
 use crate::bot_store::StartRules;
 use crate::bot_trigger::tests::{SINCE, run, trigger};
-use crate::multiplexer::AgentStatus;
+use crate::multiplexer::{AgentStatus, LivePaneInfo};
 use crate::state::AgentState;
 use crate::state::sent::TurnFence;
 use crate::test_support::init_repo;
@@ -37,6 +39,7 @@ struct Fixture {
     notes: RefCell<Vec<String>>,
     ended: RefCell<Vec<RunRecord>>,
     ledger_unreadable: Cell<bool>,
+    panes: RefCell<HashMap<String, LivePaneInfo>>,
 }
 
 impl Fixture {
@@ -65,6 +68,7 @@ impl Fixture {
             notes: RefCell::default(),
             ended: RefCell::default(),
             ledger_unreadable: Cell::new(false),
+            panes: RefCell::default(),
         };
         fixture.show(EMPTY_BOX);
         fixture.open_chat();
@@ -133,6 +137,16 @@ impl Fixture {
                 }
                 Ok(Rc::new(self.ended.borrow().clone()))
             },
+            agents: &|| {
+                Ok(Some(Observed {
+                    boot: "boot".to_string(),
+                    saved: self.state.list_all_agents()?,
+                    panes: self.panes.borrow().clone(),
+                    statuses: Vec::new(),
+                    lifecycle: Vec::new(),
+                    tags: HashMap::new(),
+                }))
+            },
         };
         let home = self.root.path();
         let mut bot_loop =
@@ -150,6 +164,29 @@ impl Fixture {
 
     fn end_run(&self, id: &str) {
         self.ended.borrow_mut().push(run(id, SINCE));
+    }
+
+    fn watch_stops(&self) {
+        let mut trigger = serde_json::json!(trigger("t1", 1));
+        trigger["on"] = serde_json::json!({"event": "agent-stopped", "every": 1});
+        trigger["projects"] = serde_json::json!("all");
+        let path = self.bots.dir(&self.id).join("bot.json");
+        let mut record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        record["triggers"] = serde_json::json!([trigger]);
+        record["trigger_wakes_per_day"] = serde_json::json!(u64::from(WAKE_LIMIT) * 2);
+        std::fs::write(&path, record.to_string()).unwrap();
+    }
+
+    fn hit_limit(&self, at: u64) {
+        let state: AgentState = serde_json::from_value(serde_json::json!({
+            "pane_key": {"backend": "tmux", "instance": "test", "pane_id": "%9"},
+            "workdir": self.root.path().join("app"), "status": "check", "status_ts": at,
+            "pane_title": null, "pane_pid": 1, "command": "claude", "updated_ts": at,
+            "boot_id": "boot", "label": "fixer"
+        }))
+        .unwrap();
+        self.state.upsert_agent(&state).unwrap();
     }
 
     fn pass_after_restart(&self) -> Next {
@@ -722,4 +759,45 @@ fn the_run_reader_sees_a_changed_ledger_and_a_missing_one() {
 
     write(&[run("r1", SINCE), run("r2", SINCE)]);
     assert_eq!(reader.read(1_003).unwrap().len(), 2);
+}
+
+#[test]
+fn an_agent_at_a_usage_limit_wakes_the_bot_once() {
+    let fx = Fixture::new();
+    fx.watch_stops();
+    fx.hit_limit(SINCE);
+    fx.now.set(SINCE + 1);
+
+    fx.pass_after_restart();
+    fx.pass_after_restart();
+
+    let sent = fx.sent();
+    assert_eq!(sent.len(), 1);
+    let line = "trigger t1: 1 agent stopped since its last wake";
+    assert!(sent[0].contains(line), "{}", sent[0]);
+    assert!(
+        sent[0].contains("fixer (pane %9): usage limit"),
+        "{}",
+        sent[0]
+    );
+}
+
+#[test]
+fn an_agent_that_keeps_hitting_the_limit_with_nothing_changed_pauses_the_bot() {
+    let fx = Fixture::new();
+    fx.watch_stops();
+    let gap = trigger("t1", 1).min_gap_secs;
+
+    let limit = u64::from(WAKE_LIMIT);
+    for round in 0..=limit {
+        let at = SINCE + 1 + round * (gap + 1);
+        fx.hit_limit(at);
+        fx.now.set(at);
+        fx.pass_after_restart();
+    }
+
+    assert_eq!(fx.sent().len() as u64, limit);
+    let reason = "fixer reached its usage limit 5 times in a row and nothing changed in its folder";
+    let notes = fx.notes.borrow().join("\n");
+    assert!(notes.contains(reason), "{notes}");
 }

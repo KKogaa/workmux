@@ -2340,6 +2340,7 @@ what happened and what you asked it to do.
 
 ```bash
 workmux bot trigger add coach --on run-ended --every 20 --all --do "Review these runs"
+workmux bot trigger add coach --on agent-stopped --all --do "Find out what stopped it"
 workmux bot trigger list                                   # Or list one bot; --json for scripts
 workmux bot trigger pause coach <trigger-id>               # Also resume and remove
 workmux bot edit coach --trigger-wakes-per-day 10          # For all its triggers together; 5 by default
@@ -2347,21 +2348,29 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--on run-ended` | An agent's run ended, as in the run history of `workmux costs` | required |
+| `--on EVENT` | `run-ended`: an agent's run ended, as in the run history of `workmux costs`. `agent-stopped`: an agent stopped at a usage limit or exited unexpectedly (tmux only) | required |
 | `--every N` | Wake after this many | 1 |
 | `--min-gap TIME` | Shortest time between two wakes of this trigger: `0`, `30m`, `1h`, `7d` | `1h` |
 | `--project PATH` | Watch this repository (repeatable) | the bot's own repositories |
 | `--all` | Watch every project, and runs whose repository isn't known | |
 | `--do TEXT` | What the bot should do | required |
 
-- **What counts:** runs that end after you add the trigger, whoever started them. The bot's
+- **What counts:** what happens after you add the trigger, whoever started the agent. The bot's
   own chat never counts, and neither does work it started without a person asking in its
   chat. That needs an agent with a prompt hook: without one, work started from the chat
   never counts.
+- **Agent stopped:** "usage limit" is what the bot's news calls a usage limit. "Exited
+  unexpectedly" is an agent that was working or waiting and left its pane, 15 seconds ago or
+  more, without being closed. Closing, merging or removing it, a finished agent, a respawned
+  pane, and a stopped tmux server or restarted computer report nothing. Quitting an agent
+  yourself while it works looks the same as a crash, so it is reported. An agent whose pane
+  closes with it is only seen while the tmux event hooks are installed (the sidebar or
+  `workmux events start`). A remote agent is only reported for a usage limit. An agent that
+  stops again and again with nothing changed in its folder pauses the bot, which says why.
 - **Watching isn't starting:** a trigger on another project doesn't let the bot start work
   there. Only its own repositories do.
-- **Too soon or too often:** runs that end inside the gap or over the daily cap are kept and
-  go in one message at the next allowed time. The day is your local day, and one message for
+- **Too soon or too often:** what happens inside the gap or over the daily cap is kept and
+  goes in one message at the next allowed time. The day is your local day, and one message for
   several triggers is one wake.
 - **Pausing:** a paused trigger doesn't keep what happens, and `resume` counts from that
   moment. A paused bot keeps it until `workmux bot resume`.

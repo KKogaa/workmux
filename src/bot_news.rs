@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::bot_agents::{Reason, Watch};
 use crate::bot_start::Kind;
 use crate::bot_store::Bot;
 use crate::bot_trigger::{Found, Position, Trigger, TriggerEvent};
@@ -281,11 +282,29 @@ pub struct Carried {
 
 impl Carried {
     pub fn line(&self) -> String {
-        let runs = if self.count == 1 { "run" } else { "runs" };
+        let one = self.count == 1;
+        let ended = if self.items.iter().any(|item| item.stopped.is_some()) {
+            if one {
+                "agent stopped"
+            } else {
+                "agents stopped"
+            }
+        } else if one {
+            "run ended"
+        } else {
+            "runs ended"
+        };
         format!(
-            "trigger {}: {} {runs} ended since its last wake",
+            "trigger {}: {} {ended} since its last wake",
             self.id, self.count
         )
+    }
+
+    pub fn mark_stops(&mut self, mark: impl Fn(&Path) -> String) {
+        self.items
+            .iter_mut()
+            .filter_map(|item| item.stopped.as_mut())
+            .for_each(|stopped| stopped.mark = mark(&stopped.dir));
     }
 
     fn block(&self, instruction: &str) -> String {
@@ -310,11 +329,25 @@ fn run_line(run: &TriggerEvent) -> String {
         .and_then(Path::file_name)
         .map(|name| format!("{}: ", clean_name(&name.to_string_lossy())))
         .unwrap_or_default();
-    format!(
-        "  - {project}{} (run {})\n",
-        clean_name(&run.name),
-        clean_name(&run.id)
-    )
+    let name = clean_name(&run.name);
+    match run.stopped.as_ref().map(|stopped| stopped.reason) {
+        Some(reason) => {
+            let why = match reason {
+                Reason::UsageLimit => "usage limit",
+                Reason::Exited => "exited unexpectedly",
+            };
+            let pane = clean_name(run.id.trim_start_matches('%'));
+            format!("  - {project}{name} (pane %{pane}): {why}\n")
+        }
+        None => format!("  - {project}{name} (run {})\n", clean_name(&run.id)),
+    }
+}
+
+fn stop_fact(reason: Reason) -> What {
+    match reason {
+        Reason::UsageLimit => What::AtLimit,
+        Reason::Exited => What::Exited,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,6 +379,14 @@ pub struct Wake {
     triggers: BTreeMap<String, TriggerState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trigger_day: Option<TriggerDay>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    watch: Watch,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    stop_wakes: BTreeMap<PathBuf, LastWake>,
+}
+
+fn is_default(watch: &Watch) -> bool {
+    *watch == Watch::default()
 }
 
 impl Default for Wake {
@@ -358,6 +399,8 @@ impl Default for Wake {
             last_update_asked: false,
             triggers: BTreeMap::new(),
             trigger_day: None,
+            watch: Watch::default(),
+            stop_wakes: BTreeMap::new(),
         }
     }
 }
@@ -405,6 +448,7 @@ impl Wake {
             self.works
                 .values_mut()
                 .for_each(|seen| seen.last_wake = None);
+            self.stop_wakes.clear();
         }
         self.was_paused = paused;
     }
@@ -438,7 +482,15 @@ impl Wake {
             .collect()
     }
 
-    pub fn take_events(&mut self, bot: &Bot, source: impl Fn(&Trigger, &Position) -> Found) {
+    pub fn watch_mut(&mut self) -> &mut Watch {
+        &mut self.watch
+    }
+
+    pub fn take_events(
+        &mut self,
+        bot: &Bot,
+        source: impl Fn(&Trigger, &Position, &Watch) -> Found,
+    ) {
         let mut before = std::mem::take(&mut self.triggers);
         self.triggers = bot
             .triggers
@@ -448,7 +500,7 @@ impl Wake {
                 if trigger.paused {
                     state.drop_pending();
                 } else {
-                    state.add(source(trigger, &state.position));
+                    state.add(source(trigger, &state.position, &self.watch));
                 }
                 (trigger.id.clone(), state)
             })
@@ -544,6 +596,7 @@ impl Wake {
                 wakes: self.wakes_on(day) + 1,
             });
         }
+        self.count_stops(&sending.triggers);
         for carried in &sending.triggers {
             if let Some(state) = self.triggers.get_mut(&carried.id) {
                 state.woke(sending.at, carried);
@@ -552,6 +605,50 @@ impl Wake {
         self.works.retain(|_, seen| {
             seen.now != Some(Outcome::undated(What::Closed)) || seen.news().is_some()
         });
+    }
+
+    pub fn stuck_stop(&self, triggers: &[Carried]) -> Option<String> {
+        triggers
+            .iter()
+            .flat_map(|carried| &carried.items)
+            .find_map(|item| {
+                let stopped = item.stopped.as_ref()?;
+                let what = stop_fact(stopped.reason);
+                let last = self.stop_wakes.get(&stopped.dir).filter(|last| {
+                    last.what == what && last.mark == stopped.mark && last.repeats >= WAKE_LIMIT
+                })?;
+                Some(format!(
+                    "{} {} {} times in a row and nothing changed in its folder",
+                    clean_name(&item.name),
+                    what.happened(),
+                    last.repeats
+                ))
+            })
+    }
+
+    fn count_stops(&mut self, triggers: &[Carried]) {
+        let woken: BTreeMap<&PathBuf, (What, &String)> = triggers
+            .iter()
+            .flat_map(|carried| &carried.items)
+            .filter_map(|item| item.stopped.as_ref())
+            .map(|stopped| {
+                let fact = (stop_fact(stopped.reason), &stopped.mark);
+                (&stopped.dir, fact)
+            })
+            .collect();
+        for (dir, (what, mark)) in woken {
+            let repeats = self
+                .stop_wakes
+                .get(dir)
+                .filter(|last| last.what == what && &last.mark == mark)
+                .map_or(0, |last| last.repeats);
+            let wake = LastWake {
+                what,
+                mark: mark.clone(),
+                repeats: repeats + 1,
+            };
+            self.stop_wakes.insert(dir.clone(), wake);
+        }
     }
 
     pub fn not_delivered(&mut self) {

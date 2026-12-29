@@ -47,7 +47,7 @@ fn see(wake: &mut Wake, bot: &Bot, count: usize) {
     let runs: Vec<RunRecord> = (1..=count)
         .map(|n| ended_run(&format!("r{n}"), SINCE))
         .collect();
-    wake.take_events(bot, |trigger, from| {
+    wake.take_events(bot, |trigger, from, _| {
         ended_runs(trigger, bot, "/home/me".as_ref(), &runs, from, SINCE)
     });
 }

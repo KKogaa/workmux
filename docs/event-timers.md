@@ -43,6 +43,7 @@ These timers stay by design even when the broker is healthy:
 | Foreman handover check | `src/command/foreman.rs` (`wait_for_loop`) | Bounded (`timeout / HANDOVER_POLLS`) | One-shot stop/handover check, not a serve loop. |
 | Chat bot safety net | `src/command/bot_loop.rs` (`QUIET_WAIT`) | `30s` | Slow reconciliation in case an event was missed. |
 | Chat bot run check | `src/command/bot_loop.rs` (`RECONCILE_SECS`) | `5m` (only for a bot with a `run-ended` trigger) | A worktree removed by hand publishes no event, so its run is marked ended here. |
+| Chat bot exit check | `src/bot_agents.rs` (`CONFIRM_SECS`) | `15s` (only for a bot with an `agent-stopped` trigger) | tmux reports a pane's exit after it happened, and a stopping computer ends agents before its server, so an exit counts after this long. |
 | Chat bot waiting news | `src/command/bot_loop.rs` (`NEWS_WAIT`) | `5s` (only while news waits) | Clearing unsent text in a chat publishes no event. |
 | `send` same-second wait | `src/command/send.rs` (`sleep_to_next_second`) | Until the next second, at most 3 times | Statuses are timed in whole seconds, so `send` types only once the agent's last change is in an earlier second. `send --if-idle` checks the agent after this wait, right before typing. |
 | Remote `wait` polling | `src/command/wait.rs` | `2s` | Remote SSH nodes do not expose a local event broker socket. |
