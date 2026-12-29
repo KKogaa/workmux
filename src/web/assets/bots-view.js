@@ -355,7 +355,8 @@ const chatDetails = (bot, ctx) => {
   details.dataset.key = key;
   details.open = ctx.openFolds.has(key);
   const body = line("div", "bot-body", "");
-  body.append(...workRows(bot, ctx));
+  // The question card above already shows what is asked.
+  body.append(...workRows({ ...bot, asks: null }, ctx));
   details.append(agentsSummary(bot.agents), body);
   return details;
 };
