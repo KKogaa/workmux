@@ -126,6 +126,65 @@ pub fn overlay(agents: &mut [AgentPane], mux: &dyn Multiplexer) -> Vec<String> {
     panes
 }
 
+pub fn has_trust_prompt(mux: &dyn Multiplexer, pane_id: &str) -> bool {
+    mux.supports_preview()
+        && mux
+            .capture_pane(pane_id, CAPTURE_LINES)
+            .is_some_and(|pane| is_trust_prompt(&pane))
+}
+
+pub fn is_trust_prompt(pane: &str) -> bool {
+    static TRUST_YES: OnceLock<Regex> = OnceLock::new();
+    let trust_yes = TRUST_YES.get_or_init(|| {
+        Regex::new(r"^\s*(?:[>❯]\s*)?(?:[0-9]\.\s+)?(?i:yes,\s*(?:i\s+trust|proceed|continue))\b")
+            .expect("static trust yes regex is valid")
+    });
+    static TRUST_NO: OnceLock<Regex> = OnceLock::new();
+    let trust_no = TRUST_NO.get_or_init(|| {
+        Regex::new(r"^\s*(?:[>❯]\s*)?(?:[0-9]\.\s+)?(?i:no,\s*(?:exit|quit|cancel)|no\b)")
+            .expect("static trust no regex is valid")
+    });
+
+    let plain = console::strip_ansi_codes(pane);
+    let lines: Vec<&str> = plain.lines().map(str::trim_end).collect();
+    let Some(yes_at) = lines.iter().rposition(|line| trust_yes.is_match(line)) else {
+        return false;
+    };
+    let start = lines[..yes_at]
+        .iter()
+        .rposition(|line| line.is_empty())
+        .map_or(0, |at| at + 1);
+    let end = lines[yes_at..]
+        .iter()
+        .position(|line| line.is_empty())
+        .map_or(lines.len(), |offset| yes_at + offset);
+    let block = &lines[start..end];
+    if !block.iter().any(|line| trust_no.is_match(line)) {
+        return false;
+    }
+
+    let hints: Vec<&str> = lines[end..]
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .collect();
+    let is_screen_content = |line: &&str| line.starts_with(['─', '>', '❯']);
+    if hints.len() > MAX_HINT_LINES || hints.iter().any(is_screen_content) {
+        return false;
+    }
+    let hint_text = hints.join(" ").to_lowercase();
+    if !hint_text.contains("esc to cancel") && !hint_text.contains("enter to confirm") {
+        return false;
+    }
+
+    let context_from = lines[..start]
+        .iter()
+        .rposition(|line| line.starts_with('─'))
+        .map_or(0, |at| at + 1);
+    let context = lines[context_from..end].join(" ").to_lowercase();
+    context.contains("trust")
+}
+
 pub fn parse(pane: &str) -> Option<Dialog> {
     static OPTION: OnceLock<Regex> = OnceLock::new();
     let option = OPTION.get_or_init(|| {
@@ -430,8 +489,34 @@ esc to cancel                                                                   
     fn ignores_trust_prompts_and_plain_lists() {
         let trust = "──────\nDo you trust this folder?\n> Yes, I trust this folder\n  No, exit\n\nesc to cancel\n";
         assert_eq!(parse(trust), None);
+        assert!(is_trust_prompt(trust));
         let list = "──────\nWhich one?\n1. Yes\n2. No\n";
         assert_eq!(parse(list), None);
+        assert!(!is_trust_prompt(list));
+    }
+
+    #[test]
+    fn detects_numbered_trust_prompts_without_matching_ordinary_text() {
+        let claude = "\
+────────────────────────────────────────
+Quick safety check: Is this a project you created or one you trust?
+
+❯ 1. Yes, I trust this folder
+  2. No, exit
+
+Enter to confirm · Esc to cancel
+";
+        assert!(is_trust_prompt(claude));
+        assert_eq!(parse(claude), None);
+
+        let ordinary = "Do you trust this folder?\nYes, I trust this folder\nNo, exit\n\nesc to cancel\n────────\n❯\u{a0}\n────────\n  ? for shortcuts\n";
+        assert!(!is_trust_prompt(ordinary));
+
+        let prose = "We discussed whether you trust this folder before running it.\n────────\n❯\u{a0}\n────────\n  ? for shortcuts\n";
+        assert!(!is_trust_prompt(prose));
+
+        assert!(!is_trust_prompt(CLAUDE_DIALOG));
+        assert!(!is_trust_prompt(AGY_DIALOG));
     }
 
     fn agent() -> AgentPane {
