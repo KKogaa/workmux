@@ -142,25 +142,28 @@ fn to_chat(key: &str) -> Vec<(String, String)> {
     vec![(CHAT.to_string(), key.to_string())]
 }
 
+fn answers(open: fn(&str) -> Desk, code: char, key: &str, said: &str) {
+    let mut desk = open(CLAUDE_DIALOG);
+    let screen = desk.read();
+    assert!(screen.contains("Needs your answer"), "{screen}");
+    assert!(screen.contains("y allow once   n deny"), "{screen}");
+    assert!(screen.contains("y/n Answer"), "{screen}");
+
+    desk.press(KeyCode::Char(code));
+
+    assert_eq!(desk.typed(), to_chat(key));
+    assert_eq!(desk.said(), said);
+    let screen = desk.draw();
+    assert!(!screen.contains("Needs your answer"), "{screen}");
+    desk.press(KeyCode::Char(code));
+    assert_eq!(desk.typed(), to_chat(key));
+}
+
 #[test]
 fn y_and_n_send_their_one_key_to_the_chat() {
     for open in [Desk::new, Desk::opened] {
-        for (code, key, said) in [('y', "1", "Allowed once"), ('n', "4", "Denied")] {
-            let mut desk = open(CLAUDE_DIALOG);
-            let screen = desk.read();
-            assert!(screen.contains("Needs your answer"), "{screen}");
-            assert!(screen.contains("y allow once   n deny"), "{screen}");
-            assert!(screen.contains("y/n Answer"), "{screen}");
-
-            desk.press(KeyCode::Char(code));
-
-            assert_eq!(desk.typed(), to_chat(key));
-            assert_eq!(desk.said(), said);
-            let screen = desk.draw();
-            assert!(!screen.contains("Needs your answer"), "{screen}");
-            desk.press(KeyCode::Char(code));
-            assert_eq!(desk.typed(), to_chat(key));
-        }
+        answers(open, 'y', "1", "Allowed once");
+        answers(open, 'n', "4", "Denied");
     }
 }
 
@@ -246,53 +249,59 @@ const STRAYS: [Stray; 15] = [
     }),
 ];
 
+fn sends_nothing(open: fn(&str) -> Desk, code: char, (doing, stray): Stray) {
+    let mut desk = open(&delete_screen());
+    desk.read();
+    assert!(desk.app.bots.card.as_ref().unwrap().is_ready);
+    stray(&mut desk);
+    desk.press(KeyCode::Char(code));
+    assert!(desk.typed().is_empty(), "{code} was sent while {doing}");
+}
+
 #[test]
 fn a_stray_key_never_answers() {
-    for (doing, stray) in STRAYS {
-        for open in [Desk::new, Desk::opened] {
-            for code in ['y', 'n'] {
-                let mut desk = open(&delete_screen());
-                desk.read();
-                assert!(desk.app.bots.card.as_ref().unwrap().is_ready);
-                stray(&mut desk);
-                desk.press(KeyCode::Char(code));
-                assert!(desk.typed().is_empty(), "{code} was sent while {doing}");
-            }
-        }
+    for stray in STRAYS {
+        sends_nothing(Desk::new, 'y', stray);
+        sends_nothing(Desk::new, 'n', stray);
+        sends_nothing(Desk::opened, 'y', stray);
+        sends_nothing(Desk::opened, 'n', stray);
+    }
+}
+
+fn only_plain_keys_answer(open: fn(&str) -> Desk) {
+    let mut desk = open(&delete_screen());
+    let screen = desk.read();
+    let keys_row = screen.lines().position(|row| row.contains("y allow once"));
+    let click = |kind| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column: 3,
+            row: keys_row.unwrap() as u16,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+
+    desk.event(Event::Paste("y".to_string()));
+    desk.event(click(MouseEventKind::Down(MouseButton::Left)));
+    desk.event(click(MouseEventKind::Up(MouseButton::Left)));
+    for (code, modifiers) in [
+        (KeyCode::Char('Y'), KeyModifiers::SHIFT),
+        (KeyCode::Char('Y'), KeyModifiers::NONE),
+        (KeyCode::Char('y'), KeyModifiers::CONTROL),
+        (KeyCode::Char('y'), KeyModifiers::ALT),
+        (KeyCode::Char('n'), KeyModifiers::ALT),
+        (KeyCode::Enter, KeyModifiers::NONE),
+    ] {
+        desk.event(Event::Key(KeyEvent::new(code, modifiers)));
+        desk.app.input_mode = false;
+        assert!(desk.typed().is_empty(), "{code:?} {modifiers:?}");
     }
 }
 
 #[test]
 fn only_the_plain_key_answers() {
-    for open in [Desk::new, Desk::opened] {
-        let mut desk = open(&delete_screen());
-        let screen = desk.read();
-        let keys_row = screen.lines().position(|row| row.contains("y allow once"));
-        let click = |kind| {
-            Event::Mouse(MouseEvent {
-                kind,
-                column: 3,
-                row: keys_row.unwrap() as u16,
-                modifiers: KeyModifiers::NONE,
-            })
-        };
-
-        desk.event(Event::Paste("y".to_string()));
-        desk.event(click(MouseEventKind::Down(MouseButton::Left)));
-        desk.event(click(MouseEventKind::Up(MouseButton::Left)));
-        for (code, modifiers) in [
-            (KeyCode::Char('Y'), KeyModifiers::SHIFT),
-            (KeyCode::Char('Y'), KeyModifiers::NONE),
-            (KeyCode::Char('y'), KeyModifiers::CONTROL),
-            (KeyCode::Char('y'), KeyModifiers::ALT),
-            (KeyCode::Char('n'), KeyModifiers::ALT),
-            (KeyCode::Enter, KeyModifiers::NONE),
-        ] {
-            desk.event(Event::Key(KeyEvent::new(code, modifiers)));
-            desk.app.input_mode = false;
-            assert!(desk.typed().is_empty(), "{code:?} {modifiers:?}");
-        }
-    }
+    only_plain_keys_answer(Desk::new);
+    only_plain_keys_answer(Desk::opened);
 }
 
 #[test]
@@ -326,40 +335,46 @@ fn an_early_key_says_to_read_first_and_starts_the_time_again() {
     assert_eq!(desk.typed(), to_chat("1"));
 }
 
+const SIZES: [(u16, u16); 3] = [WIDE, (100, 24), (60, 30)];
+
+fn is_too_long(mut desk: Desk, says: &str) {
+    for size in SIZES {
+        let screen = desk.draw_at(size);
+        let words = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(says) || size.0 == 60, "{screen}");
+        assert!(screen.contains("Too long to show here."), "{screen}");
+        assert!(!screen.contains("allow once"), "{screen}");
+        assert_eq!(desk.app.bots.card, None);
+        desk.press(KeyCode::Char('y'));
+    }
+    assert!(desk.typed().is_empty());
+}
+
 #[test]
 fn a_card_that_does_not_fit_has_no_keys() {
     let rows: Vec<String> = (0..40).map(|row| format!("echo row {row}")).collect();
     let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-    for (open, says) in [
-        (Desk::new as fn(&str) -> Desk, "i opens the chat to read"),
-        (Desk::opened, "Press i to read and answer it"),
-    ] {
-        let mut desk = open(&screen(&rows, &OPTIONS));
-        for size in [WIDE, (100, 24), (60, 30)] {
-            let screen = desk.draw_at(size);
-            let words = screen.split_whitespace().collect::<Vec<_>>().join(" ");
-            assert!(words.contains(says) || size.0 == 60, "{screen}");
-            assert!(screen.contains("Too long to show here."), "{screen}");
-            assert!(!screen.contains("allow once"), "{screen}");
-            assert_eq!(desk.app.bots.card, None);
-            desk.press(KeyCode::Char('y'));
-        }
-        assert!(desk.typed().is_empty());
-    }
+    let long = screen(&rows, &OPTIONS);
+    is_too_long(Desk::new(&long), "i opens the chat to read");
+    is_too_long(Desk::opened(&long), "Press i to read and answer it");
+}
+
+fn is_whole_or_has_no_keys(mut desk: Desk, size: (u16, u16)) {
+    let screen = desk.draw_at(size);
+    let has_keys = screen.contains("allow once");
+    assert_eq!(desk.app.bots.card.is_some(), has_keys, "{screen}");
+    assert!(!has_keys || screen.contains("finished"), "{screen}");
+    assert!(has_keys || screen.contains("Too long to show"), "{screen}");
 }
 
 #[test]
 fn every_word_of_the_question_is_on_a_card_with_keys() {
-    let long = format!("rm -rf {} && echo finished", "some/long/folder ".repeat(14));
-    for size in [WIDE, (100, 24), (60, 30)] {
-        for open in [Desk::new, Desk::opened] {
-            let mut desk = open(&screen(&["Bash command", &long], &OPTIONS));
-            let screen = desk.draw_at(size);
-            let has_keys = screen.contains("allow once");
-            assert_eq!(desk.app.bots.card.is_some(), has_keys, "{screen}");
-            assert!(!has_keys || screen.contains("finished"), "{screen}");
-            assert!(has_keys || screen.contains("Too long to show"), "{screen}");
-        }
+    let folders = "some/long/folder ".repeat(14);
+    let long = format!("rm -rf {folders} && echo finished");
+    let long = screen(&["Bash command", &long], &OPTIONS);
+    for size in SIZES {
+        is_whole_or_has_no_keys(Desk::new(&long), size);
+        is_whole_or_has_no_keys(Desk::opened(&long), size);
     }
 }
 

@@ -1269,9 +1269,9 @@ fn question_note(questions: &[Question]) -> Option<(String, NoteTone)> {
 pub fn attach_dialogs(nodes: &mut [BotNode], dialogs: &HashMap<String, Dialog>) {
     for node in nodes {
         let unread = question_note(&node.questions);
-        for question in &mut node.questions {
-            question.dialog = dialogs.get(&question.pane_id).cloned();
-        }
+        node.questions
+            .iter_mut()
+            .for_each(|question| question.dialog = dialogs.get(&question.pane_id).cloned());
         let shows_question = unread.is_some_and(|(note, _)| note == node.note);
         if node.chat.is_some()
             && shows_question

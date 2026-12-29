@@ -11,6 +11,7 @@ use crate::dialog::{self, Answer, Dialog, NotSent};
 use crate::multiplexer::AgentStatus;
 
 /// How long a question must be in view before a key can answer it.
+// lint-allow(hardcoded-limit): a safety rule, not a preference
 const READ_TIME: Duration = Duration::from_secs(1);
 
 /// A chat's question that the last frame drew in full, where its keys answer.

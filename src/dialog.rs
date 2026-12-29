@@ -443,13 +443,15 @@ esc to cancel                                                                   
 
     #[test]
     fn an_answer_sends_the_key_of_the_one_time_yes_or_of_the_no() {
-        for (screen, no) in [(CLAUDE_DIALOG, "4"), (AGY_DIALOG, "4")] {
-            let seen = parse(screen).unwrap();
-            for (choice, key) in [(Answer::AllowOnce, "1"), (Answer::Deny, no)] {
-                let mux = mux_showing(screen);
-                answer(&mux, &agent(), &seen, choice).unwrap();
-                assert_eq!(typed(&mux), [("%7".to_string(), key.to_string())]);
-            }
+        for (screen, choice, key) in [
+            (CLAUDE_DIALOG, Answer::AllowOnce, "1"),
+            (CLAUDE_DIALOG, Answer::Deny, "4"),
+            (AGY_DIALOG, Answer::AllowOnce, "1"),
+            (AGY_DIALOG, Answer::Deny, "4"),
+        ] {
+            let mux = mux_showing(screen);
+            answer(&mux, &agent(), &parse(screen).unwrap(), choice).unwrap();
+            assert_eq!(typed(&mux), [("%7".to_string(), key.to_string())]);
         }
     }
 
@@ -457,13 +459,16 @@ esc to cancel                                                                   
     fn an_answer_is_not_sent_when_the_dialog_changed_or_closed() {
         let seen = parse(CLAUDE_DIALOG).unwrap();
         let other = CLAUDE_DIALOG.replace("touch probe-file.txt", "rm -rf build");
-        for screen in [other.as_str(), "$ ls\n"] {
-            for choice in [Answer::AllowOnce, Answer::Deny] {
-                let mux = mux_showing(screen);
-                let result = answer(&mux, &agent(), &seen, choice);
-                assert!(matches!(result, Err(NotSent::Changed)));
-                assert_eq!(typed(&mux), []);
-            }
+        for (screen, choice) in [
+            (other.as_str(), Answer::AllowOnce),
+            (other.as_str(), Answer::Deny),
+            ("$ ls\n", Answer::AllowOnce),
+            ("$ ls\n", Answer::Deny),
+        ] {
+            let mux = mux_showing(screen);
+            let result = answer(&mux, &agent(), &seen, choice);
+            assert!(matches!(result, Err(NotSent::Changed)));
+            assert_eq!(typed(&mux), []);
         }
     }
 
