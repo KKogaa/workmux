@@ -179,7 +179,9 @@ hue is decoration: the project's name is always written on the card, and a hue n
 | Header | Title and a connection pill; Back appears inside an agent |
 | Tabs | Equal width, 2px `--working` line under the selected one, count badge in `--waiting` |
 | Card | `--card`, 4px left border in the status color |
-| Main action | Full-width button at the top of the tab ("New orchestrator", "Start foreman") |
+| Main action | Full-width button at the top of the tab ("New orchestrator", "Start foreman bot") |
+| Bot card | `--card`, 4px left border (`--error` for `loop died`, `--waiting` for other bots needing you, else state tone), name, `kind bot · state`, note, optional top-right **Start** or **Resume** |
+| Agents row | `<details>` at least 44px high with status counts (`waiting`, `working`, `done`, `check`, `idle`, `ended`, `can't tell`, `parked`) and agent names cut at one line; closed at first, open state kept across refreshes |
 | Toggle | Button with `aria-pressed`; border and text in `--working` when on |
 | Notice (`.reason`) | 1px `--waiting` border: a question, a confirmation, or why sending is off |
 | Dialog | `--bg`, 1px border, title, notice, then a row of equal buttons with Cancel first |

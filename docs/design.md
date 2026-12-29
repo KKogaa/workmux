@@ -59,14 +59,14 @@ The tab label is `Bots N` when `N` bots need you, and `Bots` when none do.
 
 ## Web panel
 
-For answering one agent from a phone. Five tabs; an agent opens from Agents or from Foremen. On every tab,
-a count on Agents says how many agents need you.
+For answering one agent from a phone. Five tabs; an agent opens from Agents or from Bots. On every tab,
+a count on Agents says how many agents need you, and a count on Bots says how many bots need you.
 
 | Screen | What it shows | What matters most |
 |---|---|---|
 | Agents | Cards in groups: Needs you, Working, Done, Stale | The agents that need you come first, one tap away |
 | Graph | Every orchestrator with the agents it spawned, as a map | Who needs you, what each agent is doing, and who spawned what and when |
-| Foremen | A card per repository: state, why it waits, its items with their PR, and Pause, Resume, Stop or Start | Whether each foreman is moving, and if not, why |
+| Bots | A card per bot (foreman and chat): state, note, one-line agents row, and for foreman bots its items with their PR, last decisions, details and Pause, Resume, Stop or Start | Which bot needs you, and whether each foreman bot is moving |
 | Quota | Used, cap and reset time of each harness | Whether quota blocks new work, and until when |
 | Agent detail | Status, the question if there is one, the conversation or terminal output, keys and a text field | Reading the question and answering the right agent |
 | Chat | The same chat as the dashboard, with the parts of the agent detail | Carrying on the same conversation from anywhere |
