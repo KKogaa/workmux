@@ -10,7 +10,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::command::dashboard::app::{
-    App, BotForm, BotKind, BotPopup, FormField, FormMode, REPO_ROWS, RepoPicker, RepoRow,
+    App, BotForm, BotKind, BotPopup, FormField, FormMode, REPO_ROWS, RepoList, RepoPicker, RepoRow,
 };
 use crate::command::dashboard::text_field::TextField;
 
@@ -253,7 +253,8 @@ fn job_rows(look: &Look, field: &TextField, is_focused: bool) -> Rows {
 fn repo_rows(look: &Look, form: &BotForm, is_focused: bool) -> Rows {
     let picker = form.picker();
     if picker.rows.is_empty() {
-        return Rows::plain(no_repositories(look, form));
+        let (text, style) = no_repositories(look, form);
+        return Rows::plain(wrap(&text, look.width, style));
     }
     let visible = picker.visible();
     let top = picker.cursor.saturating_sub(REPO_ROWS / 2);
@@ -288,12 +289,18 @@ const ONLY_FREE: &str = "Only repositories without a foreman bot are listed.";
 const NONE_KNOWN: &str =
     "workmux knows no repositories yet. Add one with workmux repos add <path>.";
 
-fn no_repositories(look: &Look, form: &BotForm) -> Vec<Line<'static>> {
-    if form.kind == BotKind::Foreman && !form.repos.rows.is_empty() {
-        let text = "Every repository workmux knows already has a foreman bot.";
-        return wrap(text, look.width, look.dim());
+const NONE_FREE: &str = "Every repository workmux knows already has a foreman bot.";
+
+fn no_repositories(look: &Look, form: &BotForm) -> (String, Style) {
+    match &form.repo_list {
+        RepoList::Loading => ("Loading the repositories...".to_string(), look.text()),
+        RepoList::Failed(reason) => {
+            let text = format!("Could not list the repositories: {reason}");
+            (text, look.danger())
+        }
+        RepoList::Ready if form.repos.rows.is_empty() => (NONE_KNOWN.to_string(), look.dim()),
+        RepoList::Ready => (NONE_FREE.to_string(), look.dim()),
     }
-    wrap(NONE_KNOWN, look.width, look.dim())
 }
 
 fn repo_line(
@@ -381,6 +388,9 @@ fn form_body(look: &Look, form: &BotForm) -> Body {
         let note = "Its chat uses the old job and repositories until its next start.";
         body.lines.extend(wrap(note, full_width, look.warning()));
     }
+    if form.fields().last() == Some(&form.focus) {
+        body.focus.end = body.lines.len();
+    }
     body
 }
 
@@ -395,18 +405,13 @@ fn keys(look: &Look, keys: &[(&'static str, &'static str)]) -> Line<'static> {
 }
 
 fn form_keys(look: &Look, form: &BotForm) -> Line<'static> {
-    let save = match (&form.mode, form.kind) {
-        (FormMode::Edit { .. }, _) => "save",
-        (FormMode::New, BotKind::Chat) => "create",
-        (FormMode::New, BotKind::Foreman) => "start",
+    let (save, saving) = match (&form.mode, form.kind) {
+        (FormMode::Edit { .. }, _) => ("save", "Saving..."),
+        (FormMode::New, BotKind::Chat) => ("create", "Creating the bot..."),
+        (FormMode::New, BotKind::Foreman) => ("start", "Starting the foreman bot..."),
     };
     if form.saving {
-        let text = match save {
-            "save" => "Saving...",
-            "create" => "Creating the bot...",
-            _ => "Starting the foreman bot...",
-        };
-        return Line::styled(text, look.accent());
+        return Line::styled(saving, look.accent());
     }
     let mut hints = vec![("Tab", "next field")];
     if matches!(form.focus, FormField::Repos) {

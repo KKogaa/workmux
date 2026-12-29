@@ -18,7 +18,7 @@ pub(super) mod usage;
 mod worktrees;
 
 pub use bot_form::{
-    BotForm, BotKind, BotPopup, FormField, FormMode, REPO_ROWS, RepoPicker, RepoRow,
+    BotForm, BotKind, BotPopup, FormField, FormMode, REPO_ROWS, RepoList, RepoPicker, RepoRow,
 };
 pub use bots::{BotsCommand, BotsState, HitArea, RowKind, stop_agents_sentence};
 pub use chat::{ChatId, ChatTab, ChatView, StartChat};

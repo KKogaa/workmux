@@ -17,6 +17,7 @@ use crate::command::foreman_state::ForemanState;
 use crate::command::foreman_store::State;
 use crate::multiplexer::types::ChatPane;
 use crate::repos::RepoSource;
+use crate::test_support::init_repo;
 use crate::workflow::create::tests::TestMux;
 
 const WIDE: (u16, u16) = (120, 38);
@@ -142,13 +143,20 @@ impl Bench {
         *locked(&ANSWER) = Some(answer);
     }
 
-    fn finish(&mut self) {
+    fn wait_for(&mut self, is_wanted: fn(&AppEvent) -> bool) {
         let events = &self.events;
         let mut arrived = std::iter::from_fn(|| events.recv_timeout(Duration::from_secs(10)).ok());
-        let done = arrived
-            .find(|event| matches!(event, AppEvent::BotForm(_) | AppEvent::BotRemoved(..)))
-            .expect("the job should answer");
-        self.app.apply_event(done);
+        let wanted = arrived.find(is_wanted).expect("an answer should arrive");
+        self.app.apply_event(wanted);
+    }
+
+    fn finish(&mut self) {
+        self.wait_for(|event| matches!(event, AppEvent::BotForm(_) | AppEvent::BotRemoved(..)));
+    }
+
+    fn open(&mut self, key: char) {
+        self.press(KeyCode::Char(key));
+        self.wait_for(|event| matches!(event, AppEvent::BotFormRepos(..)));
     }
 
     fn list(&mut self, bots: Vec<LoadedBot>) {
@@ -176,7 +184,8 @@ impl Bench {
     }
 
     fn fill_new_bot(&mut self) {
-        self.keys("cissue triage");
+        self.open('c');
+        self.keys("issue triage");
         self.press(KeyCode::Tab);
         self.keys("Label new issues.");
         self.press(KeyCode::Enter);
@@ -327,7 +336,8 @@ fn an_error_without_a_field_shows_above_the_keys() {
 #[test]
 fn escape_creates_nothing_and_letters_and_pastes_stay_in_the_form() {
     let mut bench = Bench::with_bot();
-    bench.keys("cqXsD");
+    bench.open('c');
+    bench.keys("qXsD");
     bench.event(Event::Paste("two\nlines".to_string()));
     assert_eq!(bench.form().name.text(), "qXsDtwo lines");
     assert!(!bench.app.should_quit);
@@ -363,7 +373,7 @@ fn a_form_that_is_saving_ignores_keys() {
 #[test]
 fn at_once_takes_digits_only() {
     let mut bench = Bench::new(Vec::new());
-    bench.keys("c");
+    bench.open('c');
     bench.press(KeyCode::BackTab);
     bench.press(KeyCode::BackTab);
     bench.press(KeyCode::BackTab);
@@ -393,25 +403,52 @@ fn marks_stay_when_the_repositories_are_filtered() {
 fn repositories_that_cannot_be_offered_are_explained() {
     let mut bench = Bench::new(Vec::new());
     bench.app.bots.list_repos = no_repos;
-    bench.keys("c");
+    bench.open('c');
     let screen = bench.draw();
     assert!(screen.contains("Add one with workmux repos"), "{screen}");
     bench.press(KeyCode::Esc);
 
     bench.app.bots.list_repos = unreadable_repos;
-    bench.keys("c");
+    bench.open('c');
+    let screen = bench.draw();
+    let reason = "Could not list the repositories: repos.json is not valid";
+    assert!(screen.contains(reason), "{screen}");
+    assert!(!screen.contains("Add one with workmux repos"), "{screen}");
+}
+
+#[test]
+fn the_form_opens_before_its_repositories_are_listed() {
+    let mut bench = Bench::with_bot();
+    bench.keys("e 2");
+    let screen = bench.draw();
+    assert!(screen.contains("Loading the repositories..."), "{screen}");
+    bench.save();
+    bench.finish();
+    let sent = jobs();
+    let [FormJob::Edit { name, repos, .. }] = &sent[..] else {
+        panic!("one edit is expected: {sent:?}");
+    };
+    assert_eq!(name.as_deref(), Some("release helper 2"));
+    assert_eq!(*repos, None);
+}
+
+#[test]
+fn a_late_list_of_another_form_is_ignored() {
+    let mut bench = Bench::with_bot();
+    bench.keys("e");
+    let listed = AppEvent::BotFormRepos(Vec::new(), Ok(vec![row("tide")]));
+    bench.app.apply_event(listed);
+    assert_eq!(bench.form().repo_list, RepoList::Loading);
+    bench.press(KeyCode::Esc);
+    bench.wait_for(|event| matches!(event, AppEvent::BotFormRepos(..)));
     assert!(bench.app.bots.popup.is_none());
-    assert_eq!(
-        bench.status(),
-        "Could not list the repositories: repos.json is not valid"
-    );
 }
 
 #[test]
 fn an_edit_sends_only_what_changed() {
     let mut bench = Bench::with_bot();
     bench.answer(saved("Updated bot 'release helper 2'", None));
-    bench.keys("e");
+    bench.open('e');
     let screen = bench.draw();
     assert!(screen.contains("Edit release helper"), "{screen}");
     assert!(screen.contains("Ctrl+s save"), "{screen}");
@@ -436,7 +473,7 @@ fn an_edit_sends_only_what_changed() {
 #[test]
 fn an_edit_that_changes_nothing_sends_nothing() {
     let mut bench = Bench::with_bot();
-    bench.keys("e");
+    bench.open('e');
     bench.save();
     assert!(bench.app.bots.popup.is_none());
     assert_eq!(jobs(), []);
@@ -446,7 +483,7 @@ fn an_edit_that_changes_nothing_sends_nothing() {
 fn a_missing_repository_is_named_and_does_not_block_a_rename() {
     let mut bench = Bench::with_bot();
     bench.app.bots.list_repos = missing_repo;
-    bench.keys("e");
+    bench.open('e');
     let screen = bench.draw();
     assert!(screen.contains("[x] acme/harbor"), "{screen}");
     assert!(screen.contains("not found"), "{screen}");
@@ -466,7 +503,7 @@ fn editing_a_bot_whose_chat_runs_says_when_the_change_is_used() {
         };
     }
     let mut bench = Bench::new(vec![bot]);
-    bench.keys("e");
+    bench.open('e');
     let screen = bench.draw();
     assert!(
         screen.contains("Its chat uses the old job and repositories until its next start."),
@@ -553,6 +590,11 @@ fn what_is_kept_names_the_agents() {
     let one = [work(WorkKind::Worker)];
     let text = kept_text(Some(&one));
     assert!(text.ends_with(&format!("goes on without a bot, and {history}")));
+    let ended = BotWork {
+        runs: false,
+        ..work(WorkKind::Worker)
+    };
+    assert_eq!(kept_text(Some(&[ended])), format!("Kept: {history}"));
     let both = [work(WorkKind::Orchestrator), work(WorkKind::Worker)];
     let text = kept_text(Some(&both));
     assert!(text.contains(" go on without a bot"), "{text}");
@@ -607,7 +649,7 @@ fn a_foreman_bot_starts_in_a_repository_that_has_none() {
         "Started lantern",
         Some(Select::ForemanOf(PathBuf::from("/repos/lantern"))),
     ));
-    bench.keys("c");
+    bench.open('c');
     bench.press(KeyCode::BackTab);
     bench.press(KeyCode::Down);
     let screen = bench.draw();
@@ -676,6 +718,13 @@ fn the_focused_field_stays_in_view_on_small_screens() {
     bench.press(KeyCode::BackTab);
     let screen = bench.draw_at((60, 10));
     assert!(screen.contains("Fix the small ones._"), "{screen}");
+
+    bench.press(KeyCode::Tab);
+    bench.press(KeyCode::Tab);
+    bench.press(KeyCode::Tab);
+    let screen = bench.draw_at((60, 12));
+    assert!(screen.contains("Ask me first"), "{screen}");
+    assert!(screen.contains("changes these settings."), "{screen}");
 }
 
 #[test]
@@ -765,6 +814,56 @@ fn the_create_job_writes_the_bot_or_names_every_wrong_field() {
         [FormField::Name, FormField::Repos, FormField::AtOnce]
     );
     assert_eq!(errors[2].1, "Enter a whole number, 1 or more");
+}
+
+#[test]
+fn the_edit_job_saves_what_changed_and_keeps_the_rest() {
+    let (temp, store, triage) = store_with_bot();
+    let (_, mux) = test_mux();
+    let run = |job| run_in(temp.path(), &job, &mux, never_starts);
+    let lib = temp.path().join("lib");
+    std::fs::create_dir(&lib).unwrap();
+    init_repo(&lib);
+
+    let everything = FormJob::Edit {
+        id: triage.id.clone(),
+        name: Some("release".to_string()),
+        job: Some("Ship it".to_string()),
+        repos: Some(as_text(std::slice::from_ref(&lib))),
+        at_once: Some("4".to_string()),
+        ask_first: Some(!triage.ask_first),
+    };
+    let updated = run(everything).unwrap();
+    assert_eq!(updated.message, "Updated bot 'release'");
+    assert_eq!(updated.select, None);
+    let release = store.load(&triage.id).unwrap();
+    assert_eq!((&*release.name, &*release.job), ("release", "Ship it"));
+    assert_eq!(release.repos, [lib.canonicalize().unwrap()]);
+    assert_eq!(release.limit.get(), 4);
+    assert_eq!(release.ask_first, !triage.ask_first);
+
+    let only_limit = |name: Option<&str>, at_once: &str| FormJob::Edit {
+        id: triage.id.clone(),
+        name: name.map(str::to_string),
+        job: None,
+        repos: None,
+        at_once: Some(at_once.to_string()),
+        ask_first: None,
+    };
+    run(only_limit(Some("release"), "5")).unwrap();
+    let limited = store.load(&triage.id).unwrap();
+    assert_eq!(limited.limit.get(), 5);
+    assert_eq!((&limited.name, &limited.job), (&release.name, &release.job));
+    assert_eq!(limited.repos, release.repos);
+    assert_eq!(limited.ask_first, release.ask_first);
+
+    let refused = run(only_limit(None, "0")).unwrap_err();
+    let reason = "Enter a whole number, 1 or more".to_string();
+    assert_eq!(
+        refused,
+        FormError::Fields(vec![(FormField::AtOnce, reason)])
+    );
+    assert_eq!(store.load(&triage.id).unwrap().limit.get(), 5);
 }
 
 #[test]

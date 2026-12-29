@@ -57,6 +57,13 @@ pub struct RepoRow {
     pub missing: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepoList {
+    Loading,
+    Ready,
+    Failed(String),
+}
+
 #[derive(Default)]
 pub struct RepoPicker {
     pub rows: Vec<RepoRow>,
@@ -130,6 +137,8 @@ pub struct BotForm {
     pub goal: TextField,
     pub repos: RepoPicker,
     pub foreman_repo: RepoPicker,
+    pub repo_list: RepoList,
+    taken: Vec<PathBuf>,
     pub ask_first: bool,
     pub errors: Vec<(FormField, String)>,
     pub failure: Option<String>,
@@ -164,14 +173,6 @@ enum Submit {
 }
 
 impl RepoPicker {
-    fn new(rows: Vec<RepoRow>, marked: Vec<PathBuf>) -> Self {
-        Self {
-            rows,
-            marked,
-            ..Self::default()
-        }
-    }
-
     pub fn is_marked(&self, row: &RepoRow) -> bool {
         self.marked.contains(&row.path)
     }
@@ -208,6 +209,9 @@ impl RepoPicker {
     }
 
     fn chosen(&self) -> Vec<PathBuf> {
+        if self.rows.is_empty() {
+            return self.marked.clone();
+        }
         let rows = self.rows.iter().filter(|row| self.is_marked(row));
         rows.map(|row| row.path.clone()).collect()
     }
@@ -221,12 +225,7 @@ fn as_text(paths: &[PathBuf]) -> Vec<String> {
 }
 
 impl BotForm {
-    pub fn new(repos: Vec<RepoRow>, foreman_repos: &[PathBuf]) -> Self {
-        let free = repos
-            .iter()
-            .filter(|row| !foreman_repos.contains(&row.path))
-            .cloned()
-            .collect();
+    pub fn new(taken: Vec<PathBuf>) -> Self {
         Self {
             mode: FormMode::New,
             kind: BotKind::Chat,
@@ -235,11 +234,13 @@ impl BotForm {
             job: TextField::default(),
             at_once: TextField::new(crate::bot_store::DEFAULT_LIMIT.to_string()),
             goal: TextField::default(),
-            repos: RepoPicker::new(repos, Vec::new()),
+            repos: RepoPicker::default(),
             foreman_repo: RepoPicker {
                 single: true,
-                ..RepoPicker::new(free, Vec::new())
+                ..RepoPicker::default()
             },
+            repo_list: RepoList::Loading,
+            taken,
             ask_first: false,
             errors: Vec::new(),
             failure: None,
@@ -248,19 +249,43 @@ impl BotForm {
         }
     }
 
-    pub fn edit(original: Bot, chat_running: bool, repos: Vec<RepoRow>) -> Self {
+    pub fn edit(original: Bot, chat_running: bool) -> Self {
         Self {
             name: TextField::new(&original.name),
             job: TextField::new(&original.job),
             at_once: TextField::new(original.limit.to_string()),
-            repos: RepoPicker::new(repos, original.repos.clone()),
+            repos: RepoPicker {
+                marked: original.repos.clone(),
+                ..RepoPicker::default()
+            },
             ask_first: original.ask_first,
             mode: FormMode::Edit {
                 original,
                 chat_running,
             },
-            ..Self::new(Vec::new(), &[])
+            ..Self::new(Vec::new())
         }
+    }
+
+    fn own_repos(&self) -> &[PathBuf] {
+        match &self.mode {
+            FormMode::New => &[],
+            FormMode::Edit { original, .. } => &original.repos,
+        }
+    }
+
+    fn show_repos(&mut self, listed: Result<Vec<RepoRow>, String>) {
+        let rows = match listed {
+            Ok(rows) => rows,
+            Err(reason) => {
+                self.repo_list = RepoList::Failed(reason);
+                return;
+            }
+        };
+        let free = rows.iter().filter(|row| !self.taken.contains(&row.path));
+        self.foreman_repo.rows = free.cloned().collect();
+        self.repos.rows = rows;
+        self.repo_list = RepoList::Ready;
     }
 
     pub fn fields(&self) -> &'static [FormField] {
@@ -329,9 +354,11 @@ impl BotForm {
             return FormAsk::Nothing;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return match key.code {
-                KeyCode::Char('s') => FormAsk::Save,
-                _ => FormAsk::Nothing,
+            let is_save = key.code == KeyCode::Char('s');
+            return if is_save {
+                FormAsk::Save
+            } else {
+                FormAsk::Nothing
             };
         }
         match key.code {
@@ -659,7 +686,10 @@ fn kept_text(work: Option<&[BotWork]>) -> String {
     let Some(work) = work else {
         return format!("Kept: any agents it started go on without a bot, and {history}.");
     };
-    let count = |kind| work.iter().filter(|work| work.kind == kind).count();
+    let count = |kind| {
+        let running = work.iter().filter(|work| work.runs);
+        running.filter(|work| work.kind == kind).count()
+    };
     let (orchestrators, workers) = (count(WorkKind::Orchestrator), count(WorkKind::Worker));
     let Some(agents) = super::bots::agents_phrase(orchestrators, workers) else {
         return format!("Kept: {history}.");
@@ -677,13 +707,24 @@ impl App {
         self.status_message = Some((message.into(), Instant::now()));
     }
 
-    fn form_repos(&mut self, always: &[PathBuf]) -> Option<Vec<RepoRow>> {
-        match (self.bots.list_repos)(&self.config.repos, always) {
-            Ok(rows) => Some(rows),
-            Err(reason) => {
-                self.say(format!("Could not list the repositories: {reason}"));
-                None
-            }
+    fn open_form(&mut self, form: BotForm) {
+        let own = form.own_repos().to_vec();
+        self.bots.popup = Some(BotPopup::Form(Box::new(form)));
+        let list = self.bots.list_repos;
+        let config = self.config.repos.clone();
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let listed = list(&config, &own);
+            let _ = tx.send(AppEvent::BotFormRepos(own, listed));
+        });
+    }
+
+    pub fn apply_form_repos(&mut self, own: &[PathBuf], listed: Result<Vec<RepoRow>, String>) {
+        let Some(BotPopup::Form(form)) = &mut self.bots.popup else {
+            return;
+        };
+        if form.own_repos() == own {
+            form.show_repos(listed);
         }
     }
 
@@ -691,18 +732,14 @@ impl App {
         if self.bots.opened.is_some() {
             return;
         }
-        let Some(rows) = self.form_repos(&[]) else {
-            return;
-        };
         let loaded = self.bots.loaded.iter().flat_map(|loaded| &loaded.bots);
-        let taken: Vec<PathBuf> = loaded
+        let taken = loaded
             .filter_map(|loaded| match &loaded.bot {
                 AnyBot::Foreman(foreman) => Some(foreman.repos[0].clone()),
                 AnyBot::Chat(_) => None,
             })
             .collect();
-        let form = BotForm::new(rows, &taken);
-        self.bots.popup = Some(BotPopup::Form(Box::new(form)));
+        self.open_form(BotForm::new(taken));
     }
 
     fn bot_to_change(&mut self) -> Option<BotNode> {
@@ -738,11 +775,7 @@ impl App {
             return;
         };
         let chat_running = matches!(chat.chat, ChatStatus::Running { .. });
-        let original = chat.bot.clone();
-        if let Some(rows) = self.form_repos(&original.repos) {
-            let form = BotForm::edit(original, chat_running, rows);
-            self.bots.popup = Some(BotPopup::Form(Box::new(form)));
-        }
+        self.open_form(BotForm::edit(chat.bot.clone(), chat_running));
     }
 
     pub(super) fn ask_remove_bot(&mut self) {
@@ -766,25 +799,42 @@ impl App {
     pub fn bot_popup_key(&mut self, key: KeyEvent) {
         match &mut self.bots.popup {
             None => {}
-            Some(BotPopup::Form(form)) => match form.key(key) {
-                FormAsk::Nothing => {}
-                FormAsk::Close => self.bots.popup = None,
-                FormAsk::Save => self.save_bot_form(),
-            },
-            Some(BotPopup::ForemanSettings { .. }) => match key.code {
-                KeyCode::Char('o') => self.open_config_window(),
-                KeyCode::Esc => self.bots.popup = None,
-                _ => {}
-            },
-            Some(BotPopup::ConfirmRemove { id, name, .. }) => match key.code {
-                KeyCode::Char('y') => {
-                    let (id, name) = (id.clone(), name.clone());
-                    self.bots.popup = None;
-                    self.remove_bot(id, name);
-                }
-                KeyCode::Char('n') | KeyCode::Esc => self.bots.popup = None,
-                _ => {}
-            },
+            Some(BotPopup::Form(form)) => {
+                let ask = form.key(key);
+                self.answer_form(ask);
+            }
+            Some(BotPopup::ForemanSettings { .. }) => self.settings_key(key.code),
+            Some(BotPopup::ConfirmRemove { id, name, .. }) => {
+                let (id, name) = (id.clone(), name.clone());
+                self.remove_key(key.code, id, name);
+            }
+        }
+    }
+
+    fn answer_form(&mut self, ask: FormAsk) {
+        match ask {
+            FormAsk::Nothing => {}
+            FormAsk::Close => self.bots.popup = None,
+            FormAsk::Save => self.save_bot_form(),
+        }
+    }
+
+    fn settings_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Char('o') => self.open_config_window(),
+            KeyCode::Esc => self.bots.popup = None,
+            _ => {}
+        }
+    }
+
+    fn remove_key(&mut self, code: KeyCode, id: String, name: String) {
+        match code {
+            KeyCode::Char('y') => {
+                self.bots.popup = None;
+                self.remove_bot(id, name);
+            }
+            KeyCode::Char('n') | KeyCode::Esc => self.bots.popup = None,
+            _ => {}
         }
     }
 

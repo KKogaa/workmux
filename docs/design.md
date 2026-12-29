@@ -128,6 +128,7 @@ An opened chat bot has the same chat as the Chat tab. Only this differs:
 |---|---|
 | `c` in the list | The form **New bot**: Kind, Name, Job, Repos, At once and Start. The bot starts from the chat settings' agent, which the form shows but does not change |
 | Kind is Foreman bot | The form asks for one repository without a foreman bot and a goal. Its other settings are in the global config, and the form says so |
+| The repositories aren't listed yet | The form is open and takes typing, with `Loading the repositories...` in that field. If they can't be read, the reason goes there in `danger` |
 | `e` on a chat bot, also when opened | The same form with its values and no Kind. Only what changed is saved. When its chat runs, the form says that the chat uses the old job and repositories until its next start |
 | `e` on a foreman bot | No form: a popup names the settings in `config.yaml`, under `foreman`. `o` opens the file in a new window |
 | A wrong value | The message goes under its field, that field gets the focus, and everything typed or marked stays |
