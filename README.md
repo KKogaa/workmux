@@ -715,6 +715,8 @@ immediately. If the branch doesn't exist, it will be created automatically.
 
 #### Options
 
+- `--repo <path>`: Create the worktree in this repository instead of the current
+  directory's.
 - `--base <branch|commit|tag>`: Specify a base branch, commit, or tag to branch
   from when creating a new branch. Overrides `base_branch` config. The config
   value `auto` uses the effective main branch. Without either setting, workmux
@@ -2154,18 +2156,21 @@ chat:
 
 ### `workmux bot`
 
-A bot is either a chat bot (name, job and git repositories, stored under
+A bot is either a chat bot (name, job, git repositories and start rules, stored under
 `$XDG_STATE_HOME/workmux/bots/<id>/`) or an existing foreman read in place from
 `$XDG_STATE_HOME/workmux/foreman/<repo>-<hash>/`. `create`, `edit`, `remove` and
-`chat` are for chat bots, and only `chat` starts an agent; `start`, `pause`,
-`resume` and `stop` control foremen through the same logic as `workmux foreman`.
+`chat` are for chat bots, and only `chat` starts an agent. `start` and `stop`
+control foremen, and `pause` and `resume` work on both. Foremen follow the same
+logic as `workmux foreman`.
 
 ```bash
 workmux bot create triage --job "Label new issues" --repo ~/code/app --repo ~/code/lib
 workmux bot list                                           # --json for scripts
 workmux bot show triage                                    # By name or id; --json too
 workmux bot chat triage                                    # Start, find or resume its chat; --new replaces it
-workmux bot edit triage --name release                     # Also --job and --repo
+workmux bot edit triage --name release                     # Also --job, --repo, --limit and --ask-first
+workmux bot edit release --limit 3 --ask-first true        # Up to 3 running at once, each start approved by you
+workmux bot pause release                                  # It starts no new work; resume lets it start again
 workmux bot remove release                                 # Asks first
 workmux bot start my-repo                                  # Start, pause, resume or stop a foreman
 workmux bot pause my-repo
@@ -2190,7 +2195,7 @@ repository list.
 
 `workmux bot chat <name>` starts the bot's agent in the background, in window
 `bot-<id>` of the detached tmux session `workmux-bots`, and tells it the bot's name,
-job and repositories. It needs tmux, runs in your home folder and uses the harness
+job, repositories and start rules. It needs tmux, runs in your home folder and uses the harness
 and model of [`workmux chat`](#workmux-chat). Each bot has its own conversation,
 separate from the other bots and from `workmux chat`. When the agent has exited,
 the command resumes that conversation, or says why it started a new one. If the agent
@@ -2201,11 +2206,12 @@ tmux switch-client -t workmux-bots                         # Open the bot chats 
 tmux attach -t workmux-bots                                # Open them from outside tmux
 ```
 
-An edited name, job or repository list reaches the agent the next time its chat
+An edited name, job, repository list, limit or ask-first setting reaches the agent the next time its chat
 starts. Until then `list` and `show` report it as, for example,
 `running with the old job`.
 
-A bot's chat asks before it uses a tool, like `workmux chat`: codemaxxing never
+A bot's chat asks before it uses a tool, like `workmux chat`, except for the
+[plain starts](#work-a-bot-starts) below: codemaxxing never
 applies to it and the known skip-permissions flags are dropped. Allow rules in the
 harness `extra_args` or in the agent's own settings still apply. Foremen have no
 chat, because their policy command decides what they do.
@@ -2222,6 +2228,60 @@ in, pass `--force`. A bot whose files can't be read is reported by `list` withou
 hiding the others, and can be removed by its id (the folder name).
 
 Bots belong to you: a repository's `.workmux.yaml` can't define or change one.
+
+#### Work a bot starts
+
+A chat bot can start workers and orchestrators in its repositories. They open in
+the background in the `workmux-bots` session, and `workmux bot show` lists them with
+their state under `Working on`. The list comes from the open tmux windows, so a start
+that failed isn't in it, and work restored with `workmux resurrect` is.
+
+- **Limit:** `--limit` is how many workers and orchestrators it can have running at once
+  (2 by default). Finished work counts until its window is closed. The workers of its
+  orchestrators are listed as its work but don't count.
+- **Repositories:** a start in another repository is refused, with the `workmux bot edit`
+  command that would allow it.
+- **Paused:** `workmux bot pause` stops new starts. Running work and the chat go on.
+- **Ask first:** with `--ask-first true` you approve each start. It needs Claude Code with
+  the workmux hook, and starts are refused without it.
+
+In a bot's Claude chat, the workmux hook (`workmux setup --hooks`) approves these starts
+without a prompt, unless the bot asks first:
+
+| Command | Options that need no prompt |
+| --- | --- |
+| `workmux add <branch>` | `--repo`, `--base`, `--name`, `--label`, `--prompt`, `--prompt-file`, `--background`, `--dry-run` |
+| `workmux orchestrator` | `--dir`, `--new`, `--name`, `--prompt`, `--prompt-file`, `--dry-run` |
+
+It has to be that one command alone. Any other option, a second command, a pipe, a
+redirect, a variable or a command substitution brings the prompt back, and so does a
+`#` in a path, name or label, or a match in the [deny list](#deny-list). The text of a
+`--prompt-file` goes to the new agent; `--dry-run` doesn't print it.
+
+The same hook makes the chat ask before it deletes something, such as `rm`,
+`git branch -D`, `workmux remove` or `tmux kill-window`.
+
+A bot and its work can't change bots or codemaxxing. `workmux bot create`, `edit`,
+`remove`, `start`, `pause`, `resume` and `stop`, `workmux codemaxxing on` and `off`, and
+the codemaxxing flags are refused. The hook also refuses to edit the
+bots folder, Claude's `settings.json` and `settings.local.json`, and workmux's own
+config. Removing a bot leaves its running work open, but that work can't start more.
+
+These rules stop mistakes and direct attempts, not a determined program:
+
+- A bot runs as your user. A script that you approve, or its codemaxxed work, can write
+  the bot's files, change tmux marks or start a process outside its panes.
+- Deletes inside a script, a Makefile or another tool aren't recognized.
+- With another harness, or without the hook, nothing is approved, asked about or blocked
+  by the hook. The limit, repository, pause and settings checks of the commands still hold.
+- A chat set up to skip permissions may skip the questions too.
+- It is untested whether a question still appears when your own Claude allow rules match the
+  command, so assume your allow rules win.
+- A shell function, alias or `PATH` entry named `workmux` is approved in its place.
+- A listed repository's own workmux config and setup hooks apply to a start, as for any
+  worker.
+- `workmux open`, approved at a prompt, starts work that isn't recorded as the bot's.
+- A start with another `WORKMUX_BACKEND` isn't seen as the bot's.
 
 ---
 
@@ -2248,6 +2308,7 @@ The new tmux window is marked with `@workmux_token` (so
 workmux orchestrator                                       # Launch with global defaults (claude / sonnet / high)
 workmux orchestrator --new                                 # Start another one
 workmux orchestrator --focus                               # Switch to it, starting it if needed
+workmux orchestrator --new -p "Ship the release"           # Start another one on a goal; -P reads it from a file
 workmux orchestrator --name docs                           # Start orchestrator-docs unless it is running
 workmux orchestrator --harness agy --model gemini-4-neon-high --effort medium
 workmux orchestrator --harness opencode --dir ~/src/app

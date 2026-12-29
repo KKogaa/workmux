@@ -17,7 +17,12 @@ impl Fixture {
 
     fn create(&self, name: &str) -> Bot {
         self.store
-            .create(name, "Keep it green", std::slice::from_ref(&self.repo))
+            .create(
+                name,
+                "Keep it green",
+                std::slice::from_ref(&self.repo),
+                StartRules::default(),
+            )
             .unwrap()
     }
 }
@@ -53,7 +58,10 @@ fn a_repository_given_twice_is_saved_once() {
     fs::create_dir(&inner).unwrap();
     let repos = [fixture.repo.clone(), inner.to_str().unwrap().to_string()];
 
-    let bot = fixture.store.create("triage", "job", &repos).unwrap();
+    let bot = fixture
+        .store
+        .create("triage", "job", &repos, StartRules::default())
+        .unwrap();
 
     assert_eq!(bot.repos, vec![PathBuf::from(&fixture.repo)]);
 }
@@ -82,7 +90,12 @@ fn a_submodule_is_saved_as_its_own_folder() {
 
     let bot = fixture
         .store
-        .create("triage", "job", std::slice::from_ref(&sub))
+        .create(
+            "triage",
+            "job",
+            std::slice::from_ref(&sub),
+            StartRules::default(),
+        )
         .unwrap();
 
     assert_eq!(bot.repos, vec![PathBuf::from(sub)]);
@@ -105,7 +118,10 @@ fn a_rejected_create_saves_nothing_and_names_the_problem() {
         ("other", "job", &Vec::new(), "at least one repository"),
     ];
     cases.iter().for_each(|(name, job, repos, problem)| {
-        let error = fixture.store.create(name, job, repos).unwrap_err();
+        let error = fixture
+            .store
+            .create(name, job, repos, StartRules::default())
+            .unwrap_err();
         assert!(format!("{error:#}").contains(problem), "{error:#}");
     });
 
@@ -134,6 +150,7 @@ fn editing_keeps_the_id_and_what_the_bot_owns() {
                 name: Some("release".to_string()),
                 job: Some("Ship it".to_string()),
                 repos: Some(vec![other.clone()]),
+                ..Changes::default()
             },
         )
         .unwrap();
@@ -178,7 +195,7 @@ fn a_rejected_edit_changes_nothing() {
             Changes {
                 name: Some("release".to_string()),
                 job: Some("Ship it".to_string()),
-                repos: None,
+                ..Changes::default()
             },
         )
         .unwrap_err();
@@ -216,4 +233,46 @@ fn a_bot_resolves_by_id_or_name_and_is_removed() {
     assert!(!bot.dir.exists());
     assert!(Path::new(&fixture.repo).exists());
     assert!(fixture.store.resolve("triage").is_err());
+}
+
+#[test]
+fn a_bot_saved_before_start_rules_existed_gets_the_defaults() {
+    let fixture = Fixture::new();
+    let bot = fixture.create("triage");
+    let old = serde_json::json!({ "v": 1, "name": "triage", "repos": [fixture.repo] });
+    fs::write(bot.dir.join("bot.json"), old.to_string()).unwrap();
+
+    let loaded = fixture.store.load(&bot.id).unwrap();
+
+    assert_eq!(loaded.limit, DEFAULT_LIMIT);
+    assert!(!loaded.ask_first);
+    assert!(!loaded.paused);
+}
+
+#[test]
+fn start_rules_are_saved_and_edited_one_at_a_time() {
+    let fixture = Fixture::new();
+    let three = NonZeroUsize::new(3).unwrap();
+    let rules = StartRules {
+        limit: Some(three),
+        ask_first: true,
+    };
+    let bot = fixture
+        .store
+        .create("triage", "job", std::slice::from_ref(&fixture.repo), rules)
+        .unwrap();
+    assert_eq!((bot.limit, bot.ask_first), (three, true));
+
+    let edited = fixture
+        .store
+        .edit(
+            &bot.id,
+            Changes {
+                ask_first: Some(false),
+                ..Changes::default()
+            },
+        )
+        .unwrap();
+
+    assert_eq!((edited.limit, edited.ask_first), (three, false));
 }

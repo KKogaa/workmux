@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::config::{MuxMode, WindowConfig};
 use crate::multiplexer::{
     CreateSessionParams, CreateWindowInSessionParams, CreateWindowParams, HANDLE_ENV, Multiplexer,
-    PaneSetupOptions, RUN_ID_ENV,
+    PaneSetupOptions, RUN_ID_ENV, WindowTarget,
 };
 use crate::{cmd, config, prompt::Prompt};
 use tracing::{debug, info};
@@ -117,6 +117,82 @@ pub fn setup_environment(
     options: &super::types::SetupOptions,
     agent: Option<&str>,
     after_window: Option<String>,
+) -> Result<CreateResult> {
+    let mut opened_panes = Vec::new();
+    let result = open_environment(
+        mux,
+        branch_name,
+        handle,
+        worktree_path,
+        project_root,
+        config,
+        options,
+        agent,
+        after_window,
+        &mut opened_panes,
+    );
+    match result {
+        Err(error) if options.bot.is_some() => Err(close_failed_bot_work(
+            mux,
+            &opened_panes,
+            worktree_path,
+            error,
+        )),
+        result => result,
+    }
+}
+
+fn close_failed_bot_work(
+    mux: &dyn Multiplexer,
+    opened_panes: &[String],
+    worktree_path: &Path,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    let still_open: Vec<&str> = opened_panes
+        .iter()
+        .filter(|pane_id| {
+            close_window_of(mux, pane_id)
+                .inspect_err(|error| tracing::warn!(pane_id, %error, "failed to close the window of a failed start"))
+                .is_err()
+        })
+        .map(String::as_str)
+        .collect();
+    let kept = format!("The worktree was kept at {}", worktree_path.display());
+    if still_open.is_empty() {
+        return error.context(kept);
+    }
+    error.context(format!(
+        "{kept}, and its window is still open ({})",
+        still_open.join(", ")
+    ))
+}
+
+fn close_window_of(mux: &dyn Multiplexer, pane_id: &str) -> Result<()> {
+    let window_id = mux
+        .get_live_pane_info(pane_id)?
+        .and_then(|pane| pane.window_id);
+    match window_id {
+        Some(id) => mux.kill_window_target(&WindowTarget {
+            full_name: String::new(),
+            parent_session: None,
+            window_id: Some(id),
+        }),
+        None => mux.kill_pane(pane_id),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_environment(
+    mux: &dyn Multiplexer,
+    branch_name: &str,
+    handle: &str,
+    worktree_path: &Path,
+    project_root: &Path,
+    config: &config::Config,
+    options: &super::types::SetupOptions,
+    agent: Option<&str>,
+    after_window: Option<String>,
+    opened_panes: &mut Vec<String>,
 ) -> Result<CreateResult> {
     debug!(
         branch = branch_name,
@@ -240,6 +316,7 @@ pub fn setup_environment(
                 })
                 .context("Failed to create window")?
             };
+            opened_panes.push(initial_pane_id.clone());
             info!(
                 branch = branch_name,
                 handle = handle,
@@ -273,6 +350,11 @@ pub fn setup_environment(
             if let Some(parent) = options.parent.as_ref() {
                 mux.set_window_parent(&initial_pane_id, parent)
                     .context("Failed to record the orchestrator on the window")?;
+            }
+
+            if let Some(owner) = options.bot.as_ref() {
+                mux.set_window_bot_owner(&initial_pane_id, owner)
+                    .context("Failed to record the bot on the window")?;
             }
 
             let result = mux
@@ -331,10 +413,16 @@ pub fn setup_environment(
                     );
                     pane_id
                 };
+                opened_panes.push(initial_pane_id.clone());
 
                 if let Some(parent) = options.parent.as_ref() {
                     mux.set_window_parent(&initial_pane_id, parent)
                         .context("Failed to record the orchestrator on the window")?;
+                }
+
+                if let Some(owner) = options.bot.as_ref() {
+                    mux.set_window_bot_owner(&initial_pane_id, owner)
+                        .context("Failed to record the bot on the window")?;
                 }
 
                 let result = mux
@@ -836,6 +924,7 @@ mod tests {
     fn make_options_with_prompt(run_pane_commands: bool) -> crate::workflow::types::SetupOptions {
         crate::workflow::types::SetupOptions {
             parent: None,
+            bot: None,
             label: None,
             codemaxxing: false,
             run_meta: crate::costs::RunMetaOverrides::default(),

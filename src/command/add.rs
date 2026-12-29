@@ -1,6 +1,10 @@
+use crate::bot_start::{self, Caller, Grant};
+use crate::bot_store::BotStore;
 use crate::config::MuxMode;
 use crate::multiplexer::handle::mode_label;
-use crate::multiplexer::{BackendType, MuxHandle, WindowTarget, create_backend, detect_backend};
+use crate::multiplexer::{
+    BackendType, Multiplexer, MuxHandle, WindowTarget, create_backend, detect_backend,
+};
 use crate::prompt::{Prompt, PromptDocument, foreach_from_frontmatter};
 use crate::remote::{Placement, RemoteSpec};
 use crate::spinner;
@@ -454,6 +458,7 @@ pub fn run(
         )?;
     }
     if headless {
+        caller_allowed(&[(true, "--headless")])?;
         return run_headless(
             branch_name,
             pr,
@@ -516,7 +521,15 @@ pub fn run(
         );
     }
 
+    let caller = caller_allowed(&[
+        (remote.is_some(), "--remote"),
+        (setup.open_if_exists, "--open-if-exists"),
+        (multi.max_concurrent.is_some(), "--max-concurrent"),
+        (setup.codemaxxing, "--codemaxxing"),
+    ])?;
+
     if !dry_run {
+        check_repo_allowed(&caller)?;
         check_preconditions(false)?;
     }
 
@@ -609,6 +622,9 @@ pub fn run(
         {
             options.focus_window = false;
         }
+    }
+    if caller.bot_id().is_some() {
+        options.focus_window = false;
     }
 
     let stdin_lines = read_stdin_lines()?;
@@ -825,6 +841,12 @@ pub fn run(
     if specs.is_empty() {
         return Err(anyhow!("No worktree specifications were generated"));
     }
+    let agent_from_foreach =
+        multi.agent.is_empty() && specs.iter().any(|spec| spec.agent.is_some());
+    bot_start::refuse_options(
+        &caller,
+        &[(agent_from_foreach, "an agent set by 'foreach'")],
+    )?;
     if options.run_meta.run_id.is_some() && specs.len() > 1 {
         return Err(anyhow!(
             "--meta run_id names a single run, but this command would create {} worktrees",
@@ -846,8 +868,13 @@ pub fn run(
     let prompt_file_only =
         prompt_args.prompt_file_only || initial_config.prompt_file_only.unwrap_or(false);
 
+    let grant = (!dry_run)
+        .then(|| begin_for(mux.as_ref(), &caller, specs.len()))
+        .transpose()?;
+
     let mut plan = CreationPlan {
         specs: &specs,
+        grant,
         resolved_base,
         remote_branch: remote_branch.as_deref(),
         checkout_ref,
@@ -870,6 +897,46 @@ pub fn run(
         rescue: rescue.with_changes.then_some(&rescue),
     };
     plan.execute()
+}
+
+fn caller_allowed(refused: &[(bool, &str)]) -> Result<Caller> {
+    let mux = create_backend(detect_backend());
+    let caller = bot_start::caller(mux.as_ref())?;
+    bot_start::refuse_options(&caller, refused)?;
+    Ok(caller)
+}
+
+fn check_repo_allowed(caller: &Caller) -> Result<()> {
+    let dir = std::env::current_dir().context("Failed to get current directory")?;
+    let store = BotStore::new(&crate::xdg::state_dir()?);
+    bot_start::check_allowed(&store, caller, bot_start::Kind::Worker, &dir)
+}
+
+fn begin_for(mux: &dyn Multiplexer, caller: &Caller, count: usize) -> Result<Grant> {
+    let dir = std::env::current_dir().context("Failed to get current directory")?;
+    let store = BotStore::new(&crate::xdg::state_dir()?);
+    let request = bot_start::Request {
+        dir: &dir,
+        kind: bot_start::Kind::Worker,
+        count,
+    };
+    bot_start::begin(mux, &store, caller, &request)
+}
+
+pub fn enter_repo(repo: &std::path::Path, prompt: &mut PromptArgs) -> Result<()> {
+    if crate::sandbox::guest::is_sandbox_guest()
+        || crate::remote::node::spawn::session_parent().is_some()
+    {
+        bail!("--repo is not supported from inside a sandbox");
+    }
+    let repo = crate::util::expand_tilde(&repo.to_string_lossy());
+    prompt.prompt_file = prompt
+        .prompt_file
+        .as_deref()
+        .map(std::path::absolute)
+        .transpose()
+        .context("Failed to resolve the prompt file")?;
+    std::env::set_current_dir(&repo).with_context(|| format!("Failed to open {}", repo.display()))
 }
 
 fn preflight_change_transfer(rescue: &RescueArgs, branch_name: Option<&str>) -> Result<()> {
@@ -978,6 +1045,7 @@ const WORKER_POOL_POLL_MS: u64 = 250;
 
 struct CreationPlan<'a> {
     specs: &'a [WorktreeSpec],
+    grant: Option<Grant>,
     resolved_base: Option<&'a str>,
     remote_branch: Option<&'a str>,
     checkout_ref: Option<CheckoutRef>,
@@ -1220,6 +1288,13 @@ impl<'a> CreationPlan<'a> {
                 );
             }
 
+            let mut options = self.options.clone();
+            options.bot = self
+                .grant
+                .as_ref()
+                .map(Grant::next_owner)
+                .transpose()?
+                .flatten();
             let result = workflow::create(
                 &context,
                 workflow::CreateArgs {
@@ -1229,7 +1304,7 @@ impl<'a> CreationPlan<'a> {
                     remote_branch: self.remote_branch,
                     checkout_ref: self.checkout_ref,
                     prompt: prompt_for_spec.as_ref(),
-                    options: self.options.clone(),
+                    options,
                     mode_override,
                     agent: spec.agent.as_deref(),
                     is_explicit_name: self.explicit_name.is_some(),
@@ -1299,6 +1374,8 @@ impl<'a> CreationPlan<'a> {
                 }
             }
         }
+
+        self.grant = None;
 
         for target in targeted_waits {
             println!("Waiting for window '{}' to close...", target.full_name);

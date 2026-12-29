@@ -1,16 +1,18 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use serde::Serialize;
 
+use crate::bot_start::{self, Kind, Link, OwnedPane};
 use crate::bot_store::{Bot, BotStore, Damaged};
 use crate::command::bot_chat::ChatStatus;
 use crate::command::foreman_policy::pane_runs;
 use crate::command::foreman_state::{ForemanState, state};
 use crate::command::foreman_store::{Decision, InFlight, Store};
-use crate::multiplexer::{LivePaneInfo, Multiplexer};
+use crate::multiplexer::{AgentStatus, LivePaneInfo, Multiplexer};
+use crate::state::{PaneKey, StateStore};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -40,6 +42,95 @@ pub struct ChatBot {
     #[serde(flatten)]
     pub bot: Bot,
     pub chat: ChatStatus,
+    pub work: Option<Vec<BotWork>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BotWork {
+    pub id: String,
+    pub kind: Kind,
+    pub window: String,
+    pub pane_id: String,
+    pub dir: PathBuf,
+    pub state: Option<AgentStatus>,
+    pub through_orchestrator: bool,
+}
+
+pub struct WorkByBot(Option<HashMap<String, Vec<BotWork>>>);
+
+impl WorkByBot {
+    pub fn read(mux: &dyn Multiplexer, agents: &StateStore) -> Self {
+        if mux.name() != "tmux" {
+            return Self(None);
+        }
+        Self(
+            work_by_bot(mux, agents)
+                .inspect_err(|error| tracing::warn!(%error, "could not read the work of bots"))
+                .ok(),
+        )
+    }
+
+    pub fn take(&mut self, bot_id: &str) -> Option<Vec<BotWork>> {
+        Some(self.0.as_mut()?.remove(bot_id).unwrap_or_default())
+    }
+}
+
+fn work_by_bot(
+    mux: &dyn Multiplexer,
+    agents: &StateStore,
+) -> Result<HashMap<String, Vec<BotWork>>> {
+    let mut panes_by_work: BTreeMap<String, Vec<OwnedPane>> = BTreeMap::new();
+    bot_start::owned_panes(mux)?.into_iter().for_each(|owned| {
+        let work = panes_by_work.entry(owned.owner.encode()).or_default();
+        work.push(owned);
+    });
+    let boot_id = if panes_by_work.is_empty() {
+        None
+    } else {
+        mux.server_boot_id()?
+    };
+    let status_of = |owned: &OwnedPane| -> Result<Option<AgentStatus>> {
+        let key = PaneKey {
+            backend: mux.name().to_string(),
+            instance: mux.instance_id(),
+            pane_id: owned.pane.pane_id.clone(),
+        };
+        let state = agents.get_agent(&key)?;
+        Ok(state
+            .filter(|state| state.boot_id == boot_id)
+            .and_then(|state| state.status))
+    };
+    let mut found: HashMap<String, Vec<BotWork>> = HashMap::new();
+    for panes in panes_by_work.into_values() {
+        let (bot_id, work) = one_work(panes, &status_of)?;
+        found.entry(bot_id).or_default().push(work);
+    }
+    Ok(found)
+}
+
+fn one_work(
+    panes: Vec<OwnedPane>,
+    status_of: &impl Fn(&OwnedPane) -> Result<Option<AgentStatus>>,
+) -> Result<(String, BotWork)> {
+    let mut seen = panes
+        .into_iter()
+        .map(|owned| Ok((status_of(&owned)?, owned)))
+        .collect::<Result<Vec<_>>>()?;
+    let with_agent = seen.iter().position(|(state, _)| state.is_some());
+    let (state, owned) = seen.swap_remove(with_agent.unwrap_or_default());
+    let kind = owned.kind();
+    Ok((
+        owned.owner.bot_id,
+        BotWork {
+            id: owned.owner.work_id,
+            kind,
+            window: owned.pane.window,
+            pane_id: owned.pane.pane_id,
+            dir: owned.pane.dir,
+            state,
+            through_orchestrator: owned.owner.link == Link::Orchestrator,
+        },
+    ))
 }
 
 #[derive(Debug, Clone, Serialize)]

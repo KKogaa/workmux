@@ -4,6 +4,7 @@ mod agent_identity;
 mod agent_setup;
 mod agent_staleness;
 mod board_store;
+mod bot_start;
 mod bot_store;
 mod claude;
 mod cli;

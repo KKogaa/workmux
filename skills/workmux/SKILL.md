@@ -287,8 +287,14 @@ workmux foreman status        # supervisor loop: start, status, pause, resume, s
 workmux repos list            # known repositories (scan, add, rm, focus, unfocus)
 ```
 
+In a bot's own chat, start work with one plain command and nothing else on the line:
+`workmux add <branch> --repo <path> -p "<task>"` or
+`workmux orchestrator --dir <path> -p "<goal>"`. A refused start says why (limit,
+repository or pause). Tell the person; don't try another form. Bots can't change bots
+or codemaxxing.
+
 Run `orchestrator`, `chat`, `foreman`, `bot start`, `bot chat`, `web`, `resurrect` without `--dry-run` and
-`reap-agents --force` only when the user asks for it.
+`reap-agents --force` only when the user asks for it (or, for `orchestrator`, when you are a bot they asked to start work).
 
 ### Other commands
 

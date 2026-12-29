@@ -226,6 +226,7 @@ mod tests {
                 mode: MuxMode::Window,
                 agent: None,
                 codemaxxing: false,
+                bot: None,
             },
             action: ResurrectAction::Restore,
             stale_sources: Vec::new(),

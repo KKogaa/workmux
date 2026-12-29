@@ -253,6 +253,7 @@ mod tests {
             agent_kind: None,
             label: None,
             parent: None,
+            bot: None,
             codemaxxing: false,
             waiting_reason: None,
             prompt: None,

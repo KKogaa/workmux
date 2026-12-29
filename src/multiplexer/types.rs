@@ -318,6 +318,15 @@ pub struct ChatPane {
     pub session_id: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotPane {
+    pub pane_id: String,
+    pub window: String,
+    pub dir: PathBuf,
+    pub orchestrator: bool,
+    pub owner: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OrchestratorRef {
     pub id: String,

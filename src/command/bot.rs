@@ -1,18 +1,21 @@
 use std::io::IsTerminal;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use clap::{ArgGroup, Args, Subcommand};
+use clap::{ArgAction, ArgGroup, Args, Subcommand};
 
-use crate::bot_store::{Bot, BotStore, Changes};
+use crate::bot_start::refuse_bots;
+use crate::bot_store::{Bot, BotStore, Changes, StartRules};
 use crate::command::bot_chat::{self, ChatStatus};
 use crate::command::bots::{
-    self, AnyBot, ChatBot, ForemanBot, Foremen, Pick, Windows, Work, WorkStatus,
+    self, AnyBot, BotWork, ChatBot, ForemanBot, Foremen, Pick, Windows, Work, WorkByBot, WorkStatus,
 };
 use crate::command::chat::{self, BOT_SESSION, ChatOutcome};
 use crate::command::foreman;
 use crate::config::Config;
-use crate::multiplexer::{Multiplexer, create_backend, detect_backend};
+use crate::multiplexer::{AgentStatus, Multiplexer, create_backend, detect_backend};
+use crate::state::StateStore;
 use crate::ui::confirm::{ConfirmDefault, confirm};
 use crate::xdg;
 
@@ -34,6 +37,12 @@ pub enum BotAction {
         /// Git repository the bot works on (repeatable)
         #[arg(long = "repo", value_name = "PATH", required = true)]
         repos: Vec<String>,
+        /// Workers and orchestrators it can have running at once [default: 2]
+        #[arg(long, value_name = "N")]
+        limit: Option<NonZeroUsize>,
+        /// Ask you before each start
+        #[arg(long, value_name = "true or false", default_value_t = false, action = ArgAction::Set)]
+        ask_first: bool,
     },
     /// List bots
     List {
@@ -49,7 +58,7 @@ pub enum BotAction {
         #[arg(long)]
         json: bool,
     },
-    /// Change a bot's name, job or repositories
+    /// Change a bot's name, job, repositories or start rules
     #[command(group = ArgGroup::new("change").required(true).multiple(true))]
     Edit {
         /// Name or id
@@ -61,6 +70,12 @@ pub enum BotAction {
         /// Replaces all repositories (repeatable)
         #[arg(long = "repo", value_name = "PATH", group = "change")]
         repos: Vec<String>,
+        /// Workers and orchestrators it can have running at once
+        #[arg(long, value_name = "N", group = "change")]
+        limit: Option<NonZeroUsize>,
+        /// Ask you before each start
+        #[arg(long, value_name = "true or false", group = "change")]
+        ask_first: Option<bool>,
     },
     /// Delete a bot, after asking
     Remove {
@@ -83,12 +98,12 @@ pub enum BotAction {
         /// Name or id
         bot: String,
     },
-    /// Pause a foreman bot
+    /// Pause a bot: it starts no new work, and running work goes on
     Pause {
         /// Name or id
         bot: String,
     },
-    /// Resume a foreman bot
+    /// Let a paused bot start work again
     Resume {
         /// Name or id
         bot: String,
@@ -98,6 +113,21 @@ pub enum BotAction {
         /// Name or id
         bot: String,
     },
+}
+
+impl BotAction {
+    fn changes_a_bot(&self) -> bool {
+        match self {
+            Self::List { .. } | Self::Show { .. } | Self::Chat { .. } => false,
+            Self::Create { .. }
+            | Self::Edit { .. }
+            | Self::Remove { .. }
+            | Self::Start { .. }
+            | Self::Pause { .. }
+            | Self::Resume { .. }
+            | Self::Stop { .. } => true,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -111,17 +141,26 @@ enum Control {
 pub fn run(args: BotArgs) -> Result<()> {
     let state_dir = xdg::state_dir()?;
     let store = BotStore::new(&state_dir);
+    let agents = StateStore::open_read_only()?;
     let mux = create_backend(detect_backend());
+    check_caller(mux.as_ref(), &args.action)?;
     let found = bots::foremen(&state_dir, &Windows::from_mux(mux.clone()))?;
     match args.action {
-        BotAction::Create { name, job, repos } => {
-            let bot = create(&store, &found.bots, &name, &job, &repos)?;
+        BotAction::Create {
+            name,
+            job,
+            repos,
+            limit,
+            ask_first,
+        } => {
+            let start_rules = StartRules { limit, ask_first };
+            let bot = create(&store, &found.bots, &name, &job, &repos, start_rules)?;
             println!("Created bot '{}' ({})", bot.name, bot.id);
             println!("Job file: {}", bot.job_file.display());
         }
-        BotAction::List { json } => list(mux.as_ref(), &store, found, json)?,
+        BotAction::List { json } => list(mux.as_ref(), &agents, &store, found, json)?,
         BotAction::Show { bot, json } => {
-            let selected = load_selected(mux.as_ref(), &store, found.bots, &bot)?;
+            let selected = load_selected(mux.as_ref(), &agents, &store, found.bots, &bot)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&selected)?);
             } else {
@@ -133,11 +172,15 @@ pub fn run(args: BotArgs) -> Result<()> {
             name,
             job,
             repos,
+            limit,
+            ask_first,
         } => {
             let changes = Changes {
                 name,
                 job,
                 repos: Some(repos).filter(|repos| !repos.is_empty()),
+                limit,
+                ask_first,
             };
             let bot = edit(&store, found.bots, &bot, changes)?;
             println!("Updated bot '{}' ({})", bot.name, bot.id);
@@ -174,15 +217,23 @@ pub fn run(args: BotArgs) -> Result<()> {
     Ok(())
 }
 
+fn check_caller(mux: &dyn Multiplexer, action: &BotAction) -> Result<()> {
+    if action.changes_a_bot() {
+        refuse_bots(mux, "change bots")?;
+    }
+    Ok(())
+}
+
 fn create(
     store: &BotStore,
     foremen: &[ForemanBot],
     name: &str,
     job: &str,
     repos: &[String],
+    start_rules: StartRules,
 ) -> Result<Bot> {
     ensure_name_not_foreman(foremen, name)?;
-    store.create(name, job, repos)
+    store.create(name, job, repos, start_rules)
 }
 
 fn edit(store: &BotStore, foremen: Vec<ForemanBot>, key: &str, changes: Changes) -> Result<Bot> {
@@ -237,12 +288,14 @@ fn old_details_notice(mux: &dyn Multiplexer, bot: &Bot) -> Option<String> {
         .then(|| format!("Its chat is {status}; the change applies when the chat next starts."))
 }
 
-fn with_chats(mux: &dyn Multiplexer, bots: Vec<Bot>) -> Vec<AnyBot> {
+fn with_chats(mux: &dyn Multiplexer, agents: &StateStore, bots: Vec<Bot>) -> Vec<AnyBot> {
     let mut statuses = bot_chat::statuses(mux, &bots);
+    let mut work = WorkByBot::read(mux, agents);
     bots.into_iter()
         .map(|bot| {
             let chat = statuses.remove(&bot.id).unwrap_or(ChatStatus::Unknown);
-            AnyBot::Chat(ChatBot { bot, chat })
+            let work = work.take(&bot.id);
+            AnyBot::Chat(ChatBot { bot, chat, work })
         })
         .collect()
 }
@@ -261,7 +314,31 @@ fn control(
     key: &str,
     action: Control,
 ) -> Result<String> {
-    let bot = require_foreman(store, foremen, key)?;
+    match bots::pick(store, foremen, key)? {
+        Pick::Chat(id) => control_chat_bot(store, &id, key, action),
+        Pick::Foreman(bot) => control_foreman(&bot, action),
+    }
+}
+
+fn control_chat_bot(store: &BotStore, id: &str, key: &str, action: Control) -> Result<String> {
+    match action {
+        Control::Pause => {
+            store.set_paused(id, true)?;
+            Ok(format!(
+                "Paused '{key}': it can't start new work. Its running work and its chat go on."
+            ))
+        }
+        Control::Resume => {
+            store.set_paused(id, false)?;
+            Ok(format!("Resumed '{key}': it can start work again."))
+        }
+        Control::Start | Control::Stop => {
+            bail!("'{key}' is a chat bot; start and stop work only on foremen")
+        }
+    }
+}
+
+fn control_foreman(bot: &ForemanBot, action: Control) -> Result<String> {
     let foreman_store = bot.store();
     match action {
         Control::Start => foreman::run_start(&foreman_store, bot.repo(), None),
@@ -271,17 +348,9 @@ fn control(
     }
 }
 
-fn require_foreman(store: &BotStore, foremen: Vec<ForemanBot>, key: &str) -> Result<ForemanBot> {
-    match bots::pick(store, foremen, key)? {
-        Pick::Foreman(bot) => Ok(bot),
-        Pick::Chat(_) => {
-            bail!("'{key}' is a chat bot; start, pause, resume and stop work only on foremen")
-        }
-    }
-}
-
 fn load_selected(
     mux: &dyn Multiplexer,
+    agents: &StateStore,
     store: &BotStore,
     foremen: Vec<ForemanBot>,
     key: &str,
@@ -289,16 +358,20 @@ fn load_selected(
     match bots::pick(store, foremen, key)? {
         Pick::Chat(id) => {
             let bot = store.load(&id)?;
-            let chat = bot_chat::statuses(mux, std::slice::from_ref(&bot))
-                .remove(&id)
-                .unwrap_or(ChatStatus::Unknown);
-            Ok(AnyBot::Chat(ChatBot { bot, chat }))
+            let mut chats = with_chats(mux, agents, vec![bot]);
+            Ok(chats.remove(0))
         }
         Pick::Foreman(bot) => Ok(AnyBot::Foreman(bot)),
     }
 }
 
-fn list(mux: &dyn Multiplexer, store: &BotStore, found: Foremen, json: bool) -> Result<()> {
+fn list(
+    mux: &dyn Multiplexer,
+    agents: &StateStore,
+    store: &BotStore,
+    found: Foremen,
+    json: bool,
+) -> Result<()> {
     let listing = store.list()?;
     listing.damaged.iter().for_each(|damaged| {
         eprintln!(
@@ -314,7 +387,7 @@ fn list(mux: &dyn Multiplexer, store: &BotStore, found: Foremen, json: bool) -> 
             damaged.error
         );
     });
-    let mut bots: Vec<AnyBot> = with_chats(mux, listing.bots)
+    let mut bots: Vec<AnyBot> = with_chats(mux, agents, listing.bots)
         .into_iter()
         .chain(found.bots.into_iter().map(AnyBot::Foreman))
         .collect();
@@ -378,13 +451,13 @@ fn table(bots: &[AnyBot]) -> String {
 
 fn row_fields(bot: &AnyBot) -> [String; 6] {
     match bot {
-        AnyBot::Chat(ChatBot { bot, chat }) => [
+        AnyBot::Chat(ChatBot { bot, chat, work }) => [
             bot.name.clone(),
             "chat".to_string(),
             chat.to_string(),
             bot.id.clone(),
             repo_list(&bot.repos),
-            "-".to_string(),
+            bot_work_list(work.as_deref()),
         ],
         AnyBot::Foreman(bot) => [
             bot.name.clone(),
@@ -419,6 +492,31 @@ fn work_list(work: &[Work]) -> String {
         .join(", ")
 }
 
+fn bot_work_list(work: Option<&[BotWork]>) -> String {
+    let Some(work) = work else {
+        return "can't tell".to_string();
+    };
+    if work.is_empty() {
+        return "-".to_string();
+    }
+    work.iter()
+        .map(|entry| {
+            let state = entry.state.map_or("state unknown", AgentStatus::name);
+            let through = if entry.through_orchestrator {
+                ", through its orchestrator"
+            } else {
+                ""
+            };
+            format!(
+                "{} ({}, {state}{through})",
+                entry.window,
+                entry.kind.as_str()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn describe_any(bot: &AnyBot) -> String {
     match bot {
         AnyBot::Chat(bot) => describe(bot),
@@ -426,15 +524,24 @@ fn describe_any(bot: &AnyBot) -> String {
     }
 }
 
-fn describe(ChatBot { bot, chat }: &ChatBot) -> String {
+fn describe(ChatBot { bot, chat, work }: &ChatBot) -> String {
     format!(
-        "Name: {}\nId: {}\nChat: {chat}\nRepositories: {}\nJob file: {}\n\n{}\n",
+        "Name: {}\nId: {}\nChat: {chat}\nRepositories: {}\nLimit: {} running at once\n\
+         Ask first: {}\nPaused: {}\nWorking on: {}\nJob file: {}\n\n{}\n",
         bot.name,
         bot.id,
         repo_list(&bot.repos),
+        bot.limit,
+        yes_no(bot.ask_first),
+        yes_no(bot.paused),
+        bot_work_list(work.as_deref()),
         bot.job_file.display(),
         bot.job.trim_end()
     )
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
 }
 
 fn describe_foreman(bot: &ForemanBot) -> String {
@@ -481,7 +588,8 @@ fn remove(
     let dir = store.dir(&id);
     println!(
         "Removing bot '{key}' stops its chat if one is running, and deletes {} with its job, \
-         settings and every other file in it. Its repositories are not touched.",
+         settings and every other file in it. Its repositories are not touched, and work it \
+         started keeps running.",
         dir.display()
     );
     if !force {
@@ -501,10 +609,13 @@ fn remove(
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
 
     use super::*;
+    use crate::bot_start::{BotOwner, Link};
     use crate::command::foreman_state::ForemanState;
     use crate::command::foreman_store::{ConfigSnapshot, Record, SCHEMA_VERSION, State, Store};
+    use crate::state::AgentState;
     use crate::test_support::init_repo;
     use crate::workflow::create::tests::TestMux;
 
@@ -515,7 +626,9 @@ mod tests {
         init_repo(&repo);
         let store = BotStore::new(temp.path());
         let repos = [repo.to_str().unwrap().to_string()];
-        let bot = store.create("triage", "Keep it green", &repos).unwrap();
+        let bot = store
+            .create("triage", "Keep it green", &repos, StartRules::default())
+            .unwrap();
         (temp, store, bot)
     }
 
@@ -646,6 +759,7 @@ mod tests {
         let chat = ChatBot {
             bot,
             chat: ChatStatus::NotRunning,
+            work: Some(Vec::new()),
         };
 
         let rendered = table(&[AnyBot::Chat(chat.clone())]);
@@ -700,6 +814,7 @@ mod tests {
             AnyBot::Chat(ChatBot {
                 bot: chat,
                 chat: ChatStatus::NotRunning,
+                work: Some(Vec::new()),
             }),
         ]);
         assert!(rendered.contains("foreman"));
@@ -715,6 +830,46 @@ mod tests {
     }
 
     #[test]
+    fn show_lists_the_work_of_the_bot_with_its_state() {
+        let (temp, store, bot) = store_with_bot();
+        let agents = StateStore::with_path(temp.path().join("agent-state")).unwrap();
+        let mux = TestMux::default();
+        let mark = |pane_id: &str, bot_id: &str, link, work_id: &str| {
+            let owner = BotOwner {
+                bot_id: bot_id.to_string(),
+                link,
+                work_id: work_id.to_string(),
+            };
+            mux.set_window_bot_owner(pane_id, &owner).unwrap();
+        };
+        mark("%1", &bot.id, Link::Direct, "a1");
+        mark("%2", &bot.id, Link::Direct, "a1");
+        mark("%3", &bot.id, Link::Direct, "a2");
+        mark("%4", &bot.id, Link::Orchestrator, "a3");
+        mark("%5", "0123456789ab", Link::Direct, "a4");
+        mux.set_window_orchestrator_id("%3", "orch-1").unwrap();
+        let working: AgentState = serde_json::from_value(serde_json::json!({
+            "pane_key": {"backend": "tmux", "instance": mux.instance_id(), "pane_id": "%2"},
+            "workdir": "/repo", "status": "working", "status_ts": 1, "pane_title": null,
+            "pane_pid": 1, "command": "claude", "updated_ts": 1, "boot_id": "boot"
+        }))
+        .unwrap();
+        agents.upsert_agent(&working).unwrap();
+
+        let shown = |mux: &TestMux| {
+            let selected = load_selected(mux, &agents, &store, Vec::new(), "triage").unwrap();
+            describe_any(&selected)
+        };
+        assert!(shown(&mux).contains(
+            "Working on: window-%2 (worker, working), window-%3 (orchestrator, state unknown), \
+             window-%4 (worker, state unknown, through its orchestrator)\n"
+        ));
+
+        mux.fail_bot_query.store(true, Ordering::SeqCst);
+        assert!(shown(&mux).contains("Working on: can't tell\n"));
+    }
+
+    #[test]
     fn bot_and_foreman_controls_agree_on_state_and_errors() {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("alpha");
@@ -725,7 +880,9 @@ mod tests {
         let store = BotStore::new(temp.path());
 
         let found = bots::foremen(temp.path(), &empty_windows()).unwrap();
-        let picked = require_foreman(&store, found.bots.clone(), "alpha").unwrap();
+        let Pick::Foreman(picked) = bots::pick(&store, found.bots.clone(), "alpha").unwrap() else {
+            panic!("alpha is a foreman");
+        };
         assert_eq!(
             picked.store().dir(),
             Store::for_repo(temp.path(), &repo).dir()
@@ -827,13 +984,110 @@ mod tests {
     }
 
     #[test]
-    fn control_commands_refuse_chat_bots() {
+    fn start_and_stop_refuse_chat_bots() {
         let (_temp, store, _chat) = store_with_bot();
-        let error = control(&store, Vec::new(), "triage", Control::Start).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "'triage' is a chat bot; start, pause, resume and stop work only on foremen"
+        [Control::Start, Control::Stop]
+            .into_iter()
+            .for_each(|action| {
+                let error = control(&store, Vec::new(), "triage", action).unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    "'triage' is a chat bot; start and stop work only on foremen"
+                );
+            });
+    }
+
+    #[test]
+    fn pausing_a_chat_bot_changes_only_the_paused_setting() {
+        let (_temp, store, bot) = store_with_bot();
+
+        control(&store, Vec::new(), "triage", Control::Pause).unwrap();
+        let paused = store.load(&bot.id).unwrap();
+        assert!(
+            describe(&ChatBot {
+                bot: paused.clone(),
+                chat: ChatStatus::NotRunning,
+                work: Some(Vec::new()),
+            })
+            .contains("Paused: yes")
         );
+        assert_eq!(
+            paused,
+            Bot {
+                paused: true,
+                ..bot.clone()
+            }
+        );
+
+        control(&store, Vec::new(), "triage", Control::Resume).unwrap();
+        assert_eq!(store.load(&bot.id).unwrap(), bot);
+    }
+
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        action: BotAction,
+    }
+
+    fn parse(args: &[&str]) -> std::result::Result<BotAction, clap::Error> {
+        <Cli as clap::Parser>::try_parse_from(["bot"].iter().chain(args)).map(|cli| cli.action)
+    }
+
+    #[test]
+    fn a_bot_can_look_at_bots_but_not_change_one() {
+        let mux = TestMux::default();
+        mux.set_pane_bot_chat("%1", "abc123", None).unwrap();
+        *mux.current_pane.lock().unwrap() = Some("%1".to_string());
+        let check = |args: &[&str]| check_caller(&mux, &parse(args).unwrap());
+
+        [
+            &["create", "x", "--job", "j", "--repo", "."][..],
+            &["edit", "triage", "--ask-first", "false"],
+            &["edit", "triage", "--limit", "9"],
+            &["remove", "triage"],
+            &["start", "alpha"],
+            &["pause", "triage"],
+            &["resume", "triage"],
+            &["stop", "alpha"],
+        ]
+        .into_iter()
+        .for_each(|args| {
+            let error = check(args).unwrap_err().to_string();
+            assert!(
+                error.starts_with("Only a person can change bots"),
+                "{args:?}"
+            );
+        });
+        [&["list"][..], &["show", "triage"], &["chat", "triage"]]
+            .into_iter()
+            .for_each(|args| check(args).unwrap());
+    }
+
+    #[test]
+    fn start_rules_are_read_from_the_command_line() {
+        let create = ["create", "triage", "--job", "j", "--repo", "."];
+
+        assert!(matches!(
+            parse(&create),
+            Ok(BotAction::Create {
+                limit: None,
+                ask_first: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(&[&create[..], &["--limit", "3", "--ask-first", "true"]].concat()),
+            Ok(BotAction::Create { limit: Some(limit), ask_first: true, .. }) if limit.get() == 3
+        ));
+        assert!(matches!(
+            parse(&["edit", "triage", "--ask-first", "false"]),
+            Ok(BotAction::Edit {
+                limit: None,
+                ask_first: Some(false),
+                ..
+            })
+        ));
+        assert!(parse(&["edit", "triage", "--limit", "0"]).is_err());
     }
 
     #[test]
@@ -876,6 +1130,7 @@ mod tests {
             "alpha",
             "Take over",
             &[repo.to_string_lossy().into_owned()],
+            StartRules::default(),
         )
         .unwrap_err();
         assert!(create_err.to_string().contains("already in use"));

@@ -23,6 +23,7 @@ pub use handshake::PaneHandshake;
 pub use tmux::TmuxBackend;
 pub use types::*;
 
+use crate::bot_start::BotOwner;
 use crate::config::{Config, PaneConfig, SplitDirection, WindowPlacement};
 use crate::state::OrchestratorStateMeta;
 
@@ -305,6 +306,15 @@ pub trait Multiplexer: Send + Sync {
     fn pane_parent(&self, pane_id: &str) -> Option<OrchestratorRef> {
         let _ = pane_id;
         None
+    }
+
+    fn set_window_bot_owner(&self, pane_id: &str, owner: &BotOwner) -> Result<()> {
+        let _ = (pane_id, owner);
+        anyhow::bail!("Bot work is not supported on {}", self.name())
+    }
+
+    fn bot_owned_panes(&self) -> Result<Vec<BotPane>> {
+        Ok(Vec::new())
     }
 
     fn set_pane_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {

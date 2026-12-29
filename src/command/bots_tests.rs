@@ -92,6 +92,7 @@ fn create_chat_bot(temp: &Path, name: &str, repo_name: &str) -> (BotStore, Bot) 
             name,
             "Keep it green",
             &[repo.to_string_lossy().into_owned()],
+            crate::bot_store::StartRules::default(),
         )
         .unwrap();
     (store, bot)
@@ -320,6 +321,15 @@ fn any_bot_json_adds_kind_and_preserves_chat_fields() {
     let wrapped = serde_json::to_value(AnyBot::Chat(ChatBot {
         bot: chat,
         chat: running,
+        work: Some(vec![BotWork {
+            id: "a1".into(),
+            kind: Kind::Orchestrator,
+            window: "wm-orch".into(),
+            pane_id: "%2".into(),
+            dir: PathBuf::from("/repo/app"),
+            state: Some(AgentStatus::Waiting),
+            through_orchestrator: false,
+        }]),
     }))
     .unwrap();
     let mut expected = original.as_object().unwrap().clone();
@@ -327,6 +337,13 @@ fn any_bot_json_adds_kind_and_preserves_chat_fields() {
     expected.insert(
         "chat".to_string(),
         json!({"state": "running", "pane_id": "%1", "old": ["job"]}),
+    );
+    expected.insert(
+        "work".to_string(),
+        json!([{
+            "id": "a1", "kind": "orchestrator", "window": "wm-orch", "pane_id": "%2",
+            "dir": "/repo/app", "state": "waiting", "through_orchestrator": false
+        }]),
     );
     assert_eq!(wrapped, Value::Object(expected));
 

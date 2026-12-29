@@ -1188,7 +1188,11 @@ impl StateStore {
     }
 
     pub(crate) fn codemaxxing_path(&self) -> PathBuf {
-        self.base_path.join("codemaxxing.json")
+        Self::codemaxxing_file(&self.base_path)
+    }
+
+    pub(crate) fn codemaxxing_file(state_dir: &Path) -> PathBuf {
+        state_dir.join("codemaxxing.json")
     }
 
     pub fn codemaxxing_overrides(&self) -> Result<BTreeMap<PathBuf, bool>> {
@@ -1852,6 +1856,7 @@ mod tests {
             name: None,
             orchestrator: None,
             parent: None,
+            bot: None,
             waiting_reason: None,
             label: None,
             codemaxxing: false,

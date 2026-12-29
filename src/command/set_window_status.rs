@@ -918,6 +918,16 @@ fn valid_session_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
+pub(crate) fn pane_of_this_process(mux: &dyn Multiplexer) -> Result<Option<String>> {
+    let live_panes = mux.get_all_live_pane_info_strict()?;
+    let parents = process_parent_snapshot()?;
+    Ok(select_pane_for_process_ancestry(
+        &live_panes,
+        &parents,
+        std::process::id(),
+    ))
+}
+
 fn process_parent_snapshot() -> Result<HashMap<u32, u32>> {
     let output = crate::cmd::Cmd::new("ps")
         .args(&["-axo", "pid=,ppid="])
@@ -1131,6 +1141,7 @@ mod tests {
             name: None,
             orchestrator: None,
             parent: None,
+            bot: None,
             waiting_reason: None,
             label: None,
             codemaxxing: false,

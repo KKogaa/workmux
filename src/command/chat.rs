@@ -882,6 +882,7 @@ mod tests {
             session_name: Some(CHAT_SESSION.to_string()),
             label: None,
             parent: None,
+            bot: None,
             agent_session_id: session_id.map(str::to_string),
             prompt: None,
             waiting_reason: None,

@@ -201,6 +201,7 @@ fn create_impl(
             );
             let open_options = SetupOptions {
                 parent: None,
+                bot: None,
                 run_hooks: false,
                 run_file_ops: false,
                 run_pane_commands: options.run_pane_commands,
@@ -862,15 +863,18 @@ fn rollback_transfer(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::bot_start::{BotOwner, Link};
     use crate::config::Config;
     use crate::multiplexer::types::{
         CreateSessionParams, CreateWindowInSessionParams, CreateWindowParams, LivePaneInfo,
         PaneSetupOptions, PaneSetupResult,
     };
-    use crate::multiplexer::{ChatPane, Multiplexer, OrchestratorRef, PaneHandshake, WindowTarget};
+    use crate::multiplexer::{
+        BotPane, ChatPane, Multiplexer, OrchestratorRef, PaneHandshake, WindowTarget,
+    };
     use crate::test_support;
     use crate::workflow::ChangeTransfer;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{BTreeMap, HashMap, HashSet};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -885,6 +889,9 @@ pub(crate) mod tests {
         pub(crate) pane_codemaxxing: Mutex<HashSet<String>>,
         pub(crate) chat: Mutex<Option<ChatPane>>,
         pub(crate) bot_chats: Mutex<HashMap<String, ChatPane>>,
+        pub(crate) bot_owners: Mutex<BTreeMap<String, String>>,
+        pub(crate) fail_bot_query: AtomicBool,
+        pub(crate) current_pane: Mutex<Option<String>>,
         pub(crate) opened_panes: AtomicUsize,
         pub(crate) opened_windows: Mutex<Vec<(String, String)>>,
         pub(crate) owned_panes: Mutex<HashSet<String>>,
@@ -894,6 +901,7 @@ pub(crate) mod tests {
         pub(crate) killed_panes: Mutex<Vec<String>>,
         pub(crate) sent_keys: Mutex<Vec<String>>,
         pub(crate) fail_send_keys: AtomicBool,
+        pub(crate) fail_setup_panes: AtomicBool,
         pub(crate) screen: Mutex<Option<String>>,
         pub(crate) no_preview: bool,
         pub(crate) agent_names: Mutex<HashMap<String, String>>,
@@ -930,7 +938,7 @@ pub(crate) mod tests {
         }
 
         fn current_pane_id(&self) -> Option<String> {
-            None
+            self.current_pane.lock().unwrap().clone()
         }
 
         fn active_pane_id(&self) -> Option<String> {
@@ -1147,6 +1155,32 @@ pub(crate) mod tests {
             Ok(self.bot_chats.lock().unwrap().clone())
         }
 
+        fn set_window_bot_owner(&self, pane_id: &str, owner: &BotOwner) -> Result<()> {
+            self.bot_owners
+                .lock()
+                .unwrap()
+                .insert(pane_id.to_string(), owner.encode());
+            Ok(())
+        }
+
+        fn bot_owned_panes(&self) -> Result<Vec<BotPane>> {
+            if self.fail_bot_query.load(Ordering::SeqCst) {
+                anyhow::bail!("tmux did not answer");
+            }
+            let orchestrators = self.orchestrator_ids.lock().unwrap();
+            let owners = self.bot_owners.lock().unwrap();
+            Ok(owners
+                .iter()
+                .map(|(pane_id, owner)| BotPane {
+                    pane_id: pane_id.clone(),
+                    window: format!("window-{pane_id}"),
+                    dir: PathBuf::from("/repo"),
+                    orchestrator: orchestrators.contains_key(pane_id),
+                    owner: owner.clone(),
+                })
+                .collect())
+        }
+
         fn set_orchestrator_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
             let key = self
                 .orchestrator_ids
@@ -1182,6 +1216,7 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .retain(|_, chat| chat.pane_id != pane_id);
+            self.bot_owners.lock().unwrap().remove(pane_id);
             Ok(())
         }
 
@@ -1268,6 +1303,9 @@ pub(crate) mod tests {
             _config: &Config,
             _task_agent: Option<&str>,
         ) -> Result<PaneSetupResult> {
+            if self.fail_setup_panes.load(Ordering::SeqCst) {
+                anyhow::bail!("setup failed");
+            }
             Ok(PaneSetupResult {
                 focus_pane_id: initial_pane_id.to_string(),
                 zoom_pane_id: None,
@@ -1889,5 +1927,64 @@ pub(crate) mod tests {
             "changed\n"
         );
         assert_eq!(stash_list(&repo), "");
+    }
+
+    #[test]
+    fn a_failed_start_of_a_bot_closes_its_window_and_keeps_the_worktree() {
+        let Some(repo) = isolated_repo(
+            "workflow::create::tests::a_failed_start_of_a_bot_closes_its_window_and_keeps_the_worktree",
+        ) else {
+            return;
+        };
+        let create_worker = |mux: &Arc<TestMux>, branch: &str, bot: Option<BotOwner>| {
+            let ctx = WorkflowContext::new_in(&repo, Config::default(), mux.clone(), None).unwrap();
+            let mut options = quiet_options(false, false);
+            options.bot = bot;
+            let args = CreateArgs {
+                branch_name: branch,
+                handle: branch,
+                base_branch: None,
+                remote_branch: None,
+                checkout_ref: None,
+                prompt: None,
+                options,
+                mode_override: None,
+                agent: None,
+                is_explicit_name: false,
+                prompt_file_only: false,
+                fork_source: None,
+                rescue: None,
+            };
+            let worktree = ctx.worktree_base_dir().unwrap().join(branch);
+            (create(&ctx, args), worktree)
+        };
+        let owner = |work_id: &str| {
+            Some(BotOwner {
+                bot_id: "abc123".to_string(),
+                link: Link::Direct,
+                work_id: work_id.to_string(),
+            })
+        };
+        let listed = |mux: &TestMux| -> Vec<String> {
+            let owned = crate::bot_start::owned_panes(mux).unwrap();
+            owned.into_iter().map(|work| work.owner.work_id).collect()
+        };
+
+        let mux = Arc::new(TestMux::default());
+        create_worker(&mux, "first", owner("w1")).0.unwrap();
+        mux.fail_setup_panes.store(true, Ordering::SeqCst);
+        let (result, worktree) = create_worker(&mux, "second", owner("w2"));
+
+        let message = format!("{:#}", result.err().unwrap());
+        assert!(message.contains("setup failed"), "{message}");
+        assert!(
+            message.contains(&format!("The worktree was kept at {}", worktree.display())),
+            "{message}"
+        );
+        assert!(worktree.exists());
+        assert_eq!(listed(&mux), ["w1"]);
+
+        let (result, _) = create_worker(&mux, "third", None);
+        assert!(!format!("{:#}", result.err().unwrap()).contains("was kept"));
     }
 }

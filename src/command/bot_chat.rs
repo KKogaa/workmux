@@ -1,15 +1,16 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use nix::fcntl::Flock;
 use serde::{Deserialize, Serialize};
 
-use crate::bot_store::{Bot, BotStore};
+use crate::bot_start::has_tmux_server;
+use crate::bot_store::{Bot, BotStore, DEFAULT_LIMIT};
 use crate::command::chat::{self, Chat, Running, Target};
-use crate::command::orchestrator::is_command_on_path;
 use crate::config::Config;
 use crate::multiplexer::{ChatPane, Multiplexer};
 use crate::state::StateStore;
@@ -46,6 +47,10 @@ pub(super) struct Brief {
     name: String,
     job: String,
     repos: Vec<PathBuf>,
+    #[serde(default)]
+    limit: Option<NonZeroUsize>,
+    #[serde(default)]
+    ask_first: Option<bool>,
 }
 
 impl Brief {
@@ -54,12 +59,14 @@ impl Brief {
             name: bot.name.clone(),
             job: bot.job.trim_end().to_string(),
             repos: bot.repos.clone(),
+            limit: Some(bot.limit),
+            ask_first: Some(bot.ask_first),
         }
     }
 
     pub(super) fn message(&self, replaces_earlier: bool) -> Result<String> {
         let opening = if replaces_earlier {
-            "Your details changed. This replaces the name, repositories and job you were given before.\n\n"
+            "Your details changed. This replaces the name, repositories, job and limit you were given before.\n\n"
         } else {
             ""
         };
@@ -72,8 +79,10 @@ impl Brief {
             "{opening}You are the bot \"{}\". This is a chat with your owner.\n\n\
              Your repositories:\n{repos}\n\
              Your job:\n{}\n\n\
-             Wait for their messages. Don't start on the job until they ask, and ask before you act.\n",
-            self.name, self.job
+             {}\n",
+            self.name,
+            self.job,
+            self.start_rules()
         );
         if message.len() > MAX_BRIEF_KIB * 1024 {
             bail!(
@@ -83,11 +92,32 @@ impl Brief {
         Ok(message)
     }
 
+    fn start_rules(&self) -> String {
+        let limit = self.limit.unwrap_or(DEFAULT_LIMIT);
+        let approval = if self.ask_first == Some(true) {
+            " Ask first: they approve each start."
+        } else {
+            ""
+        };
+        format!(
+            "Wait for their messages. Don't start on the job until they ask. \
+             To start work, run one plain command: \
+             `workmux add <branch> --repo <path> -p \"<task>\"` for one task, or \
+             `workmux orchestrator --dir <path> -p \"<goal>\"` for several. \
+             Don't combine it with other commands. You can have {limit} running at once.{approval} \
+             Ask before you delete anything or work in another repository. \
+             You can't change your own settings: ask them to. \
+             For anything else, ask before you act."
+        )
+    }
+
     fn changed(&self, now: &Brief) -> Vec<&'static str> {
         [
             ("name", self.name != now.name),
             ("job", self.job != now.job),
             ("repositories", self.repos != now.repos),
+            ("limit", self.limit != now.limit),
+            ("ask-first setting", self.ask_first != now.ask_first),
         ]
         .into_iter()
         .filter_map(|(detail, changed)| changed.then_some(detail))
@@ -203,15 +233,10 @@ fn start_new_in(
 }
 
 fn panes(mux: &dyn Multiplexer) -> Result<HashMap<String, ChatPane>> {
-    if mux.name() != "tmux" {
+    if !has_tmux_server(mux)? {
         return Ok(HashMap::new());
     }
-    match mux.is_running() {
-        Ok(true) => mux.bot_chat_panes(),
-        Ok(false) => Ok(HashMap::new()),
-        Err(_) if !is_command_on_path("tmux") => Ok(HashMap::new()),
-        Err(error) => Err(error),
-    }
+    mux.bot_chat_panes()
 }
 
 fn lock(store: &BotStore, id: &str) -> Result<Flock<fs::File>> {

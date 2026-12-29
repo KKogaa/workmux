@@ -12,6 +12,7 @@ use anyhow::Context;
 use tracing::warn;
 
 use crate::agent_identity::classify_agent_kind;
+use crate::bot_start::{self, BotOwner};
 use crate::command::chat::is_chat_window;
 use crate::multiplexer::{AgentStatus, LivePaneSnapshot, Multiplexer, OrchestratorRef, RemoteRef};
 use agent_name::{NameScope, is_same_worktree};
@@ -260,6 +261,7 @@ struct ObservedPane {
     name: ObservedName,
     label: Option<String>,
     parent: Option<OrchestratorRef>,
+    bot: Option<BotOwner>,
     codemaxxing: bool,
     orchestrator: Option<OrchestratorStateMeta>,
 }
@@ -328,6 +330,7 @@ fn persist_agent_snapshot_in(
             name,
             label: mux.pane_label(pane_id),
             parent: mux.pane_parent(pane_id),
+            bot: bot_start::owner_of_pane(mux, pane_id),
             codemaxxing: mux.pane_codemaxxing(pane_id),
             orchestrator: mux.pane_orchestrator_meta(pane_id),
         }))
@@ -352,6 +355,7 @@ fn persist_agent_snapshot_in(
             remote.clone(),
             observed.label,
             observed.parent,
+            observed.bot,
             observed.codemaxxing,
             observed.orchestrator,
             waiting_reason.clone(),
@@ -395,6 +399,7 @@ fn persist_agent_snapshot_locked(
     remote: Option<RemoteUpdate>,
     live_label: Option<String>,
     live_parent: Option<OrchestratorRef>,
+    live_bot: Option<BotOwner>,
     live_codemaxxing: bool,
     live_orchestrator: Option<OrchestratorStateMeta>,
     waiting_reason: Option<String>,
@@ -481,6 +486,7 @@ fn persist_agent_snapshot_locked(
     let existing_agent_kind = existing.as_ref().and_then(|e| e.agent_kind.clone());
     let label = live_label.or_else(|| existing.as_ref().and_then(|e| e.label.clone()));
     let parent = live_parent.or_else(|| existing.as_ref().and_then(|e| e.parent.clone()));
+    let bot = live_bot.or_else(|| existing.as_ref().and_then(|e| e.bot.clone()));
     let codemaxxing = live_codemaxxing || existing.as_ref().is_some_and(|e| e.codemaxxing);
     let orchestrator =
         live_orchestrator.or_else(|| existing.as_ref().and_then(|e| e.orchestrator.clone()));
@@ -555,6 +561,7 @@ fn persist_agent_snapshot_locked(
         agent_kind,
         label,
         parent,
+        bot,
         codemaxxing,
         agent_session_id,
         prompt,
@@ -707,6 +714,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             false,
             None,
             None,
@@ -727,6 +735,7 @@ mod tests {
             None,
             live_label.map(str::to_string),
             None,
+            None,
             false,
             None,
             None,
@@ -746,6 +755,7 @@ mod tests {
             None,
             PromptUpdate::Keep,
             true,
+            None,
             None,
             None,
             None,
@@ -863,6 +873,38 @@ mod tests {
     }
 
     #[test]
+    fn the_bot_mark_is_saved_and_kept_when_the_window_loses_it() {
+        let (store, _dir) = temp_store();
+        let mark = BotOwner::decode("abc123:direct:w1");
+        let report_bot = |live_bot: Option<BotOwner>| {
+            persist_agent_snapshot_locked(
+                &store,
+                default_pane_key(),
+                snapshot(7),
+                Some(AgentStatus::Working),
+                None,
+                None,
+                PromptUpdate::Keep,
+                true,
+                None,
+                None,
+                None,
+                live_bot,
+                false,
+                None,
+                None,
+                None,
+            );
+            let saved = store.get_agent(&default_pane_key()).unwrap().unwrap();
+            saved.bot
+        };
+
+        assert!(mark.is_some());
+        assert_eq!(report_bot(mark.clone()), mark);
+        assert_eq!(report_bot(None), mark);
+    }
+
+    #[test]
     fn live_codemaxxing_is_stored_and_kept_when_option_disappears() {
         let (store, _dir) = temp_store();
         let report_cm = |live_cm: bool| {
@@ -875,6 +917,7 @@ mod tests {
                 None,
                 PromptUpdate::Keep,
                 true,
+                None,
                 None,
                 None,
                 None,
@@ -961,6 +1004,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             false,
             None,
             reason.map(str::to_string),
@@ -994,6 +1038,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             false,
             None,
             None,
@@ -1021,6 +1066,7 @@ mod tests {
             None,
             PromptUpdate::Keep,
             true,
+            None,
             None,
             None,
             None,
@@ -1055,6 +1101,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             false,
             None,
             None,
@@ -1072,6 +1119,7 @@ mod tests {
             None,
             PromptUpdate::Clear,
             false,
+            None,
             None,
             None,
             None,
