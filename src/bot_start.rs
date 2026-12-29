@@ -312,8 +312,8 @@ fn begin_with(
         Link::Orchestrator => None,
         Link::Direct => {
             let lock = lock_starts(&store.start_lock_file(), checks.lock_attempts)?;
-            // Read again under the lock: a pause or an edit may have come first.
-            check_direct_start(mux, &load()?, pane_id, request, checks)?;
+            let bot_under_lock = load()?;
+            check_direct_start(mux, &bot_under_lock, pane_id, request, checks)?;
             Some(lock)
         }
     };

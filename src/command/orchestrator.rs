@@ -1149,8 +1149,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn start_orchestrator_moves_focus_only_when_asked() {
+    fn shell_harness_config() -> Config {
         let mut config = Config::default();
         config.orchestrator.default.harness = Some("shell".to_string());
         config.orchestrator.harnesses.insert(
@@ -1164,6 +1163,12 @@ mod tests {
                 models: vec!["m1".to_string()],
             },
         );
+        config
+    }
+
+    #[test]
+    fn start_orchestrator_moves_focus_only_when_asked() {
+        let config = shell_harness_config();
         let (selection, _) = resolve_selection(&config.orchestrator, None, None, None).unwrap();
 
         for (focus, expected_focus_calls) in [(false, 0), (true, 1)] {
@@ -1197,19 +1202,7 @@ mod tests {
         codemaxxing: Option<bool>,
         focus: bool,
     ) -> TestMux {
-        let mut config = Config::default();
-        config.orchestrator.default.harness = Some("shell".to_string());
-        config.orchestrator.harnesses.insert(
-            "shell".to_string(),
-            OrchestratorHarnessConfig {
-                command: "sh".to_string(),
-                model_flag: "--model".to_string(),
-                effort_flag: None,
-                extra_args: Vec::new(),
-                env: BTreeMap::new(),
-                models: vec!["m1".to_string()],
-            },
-        );
+        let config = shell_harness_config();
         let (mut selection, harness_cfg) =
             resolve_selection(&config.orchestrator, None, None, None).unwrap();
         selection.codemaxxing = codemaxxing.unwrap_or(false);
@@ -1793,19 +1786,7 @@ mod tests {
 
     #[test]
     fn start_orchestrator_records_codemaxxing_marks_only_when_asked() {
-        let mut config = Config::default();
-        config.orchestrator.default.harness = Some("shell".to_string());
-        config.orchestrator.harnesses.insert(
-            "shell".to_string(),
-            OrchestratorHarnessConfig {
-                command: "sh".to_string(),
-                model_flag: "--model".to_string(),
-                effort_flag: None,
-                extra_args: Vec::new(),
-                env: BTreeMap::new(),
-                models: vec!["m1".to_string()],
-            },
-        );
+        let config = shell_harness_config();
         let (mut sel, _) = resolve_selection(&config.orchestrator, None, None, None).unwrap();
 
         let mux_off = TestMux::default();
@@ -1904,19 +1885,7 @@ mod tests {
 
     #[test]
     fn start_orchestrator_scrubs_env_only_when_codemaxxing_is_on() {
-        let mut config = Config::default();
-        config.orchestrator.default.harness = Some("shell".to_string());
-        config.orchestrator.harnesses.insert(
-            "shell".to_string(),
-            OrchestratorHarnessConfig {
-                command: "sh".to_string(),
-                model_flag: "--model".to_string(),
-                effort_flag: None,
-                extra_args: Vec::new(),
-                env: BTreeMap::new(),
-                models: vec!["m1".to_string()],
-            },
-        );
+        let config = shell_harness_config();
         let (mut selection, _) = resolve_selection(&config.orchestrator, None, None, None).unwrap();
 
         let mux = TestMux::default();
@@ -1952,8 +1921,7 @@ mod tests {
     }
 
     fn launch_for_a_bot(mux: &TestMux, prompt_file: &Path) -> Result<OrchestratorLaunchOutcome> {
-        let mut config = Config::default();
-        config.orchestrator.default.harness = Some("claude".to_string());
+        let config = shell_harness_config();
         let (selection, _) = resolve_selection(&config.orchestrator, None, None, None)?;
         let owner = BotOwner {
             bot_id: "abc123".to_string(),

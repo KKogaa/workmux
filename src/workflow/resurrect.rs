@@ -1474,6 +1474,13 @@ mod tests {
             return;
         }
         println!("{}", ISOLATED_TEST_CANARY);
+        let config_dir = crate::xdg::config_dir().unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(
+            config_dir.join("config.yaml"),
+            "orchestrator:\n  harnesses:\n    claude:\n      command: sh\n",
+        )
+        .unwrap();
         let (store, _dir) = temp_store();
         let old = TestMux::default();
         let (_root, main, worktree) = repo_with_worktree("feat");
