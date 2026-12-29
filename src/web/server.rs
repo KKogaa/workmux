@@ -855,7 +855,10 @@ mod tests {
         }
 
         fn pause_bot(&self, id: &str, paused: bool) -> Result<()> {
-            self.record(format!("bot {id} paused={paused}"));
+            let input = format!("bot {id} paused={paused}");
+            let is_repeated = self.inputs.lock().unwrap().contains(&input);
+            self.record(input);
+            anyhow::ensure!(!is_repeated, "the bot's record could not be written");
             Ok(())
         }
 
@@ -1340,6 +1343,35 @@ mod tests {
                 format!("bot {id} paused=false")
             ]
         );
+    }
+
+    #[test]
+    fn a_failed_pause_answers_with_its_reason() {
+        let server = Running::start();
+        let id = saved_bot(&server, "helper");
+        let path = format!("/api/bots/{id}/pause");
+        server.post(&path, "");
+
+        let reply = server.post(&path, "");
+
+        assert_eq!(status(&reply), "409");
+        assert!(reply.contains("the bot's record could not be written"));
+    }
+
+    #[test]
+    fn a_damaged_bot_answers_with_its_reason() {
+        let server = Running::start();
+        let id = saved_bot(&server, "helper");
+        let record = BotStore::new(server.state_dir.path())
+            .dir(&id)
+            .join("bot.json");
+        std::fs::write(record, "{").unwrap();
+
+        let reply = server.get(&format!("/api/bots/{id}/chat"));
+
+        assert_eq!(status(&reply), "409");
+        assert!(reply.contains("bot.json"));
+        assert!(server.inputs.lock().unwrap().is_empty());
     }
 
     #[test]

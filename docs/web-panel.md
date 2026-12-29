@@ -94,7 +94,7 @@ sets an `ETag` (returning `304` on matching `If-None-Match`), and returns `200` 
 no bots exist. Actions keep using `POST /api/foreman/{pause,resume,stop,start}` with `{loop_id}`.
 `GET /api/foreman` stays unchanged for already-open pages.
 
-A chat bot also carries `chat`: `is_running`, `is_paused`, `pause_reason` and `settings`.
+A chat bot also carries `chat`: `is_paused`, `pause_reason` and `settings`.
 `GET /api/bots/{id}/chat` answers like `GET /api/chat` for that bot's chat,
 `POST /api/bots/{id}/chat/start` starts it, and `POST /api/bots/{id}/pause` and `/resume` pause and
 resume the bot.

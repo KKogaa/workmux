@@ -77,7 +77,6 @@ pub struct BotView {
 
 #[derive(Serialize)]
 pub struct ChatView {
-    pub is_running: bool,
     pub is_paused: bool,
     pub pause_reason: Option<String>,
     pub settings: String,
@@ -232,7 +231,6 @@ fn chat_view(bot: &AnyBot, codemaxxing: &HashSet<PathBuf>) -> Option<ChatView> {
         return None;
     };
     Some(ChatView {
-        is_running: matches!(chat.chat, ChatStatus::Running { .. }),
         is_paused: chat.bot.paused,
         pause_reason: chat.bot.pause_reason.clone(),
         settings: settings_line(&chat.bot, codemaxxing),

@@ -320,7 +320,6 @@ const chatBotView = (name: string, fields: object = {}) => ({
   main_action: null,
   foreman: null,
   chat: {
-    is_running: true,
     is_paused: false,
     pause_reason: null,
     settings: 'up to 2 at once · harbor (codemaxxing on), lantern · starts work on its own. Change them in the terminal.',
@@ -529,7 +528,7 @@ export const scenarios: Record<string, () => Scenario> = {
         state: botState('done 10m', 'done'),
         actions: ['resume'],
         main_action: 'resume',
-        chat: { is_running: true, is_paused: true, pause_reason: null, settings: 'up to 2 at once · harbor · starts work on its own. Change them in the terminal.' },
+        chat: { is_paused: true, pause_reason: null, settings: 'up to 2 at once · harbor · starts work on its own. Change them in the terminal.' },
       }),
     ),
   'bots-states': () => scenario({
