@@ -152,14 +152,14 @@ pub fn render_bots(f: &mut Frame, app: &mut App, area: Rect) {
 
     let has_card = app.bots.dialog.is_some();
     let card_height = if has_card {
-        dialog_card_height(app, body.width)
+        dialog_card_height(app, body.width, is_wide)
             .min(body.height / 2)
             .max(5)
     } else {
         0
     };
     let alert_height = if is_opened {
-        opened_alert_height(app)
+        opened_alert_height(app, body.width).min(body.height / 2)
     } else {
         0
     };
@@ -1021,34 +1021,11 @@ fn render_tree(f: &mut Frame, app: &mut App, rows: &mut [TreeRow], area: Rect) {
     }
 }
 
-fn opened_alert_height(app: &App) -> u16 {
-    let Some(id) = &app.bots.opened else {
-        return 0;
-    };
-    let Some(bot) = app.bots.bot_by_id(id) else {
-        return 0;
-    };
-    let Some(foreman) = &bot.foreman else {
-        return 0;
-    };
-    match foreman.state {
-        ForemanState::Dead => 4,
-        ForemanState::Paused if !foreman.paused_by_user => 4,
-        _ => 0,
-    }
-}
-
-fn render_opened_alert(f: &mut Frame, app: &App, area: Rect) {
+fn opened_alert_parts(app: &App) -> Option<(Block<'static>, Vec<Line<'static>>)> {
     let palette = &app.palette;
-    let Some(id) = app.bots.opened.as_deref() else {
-        return;
-    };
-    let Some(bot) = app.bots.bot_by_id(id) else {
-        return;
-    };
-    let Some(foreman) = &bot.foreman else {
-        return;
-    };
+    let id = app.bots.opened.as_deref()?;
+    let bot = app.bots.bot_by_id(id)?;
+    let foreman = bot.foreman.as_ref()?;
     let (border, shape, line1, line2, key, hint) = match foreman.state {
         ForemanState::Dead => (
             palette.danger,
@@ -1072,7 +1049,7 @@ fn render_opened_alert(f: &mut Frame, app: &App, area: Rect) {
                 " resume it",
             )
         }
-        _ => return,
+        _ => return None,
     };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -1100,7 +1077,40 @@ fn render_opened_alert(f: &mut Frame, app: &App, area: Rect) {
             Span::styled(hint, Style::default().fg(palette.dimmed)),
         ]),
     ];
-    f.render_widget(Paragraph::new(lines).block(block), area);
+    Some((block, lines))
+}
+
+fn wrapped_lines_height(lines: &[Line<'_>], width: u16) -> u16 {
+    let inner_width = width.saturating_sub(4).max(1) as usize;
+    let content_rows: usize = lines
+        .iter()
+        .map(|line| {
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            if text.is_empty() {
+                1
+            } else {
+                textwrap::wrap(&text, inner_width).len().max(1)
+            }
+        })
+        .sum();
+    content_rows as u16 + 2
+}
+
+fn opened_alert_height(app: &App, width: u16) -> u16 {
+    opened_alert_parts(app)
+        .map(|(_, lines)| wrapped_lines_height(&lines, width))
+        .unwrap_or(0)
+}
+
+fn render_opened_alert(f: &mut Frame, app: &App, area: Rect) {
+    if let Some((block, lines)) = opened_alert_parts(app) {
+        f.render_widget(
+            Paragraph::new(lines)
+                .block(block)
+                .wrap(Wrap { trim: false }),
+            area,
+        );
+    }
 }
 
 pub fn render_bot_panel(f: &mut Frame, app: &App, area: Rect) {
@@ -1403,19 +1413,9 @@ fn push_decision_lines(
     }
 }
 
-fn dialog_card_height(app: &App, _width: u16) -> u16 {
-    let Some((_, dialog)) = &app.bots.dialog else {
-        return 0;
-    };
-    let text_lines = dialog.question.lines().count() + dialog.detail.len().min(2);
-    (text_lines as u16 + 4).clamp(5, 9)
-}
-
-fn render_needs_answer_card(f: &mut Frame, app: &App, area: Rect, is_wide: bool) {
+fn needs_answer_parts(app: &App, is_wide: bool) -> Option<(Block<'static>, Vec<Line<'static>>)> {
     let palette = &app.palette;
-    let Some((pane_id, dialog)) = &app.bots.dialog else {
-        return;
-    };
+    let (pane_id, dialog) = app.bots.dialog.as_ref()?;
     let agent = app.bots.agents.iter().find(|a| a.pane_id == *pane_id);
     let who = agent
         .and_then(|a| a.name.as_deref())
@@ -1477,12 +1477,24 @@ fn render_needs_answer_card(f: &mut Frame, app: &App, area: Rect, is_wide: bool)
             Style::default().fg(palette.dimmed),
         ),
     ]));
-    f.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false }),
-        area,
-    );
+    Some((block, lines))
+}
+
+fn dialog_card_height(app: &App, width: u16, is_wide: bool) -> u16 {
+    needs_answer_parts(app, is_wide)
+        .map(|(_, lines)| wrapped_lines_height(&lines, width))
+        .unwrap_or(0)
+}
+
+fn render_needs_answer_card(f: &mut Frame, app: &App, area: Rect, is_wide: bool) {
+    if let Some((block, lines)) = needs_answer_parts(app, is_wide) {
+        f.render_widget(
+            Paragraph::new(lines)
+                .block(block)
+                .wrap(Wrap { trim: false }),
+            area,
+        );
+    }
 }
 
 pub fn render_confirm_stop(f: &mut Frame, app: &App) {
