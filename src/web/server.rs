@@ -14,6 +14,7 @@ use super::agents::{AgentSource, KeyOutcome, WebKey};
 use super::assets;
 use super::auth::{self, SessionToken};
 use super::bots;
+use super::chat::ChatStarted;
 use super::foreman::{self, Control, ForemanView, Outcome, StartForeman, Target};
 use super::http::{self, Rejected, Reply, Request};
 use super::nesting::{self, TitleSource};
@@ -21,6 +22,7 @@ use super::pr::PrSource;
 use super::settings::WebConfig;
 use super::start::{StartError, StartRequest};
 use crate::agent_error::{self, AgentErrorKind};
+use crate::bot_store::BotStore;
 use crate::events::{EventEnvelope, SubscriptionItem, Topic, subscribe};
 
 const SSE_TOPICS: &[Topic] = &[
@@ -233,6 +235,7 @@ fn route(app: &App, request: &Request) -> Reply {
         }
         ("GET", _) if path.starts_with("/api/agents/") => agent_output(app, request, path, query),
         ("GET", "/api/bots") => bots_status(app, request),
+        ("GET", _) if path.starts_with("/api/bots/") => bot_get(app, path),
         ("GET", "/api/foreman") => foreman_status(app, request),
         ("GET", "/api/start-options") => start_options(app),
         ("GET", "/api/chat") => chat_status(app),
@@ -242,6 +245,7 @@ fn route(app: &App, request: &Request) -> Reply {
         ("POST", _) if path.starts_with("/api/foreman/") => foreman_control(app, request, path),
         ("POST", "/api/orchestrators") => start_orchestrator(app, request),
         ("POST", "/api/chat/start") => start_chat(app, request),
+        ("POST", _) if path.starts_with("/api/bots/") => bot_post(app, request, path),
         _ => failure(404, "not found"),
     }
 }
@@ -460,13 +464,79 @@ fn start_chat(app: &App, request: &Request) -> Reply {
     let Ok(start) = serde_json::from_slice::<StartChatRequest>(&request.body) else {
         return failure(400, "expected {\"new\": true or false}");
     };
-    match app.agents.start_chat(start.new) {
+    chat_started(app.agents.start_chat(start.new))
+}
+
+fn chat_started(result: anyhow::Result<ChatStarted>) -> Reply {
+    match result {
         Ok(started) => json(200, &started),
         Err(error) => {
             tracing::warn!(error = %format!("{error:#}"), "web: failed to start the chat");
             failure(409, &format!("The chat could not start: {error:#}"))
         }
     }
+}
+
+fn bot_route<'a>(app: &App, path: &'a str) -> Result<(String, &'a str), Reply> {
+    let (segment, action) = path
+        .strip_prefix("/api/bots/")
+        .and_then(|rest| rest.split_once('/'))
+        .ok_or_else(|| failure(404, "not found"))?;
+    let id = percent_decode_str(segment)
+        .decode_utf8()
+        .map_err(|_| failure(400, "bad bot id encoding"))?;
+    let listing = BotStore::new(&app.state_dir).list().map_err(unavailable)?;
+    if listing.bots.iter().any(|bot| bot.id == id) {
+        return Ok((id.into_owned(), action));
+    }
+    let damaged = listing.damaged.iter().find(|entry| {
+        entry
+            .dir
+            .file_name()
+            .is_some_and(|name| name == id.as_ref())
+    });
+    Err(match damaged {
+        Some(entry) => failure(409, &entry.error),
+        None => failure(404, "no such bot"),
+    })
+}
+
+fn bot_get(app: &App, path: &str) -> Reply {
+    let (id, action) = match bot_route(app, path) {
+        Ok(found) => found,
+        Err(reply) => return reply,
+    };
+    if action != "chat" {
+        return failure(404, "not found");
+    }
+    match app.agents.bot_chat_status(&id) {
+        Ok(status) => json(200, &status),
+        Err(error) => unavailable(error),
+    }
+}
+
+fn bot_post(app: &App, request: &Request, path: &str) -> Reply {
+    let (id, action) = match bot_route(app, path) {
+        Ok(found) => found,
+        Err(reply) => return reply,
+    };
+    let paused = match action {
+        "chat/start" => return start_bot_chat(app, request, &id),
+        "pause" => true,
+        "resume" => false,
+        _ => return failure(404, "not found"),
+    };
+    match app.agents.pause_bot(&id, paused) {
+        Ok(()) => json(200, &serde_json::json!({"ok": true})),
+        Err(error) => failure(409, &format!("{error:#}")),
+    }
+}
+
+fn start_bot_chat(app: &App, request: &Request, id: &str) -> Reply {
+    let Ok(start) = serde_json::from_slice::<StartChatRequest>(&request.body) else {
+        return failure(400, "expected {\"new\": true or false}");
+    };
+    chat_started(app.agents.start_bot_chat(id, start.new))
 }
 
 fn refused(error: anyhow::Error) -> Reply {
@@ -760,8 +830,36 @@ mod tests {
             }
             Ok(ChatStarted {
                 pane_id: "%3".to_string(),
-                not_resumed: None,
+                notice: None,
             })
+        }
+
+        fn bot_chat_status(&self, id: &str) -> Result<ChatStatus> {
+            self.record(format!("bot chat status {id}"));
+            Ok(ChatStatus {
+                supported: true,
+                harness: "Claude".to_string(),
+                chat: None,
+            })
+        }
+
+        fn start_bot_chat(&self, id: &str, new: bool) -> Result<ChatStarted> {
+            self.record(format!("bot chat start {id} new={new}"));
+            if new {
+                anyhow::bail!("claude: command not found");
+            }
+            Ok(ChatStarted {
+                pane_id: "%4".to_string(),
+                notice: Some("This bot won't hear about its work"),
+            })
+        }
+
+        fn pause_bot(&self, id: &str, paused: bool) -> Result<()> {
+            let input = format!("bot {id} paused={paused}");
+            let is_repeated = self.inputs.lock().unwrap().contains(&input);
+            self.record(input);
+            anyhow::ensure!(!is_repeated, "the bot's record could not be written");
+            Ok(())
         }
 
         fn start_options(&self) -> Result<StartOptions> {
@@ -981,6 +1079,7 @@ mod tests {
             ("/graph-draw.js", "text/javascript"),
             ("/graph-view.js", "text/javascript"),
             ("/bots-view.js", "text/javascript"),
+            ("/bot-page.js", "text/javascript"),
             ("/quota-view.js", "text/javascript"),
             ("/agent-detail.js", "text/javascript"),
             ("/chat-view.js", "text/javascript"),
@@ -1013,6 +1112,7 @@ mod tests {
             "/api/bots",
             "/api/events",
             "/api/chat",
+            "/api/bots/abc/chat",
             "/api/other",
         ] {
             let reply = server.send("GET", path, "Authorization: Bearer wrong\r\n", "");
@@ -1126,6 +1226,7 @@ mod tests {
                     loaded,
                     nodes,
                     questions: HashMap::new(),
+                    codemaxxing_repos: Default::default(),
                 })
             }
         }
@@ -1176,6 +1277,113 @@ mod tests {
 
             assert_eq!(status(&status_reply), "401", "{headers:?}");
             assert_eq!(status(&start_reply), "401", "{headers:?}");
+        }
+        assert!(server.inputs.lock().unwrap().is_empty());
+    }
+
+    fn saved_bot(server: &Running, name: &str) -> String {
+        let repo = server.state_dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        crate::test_support::init_repo(&repo);
+        BotStore::new(server.state_dir.path())
+            .create(
+                name,
+                "Watch the repository",
+                &[repo.to_str().unwrap().to_string()],
+                crate::bot_store::StartRules::default(),
+            )
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn reading_a_bot_chat_status_does_not_start_it() {
+        let server = Running::start();
+        let id = saved_bot(&server, "helper");
+
+        let reply = server.get(&format!("/api/bots/{id}/chat"));
+
+        assert_eq!(status(&reply), "200");
+        assert!(reply.contains(r#""chat":null"#));
+        assert_eq!(
+            *server.inputs.lock().unwrap(),
+            [format!("bot chat status {id}")]
+        );
+    }
+
+    #[test]
+    fn starting_a_bot_chat_answers_with_its_pane_and_notice_or_the_reason() {
+        let server = Running::start();
+        let id = saved_bot(&server, "helper");
+        let path = format!("/api/bots/{id}/chat/start");
+
+        let started = server.post(&path, r#"{"new":false}"#);
+        let failed = server.post(&path, r#"{"new":true}"#);
+
+        assert!(started.contains(r#""pane_id":"%4""#));
+        assert!(started.contains("won't hear about its work"));
+        assert_eq!(status(&failed), "409");
+        assert!(failed.contains("The chat could not start: claude: command not found"));
+        assert_eq!(status(&server.post(&path, "junk")), "400");
+    }
+
+    #[test]
+    fn pause_and_resume_reach_the_source_with_the_bot_id() {
+        let server = Running::start();
+        let id = saved_bot(&server, "helper");
+
+        let paused = server.post(&format!("/api/bots/{id}/pause"), "");
+        let resumed = server.post(&format!("/api/bots/{id}/resume"), "");
+
+        assert_eq!([status(&paused), status(&resumed)], ["200", "200"]);
+        assert_eq!(
+            *server.inputs.lock().unwrap(),
+            [
+                format!("bot {id} paused=true"),
+                format!("bot {id} paused=false")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_pause_answers_with_its_reason() {
+        let server = Running::start();
+        let id = saved_bot(&server, "helper");
+        let path = format!("/api/bots/{id}/pause");
+        server.post(&path, "");
+
+        let reply = server.post(&path, "");
+
+        assert_eq!(status(&reply), "409");
+        assert!(reply.contains("the bot's record could not be written"));
+    }
+
+    #[test]
+    fn a_damaged_bot_answers_with_its_reason() {
+        let server = Running::start();
+        let id = saved_bot(&server, "helper");
+        let record = BotStore::new(server.state_dir.path())
+            .dir(&id)
+            .join("bot.json");
+        std::fs::write(record, "{").unwrap();
+
+        let reply = server.get(&format!("/api/bots/{id}/chat"));
+
+        assert_eq!(status(&reply), "409");
+        assert!(reply.contains("bot.json"));
+        assert!(server.inputs.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unknown_bot_is_not_found_and_reaches_nothing() {
+        let server = Running::start();
+        saved_bot(&server, "helper");
+
+        for id in ["..%2F..", "0123456789ab", "id-%2Fsrc%2Fa"] {
+            let read = server.get(&format!("/api/bots/{id}/chat"));
+            let paused = server.post(&format!("/api/bots/{id}/pause"), "");
+
+            assert_eq!([status(&read), status(&paused)], ["404", "404"], "{id}");
         }
         assert!(server.inputs.lock().unwrap().is_empty());
     }
@@ -1339,6 +1547,10 @@ mod tests {
         let cases = [
             (foreign, "/api/agents/%2542/send"),
             (foreign, "/api/agents/%2542/key"),
+            (foreign, "/api/bots/abc/chat/start"),
+            (foreign, "/api/bots/abc/pause"),
+            (foreign, "/api/bots/abc/resume"),
+            (cross_site, "/api/bots/abc/pause"),
             (cross_site, "/api/agents/%2542/send"),
             (cross_site, "/api/agents/%2542/key"),
         ];

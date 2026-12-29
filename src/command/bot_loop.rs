@@ -106,6 +106,12 @@ pub fn ensure_or_warn(mux: &dyn Multiplexer, bots: &BotStore, id: &str) {
     }
 }
 
+pub fn ensure_or_notice(mux: &dyn Multiplexer, bots: &BotStore, id: &str) -> Option<&'static str> {
+    let error = ensure(mux, bots, id).err()?;
+    tracing::warn!(bot = id, "the bot's updates did not start: {error:#}");
+    Some("This bot won't hear about its work")
+}
+
 pub fn stopped_with_work(bots: &BotStore) -> Result<Vec<Bot>> {
     let mut found = bots.list()?.bots;
     found.retain(|bot| {

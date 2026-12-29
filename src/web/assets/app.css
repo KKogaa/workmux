@@ -91,7 +91,7 @@ pre {
 
 .code.raw { white-space: pre-wrap; overflow-wrap: anywhere; background: none; padding: 0; }
 button:disabled { opacity: 0.5; }
-#new-orchestrator, #new-foreman, #chat-start { width: 100%; min-height: 44px; margin-bottom: 0.75rem; }
+#new-orchestrator, #new-foreman, #chat-start, #bot-chat-start { width: 100%; min-height: 44px; margin-bottom: 0.75rem; }
 
 
 /* Header */
@@ -279,6 +279,29 @@ h1 {
 .bots-kinds dt { font-size: 0.85rem; }
 .bots-kinds dd { margin: 0; }
 #bots-error:empty { display: none; }
+
+
+/* Bot page */
+
+.bot-open-chat { width: 100%; margin-top: 0.5rem; }
+#back .badge { margin-left: 0.3rem; }
+#bot-bar { flex: none; padding: 0 calc(0.75rem + env(safe-area-inset-right)) 0 calc(0.75rem + env(safe-area-inset-left)); border-bottom: 1px solid var(--card); }
+#bot-row { display: flex; align-items: center; gap: 0.5rem; min-height: 52px; }
+#bot-fold { flex: 1; min-width: 0; overflow: hidden; padding: 0; border: 0; background: none; font-size: 0.9rem; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+#bot-fold::before { content: "▸"; margin-right: 0.5rem; color: var(--muted); }
+#bot-fold[aria-expanded="true"]::before { content: "▾"; }
+#bot-pause { flex: none; padding: 0 0.75rem; }
+#bot-result { margin: 0 0 0.5rem; overflow-wrap: anywhere; }
+#bot-more { max-height: calc(var(--vh, 100dvh) * 0.44); overflow-y: auto; padding-bottom: 0.5rem; }
+#bot-more [aria-pressed="true"] { border-color: var(--working); color: var(--working); }
+#bot-settings { margin: 0.25rem 0 0; overflow-wrap: anywhere; }
+#bot-paused { margin: 0 0 0.5rem; }
+.bot-page #stream { order: 1; }
+.bot-page #reason, .bot-page #dialog { order: 2; }
+.bot-page #actions { order: 3; }
+.bot-page #dialog { padding: 0.75rem; border: 1px solid var(--waiting); border-radius: 8px; background: var(--card); }
+.bot-page #choices { flex-direction: row; flex-wrap: wrap; }
+.bot-page #choices button { flex: 1; width: auto; text-align: center; }
 
 
 /* Quota */

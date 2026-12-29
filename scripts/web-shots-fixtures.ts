@@ -264,7 +264,7 @@ const chatStatus = (chat: object | null = chatCard()) => ({ supported: true, har
 
 type Reply = { status: number; body: object } | 'never';
 
-const started = (notResumed: string | null = null): Reply => ({ status: 200, body: { pane_id: '%20', not_resumed: notResumed } });
+const started = (notice: string | null = null): Reply => ({ status: 200, body: { pane_id: '%20', notice } });
 
 const chatMessages = [
   message(0, 'user', 'text', 'What is ready to merge?'),
@@ -319,6 +319,11 @@ const chatBotView = (name: string, fields: object = {}) => ({
   actions: [],
   main_action: null,
   foreman: null,
+  chat: {
+    is_paused: false,
+    pause_reason: null,
+    settings: 'up to 2 at once · harbor (codemaxxing on), lantern · starts work on its own. Change them in the terminal.',
+  },
   ...fields,
 });
 
@@ -397,7 +402,22 @@ const defaultBots = botsResponse([lanternBot, releaseHelperBot, tidepoolBot, mos
   orphans: ['/src/site'],
 });
 
+const chatBot = (fields: object = {}) =>
+  chatBotView('release helper', {
+    state: botState('working 2m', 'working'),
+    actions: ['pause'],
+    ...fields,
+  });
+
+const idleBot = chatBot({ state: botState('not running', 'muted'), actions: [] });
+
+const botsWith = (bot: object) => botsResponse([lanternBot, bot, tidepoolBot, mossworkBot]);
+
+const botChatScenario = (bot: object = chatBot(), fields: object = {}) =>
+  chatScenario({ bots: botsWith(bot), botChat: chatStatus(chatCard({ status: 'done' })), ...fields });
+
 const scenario = (fields: object = {}) => ({
+  botChat: chatStatus(null),
   chat: chatStatus(null),
   chatStart: started(),
   sendReply: null as Reply | null,
@@ -482,6 +502,35 @@ export const scenarios: Record<string, () => Scenario> = {
       },
     }),
   'chat-not-resumed': () => chatScenario({ chat: chatStatus(), messages: [], chatStart: started('The last chat could not be resumed, so this is a new one.') }),
+  'bot-chat-not-running': () => botChatScenario(idleBot, { botChat: chatStatus(null) }),
+  'bot-chat-starting': () => botChatScenario(idleBot, { botChat: chatStatus(null), chatStart: 'never' }),
+  'bot-chat-failed': () =>
+    botChatScenario(idleBot, {
+      botChat: chatStatus(null),
+      chatStart: { status: 409, body: { error: 'The chat could not start: claude: command not found' } },
+    }),
+  'bot-chat-running': () => botChatScenario(),
+  'bot-chat-permission': () =>
+    botChatScenario(chatBot({ state: botState('waiting 4m', 'waiting'), needs_you: true }), {
+      botChat: chatStatus(chatCard({ status: 'waiting', elapsed_secs: 240 })),
+      output: output({ status: 'waiting', waiting_reason: 'permission', dialog }),
+    }),
+  'bot-chat-unsent': () =>
+    botChatScenario(chatBot(), {
+      sendReply: {
+        status: 409,
+        body: { error: 'Not sent: there is unsent text in the terminal dashboard. Send or clear it there, then try again.' },
+      },
+    }),
+  'bot-chat-paused': () =>
+    botChatScenario(
+      chatBot({
+        state: botState('done 10m', 'done'),
+        actions: ['resume'],
+        main_action: 'resume',
+        chat: { is_paused: true, pause_reason: null, settings: 'up to 2 at once · harbor · starts work on its own. Change them in the terminal.' },
+      }),
+    ),
   'bots-states': () => scenario({
     bots: botsResponse([
       lanternBot,
@@ -530,6 +579,8 @@ type Shot = {
   pill?: string;
 };
 
+const BOT_HASH = '#bot=chat-release%20helper';
+
 export const shots: Shot[] = [
   { name: 'default-agents', scenario: 'default', hash: '#tab=agents' },
   { name: 'default-bots', scenario: 'default', hash: '#tab=bots' },
@@ -573,6 +624,14 @@ export const shots: Shot[] = [
   { name: 'chat-5-new-chat', scenario: 'chat-running', hash: '#tab=chat', view: 'detail', tap: ['#chat-new'], until: '#chat-confirm[open]' },
   { name: 'chat-6-refused', scenario: 'chat-refused', hash: '#tab=chat', view: 'detail', fill: ['#prompt', 'Merge shop #41'], tap: ['#send'], until: '#action-error:not(:empty)' },
   { name: 'chat-8-not-resumed', scenario: 'chat-not-resumed', hash: '#tab=chat', view: 'detail', tap: ['#chat-new', '#chat-confirm button[value="start"]'], until: '#chat-notice:not([hidden])' },
+  { name: 'bot-chat-not-running', scenario: 'bot-chat-not-running', hash: BOT_HASH, until: '#bot-chat-start' },
+  { name: 'bot-chat-starting', scenario: 'bot-chat-starting', hash: BOT_HASH, tap: ['#bot-chat-start'], until: '#bot-chat-start:disabled' },
+  { name: 'bot-chat-failed', scenario: 'bot-chat-failed', hash: BOT_HASH, tap: ['#bot-chat-start'], until: '#panel-bot .error' },
+  { name: 'bot-chat-running', scenario: 'bot-chat-running', hash: BOT_HASH, view: 'detail', until: '.bubble' },
+  { name: 'bot-chat-permission', scenario: 'bot-chat-permission', hash: BOT_HASH, view: 'detail', until: '#choices button' },
+  { name: 'bot-chat-unsent', scenario: 'bot-chat-unsent', hash: BOT_HASH, view: 'detail', fill: ['#prompt', 'Merge shop #41'], tap: ['#send'], until: '#action-error:not(:empty)' },
+  { name: 'bot-chat-paused', scenario: 'bot-chat-paused', hash: BOT_HASH, view: 'detail', until: '#bot-paused' },
+  { name: 'bot-chat-open-bar', scenario: 'bot-chat-running', hash: BOT_HASH, view: 'detail', tap: ['#bot-fold'], until: '#bot-settings' },
   { name: 'graph-0-loading', scenario: 'graph-loading', hash: '#tab=graph', until: '#graph-loading' },
   { name: 'graph-1-opening', scenario: 'default', hash: '#tab=graph', until: '.node' },
   { name: 'graph-2-fit', scenario: 'default', hash: '#tab=graph', until: '.node', tap: ['#graph-loading[hidden] ~ #graph-zoom #graph-fit'] },

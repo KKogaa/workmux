@@ -517,3 +517,16 @@ fn a_job_too_long_to_send_is_refused_before_anything_opens() {
     assert!(error.to_string().contains("job.md"), "{error}");
     assert!(fixture.mux.opened_windows.lock().unwrap().is_empty());
 }
+
+#[test]
+fn a_bot_chat_is_found_by_its_pane() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    let chat = fixture.ensure(&bot).unwrap();
+
+    let found = running_in_pane(&fixture.mux, &fixture.state, &chat.pane_id).unwrap();
+    let other = running_in_pane(&fixture.mux, &fixture.state, "%999").unwrap();
+
+    assert_eq!(found.unwrap().0, bot.id);
+    assert!(other.is_none());
+}
