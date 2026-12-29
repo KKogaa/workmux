@@ -239,7 +239,12 @@ fn pick_by_id(
         });
     let foreman = foremen.iter().find(|bot| bot.id == key);
     match (chat_id, foreman) {
-        (Some(id), Some(bot)) => bail!("More than one bot has id '{key}': {id}, {}", bot.id),
+        (Some(id), Some(bot)) => {
+            bail!(
+                "More than one bot has id '{key}': chat '{id}', foreman '{}'",
+                bot.id
+            )
+        }
         (Some(id), None) => Ok(Some(Pick::Chat(id.to_string()))),
         (None, Some(bot)) => Ok(Some(Pick::Foreman(bot.clone()))),
         (None, None) => Ok(None),

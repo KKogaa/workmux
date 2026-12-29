@@ -2186,9 +2186,10 @@ and cannot match an existing foreman's name; `edit --repo` replaces the whole
 repository list.
 
 Foremen stay where `workmux foreman` stores them and are never copied or started
-when listed. Unreadable foreman records and backup folders are excluded from the
-bot list (unreadable records are reported on stderr). `edit` and `remove` refuse
-foremen and point to `workmux foreman`.
+when listed. Backup folders and records that can't be opened are skipped; records
+that open but fail to parse (or whose loop lock can't be probed) are excluded and
+reported on stderr. `edit` and `remove` refuse foremen and point to
+`workmux foreman`.
 
 `remove` says what it deletes and asks before doing it. Without a terminal to ask
 in, pass `--force`. A bot whose files can't be read is reported by `list` without

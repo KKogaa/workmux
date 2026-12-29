@@ -243,19 +243,21 @@ fn list(store: &BotStore, found: Foremen, json: bool) -> Result<()> {
     Ok(())
 }
 
+fn col_width(header: &str, rows: &[[String; 6]], col: usize) -> usize {
+    rows.iter()
+        .map(|row| row[col].chars().count())
+        .chain([header.chars().count()])
+        .max()
+        .unwrap_or_default()
+}
+
 fn table(bots: &[AnyBot]) -> String {
     let headers = ["NAME", "KIND", "STATE", "ID", "REPOSITORIES", "WORKING ON"];
     let rows: Vec<[String; 6]> = bots.iter().map(row_fields).collect();
     let widths: Vec<usize> = headers
         .iter()
         .enumerate()
-        .map(|(col, header)| {
-            rows.iter()
-                .map(|row| row[col].chars().count())
-                .chain([header.chars().count()])
-                .max()
-                .unwrap_or_default()
-        })
+        .map(|(col, header)| col_width(header, &rows, col))
         .collect();
     let format_row = |fields: &[&str]| {
         format!(
@@ -611,10 +613,23 @@ mod tests {
         assert_eq!(foreman::resume(&foreman_store).unwrap(), "foreman resumed");
         let after_resume = bots::foremen(temp.path(), &empty_windows()).unwrap();
         assert_eq!(after_resume.bots[0].state, ForemanState::Running);
+
+        assert_eq!(foreman::pause(&foreman_store).unwrap(), "foreman paused");
         assert_eq!(
-            control(&store, after_resume.bots.clone(), "alpha", Control::Resume)
-                .unwrap_err()
-                .to_string(),
+            control(&store, after_resume.bots.clone(), "alpha", Control::Resume).unwrap(),
+            "foreman resumed"
+        );
+        let after_bot_resume = bots::foremen(temp.path(), &empty_windows()).unwrap();
+        assert_eq!(after_bot_resume.bots[0].state, ForemanState::Running);
+        assert_eq!(
+            control(
+                &store,
+                after_bot_resume.bots.clone(),
+                "alpha",
+                Control::Resume
+            )
+            .unwrap_err()
+            .to_string(),
             foreman::resume(&foreman_store).unwrap_err().to_string()
         );
 
