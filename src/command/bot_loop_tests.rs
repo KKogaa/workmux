@@ -1,0 +1,399 @@
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::Ordering;
+
+use anyhow::anyhow;
+
+use super::*;
+use crate::agent_error::AgentError;
+use crate::bot_news::WAKE_LIMIT;
+use crate::bot_start::{BotOwner, Link};
+use crate::bot_store::StartRules;
+use crate::multiplexer::AgentStatus;
+use crate::state::AgentState;
+use crate::state::sent::TurnFence;
+use crate::test_support::init_repo;
+use crate::workflow::create::tests::TestMux;
+
+const CHAT: &str = "%chat";
+const WORKER: &str = "%1";
+const EMPTY_BOX: &str = "reply\n────────\n❯\u{a0}\n────────\n  ? for shortcuts";
+const UNSENT_BOX: &str = "reply\n────────\n❯ Merge the\n────────";
+
+struct Fixture {
+    root: tempfile::TempDir,
+    bots: BotStore,
+    state: StateStore,
+    mux: TestMux,
+    id: String,
+    now: Cell<u64>,
+    mark: RefCell<String>,
+    sent: RefCell<Vec<String>>,
+    failure: Cell<Option<fn() -> anyhow::Error>>,
+    opened: Cell<u32>,
+    notes: RefCell<Vec<String>>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("app");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        let bots = BotStore::new(root.path());
+        let repos = [repo.to_str().unwrap().to_string()];
+        let bot = bots
+            .create("triage", "Keep it green", &repos, StartRules::default())
+            .unwrap();
+        let fixture = Self {
+            state: StateStore::with_path(root.path().to_path_buf()).unwrap(),
+            root,
+            bots,
+            mux: TestMux::default(),
+            id: bot.id,
+            now: Cell::new(1_000),
+            mark: RefCell::new("start".to_string()),
+            sent: RefCell::default(),
+            failure: Cell::new(None),
+            opened: Cell::new(0),
+            notes: RefCell::default(),
+        };
+        fixture.show(EMPTY_BOX);
+        fixture.open_chat();
+        fixture.own(WORKER, Link::Direct);
+        fixture
+    }
+
+    fn open_chat(&self) {
+        self.mux.set_pane_bot_chat(CHAT, &self.id, None).unwrap();
+    }
+
+    fn close_chat(&self) {
+        self.mux.bot_chats.lock().unwrap().clear();
+    }
+
+    fn show(&self, screen: &str) {
+        *self.mux.screen.lock().unwrap() = Some(screen.to_string());
+    }
+
+    fn own(&self, pane_id: &str, link: Link) {
+        let owner = BotOwner {
+            bot_id: self.id.clone(),
+            link,
+            work_id: pane_id.replace('%', "a"),
+            issue: None,
+        };
+        self.mux.set_window_bot_owner(pane_id, &owner).unwrap();
+    }
+
+    fn set_status(&self, pane_id: &str, status: &str, at: u64) {
+        let state: AgentState = serde_json::from_value(serde_json::json!({
+            "pane_key": {"backend": "tmux", "instance": "test", "pane_id": pane_id},
+            "workdir": "/repo", "status": status, "status_ts": at, "pane_title": null,
+            "pane_pid": 1, "command": "claude", "updated_ts": at, "boot_id": "boot"
+        }))
+        .unwrap();
+        self.state.upsert_agent(&state).unwrap();
+    }
+
+    fn with_loop<T>(&self, act: impl FnOnce(&mut BotLoop) -> T) -> T {
+        let deps = Deps {
+            now: &|| self.now.get(),
+            folder_mark: &|_| Ok(self.mark.borrow().clone()),
+            open_chat: &|_| {
+                self.opened.set(self.opened.get() + 1);
+                self.failure.get().map_or(Ok(()), |failure| Err(failure()))
+            },
+            send: &|_, _, text| {
+                self.failure
+                    .get()
+                    .map_or(Ok(()), |failure| Err(failure()))?;
+                self.sent.borrow_mut().push(text.to_string());
+                Ok(())
+            },
+            notify: &|_, title, text| self.notes.borrow_mut().push(format!("{title}: {text}")),
+        };
+        let home = self.root.path();
+        let mut bot_loop =
+            BotLoop::new(&self.mux, &self.bots, &self.state, home, &self.id, deps).unwrap();
+        act(&mut bot_loop)
+    }
+
+    fn pass_after_restart(&self) -> Next {
+        self.with_loop(|bot_loop| bot_loop.pass(&Config::default()).unwrap())
+    }
+
+    fn sent(&self) -> Vec<String> {
+        self.sent.borrow().clone()
+    }
+
+    fn wake(&self) -> Wake {
+        Wake::load(&self.bots.dir(&self.id)).unwrap()
+    }
+
+    fn set_turn(&self, sent_at: u64) {
+        let turn = TurnFence {
+            status: Some(AgentStatus::Done),
+            status_ts: Some(5),
+            sent_at,
+        };
+        let key = chat::pane_key(&self.mux, CHAT);
+        self.state.set_sent_turn(&key, &turn).unwrap();
+    }
+
+    fn log(&self) -> Vec<(Action, String)> {
+        let decisions = Store::at(self.bots.dir(&self.id)).decisions().unwrap();
+        decisions
+            .into_iter()
+            .map(|decision| (decision.action, decision.reason))
+            .collect()
+    }
+}
+
+#[test]
+fn everything_that_happened_goes_out_once_in_one_message() {
+    let fx = Fixture::new();
+    fx.own("%2", Link::Direct);
+    fx.set_status(WORKER, "done", 10);
+    fx.set_status("%2", "waiting", 11);
+
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+
+    let sent = fx.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("- window--1 (worker) finished its turn\n"));
+    assert!(sent[0].contains("- window--2 (worker) needs an answer\n"));
+    let summary = "window--1 (worker) finished its turn; window--2 (worker) needs an answer";
+    assert_eq!(fx.log(), [(Action::Woke, summary.to_string())]);
+}
+
+#[test]
+fn news_waits_while_the_chat_is_busy_or_has_unsent_text() {
+    let fx = Fixture::new();
+    fx.set_status(WORKER, "done", 10);
+    fx.set_status(CHAT, "working", 20);
+    assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
+    fx.set_status(CHAT, "done", 30);
+    fx.show(UNSENT_BOX);
+    assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
+    assert!(fx.sent().is_empty());
+    assert!(fx.wake().sending().is_none());
+
+    fx.show(EMPTY_BOX);
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert_eq!(fx.sent().len(), 1);
+}
+
+#[test]
+fn a_send_refused_before_typing_keeps_the_news() {
+    let fx = Fixture::new();
+    fx.set_status(WORKER, "done", 10);
+    fx.failure.set(Some(|| {
+        AgentError::error(AgentErrorKind::Busy, "is working")
+    }));
+
+    assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
+    assert!(fx.wake().sending().is_none());
+
+    fx.failure.set(None);
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert_eq!(fx.sent().len(), 1);
+}
+
+#[test]
+fn news_waits_until_the_chat_took_up_the_last_message() {
+    let fx = Fixture::new();
+    fx.set_status(WORKER, "done", 10);
+    fx.set_status(CHAT, "done", 5);
+    fx.set_turn(990);
+    assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
+
+    fx.now.set(990 + TurnFence::LAPSE.as_secs());
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert_eq!(fx.sent().len(), 1);
+}
+
+#[test]
+fn a_paused_bot_gets_its_news_when_it_resumes() {
+    let fx = Fixture::new();
+    fx.bots.set_paused(&fx.id, true).unwrap();
+    fx.set_status(WORKER, "done", 10);
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert!(fx.sent().is_empty());
+
+    fx.bots.set_paused(&fx.id, false).unwrap();
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert_eq!(fx.sent().len(), 1);
+}
+
+#[test]
+fn a_send_cut_short_is_repeated_only_if_it_did_not_arrive() {
+    for (turn_at, sends) in [(Some(1_000), 0), (Some(999), 1), (None, 1)] {
+        let fx = Fixture::new();
+        fx.set_status(WORKER, "done", 10);
+        fx.failure.set(Some(|| anyhow!("tmux went away")));
+        assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
+        assert!(fx.wake().sending().is_some());
+
+        fx.failure.set(None);
+        if let Some(at) = turn_at {
+            fx.set_turn(at);
+        }
+        fx.now.set(2_000);
+        assert_eq!(fx.pass_after_restart(), Next::Quiet);
+        assert_eq!(fx.sent().len(), sends, "{turn_at:?}");
+    }
+}
+
+#[test]
+fn work_that_cannot_be_read_changes_nothing() {
+    let fx = Fixture::new();
+    fx.set_status(WORKER, "working", 10);
+    fx.pass_after_restart();
+    let before = fx.wake();
+    assert!(before.has_work());
+
+    fx.mux.fail_bot_query.store(true, Ordering::SeqCst);
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert_eq!(fx.wake(), before);
+}
+
+#[test]
+fn a_closed_chat_is_opened_and_gets_the_news_once_it_is_ready() {
+    let fx = Fixture::new();
+    fx.close_chat();
+    fx.set_status(WORKER, "done", 10);
+
+    fx.with_loop(|bot_loop| {
+        let mut pass = || bot_loop.pass(&Config::default()).unwrap();
+        assert_eq!(pass(), Next::NewsWaits);
+        assert_eq!(pass(), Next::NewsWaits);
+        assert_eq!(fx.opened.get(), 1);
+        assert!(fx.sent().is_empty());
+
+        fx.open_chat();
+        assert_eq!(pass(), Next::Quiet);
+        assert_eq!(fx.sent().len(), 1);
+    });
+}
+
+#[test]
+fn a_chat_that_will_not_open_is_tried_again_later() {
+    let fx = Fixture::new();
+    fx.close_chat();
+    fx.set_status(WORKER, "done", 10);
+    fx.failure.set(Some(|| anyhow!("no such command")));
+
+    fx.with_loop(|bot_loop| {
+        let mut pass = || bot_loop.pass(&Config::default()).unwrap();
+        assert_eq!(pass(), Next::NewsWaits);
+        fx.now.set(1_000 + CHAT_RETRY_SECS - 1);
+        assert_eq!(pass(), Next::NewsWaits);
+        assert_eq!(fx.opened.get(), 1);
+        fx.now.set(1_000 + CHAT_RETRY_SECS);
+        assert_eq!(pass(), Next::NewsWaits);
+        assert_eq!(fx.opened.get(), 2);
+    });
+}
+
+#[test]
+fn a_bot_woken_again_and_again_with_no_change_pauses_itself() {
+    let fx = Fixture::new();
+    let finish_again = |round: u64| {
+        fx.set_status(WORKER, "working", round * 10);
+        fx.pass_after_restart();
+        fx.set_status(WORKER, "done", round * 10 + 5);
+        fx.pass_after_restart()
+    };
+    let limit = u64::from(WAKE_LIMIT);
+    (1..=limit).for_each(|round| assert_eq!(finish_again(round), Next::Quiet));
+    assert_eq!(fx.sent().len(), WAKE_LIMIT as usize);
+    assert!(!fx.bots.load(&fx.id).unwrap().paused);
+
+    finish_again(limit + 1);
+    let bot = fx.bots.load(&fx.id).unwrap();
+    let reason = "window--1 finished 5 times in a row and nothing changed in its folder";
+    assert!(bot.paused);
+    assert_eq!(bot.pause_reason.as_deref(), Some(reason));
+    assert_eq!(fx.sent().len(), WAKE_LIMIT as usize);
+    assert_eq!(fx.log().last(), Some(&(Action::Paused, reason.to_string())));
+    assert_eq!(
+        *fx.notes.borrow(),
+        [format!("bot triage paused itself: {reason}")]
+    );
+
+    fx.bots.set_paused(&fx.id, false).unwrap();
+    fx.pass_after_restart();
+    assert_eq!(fx.sent().len(), WAKE_LIMIT as usize + 1);
+}
+
+#[test]
+fn progress_in_the_folder_keeps_the_bot_awake() {
+    let fx = Fixture::new();
+    let rounds = u64::from(WAKE_LIMIT) + 2;
+    (1..=rounds).for_each(|round| {
+        fx.set_status(WORKER, "working", round * 10);
+        fx.pass_after_restart();
+        *fx.mark.borrow_mut() = format!("commit {round}");
+        fx.set_status(WORKER, "done", round * 10 + 5);
+        fx.pass_after_restart();
+    });
+    assert_eq!(fx.sent().len() as u64, rounds);
+    assert!(!fx.bots.load(&fx.id).unwrap().paused);
+}
+
+#[test]
+fn an_orchestrator_makes_progress_when_its_workers_do() {
+    let fx = Fixture::new();
+    fx.own("%2", Link::Orchestrator);
+    let mark = || {
+        let works = WorkByBot::read(&fx.mux, &fx.state).take(&fx.id).unwrap();
+        orchestrator_mark(&works)
+    };
+    let before = mark();
+    fx.set_status(WORKER, "done", 10);
+    assert_eq!(mark(), before);
+    fx.set_status("%2", "done", 10);
+    assert_ne!(mark(), before);
+}
+
+#[test]
+fn a_folder_changes_its_mark_with_commits_and_edits() {
+    let root = tempfile::tempdir().unwrap();
+    init_repo(root.path());
+    let clean = folder_mark(root.path()).unwrap();
+    assert_eq!(folder_mark(root.path()).unwrap(), clean);
+    std::fs::write(root.path().join("new.txt"), "text").unwrap();
+    assert_ne!(folder_mark(root.path()).unwrap(), clean);
+}
+
+#[test]
+fn the_loop_ends_when_its_bot_is_removed() {
+    let fx = Fixture::new();
+    fx.with_loop(|bot_loop| {
+        fx.bots.remove(&fx.id).unwrap();
+        assert_eq!(bot_loop.pass(&Config::default()).unwrap(), Next::Exit);
+    });
+    assert!(!fx.bots.dir(&fx.id).exists());
+}
+
+#[test]
+fn starting_updates_opens_one_window_in_the_bots_session() {
+    let fx = Fixture::new();
+    let start = || {
+        let home = fx.root.path();
+        ensure_within(&fx.mux, &fx.bots, home, &fx.id, Duration::ZERO)
+    };
+    let error = start().unwrap_err().to_string();
+    assert!(error.contains("did not start"), "{error}");
+    let window = format!("loop-{}", fx.id);
+    let opened = fx.mux.opened_windows.lock().unwrap().clone();
+    assert_eq!(opened, [(BOT_SESSION.to_string(), window)]);
+    let typed = fx.mux.sent_keys.lock().unwrap().clone();
+    assert!(typed[0].starts_with("exec "));
+    assert!(typed[0].ends_with(&format!(" bot run {}", fx.id)));
+
+    let _alive = Store::at(fx.bots.dir(&fx.id)).lock_loop().unwrap();
+    start().unwrap();
+    assert_eq!(fx.mux.opened_windows.lock().unwrap().len(), 1);
+}

@@ -426,7 +426,7 @@ fn new_loop_id() -> Result<String> {
     ))
 }
 
-fn wait_for_loop(store: &Store, alive: bool, timeout: Duration) -> Result<bool> {
+pub(super) fn wait_for_loop(store: &Store, alive: bool, timeout: Duration) -> Result<bool> {
     let interval = timeout / HANDOVER_POLLS;
     for _ in 0..HANDOVER_POLLS {
         if store.loop_alive()? == alive {
@@ -503,7 +503,7 @@ fn adopt(cycle: &Cycle<'_>, record: &mut Record) {
     }
 }
 
-struct EventWaiter {
+pub(super) struct EventWaiter {
     instance_id: Option<String>,
     sub: Option<Subscription>,
     last_seq: HashMap<Topic, u64>,
@@ -513,7 +513,7 @@ struct EventWaiter {
 }
 
 impl EventWaiter {
-    fn new(instance_id: Option<String>) -> Self {
+    pub(super) fn new(instance_id: Option<String>) -> Self {
         Self {
             instance_id,
             sub: None,
@@ -524,7 +524,7 @@ impl EventWaiter {
         }
     }
 
-    fn wait(&mut self, timeout: Duration, poll: Duration) {
+    pub(super) fn wait(&mut self, timeout: Duration, poll: Duration) {
         if timeout.is_zero() {
             return;
         }

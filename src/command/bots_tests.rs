@@ -406,6 +406,7 @@ fn any_bot_json_adds_kind_and_preserves_chat_fields() {
             through_orchestrator: false,
             issue: None,
         }]),
+        updates: Some(true),
     }))
     .unwrap();
     let mut expected = original.as_object().unwrap().clone();
@@ -422,6 +423,7 @@ fn any_bot_json_adds_kind_and_preserves_chat_fields() {
             "through_orchestrator": false, "issue": null
         }]),
     );
+    expected.insert("updates".to_string(), json!(true));
     assert_eq!(wrapped, Value::Object(expected));
 
     let foreman = ForemanBot {

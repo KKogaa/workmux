@@ -83,7 +83,7 @@ struct Seen {
     window: String,
     kind: Kind,
     issue: Option<IssueRef>,
-    server: Option<String>,
+    server: String,
     missing_since: Option<u64>,
     now: Option<Outcome>,
     told: Option<Outcome>,
@@ -91,12 +91,12 @@ struct Seen {
 }
 
 impl Seen {
-    fn new(work: &BotWork) -> Self {
+    fn new(work: &BotWork, server: &str) -> Self {
         Self {
             window: work.window.clone(),
             kind: work.kind,
             issue: work.issue.clone(),
-            server: None,
+            server: server.to_string(),
             missing_since: None,
             now: None,
             told: None,
@@ -104,9 +104,9 @@ impl Seen {
         }
     }
 
-    fn see(&mut self, work: &BotWork, server: Option<&str>) {
+    fn see(&mut self, work: &BotWork, server: &str) {
         self.window.clone_from(&work.window);
-        self.server = server.map(str::to_string);
+        self.server = server.to_string();
         self.missing_since = None;
         self.now = self.now.filter(|outcome| outcome.what != What::Closed);
         let dated = |what| {
@@ -130,10 +130,10 @@ impl Seen {
         };
     }
 
-    fn miss(&mut self, server: Option<&str>, now: u64) {
+    fn miss(&mut self, server: &str, now: u64) {
         let missing_since = *self.missing_since.get_or_insert(now);
         let waited = now.saturating_sub(missing_since) >= RESTORE_GRACE_SECS;
-        if self.server.as_deref() == server || waited {
+        if self.server == server || waited {
             self.now = Some(Outcome::undated(What::Closed));
         }
     }
@@ -149,7 +149,7 @@ impl Seen {
             .map(|issue| format!(", {issue} {}", issue.url()))
             .unwrap_or_default();
         format!(
-            "- {} ({}{issue}) {}",
+            "{} ({}{issue}) {}",
             clean_name(&self.window),
             self.kind.as_str(),
             outcome.what.news()
@@ -205,7 +205,7 @@ pub struct Sending {
 
 pub struct View<'a> {
     pub works: &'a [BotWork],
-    pub server: Option<&'a str>,
+    pub server: &'a str,
     pub now: u64,
 }
 
@@ -272,7 +272,7 @@ impl Wake {
         for work in own() {
             self.works
                 .entry(work.id.clone())
-                .or_insert_with(|| Seen::new(work))
+                .or_insert_with(|| Seen::new(work, view.server))
                 .see(work, view.server);
         }
         let open: HashSet<&str> = own().map(|work| work.id.as_str()).collect();
@@ -289,14 +289,21 @@ impl Wake {
             .collect()
     }
 
-    pub fn message(&self, facts: &Facts) -> String {
-        let lines: Vec<String> = facts
+    pub fn lines(&self, facts: &Facts) -> Vec<String> {
+        facts
             .iter()
             .filter_map(|(id, fact)| Some(self.works.get(id)?.line(fact.outcome)))
+            .collect()
+    }
+
+    pub fn message(&self, facts: &Facts) -> String {
+        let lines: String = self
+            .lines(facts)
+            .iter()
+            .map(|line| format!("- {line}\n"))
             .collect();
         format!(
-            "workmux update, sent by workmux and not by a person:\n{}\nLook at each one and go on with what you were asked to do.",
-            lines.join("\n")
+            "workmux update, sent by workmux and not by a person:\n{lines}Look at each one and go on with what you were asked to do."
         )
     }
 

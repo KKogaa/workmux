@@ -1,6 +1,6 @@
 use super::*;
 
-const SERVER: Option<&str> = Some("boot");
+const SERVER: &str = "boot";
 
 fn work(id: &str, state: Option<AgentStatus>, since: u64) -> BotWork {
     BotWork {
@@ -28,7 +28,7 @@ fn see(wake: &mut Wake, works: &[BotWork]) {
     see_at(wake, works, SERVER, 1_000);
 }
 
-fn see_at(wake: &mut Wake, works: &[BotWork], server: Option<&str>, now: u64) {
+fn see_at(wake: &mut Wake, works: &[BotWork], server: &str, now: u64) {
     wake.observe(&View { works, server, now });
 }
 
@@ -136,7 +136,7 @@ fn a_closed_window_is_told_once_and_then_forgotten() {
 
 #[test]
 fn a_new_tmux_server_gives_work_time_to_come_back() {
-    let other = Some("other-boot");
+    let other = "other-boot";
     let mut wake = Wake::default();
     see(&mut wake, &[work("1", Some(AgentStatus::Waiting), 5)]);
 

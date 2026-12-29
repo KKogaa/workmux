@@ -299,7 +299,7 @@ fn check_readable(mux: &dyn Multiplexer, agent: &AgentPane) -> Result<()> {
     Ok(())
 }
 
-fn check_free(mux: &dyn Multiplexer, agent: &AgentPane) -> Result<()> {
+pub(super) fn check_free(mux: &dyn Multiplexer, agent: &AgentPane) -> Result<()> {
     check_readable(mux, agent)?;
     match agent.status {
         Some(AgentStatus::Working) => {

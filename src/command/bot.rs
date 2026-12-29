@@ -8,6 +8,7 @@ use clap::{ArgAction, ArgGroup, Args, Subcommand};
 use crate::bot_start::refuse_bots;
 use crate::bot_store::{Bot, BotStore, Changes, StartRules};
 use crate::command::bot_chat::{self, ChatStatus};
+use crate::command::bot_loop;
 use crate::command::bots::{
     self, AnyBot, BotWork, ChatBot, ForemanBot, Foremen, Pick, Windows, Work, WorkByBot, WorkStatus,
 };
@@ -114,6 +115,8 @@ pub enum BotAction {
         /// Name or id
         bot: String,
     },
+    #[command(hide = true)]
+    Run { id: String },
 }
 
 impl BotAction {
@@ -126,7 +129,8 @@ impl BotAction {
             | Self::Start { .. }
             | Self::Pause { .. }
             | Self::Resume { .. }
-            | Self::Stop { .. } => true,
+            | Self::Stop { .. }
+            | Self::Run { .. } => true,
         }
     }
 }
@@ -209,11 +213,16 @@ pub fn run(args: BotArgs) -> Result<()> {
             println!("{}", control(&store, found.bots, &bot, Control::Pause)?)
         }
         BotAction::Resume { bot } => {
-            println!("{}", control(&store, found.bots, &bot, Control::Resume)?)
+            let foremen = found.bots.clone();
+            println!("{}", control(&store, foremen, &bot, Control::Resume)?);
+            if let Pick::Chat(id) = bots::pick(&store, found.bots, &bot)? {
+                bot_loop::ensure_or_warn(mux.as_ref(), &store, &id);
+            }
         }
         BotAction::Stop { bot } => {
             println!("{}", control(&store, found.bots, &bot, Control::Stop)?)
         }
+        BotAction::Run { id } => bot_loop::run(&id)?,
     }
     Ok(())
 }
@@ -275,6 +284,7 @@ fn open_chat(
         bot_chat::ensure(mux, &config, store, &id)?
     };
     chat::report(&opened, &with, BOT_SESSION);
+    bot_loop::ensure_or_warn(mux, store, &id);
     if opened.outcome == ChatOutcome::Found
         && let Some(notice) = old_details_notice(mux, &bot)
     {
@@ -289,14 +299,27 @@ fn old_details_notice(mux: &dyn Multiplexer, bot: &Bot) -> Option<String> {
         .then(|| format!("Its chat is {status}; the change applies when the chat next starts."))
 }
 
-fn with_chats(mux: &dyn Multiplexer, agents: &StateStore, bots: Vec<Bot>) -> Vec<AnyBot> {
+fn with_chats(
+    mux: &dyn Multiplexer,
+    agents: &StateStore,
+    store: &BotStore,
+    bots: Vec<Bot>,
+) -> Vec<AnyBot> {
     let mut statuses = bot_chat::statuses(mux, &bots);
     let mut work = WorkByBot::read(mux, agents);
     bots.into_iter()
         .map(|bot| {
             let chat = statuses.remove(&bot.id).unwrap_or(ChatStatus::Unknown);
             let work = work.take(&bot.id);
-            AnyBot::Chat(ChatBot { bot, chat, work })
+            let updates = bot_loop::runs(store, &bot.id)
+                .inspect_err(|error| tracing::warn!(bot = bot.id, "{error:#}"))
+                .ok();
+            AnyBot::Chat(ChatBot {
+                bot,
+                chat,
+                work,
+                updates,
+            })
         })
         .collect()
 }
@@ -326,12 +349,15 @@ fn control_chat_bot(store: &BotStore, id: &str, key: &str, action: Control) -> R
         Control::Pause => {
             store.set_paused(id, true)?;
             Ok(format!(
-                "Paused '{key}': it can't start new work. Its running work and its chat go on."
+                "Paused '{key}': it can't start new work. Its running work and its chat go on, and \
+                 news waits until you resume it."
             ))
         }
         Control::Resume => {
             store.set_paused(id, false)?;
-            Ok(format!("Resumed '{key}': it can start work again."))
+            Ok(format!(
+                "Resumed '{key}': it can start work again. It gets any news that waited."
+            ))
         }
         Control::Start | Control::Stop => {
             bail!("'{key}' is a chat bot; start and stop work only on foremen")
@@ -359,7 +385,7 @@ fn load_selected(
     match bots::pick(store, foremen, key)? {
         Pick::Chat(id) => {
             let bot = store.load(&id)?;
-            let mut chats = with_chats(mux, agents, vec![bot]);
+            let mut chats = with_chats(mux, agents, store, vec![bot]);
             Ok(chats.remove(0))
         }
         Pick::Foreman(bot) => Ok(AnyBot::Foreman(bot)),
@@ -388,7 +414,7 @@ fn list(
             damaged.error
         );
     });
-    let mut bots: Vec<AnyBot> = with_chats(mux, agents, listing.bots)
+    let mut bots: Vec<AnyBot> = with_chats(mux, agents, store, listing.bots)
         .into_iter()
         .chain(found.bots.into_iter().map(AnyBot::Foreman))
         .collect();
@@ -398,7 +424,7 @@ fn list(
     } else if bots.is_empty() {
         println!("No bots.");
     } else {
-        print!("{}", table(&bots));
+        print!("{}{}", table(&bots), self_pauses(&bots));
     }
     Ok(())
 }
@@ -450,9 +476,23 @@ fn table(bots: &[AnyBot]) -> String {
     out
 }
 
+fn self_pauses(bots: &[AnyBot]) -> String {
+    bots.iter()
+        .filter_map(|bot| match bot {
+            AnyBot::Chat(ChatBot { bot, .. }) => Some((&bot.name, bot.pause_reason.as_ref()?)),
+            AnyBot::Foreman(_) => None,
+        })
+        .map(|(name, reason)| {
+            format!("'{name}' paused itself: {reason}. Resume it: workmux bot resume {name}\n")
+        })
+        .collect()
+}
+
 fn row_fields(bot: &AnyBot) -> [String; 6] {
     match bot {
-        AnyBot::Chat(ChatBot { bot, chat, work }) => [
+        AnyBot::Chat(ChatBot {
+            bot, chat, work, ..
+        }) => [
             bot.name.clone(),
             "chat".to_string(),
             chat.to_string(),
@@ -529,16 +569,39 @@ fn describe_any(bot: &AnyBot) -> String {
     }
 }
 
-fn describe(ChatBot { bot, chat, work }: &ChatBot) -> String {
+fn paused(bot: &Bot) -> String {
+    match &bot.pause_reason {
+        Some(reason) => format!("yes, by itself: {reason}"),
+        None => yes_no(bot.paused).to_string(),
+    }
+}
+
+fn updates_state(updates: Option<bool>, name: &str) -> String {
+    match updates {
+        Some(true) => "on".to_string(),
+        Some(false) => format!("off, run 'workmux bot chat {name}' to start them"),
+        None => "can't tell".to_string(),
+    }
+}
+
+fn describe(
+    ChatBot {
+        bot,
+        chat,
+        work,
+        updates,
+    }: &ChatBot,
+) -> String {
     format!(
         "Name: {}\nId: {}\nChat: {chat}\nRepositories: {}\nLimit: {} running at once\n\
-         Ask first: {}\nPaused: {}\nWorking on: {}\nJob file: {}\n\n{}\n",
+         Ask first: {}\nPaused: {}\nUpdates: {}\nWorking on: {}\nJob file: {}\n\n{}\n",
         bot.name,
         bot.id,
         repo_list(&bot.repos),
         bot.limit,
         yes_no(bot.ask_first),
-        yes_no(bot.paused),
+        paused(bot),
+        updates_state(*updates, &bot.name),
         bot_work_list(work.as_deref()),
         bot.job_file.display(),
         bot.job.trim_end()
@@ -765,6 +828,7 @@ mod tests {
             bot,
             chat: ChatStatus::NotRunning,
             work: Some(Vec::new()),
+            updates: Some(true),
         };
 
         let rendered = table(&[AnyBot::Chat(chat.clone())]);
@@ -778,6 +842,27 @@ mod tests {
         assert!(text.contains("Name: triage"));
         assert!(text.contains(&repo));
         assert!(text.contains("Keep it green"));
+        assert!(text.contains("Updates: on\n"));
+    }
+
+    #[test]
+    fn show_and_list_say_why_a_bot_paused_itself_and_that_updates_are_off() {
+        let (_temp, store, bot) = store_with_bot();
+        store.pause_because(&bot.id, "it went in circles").unwrap();
+        let chat = ChatBot {
+            bot: store.load(&bot.id).unwrap(),
+            chat: ChatStatus::NotRunning,
+            work: Some(Vec::new()),
+            updates: Some(false),
+        };
+
+        let text = describe(&chat);
+        assert!(text.contains("Paused: yes, by itself: it went in circles\n"));
+        assert!(text.contains("Updates: off, run 'workmux bot chat triage' to start them\n"));
+        assert_eq!(
+            self_pauses(&[AnyBot::Chat(chat)]),
+            "'triage' paused itself: it went in circles. Resume it: workmux bot resume triage\n"
+        );
     }
 
     #[test]
@@ -820,6 +905,7 @@ mod tests {
                 bot: chat,
                 chat: ChatStatus::NotRunning,
                 work: Some(Vec::new()),
+                updates: Some(true),
             }),
         ]);
         assert!(rendered.contains("foreman"));
@@ -1014,6 +1100,7 @@ mod tests {
                 bot: paused.clone(),
                 chat: ChatStatus::NotRunning,
                 work: Some(Vec::new()),
+                updates: Some(true),
             })
             .contains("Paused: yes")
         );

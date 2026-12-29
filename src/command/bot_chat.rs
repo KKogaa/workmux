@@ -249,7 +249,7 @@ fn lock(store: &BotStore, id: &str) -> Result<Flock<fs::File>> {
     chat::lock_file(&state_dir.join(LOCK_FILE))
 }
 
-fn home_dir() -> Result<PathBuf> {
+pub(super) fn home_dir() -> Result<PathBuf> {
     home::home_dir().context("Could not determine home directory")
 }
 

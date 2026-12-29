@@ -46,6 +46,7 @@ pub struct ChatBot {
     pub bot: Bot,
     pub chat: ChatStatus,
     pub work: Option<Vec<BotWork>>,
+    pub updates: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -290,6 +290,13 @@ pub struct Grant {
 }
 
 impl Grant {
+    pub fn direct_bot(&self) -> Option<&str> {
+        self.owner
+            .as_ref()
+            .filter(|(_, link, _)| *link == Link::Direct)
+            .map(|(bot_id, ..)| bot_id.as_str())
+    }
+
     pub fn next_owner(&self) -> Result<Option<BotOwner>> {
         let Some((bot_id, link, issue)) = &self.owner else {
             return Ok(None);
