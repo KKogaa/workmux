@@ -15,6 +15,7 @@ use crate::command::bots::{
 use crate::command::chat::{self, BOT_SESSION, ChatOutcome};
 use crate::command::foreman;
 use crate::config::Config;
+use crate::dialog;
 use crate::issue_ref::IssueRef;
 use crate::multiplexer::{AgentStatus, Multiplexer, create_backend, detect_backend};
 use crate::state::StateStore;
@@ -169,7 +170,9 @@ pub fn run(args: BotArgs) -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&selected)?);
             } else {
-                print!("{}", describe_any(&selected));
+                let waiting_for_trust =
+                    !trust_waiters(mux.as_ref(), std::slice::from_ref(&selected)).is_empty();
+                print!("{}", describe_any(&selected, waiting_for_trust));
             }
         }
         BotAction::Edit {
@@ -462,7 +465,13 @@ fn list(
     } else if bots.is_empty() {
         println!("No bots.");
     } else {
-        print!("{}{}", table(&bots), self_pauses(&bots));
+        let trust = trust_waiters(mux, &bots);
+        print!(
+            "{}{}{}",
+            table(&bots, &trust),
+            self_pauses(&bots),
+            trust_notices(&trust)
+        );
     }
     Ok(())
 }
@@ -475,9 +484,16 @@ fn col_width(header: &str, rows: &[[String; 6]], col: usize) -> usize {
         .unwrap_or_default()
 }
 
-fn table(bots: &[AnyBot]) -> String {
+fn table(bots: &[AnyBot], trust: &[&str]) -> String {
     let headers = ["NAME", "KIND", "STATE", "ID", "REPOSITORIES", "WORKING ON"];
-    let rows: Vec<[String; 6]> = bots.iter().map(row_fields).collect();
+    let rows: Vec<[String; 6]> = bots
+        .iter()
+        .map(|bot| {
+            let waiting =
+                matches!(bot, AnyBot::Chat(chat) if trust.contains(&chat.bot.name.as_str()));
+            row_fields(bot, waiting)
+        })
+        .collect();
     let widths: Vec<usize> = headers
         .iter()
         .enumerate()
@@ -526,14 +542,42 @@ fn self_pauses(bots: &[AnyBot]) -> String {
         .collect()
 }
 
-fn row_fields(bot: &AnyBot) -> [String; 6] {
+fn trust_waiters<'a>(mux: &dyn Multiplexer, bots: &'a [AnyBot]) -> Vec<&'a str> {
+    bots.iter()
+        .filter_map(|bot| match bot {
+            AnyBot::Chat(ChatBot {
+                bot,
+                chat: ChatStatus::Running { pane_id, .. },
+                ..
+            }) if dialog::has_trust_prompt(mux, pane_id) => Some(bot.name.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn trust_notices(names: &[&str]) -> String {
+    names
+        .iter()
+        .map(|name| {
+            format!(
+                "'{name}' waits for you to answer the folder-trust question. Open its chat: workmux bot chat {name}\n"
+            )
+        })
+        .collect()
+}
+
+fn row_fields(bot: &AnyBot, waiting_for_trust: bool) -> [String; 6] {
     match bot {
         AnyBot::Chat(ChatBot {
             bot, chat, work, ..
         }) => [
             bot.name.clone(),
             "chat".to_string(),
-            chat.to_string(),
+            if waiting_for_trust {
+                "waiting for trust question".to_string()
+            } else {
+                chat.to_string()
+            },
             bot.id.clone(),
             repo_list(&bot.repos),
             bot_work_list(work.as_deref()),
@@ -600,9 +644,9 @@ fn bot_work_list(work: Option<&[BotWork]>) -> String {
         .join(", ")
 }
 
-fn describe_any(bot: &AnyBot) -> String {
+fn describe_any(bot: &AnyBot, waiting_for_trust: bool) -> String {
     match bot {
-        AnyBot::Chat(bot) => describe(bot),
+        AnyBot::Chat(bot) => describe(bot, waiting_for_trust),
         AnyBot::Foreman(bot) => describe_foreman(bot),
     }
 }
@@ -629,9 +673,18 @@ fn describe(
         work,
         updates,
     }: &ChatBot,
+    waiting_for_trust: bool,
 ) -> String {
+    let chat_line = if waiting_for_trust {
+        format!(
+            "waiting for you to answer the folder-trust question; open its chat: workmux bot chat {}",
+            bot.name
+        )
+    } else {
+        chat.to_string()
+    };
     format!(
-        "Name: {}\nId: {}\nChat: {chat}\nRepositories: {}\nLimit: {} running at once\n\
+        "Name: {}\nId: {}\nChat: {chat_line}\nRepositories: {}\nLimit: {} running at once\n\
          Ask first: {}\nPaused: {}\nUpdates: {}\nWorking on: {}\nJob file: {}\n\n{}\n",
         bot.name,
         bot.id,
@@ -869,14 +922,14 @@ pub(crate) mod tests {
             updates: Some(true),
         };
 
-        let rendered = table(&[AnyBot::Chat(chat.clone())]);
+        let rendered = table(&[AnyBot::Chat(chat.clone())], &[]);
         assert!(rendered.contains("NAME"));
         assert!(rendered.contains("KIND"));
         assert!(rendered.contains("STATE"));
         assert!(rendered.contains("WORKING ON"));
         assert!(rendered.contains("chat"));
         assert!(rendered.contains(&repo));
-        let text = describe(&chat);
+        let text = describe(&chat, false);
         assert!(text.contains("Name: triage"));
         assert!(text.contains(&repo));
         assert!(text.contains("Keep it green"));
@@ -894,13 +947,43 @@ pub(crate) mod tests {
             updates: Some(false),
         };
 
-        let text = describe(&chat);
+        let text = describe(&chat, false);
         assert!(text.contains("Paused: yes, by itself: it went in circles\n"));
         assert!(text.contains("Updates: off, run 'workmux bot chat triage' to start them\n"));
         assert_eq!(
             self_pauses(&[AnyBot::Chat(chat)]),
             "'triage' paused itself: it went in circles. Resume it: workmux bot resume triage\n"
         );
+    }
+
+    #[test]
+    fn show_and_list_say_when_a_bot_waits_for_the_trust_question() {
+        let (_temp, _store, bot) = store_with_bot();
+        let chat = ChatBot {
+            bot,
+            chat: ChatStatus::Running {
+                pane_id: "%chat".into(),
+                old: Vec::new(),
+            },
+            work: Some(Vec::new()),
+            updates: Some(true),
+        };
+        let trust = "──────\nDo you trust this folder?\n> Yes, I trust this folder\n  No, exit\n\nesc to cancel\n";
+        let mux = crate::workflow::create::tests::TestMux::default();
+        *mux.screen.lock().unwrap() = Some(trust.to_string());
+
+        let bots = [AnyBot::Chat(chat.clone())];
+        let waiting = trust_waiters(&mux, &bots);
+        assert_eq!(waiting, ["triage"]);
+        let rendered = table(&bots, &waiting);
+        assert!(rendered.contains("waiting for trust question"));
+        assert!(trust_notices(&waiting).contains("workmux bot chat triage"));
+        let text = describe(&chat, true);
+        assert!(text.contains("folder-trust question"));
+        assert!(text.contains("workmux bot chat triage"));
+
+        *mux.screen.lock().unwrap() = Some("reply\n────────\n❯\u{a0}\n────────\n".to_string());
+        assert!(trust_waiters(&mux, &bots).is_empty());
     }
 
     #[test]
@@ -937,15 +1020,18 @@ pub(crate) mod tests {
             parked: vec!["o/r#9".into()],
             last_decision: None,
         };
-        let rendered = table(&[
-            AnyBot::Foreman(foreman.clone()),
-            AnyBot::Chat(ChatBot {
-                bot: chat,
-                chat: ChatStatus::NotRunning,
-                work: Some(Vec::new()),
-                updates: Some(true),
-            }),
-        ]);
+        let rendered = table(
+            &[
+                AnyBot::Foreman(foreman.clone()),
+                AnyBot::Chat(ChatBot {
+                    bot: chat,
+                    chat: ChatStatus::NotRunning,
+                    work: Some(Vec::new()),
+                    updates: Some(true),
+                }),
+            ],
+            &[],
+        );
         assert!(rendered.contains("foreman"));
         assert!(rendered.contains("running"));
         assert!(rendered.contains("o/r#1, o/r#2 (gone), o/r#3 (can't tell)"));
@@ -988,7 +1074,8 @@ pub(crate) mod tests {
 
         let shown = |mux: &TestMux| {
             let selected = load_selected(mux, &agents, &store, Vec::new(), "triage").unwrap();
-            describe_any(&selected)
+            let waiting = !trust_waiters(mux, std::slice::from_ref(&selected)).is_empty();
+            describe_any(&selected, waiting)
         };
         assert!(shown(&mux).contains(
             "Working on: window-%2 (worker, working, acme/app#12), window-%3 (orchestrator, state unknown, no issue), \
@@ -1134,12 +1221,15 @@ pub(crate) mod tests {
         control(&store, Vec::new(), "triage", Control::Pause).unwrap();
         let paused = store.load(&bot.id).unwrap();
         assert!(
-            describe(&ChatBot {
-                bot: paused.clone(),
-                chat: ChatStatus::NotRunning,
-                work: Some(Vec::new()),
-                updates: Some(true),
-            })
+            describe(
+                &ChatBot {
+                    bot: paused.clone(),
+                    chat: ChatStatus::NotRunning,
+                    work: Some(Vec::new()),
+                    updates: Some(true),
+                },
+                false,
+            )
             .contains("Paused: yes")
         );
         assert_eq!(

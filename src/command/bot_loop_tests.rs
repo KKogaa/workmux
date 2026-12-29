@@ -18,6 +18,8 @@ const CHAT: &str = "%chat";
 const WORKER: &str = "%1";
 const EMPTY_BOX: &str = "reply\n────────\n❯\u{a0}\n────────\n  ? for shortcuts";
 const UNSENT_BOX: &str = "reply\n────────\n❯ Merge the\n────────";
+const TRUST_PROMPT: &str =
+    "──────\nDo you trust this folder?\n> Yes, I trust this folder\n  No, exit\n\nesc to cancel\n";
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -480,6 +482,30 @@ fn starting_updates_opens_one_window_in_the_bots_session() {
     let _alive = Store::at(fx.bots.dir(&fx.id)).lock_loop().unwrap();
     start().unwrap();
     assert_eq!(fx.mux.opened_windows.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_trust_question_notifies_once_keeps_the_update_and_never_types() {
+    let fx = Fixture::new();
+    fx.set_status(WORKER, "done", 10);
+    fx.show(TRUST_PROMPT);
+
+    fx.with_loop(|bot_loop| {
+        let mut pass = || bot_loop.pass(&Config::default()).unwrap();
+        assert_eq!(pass(), Next::NewsWaits);
+        assert_eq!(pass(), Next::NewsWaits);
+        assert!(fx.sent().is_empty());
+        assert!(fx.mux.sent_keys.lock().unwrap().is_empty());
+        assert_eq!(fx.wake().news().len(), 1);
+        assert_eq!(fx.notes.borrow().len(), 1);
+        assert!(fx.notes.borrow()[0].contains("folder-trust question"));
+        assert!(fx.notes.borrow()[0].contains("workmux bot chat triage"));
+
+        fx.show(EMPTY_BOX);
+        assert_eq!(pass(), Next::Quiet);
+        assert_eq!(fx.sent().len(), 1);
+        assert_eq!(fx.notes.borrow().len(), 1);
+    });
 }
 
 #[test]

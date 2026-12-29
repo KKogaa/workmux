@@ -15,6 +15,7 @@ use crate::command::foreman::{EventWaiter, wait_for_loop};
 use crate::command::foreman_store::{self, Action, Decision, State, Store};
 use crate::command::{bot_chat, daemon, send};
 use crate::config::Config;
+use crate::dialog;
 use crate::multiplexer::{AgentPane, Multiplexer, create_backend, detect_backend};
 use crate::notifications::foreman::notify_watchdog;
 use crate::remote::cache;
@@ -59,6 +60,7 @@ struct BotLoop<'a> {
     saved: Wake,
     open_chat_at: u64,
     said: Option<String>,
+    trust_notified: bool,
 }
 
 pub fn run(id: &str) -> Result<()> {
@@ -203,6 +205,7 @@ impl<'a> BotLoop<'a> {
             wake,
             open_chat_at: 0,
             said: None,
+            trust_notified: false,
         })
     }
 
@@ -304,6 +307,11 @@ impl<'a> BotLoop<'a> {
     }
 
     fn is_free(&mut self, config: &Config, chat: &Running) -> Result<bool> {
+        if dialog::has_trust_prompt(self.mux, &chat.pane_id) {
+            self.notify_trust_once(config);
+            return Ok(false);
+        }
+        self.trust_notified = false;
         let agent = self.agent(config, chat);
         let turn = self
             .state
@@ -393,6 +401,22 @@ impl<'a> BotLoop<'a> {
                 Ok(Next::NewsWaits)
             }
         }
+    }
+
+    fn notify_trust_once(&mut self, config: &Config) {
+        if self.trust_notified {
+            return;
+        }
+        self.trust_notified = true;
+        let name = self
+            .bots
+            .load(self.id)
+            .map_or_else(|_| self.id.to_string(), |bot| bot.name);
+        let title = format!("bot {name} waits for folder trust");
+        let reason =
+            format!("Answer the folder-trust question in its chat: workmux bot chat {name}");
+        (self.deps.notify)(config, &title, &reason);
+        self.say_once(reason);
     }
 
     fn say_once(&mut self, message: String) {
