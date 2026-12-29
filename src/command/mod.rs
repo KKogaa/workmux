@@ -5,6 +5,7 @@ pub mod board;
 pub mod bot;
 pub mod bot_chat;
 pub mod bot_loop;
+pub mod bot_trigger;
 pub mod bots;
 pub mod capture;
 pub mod changelog;

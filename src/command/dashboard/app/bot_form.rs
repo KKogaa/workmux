@@ -591,6 +591,7 @@ fn run_in(
                 repos: Some(repos.clone()),
                 limit: at_once.parse().ok(),
                 ask_first: Some(*ask_first),
+                trigger_wakes_per_day: None,
             };
             check(&store, &foremen, None, &changes, Some(at_once))?;
             let rules = StartRules {
@@ -618,6 +619,7 @@ fn run_in(
                 repos: repos.clone(),
                 limit: at_once.as_deref().and_then(|text| text.parse().ok()),
                 ask_first: *ask_first,
+                trigger_wakes_per_day: None,
             };
             check(&store, &foremen, Some(id), &changes, at_once.as_deref())?;
             let bot = bot::edit(&store, foremen, id, changes)?;

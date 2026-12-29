@@ -1,14 +1,14 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 
-use crate::bot_trigger::Trigger;
+use crate::bot_trigger::{Start, Trigger};
 use crate::cmd::Cmd;
 use crate::git;
 use crate::util::{expand_tilde, write_atomic_durable};
@@ -22,7 +22,7 @@ const START_LOCK_FILE: &str = "bot-start.lock";
 const ID_BYTES: usize = 6;
 // lint-allow(hardcoded-limit): the default when a bot has no limit of its own; `workmux bot edit --limit` changes it
 pub const DEFAULT_LIMIT: NonZeroUsize = NonZeroUsize::new(2).unwrap();
-// lint-allow(hardcoded-limit): the default when a bot's record sets no cap of its own
+// lint-allow(hardcoded-limit): the default when a bot has no cap of its own; `workmux bot edit --trigger-wakes-per-day` changes it
 pub const DEFAULT_TRIGGER_WAKES_PER_DAY: u32 = 5;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -84,6 +84,7 @@ pub struct Changes {
     pub repos: Option<Vec<String>>,
     pub limit: Option<NonZeroUsize>,
     pub ask_first: Option<bool>,
+    pub trigger_wakes_per_day: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -289,6 +290,10 @@ impl BotStore {
         }
         record.limit = changes.limit.or(record.limit);
         record.ask_first = changes.ask_first.unwrap_or(record.ask_first);
+        record.trigger_wakes_per_day = changes
+            .trigger_wakes_per_day
+            .map(NonZeroU32::get)
+            .or(record.trigger_wakes_per_day);
         let dir = self.dir(id);
         if let Some(job) = changes.job {
             write_atomic_durable(&dir.join(JOB_FILE), job.as_bytes())?;
@@ -313,11 +318,66 @@ impl BotStore {
         write_record(&self.dir(id), &record)
     }
 
+    pub fn add_trigger(&self, id: &str, trigger: Trigger) -> Result<()> {
+        self.change_triggers(id, |triggers| {
+            triggers.push(trigger);
+            Ok(())
+        })
+    }
+
+    pub fn pause_trigger(&self, id: &str, trigger_id: &str) -> Result<()> {
+        self.change_triggers(id, |triggers| {
+            let trigger = trigger_with_id(triggers, trigger_id)?;
+            if trigger.paused {
+                bail!("Trigger '{trigger_id}' is already paused");
+            }
+            trigger.paused = true;
+            Ok(())
+        })
+    }
+
+    pub fn resume_trigger(&self, id: &str, trigger_id: &str, start: Start) -> Result<()> {
+        self.change_triggers(id, |triggers| {
+            let trigger = trigger_with_id(triggers, trigger_id)?;
+            if !trigger.paused {
+                bail!("Trigger '{trigger_id}' is not paused");
+            }
+            trigger.resume(start);
+            Ok(())
+        })
+    }
+
+    pub fn remove_trigger(&self, id: &str, trigger_id: &str) -> Result<()> {
+        self.change_triggers(id, |triggers| {
+            trigger_with_id(triggers, trigger_id)?;
+            triggers.retain(|trigger| trigger.id != trigger_id);
+            Ok(())
+        })
+    }
+
+    fn change_triggers(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Vec<Trigger>) -> Result<()>,
+    ) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut record = self.record(id)?;
+        change(&mut record.triggers)?;
+        write_record(&self.dir(id), &record)
+    }
+
     pub fn remove(&self, id: &str) -> Result<()> {
         let _lock = self.lock()?;
         let dir = self.dir(id);
         fs::remove_dir_all(&dir).with_context(|| format!("Failed to delete {}", dir.display()))
     }
+}
+
+fn trigger_with_id<'t>(triggers: &'t mut [Trigger], id: &str) -> Result<&'t mut Trigger> {
+    triggers
+        .iter_mut()
+        .find(|trigger| trigger.id == id)
+        .with_context(|| format!("The bot has no trigger with the id '{id}'"))
 }
 
 fn write_record(dir: &Path, record: &Record) -> Result<()> {

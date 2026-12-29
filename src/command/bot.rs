@@ -1,20 +1,23 @@
 use std::io::IsTerminal;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use clap::{ArgAction, ArgGroup, Args, Subcommand};
+use serde::Serialize;
 
 use crate::bot_start::refuse_bots;
 use crate::bot_store::{Bot, BotStore, Changes, StartRules, check_job, unique_main_worktree_roots};
 use crate::command::bot_chat::{self, ChatStatus};
 use crate::command::bot_loop;
+use crate::command::bot_trigger::{self, TriggerAction, TriggerView};
 use crate::command::bots::{
     self, AnyBot, BotWork, ChatBot, ForemanBot, Foremen, Pick, Windows, Work, WorkByBot, WorkStatus,
 };
 use crate::command::chat::{self, BOT_SESSION, ChatOutcome};
 use crate::command::foreman;
 use crate::config::Config;
+use crate::costs::ledger::now_unix_secs;
 use crate::dialog;
 use crate::issue_ref::IssueRef;
 use crate::multiplexer::{AgentStatus, Multiplexer, create_backend, detect_backend};
@@ -79,6 +82,9 @@ pub enum BotAction {
         /// Ask you before each start
         #[arg(long, value_name = "true or false", group = "change")]
         ask_first: Option<bool>,
+        /// How many times a day its triggers can wake it, together [default: 5]
+        #[arg(long, value_name = "N", group = "change")]
+        trigger_wakes_per_day: Option<NonZeroU32>,
     },
     /// Delete a bot, after asking
     Remove {
@@ -116,6 +122,9 @@ pub enum BotAction {
         /// Name or id
         bot: String,
     },
+    /// Wake a chat bot on its own when something happens
+    #[command(subcommand)]
+    Trigger(TriggerAction),
     #[command(hide = true)]
     Run { id: String },
 }
@@ -123,6 +132,7 @@ pub enum BotAction {
 impl BotAction {
     fn changes_a_bot(&self) -> bool {
         match self {
+            Self::Trigger(action) => action.changes_a_bot(),
             Self::List { .. } | Self::Show { .. } | Self::Chat { .. } => false,
             Self::Create { .. }
             | Self::Edit { .. }
@@ -168,6 +178,7 @@ pub fn run(args: BotArgs) -> Result<()> {
         BotAction::Show { bot, json } => {
             let selected = load_selected(mux.as_ref(), &agents, &store, found.bots, &bot)?;
             if json {
+                let selected = WithTriggers::of(&selected);
                 println!("{}", serde_json::to_string_pretty(&selected)?);
             } else {
                 let waiting_for_trust =
@@ -182,6 +193,7 @@ pub fn run(args: BotArgs) -> Result<()> {
             repos,
             limit,
             ask_first,
+            trigger_wakes_per_day,
         } => {
             let changes = Changes {
                 name,
@@ -189,6 +201,7 @@ pub fn run(args: BotArgs) -> Result<()> {
                 repos: Some(repos).filter(|repos| !repos.is_empty()),
                 limit,
                 ask_first,
+                trigger_wakes_per_day,
             };
             let bot = edit(&store, found.bots, &bot, changes)?;
             println!("Updated bot '{}' ({})", bot.name, bot.id);
@@ -224,6 +237,9 @@ pub fn run(args: BotArgs) -> Result<()> {
         }
         BotAction::Stop { bot } => {
             println!("{}", control(&store, found.bots, &bot, Control::Stop)?)
+        }
+        BotAction::Trigger(action) => {
+            bot_trigger::run(mux.as_ref(), &store, found.bots, action)?;
         }
         BotAction::Run { id } => bot_loop::run(&id)?,
     }
@@ -461,6 +477,7 @@ fn list(
         .collect();
     bots.sort_by(|a, b| a.name().cmp(b.name()).then_with(|| a.id().cmp(b.id())));
     if json {
+        let bots: Vec<WithTriggers> = bots.iter().map(WithTriggers::of).collect();
         println!("{}", serde_json::to_string_pretty(&bots)?);
     } else if bots.is_empty() {
         println!("No bots.");
@@ -474,6 +491,26 @@ fn list(
         );
     }
     Ok(())
+}
+
+#[derive(Serialize)]
+struct WithTriggers<'a> {
+    #[serde(flatten)]
+    bot: &'a AnyBot,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    triggers: Vec<TriggerView>,
+}
+
+impl<'a> WithTriggers<'a> {
+    fn of(bot: &'a AnyBot) -> Self {
+        let triggers = match bot {
+            AnyBot::Chat(chat) => {
+                bot_trigger::views_or_warn(&chat.bot, chat.updates, now_unix_secs())
+            }
+            AnyBot::Foreman(_) => Vec::new(),
+        };
+        Self { bot, triggers }
+    }
 }
 
 fn col_width(header: &str, rows: &[[String; 6]], col: usize) -> usize {
@@ -593,7 +630,7 @@ fn row_fields(bot: &AnyBot, waiting_for_trust: bool) -> [String; 6] {
     }
 }
 
-fn repo_list(repos: &[PathBuf]) -> String {
+pub(crate) fn repo_list(repos: &[PathBuf]) -> String {
     let repos: Vec<String> = repos
         .iter()
         .map(|repo| repo.display().to_string())
@@ -685,7 +722,7 @@ fn describe(
     };
     format!(
         "Name: {}\nId: {}\nChat: {chat_line}\nRepositories: {}\nLimit: {} running at once\n\
-         Ask first: {}\nPaused: {}\nUpdates: {}\nWorking on: {}\nJob file: {}\n\n{}\n",
+         Ask first: {}\nPaused: {}\nUpdates: {}\nWorking on: {}\nJob file: {}\n\n{}\n{}",
         bot.name,
         bot.id,
         repo_list(&bot.repos),
@@ -695,7 +732,8 @@ fn describe(
         updates_state(*updates, &bot.name),
         bot_work_list(work.as_deref()),
         bot.job_file.display(),
-        bot.job.trim_end()
+        bot.job.trim_end(),
+        bot_trigger::section(bot, *updates)
     )
 }
 
@@ -1245,6 +1283,37 @@ pub(crate) mod tests {
         assert_eq!(store.load(&bot.id).unwrap(), bot);
     }
 
+    #[test]
+    fn only_a_bot_with_triggers_shows_them() {
+        let (_temp, store, bot) = store_with_bot();
+        let shown = || {
+            let bot = AnyBot::Chat(ChatBot {
+                bot: store.load(&bot.id).unwrap(),
+                chat: ChatStatus::NotRunning,
+                work: Some(Vec::new()),
+                updates: Some(true),
+            });
+            let json = serde_json::to_string(&WithTriggers::of(&bot)).unwrap();
+            (describe_any(&bot, false), json, serde_json::to_string(&bot))
+        };
+
+        let (text, json, plain) = shown();
+        assert!(text.ends_with("\n\nKeep it green\n"), "{text}");
+        assert_eq!(json, plain.unwrap());
+
+        store
+            .add_trigger(&bot.id, crate::bot_trigger::tests::trigger("t1", 3))
+            .unwrap();
+        let (text, json, _) = shown();
+        assert!(
+            text.contains("Keep it green\n\nTriggers:\n- t1: run-ended in all projects, 0 of 3\n"),
+            "{text}"
+        );
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(json["triggers"][0]["id"], "t1");
+        assert_eq!(json["kind"], "chat");
+    }
+
     #[derive(clap::Parser)]
     struct Cli {
         #[command(subcommand)]
@@ -1271,6 +1340,11 @@ pub(crate) mod tests {
             &["pause", "triage"],
             &["resume", "triage"],
             &["stop", "alpha"],
+            &["edit", "triage", "--trigger-wakes-per-day", "9"],
+            &["trigger", "add", "triage", "--on", "run-ended", "--do", "x"],
+            &["trigger", "pause", "triage", "t1"],
+            &["trigger", "resume", "triage", "t1"],
+            &["trigger", "remove", "triage", "t1"],
         ]
         .into_iter()
         .for_each(|args| {
@@ -1280,9 +1354,14 @@ pub(crate) mod tests {
                 "{args:?}"
             );
         });
-        [&["list"][..], &["show", "triage"], &["chat", "triage"]]
-            .into_iter()
-            .for_each(|args| check(args).unwrap());
+        [
+            &["list"][..],
+            &["show", "triage"],
+            &["chat", "triage"],
+            &["trigger", "list"],
+        ]
+        .into_iter()
+        .for_each(|args| check(args).unwrap());
     }
 
     #[test]
@@ -1310,6 +1389,7 @@ pub(crate) mod tests {
             })
         ));
         assert!(parse(&["edit", "triage", "--limit", "0"]).is_err());
+        assert!(parse(&["edit", "triage", "--trigger-wakes-per-day", "0"]).is_err());
     }
 
     #[test]

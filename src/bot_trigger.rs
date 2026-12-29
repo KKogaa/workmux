@@ -2,11 +2,12 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::bot_store::Bot;
-use crate::costs::ledger::RunRecord;
+use crate::costs::ledger::{RunLedger, RunRecord};
 
 // lint-allow(hardcoded-limit): how late a source may write a record that still counts
 const LATE_RECORD_SECS: u64 = 24 * 60 * 60;
@@ -31,6 +32,39 @@ pub struct Trigger {
 }
 
 impl Trigger {
+    pub fn new(
+        id: String,
+        on: On,
+        projects: Projects,
+        min_gap_secs: u64,
+        instruction: String,
+        start: Start,
+    ) -> Self {
+        Self {
+            id,
+            on: SavedEvent::Known(on),
+            projects,
+            min_gap_secs,
+            instruction,
+            paused: false,
+            round: 0,
+            since: start.since,
+            skip: start.skip,
+            unknown_fields: Map::new(),
+        }
+    }
+
+    pub fn resume(&mut self, start: Start) {
+        self.paused = false;
+        self.round += 1;
+        self.since = start.since;
+        self.skip = start.skip;
+    }
+
+    pub fn gap_end(&self, last_wake: Option<u64>) -> Option<u64> {
+        last_wake.map(|at| at.saturating_add(self.min_gap_secs))
+    }
+
     pub fn threshold(&self) -> Option<u64> {
         match self.on {
             SavedEvent::Known(On::RunEnded { every }) => Some(u64::from(every.get())),
@@ -53,11 +87,40 @@ impl Trigger {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    pub since: u64,
+    pub skip: Vec<String>,
+}
+
+impl Start {
+    pub fn now(ledger: &RunLedger, now: u64) -> Result<Self> {
+        ledger.reconcile(now)?;
+        let ended = ledger.load()?.into_iter();
+        Ok(Self {
+            since: now,
+            skip: ended
+                .filter(|run| run.ended_at.is_some_and(|at| at >= now))
+                .map(|run| run.id)
+                .collect(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SavedEvent {
     Known(On),
     Unknown(Value),
+}
+
+impl SavedEvent {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Known(On::RunEnded { .. }) => "run-ended",
+            Self::Unknown(value) => value["event"].as_str().unwrap_or("unknown"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +212,17 @@ pub fn ended_runs(
         events,
         next: from.past(ended().map(|(run, at)| (run.id.as_str(), at)), now),
     }
+}
+
+pub fn check_instruction(text: &str) -> Result<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        bail!("The instruction is empty");
+    }
+    if text.chars().any(|c| c.is_control() && c != '\n') {
+        bail!("The instruction has a control character other than a line break");
+    }
+    Ok(text.to_string())
 }
 
 fn is_unasked_work_of(bot: &Bot, run: &RunRecord) -> bool {
