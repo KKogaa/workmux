@@ -2255,7 +2255,8 @@ without a prompt, unless the bot asks first:
 
 It has to be that one command alone. Any other option, a second command, a pipe, a
 redirect, a variable or a command substitution brings the prompt back, and so does a
-match in the [deny list](#deny-list).
+`#` in a path, name or label, or a match in the [deny list](#deny-list). The text of a
+`--prompt-file` goes to the new agent; `--dry-run` doesn't print it.
 
 The same hook makes the chat ask before it deletes something, such as `rm`,
 `git branch -D`, `workmux remove` or `tmux kill-window`.

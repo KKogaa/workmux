@@ -992,7 +992,7 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         println!("codemaxxing: {codemaxxing_summary}");
         println!("command: {command}");
         if let Some(prompt) = &prompt {
-            println!("prompt: {}", prompt.read_content()?);
+            println!("prompt: {}", prompt_summary(prompt));
         }
         return Ok(());
     }
@@ -1034,6 +1034,13 @@ pub fn run(opts: OrchestratorRunOptions) -> Result<()> {
         println!("Codemaxxing: {codemaxxing_summary}");
     }
     Ok(())
+}
+
+fn prompt_summary(prompt: &Prompt) -> String {
+    match prompt {
+        Prompt::Inline(text) => text.clone(),
+        Prompt::FromFile(path) => format!("from {}", path.display()),
+    }
 }
 
 fn resolved_prompt(prompt: Prompt) -> Result<Prompt> {
@@ -1963,6 +1970,18 @@ mod tests {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(launch_for_a_bot(&failing, prompt_file).is_err());
         assert!(bot_start::owned_panes(&failing).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_dry_run_names_the_prompt_file_and_does_not_print_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("history");
+        std::fs::write(&path, "private text").unwrap();
+
+        let summary = prompt_summary(&Prompt::FromFile(path.clone()));
+
+        assert_eq!(summary, format!("from {}", path.display()));
+        assert_eq!(prompt_summary(&Prompt::Inline("ship".into())), "ship");
     }
 
     #[test]

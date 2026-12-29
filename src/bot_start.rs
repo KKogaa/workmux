@@ -288,39 +288,56 @@ fn begin_with(
     request: &Request,
     checks: &Checks,
 ) -> Result<Grant> {
-    let (bot_id, pane_id, link) = match caller {
-        Caller::Person => {
-            return Ok(Grant {
-                owner: None,
-                _lock: None,
-            });
-        }
-        Caller::Chat { bot_id, pane_id } => (bot_id, pane_id, Link::Direct),
-        Caller::Work {
-            owner,
-            orchestrator,
-            pane_id,
-        } => (&owner.bot_id, pane_id, link_of(*orchestrator, request.kind)),
+    let Some((bot_id, pane_id, link)) = owner_of_start(caller, request.kind) else {
+        return Ok(Grant {
+            owner: None,
+            _lock: None,
+        });
     };
-    let load = || {
-        store
-            .load(bot_id)
-            .context("The bot this work belongs to can't be read, so nothing was started")
-    };
-    check_repo(&load()?, request.dir)?;
+    check_allowed(store, caller, request.kind, request.dir)?;
     let lock = match link {
         Link::Orchestrator => None,
         Link::Direct => {
             let lock = lock_starts(&store.start_lock_file(), checks.lock_attempts)?;
-            let bot_under_lock = load()?;
+            let bot_under_lock = load_bot(store, bot_id)?;
             check_direct_start(mux, &bot_under_lock, pane_id, request, checks)?;
             Some(lock)
         }
     };
     Ok(Grant {
-        owner: Some((bot_id.clone(), link)),
+        owner: Some((bot_id.to_string(), link)),
         _lock: lock,
     })
+}
+
+pub fn check_allowed(store: &BotStore, caller: &Caller, kind: Kind, dir: &Path) -> Result<()> {
+    let Some((bot_id, _, link)) = owner_of_start(caller, kind) else {
+        return Ok(());
+    };
+    let bot = load_bot(store, bot_id)?;
+    check_repo(&bot, dir)?;
+    match link {
+        Link::Direct => check_not_paused(&bot),
+        Link::Orchestrator => Ok(()),
+    }
+}
+
+fn owner_of_start(caller: &Caller, kind: Kind) -> Option<(&str, &str, Link)> {
+    match caller {
+        Caller::Person => None,
+        Caller::Chat { bot_id, pane_id } => Some((bot_id, pane_id, Link::Direct)),
+        Caller::Work {
+            owner,
+            orchestrator,
+            pane_id,
+        } => Some((&owner.bot_id, pane_id, link_of(*orchestrator, kind))),
+    }
+}
+
+fn load_bot(store: &BotStore, bot_id: &str) -> Result<Bot> {
+    store
+        .load(bot_id)
+        .context("The bot this work belongs to can't be read, so nothing was started")
 }
 
 fn link_of(from_orchestrator: bool, kind: Kind) -> Link {
@@ -350,6 +367,16 @@ fn check_repo(bot: &Bot, dir: &Path) -> Result<()> {
     )
 }
 
+fn check_not_paused(bot: &Bot) -> Result<()> {
+    ensure!(
+        !bot.paused,
+        "Bot '{}' is paused, so nothing was started. A person can run: workmux bot resume {}",
+        bot.name,
+        bot.id
+    );
+    Ok(())
+}
+
 fn check_direct_start(
     mux: &dyn Multiplexer,
     bot: &Bot,
@@ -357,12 +384,8 @@ fn check_direct_start(
     request: &Request,
     checks: &Checks,
 ) -> Result<()> {
-    ensure!(
-        !bot.paused,
-        "Bot '{}' is paused, so nothing was started. A person can run: workmux bot resume {}",
-        bot.name,
-        bot.id
-    );
+    check_repo(bot, request.dir)?;
+    check_not_paused(bot)?;
     ensure!(
         !bot.ask_first || can_ask(mux, pane_id, checks)?,
         "Bot '{}' asks before each start, and ask first needs Claude Code with the workmux hook. Nothing was started.",

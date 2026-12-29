@@ -326,6 +326,25 @@ fn another_repository_is_refused_with_the_command_that_allows_it() {
 }
 
 #[test]
+fn repository_and_pause_are_checked_before_anything_is_prepared() {
+    let starts = Starts::new();
+    let other = make_repo(starts.temp.path(), "other");
+    let check = |caller: &Caller, dir: &Path| {
+        check_allowed(&starts.store, caller, Kind::Worker, dir).map_err(|error| error.to_string())
+    };
+
+    assert_eq!(check(&Caller::Person, &other), Ok(()));
+    assert_eq!(check(&starts.chat(), &starts.repo), Ok(()));
+    let told = check(&starts.chat(), &other).unwrap_err();
+    assert!(told.contains("may not work in"), "{told}");
+
+    starts.store.set_paused(&starts.bot.id, true).unwrap();
+    let told = check(&starts.chat(), &starts.repo).unwrap_err();
+    assert!(told.contains("is paused"), "{told}");
+    assert_eq!(check(&starts.work(true), &starts.repo), Ok(()));
+}
+
+#[test]
 fn only_the_workers_of_an_orchestrator_are_left_out_of_the_count() {
     let starts = Starts::new();
     [

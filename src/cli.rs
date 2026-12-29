@@ -1296,7 +1296,7 @@ fn is_plain_add(command: Commands) -> bool {
         pr,
         forge,
         auto_name,
-        repo: _,
+        repo,
         base,
         name,
         target_name,
@@ -1389,7 +1389,8 @@ fn is_plain_add(command: Commands) -> bool {
         && branch_name.as_deref().is_some_and(is_plain_ref)
         && base.as_deref().is_none_or(is_plain_ref)
         && name.as_deref().is_none_or(is_plain_ref)
-        && label.as_deref().is_none_or(is_plain_label)
+        && label.as_deref().is_none_or(is_plain_text)
+        && repo.as_deref().is_none_or(is_plain_path)
 }
 
 fn is_plain_orchestrator(command: Commands) -> bool {
@@ -1398,7 +1399,7 @@ fn is_plain_orchestrator(command: Commands) -> bool {
         harness,
         model,
         effort,
-        dir: _,
+        dir,
         new: _,
         name,
         codemaxxing,
@@ -1420,7 +1421,9 @@ fn is_plain_orchestrator(command: Commands) -> bool {
         no_codemaxxing,
         focus,
     ];
-    !switches.contains(&true) && name.as_deref().is_none_or(is_plain_ref)
+    !switches.contains(&true)
+        && name.as_deref().is_none_or(is_plain_ref)
+        && dir.as_deref().is_none_or(is_plain_path)
 }
 
 fn is_plain_ref(value: &str) -> bool {
@@ -1431,8 +1434,12 @@ fn is_plain_ref(value: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '/' | '-'))
 }
 
-fn is_plain_label(value: &str) -> bool {
+fn is_plain_text(value: &str) -> bool {
     !value.contains(|ch: char| ch == '#' || ch.is_control())
+}
+
+fn is_plain_path(path: &std::path::Path) -> bool {
+    path.to_str().is_some_and(is_plain_text)
 }
 
 pub fn run() -> Result<()> {
@@ -2205,6 +2212,8 @@ mod tests {
             vec!["--name", "#(id)"],
             vec!["--label", "#(id)"],
             vec!["--label", "a\nb"],
+            vec!["--repo", "/app/#(id)"],
+            vec!["--repo", "/app\n"],
             vec!["--unknown"],
         ]
         .iter()
@@ -2235,6 +2244,7 @@ mod tests {
             "workmux orchestrator --no-codemaxxing",
             "workmux orchestrator --focus",
             "workmux orchestrator --name #(id)",
+            "workmux orchestrator --dir /app/#(id)",
             "workmux open fix",
             "workmux send fix hello",
             "workmux resurrect",

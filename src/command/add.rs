@@ -529,6 +529,7 @@ pub fn run(
     ])?;
 
     if !dry_run {
+        check_repo_allowed(&caller)?;
         check_preconditions(false)?;
     }
 
@@ -903,6 +904,12 @@ fn caller_allowed(refused: &[(bool, &str)]) -> Result<Caller> {
     let caller = bot_start::caller(mux.as_ref())?;
     bot_start::refuse_options(&caller, refused)?;
     Ok(caller)
+}
+
+fn check_repo_allowed(caller: &Caller) -> Result<()> {
+    let dir = std::env::current_dir().context("Failed to get current directory")?;
+    let store = BotStore::new(&crate::xdg::state_dir()?);
+    bot_start::check_allowed(&store, caller, bot_start::Kind::Worker, &dir)
 }
 
 fn begin_for(mux: &dyn Multiplexer, caller: &Caller, count: usize) -> Result<Grant> {
