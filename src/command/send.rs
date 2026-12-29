@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{IsTerminal, Read};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use time::OffsetDateTime;
 
 use crate::agent_error::{AgentError, AgentErrorKind};
@@ -47,6 +47,10 @@ impl Delivery {
         }
     }
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("can't tell whether the prompt arrived")]
+pub(crate) struct MaybeTyped;
 
 pub enum Content<'a> {
     Text {
@@ -211,7 +215,11 @@ fn type_prompt(
         Delivery::IfFree => check_free(mux, agent)?,
         Delivery::Now | Delivery::Wait(_) => check_sendable(agent, delivery)?,
     }
-    mux.send_prompt_to_agent(&agent.pane_id, content, agent_identity(cfg, agent))
+    let typed = mux.send_prompt_to_agent(&agent.pane_id, content, agent_identity(cfg, agent));
+    match delivery {
+        Delivery::IfFree => typed.context(MaybeTyped),
+        Delivery::Now | Delivery::Wait(_) | Delivery::IfIdle => typed,
+    }
 }
 
 fn agent_identity<'a>(cfg: &'a config::Config, agent: &'a AgentPane) -> Option<&'a str> {

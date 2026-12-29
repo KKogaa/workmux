@@ -2291,7 +2291,8 @@ to the bot's chat saying which one and what happened.
   after it.
 - **Restarts:** waiting news is saved in the bot's folder and sent once. After a tmux
   crash, `workmux resurrect` or the `workmux foreman watchdog` timer starts the updates
-  again.
+  again. That timer also starts tmux again while a bot has open work; pause the bot to keep
+  tmux down.
 - **Repeats:** when the same work wakes the bot 5 times and nothing changed in it, the bot
   pauses itself. `workmux bot show` and `list` say why, and so does an ntfy notification
   if it is set up. `workmux bot resume` starts it again.

@@ -109,7 +109,8 @@ pub fn ensure_or_warn(mux: &dyn Multiplexer, bots: &BotStore, id: &str) {
 pub fn stopped_with_work(bots: &BotStore) -> Result<Vec<Bot>> {
     let mut found = bots.list()?.bots;
     found.retain(|bot| {
-        !runs(bots, &bot.id).unwrap_or(false)
+        !bot.paused
+            && !runs(bots, &bot.id).unwrap_or(false)
             && Wake::load(&bot.dir).map_or(true, |wake| wake.has_work())
     });
     Ok(found)
@@ -230,7 +231,7 @@ impl<'a> BotLoop<'a> {
             return Ok(Next::Quiet);
         }
         match chat {
-            Some(chat) => self.send(config, &chat, facts),
+            Some(chat) => self.send(config, &chat.pane_id, facts),
             None => {
                 self.open_chat(config);
                 Ok(Next::NewsWaits)
@@ -271,7 +272,7 @@ impl<'a> BotLoop<'a> {
                 .sent_turn(&chat::pane_key(self.mux, &chat.pane_id));
             let status_ts = chat.state.as_ref().and_then(|state| state.status_ts);
             if turn.is_some_and(|turn| turn.sent_at >= sending.at)
-                || status_ts.is_some_and(|ts| ts >= sending.at)
+                || (sending.maybe_typed && status_ts.is_some_and(|ts| ts >= sending.at))
             {
                 self.delivered(&sending.facts)?;
                 return Ok(true);
@@ -355,23 +356,34 @@ impl<'a> BotLoop<'a> {
         }
     }
 
-    fn send(&mut self, config: &Config, chat: &Running, facts: Facts) -> Result<Next> {
+    fn send(&mut self, config: &Config, pane_id: &str, facts: Facts) -> Result<Next> {
+        let chat = bot_chat::running(self.mux, self.state, self.id)?
+            .filter(|chat| chat.pane_id == pane_id);
+        let Some(chat) = chat else {
+            return Ok(Next::NewsWaits);
+        };
+        if self.bots.load(self.id)?.paused || !self.is_free(config, &chat)? {
+            return Ok(Next::NewsWaits);
+        }
         let message = self.wake.message(&facts);
         self.wake
             .start_sending((self.deps.now)(), &chat.pane_id, facts.clone());
         self.save()?;
-        match (self.deps.send)(config, self.agent(config, chat), &message) {
+        match (self.deps.send)(config, self.agent(config, &chat), &message) {
             Ok(()) => {
                 self.delivered(&facts)?;
                 Ok(Next::Quiet)
             }
-            Err(error) if refused_before_typing(&error) => {
-                self.wake.not_delivered();
-                self.save()?;
-                Ok(Next::NewsWaits)
-            }
             Err(error) => {
-                self.say_once(format!("Can't tell whether the update arrived: {error:#}"));
+                if error.is::<send::MaybeTyped>() {
+                    self.wake.maybe_typed();
+                } else {
+                    self.wake.not_delivered();
+                }
+                self.save()?;
+                if !chat_not_free(&error) {
+                    self.say_once(format!("Can't send the update: {error:#}"));
+                }
                 Ok(Next::NewsWaits)
             }
         }
@@ -397,7 +409,7 @@ fn record(log: &Store, state: State, action: Action, reason: String) -> Result<(
     })
 }
 
-fn refused_before_typing(error: &anyhow::Error) -> bool {
+fn chat_not_free(error: &anyhow::Error) -> bool {
     matches!(
         kind_of(error),
         Some(

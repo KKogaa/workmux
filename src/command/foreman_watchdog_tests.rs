@@ -494,6 +494,58 @@ fn stopped_bots_come_back_with_or_without_foremen() {
 
         bots.borrow_mut().insert(0, broken);
         let error = run_with(state_dir, &deps).unwrap_err().to_string();
-        assert!(error.contains("bot broken: no window"), "{error}");
+        assert!(error.contains("broken: no window"), "{error}");
     }
+}
+
+#[test]
+fn a_bot_that_keeps_failing_does_not_hide_a_foreman_that_fails() {
+    let tmp = TempDir::new().unwrap();
+    let state_dir = tmp.path();
+    let broken = bot(state_dir, "broken");
+    seed_repo(state_dir, "alpha", State::Running, 5);
+    let pushes = RefCell::new(Vec::<String>::new());
+    let bot_works = Cell::new(false);
+    let foreman_works = Cell::new(true);
+    let deps = WatchdogDeps {
+        server_running: &|| Ok(true),
+        start_server: &|_| bail!("must not start a server"),
+        resurrect: &|| bail!("must not resurrect"),
+        window_live: &|_| Ok(false),
+        restart: &|_, _| {
+            if !foreman_works.get() {
+                bail!("no foreman window");
+            }
+            Ok(RestartOutcome::Skipped)
+        },
+        stopped_bots: &|| Ok(vec![broken.clone()]),
+        restart_bot: &|_| {
+            if !bot_works.get() {
+                bail!("no bot window");
+            }
+            Ok(())
+        },
+        home: Path::new("/home"),
+        notify: &|title, _| pushes.borrow_mut().push(title.to_string()),
+        fallback_state: None,
+    };
+    let tick = || run_with(state_dir, &deps).is_ok();
+
+    assert!(!tick());
+    assert!(!tick());
+    assert_eq!(*pushes.borrow(), ["bot updates did not restart"]);
+
+    foreman_works.set(false);
+    assert!(!tick());
+    assert!(!tick());
+    assert_eq!(pushes.borrow().len(), 2);
+    assert_eq!(pushes.borrow()[1], "foreman watchdog failed");
+
+    foreman_works.set(true);
+    bot_works.set(true);
+    assert!(tick());
+    bot_works.set(false);
+    assert!(!tick());
+    let last_two = ["foreman watchdog", "bot updates did not restart"];
+    assert_eq!(pushes.borrow()[2..], last_two);
 }

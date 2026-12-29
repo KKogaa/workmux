@@ -29,6 +29,7 @@ struct Fixture {
     mark: RefCell<String>,
     sent: RefCell<Vec<String>>,
     failure: Cell<Option<fn() -> anyhow::Error>>,
+    before_send: Cell<Option<fn(&Fixture)>>,
     opened: Cell<u32>,
     notes: RefCell<Vec<String>>,
 }
@@ -54,6 +55,7 @@ impl Fixture {
             mark: RefCell::new("start".to_string()),
             sent: RefCell::default(),
             failure: Cell::new(None),
+            before_send: Cell::new(None),
             opened: Cell::new(0),
             notes: RefCell::default(),
         };
@@ -98,7 +100,12 @@ impl Fixture {
     fn with_loop<T>(&self, act: impl FnOnce(&mut BotLoop) -> T) -> T {
         let deps = Deps {
             now: &|| self.now.get(),
-            folder_mark: &|_| Ok(self.mark.borrow().clone()),
+            folder_mark: &|_| {
+                if let Some(act) = self.before_send.get() {
+                    act(self);
+                }
+                Ok(self.mark.borrow().clone())
+            },
             open_chat: &|_| {
                 self.opened.set(self.opened.get() + 1);
                 self.failure.get().map_or(Ok(()), |failure| Err(failure()))
@@ -185,17 +192,70 @@ fn news_waits_while_the_chat_is_busy_or_has_unsent_text() {
 }
 
 #[test]
-fn a_send_refused_before_typing_keeps_the_news() {
+fn a_chat_that_gets_busy_or_paused_just_before_the_send_is_left_alone() {
+    let changes: [fn(&Fixture); 3] = [
+        |fx| fx.set_status(CHAT, "working", 20),
+        |fx| fx.bots.set_paused(&fx.id, true).unwrap(),
+        |fx| fx.close_chat(),
+    ];
+    for change in changes {
+        let fx = Fixture::new();
+        fx.set_status(WORKER, "done", 10);
+        fx.before_send.set(Some(change));
+
+        assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
+        assert!(fx.sent().is_empty());
+        assert!(fx.wake().sending().is_none());
+        assert_eq!(fx.wake().news().len(), 1);
+    }
+}
+
+#[test]
+fn a_send_that_failed_before_typing_keeps_the_news() {
+    let failures: [fn() -> anyhow::Error; 2] = [
+        || AgentError::error(AgentErrorKind::Busy, "is working"),
+        || anyhow!("tmux went away"),
+    ];
+    for failure in failures {
+        let fx = Fixture::new();
+        fx.set_status(WORKER, "done", 10);
+        fx.failure.set(Some(failure));
+
+        assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
+        assert!(fx.wake().sending().is_none());
+
+        fx.failure.set(None);
+        fx.set_status(CHAT, "done", 1_500);
+        assert_eq!(fx.pass_after_restart(), Next::Quiet);
+        assert_eq!(fx.sent().len(), 1);
+    }
+}
+
+#[test]
+fn a_turn_after_a_crash_before_typing_does_not_count_as_the_update() {
     let fx = Fixture::new();
     fx.set_status(WORKER, "done", 10);
-    fx.failure.set(Some(|| {
-        AgentError::error(AgentErrorKind::Busy, "is working")
-    }));
+    fx.set_status(CHAT, "working", 20);
+    fx.pass_after_restart();
+    let mut wake = fx.wake();
+    let facts = wake
+        .news()
+        .into_iter()
+        .map(|(id, outcome)| {
+            (
+                id,
+                Fact {
+                    outcome,
+                    mark: String::new(),
+                },
+            )
+        })
+        .collect();
+    wake.start_sending(1_000, CHAT, facts);
+    wake.save(&fx.bots.dir(&fx.id)).unwrap();
 
-    assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
-    assert!(fx.wake().sending().is_none());
-
-    fx.failure.set(None);
+    fx.set_status(CHAT, "done", 1_500);
+    fx.now.set(2_000);
     assert_eq!(fx.pass_after_restart(), Next::Quiet);
     assert_eq!(fx.sent().len(), 1);
 }
@@ -231,7 +291,8 @@ fn a_send_cut_short_is_repeated_only_if_it_did_not_arrive() {
     for (turn_at, sends) in [(Some(1_000), 0), (Some(999), 1), (None, 1)] {
         let fx = Fixture::new();
         fx.set_status(WORKER, "done", 10);
-        fx.failure.set(Some(|| anyhow!("tmux went away")));
+        fx.failure
+            .set(Some(|| anyhow!("tmux went away").context(send::MaybeTyped)));
         assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
         assert!(fx.wake().sending().is_some());
 
@@ -250,8 +311,9 @@ fn a_send_still_in_the_input_box_is_not_typed_again() {
     let fx = Fixture::new();
     fx.set_status(WORKER, "done", 10);
     fx.set_status(CHAT, "done", 20);
-    fx.failure
-        .set(Some(|| anyhow!("the prompt is still in the input box")));
+    fx.failure.set(Some(|| {
+        anyhow!("still in the box").context(send::MaybeTyped)
+    }));
     assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
 
     fx.failure.set(None);
@@ -427,6 +489,9 @@ fn only_stopped_bots_with_work_need_a_restart() {
     assert_eq!(stopped(), 0);
     fx.pass_after_restart();
     assert_eq!(stopped(), 1);
+    fx.bots.set_paused(&fx.id, true).unwrap();
+    assert_eq!(stopped(), 0);
+    fx.bots.set_paused(&fx.id, false).unwrap();
     let _alive = Store::at(fx.bots.dir(&fx.id)).lock_loop().unwrap();
     assert_eq!(stopped(), 0);
 }

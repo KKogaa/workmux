@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,8 @@ struct WatchdogState {
     failing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bot_errors: Option<String>,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
@@ -150,12 +152,19 @@ fn run_with(state_dir: &Path, deps: &WatchdogDeps<'_>) -> Result<WatchdogReport>
         }
     };
     let mut errors = Vec::new();
+    let mut bot_errors = Vec::new();
     let stopped_bots = (deps.stopped_bots)().unwrap_or_else(|error| {
-        errors.push(format!("bots: {error:#}"));
+        bot_errors.push(format!("{error:#}"));
         Vec::new()
     });
     if running.is_empty() && stopped_bots.is_empty() {
-        return finish(state_dir, deps, errors, WatchdogReport::default());
+        return finish(
+            state_dir,
+            deps,
+            errors,
+            bot_errors,
+            WatchdogReport::default(),
+        );
     }
 
     let _watchdog_lock = match try_lock_watchdog(state_dir) {
@@ -242,18 +251,21 @@ fn run_with(state_dir: &Path, deps: &WatchdogDeps<'_>) -> Result<WatchdogReport>
     for bot in stopped_bots {
         match (deps.restart_bot)(&bot) {
             Ok(()) => report.restarted_bots.push(bot.name),
-            Err(err) => errors.push(format!("bot {}: {err:#}", bot.name)),
+            Err(err) => bot_errors.push(format!("{}: {err:#}", bot.name)),
         }
     }
-    finish(state_dir, deps, errors, report)
+    finish(state_dir, deps, errors, bot_errors, report)
 }
 
 fn finish(
     state_dir: &Path,
     deps: &WatchdogDeps<'_>,
     errors: Vec<String>,
+    bot_errors: Vec<String>,
     report: WatchdogReport,
 ) -> Result<WatchdogReport> {
+    let bot_errors = Some(bot_errors.join("; ")).filter(|message| !message.is_empty());
+    tell_bot_errors(state_dir, deps, bot_errors.as_deref());
     if !errors.is_empty() {
         return Err(handle_failure(
             state_dir,
@@ -267,7 +279,28 @@ fn finish(
     if report.acted() {
         (deps.notify)("foreman watchdog", &report.summary());
     }
-    Ok(report)
+    match bot_errors {
+        Some(message) => bail!("bot updates did not restart: {message}"),
+        None => Ok(report),
+    }
+}
+
+fn tell_bot_errors(state_dir: &Path, deps: &WatchdogDeps<'_>, message: Option<&str>) {
+    let state = load_state(state_dir, deps.fallback_state);
+    if state.bot_errors.as_deref() == message {
+        return;
+    }
+    if let Some(message) = message {
+        error!(error = %message, "bot updates did not restart");
+        (deps.notify)("bot updates did not restart", message);
+    }
+    let next = WatchdogState {
+        bot_errors: message.map(str::to_string),
+        ..state
+    };
+    if let Err(err) = save_state(state_dir, deps.fallback_state, &next) {
+        error!(%err, "failed to save which bot errors were told");
+    }
 }
 
 fn tend_foreman(
@@ -397,7 +430,11 @@ fn clear_failure(state_dir: &Path, fallback: Option<&Path>) {
     if !state.failing {
         return;
     }
-    let cleared = WatchdogState::default();
+    let cleared = WatchdogState {
+        failing: false,
+        last_error: None,
+        ..state
+    };
     if state_path(state_dir).exists()
         && let Err(err) = save_state_to(&state_path(state_dir), &cleared)
     {
@@ -425,6 +462,7 @@ fn handle_failure(
         let next = WatchdogState {
             failing: true,
             last_error: Some(message.clone()),
+            ..state
         };
         if let Err(err) = save_state(state_dir, fallback, &next) {
             error!(%err, "failed to save foreman watchdog failure state");

@@ -201,6 +201,7 @@ pub struct Sending {
     pub at: u64,
     pub pane_id: String,
     pub facts: Facts,
+    pub maybe_typed: bool,
 }
 
 pub struct View<'a> {
@@ -318,7 +319,14 @@ impl Wake {
             at,
             pane_id: pane_id.to_string(),
             facts,
+            maybe_typed: false,
         });
+    }
+
+    pub fn maybe_typed(&mut self) {
+        if let Some(sending) = &mut self.sending {
+            sending.maybe_typed = true;
+        }
     }
 
     pub fn delivered(&mut self) {
