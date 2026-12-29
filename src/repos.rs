@@ -315,33 +315,6 @@ pub fn list_known(
     Ok(repos)
 }
 
-pub fn resolve_focus_repos(state_dir: &Path, repos_config: &ReposConfig) -> Vec<KnownRepo> {
-    let known = list_known(state_dir, repos_config, false).unwrap_or_default();
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for raw in &repos_config.focus {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let matched = if trimmed.contains('/') || trimmed.starts_with('~') {
-            let target = normalize_path(&expand_tilde(trimmed));
-            known.iter().find(|r| r.path == target)
-        } else {
-            known
-                .iter()
-                .find(|r| r.name == trimmed)
-                .or_else(|| known.iter().find(|r| r.name.eq_ignore_ascii_case(trimmed)))
-        };
-        if let Some(repo) = matched
-            && seen.insert(repo.path.clone())
-        {
-            out.push(repo.clone());
-        }
-    }
-    out
-}
-
 pub fn resolve_repo(query: &str, state_dir: &Path, repos_config: &ReposConfig) -> Result<PathBuf> {
     let trimmed = query.trim();
     if trimmed.is_empty() {

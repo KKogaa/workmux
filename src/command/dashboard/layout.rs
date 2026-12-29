@@ -80,17 +80,6 @@ pub(super) fn dashboard_content_areas(
     }
 }
 
-pub(super) fn split_foreman_row(content: Rect, lines: u16) -> (Rect, Rect) {
-    let height = lines.min(content.height);
-    let row = Rect { height, ..content };
-    let rest = Rect {
-        y: content.y + height,
-        height: content.height - height,
-        ..content
-    };
-    (row, rest)
-}
-
 pub(super) const FOOTER_HELP_WIDTH: u16 = 7;
 
 pub(super) const REMOTE_TIP_WIDTH: u16 = 39;
@@ -263,7 +252,6 @@ pub(super) struct AgentFooterState<'a> {
     pub can_merge: bool,
     pub codemaxxing: (&'static str, bool),
     pub web_running: bool,
-    pub foreman: bool,
     pub filter_text: &'a str,
     pub next_tab: Option<&'static str>,
     pub selected_recoverable: bool,
@@ -277,7 +265,6 @@ pub(super) fn agent_footer_hints(app: &App) -> Vec<AgentFooterHint> {
         can_merge: app.selected_agent_can_merge(),
         codemaxxing: app.selected_codemaxxing_switch(),
         web_running: app.web_running,
-        foreman: true,
         filter_text: app.filter_text.as_str(),
         next_tab: (next_tab != DashboardTab::Agents).then(|| next_tab.label()),
         selected_recoverable: app.selected_recoverable().is_some(),
@@ -293,10 +280,7 @@ pub(super) fn agent_footer_hints_for(state: AgentFooterState<'_>) -> Vec<AgentFo
         FooterToggleTone::Success,
         Action::ToggleWebPanel,
     );
-    let foreman = state
-        .foreman
-        .then(|| AgentFooterHint::cmd("F", "Foreman", Action::OpenForeman));
-    let tail: Vec<AgentFooterHint> = foreman.into_iter().chain([web]).collect();
+    let tail: Vec<AgentFooterHint> = vec![AgentFooterHint::cmd("F", "Bots", Action::GoToBots), web];
     let mut items = if state.selected_recoverable {
         recoverable_footer_commands(state.recoverable_count, tail)
     } else {
@@ -464,7 +448,6 @@ mod tests {
             can_merge: false,
             codemaxxing: ("Project codemaxxing", false),
             web_running: false,
-            foreman: false,
             filter_text: "",
             next_tab: None,
             selected_recoverable,
@@ -491,6 +474,7 @@ mod tests {
                 "u Resurrect",
                 "U Resurrect all (3)",
                 "n Orchestrator",
+                "F Bots",
                 "W Web (off)",
                 "q Quit"
             ]
@@ -498,14 +482,13 @@ mod tests {
     }
 
     #[test]
-    fn footer_offers_foreman_before_web_when_the_repo_has_a_foreman() {
-        let hints = |selected_recoverable, foreman| {
+    fn footer_offers_bots_before_web() {
+        let hints = |selected_recoverable| {
             agent_footer_hints_for(AgentFooterState {
                 can_approve: false,
                 can_merge: false,
                 codemaxxing: ("Project codemaxxing", false),
                 web_running: false,
-                foreman,
                 filter_text: "",
                 next_tab: None,
                 selected_recoverable,
@@ -513,17 +496,11 @@ mod tests {
             })
         };
         for selected_recoverable in [false, true] {
-            let items = hints(selected_recoverable, true);
+            let items = hints(selected_recoverable);
             let text: Vec<String> = items.iter().map(AgentFooterHint::text).collect();
-            let foreman = text.iter().position(|t| t == "F Foreman").unwrap();
-            assert_eq!(text[foreman + 1], "W Web (off)");
-            assert_eq!(items[foreman].action, Action::OpenForeman);
-            let without = hints(selected_recoverable, false);
-            assert!(
-                without
-                    .iter()
-                    .all(|hint| hint.action != Action::OpenForeman)
-            );
+            let bots = text.iter().position(|t| t == "F Bots").unwrap();
+            assert_eq!(text[bots + 1], "W Web (off)");
+            assert_eq!(items[bots].action, Action::GoToBots);
         }
     }
 

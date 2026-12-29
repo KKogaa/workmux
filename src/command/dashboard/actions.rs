@@ -91,8 +91,7 @@ pub enum Action {
     ToggleWebPanel,
     OpenWebGraph,
 
-    OpenForeman,
-    OpenForemanRepo(usize),
+    GoToBots,
 
     ResurrectSelected,
     ResurrectAll,
@@ -162,12 +161,8 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             app.open_web_graph();
             false
         }
-        Action::OpenForeman => {
-            app.open_foreman_panel();
-            false
-        }
-        Action::OpenForemanRepo(index) => {
-            app.open_foreman_repo(index);
+        Action::GoToBots => {
+            app.go_to_bots();
             false
         }
         Action::Quit => {
@@ -823,9 +818,9 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     action: Action::ToggleWebPanel,
                 },
                 PaletteCommand {
-                    label: "Foreman controls",
+                    label: "Go to bots",
                     key_hint: "F",
-                    action: Action::OpenForeman,
+                    action: Action::GoToBots,
                 },
                 PaletteCommand {
                     label: "Toggle codemaxxing",

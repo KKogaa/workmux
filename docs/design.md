@@ -11,7 +11,7 @@ For seeing many agents at once. The tabs, in order:
 
 | Screen | What it shows | What matters most |
 |---|---|---|
-| Agents | A row per agent, workers under their orchestrator, with a live preview of the selected one. Foreman lines go above the table | Which agent needs you, and answering it without leaving the dashboard |
+| Agents | A row per agent, workers under their orchestrator, with a live preview of the selected one | Which agent needs you, and answering it without leaving the dashboard |
 | Graph | Every orchestrator with the agents it spawned, across projects | Who spawned what, and what each one is doing |
 | Bots | Every bot (foreman and chat) as a tree with its work, parked items and last decisions | Which bot needs you, and pausing, resuming, stopping or starting a foreman bot |
 | Worktrees | A row per worktree with its git, PR and agent status, plus details and the git log of the selected one | What is unfinished and what can be removed. A removal says what is lost |
@@ -222,6 +222,7 @@ team. Opening the details moves the focus into them, and closing them returns it
 
 ## Out of scope
 
+- Bots on the Graph tab.
 - A replay of spawns and ends in the web Graph.
 - Several named chats, except one per chat bot, or a list of past chats inside workmux.
 - Starting the chat before anyone opens it.
