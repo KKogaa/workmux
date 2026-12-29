@@ -76,6 +76,8 @@ impl Asked {
                     ask_first: self.ask_first,
                     paused: false,
                     pause_reason: None,
+                    triggers: Vec::new(),
+                    trigger_wakes_per_day: crate::bot_store::DEFAULT_TRIGGER_WAKES_PER_DAY,
                     dir: self.path("state/bots/abc123"),
                     job_file: self.path("state/bots/abc123/job.md"),
                 })

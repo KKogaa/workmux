@@ -7,6 +7,7 @@ mod board_store;
 mod bot_news;
 mod bot_start;
 mod bot_store;
+mod bot_trigger;
 mod claude;
 mod cli;
 mod cmd;

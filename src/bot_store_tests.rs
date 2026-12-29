@@ -250,6 +250,54 @@ fn a_bot_saved_before_start_rules_existed_gets_the_defaults() {
 }
 
 #[test]
+fn a_bot_without_triggers_is_saved_to_the_same_text() {
+    let fixture = Fixture::new();
+    let bot = fixture.create("triage");
+    let saved = serde_json::json!({
+        "v": 1, "name": "triage", "repos": [fixture.repo],
+        "ask_first": false, "paused": false
+    });
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(bot.dir.join("bot.json")).unwrap()).unwrap()
+    };
+    assert_eq!(read(), saved);
+
+    fixture.store.set_paused(&bot.id, true).unwrap();
+    fixture.store.set_paused(&bot.id, false).unwrap();
+    assert_eq!(read(), saved);
+    assert_eq!(bot.trigger_wakes_per_day, DEFAULT_TRIGGER_WAKES_PER_DAY);
+    let listed = serde_json::to_string(&bot).unwrap();
+    assert!(!listed.contains("trigger"), "{listed}");
+}
+
+#[test]
+fn triggers_survive_an_edit_of_the_bot() {
+    let fixture = Fixture::new();
+    let bot = fixture.create("triage");
+    let triggers = serde_json::json!([
+        {
+            "id": "k3f9", "on": {"event": "run-ended", "every": 20}, "projects": "all",
+            "min_gap_secs": 86400, "instruction": "Review these runs", "round": 0, "since": 5
+        },
+        {
+            "id": "k4a1", "on": {"event": "time", "at": "09:00"}, "projects": "bot",
+            "min_gap_secs": 0, "instruction": "Plan the day", "round": 0, "since": 5
+        }
+    ]);
+    let record = serde_json::json!({
+        "v": 1, "name": "triage", "repos": [fixture.repo],
+        "triggers": triggers, "trigger_wakes_per_day": 9
+    });
+    fs::write(bot.dir.join("bot.json"), record.to_string()).unwrap();
+
+    fixture.store.set_paused(&bot.id, true).unwrap();
+
+    let loaded = fixture.store.load(&bot.id).unwrap();
+    assert_eq!(serde_json::to_value(&loaded.triggers).unwrap(), triggers);
+    assert_eq!(loaded.trigger_wakes_per_day, 9);
+}
+
+#[test]
 fn start_rules_are_saved_and_edited_one_at_a_time() {
     let fixture = Fixture::new();
     let three = NonZeroUsize::new(3).unwrap();

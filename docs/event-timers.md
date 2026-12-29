@@ -14,7 +14,7 @@ Each consumer keeps an automatic fallback when the broker is unavailable, discon
 | --- | --- | --- | --- | --- |
 | `dashboard` | `src/command/dashboard/mod.rs`, `src/command/dashboard/events.rs` | `agent-status`, `pane-lifecycle`, `git-pr`, `foreman` | Targeted refresh via `AppEvent` `mpsc` channel | `refresh_interval` (`2s`) |
 | `foreman` | `src/command/foreman.rs` | `agent-status`, `pane-lifecycle`, `foreman`, `git-pr` | `EventWaiter` blocks on `recv_timeout` up to `next_due` | Sleeps `cycle.poll` |
-| Chat bot updates | `src/command/bot_loop.rs` | `agent-status`, `pane-lifecycle`, `foreman`, `git-pr` | `EventWaiter` blocks on `recv_timeout` up to `30s`, or `5s` while news waits | Sleeps `5s` |
+| Chat bot updates | `src/command/bot_loop.rs` | `agent-status`, `pane-lifecycle`, `foreman`, `git-pr`, `costs-runs` | `EventWaiter` blocks on `recv_timeout` up to `30s`, or `5s` while news waits | Sleeps `5s` |
 | `wait` | `src/command/wait.rs` | `agent-status`, `pane-lifecycle` | `wait_for_wakeup` blocks on `recv_timeout` | Sleeps `POLL_INTERVAL` (`2s`) |
 | `send --wait` | `src/command/send.rs` | `agent-status`, `pane-lifecycle` | Reuses `wait::wait_for_wakeup` | Sleeps up to `POLL_INTERVAL` (`250ms`) |
 | `web` | `src/web/server.rs`, `src/web/assets/app.js` | `agent-status`, `pane-lifecycle`, `foreman`, `git-pr` | `GET /api/events` SSE stream drives coalesced targeted fetches in `app.js` | `setTimeout(poll, ...)` (`LIST_MS` `2s`, `DETAIL_MS` `1.5s`, `HIDDEN_MS` `10s`) with SSE reconnect backoff (`1s` -> `30s`) |
@@ -42,6 +42,7 @@ These timers stay by design even when the broker is healthy:
 | Dashboard usage probe wait | `src/command/dashboard/app/usage.rs` | `10ms` | Bounded subprocess exit wait inside a one-shot CLI usage probe. |
 | Foreman handover check | `src/command/foreman.rs` (`wait_for_loop`) | Bounded (`timeout / HANDOVER_POLLS`) | One-shot stop/handover check, not a serve loop. |
 | Chat bot safety net | `src/command/bot_loop.rs` (`QUIET_WAIT`) | `30s` | Slow reconciliation in case an event was missed. |
+| Chat bot run check | `src/command/bot_loop.rs` (`RECONCILE_SECS`) | `5m` (only for a bot with a `run-ended` trigger) | A worktree removed by hand publishes no event, so its run is marked ended here. |
 | Chat bot waiting news | `src/command/bot_loop.rs` (`NEWS_WAIT`) | `5s` (only while news waits) | Clearing unsent text in a chat publishes no event. |
 | `send` same-second wait | `src/command/send.rs` (`sleep_to_next_second`) | Until the next second, at most 3 times | Statuses are timed in whole seconds, so `send` types only once the agent's last change is in an earlier second. `send --if-idle` checks the agent after this wait, right before typing. |
 | Remote `wait` polling | `src/command/wait.rs` | `2s` | Remote SSH nodes do not expose a local event broker socket. |

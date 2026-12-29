@@ -61,6 +61,8 @@ pub struct BotWork {
     pub runs: bool,
     pub through_orchestrator: bool,
     pub issue: Option<IssueRef>,
+    #[serde(skip)]
+    pub from_person: bool,
 }
 
 pub struct WorkByBot(Option<HashMap<String, Vec<BotWork>>>);
@@ -141,6 +143,7 @@ fn one_work(
             runs,
             through_orchestrator: owned.owner.link == Link::Orchestrator,
             issue: owned.owner.issue,
+            from_person: owned.owner.from_person,
         },
     ))
 }

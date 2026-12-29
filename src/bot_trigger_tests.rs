@@ -1,0 +1,227 @@
+use serde_json::json;
+
+use super::*;
+use crate::bot_store::{DEFAULT_LIMIT, DEFAULT_TRIGGER_WAKES_PER_DAY};
+
+pub(crate) const OWN_REPO: &str = "/repos/app";
+pub(crate) const SINCE: u64 = 1_000;
+const CHAT_DIR: &str = "/home/me";
+const DAY: u64 = 24 * 60 * 60;
+
+pub(crate) fn trigger(id: &str, every: u32) -> Trigger {
+    serde_json::from_value(json!({
+        "id": id,
+        "on": {"event": "run-ended", "every": every},
+        "projects": "all",
+        "min_gap_secs": 0,
+        "instruction": "Review these runs",
+        "round": 0,
+        "since": SINCE,
+    }))
+    .unwrap()
+}
+
+pub(crate) fn bot(triggers: Vec<Trigger>) -> Bot {
+    Bot {
+        id: "b1".to_string(),
+        name: "coach".to_string(),
+        job: "Review".to_string(),
+        repos: vec![PathBuf::from(OWN_REPO)],
+        limit: DEFAULT_LIMIT,
+        ask_first: false,
+        paused: false,
+        pause_reason: None,
+        triggers,
+        trigger_wakes_per_day: DEFAULT_TRIGGER_WAKES_PER_DAY,
+        dir: PathBuf::from("/state/bots/b1"),
+        job_file: PathBuf::from("/state/bots/b1/job.md"),
+    }
+}
+
+pub(crate) fn run(id: &str, ended_at: u64) -> RunRecord {
+    serde_json::from_value(json!({
+        "id": id,
+        "project": "app",
+        "repo": OWN_REPO,
+        "worktree_path": format!("/worktrees/{id}"),
+        "branch": id,
+        "handle": format!("handle-{id}"),
+        "started_at": 1,
+        "ended_at": ended_at,
+    }))
+    .unwrap()
+}
+
+fn owned(id: &str, bot_id: &str, from_person: Option<bool>) -> RunRecord {
+    let mut owner = json!({"bot_id": bot_id, "link": "direct", "work_id": "w1"});
+    if let Some(from_person) = from_person {
+        owner["from_person"] = json!(from_person);
+    }
+    RunRecord {
+        bot: Some(serde_json::from_value(owner).unwrap()),
+        ..run(id, SINCE)
+    }
+}
+
+fn look(trigger: &Trigger, bot: &Bot, runs: &[RunRecord], from: &Position, now: u64) -> Found {
+    ended_runs(trigger, bot, Path::new(CHAT_DIR), runs, from, now)
+}
+
+fn first_look(trigger: &Trigger, runs: &[RunRecord]) -> Vec<String> {
+    let bot = bot(Vec::new());
+    ids(&look(
+        trigger,
+        &bot,
+        runs,
+        &Position::starting(trigger),
+        SINCE,
+    ))
+}
+
+fn ids(found: &Found) -> Vec<String> {
+    found.events.iter().map(|event| event.id.clone()).collect()
+}
+
+#[test]
+fn a_trigger_saves_to_the_text_it_was_read_from() {
+    [
+        r#"{"id":"k3f9","on":{"event":"run-ended","every":20},"projects":"all","min_gap_secs":86400,"instruction":"Review these runs","round":0,"since":1767000000}"#,
+        r#"{"id":"k3f9","on":{"event":"run-ended","every":1},"projects":{"named":["/repos/app"]},"min_gap_secs":0,"instruction":"Look","paused":true,"round":2,"since":5,"skip":["r1"],"notify":"later"}"#,
+        r#"{"id":"k3f9","on":{"at":"09:00","event":"time"},"projects":"bot","min_gap_secs":0,"instruction":"Look","round":0,"since":5}"#,
+    ]
+    .into_iter()
+    .for_each(|saved| {
+        let trigger: Trigger = serde_json::from_str(saved).unwrap();
+        assert_eq!(serde_json::to_string(&trigger).unwrap(), saved);
+    });
+}
+
+#[test]
+fn an_event_this_version_does_not_know_never_fires() {
+    [
+        json!({"event": "time", "at": "09:00"}),
+        json!({"event": "run-ended", "every": 0}),
+        json!({"event": "run-ended", "every": 2, "status": "failed"}),
+    ]
+    .into_iter()
+    .for_each(|on| {
+        let on: SavedEvent = serde_json::from_value(on).unwrap();
+        let unknown = Trigger {
+            on,
+            ..trigger("t1", 1)
+        };
+        assert_eq!(unknown.threshold(), None, "{unknown:?}");
+        assert!(!unknown.reads_runs());
+    });
+}
+
+#[test]
+fn only_runs_that_ended_after_the_trigger_was_set_count() {
+    let trigger = Trigger {
+        skip: vec!["known".to_string()],
+        ..trigger("t1", 1)
+    };
+    let open = RunRecord {
+        ended_at: None,
+        ..run("open", 0)
+    };
+    let runs = [
+        run("later", SINCE + 1),
+        run("before", SINCE - 1),
+        run("known", SINCE),
+        run("same-second", SINCE),
+        open,
+    ];
+    assert_eq!(first_look(&trigger, &runs), ["same-second", "later"]);
+}
+
+#[test]
+fn a_run_is_found_once_even_when_its_row_is_written_late() {
+    let trigger = trigger("t1", 1);
+    let bot = bot(Vec::new());
+    let now = SINCE + 10 * DAY;
+    let mut runs = vec![run("a", now - 5)];
+    let first = look(&trigger, &bot, &runs, &Position::starting(&trigger), now);
+    assert_eq!(ids(&first), ["a"]);
+
+    runs.push(run("late", now - DAY + 100));
+    runs.push(run("too-late", now - DAY - 1));
+    let second = look(&trigger, &bot, &runs, &first.next, now + 60);
+    assert_eq!(ids(&second), ["late"]);
+    let third = look(&trigger, &bot, &runs, &second.next, now + 2 * DAY);
+    assert!(third.events.is_empty());
+    assert!(third.next.seen.is_empty());
+}
+
+#[test]
+fn a_trigger_watches_the_projects_it_names() {
+    let runs = [
+        run("own", SINCE),
+        RunRecord {
+            repo: Some("/repos/other".into()),
+            ..run("other", SINCE)
+        },
+        RunRecord {
+            repo: None,
+            ..run("no-repo", SINCE)
+        },
+    ];
+    let watching = |projects| {
+        let trigger = Trigger {
+            projects,
+            ..trigger("t1", 1)
+        };
+        first_look(&trigger, &runs)
+    };
+    assert_eq!(watching(Projects::All), ["own", "other", "no-repo"]);
+    assert_eq!(
+        watching(Projects::Named(vec!["/repos/other".into()])),
+        ["other"]
+    );
+    assert_eq!(watching(Projects::Bot), ["own"]);
+}
+
+#[test]
+fn a_trigger_on_the_bots_projects_follows_an_edit_of_them() {
+    let trigger = Trigger {
+        projects: Projects::Bot,
+        ..trigger("t1", 1)
+    };
+    let edited = Bot {
+        repos: vec!["/repos/new".into()],
+        ..bot(Vec::new())
+    };
+    let start = Position::starting(&trigger);
+    let found = look(&trigger, &edited, &[run("old", SINCE)], &start, SINCE);
+    assert!(found.events.is_empty());
+}
+
+#[test]
+fn work_the_bot_started_by_itself_and_its_own_chat_do_not_count() {
+    let runs = [
+        owned("unasked", "b1", Some(false)),
+        owned("unknown", "b1", None),
+        owned("asked", "b1", Some(true)),
+        owned("another-bot", "b2", Some(false)),
+        RunRecord {
+            worktree_path: CHAT_DIR.into(),
+            ..run("chat", SINCE)
+        },
+    ];
+    assert_eq!(
+        first_look(&trigger("t1", 1), &runs),
+        ["asked", "another-bot"]
+    );
+}
+
+#[test]
+fn a_run_without_a_handle_is_named_after_its_folder() {
+    let unnamed = RunRecord {
+        handle: None,
+        ..run("a", SINCE)
+    };
+    let trigger = trigger("t1", 1);
+    let start = Position::starting(&trigger);
+    let found = look(&trigger, &bot(Vec::new()), &[unnamed], &start, SINCE);
+    assert_eq!(found.events[0].name, "a");
+}

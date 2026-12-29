@@ -32,6 +32,7 @@ fn work(id: &str, kind: Kind, window: &str, pane_id: &str, nested: bool) -> BotW
         since: None,
         runs: true,
         through_orchestrator: nested,
+        from_person: false,
         issue: None,
     }
 }

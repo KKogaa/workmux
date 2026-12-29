@@ -1,13 +1,17 @@
+use std::cell::{Cell, RefCell};
+use std::io::ErrorKind;
 use std::path::Path;
-use std::time::Duration;
+use std::rc::Rc;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
 use crate::agent_error::{AgentErrorKind, kind_of};
-use crate::bot_news::{Fact, Facts, View, Wake, What};
+use crate::bot_news::{Carried, Fact, Facts, Sending, View, Wake, What};
 use crate::bot_start::{Kind, has_tmux_server};
 use crate::bot_store::{Bot, BotStore};
+use crate::bot_trigger::{Found, Trigger, ended_runs};
 use crate::cmd::Cmd;
 use crate::command::bots::{BotWork, WorkByBot};
 use crate::command::chat::{self, BOT_SESSION, Running};
@@ -15,9 +19,11 @@ use crate::command::foreman::{EventWaiter, wait_for_loop};
 use crate::command::foreman_store::{self, Action, Decision, State, Store};
 use crate::command::{bot_chat, daemon, send};
 use crate::config::Config;
+use crate::costs::ledger::{RunLedger, RunRecord, canonical_ledger_path};
 use crate::dialog;
+use crate::events::Topic;
 use crate::multiplexer::{AgentPane, Multiplexer, create_backend, detect_backend};
-use crate::notifications::foreman::notify_watchdog;
+use crate::notifications::foreman::{local_offset, notify_watchdog};
 use crate::remote::cache;
 use crate::shell::shell_quote;
 use crate::state::StateStore;
@@ -32,6 +38,15 @@ const NEWS_WAIT: Duration = Duration::from_secs(5);
 const CHAT_RETRY_SECS: u64 = 300;
 // lint-allow(hardcoded-limit): how long a command waits for the loop it started
 const START_TIMEOUT: Duration = Duration::from_secs(5);
+// lint-allow(hardcoded-limit): removing a worktree by hand publishes no event, so its run is looked for this often
+const RECONCILE_SECS: u64 = 300;
+const SUBSCRIBED_TOPICS: &[Topic] = &[
+    Topic::AgentStatus,
+    Topic::PaneLifecycle,
+    Topic::Foreman,
+    Topic::GitPr,
+    Topic::CostsRuns,
+];
 
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
@@ -46,6 +61,57 @@ struct Deps<'a> {
     open_chat: &'a dyn Fn(&Config) -> Result<()>,
     send: &'a dyn Fn(&Config, AgentPane, &str) -> Result<()>,
     notify: &'a dyn Fn(&Config, &str, &str),
+    local_day: &'a dyn Fn(u64) -> String,
+    runs: &'a dyn Fn() -> Result<Rc<Vec<RunRecord>>>,
+}
+
+type LedgerStamp = Option<(u64, SystemTime)>;
+
+struct RunsReader {
+    ledger: RunLedger,
+    reconciled_at: Cell<Option<u64>>,
+    cached: RefCell<Option<(LedgerStamp, Rc<Vec<RunRecord>>)>>,
+}
+
+impl RunsReader {
+    fn new(ledger: RunLedger) -> Self {
+        Self {
+            ledger,
+            reconciled_at: Cell::new(None),
+            cached: RefCell::new(None),
+        }
+    }
+
+    fn read(&self, now: u64) -> Result<Rc<Vec<RunRecord>>> {
+        let last = self.reconciled_at.get();
+        if last.is_none_or(|at| now.saturating_sub(at) >= RECONCILE_SECS) {
+            self.ledger.reconcile(now)?;
+            self.reconciled_at.set(Some(now));
+        }
+        let stamp = self.stamp()?;
+        let mut cached = self.cached.borrow_mut();
+        if let Some((_, runs)) = cached.as_ref().filter(|(read_at, _)| *read_at == stamp) {
+            return Ok(runs.clone());
+        }
+        let runs = Rc::new(self.ledger.load()?);
+        *cached = Some((stamp, runs.clone()));
+        Ok(runs)
+    }
+
+    fn stamp(&self) -> Result<LedgerStamp> {
+        let path = self.ledger.runs_path();
+        match std::fs::metadata(&path) {
+            Ok(file) => Ok(Some((file.len(), file.modified()?))),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).with_context(|| format!("Failed to read {}", path.display())),
+        }
+    }
+}
+
+fn local_day(at: u64) -> String {
+    let at = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
+    let utc = time::OffsetDateTime::from(at);
+    utc.to_offset(local_offset(utc)).date().to_string()
 }
 
 struct BotLoop<'a> {
@@ -74,6 +140,7 @@ pub fn run(id: &str) -> Result<()> {
     let mux = create_backend(detect_backend());
     let state = StateStore::new()?;
     let home = bot_chat::home_dir()?;
+    let runs = RunsReader::new(RunLedger::open_default()?);
     let deps = Deps {
         now: &cache::now,
         folder_mark: &folder_mark,
@@ -82,8 +149,10 @@ pub fn run(id: &str) -> Result<()> {
         notify: &|config, title, text| {
             notify_watchdog(config.notifications.ntfy.as_ref(), title, text);
         },
+        local_day: &local_day,
+        runs: &|| runs.read(cache::now()),
     };
-    let mut events = EventWaiter::new(Some(mux.instance_id()));
+    let mut events = EventWaiter::new(Some(mux.instance_id()), SUBSCRIBED_TOPICS);
     let mut bot_loop = BotLoop::new(mux.as_ref(), &bots, &state, &home, id, deps)?;
     daemon::ensure_if_configured(&Config::load(None)?);
     // lint-allow(unbounded-loop): a bot's updates run until the bot is removed
@@ -119,7 +188,8 @@ pub fn stopped_with_work(bots: &BotStore) -> Result<Vec<Bot>> {
     found.retain(|bot| {
         !bot.paused
             && !runs(bots, &bot.id).unwrap_or(false)
-            && Wake::load(&bot.dir).map_or(true, |wake| wake.has_work())
+            && (bot.triggers.iter().any(|trigger| !trigger.paused)
+                || Wake::load(&bot.dir).map_or(true, |wake| wake.has_work()))
     });
     Ok(found)
 }
@@ -215,13 +285,14 @@ impl<'a> BotLoop<'a> {
         }
         let bot = self.bots.load(self.id)?;
         self.wake.note_paused(bot.paused);
-        let works = self.read_works()?;
+        let works = self.read_works(&bot)?;
+        self.take_events(&bot)?;
         self.save()?;
         let chat = bot_chat::running(self.mux, self.state, self.id)?;
         if !self.settle(config, chat.as_ref())? {
             return Ok(Next::NewsWaits);
         }
-        if bot.paused || self.wake.news().is_empty() {
+        if bot.paused || (self.wake.news().is_empty() && self.due(&bot).is_empty()) {
             return Ok(Next::Quiet);
         }
         let Some(works) = works else {
@@ -248,7 +319,30 @@ impl<'a> BotLoop<'a> {
         }
     }
 
-    fn read_works(&mut self) -> Result<Option<Vec<BotWork>>> {
+    fn take_events(&mut self, bot: &Bot) -> Result<()> {
+        let runs = if bot.triggers.iter().any(Trigger::reads_runs) {
+            (self.deps.runs)()?
+        } else {
+            Rc::default()
+        };
+        let now = (self.deps.now)();
+        let chat_dir = canonical_ledger_path(self.home);
+        self.wake.take_events(bot, |trigger, from| {
+            if trigger.reads_runs() {
+                ended_runs(trigger, bot, &chat_dir, &runs, from, now)
+            } else {
+                Found::nothing(from)
+            }
+        });
+        Ok(())
+    }
+
+    fn due(&self, bot: &Bot) -> Vec<Carried> {
+        let now = (self.deps.now)();
+        self.wake.due(bot, now, &(self.deps.local_day)(now))
+    }
+
+    fn read_works(&mut self, bot: &Bot) -> Result<Option<Vec<BotWork>>> {
         let Some(works) = WorkByBot::read(self.mux, self.state).take(self.id) else {
             return Ok(None);
         };
@@ -259,6 +353,7 @@ impl<'a> BotLoop<'a> {
             works: &works,
             server: &server,
             now: (self.deps.now)(),
+            has_triggers: !bot.triggers.is_empty(),
         });
         Ok(Some(works))
     }
@@ -283,7 +378,7 @@ impl<'a> BotLoop<'a> {
             if turn.is_some_and(|turn| turn.sent_at >= sending.at)
                 || (sending.maybe_typed && status_ts.is_some_and(|ts| ts >= sending.at))
             {
-                self.delivered(&sending.facts)?;
+                self.delivered(&sending)?;
                 return Ok(true);
             }
             if !self.is_free(config, chat)? {
@@ -295,11 +390,12 @@ impl<'a> BotLoop<'a> {
         Ok(true)
     }
 
-    fn delivered(&mut self, facts: &Facts) -> Result<()> {
-        let summary = self.wake.lines(facts).join("; ");
-        self.wake.delivered();
+    fn delivered(&mut self, sending: &Sending) -> Result<()> {
+        let mut lines = self.wake.lines(&sending.facts);
+        lines.extend(sending.triggers.iter().map(Carried::line));
+        self.wake.delivered(&(self.deps.local_day)(sending.at));
         self.save()?;
-        record(&self.log, State::Running, Action::Woke, summary)
+        record(&self.log, State::Running, Action::Woke, lines.join("; "))
     }
 
     fn agent(&self, config: &Config, chat: &Running) -> AgentPane {
@@ -376,16 +472,27 @@ impl<'a> BotLoop<'a> {
         let Some(chat) = chat else {
             return Ok(Next::NewsWaits);
         };
-        if self.bots.load(self.id)?.paused || !self.is_free(config, &chat)? {
+        let bot = self.bots.load(self.id)?;
+        if bot.paused || !self.is_free(config, &chat)? {
             return Ok(Next::NewsWaits);
         }
-        let message = self.wake.message(&facts);
-        self.wake
-            .start_sending((self.deps.now)(), &chat.pane_id, facts.clone());
+        let triggers = self.due(&bot);
+        if facts.is_empty() && triggers.is_empty() {
+            return Ok(Next::Quiet);
+        }
+        let message = self.wake.message(&facts, &bot, &triggers);
+        let sending = Sending {
+            at: (self.deps.now)(),
+            pane_id: chat.pane_id.clone(),
+            facts,
+            maybe_typed: false,
+            triggers,
+        };
+        self.wake.start_sending(sending.clone());
         self.save()?;
         match (self.deps.send)(config, self.agent(config, &chat), &message) {
             Ok(()) => {
-                self.delivered(&facts)?;
+                self.delivered(&sending)?;
                 Ok(Next::Quiet)
             }
             Err(error) => {

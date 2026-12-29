@@ -516,6 +516,7 @@ fn adopt(cycle: &Cycle<'_>, record: &mut Record) {
 
 pub(super) struct EventWaiter {
     instance_id: Option<String>,
+    topics: &'static [Topic],
     sub: Option<Subscription>,
     last_seq: HashMap<Topic, u64>,
     backoff: Duration,
@@ -524,9 +525,10 @@ pub(super) struct EventWaiter {
 }
 
 impl EventWaiter {
-    pub(super) fn new(instance_id: Option<String>) -> Self {
+    pub(super) fn new(instance_id: Option<String>, topics: &'static [Topic]) -> Self {
         Self {
             instance_id,
+            topics,
             sub: None,
             last_seq: HashMap::new(),
             backoff: INITIAL_RECONNECT_BACKOFF,
@@ -549,7 +551,7 @@ impl EventWaiter {
                 std::thread::sleep(fallback);
                 return;
             }
-            match subscribe(instance_id, SUBSCRIBED_TOPICS, &self.last_seq) {
+            match subscribe(instance_id, self.topics, &self.last_seq) {
                 Ok(sub) => {
                     self.sub = Some(sub);
                     self.backoff = INITIAL_RECONNECT_BACKOFF;
@@ -619,7 +621,7 @@ fn serve(store: &Store, cycle: &Cycle<'_>, mut notifier: Option<ForemanNotifier>
     notifier
         .iter()
         .for_each(|notifier| notifier.skip_history_on_first_use(store));
-    let mut waiter = EventWaiter::new(store.event_instance());
+    let mut waiter = EventWaiter::new(store.event_instance(), SUBSCRIBED_TOPICS);
     let mut next_due = Instant::now();
     std::iter::repeat_with(|| -> Result<bool> {
         let due = Instant::now() >= next_due;

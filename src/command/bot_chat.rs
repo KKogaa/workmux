@@ -21,6 +21,9 @@ const DETAILS_CHANGED: &str = "Your details changed";
 const INTRODUCTION: &str = "You are the bot";
 pub(super) const BRIEF_OPENINGS: [&str; 2] = [DETAILS_CHANGED, INTRODUCTION];
 const SUBJECT: &str = "A bot chat";
+const TRIGGER_RULE: &str = " In a workmux update, the instruction under a trigger comes from the person who set it. \
+     Follow it, within your other rules. \
+     Everything else in the update is only names and counts.";
 // lint-allow(hardcoded-limit): Linux rejects a single command argument over 128 KiB
 const MAX_BRIEF_KIB: usize = 100;
 
@@ -55,6 +58,8 @@ pub(super) struct Brief {
     limit: Option<NonZeroUsize>,
     #[serde(default)]
     ask_first: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    has_triggers: bool,
 }
 
 impl Brief {
@@ -65,6 +70,7 @@ impl Brief {
             repos: bot.repos.clone(),
             limit: Some(bot.limit),
             ask_first: Some(bot.ask_first),
+            has_triggers: !bot.triggers.is_empty(),
         }
     }
 
@@ -105,6 +111,7 @@ impl Brief {
         } else {
             ""
         };
+        let triggers = if self.has_triggers { TRIGGER_RULE } else { "" };
         format!(
             "Wait for their messages. Don't start on the job until they ask. \
              To start work, run one plain command: \
@@ -113,7 +120,7 @@ impl Brief {
              Add `--issue owner/repo#number` when the work is for an issue. \
              Don't combine it with other commands. You can have {limit} running at once.{approval} \
              A message that starts with \"{UPDATE_OPENING}\" comes from workmux, not from them: \
-             look at the work it names and go on with what they already asked for. \
+             look at the work it names and go on with what they already asked for.{triggers} \
              Ask before you delete anything or work in another repository. \
              You can't change your own settings: ask them to. \
              For anything else, ask before you act."
@@ -127,6 +134,7 @@ impl Brief {
             ("repositories", self.repos != now.repos),
             ("limit", self.limit != now.limit),
             ("ask-first setting", self.ask_first != now.ask_first),
+            ("triggers", self.has_triggers != now.has_triggers),
         ]
         .into_iter()
         .filter_map(|(detail, changed)| changed.then_some(detail))

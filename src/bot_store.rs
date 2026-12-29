@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 
+use crate::bot_trigger::Trigger;
 use crate::cmd::Cmd;
 use crate::git;
 use crate::util::{expand_tilde, write_atomic_durable};
@@ -21,6 +22,8 @@ const START_LOCK_FILE: &str = "bot-start.lock";
 const ID_BYTES: usize = 6;
 // lint-allow(hardcoded-limit): the default when a bot has no limit of its own; `workmux bot edit --limit` changes it
 pub const DEFAULT_LIMIT: NonZeroUsize = NonZeroUsize::new(2).unwrap();
+// lint-allow(hardcoded-limit): the default when a bot's record sets no cap of its own
+pub const DEFAULT_TRIGGER_WAKES_PER_DAY: u32 = 5;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Record {
@@ -35,6 +38,10 @@ struct Record {
     paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pause_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    triggers: Vec<Trigger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trigger_wakes_per_day: Option<u32>,
     #[serde(flatten)]
     unknown_fields: serde_json::Map<String, serde_json::Value>,
 }
@@ -50,6 +57,10 @@ pub struct Bot {
     pub paused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pause_reason: Option<String>,
+    #[serde(skip)]
+    pub triggers: Vec<Trigger>,
+    #[serde(skip)]
+    pub trigger_wakes_per_day: u32,
     pub dir: PathBuf,
     pub job_file: PathBuf,
 }
@@ -154,6 +165,10 @@ impl BotStore {
             ask_first: record.ask_first,
             paused: record.paused,
             pause_reason: record.pause_reason,
+            triggers: record.triggers,
+            trigger_wakes_per_day: record
+                .trigger_wakes_per_day
+                .unwrap_or(DEFAULT_TRIGGER_WAKES_PER_DAY),
             dir,
             job_file,
         })
@@ -238,6 +253,8 @@ impl BotStore {
             ask_first: start_rules.ask_first,
             paused: false,
             pause_reason: None,
+            triggers: Vec::new(),
+            trigger_wakes_per_day: None,
             unknown_fields: Default::default(),
         };
         let id = new_id()?;
