@@ -82,6 +82,49 @@ fn ids(found: &Found) -> Vec<String> {
     found.events.iter().map(|event| event.id.clone()).collect()
 }
 
+fn stop(key: &str, at: u64, owner: Option<&str>) -> Stop {
+    Stop {
+        key: key.to_string(),
+        at,
+        reason: Reason::Exited,
+        pane_id: "%3".to_string(),
+        name: "fixer".to_string(),
+        dir: PathBuf::from("/work/app__worktrees/fixer"),
+        project: Some(PathBuf::from("/work/app")),
+        owner: owner.and_then(BotOwner::decode),
+    }
+}
+
+#[test]
+fn a_stop_is_taken_once_and_not_for_the_bots_own_unasked_work() {
+    let trigger = Trigger {
+        on: SavedEvent::Known(On::AgentStopped {
+            every: NonZeroU32::MIN,
+        }),
+        projects: Projects::All,
+        ..trigger("t1", 1)
+    };
+    let bot = bot(Vec::new());
+    let own = format!("{}:direct:w1", bot.id);
+    let stops = [
+        stop("a", SINCE, None),
+        stop("b", SINCE, Some(&own)),
+        stop("c", SINCE, Some("other:direct:w2")),
+    ];
+    let look =
+        |from: &Position| stopped_agents(&trigger, &bot, Path::new("/chat"), &stops, from, SINCE);
+
+    let first = look(&Position::starting(&trigger));
+
+    assert_eq!(ids_of_keys(&first), ["a", "c"]);
+    assert_eq!(ids_of_keys(&look(&first.next)), Vec::<String>::new());
+    assert!(trigger.reads_agents() && !trigger.reads_runs());
+}
+
+fn ids_of_keys(found: &Found) -> Vec<String> {
+    found.events.iter().map(|event| event.key.clone()).collect()
+}
+
 #[test]
 fn a_trigger_saves_to_the_text_it_was_read_from() {
     [

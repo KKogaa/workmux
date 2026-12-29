@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
@@ -8,10 +8,11 @@ use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
 use crate::agent_error::{AgentErrorKind, kind_of};
+use crate::bot_agents::{Lookup, Observed};
 use crate::bot_news::{Carried, Fact, Facts, Sending, View, Wake, What};
-use crate::bot_start::{Kind, has_tmux_server};
+use crate::bot_start::{BotOwner, Kind, has_tmux_server};
 use crate::bot_store::{Bot, BotStore};
-use crate::bot_trigger::{Found, Trigger, ended_runs};
+use crate::bot_trigger::{Found, Trigger, ended_runs, stopped_agents};
 use crate::cmd::Cmd;
 use crate::command::bots::{BotWork, WorkByBot};
 use crate::command::chat::{self, BOT_SESSION, Running};
@@ -21,7 +22,8 @@ use crate::command::{bot_chat, daemon, send};
 use crate::config::Config;
 use crate::costs::ledger::{RunLedger, RunRecord, canonical_ledger_path};
 use crate::dialog;
-use crate::events::Topic;
+use crate::events::{EventLog, Topic};
+use crate::git;
 use crate::multiplexer::{AgentPane, Multiplexer, create_backend, detect_backend};
 use crate::notifications::foreman::{local_offset, notify_watchdog};
 use crate::remote::cache;
@@ -63,6 +65,7 @@ struct Deps<'a> {
     notify: &'a dyn Fn(&Config, &str, &str),
     local_day: &'a dyn Fn(u64) -> String,
     runs: &'a dyn Fn() -> Result<Rc<Vec<RunRecord>>>,
+    agents: &'a dyn Fn() -> Result<Option<Observed>>,
 }
 
 type LedgerStamp = Option<(u64, SystemTime)>;
@@ -164,6 +167,7 @@ pub fn run(id: &str) -> Result<()> {
         },
         local_day: &local_day,
         runs: &|| runs.read(cache::now()),
+        agents: &|| observed(mux.as_ref(), &state),
     };
     let mut events = EventWaiter::new(Some(mux.instance_id()), SUBSCRIBED_TOPICS);
     let mut bot_loop = BotLoop::new(mux.as_ref(), &bots, &state, &home, id, deps)?;
@@ -182,6 +186,39 @@ pub fn run(id: &str) -> Result<()> {
         };
         events.wait(wait, NEWS_WAIT);
     }
+}
+
+fn observed(mux: &dyn Multiplexer, state: &StateStore) -> Result<Option<Observed>> {
+    if mux.name() != "tmux" {
+        return Ok(None);
+    }
+    let Some(boot) = mux.server_boot_id()? else {
+        return Ok(None);
+    };
+    let instance = mux.instance_id();
+    let max_log_bytes = Config::load(None)?.events.max_log_bytes;
+    let log = EventLog::new(state.base_path(), max_log_bytes);
+    let mut statuses = log.read_all(Topic::AgentStatus);
+    statuses.retain(|event| event.payload["pane_key"]["instance"] == instance.as_str());
+    let mut saved = state.list_all_agents()?;
+    saved.retain(|agent| agent.pane_key.backend == "tmux" && agent.pane_key.instance == instance);
+    Ok(Some(Observed {
+        boot,
+        saved,
+        panes: mux.get_all_live_pane_info_strict()?,
+        statuses,
+        lifecycle: log.read_all(Topic::PaneLifecycle),
+        tags: mux
+            .bot_owned_panes()?
+            .into_iter()
+            .filter_map(|pane| Some((pane.pane_id.clone(), BotOwner::of_pane(&pane)?)))
+            .collect(),
+    }))
+}
+
+fn project_of(dir: &Path) -> Option<PathBuf> {
+    let root = git::get_main_worktree_root_in(Some(dir)).ok()?;
+    Some(canonical_ledger_path(&root))
 }
 
 pub fn ensure_or_warn(mux: &dyn Multiplexer, bots: &BotStore, id: &str) {
@@ -300,7 +337,7 @@ impl<'a> BotLoop<'a> {
         self.wake.note_paused(bot.paused);
         let works = self.read_works(&bot)?;
         if let Err(error) = self.take_events(&bot) {
-            self.say_once(format!("Can't count the ended runs: {error:#}"));
+            self.say_once(format!("Can't count what the triggers watch: {error:#}"));
         }
         self.save()?;
         let chat = bot_chat::running(self.mux, self.state, self.id)?;
@@ -321,7 +358,8 @@ impl<'a> BotLoop<'a> {
             return Ok(Next::NewsWaits);
         }
         let facts = self.facts(&works);
-        if let Some(reason) = self.wake.stuck(&facts) {
+        let stuck = self.wake.stuck(&facts);
+        if let Some(reason) = stuck.or_else(|| self.wake.stuck_stop(&self.due_marked(&bot))) {
             self.pause(config, &bot, &reason)?;
             return Ok(Next::Quiet);
         }
@@ -342,19 +380,52 @@ impl<'a> BotLoop<'a> {
         };
         let now = (self.deps.now)();
         let chat_dir = canonical_ledger_path(self.home);
-        self.wake.take_events(bot, |trigger, from| {
+        let watched = self.watch_agents(bot, now);
+        self.wake.take_events(bot, |trigger, from, watch| {
             if trigger.reads_runs() {
                 ended_runs(trigger, bot, &chat_dir, &runs, from, now)
+            } else if trigger.reads_agents() {
+                stopped_agents(trigger, bot, &chat_dir, watch.stops(), from, now)
             } else {
                 Found::nothing(from)
             }
         });
+        watched
+    }
+
+    fn watch_agents(&mut self, bot: &Bot, now: u64) -> Result<()> {
+        let since = bot.triggers.iter().filter(|trigger| trigger.reads_agents());
+        let Some(after) = since.map(|trigger| trigger.since).min() else {
+            self.wake.watch_mut().forget_agents();
+            return Ok(());
+        };
+        let Some(observed) = (self.deps.agents)()? else {
+            return Ok(());
+        };
+        let lookup = Lookup {
+            project: &project_of,
+            owner: &|dir| {
+                let runs = (self.deps.runs)().ok()?;
+                let own = runs.iter().rev().find(|run| run.worktree_path == dir)?;
+                own.bot.clone()
+            },
+        };
+        self.wake
+            .watch_mut()
+            .observe(&observed, after, now, &lookup);
         Ok(())
     }
 
     fn due(&self, bot: &Bot) -> Vec<Carried> {
         let now = (self.deps.now)();
         self.wake.due(bot, now, &(self.deps.local_day)(now))
+    }
+
+    fn due_marked(&self, bot: &Bot) -> Vec<Carried> {
+        let mut due = self.due(bot);
+        let mark = |dir: &Path| (self.deps.folder_mark)(dir).unwrap_or_default();
+        due.iter_mut().for_each(|carried| carried.mark_stops(mark));
+        due
     }
 
     fn read_works(&mut self, bot: &Bot) -> Result<Option<Vec<BotWork>>> {
@@ -491,7 +562,7 @@ impl<'a> BotLoop<'a> {
         if bot.paused || !self.is_free(config, &chat)? {
             return Ok(Next::NewsWaits);
         }
-        let triggers = self.due(&bot);
+        let triggers = self.due_marked(&bot);
         if facts.is_empty() && triggers.is_empty() {
             return Ok(Next::Quiet);
         }

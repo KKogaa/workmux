@@ -73,7 +73,7 @@ fn sending(at: u64, facts: Facts, triggers: Vec<Carried>) -> Sending {
 }
 
 fn look(wake: &mut Wake, bot: &Bot, runs: &[RunRecord]) {
-    wake.take_events(bot, |trigger, from| {
+    wake.take_events(bot, |trigger, from, _| {
         ended_runs(trigger, bot, Path::new("/home/me"), runs, from, SINCE)
     });
 }

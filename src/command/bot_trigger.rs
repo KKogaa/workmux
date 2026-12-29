@@ -79,6 +79,8 @@ pub struct AddArgs {
 enum Event {
     /// An agent's run ended
     RunEnded,
+    /// An agent stopped at a usage limit or exited unexpectedly
+    AgentStopped,
 }
 
 impl TriggerAction {
@@ -157,6 +159,7 @@ fn add(
     };
     let on = match args.on {
         Event::RunEnded => On::RunEnded { every: args.every },
+        Event::AgentStopped => On::AgentStopped { every: args.every },
     };
     let trigger_id = new_id()?;
     let start = Start::now(ledger, now)?;
@@ -398,7 +401,7 @@ impl TriggerView {
             ),
             Held::NotWatched => format!(
                 "not watched yet. Look at window {} in the {BOT_SESSION} session: it says so if \
-                 the run history can't be read. If it doesn't, the bot's updates run an older \
+                 what it watches can't be read. If it doesn't, the bot's updates run an older \
                  workmux: close that window, then run 'workmux bot resume {name}'.",
                 bot_loop::window_name(&bot.id)
             ),

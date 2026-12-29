@@ -6,6 +6,8 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::bot_agents::{Reason, Stop};
+use crate::bot_start::BotOwner;
 use crate::bot_store::Bot;
 use crate::costs::ledger::{RunLedger, RunRecord};
 
@@ -67,13 +69,19 @@ impl Trigger {
 
     pub fn threshold(&self) -> Option<u64> {
         match self.on {
-            SavedEvent::Known(On::RunEnded { every }) => Some(u64::from(every.get())),
+            SavedEvent::Known(On::RunEnded { every } | On::AgentStopped { every }) => {
+                Some(u64::from(every.get()))
+            }
             SavedEvent::Unknown(_) => None,
         }
     }
 
     pub fn reads_runs(&self) -> bool {
         !self.paused && matches!(self.on, SavedEvent::Known(On::RunEnded { .. }))
+    }
+
+    pub fn reads_agents(&self) -> bool {
+        !self.paused && matches!(self.on, SavedEvent::Known(On::AgentStopped { .. }))
     }
 
     fn watches(&self, bot: &Bot, repo: Option<&Path>) -> bool {
@@ -118,6 +126,7 @@ impl SavedEvent {
     pub fn name(&self) -> &str {
         match self {
             Self::Known(On::RunEnded { .. }) => "run-ended",
+            Self::Known(On::AgentStopped { .. }) => "agent-stopped",
             Self::Unknown(value) => value["event"].as_str().unwrap_or("unknown"),
         }
     }
@@ -127,6 +136,7 @@ impl SavedEvent {
 #[serde(tag = "event", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum On {
     RunEnded { every: NonZeroU32 },
+    AgentStopped { every: NonZeroU32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +155,15 @@ pub struct TriggerEvent {
     pub project: Option<PathBuf>,
     pub name: String,
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<Stopped>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stopped {
+    pub reason: Reason,
+    pub dir: PathBuf,
+    pub mark: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,13 +223,53 @@ pub fn ended_runs(
     let mut events: Vec<TriggerEvent> = ended()
         .filter(|(run, at)| from.is_new(&run.id, *at))
         .filter(|(run, _)| trigger.watches(bot, run.repo.as_deref()))
-        .filter(|(run, _)| run.worktree_path != chat_dir && !is_unasked_work_of(bot, run))
+        .filter(|(run, _)| {
+            run.worktree_path != chat_dir && !is_unasked_work_of(bot, run.bot.as_ref())
+        })
         .map(|(run, at)| run_event(run, at))
         .collect();
     events.sort_by_key(|event| event.at);
     Found {
         events,
         next: from.past(ended().map(|(run, at)| (run.id.as_str(), at)), now),
+    }
+}
+
+pub fn stopped_agents(
+    trigger: &Trigger,
+    bot: &Bot,
+    chat_dir: &Path,
+    stops: &[Stop],
+    from: &Position,
+    now: u64,
+) -> Found {
+    let mut events: Vec<TriggerEvent> = stops
+        .iter()
+        .filter(|stop| from.is_new(&stop.key, stop.at))
+        .filter(|stop| trigger.watches(bot, stop.project.as_deref()))
+        .filter(|stop| stop.dir != chat_dir && !is_unasked_work_of(bot, stop.owner.as_ref()))
+        .map(stop_event)
+        .collect();
+    events.sort_by_key(|event| event.at);
+    let recorded = stops.iter().map(|stop| (stop.key.as_str(), stop.at));
+    Found {
+        events,
+        next: from.past(recorded, now),
+    }
+}
+
+fn stop_event(stop: &Stop) -> TriggerEvent {
+    TriggerEvent {
+        key: stop.key.clone(),
+        at: stop.at,
+        project: stop.project.clone(),
+        name: stop.name.clone(),
+        id: stop.pane_id.clone(),
+        stopped: Some(Stopped {
+            reason: stop.reason,
+            dir: stop.dir.clone(),
+            mark: String::new(),
+        }),
     }
 }
 
@@ -225,10 +284,8 @@ pub fn check_instruction(text: &str) -> Result<String> {
     Ok(text.to_string())
 }
 
-fn is_unasked_work_of(bot: &Bot, run: &RunRecord) -> bool {
-    run.bot
-        .as_ref()
-        .is_some_and(|owner| owner.bot_id == bot.id && !owner.from_person)
+fn is_unasked_work_of(bot: &Bot, owner: Option<&BotOwner>) -> bool {
+    owner.is_some_and(|owner| owner.bot_id == bot.id && !owner.from_person)
 }
 
 fn run_event(run: &RunRecord, at: u64) -> TriggerEvent {
@@ -242,6 +299,7 @@ fn run_event(run: &RunRecord, at: u64) -> TriggerEvent {
         project: run.repo.clone(),
         name: run.handle.clone().unwrap_or_else(folder),
         id: run.id.clone(),
+        stopped: None,
     }
 }
 
