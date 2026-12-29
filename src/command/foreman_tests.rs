@@ -2635,7 +2635,7 @@ fn event_waiter_handles_resync_and_disconnect_without_tight_spin() {
     });
 
     let poll = Duration::from_millis(60);
-    let mut waiter = EventWaiter::new(Some(instance_id));
+    let mut waiter = EventWaiter::new(Some(instance_id), SUBSCRIBED_TOPICS);
 
     let resync_start = Instant::now();
     waiter.wait(Duration::from_secs(2), poll);

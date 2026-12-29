@@ -222,6 +222,8 @@ pub fn sample_chat_loaded(id: &str, name: &str) -> LoadedBot {
                 ask_first: false,
                 paused: false,
                 pause_reason: None,
+                triggers: Vec::new(),
+                trigger_wakes_per_day: crate::bot_store::DEFAULT_TRIGGER_WAKES_PER_DAY,
                 dir: PathBuf::from(format!("/state/bots/{id}")),
                 job_file: PathBuf::from(format!("/state/bots/{id}/job.md")),
             },

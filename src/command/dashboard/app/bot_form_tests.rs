@@ -583,6 +583,7 @@ fn what_is_kept_names_the_agents() {
         since: None,
         runs: true,
         through_orchestrator: false,
+        from_person: false,
         issue: None,
     };
     let history = "the conversation stays in the agent's own history.";

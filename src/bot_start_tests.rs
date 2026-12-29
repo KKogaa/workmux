@@ -373,6 +373,20 @@ fn another_repository_is_refused_with_the_command_that_allows_it() {
 }
 
 #[test]
+fn a_trigger_on_every_project_does_not_let_the_bot_work_in_them() {
+    let starts = Starts::new();
+    let other = make_repo(starts.temp.path(), "other");
+    let path = starts.bot.dir.join("bot.json");
+    let mut record: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    record["triggers"] = serde_json::json!([crate::bot_trigger::tests::trigger("t1", 1)]);
+    fs::write(&path, record.to_string()).unwrap();
+
+    let result = starts.begin_in(&starts.chat(), &other, Kind::Worker, 1, || true);
+    assert!(refusal(result).contains("workmux bot edit"));
+}
+
+#[test]
 fn a_folder_name_that_tmux_would_expand_is_refused() {
     let starts = Starts::new();
     ["#(id)", "#{pane_id}"].into_iter().for_each(|name| {

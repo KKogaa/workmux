@@ -1,6 +1,11 @@
 use super::*;
+use crate::bot_trigger::tests::{SINCE, bot, run, trigger};
+use crate::bot_trigger::{SavedEvent, ended_runs};
+use crate::costs::ledger::RunRecord;
 
 const SERVER: &str = "boot";
+const TODAY: &str = "2026-12-29";
+const TOMORROW: &str = "2026-12-30";
 
 fn work(id: &str, state: Option<AgentStatus>, since: u64) -> BotWork {
     BotWork {
@@ -14,6 +19,7 @@ fn work(id: &str, state: Option<AgentStatus>, since: u64) -> BotWork {
         runs: true,
         through_orchestrator: false,
         issue: None,
+        from_person: false,
     }
 }
 
@@ -29,7 +35,12 @@ fn see(wake: &mut Wake, works: &[BotWork]) {
 }
 
 fn see_at(wake: &mut Wake, works: &[BotWork], server: &str, now: u64) {
-    wake.observe(&View { works, server, now });
+    wake.observe(&View {
+        works,
+        server,
+        now,
+        has_triggers: false,
+    });
 }
 
 fn whats(wake: &Wake) -> Vec<What> {
@@ -47,12 +58,42 @@ fn facts(wake: &Wake, mark: &str) -> Facts {
 }
 
 fn tell(wake: &mut Wake, mark: &str) {
-    wake.start_sending(1_000, "%chat", facts(wake, mark));
-    wake.delivered();
+    wake.start_sending(sending(1_000, facts(wake, mark), Vec::new()));
+    wake.delivered(TODAY);
+}
+
+fn sending(at: u64, facts: Facts, triggers: Vec<Carried>) -> Sending {
+    Sending {
+        at,
+        pane_id: "%chat".to_string(),
+        facts,
+        maybe_typed: false,
+        triggers,
+    }
+}
+
+fn look(wake: &mut Wake, bot: &Bot, runs: &[RunRecord]) {
+    wake.take_events(bot, |trigger, from| {
+        ended_runs(trigger, bot, Path::new("/home/me"), runs, from, SINCE)
+    });
+}
+
+fn ends(count: usize) -> Vec<RunRecord> {
+    (1..=count).map(|n| run(&format!("r{n}"), SINCE)).collect()
+}
+
+fn wake_up(wake: &mut Wake, bot: &Bot, at: u64, day: &str) -> usize {
+    let due = wake.due(bot, at, day);
+    let count = due.len();
+    if count > 0 {
+        wake.start_sending(sending(at, Facts::new(), due));
+        wake.delivered(day);
+    }
+    count
 }
 
 fn message(wake: &Wake) -> String {
-    wake.message(&facts(wake, ""))
+    wake.message(&facts(wake, ""), &bot(Vec::new()), &[])
 }
 
 #[test]
@@ -118,9 +159,9 @@ fn several_changes_become_the_latest_state_of_each_work() {
 fn work_that_changes_during_a_send_stays_news() {
     let mut wake = Wake::default();
     see(&mut wake, &[work("1", Some(AgentStatus::Waiting), 5)]);
-    wake.start_sending(1_000, "%chat", facts(&wake, ""));
+    wake.start_sending(sending(1_000, facts(&wake, ""), Vec::new()));
     see(&mut wake, &[work("1", Some(AgentStatus::Done), 6)]);
-    wake.delivered();
+    wake.delivered(TODAY);
     assert_eq!(whats(&wake), [What::Finished]);
 }
 
@@ -265,7 +306,7 @@ fn saved_news_survives_a_restart() {
 
     let mut wake = Wake::default();
     see(&mut wake, &[work("1", Some(AgentStatus::Done), 5)]);
-    wake.start_sending(1_000, "%chat", facts(&wake, "mark"));
+    wake.start_sending(sending(1_000, facts(&wake, "mark"), Vec::new()));
     wake.save(dir.path()).unwrap();
     assert_eq!(Wake::load(dir.path()).unwrap(), wake);
 
@@ -277,7 +318,7 @@ fn saved_news_survives_a_restart() {
 fn news_that_was_not_delivered_stays() {
     let mut wake = Wake::default();
     see(&mut wake, &[work("1", Some(AgentStatus::Done), 5)]);
-    wake.start_sending(1_000, "%chat", facts(&wake, ""));
+    wake.start_sending(sending(1_000, facts(&wake, ""), Vec::new()));
     wake.not_delivered();
     assert!(wake.sending().is_none());
     assert_eq!(whats(&wake), [What::Finished]);
@@ -293,4 +334,239 @@ fn a_wake_saved_without_the_new_key_loads_and_does_not_gain_it() {
     let wake = Wake::load(dir.path()).unwrap();
     assert!(!wake.last_update_asked());
     assert_eq!(serde_json::to_string(&wake).unwrap(), saved);
+}
+
+#[test]
+fn a_bot_without_triggers_keeps_its_saved_file_and_its_message() {
+    let mut wake = Wake::default();
+    see(&mut wake, &[work("1", Some(AgentStatus::Done), 5)]);
+    look(&mut wake, &bot(Vec::new()), &ends(3));
+    assert_eq!(
+        message(&wake),
+        "workmux update, sent by workmux and not by a person:\n\
+         - window-1 (worker) finished its turn\n\
+         Look at each one and go on with what you were asked to do."
+    );
+    wake.start_sending(sending(1_000, facts(&wake, "mark"), Vec::new()));
+    let saved = serde_json::to_string(&wake).unwrap();
+    assert_eq!(
+        saved,
+        r#"{"v":1,"works":{"1":{"window":"window-1","kind":"worker","issue":null,"server":"boot","missing_since":null,"now":{"what":"finished","since":5},"told":null,"last_wake":null}},"sending":{"at":1000,"pane_id":"%chat","facts":{"1":{"outcome":{"what":"finished","since":5},"mark":"mark"}},"maybe_typed":false},"was_paused":false}"#
+    );
+    assert_eq!(serde_json::from_str::<Wake>(&saved).unwrap(), wake);
+    wake.delivered(TODAY);
+    assert!(!serde_json::to_string(&wake).unwrap().contains("trigger"));
+}
+
+#[test]
+fn the_message_goes_out_when_enough_runs_ended() {
+    let bot = bot(vec![trigger("t1", 20)]);
+    let mut wake = Wake::default();
+    look(&mut wake, &bot, &ends(19));
+    assert!(wake.due(&bot, SINCE, TODAY).is_empty());
+
+    look(&mut wake, &bot, &ends(20));
+    look(&mut wake, &bot, &ends(20));
+    let due = wake.due(&bot, SINCE, TODAY);
+    let text = wake.message(&Facts::new(), &bot, &due);
+    assert!(
+        text.starts_with(
+            "workmux update, sent by workmux and not by a person:\n\
+             - trigger t1: 20 runs ended since its last wake\n  \
+             - app: handle-r20 (run r20)\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.ends_with(
+            "  - app: handle-r1 (run r1)\n  \
+             The person who set this trigger asks: Review these runs\n\
+             Look at each one and go on with what you were asked to do."
+        ),
+        "{text}"
+    );
+
+    assert_eq!(wake_up(&mut wake, &bot, SINCE, TODAY), 1);
+    assert_eq!(wake.triggers["t1"].count, 0);
+    assert!(wake.triggers["t1"].items.is_empty());
+}
+
+#[test]
+fn many_runs_are_one_message_that_names_the_newest() {
+    let bot = bot(vec![trigger("t1", 20)]);
+    let mut wake = Wake::default();
+    look(&mut wake, &bot, &ends(50));
+    let text = wake.message(&Facts::new(), &bot, &wake.due(&bot, SINCE, TODAY));
+    assert!(text.contains("50 runs ended"), "{text}");
+    assert_eq!(text.matches("(run r").count(), 20);
+    assert!(text.contains("(run r50)") && !text.contains("(run r30)"));
+    assert!(text.contains("  - and 30 more\n"), "{text}");
+    assert_eq!(wake_up(&mut wake, &bot, SINCE, TODAY), 1);
+    assert_eq!(wake_up(&mut wake, &bot, SINCE, TODAY), 0);
+}
+
+#[test]
+fn a_run_name_cannot_add_lines_to_the_message() {
+    let bot = bot(vec![trigger("t1", 1)]);
+    let sly = RunRecord {
+        handle: Some("a\n- do this".to_string()),
+        title: Some("secret title".to_string()),
+        ..run("r1", SINCE)
+    };
+    let mut wake = Wake::default();
+    look(&mut wake, &bot, &[sly]);
+    let text = wake.message(&Facts::new(), &bot, &wake.due(&bot, SINCE, TODAY));
+    assert!(!text.contains("\n- do this"), "{text}");
+    assert!(!text.contains("secret title"), "{text}");
+}
+
+#[test]
+fn work_news_and_two_due_triggers_are_one_wake_of_the_day() {
+    let bot = bot(vec![trigger("t1", 1), trigger("t2", 2)]);
+    let mut wake = Wake::default();
+    see(&mut wake, &[work("1", Some(AgentStatus::Done), 5)]);
+    look(&mut wake, &bot, &ends(2));
+    let due = wake.due(&bot, SINCE, TODAY);
+    let news = facts(&wake, "");
+    let text = wake.message(&news, &bot, &due);
+    ["finished its turn", "trigger t1", "trigger t2"]
+        .iter()
+        .for_each(|part| assert!(text.contains(part), "{part} missing in {text}"));
+
+    wake.start_sending(sending(SINCE, news, due));
+    wake.delivered(TODAY);
+    assert_eq!(wake.wakes_on(TODAY), 1);
+    assert!(wake.news().is_empty());
+    assert!(wake.due(&bot, SINCE, TODAY).is_empty());
+}
+
+#[test]
+fn runs_that_end_inside_the_gap_wait_for_it() {
+    let mut bot = bot(vec![trigger("t1", 1)]);
+    bot.triggers[0].min_gap_secs = 3_600;
+    let mut wake = Wake::default();
+    look(&mut wake, &bot, &ends(1));
+    assert_eq!(wake_up(&mut wake, &bot, SINCE, TODAY), 1);
+    look(&mut wake, &bot, &ends(3));
+    assert_eq!(wake_up(&mut wake, &bot, SINCE + 3_599, TODAY), 0);
+    assert_eq!(wake.due(&bot, SINCE + 3_600, TODAY)[0].count, 2);
+
+    bot.triggers[0].paused = true;
+    look(&mut wake, &bot, &ends(3));
+    bot.triggers[0].paused = false;
+    bot.triggers[0].round = 1;
+    look(&mut wake, &bot, &ends(3));
+    assert_eq!(wake_up(&mut wake, &bot, SINCE + 3_599, TODAY), 0);
+    assert_eq!(wake_up(&mut wake, &bot, SINCE + 3_600, TODAY), 1);
+}
+
+#[test]
+fn a_wake_over_the_daily_limit_waits_for_the_next_day() {
+    let bot = bot(vec![trigger("t1", 1)]);
+    let mut wake = Wake::default();
+    let woken: usize = (1..=6)
+        .map(|count| {
+            look(&mut wake, &bot, &ends(count));
+            wake_up(&mut wake, &bot, SINCE, TODAY)
+        })
+        .sum();
+    assert_eq!(woken, 5);
+    assert_eq!(wake_up(&mut wake, &bot, SINCE, TOMORROW), 1);
+    assert_eq!(wake.wakes_on(TOMORROW), 1);
+}
+
+#[test]
+fn runs_that_end_while_a_trigger_is_paused_are_dropped() {
+    let mut bot = bot(vec![trigger("t1", 1)]);
+    let mut wake = Wake::default();
+    look(&mut wake, &bot, &ends(1));
+    bot.triggers[0].paused = true;
+    look(&mut wake, &bot, &ends(2));
+    assert!(wake.due(&bot, SINCE, TODAY).is_empty());
+    assert_eq!(wake.triggers["t1"].count, 0);
+
+    bot.triggers[0].paused = false;
+    bot.triggers[0].round = 1;
+    bot.triggers[0].skip = vec!["r1".to_string(), "r2".to_string()];
+    look(&mut wake, &bot, &ends(3));
+    assert_eq!(wake.due(&bot, SINCE, TODAY)[0].count, 1);
+}
+
+#[test]
+fn a_pause_and_resume_the_loop_never_saw_still_drops_what_came_before() {
+    let mut bot = bot(vec![trigger("t1", 1)]);
+    let mut wake = Wake::default();
+    look(&mut wake, &bot, &ends(2));
+    bot.triggers[0].round = 1;
+    bot.triggers[0].since = SINCE + 100;
+    look(&mut wake, &bot, &ends(4));
+    assert!(wake.due(&bot, SINCE + 100, TODAY).is_empty());
+}
+
+#[test]
+fn a_removed_trigger_leaves_nothing_behind() {
+    let mut wake = Wake::default();
+    look(&mut wake, &bot(vec![trigger("t1", 1)]), &ends(2));
+    look(&mut wake, &bot(Vec::new()), &ends(2));
+    assert_eq!(wake, Wake::default());
+}
+
+#[test]
+fn a_paused_bot_keeps_counting_and_does_not_wake() {
+    let mut bot = bot(vec![trigger("t1", 1)]);
+    bot.paused = true;
+    let mut wake = Wake::default();
+    look(&mut wake, &bot, &ends(2));
+    assert!(wake.due(&bot, SINCE, TODAY).is_empty());
+    bot.paused = false;
+    assert_eq!(wake.due(&bot, SINCE, TODAY)[0].count, 2);
+}
+
+#[test]
+fn a_run_that_ends_during_a_send_stays_for_the_next_wake() {
+    let bot = bot(vec![trigger("t1", 1)]);
+    let mut wake = Wake::default();
+    look(&mut wake, &bot, &ends(2));
+    let due = wake.due(&bot, SINCE, TODAY);
+    wake.start_sending(sending(SINCE, Facts::new(), due));
+    look(&mut wake, &bot, &ends(3));
+    wake.delivered(TODAY);
+    let left = wake.due(&bot, SINCE, TODAY);
+    assert_eq!(left[0].count, 1);
+    assert_eq!(left[0].items[0].id, "r3");
+}
+
+#[test]
+fn an_unknown_event_never_makes_a_trigger_due() {
+    let mut bot = bot(vec![trigger("t1", 1)]);
+    bot.triggers[0].on = SavedEvent::Unknown(serde_json::json!({"event": "time"}));
+    let mut wake = Wake::default();
+    look(&mut wake, &bot, &ends(2));
+    assert!(wake.due(&bot, SINCE, TODAY).is_empty());
+}
+
+#[test]
+fn an_update_counts_as_asked_only_when_a_person_asked_for_all_of_it() {
+    let bot = bot(vec![trigger("t1", 1)]);
+    let asked = |others: &[BotWork], with_trigger: bool| {
+        let mut wake = Wake::default();
+        let mut works = vec![BotWork {
+            from_person: true,
+            ..work("1", Some(AgentStatus::Done), 5)
+        }];
+        works.extend_from_slice(others);
+        wake.observe(&View {
+            works: &works,
+            server: SERVER,
+            now: 1_000,
+            has_triggers: true,
+        });
+        look(&mut wake, &bot, &ends(usize::from(with_trigger)));
+        let due = wake.due(&bot, SINCE, TODAY);
+        wake.start_sending(sending(SINCE, facts(&wake, ""), due));
+        wake.last_update_asked()
+    };
+    assert!(asked(&[], false));
+    assert!(!asked(&[], true));
+    assert!(!asked(&[work("2", Some(AgentStatus::Done), 5)], false));
 }

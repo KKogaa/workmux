@@ -567,6 +567,7 @@ fn desk_with_a_waiting_worker(chat_waits: bool) -> Desk {
             since: None,
             runs: true,
             through_orchestrator: false,
+            from_person: false,
             issue: None,
         }]);
     }

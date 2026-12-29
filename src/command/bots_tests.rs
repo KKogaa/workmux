@@ -404,6 +404,7 @@ fn any_bot_json_adds_kind_and_preserves_chat_fields() {
             since: Some(7),
             runs: true,
             through_orchestrator: false,
+            from_person: false,
             issue: None,
         }]),
         updates: Some(true),

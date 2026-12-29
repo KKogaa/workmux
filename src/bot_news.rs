@@ -7,6 +7,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::bot_start::Kind;
+use crate::bot_store::Bot;
+use crate::bot_trigger::{Found, Position, Trigger, TriggerEvent};
 use crate::command::bots::BotWork;
 use crate::issue_ref::IssueRef;
 use crate::multiplexer::AgentStatus;
@@ -21,6 +23,8 @@ const RESTORE_GRACE_SECS: u64 = 600;
 pub const WAKE_LIMIT: u32 = 5;
 // lint-allow(hardcoded-limit): keeps one long window name from filling the message
 const MAX_NAME_CHARS: usize = 60;
+// lint-allow(hardcoded-limit): how many ended runs a message names; the rest are only counted
+const MAX_NAMED_EVENTS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -89,6 +93,8 @@ struct Seen {
     now: Option<Outcome>,
     told: Option<Outcome>,
     last_wake: Option<LastWake>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    from_person: bool,
 }
 
 impl Seen {
@@ -102,12 +108,14 @@ impl Seen {
             now: None,
             told: None,
             last_wake: None,
+            from_person: false,
         }
     }
 
-    fn see(&mut self, work: &BotWork, server: &str) {
+    fn see(&mut self, work: &BotWork, view: &View) {
         self.window.clone_from(&work.window);
-        self.server = server.to_string();
+        self.server = view.server.to_string();
+        self.from_person = view.has_triggers && work.from_person;
         self.missing_since = None;
         self.now = self.now.filter(|outcome| outcome.what != What::Closed);
         let dated = |what| {
@@ -198,17 +206,129 @@ pub struct Fact {
 pub type Facts = BTreeMap<String, Fact>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TriggerState {
+    round: u64,
+    #[serde(flatten)]
+    position: Position,
+    count: u64,
+    items: Vec<TriggerEvent>,
+    last_wake: Option<u64>,
+}
+
+impl TriggerState {
+    fn of(trigger: &Trigger, before: Option<Self>) -> Self {
+        let last_wake = before.as_ref().and_then(|state| state.last_wake);
+        before
+            .filter(|state| state.round == trigger.round)
+            .unwrap_or_else(|| Self {
+                round: trigger.round,
+                position: Position::starting(trigger),
+                count: 0,
+                items: Vec::new(),
+                last_wake,
+            })
+    }
+
+    fn drop_pending(&mut self) {
+        self.count = 0;
+        self.items.clear();
+    }
+
+    fn add(&mut self, found: Found) {
+        self.position = found.next;
+        self.count += found.events.len() as u64;
+        self.items.extend(found.events);
+        let older = self.items.len().saturating_sub(MAX_NAMED_EVENTS);
+        self.items.drain(..older);
+    }
+
+    fn due(&self, trigger: &Trigger, now: u64) -> bool {
+        let gap_is_over = self
+            .last_wake
+            .is_none_or(|at| now >= at.saturating_add(trigger.min_gap_secs));
+        !trigger.paused
+            && self.round == trigger.round
+            && trigger.threshold().is_some_and(|every| self.count >= every)
+            && gap_is_over
+    }
+
+    fn woke(&mut self, at: u64, carried: &Carried) {
+        self.last_wake = Some(at);
+        if self.round == carried.round {
+            self.count = self.count.saturating_sub(carried.count);
+            self.items
+                .retain(|item| carried.items.iter().all(|sent| sent.key != item.key));
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TriggerDay {
+    day: String,
+    wakes: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Carried {
+    id: String,
+    round: u64,
+    count: u64,
+    items: Vec<TriggerEvent>,
+}
+
+impl Carried {
+    pub fn line(&self) -> String {
+        let runs = if self.count == 1 { "run" } else { "runs" };
+        format!(
+            "trigger {}: {} {runs} ended since its last wake",
+            self.id, self.count
+        )
+    }
+
+    fn block(&self, instruction: &str) -> String {
+        let named: String = self.items.iter().rev().map(run_line).collect();
+        let unnamed = self.count.saturating_sub(self.items.len() as u64);
+        let rest = if unnamed == 0 {
+            String::new()
+        } else {
+            format!("  - and {unnamed} more\n")
+        };
+        format!(
+            "- {}\n{named}{rest}  The person who set this trigger asks: {instruction}\n",
+            self.line()
+        )
+    }
+}
+
+fn run_line(run: &TriggerEvent) -> String {
+    let project = run
+        .project
+        .as_deref()
+        .and_then(Path::file_name)
+        .map(|name| format!("{}: ", clean_name(&name.to_string_lossy())))
+        .unwrap_or_default();
+    format!(
+        "  - {project}{} (run {})\n",
+        clean_name(&run.name),
+        clean_name(&run.id)
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sending {
     pub at: u64,
     pub pane_id: String,
     pub facts: Facts,
     pub maybe_typed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<Carried>,
 }
 
 pub struct View<'a> {
     pub works: &'a [BotWork],
     pub server: &'a str,
     pub now: u64,
+    pub has_triggers: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +339,10 @@ pub struct Wake {
     was_paused: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     last_update_asked: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    triggers: BTreeMap<String, TriggerState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trigger_day: Option<TriggerDay>,
 }
 
 impl Default for Wake {
@@ -229,6 +353,8 @@ impl Default for Wake {
             sending: None,
             was_paused: false,
             last_update_asked: false,
+            triggers: BTreeMap::new(),
+            trigger_day: None,
         }
     }
 }
@@ -282,7 +408,7 @@ impl Wake {
             self.works
                 .entry(work.id.clone())
                 .or_insert_with(|| Seen::new(work, view.server))
-                .see(work, view.server);
+                .see(work, view);
         }
         let open: HashSet<&str> = own().map(|work| work.id.as_str()).collect();
         self.works
@@ -305,14 +431,63 @@ impl Wake {
             .collect()
     }
 
-    pub fn message(&self, facts: &Facts) -> String {
+    pub fn take_events(&mut self, bot: &Bot, source: impl Fn(&Trigger, &Position) -> Found) {
+        let mut before = std::mem::take(&mut self.triggers);
+        self.triggers = bot
+            .triggers
+            .iter()
+            .map(|trigger| {
+                let mut state = TriggerState::of(trigger, before.remove(&trigger.id));
+                if trigger.paused {
+                    state.drop_pending();
+                } else {
+                    state.add(source(trigger, &state.position));
+                }
+                (trigger.id.clone(), state)
+            })
+            .collect();
+    }
+
+    pub fn due(&self, bot: &Bot, now: u64, day: &str) -> Vec<Carried> {
+        if bot.paused || self.wakes_on(day) >= bot.trigger_wakes_per_day {
+            return Vec::new();
+        }
+        bot.triggers
+            .iter()
+            .filter_map(|trigger| {
+                let state = self.triggers.get(&trigger.id)?;
+                state.due(trigger, now).then(|| Carried {
+                    id: trigger.id.clone(),
+                    round: state.round,
+                    count: state.count,
+                    items: state.items.clone(),
+                })
+            })
+            .collect()
+    }
+
+    fn wakes_on(&self, day: &str) -> u32 {
+        self.trigger_day
+            .as_ref()
+            .filter(|counted| counted.day == day)
+            .map_or(0, |counted| counted.wakes)
+    }
+
+    pub fn message(&self, facts: &Facts, bot: &Bot, triggers: &[Carried]) -> String {
         let lines: String = self
             .lines(facts)
             .iter()
             .map(|line| format!("- {line}\n"))
             .collect();
+        let asked: String = triggers
+            .iter()
+            .filter_map(|carried| {
+                let trigger = bot.triggers.iter().find(|own| own.id == carried.id)?;
+                Some(carried.block(&trigger.instruction))
+            })
+            .collect();
         format!(
-            "{UPDATE_OPENING}, sent by workmux and not by a person:\n{lines}Look at each one and go on with what you were asked to do."
+            "{UPDATE_OPENING}, sent by workmux and not by a person:\n{lines}{asked}Look at each one and go on with what you were asked to do."
         )
     }
 
@@ -322,13 +497,13 @@ impl Wake {
             .find_map(|(id, fact)| self.works.get(id)?.stuck(fact))
     }
 
-    pub fn start_sending(&mut self, at: u64, pane_id: &str, facts: Facts) {
-        self.sending = Some(Sending {
-            at,
-            pane_id: pane_id.to_string(),
-            facts,
-            maybe_typed: false,
-        });
+    pub fn start_sending(&mut self, sending: Sending) {
+        self.last_update_asked = sending.triggers.is_empty()
+            && sending
+                .facts
+                .keys()
+                .all(|id| self.works.get(id).is_some_and(|seen| seen.from_person));
+        self.sending = Some(sending);
     }
 
     pub fn maybe_typed(&mut self) {
@@ -337,11 +512,24 @@ impl Wake {
         }
     }
 
-    pub fn delivered(&mut self) {
-        let facts = self.sending.take().map(|sending| sending.facts);
-        for (id, fact) in facts.into_iter().flatten() {
+    pub fn delivered(&mut self, day: &str) {
+        let Some(sending) = self.sending.take() else {
+            return;
+        };
+        for (id, fact) in sending.facts {
             if let Some(seen) = self.works.get_mut(&id) {
                 seen.told(fact);
+            }
+        }
+        if !sending.triggers.is_empty() {
+            self.trigger_day = Some(TriggerDay {
+                day: day.to_string(),
+                wakes: self.wakes_on(day) + 1,
+            });
+        }
+        for carried in &sending.triggers {
+            if let Some(state) = self.triggers.get_mut(&carried.id) {
+                state.woke(sending.at, carried);
             }
         }
         self.works.retain(|_, seen| {
@@ -350,6 +538,7 @@ impl Wake {
     }
 
     pub fn not_delivered(&mut self) {
+        self.last_update_asked = false;
         self.sending = None;
     }
 }

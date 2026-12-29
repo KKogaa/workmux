@@ -46,7 +46,10 @@ pub enum FormField {
 
 pub enum FormMode {
     New,
-    Edit { original: Bot, chat_running: bool },
+    Edit {
+        original: Box<Bot>,
+        chat_running: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,7 +263,7 @@ impl BotForm {
             },
             ask_first: original.ask_first,
             mode: FormMode::Edit {
-                original,
+                original: Box::new(original),
                 chat_running,
             },
             ..Self::new(Vec::new())

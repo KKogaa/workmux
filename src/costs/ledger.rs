@@ -1461,6 +1461,42 @@ mod tests {
     }
 
     #[test]
+    fn a_reconcile_that_ends_nothing_leaves_the_file_alone() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+        let wt = dir.path().join("live");
+        fs::create_dir_all(&wt).unwrap();
+        open_run(&ledger, "live", &wt, "opencode");
+        let stamp = || {
+            let file = fs::metadata(ledger.runs_path()).unwrap();
+            (file.ino(), file.mtime(), file.mtime_nsec())
+        };
+        let before = stamp();
+
+        assert_eq!(ledger.reconcile(3000).unwrap(), 0);
+        assert_eq!(stamp(), before);
+    }
+
+    #[test]
+    fn an_import_saves_the_details_it_adds_to_a_recorded_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = RunLedger::at(dir.path().to_path_buf());
+        let wt = dir.path().join("live");
+        fs::create_dir_all(&wt).unwrap();
+        open_run(&ledger, "live", &wt, "opencode");
+        assert_eq!(ledger.load().unwrap()[0].last_status, None);
+        let mut agent = sample_agent(wt, None, None);
+        agent.status = Some(crate::multiplexer::AgentStatus::Done);
+
+        assert_eq!(ledger.backfill_once(&[agent], None).unwrap(), 0);
+        let runs = ledger.load().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].last_status.as_deref(), Some("done"));
+    }
+
+    #[test]
     fn reconcile_ends_imported_runs_once_their_worktree_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let ledger = RunLedger::at(dir.path().to_path_buf());

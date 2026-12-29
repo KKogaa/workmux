@@ -390,6 +390,26 @@ fn a_bot_is_told_how_to_start_work_within_its_rules() {
 }
 
 #[test]
+fn only_a_bot_with_triggers_is_told_how_to_read_them() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    let plain = Brief::of(&bot);
+    let watching = Brief::of(&Bot {
+        triggers: vec![crate::bot_trigger::tests::trigger("t1", 1)],
+        ..bot
+    });
+    let saved = serde_json::to_string(&plain).unwrap();
+    assert!(!saved.contains("trigger"), "{saved}");
+    let message = watching.message(false).unwrap();
+    assert!(message.contains(TRIGGER_RULE), "{message}");
+    assert_eq!(
+        message.replace(TRIGGER_RULE, ""),
+        plain.message(false).unwrap()
+    );
+    assert_eq!(plain.changed(&watching), ["triggers"]);
+}
+
+#[test]
 fn a_chat_started_before_start_rules_existed_counts_as_old() {
     let saved: Brief =
         serde_json::from_str(r#"{"name": "triage", "job": "Label", "repos": ["/app"]}"#).unwrap();

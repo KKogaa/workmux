@@ -8,6 +8,7 @@ use crate::agent_error::AgentError;
 use crate::bot_news::WAKE_LIMIT;
 use crate::bot_start::{BotOwner, Link};
 use crate::bot_store::StartRules;
+use crate::bot_trigger::tests::{SINCE, run, trigger};
 use crate::multiplexer::AgentStatus;
 use crate::state::AgentState;
 use crate::state::sent::TurnFence;
@@ -34,6 +35,8 @@ struct Fixture {
     before_send: Cell<Option<fn(&Fixture)>>,
     opened: Cell<u32>,
     notes: RefCell<Vec<String>>,
+    ended: RefCell<Vec<RunRecord>>,
+    ledger_unreadable: Cell<bool>,
 }
 
 impl Fixture {
@@ -60,6 +63,8 @@ impl Fixture {
             before_send: Cell::new(None),
             opened: Cell::new(0),
             notes: RefCell::default(),
+            ended: RefCell::default(),
+            ledger_unreadable: Cell::new(false),
         };
         fixture.show(EMPTY_BOX);
         fixture.open_chat();
@@ -121,11 +126,30 @@ impl Fixture {
                 Ok(())
             },
             notify: &|_, title, text| self.notes.borrow_mut().push(format!("{title}: {text}")),
+            local_day: &|at| format!("day {}", at / 86_400),
+            runs: &|| {
+                if self.ledger_unreadable.get() {
+                    bail!("no permission");
+                }
+                Ok(Rc::new(self.ended.borrow().clone()))
+            },
         };
         let home = self.root.path();
         let mut bot_loop =
             BotLoop::new(&self.mux, &self.bots, &self.state, home, &self.id, deps).unwrap();
         act(&mut bot_loop)
+    }
+
+    fn watch(&self, every: u32) {
+        let path = self.bots.dir(&self.id).join("bot.json");
+        let mut record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        record["triggers"] = serde_json::json!([trigger("t1", every)]);
+        std::fs::write(&path, record.to_string()).unwrap();
+    }
+
+    fn end_run(&self, id: &str) {
+        self.ended.borrow_mut().push(run(id, SINCE));
     }
 
     fn pass_after_restart(&self) -> Next {
@@ -254,7 +278,13 @@ fn a_turn_after_a_crash_before_typing_does_not_count_as_the_update() {
             )
         })
         .collect();
-    wake.start_sending(1_000, CHAT, facts);
+    wake.start_sending(Sending {
+        at: 1_000,
+        pane_id: CHAT.to_string(),
+        facts,
+        maybe_typed: false,
+        triggers: Vec::new(),
+    });
     wake.save(&fx.bots.dir(&fx.id)).unwrap();
 
     fx.set_status(CHAT, "done", 1_500);
@@ -521,4 +551,175 @@ fn only_stopped_bots_with_work_need_a_restart() {
     fx.bots.set_paused(&fx.id, false).unwrap();
     let _alive = Store::at(fx.bots.dir(&fx.id)).lock_loop().unwrap();
     assert_eq!(stopped(), 0);
+}
+
+#[test]
+fn ended_runs_wake_the_bot_once_without_any_event_or_work_news() {
+    let fx = Fixture::new();
+    fx.watch(2);
+    fx.end_run("r1");
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert!(fx.sent().is_empty());
+
+    fx.end_run("r2");
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    let sent = fx.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("asks: Review these runs\n"), "{}", sent[0]);
+    let line = "trigger t1: 2 runs ended since its last wake";
+    assert_eq!(fx.log(), [(Action::Woke, line.to_string())]);
+}
+
+#[test]
+fn a_due_trigger_waits_for_a_free_chat() {
+    let fx = Fixture::new();
+    fx.watch(1);
+    fx.end_run("r1");
+    [UNSENT_BOX, TRUST_PROMPT].into_iter().for_each(|screen| {
+        fx.show(screen);
+        assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
+    });
+    fx.show(EMPTY_BOX);
+    fx.set_status(CHAT, "working", 20);
+    assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
+    assert!(fx.sent().is_empty());
+
+    fx.set_status(CHAT, "done", 30);
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert_eq!(fx.sent().len(), 1);
+}
+
+#[test]
+fn a_due_trigger_opens_a_closed_chat_and_waits_for_a_paused_bot() {
+    let fx = Fixture::new();
+    fx.watch(1);
+    fx.end_run("r1");
+    fx.close_chat();
+    fx.bots.set_paused(&fx.id, true).unwrap();
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert_eq!(fx.opened.get(), 0);
+
+    fx.bots.set_paused(&fx.id, false).unwrap();
+    assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
+    assert_eq!(fx.opened.get(), 1);
+    fx.open_chat();
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert_eq!(fx.sent().len(), 1);
+}
+
+#[test]
+fn a_trigger_send_cut_short_is_repeated_only_if_it_did_not_arrive() {
+    [(false, 1), (true, 0)]
+        .into_iter()
+        .for_each(|(arrived, repeats)| {
+            let fx = Fixture::new();
+            fx.watch(1);
+            fx.end_run("r1");
+            fx.failure
+                .set(Some(|| anyhow!("tmux went away").context(send::MaybeTyped)));
+            assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
+            fx.failure.set(None);
+            if arrived {
+                fx.set_status(CHAT, "done", 1_001);
+            }
+            fx.now.set(1_010);
+            fx.pass_after_restart();
+            assert_eq!(fx.sent().len(), repeats, "arrived: {arrived}");
+            assert_eq!(fx.log().len(), 1);
+            fx.pass_after_restart();
+            assert_eq!(fx.sent().len(), repeats);
+        });
+}
+
+#[test]
+fn a_trigger_send_that_failed_before_typing_is_repeated() {
+    let fx = Fixture::new();
+    fx.watch(1);
+    fx.end_run("r1");
+    fx.failure.set(Some(|| anyhow!("no such pane")));
+    assert_eq!(fx.pass_after_restart(), Next::NewsWaits);
+    assert!(fx.wake().sending().is_none());
+    fx.failure.set(None);
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert_eq!(fx.sent().len(), 1);
+}
+
+#[test]
+fn a_stopped_bot_with_only_a_trigger_needs_a_restart() {
+    let fx = Fixture::new();
+    let stopped = || stopped_with_work(&fx.bots).unwrap().len();
+    assert_eq!(stopped(), 0);
+    fx.watch(1);
+    assert_eq!(stopped(), 1);
+    fx.bots.set_paused(&fx.id, true).unwrap();
+    assert_eq!(stopped(), 0);
+}
+
+#[test]
+fn work_news_goes_out_while_the_run_ledger_cannot_be_read() {
+    let fx = Fixture::new();
+    fx.watch(1);
+    fx.end_run("r1");
+    fx.set_status(WORKER, "done", 10);
+    fx.ledger_unreadable.set(true);
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert_eq!(fx.sent().len(), 1);
+    assert!(!fx.sent()[0].contains("trigger"), "{}", fx.sent()[0]);
+
+    fx.ledger_unreadable.set(false);
+    assert_eq!(fx.pass_after_restart(), Next::Quiet);
+    assert!(fx.sent()[1].contains("1 run ended"));
+}
+
+#[test]
+fn the_run_reader_ends_runs_of_removed_worktrees_every_five_minutes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = RunLedger::at(dir.path().to_path_buf());
+    let [first, second] = ["first", "second"].map(|id| {
+        let worktree_path = dir.path().join(id);
+        std::fs::create_dir(&worktree_path).unwrap();
+        RunRecord {
+            worktree_path,
+            ended_at: None,
+            ..run(id, SINCE)
+        }
+    });
+    let rows = [&first, &second].map(|run| serde_json::to_string(run).unwrap());
+    std::fs::write(ledger.runs_path(), rows.join("\n")).unwrap();
+    let reader = RunsReader::new(ledger);
+    let ended = |now| -> Vec<Option<u64>> {
+        let runs = reader.read(now).unwrap();
+        runs.iter().map(|run| run.ended_at).collect()
+    };
+
+    std::fs::remove_dir(&first.worktree_path).unwrap();
+    assert_eq!(ended(1_000), [Some(1_000), None]);
+    std::fs::remove_dir(&second.worktree_path).unwrap();
+    assert_eq!(ended(1_299), [Some(1_000), None]);
+    assert_eq!(ended(1_300), [Some(1_000), Some(1_300)]);
+}
+
+#[test]
+fn the_run_reader_sees_a_changed_ledger_and_a_missing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = RunLedger::at(dir.path().to_path_buf());
+    let path = ledger.runs_path();
+    let reader = RunsReader::new(ledger);
+    let write = |runs: &[RunRecord]| {
+        let lines: Vec<String> = runs
+            .iter()
+            .map(|run| serde_json::to_string(run).unwrap())
+            .collect();
+        std::fs::write(&path, lines.join("\n")).unwrap();
+    };
+    assert!(reader.read(1_000).unwrap().is_empty());
+
+    write(&[run("r1", SINCE)]);
+    let first = reader.read(1_001).unwrap();
+    assert_eq!(first.len(), 1);
+    assert!(Rc::ptr_eq(&first, &reader.read(1_002).unwrap()));
+
+    write(&[run("r1", SINCE), run("r2", SINCE)]);
+    assert_eq!(reader.read(1_003).unwrap().len(), 2);
 }
