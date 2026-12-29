@@ -27,6 +27,20 @@ box. It is refused and stays in the panel's text field until that box is empty.
 The panel reads the box from the screen, so a harness whose input box it cannot
 read refuses messages from the phone.
 
+## Bot page
+
+**Open chat** on a chat bot's card opens its page (`#bot=<id>`). Opening it starts nothing: **Start chat**
+does. The page is the bot's own conversation, with the composer and the question of its chat above it. A
+permission prompt is answered with **Allow once** or **Deny**.
+
+The bar under the header says what the chat is doing. **Pause** stops the bot from starting new work and
+**Resume** lets it go on; both are saved with the bot, so the terminal shows the same. Unfolding the bar
+shows **Raw**, **New chat** and the bot's settings, which are changed in the terminal. The back button
+counts the other bots that need you.
+
+As in the Chat tab, a message is refused while unsent text is left in that chat's input box. The bar does
+not show the bot's agents or their questions yet.
+
 ## Graph tab
 
 The **Graph** tab (`#tab=graph`) draws every orchestrator with the agents it spawned, in spawn order,
@@ -79,6 +93,11 @@ It uses the same sign-in gate as every `/api` route (returning `401` with no bot
 sets an `ETag` (returning `304` on matching `If-None-Match`), and returns `200` with empty lists when
 no bots exist. Actions keep using `POST /api/foreman/{pause,resume,stop,start}` with `{loop_id}`.
 `GET /api/foreman` stays unchanged for already-open pages.
+
+A chat bot also carries `chat`: `is_running`, `is_paused`, `pause_reason` and `settings`.
+`GET /api/bots/{id}/chat` answers like `GET /api/chat` for that bot's chat,
+`POST /api/bots/{id}/chat/start` starts it, and `POST /api/bots/{id}/pause` and `/resume` pause and
+resume the bot.
 
 ## Graph API
 

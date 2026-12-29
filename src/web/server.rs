@@ -1078,6 +1078,7 @@ mod tests {
             ("/graph-draw.js", "text/javascript"),
             ("/graph-view.js", "text/javascript"),
             ("/bots-view.js", "text/javascript"),
+            ("/bot-page.js", "text/javascript"),
             ("/quota-view.js", "text/javascript"),
             ("/agent-detail.js", "text/javascript"),
             ("/chat-view.js", "text/javascript"),

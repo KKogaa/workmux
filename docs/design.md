@@ -135,6 +135,20 @@ An opened chat bot has the same chat as the Chat tab. Only this differs:
 What matters most: it is the same conversation, and a message from the phone is never merged with
 half-typed text in the dashboard.
 
+### A bot on the web (#258)
+
+The bot's page is the Chat tab's chat under a **Bot bar**, with no tabs. Only this differs:
+
+| Moment | What happens |
+|---|---|
+| Loading | The bot's name in the bar, `Loading...` below |
+| Chat not running | `not running` in the bar, a "Start chat" button and "It goes on with the last conversation, if there is one. Its agents keep running either way." Opening the page does not start it |
+| Starting, failed, ended | The bar reads `starting`, `not started` or `chat ended 8m`, with the Chat tab's button and reason below |
+| Waiting on you | `waiting 4m · needs your answer`, and the question below the conversation in an orange card. A permission prompt has "Allow once" and "Deny" |
+| Paused | A "Resume" button and a notice under the bar. The chat still takes messages |
+| Unfolded bar | Status, Tools, Raw, New chat and the settings |
+| Removed bot | Title `Bot`, "This bot no longer exists." |
+
 ## Graph on the web (#221)
 
 A map of every orchestrator and the agents it spawned, in the web panel. It answers three questions, in

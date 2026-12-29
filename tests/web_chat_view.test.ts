@@ -7,6 +7,10 @@ test('the start button names what a press will do', () => {
   expect(startPanel({ starting: false, failure: 'The chat ended.' })).toMatchObject({ label: 'Try again', error: 'The chat ended.' });
 });
 
+test('a bot gives the idle start panel its own words', () => {
+  expect(startPanel({ starting: false, failure: '', idleHint: 'Its agents keep running.' })).toMatchObject({ hint: 'Its agents keep running.' });
+});
+
 test('a new chat warns about the reply only while one is in progress', () => {
   expect(newChatWarning(true, 'Claude')).toBe("The reply in progress will stop. This chat stays in Claude's own history.");
   expect(newChatWarning(false, 'Claude')).toBe("This chat stays in Claude's own history.");

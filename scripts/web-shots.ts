@@ -43,6 +43,7 @@ const api = (scenario: Scenario, path: string) => {
   if (path === '/api/start-options') return scenario.startOptions;
   if (path === '/api/graph') return scenario.graph;
   if (path === '/api/chat') return scenario.chat;
+  if (/^\/api\/bots\/[^/]+\/chat$/.test(path)) return scenario.botChat;
   if (path === '/api/agents') return { generated_at: 0, agents: scenario.agents };
   if (path === '/api/bots') return scenario.bots;
   if (path === '/api/foreman') return { foremen: scenario.foremen, rows: scenario.rows, warnings: [], timeout_ms: 5000 };
@@ -78,7 +79,7 @@ const serve = (scenario: Scenario) => {
       }
       if (pathname === '/api/foreman' && scenario.foremanError) return Response.json({ error: scenario.foremanError }, { status: 500 });
       if (pathname === '/api/foreman/pause' && scenario.pauseReply) return reply(scenario.pauseReply);
-      if (pathname === '/api/chat/start') return reply(scenario.chatStart);
+      if (pathname.endsWith('/chat/start')) return reply(scenario.chatStart);
       if (pathname.endsWith('/send') && scenario.sendReply) return reply(scenario.sendReply);
       if (pathname === '/api/graph') {
         graphReads += 1;
@@ -192,7 +193,7 @@ const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (type
         return result.value;
       });
     }
-    const layout = await load(shot.tap?.includes('#chat-start') ? 'list' : view, shot.pill);
+    const layout = await load(shot.tap?.some((selector) => selector.endsWith('chat-start')) ? 'list' : view, shot.pill);
     if (shot.isOpen) await page('Runtime.evaluate', { expression: OPEN_FOLDS });
     const { data } = await page('Page.captureScreenshot', { format: 'png' });
     await Bun.write(join(outDir, `${name}.png`), Buffer.from(data, 'base64'));

@@ -298,6 +298,7 @@ const botCard = (ctx) => (bot) => {
   const note = botNote(bot, ctx);
   if (note) card.append(note);
   if (bot.kind === "foreman" && bot.agents) card.append(foremanDetails(bot, ctx));
+  if (bot.chat) card.append(actionButton("Open chat", ctx.isOffline, () => ctx.openBotChat(bot), "bot-open-chat"));
   return card;
 };
 

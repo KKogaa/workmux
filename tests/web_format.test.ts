@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { needsYou, paneFromHash, relativeTime, statusLabel, TABS, tabFromHash } from '../src/web/assets/format.js';
+import { botFromHash, needsYou, paneFromHash, relativeTime, statusLabel, TABS, tabFromHash } from '../src/web/assets/format.js';
 
 const NOW = Date.parse('2026-01-02T12:00:00Z');
 
@@ -49,4 +49,12 @@ test('an agent label names its kind only when the runtime is unknown', () => {
   const agent = { status: 'working', stale: false, elapsed_secs: null, agent_kind: 'claude', runtime: null, remote_name: null, codemaxxing: true };
   expect(statusLabel(agent, NOW)).toBe('working · claude · ⚡');
   expect(statusLabel({ ...agent, runtime: 'opus' }, NOW)).toBe('working · ⚡');
+});
+
+test('a bot link names its bot, and is neither a tab nor an agent', () => {
+  expect(botFromHash('#bot=release%20helper')).toBe('release helper');
+  expect(botFromHash('#tab=bots')).toBeNull();
+  expect(botFromHash('#agent=%251')).toBeNull();
+  expect(tabFromHash('#bot=a1')).toBeNull();
+  expect(paneFromHash('#bot=a1')).toBeNull();
 });

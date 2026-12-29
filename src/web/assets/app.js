@@ -2,8 +2,9 @@ import { postAgent, UnpairedError } from "./agent-actions.js";
 import { createAgentDetail } from "./agent-detail.js";
 import { renderAgentsTab } from "./agents-view.js";
 import { chatMeta, newChatWarning, renderStartPanel } from "./chat-view.js";
+import { backCount, renderBackButton, renderBotBar, renderBotPanel, setBotFold } from "./bot-page.js";
 import { offlineNotice, renderBotsTab } from "./bots-view.js";
-import { line, needsYou, paneFromHash, TABS, tabFromHash } from "./format.js";
+import { botFromHash, line, needsYou, paneFromHash, TABS, tabFromHash } from "./format.js";
 import { createGraphView } from "./graph-view.js";
 import { quotaBadge, quotaBanner, renderQuotaTab } from "./quota-view.js";
 
@@ -104,9 +105,17 @@ const chatFor = (key) => {
   return state.chats.get(key);
 };
 
-const openChat = () => (onChatTab() ? chatFor("main") : null);
+const onBotPage = () => botFromHash() !== null;
+const botKey = (id) => `bot:${id}`;
+const openBot = () => state.bots.find((bot) => bot.kind === "chat" && bot.id === botFromHash()) ?? null;
 
-const chatUrl = () => "/api/chat";
+const openChat = () => {
+  if (onBotPage()) return chatFor(botKey(botFromHash()));
+  return onChatTab() ? chatFor("main") : null;
+};
+
+const chatUrl = (key) =>
+  key === "main" ? "/api/chat" : `/api/bots/${encodeURIComponent(key.slice(botKey("").length))}/chat`;
 
 const currentPane = () => {
   const pane = paneFromHash();
@@ -119,16 +128,41 @@ const findAgent = (pane) =>
   [...state.chats.values()].find((chat) => chat.status?.chat?.pane_id === pane)?.status.chat ??
   state.list?.agents.find((a) => a.pane_id === pane);
 
+const renderBotChrome = () => {
+  const isBot = onBotPage() && state.paired;
+  const bot = isBot ? openBot() : null;
+  document.body.classList.toggle("bot-page", isBot);
+  renderBackButton($("back"), isBot ? backCount(state.botsNeedYou, bot) : null);
+  renderBotBar($("bot-bar"), {
+    bot,
+    chat: bot && chatFor(botKey(bot.id)),
+    isOffline: state.isOffline,
+    pending: state.pending.get(bot?.id),
+    failure: state.failures.get(bot?.id),
+  });
+  if (isBot) $("title").textContent = bot?.name ?? "Bot";
+  $("prompt").placeholder = bot ? `Message ${bot.name}` : "Send a prompt";
+};
+
+const placeDetailBar = (view) => {
+  const home = onBotPage() ? $("bot-more") : $("detail");
+  if ($("bar").parentElement !== home) home.prepend($("bar"));
+  $("bar").hidden = onBotPage() && view !== "detail";
+};
+
 const show = (view) => {
-  const chatting = view === "detail" && onChatTab();
+  const onBot = onBotPage() && view !== "pair";
+  const chatting = view === "detail" && (onChatTab() || onBot);
   const notice = chatting ? openChat().notice : "";
   for (const id of ["pair", "list", "detail"]) $(id).hidden = id !== view;
-  $("back").hidden = view !== "detail" || chatting;
-  $("tabs").hidden = view !== "list" && !chatting;
+  $("back").hidden = !onBot && (view !== "detail" || chatting);
+  $("tabs").hidden = onBot || (view !== "list" && !chatting);
   $("chat-new").hidden = !chatting;
   $("chat-notice").hidden = !notice;
   $("chat-notice").textContent = notice;
   if (view !== "detail" || chatting) $("title").textContent = "workmux";
+  placeDetailBar(view);
+  renderBotChrome();
   if (view === "list" && onGraphTab()) graphView.show();
   else graphView.hide();
 };
@@ -136,16 +170,18 @@ const show = (view) => {
 const tabButton = (tab) => $(`tab-${tab}`);
 
 const showTab = () => {
-  const tab = tabFromHash() ?? state.tab;
+  const onBot = onBotPage();
+  const tab = onBot ? "bots" : tabFromHash() ?? state.tab;
   if (tab !== state.tab) $("main").scrollTop = 0;
   state.tab = tab;
   for (const name of TABS) {
     const selected = name === tab;
-    $(`panel-${name}`).hidden = !selected;
+    $(`panel-${name}`).hidden = onBot || !selected;
     tabButton(name).setAttribute("aria-selected", String(selected));
     tabButton(name).tabIndex = selected ? 0 : -1;
   }
-  $("quota-banner").hidden = ["graph", "quota", "chat"].includes(tab);
+  $("panel-bot").hidden = !onBot;
+  $("quota-banner").hidden = onBot || ["graph", "quota", "chat"].includes(tab);
   if (state.paired && onGraphTab()) show("list");
 };
 
@@ -180,6 +216,10 @@ async function fetchChanged(url) {
 
 const openAgent = (agent) => {
   location.hash = `agent=${encodeURIComponent(agent.pane_id)}`;
+};
+
+const openBotChat = (bot) => {
+  location.hash = `bot=${encodeURIComponent(bot.id)}`;
 };
 
 const botForemen = () => state.bots.map((bot) => bot.foreman).filter(Boolean);
@@ -235,6 +275,7 @@ const renderList = () => {
     controlBot,
     startForeman: openForemanStart,
     openAgent,
+    openBotChat,
   });
   renderQuotaTab($("quota"), { foremen, error: state.botsError });
   $("quota-banner").replaceChildren(...[quotaBanner(foremen, () => openTab("quota"))].filter(Boolean));
@@ -245,6 +286,7 @@ const renderList = () => {
   $("bots-offline").textContent = isOffline ? offlineNotice(ageSecs) : "";
   $("new-foreman").disabled = isOffline;
   $("bots-error").textContent = state.botsError;
+  renderBotChrome();
 };
 
 const setConnection = (isLost) => {
@@ -273,10 +315,12 @@ async function postBotAction(botId, action) {
   state.pending.set(botId, pending);
   renderList();
   try {
-    const response = await fetch(`/api/foreman/${action}`, {
+    const isChatBot = state.bots.find((bot) => bot.id === botId)?.kind === "chat";
+    const url = isChatBot ? `/api/bots/${encodeURIComponent(botId)}/${action}` : `/api/foreman/${action}`;
+    const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ loop_id: botId }),
+      body: isChatBot ? undefined : JSON.stringify({ loop_id: botId }),
       signal: AbortSignal.timeout(state.botsTimeoutMs || FETCH_TIMEOUT_MS),
     });
     if (response.status === 401) {
@@ -368,7 +412,14 @@ async function refreshGraph() {
 }
 
 async function refreshChatStatus(chat) {
-  const body = await fetchChanged(chatUrl(chat.key));
+  chat.readError = null;
+  const body = await fetchChanged(chatUrl(chat.key)).catch((error) => {
+    const isBotAnswer = chat.key !== "main" && (error instanceof Gone || error instanceof ServerError);
+    if (!isBotAnswer) throw error;
+    chat.readError = error;
+    chat.status = null;
+    return null;
+  });
   if (body) {
     chat.status = body;
     chat.at = Date.now();
@@ -376,13 +427,23 @@ async function refreshChatStatus(chat) {
   $("tab-chat").hidden = !state.chats.get("main")?.status?.supported;
 }
 
-const renderChatStart = (chat) =>
-  renderStartPanel($("panel-chat"), {
+const renderChatStart = (chat) => {
+  if (chat.key !== "main") {
+    return renderBotPanel($("panel-bot"), {
+      bot: openBot(),
+      chat,
+      isLoaded: state.botsLastGoodAt > 0,
+      error: state.botsError,
+      onStart: () => startChat(chat, false),
+    });
+  }
+  return renderStartPanel($("panel-chat"), {
     isKnown: Boolean(chat.status),
     starting: chat.isStarting,
     failure: chat.failure,
     onStart: () => startChat(chat, false),
   });
+};
 
 const switchChatPane = (pane) => {
   if (pane === state.chatPane) return;
@@ -398,6 +459,7 @@ const switchChatPane = (pane) => {
 
 const chatEnded = (chat) => {
   chat.failure = "The chat ended.";
+  chat.endedAt = Date.now();
   chat.notice = "";
   switchChatPane(null);
 };
@@ -405,12 +467,19 @@ const chatEnded = (chat) => {
 async function refreshChat(chat) {
   await Promise.all([refreshChatStatus(chat), refreshList(), refreshBots()]);
   if (openChat() !== chat) return;
+  if (chat.key !== "main" && !openBot()) {
+    chat.status = null;
+    switchChatPane(null);
+    return renderChatStart(chat);
+  }
+  if (chat.readError) throw chat.readError;
   const pane = currentPane();
   if (!pane) {
     if (state.chatPane && !chat.isStarting) chatEnded(chat);
     return renderChatStart(chat);
   }
   chat.failure = "";
+  chat.endedAt = 0;
   switchChatPane(pane);
   try {
     await refreshDetail(pane);
@@ -426,6 +495,7 @@ async function startChat(chat, isNew) {
   if (chat.isStarting) return;
   chat.isStarting = true;
   chat.failure = "";
+  chat.endedAt = 0;
   chat.notice = "";
   switchChatPane(null);
   show("list");
@@ -506,10 +576,10 @@ async function refreshDetail(pane) {
   if (pane !== currentPane()) return;
   const detail = state.detail;
   show("detail");
-  const chatting = onChatTab();
+  const chatting = onChatTab() || onBotPage();
   if (!chatting) $("title").textContent = agent ? `${agent.project} / ${agent.worktree}` : pane;
   const meta = chatting ? chatMeta(detail.status, agent, openChat().at) : undefined;
-  detailView.render({ pane, agent, detail, conversation, meta, facts: !chatting });
+  detailView.render({ pane, agent, detail, conversation, meta, facts: !chatting, isPermissionCard: onBotPage() });
   state.input = detail.input;
 }
 
@@ -539,7 +609,7 @@ const fitViewport = () => {
 const pollInterval = (pane) => {
   if (document.hidden) return state.sseConnected ? RECONCILE_MS : HIDDEN_MS;
   if (pane) return DETAIL_MS;
-  if (onChatTab()) return LIST_MS;
+  if (onChatTab() || onBotPage()) return LIST_MS;
   return state.sseConnected ? RECONCILE_MS : LIST_MS;
 };
 
@@ -586,7 +656,7 @@ async function flushEventTopics() {
   const generation = state.generation;
   const topics = new Set(state.sseTopics);
   state.sseTopics.clear();
-  if (topics.has("resync") || onChatTab()) return poll();
+  if (topics.has("resync") || onChatTab() || onBotPage()) return poll();
   const pane = paneFromHash();
   try {
     if (pane) {
@@ -703,6 +773,11 @@ const openViewFresh = () => {
   state.chatPane = null;
   showTab();
   detailView.reset();
+  setBotFold($("bot-bar"), false);
+  if (onBotPage() && state.paired) {
+    show("list");
+    renderChatStart(openChat());
+  }
   setOffline("");
   $("action-error").textContent = "";
   const pane = paneFromHash();
@@ -1057,6 +1132,14 @@ $("chat-confirm").addEventListener("close", () => {
   if (chat && $("chat-confirm").returnValue === "start") startChat(chat, true);
 });
 $("back").addEventListener("click", () => openTab(state.tab));
+$("bot-fold").addEventListener("click", () => {
+  setBotFold($("bot-bar"), $("bot-fold").getAttribute("aria-expanded") !== "true");
+  detailView.keepBottom();
+});
+$("bot-pause").addEventListener("click", () => {
+  const bot = openBot();
+  if (bot) controlBot(bot, $("bot-pause").dataset.action);
+});
 $("tabs").addEventListener("click", (event) => {
   const { tab } = event.target.closest("[role=tab]")?.dataset ?? {};
   if (tab) openTab(tab);
@@ -1073,7 +1156,8 @@ window.visualViewport?.addEventListener("resize", fitViewport);
 window.addEventListener("hashchange", (event) => {
   const wasTab = paneFromHash(new URL(event.oldURL).hash) === null;
   const touchesChat = state.tab === "chat" || tabFromHash() === "chat";
-  if (!wasTab || paneFromHash() !== null || touchesChat) return openViewFresh();
+  const touchesBot = onBotPage() || botFromHash(new URL(event.oldURL).hash) !== null;
+  if (!wasTab || paneFromHash() !== null || touchesChat || touchesBot) return openViewFresh();
   showTab();
   if (onGraphTab()) poll();
 });
@@ -1086,7 +1170,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();
 });
 
-if (!tabFromHash() && paneFromHash() === null) history.replaceState(null, "", `#tab=${state.tab}`);
+if (!tabFromHash() && paneFromHash() === null && !onBotPage()) history.replaceState(null, "", `#tab=${state.tab}`);
 fitViewport();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
 openViewFresh();
