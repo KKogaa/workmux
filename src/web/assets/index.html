@@ -28,11 +28,12 @@
 
   <div id="bot-bar" hidden>
     <div id="bot-row">
-      <button id="bot-fold" type="button" aria-expanded="false" aria-controls="bot-more"><span id="bot-state"></span></button>
+      <button id="bot-fold" type="button" aria-expanded="false" aria-controls="bot-more"><span id="bot-state"></span><span id="bot-counts" hidden></span></button>
       <button id="bot-pause" type="button" hidden></button>
     </div>
     <p id="bot-result" role="status" hidden></p>
     <div id="bot-more" hidden>
+      <div id="bot-work"></div>
       <h3 class="bot-section">Settings</h3>
       <p id="bot-settings" class="muted"></p>
     </div>
@@ -111,6 +112,7 @@
       <p id="reason" class="reason" hidden></p>
       <div id="dialog" class="reason" hidden>
         <strong id="question"></strong>
+        <p id="dialog-deletes" class="error" hidden>This deletes something.</p>
         <pre id="dialog-detail"></pre>
         <button id="dialog-more" type="button" class="link" hidden></button>
         <div id="choices"></div>

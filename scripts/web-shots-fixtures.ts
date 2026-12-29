@@ -276,10 +276,12 @@ const chatScenario = (fields: object = {}) =>
 
 const botState = (text: string, tone: string) => ({ text, tone });
 
-const agentRow = (name: string, pane_id: string | null, text: string, tone: string) => ({
+const agentRow = (name: string, pane_id: string | null, text: string, tone: string, role = 'worker', is_led = false) => ({
   name,
   pane_id,
   state: botState(text, tone),
+  role,
+  is_led,
 });
 
 const botView = (name: string, fields: object = {}) => ({
@@ -311,6 +313,7 @@ const chatBotView = (name: string, fields: object = {}) => ({
   note: 'Keeping releases moving',
   asks: null,
   agents: null,
+  rows: [],
   items: [],
   max_items: null,
   parked: [],
@@ -344,6 +347,12 @@ const lanternBot = botView('lantern', {
     who: 'worker coupons',
     pane_id: '%1',
     question: 'Which discount wins when two coupons apply?',
+    detail: [],
+    deletes: false,
+    dialog: null,
+    is_own: false,
+    age: '6m',
+    total: 1,
   },
   agents: {
     counts: [[1, 'waiting'], [1, 'working'], [1, 'parked']],
@@ -370,10 +379,58 @@ const lanternBot = botView('lantern', {
   }),
 });
 
+const removeDialog = {
+  ...dialog,
+  id: 'b1',
+  question: 'Remove the worktree retry-login?',
+  detail: ['Bash command', 'workmux remove retry-login'],
+  options: [
+    { key: '1', label: 'Yes' },
+    { key: '2', label: "Yes, and don't ask again for workmux commands" },
+    { key: '3', label: 'No, and tell Claude what to do differently (esc)' },
+  ],
+  deletes: true,
+};
+
+const chatWork = {
+  agents: { counts: [[1, 'waiting'], [2, 'working'], [1, 'done']], names: ['changelog', 'release-1.9'] },
+  rows: [
+    agentRow('changelog', '%1', 'waiting 2m', 'waiting'),
+    agentRow('release-1.9', '%2', 'working 3m', 'working', 'orchestrator'),
+    agentRow('bump-version', '%3', 'working 1m', 'working', 'worker', true),
+    agentRow('retry-login', null, 'ended', 'muted'),
+  ],
+};
+
+const ownAsk = {
+  who: 'its chat',
+  pane_id: '%9',
+  question: removeDialog.question,
+  detail: removeDialog.detail,
+  deletes: true,
+  dialog: removeDialog,
+  is_own: true,
+  age: '4m',
+  total: 2,
+};
+
+const workerAsk = {
+  who: 'worker changelog',
+  pane_id: '%1',
+  question: 'Group the entries by package or by date?',
+  detail: [],
+  deletes: false,
+  dialog: null,
+  is_own: false,
+  age: '2m',
+  total: 1,
+};
+
 const releaseHelperBot = chatBotView('release helper', {
   state: botState('waiting 4m', 'waiting'),
   needs_you: true,
-  note: 'needs you: its chat asks you something',
+  asks: ownAsk,
+  ...chatWork,
 });
 
 const tidepoolBot = botView('tidepool', {
@@ -513,8 +570,12 @@ export const scenarios: Record<string, () => Scenario> = {
   'bot-chat-permission': () =>
     botChatScenario(chatBot({ state: botState('waiting 4m', 'waiting'), needs_you: true }), {
       botChat: chatStatus(chatCard({ status: 'waiting', elapsed_secs: 240 })),
-      output: output({ status: 'waiting', waiting_reason: 'permission', dialog }),
+      output: output({ status: 'waiting', waiting_reason: 'permission', dialog: removeDialog }),
     }),
+  'bot-chat-work': () =>
+    botChatScenario(chatBot({ state: botState('waiting 4m', 'waiting'), needs_you: true, asks: workerAsk, ...chatWork })),
+  'bots-chat-question': () =>
+    scenario({ bots: botsResponse([releaseHelperBot, chatBotView('docs tidy', { state: botState('waiting 1m', 'waiting'), needs_you: true, asks: workerAsk, ...chatWork })]) }),
   'bot-chat-unsent': () =>
     botChatScenario(chatBot(), {
       sendReply: {
@@ -631,6 +692,8 @@ export const shots: Shot[] = [
   { name: 'bot-chat-permission', scenario: 'bot-chat-permission', hash: BOT_HASH, view: 'detail', until: '#choices button' },
   { name: 'bot-chat-unsent', scenario: 'bot-chat-unsent', hash: BOT_HASH, view: 'detail', fill: ['#prompt', 'Merge shop #41'], tap: ['#send'], until: '#action-error:not(:empty)' },
   { name: 'bot-chat-paused', scenario: 'bot-chat-paused', hash: BOT_HASH, view: 'detail', until: '#bot-paused' },
+  { name: 'bot-chat-work', scenario: 'bot-chat-work', hash: BOT_HASH, view: 'detail', tap: ['#bot-fold'], until: '#bot-work .nested' },
+  { name: 'bots-chat-question', scenario: 'bots-chat-question', hash: '#tab=bots', isOpen: true },
   { name: 'bot-chat-open-bar', scenario: 'bot-chat-running', hash: BOT_HASH, view: 'detail', tap: ['#bot-fold'], until: '#bot-settings' },
   { name: 'graph-0-loading', scenario: 'graph-loading', hash: '#tab=graph', until: '#graph-loading' },
   { name: 'graph-1-opening', scenario: 'default', hash: '#tab=graph', until: '.node' },

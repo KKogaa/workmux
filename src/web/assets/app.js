@@ -49,6 +49,7 @@ const state = {
   botsLastGoodAt: 0,
   pending: new Map(),
   failures: new Map(),
+  answers: new Map(),
   botsError: "",
   isOffline: false,
   detail: null,
@@ -139,6 +140,8 @@ const renderBotChrome = () => {
     isOffline: state.isOffline,
     pending: state.pending.get(bot?.id),
     failure: state.failures.get(bot?.id),
+    agents: state.list?.agents ?? [],
+    openAgent,
   });
   if (isBot) $("title").textContent = bot?.name ?? "Bot";
   $("prompt").placeholder = bot ? `Message ${bot.name}` : "Send a prompt";
@@ -271,8 +274,10 @@ const renderList = () => {
     listAt,
     pending,
     failures,
+    answers: state.answers,
     isOffline,
     controlBot,
+    answerBot,
     startForeman: openForemanStart,
     openAgent,
     openBotChat,
@@ -360,6 +365,27 @@ const settleControlsTakenBefore = (askedAt) => {
   }
 };
 
+/** Sends the key for the question the card showed; the server refuses a changed prompt. */
+async function answerBot(bot, key) {
+  if (state.sending) return;
+  const { pane_id: pane, dialog } = bot.asks;
+  state.answers.set(bot.id, { isSending: true, error: "" });
+  renderList();
+  let failure = "";
+  await post(pane, "key", { key, dialog: dialog.id }, (_, message) => {
+    failure = message;
+  });
+  state.answers.set(bot.id, { isSending: false, error: failure });
+  renderList();
+}
+
+const clearAnsweredFailures = () => {
+  const asking = new Set(state.bots.filter((bot) => bot.asks).map((bot) => bot.id));
+  for (const botId of state.answers.keys()) {
+    if (!asking.has(botId)) state.answers.delete(botId);
+  }
+};
+
 const clearStaleFailures = () => {
   for (const [botId, failure] of state.failures) {
     const bot = state.bots.find((entry) => entry.id === botId);
@@ -385,6 +411,7 @@ async function refreshBots() {
     state.botsError = "";
     settleControlsTakenBefore(askedAt);
     clearStaleFailures();
+    clearAnsweredFailures();
   } catch (error) {
     if (error instanceof ServerError) {
       state.etags.delete(url);
@@ -530,16 +557,20 @@ const enableActions = () => {
 
 const refreshSoon = () => {
   clearTimeout(state.timer);
-  state.timer = setTimeout(poll, state.input.refresh_after_ms);
+  state.timer = setTimeout(poll, state.input?.refresh_after_ms ?? LIST_MS);
 };
 
-async function post(pane, action, payload) {
+const showActionError = (pane, message) => {
+  if (pane === currentPane()) $("action-error").textContent = message;
+};
+
+async function post(pane, action, payload, report = showActionError) {
   if (state.sending) return false;
   state.sending = true;
   enableActions();
   $("action-error").textContent = "";
   try {
-    await postAgent(pane, action, payload, state.input.timeout_ms);
+    await postAgent(pane, action, payload, state.input?.timeout_ms ?? (state.botsTimeoutMs || FETCH_TIMEOUT_MS));
     refreshSoon();
     return true;
   } catch (error) {
@@ -548,7 +579,7 @@ async function post(pane, action, payload) {
       return false;
     }
     if (error?.status === 409) refreshSoon();
-    if (pane === currentPane()) $("action-error").textContent = error.message;
+    report(pane, error.message);
     return false;
   } finally {
     state.sending = false;

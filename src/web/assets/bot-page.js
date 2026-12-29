@@ -1,4 +1,5 @@
 import { formatElapsed, line } from "./format.js";
+import { countsLine, workRows } from "./bots-view.js";
 import { renderStartPanel } from "./chat-view.js";
 
 const IDLE_HINT = "It goes on with the last conversation, if there is one. Its agents keep running either way.";
@@ -39,12 +40,16 @@ export const renderBackButton = (button, needYou) => {
 
 const part = (container, id) => container.querySelector(`#${id}`);
 
-export const renderBotBar = (container, { bot, chat, isOffline, pending, failure }) => {
+export const renderBotBar = (container, { bot, chat, isOffline, pending, failure, agents, openAgent }) => {
   container.hidden = !bot;
   if (!bot) return;
   const bar = botBar(bot, chat);
   const state = line("span", `state-${bar.tone}`, bar.text);
   part(container, "bot-state").replaceChildren(state, ...(bar.note ? [` · ${bar.note}`] : []));
+  const counts = part(container, "bot-counts");
+  counts.hidden = !bot.agents;
+  counts.replaceChildren(...(bot.agents ? [countsLine(bot.agents.counts)] : []));
+  part(container, "bot-work").replaceChildren(...workRows(bot, { agents, openAgent, isOffline }));
   const button = part(container, "bot-pause");
   button.hidden = !bar.button;
   button.textContent = bar.button?.label ?? "";

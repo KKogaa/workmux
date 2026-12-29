@@ -305,6 +305,8 @@ export const createAgentDetail = (onRawChange) => {
     view.dialog = dialog;
     $("dialog").hidden = !dialog;
     $("question").textContent = dialog?.question ?? "";
+    $("dialog-deletes").hidden = !dialog?.deletes;
+    $("dialog").classList.toggle("deletes", Boolean(dialog?.deletes));
     renderDetail(dialog?.detail ?? [], false);
     $("choices").replaceChildren(...dialogButtons(dialog, isPermissionCard).map(choiceButton));
   };

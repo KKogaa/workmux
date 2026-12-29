@@ -1,3 +1,4 @@
+import { dialogButtons } from "./agent-detail.js";
 import { formatElapsed, line, localTime, pct, relativeTime, repoName, SOON, statusLabel } from "./format.js";
 
 const CONTROLS = {
@@ -90,10 +91,6 @@ const borderClass = (bot) => {
 
 const asksNote = (bot, isOpen) => {
   const note = line("p", "bot-note", "");
-  if (bot.kind === "chat") {
-    note.append(line("strong", "asks", "needs you:"), " its chat asks you something");
-    return note;
-  }
   if (!isOpen && bot.asks?.question) {
     note.append(line("strong", "asks", `${bot.asks.who} asks you:`), ` ${bot.asks.question}`);
     return note;
@@ -115,7 +112,8 @@ const botNote = (bot, ctx) => {
     const still = failure.stateText ? ` It is still ${failure.stateText}.` : "";
     return line("p", "bot-note error", `Could not ${failure.action} it: ${failure.message}.${still}`);
   }
-  if (bot.asks || (bot.kind === "chat" && bot.needs_you)) return asksNote(bot, ctx.openFolds.has(`${bot.id}|open`));
+  if (bot.kind === "chat") return bot.asks || !bot.note ? null : line("p", "bot-note", bot.note);
+  if (bot.asks) return asksNote(bot, ctx.openFolds.has(`${bot.id}|open`));
   if (bot.foreman) {
     const status = foremanStatus(bot.foreman);
     if (status === "running" || status === "sleeping") {
@@ -140,6 +138,15 @@ const botHead = (bot, ctx) => {
   return head;
 };
 
+export const deletesLine = () => line("p", "error bot-deletes", "This deletes something.");
+
+const openAsker = (asks, ctx) => {
+  const agent = ctx.agents.find((entry) => entry.pane_id === asks.pane_id);
+  if (!agent) return [];
+  const shortWho = asks.who.replace(/^(worker|orch) /, "");
+  return [actionButton(`Open ${shortWho}`, ctx.isOffline, () => ctx.openAgent(agent), "bot-open-agent")];
+};
+
 const asksCard = (asks, ctx) => {
   const box = line("div", "reason bot-asks", "");
   const text = line("p", "", "");
@@ -148,16 +155,46 @@ const asksCard = (asks, ctx) => {
   } else {
     text.append(line("strong", "", `${asks.who} asks you`));
   }
-  box.append(text);
-  const agent = ctx.agents.find((entry) => entry.pane_id === asks.pane_id);
-  if (agent) {
-    const shortWho = asks.who.replace(/^(worker|orch) /, "");
-    box.append(actionButton(`Open ${shortWho}`, ctx.isOffline, () => ctx.openAgent(agent), "bot-open-agent"));
-  }
+  box.append(text, ...(asks.deletes ? [deletesLine()] : []), ...openAsker(asks, ctx));
   return box;
 };
 
-const agentRow = (role, row, ctx) => {
+export const askTitle = ({ is_own, who, question }) => {
+  if (is_own) return question ?? "Its chat asks you something";
+  return question ? `${who} asks: ${question}` : `${who} waits for your answer`;
+};
+
+export const askWhen = ({ total, age }) =>
+  [total > 1 && `1 of ${total}`, age && `${age} ago`].filter(Boolean).join(" · ");
+
+const answerButtons = (bot, ctx) => {
+  const isDisabled = ctx.isOffline || Boolean(ctx.answers.get(bot.id)?.isSending);
+  const buttons = dialogButtons(bot.asks.dialog, true).map(({ key, label }) =>
+    actionButton(label, isDisabled, () => ctx.answerBot(bot, key)));
+  if (!buttons.length) return [];
+  const row = line("div", "bot-answers", "");
+  row.append(...buttons);
+  return [row];
+};
+
+const chatAsksCard = (bot, ctx) => {
+  const { asks } = bot;
+  const box = line("div", "reason bot-asks chat-ask", "");
+  const head = line("div", "bot-ask-head", "");
+  head.append(line("strong", "", askTitle(asks)), line("span", "muted", askWhen(asks)));
+  box.append(head);
+  if (asks.deletes) box.append(deletesLine());
+  if (asks.detail.length) box.append(line("pre", asks.deletes ? "error" : "muted", asks.detail.join("\n")));
+  box.append(...(asks.is_own ? answerButtons(bot, ctx) : openAsker(asks, ctx)));
+  const failed = ctx.answers.get(bot.id)?.error;
+  if (failed) box.append(line("p", "error", failed));
+  return box;
+};
+
+const liveStatus = (agent, row, ctx) => statusLabel(agent, ctx.listAt);
+const botStatus = (agent, row) => row.state.text;
+
+const agentRow = (role, row, ctx, words = liveStatus) => {
   const agent = row.pane_id ? ctx.agents.find((entry) => entry.pane_id === row.pane_id) : null;
   const cls = `nested border-${row.state.tone}${agent?.stale ? " stale" : ""}`;
   if (!agent) {
@@ -173,11 +210,25 @@ const agentRow = (role, row, ctx) => {
   button.disabled = ctx.isOffline;
   button.append(
     line("span", "who", `${role} · ${row.name}`),
-    line("span", `muted state-${row.state.tone}`, statusLabel(agent, ctx.listAt)),
+    line("span", `muted state-${row.state.tone}`, words(agent, row, ctx)),
   );
   button.addEventListener("click", () => ctx.openAgent(agent));
   return button;
 };
+
+const askedUnder = (row, asks) => {
+  if (!asks || asks.is_own || row.pane_id !== asks.pane_id) return [];
+  const question = asks.question ? [line("p", "muted bot-row-ask", asks.question)] : [];
+  return [...question, ...(asks.deletes ? [deletesLine()] : [])];
+};
+
+/** A chat bot's work, in the terminal's words: each orchestrator with the workers it leads. */
+export const workRows = (bot, ctx) =>
+  bot.rows.flatMap((row) => {
+    const element = agentRow(row.role, row, ctx, botStatus);
+    if (row.is_led) element.classList.add("led");
+    return [element, ...askedUnder(row, bot.asks)];
+  });
 
 const itemRow = (ctx) => (item) => {
   const box = line("div", "item", "");
@@ -235,19 +286,23 @@ const detailsFold = (bot, ctx) => {
   return details;
 };
 
+export const countsLine = (agentCounts) => {
+  const counts = line("span", "bot-counts", "");
+  agentCounts.forEach(([count, label], index) => {
+    if (index > 0) counts.append(" · ");
+    const cls = label === "waiting" ? "state-waiting" : label === "working" ? "state-working" : "muted";
+    counts.append(line("span", cls, `${count} ${label}`));
+  });
+  return counts;
+};
+
 const agentsSummary = (agents) => {
   const summary = line("summary", "bot-agents-summary", "");
   if (!agents.counts.length) {
     summary.append(line("span", "muted", "No agents"));
     return summary;
   }
-  const counts = line("span", "bot-counts", "");
-  agents.counts.forEach(([count, label], index) => {
-    if (index > 0) counts.append(" · ");
-    const cls = label === "waiting" ? "state-waiting" : label === "working" ? "state-working" : "muted";
-    counts.append(line("span", cls, `${count} ${label}`));
-  });
-  summary.append(counts);
+  summary.append(countsLine(agents.counts));
   if (agents.names.length) summary.append(line("span", "bot-agent-names muted", agents.names.join(", ")));
   return summary;
 };
@@ -292,12 +347,25 @@ const foremanDetails = (bot, ctx) => {
   return details;
 };
 
+const chatDetails = (bot, ctx) => {
+  const key = `${bot.id}|open`;
+  const details = document.createElement("details");
+  details.className = "bot-agents";
+  details.dataset.key = key;
+  details.open = ctx.openFolds.has(key);
+  const body = line("div", "bot-body", "");
+  body.append(...workRows(bot, ctx));
+  details.append(agentsSummary(bot.agents), body);
+  return details;
+};
+
 const botCard = (ctx) => (bot) => {
   const card = line("article", `card bot ${borderClass(bot)}`, "");
   card.append(botHead(bot, ctx));
   const note = botNote(bot, ctx);
   if (note) card.append(note);
-  if (bot.kind === "foreman" && bot.agents) card.append(foremanDetails(bot, ctx));
+  if (bot.kind === "chat" && bot.asks) card.append(chatAsksCard(bot, ctx));
+  if (bot.agents) card.append(bot.kind === "foreman" ? foremanDetails(bot, ctx) : chatDetails(bot, ctx));
   if (bot.chat) card.append(actionButton("Open chat", ctx.isOffline, () => ctx.openBotChat(bot), "bot-open-chat"));
   return card;
 };

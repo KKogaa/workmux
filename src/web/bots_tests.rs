@@ -6,14 +6,16 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::*;
+use crate::bot_start;
 use crate::bot_store::{Bot, Damaged};
 use crate::command::bot_chat::ChatStatus;
-use crate::command::bots::{AnyBot, ChatBot, ForemanBot, Work, WorkStatus};
+use crate::command::bots::{AnyBot, BotWork, ChatBot, ForemanBot, Work, WorkStatus};
 use crate::command::dashboard::bots::{ForemanDetail, build_at};
 use crate::command::foreman::PAUSED_BY_USER;
 use crate::command::foreman_store::{
     Action, ConfigSnapshot, Decision, InFlight, Record, State, Store,
 };
+use crate::dialog::{Choice, Dialog};
 use crate::multiplexer::{AgentPane, AgentStatus, OrchestratorRef};
 use crate::web::foreman;
 use crate::web::pr::{CheckCounts, PrState};
@@ -101,7 +103,7 @@ fn build_found(
     damaged: Vec<Damaged>,
     chat_agents: Vec<AgentPane>,
     agents: Vec<AgentPane>,
-    questions: HashMap<String, String>,
+    questions: HashMap<String, DialogInfo>,
 ) -> Found {
     let loaded = Loaded {
         bots,
@@ -273,7 +275,7 @@ fn joins_items_with_metadata_and_orders_counts_and_names() {
         )]),
         ..ForemanDetail::default()
     };
-    let questions = HashMap::from([("%2".to_string(), "Keep the old cookie?".to_string())]);
+    let questions = HashMap::from([asked("%2", "Keep the old cookie?", &["touch a"])]);
     let found = build_found(
         vec![LoadedBot {
             bot: AnyBot::Foreman(fm),
@@ -559,6 +561,7 @@ fn only_chat_bots_carry_chat_details_with_their_settings() {
         "up to 2 at once · harbor (codemaxxing on) · starts work on its own. \
          Change them in the terminal."
     );
+    assert!(bots.iter().all(|bot| bot.rows.is_empty()));
     assert!(chat("lantern").is_none());
 }
 
@@ -596,4 +599,222 @@ fn chat_bot_buttons_follow_pause_and_the_running_chat() {
     assert_eq!(buttons("paused"), (vec!["resume"], Some("resume")));
     assert_eq!(buttons("running"), (vec!["pause"], None));
     assert_eq!(buttons("idle"), (Vec::new(), None));
+}
+
+fn asked(pane_id: &str, question: &str, detail: &[&str]) -> (String, DialogInfo) {
+    let dialog = Dialog {
+        question: question.to_string(),
+        detail: detail.iter().map(|line| line.to_string()).collect(),
+        yes_key: "1".to_string(),
+        options: vec![Choice {
+            key: "1".to_string(),
+            label: "Yes".to_string(),
+        }],
+    };
+    (pane_id.to_string(), DialogInfo::from(dialog))
+}
+
+fn work(kind: bot_start::Kind, window: &str, pane_id: &str, status: AgentStatus) -> BotWork {
+    BotWork {
+        id: window.to_string(),
+        kind,
+        window: window.to_string(),
+        pane_id: pane_id.to_string(),
+        dir: PathBuf::from("/repos/harbor"),
+        state: Some(status),
+        since: Some(now_secs() - 60),
+        runs: true,
+        through_orchestrator: false,
+        issue: None,
+    }
+}
+
+fn chat_found(
+    chat_status: Option<AgentStatus>,
+    agents: Vec<AgentPane>,
+    work: Vec<BotWork>,
+    questions: HashMap<String, DialogInfo>,
+) -> Found {
+    let running = ChatStatus::Running {
+        pane_id: "%20".to_string(),
+        old: Vec::new(),
+    };
+    let mut chat = sample_chat("helper", "release helper", running);
+    chat.work = Some(work);
+    let chat_agent = sample_agent("%20", "bot-helper", chat_status, now_secs() - 240);
+    let bot = LoadedBot {
+        bot: AnyBot::Chat(chat),
+        foreman: None,
+    };
+    build_found(vec![bot], Vec::new(), vec![chat_agent], agents, questions)
+}
+
+fn work_and_agents() -> (Vec<BotWork>, Vec<AgentPane>) {
+    let mut leader = sample_agent(
+        "%1",
+        "release-1.9",
+        Some(AgentStatus::Working),
+        now_secs() - 180,
+    );
+    leader.parent = None;
+    let mut led = sample_agent(
+        "%2",
+        "bump-version",
+        Some(AgentStatus::Working),
+        now_secs() - 60,
+    );
+    led.parent = Some(OrchestratorRef {
+        name: "release-1.9".to_string(),
+        id: "o1".to_string(),
+    });
+    let asker = sample_agent(
+        "%3",
+        "changelog",
+        Some(AgentStatus::Waiting),
+        now_secs() - 120,
+    );
+    let mut ended = work(
+        bot_start::Kind::Worker,
+        "old-fix",
+        "%4",
+        AgentStatus::Waiting,
+    );
+    ended.runs = false;
+    let mut led_work = work(
+        bot_start::Kind::Worker,
+        "bump-version",
+        "%2",
+        AgentStatus::Working,
+    );
+    led_work.through_orchestrator = true;
+    let work = vec![
+        led_work,
+        work(
+            bot_start::Kind::Orchestrator,
+            "release-1.9",
+            "%1",
+            AgentStatus::Working,
+        ),
+        work(
+            bot_start::Kind::Worker,
+            "changelog",
+            "%3",
+            AgentStatus::Waiting,
+        ),
+        ended,
+    ];
+    (work, vec![leader, led, asker])
+}
+
+#[test]
+fn a_chat_bot_lists_its_work_under_its_leaders_and_never_counts_an_ended_agent_as_waiting() {
+    let (work, agents) = work_and_agents();
+    let found = chat_found(Some(AgentStatus::Working), agents, work, HashMap::new());
+
+    let response = view(&found, Vec::new(), Vec::new(), 5000, now());
+
+    let bot = &response.bots[0];
+    let rows: Vec<_> = bot
+        .rows
+        .iter()
+        .map(|row| {
+            let pane = row.pane_id.as_deref();
+            (
+                row.role,
+                row.name.as_str(),
+                pane,
+                row.is_led,
+                row.state.text.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "orchestrator",
+                "release-1.9",
+                Some("%1"),
+                false,
+                "working 3m"
+            ),
+            ("worker", "bump-version", Some("%2"), true, "working 1m"),
+            ("worker", "changelog", Some("%3"), false, "waiting 2m"),
+            ("worker", "old-fix", None, false, "ended"),
+        ]
+    );
+    let counts = &bot.agents.as_ref().unwrap().counts;
+    assert_eq!(
+        *counts,
+        vec![
+            (1, "waiting".to_string()),
+            (2, "working".to_string()),
+            (1, "ended".to_string()),
+        ]
+    );
+    let asks = bot.asks.as_ref().unwrap();
+    assert_eq!(
+        (asks.who.as_str(), asks.pane_id.as_str()),
+        ("worker changelog", "%3")
+    );
+    assert_eq!(asks.total, 1);
+    let settings = &bot.chat.as_ref().unwrap().settings;
+    assert!(settings.starts_with("3 of 2 running · "), "{settings}");
+}
+
+#[test]
+fn a_chat_bot_asks_its_oldest_question_first_and_only_its_own_can_be_answered() {
+    let (work, agents) = work_and_agents();
+    let questions = HashMap::from([asked("%20", "Remove it?", &["workmux remove retry-login"])]);
+    let found = chat_found(Some(AgentStatus::Waiting), agents, work, questions);
+
+    let bots = view(&found, Vec::new(), Vec::new(), 5000, now()).bots;
+
+    let asks = bots[0].asks.as_ref().unwrap();
+    assert!(asks.is_own);
+    assert_eq!(asks.pane_id, "%20");
+    assert_eq!(asks.total, 2);
+    assert_eq!(asks.age.as_deref(), Some("4m"));
+    assert_eq!(asks.question.as_deref(), Some("Remove it?"));
+    assert!(asks.deletes);
+    let dialog = asks.dialog.as_ref().unwrap();
+    assert!(dialog.deletes);
+    assert!(!dialog.id.is_empty());
+
+    let (work, agents) = work_and_agents();
+    let questions = HashMap::from([asked("%3", "Run it?", &["git branch -D old"])]);
+    let found = chat_found(Some(AgentStatus::Done), agents, work, questions);
+    let bots = view(&found, Vec::new(), Vec::new(), 5000, now()).bots;
+
+    let asks = bots[0].asks.as_ref().unwrap();
+    assert!(!asks.is_own);
+    assert!(asks.dialog.is_none());
+    assert_eq!(asks.detail, vec!["git branch -D old"]);
+    assert!(asks.deletes);
+}
+
+#[test]
+fn a_paused_chat_bot_reads_paused_on_the_phone_as_in_the_terminal() {
+    let words = |paused: bool| {
+        let mut chat = sample_chat("helper", "release helper", ChatStatus::NotRunning);
+        chat.bot.paused = paused;
+        let bot = LoadedBot {
+            bot: AnyBot::Chat(chat),
+            foreman: None,
+        };
+        let found = build_found(
+            vec![bot],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+        );
+        let response = view(&found, Vec::new(), Vec::new(), 5000, now());
+        let terminal = found.nodes[0].state.text.clone();
+        (terminal, response.bots[0].state.text.clone())
+    };
+
+    assert_eq!(words(true), ("paused".to_string(), "paused".to_string()));
+    let not_running = "not running".to_string();
+    assert_eq!(words(false), (not_running.clone(), not_running));
 }
