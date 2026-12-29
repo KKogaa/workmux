@@ -207,7 +207,7 @@ impl BotStore {
             .with_context(|| format!("Failed to lock {}", path.display()))
     }
 
-    fn check_name(&self, name: &str, own_id: Option<&str>) -> Result<String> {
+    pub(crate) fn check_name(&self, name: &str, own_id: Option<&str>) -> Result<String> {
         let name = name.trim();
         if name.is_empty() {
             bail!("The name is empty");
@@ -308,14 +308,14 @@ fn write_record(dir: &Path, record: &Record) -> Result<()> {
     write_atomic_durable(&dir.join(RECORD_FILE), &json)
 }
 
-fn check_job(job: &str) -> Result<()> {
+pub(crate) fn check_job(job: &str) -> Result<()> {
     if job.trim().is_empty() {
         bail!("The job is empty");
     }
     Ok(())
 }
 
-fn unique_main_worktree_roots(folders: &[String]) -> Result<Vec<PathBuf>> {
+pub(crate) fn unique_main_worktree_roots(folders: &[String]) -> Result<Vec<PathBuf>> {
     if folders.is_empty() {
         bail!("A bot needs at least one repository");
     }

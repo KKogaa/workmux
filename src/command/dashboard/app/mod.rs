@@ -4,6 +4,7 @@ pub use agents::{PendingApprove, PendingKind, PendingOrchestrator};
 mod appearance;
 mod background;
 mod bot_chat;
+mod bot_form;
 mod bots;
 mod chat;
 pub(super) mod costs;
@@ -16,6 +17,9 @@ mod types;
 pub(super) mod usage;
 mod worktrees;
 
+pub use bot_form::{
+    BotForm, BotKind, BotPopup, FormField, FormMode, REPO_ROWS, RepoList, RepoPicker, RepoRow,
+};
 pub use bots::{BotsCommand, BotsState, HitArea, RowKind, stop_agents_sentence};
 pub use chat::{ChatId, ChatTab, ChatView, StartChat};
 pub use graph::{FilterEdit, GraphCommand, GraphState};
