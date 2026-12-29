@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use crate::bot_start::BotOwner;
 use crate::cmd::Cmd;
 use crate::config::{SplitDirection as ConfigSplitDirection, WindowPlacement};
 use crate::state::OrchestratorStateMeta;
@@ -25,6 +26,7 @@ const LIVE_PANE_ESCAPED_RECORD_SEPARATOR: &str = "\\036";
 const LIVE_PANE_ESCAPED_FIELD_SEPARATOR: &str = "\\037";
 const LIVE_PANE_FORMAT: &str = "\x1e#{pane_id}\x1f#{pane_pid}\x1f#{pane_current_command}\x1f#{pane_current_path}\x1f#{pane_title}\x1f#{session_name}\x1f#{window_name}\x1f#{session_id}\x1f#{window_id}\x1f#{window_index}";
 const WINDOW_OWNERSHIP_FORMAT: &str = "\x1e#{window_id}\x1f#{window_name}\x1f#{session_name}\x1f#{@workmux_token}\x1f#{pane_current_path}";
+const BOT_PANE_FORMAT: &str = "\x1e#{pane_id}\x1f#{pane_dead}\x1f#{@workmux_bot_owner}\x1f#{@workmux_orchestrator}\x1f#{window_name}\x1f#{pane_current_path}";
 macro_rules! server_boot_format {
     () => {
         "#{start_time}:#{pid}"
@@ -1196,6 +1198,15 @@ impl Multiplexer for TmuxBackend {
         OrchestratorRef::decode(&output)
     }
 
+    fn set_window_bot_owner(&self, pane_id: &str, owner: &BotOwner) -> Result<()> {
+        self.set_window_option(pane_id, "@workmux_bot_owner", &owner.encode())
+    }
+
+    fn bot_owned_panes(&self) -> Result<Vec<BotPane>> {
+        let output = self.tmux_query(&["list-panes", "-a", "-F", BOT_PANE_FORMAT])?;
+        parse_bot_panes(&output)
+    }
+
     fn set_pane_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
         if enabled {
             self.tmux_cmd(&[
@@ -2107,6 +2118,33 @@ fn parse_bot_chat_panes(output: &str) -> HashMap<String, ChatPane> {
         .collect()
 }
 
+fn parse_bot_panes(output: &str) -> Result<Vec<BotPane>> {
+    live_pane_records(output)
+        .into_iter()
+        .filter_map(|record| parse_bot_pane(record).transpose())
+        .collect()
+}
+
+fn parse_bot_pane(record: &str) -> Result<Option<BotPane>> {
+    let line = record
+        .strip_prefix(LIVE_PANE_RECORD_SEPARATOR)
+        .or_else(|| record.strip_prefix(LIVE_PANE_ESCAPED_RECORD_SEPARATOR))
+        .unwrap_or(record);
+    let [pane_id, dead, owner, orchestrator, window, dir] = live_pane_fields(line)[..] else {
+        return Err(anyhow!("tmux returned malformed bot marks: {record:?}"));
+    };
+    if owner.is_empty() || dead == "1" {
+        return Ok(None);
+    }
+    Ok(Some(BotPane {
+        pane_id: pane_id.to_string(),
+        window: window.to_string(),
+        dir: PathBuf::from(dir),
+        orchestrator: !orchestrator.is_empty(),
+        owner: owner.to_string(),
+    }))
+}
+
 fn parse_agent_names(output: &str) -> HashMap<String, String> {
     output
         .lines()
@@ -2178,6 +2216,30 @@ mod tests {
                 ("bbbbbbbbbbbb".to_string(), pane("%4", None)),
             ])
         );
+    }
+
+    #[test]
+    fn bot_work_is_read_from_live_marked_panes() {
+        let output = "\x1e%1\x1f0\x1faaaa:direct:w1\x1f\x1fwm-fix it\x1f/repo a\n\
+                      \x1e%2\x1f0\x1f\x1f\x1fshell\x1f/home\n\
+                      \x1e%3\x1f1\x1faaaa:direct:w2\x1f\x1fwm-dead\x1f/repo\n\
+                      \x1e%4\x1f0\x1fbbbb:direct:w3\x1forch-1\x1fwm-orch\x1f/repo\n";
+        let pane = |pane_id: &str, window: &str, dir: &str, orchestrator, owner: &str| BotPane {
+            pane_id: pane_id.to_string(),
+            window: window.to_string(),
+            dir: PathBuf::from(dir),
+            orchestrator,
+            owner: owner.to_string(),
+        };
+        let expected = vec![
+            pane("%1", "wm-fix it", "/repo a", false, "aaaa:direct:w1"),
+            pane("%4", "wm-orch", "/repo", true, "bbbb:direct:w3"),
+        ];
+
+        assert_eq!(parse_bot_panes(output).unwrap(), expected);
+        let escaped = output.replace('\x1e', "\\036").replace('\x1f', "\\037");
+        assert_eq!(parse_bot_panes(&escaped).unwrap(), expected);
+        assert!(parse_bot_panes("\x1e%1\x1f0\x1faaaa:direct:w1\n").is_err());
     }
 
     #[test]

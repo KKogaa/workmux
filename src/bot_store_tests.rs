@@ -58,7 +58,10 @@ fn a_repository_given_twice_is_saved_once() {
     fs::create_dir(&inner).unwrap();
     let repos = [fixture.repo.clone(), inner.to_str().unwrap().to_string()];
 
-    let bot = fixture.store.create("triage", "job", &repos, StartRules::default()).unwrap();
+    let bot = fixture
+        .store
+        .create("triage", "job", &repos, StartRules::default())
+        .unwrap();
 
     assert_eq!(bot.repos, vec![PathBuf::from(&fixture.repo)]);
 }

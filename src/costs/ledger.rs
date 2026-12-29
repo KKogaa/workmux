@@ -942,6 +942,7 @@ mod tests {
             name: None,
             orchestrator: None,
             parent: None,
+            bot: None,
             pane_key: PaneKey {
                 backend: "tmux".into(),
                 instance: "default".into(),

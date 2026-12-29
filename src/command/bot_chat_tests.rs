@@ -49,7 +49,9 @@ impl Fixture {
             self.repo(&format!("{name}-app")),
             self.repo(&format!("{name}-lib")),
         ];
-        self.store.create(name, JOB, &repos, crate::bot_store::StartRules::default()).unwrap()
+        self.store
+            .create(name, JOB, &repos, crate::bot_store::StartRules::default())
+            .unwrap()
     }
 
     fn ensure(&self, bot: &Bot) -> Result<Chat> {

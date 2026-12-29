@@ -7,9 +7,9 @@ use anyhow::{Context, Result, bail};
 use nix::fcntl::Flock;
 use serde::{Deserialize, Serialize};
 
+use crate::bot_start::has_tmux_server;
 use crate::bot_store::{Bot, BotStore};
 use crate::command::chat::{self, Chat, Running, Target};
-use crate::command::orchestrator::is_command_on_path;
 use crate::config::Config;
 use crate::multiplexer::{ChatPane, Multiplexer};
 use crate::state::StateStore;
@@ -203,15 +203,10 @@ fn start_new_in(
 }
 
 fn panes(mux: &dyn Multiplexer) -> Result<HashMap<String, ChatPane>> {
-    if mux.name() != "tmux" {
+    if !has_tmux_server(mux)? {
         return Ok(HashMap::new());
     }
-    match mux.is_running() {
-        Ok(true) => mux.bot_chat_panes(),
-        Ok(false) => Ok(HashMap::new()),
-        Err(_) if !is_command_on_path("tmux") => Ok(HashMap::new()),
-        Err(error) => Err(error),
-    }
+    mux.bot_chat_panes()
 }
 
 fn lock(store: &BotStore, id: &str) -> Result<Flock<fs::File>> {

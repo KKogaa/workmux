@@ -275,6 +275,11 @@ pub fn setup_environment(
                     .context("Failed to record the orchestrator on the window")?;
             }
 
+            if let Some(owner) = options.bot.as_ref() {
+                mux.set_window_bot_owner(&initial_pane_id, owner)
+                    .context("Failed to record the bot on the window")?;
+            }
+
             let result = mux
                 .setup_panes(
                     &initial_pane_id,
@@ -335,6 +340,11 @@ pub fn setup_environment(
                 if let Some(parent) = options.parent.as_ref() {
                     mux.set_window_parent(&initial_pane_id, parent)
                         .context("Failed to record the orchestrator on the window")?;
+                }
+
+                if let Some(owner) = options.bot.as_ref() {
+                    mux.set_window_bot_owner(&initial_pane_id, owner)
+                        .context("Failed to record the bot on the window")?;
                 }
 
                 let result = mux
@@ -836,6 +846,7 @@ mod tests {
     fn make_options_with_prompt(run_pane_commands: bool) -> crate::workflow::types::SetupOptions {
         crate::workflow::types::SetupOptions {
             parent: None,
+            bot: None,
             label: None,
             codemaxxing: false,
             run_meta: crate::costs::RunMetaOverrides::default(),

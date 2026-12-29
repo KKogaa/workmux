@@ -1033,6 +1033,7 @@ fn open_worker(
     let context = context_for(repo_root, mux)?;
     let options = SetupOptions {
         parent: None,
+        bot: None,
         label: None,
         codemaxxing,
         run_meta: crate::costs::RunMetaOverrides::default(),
@@ -1152,6 +1153,7 @@ mod tests {
             name: None,
             orchestrator: None,
             parent: None,
+            bot: None,
             waiting_reason: None,
             label: None,
             codemaxxing: false,

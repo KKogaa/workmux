@@ -5,6 +5,7 @@ use std::path::PathBuf;
 pub(crate) const FILENAME_ENCODE_SET: &AsciiSet =
     &CONTROLS.add(b'/').add(b'\\').add(b':').add(b'%');
 
+use crate::bot_start::BotOwner;
 use crate::multiplexer::types::{AgentPane, AgentStatus, OrchestratorRef, RemoteAgent, RemoteRef};
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
@@ -97,6 +98,9 @@ pub struct AgentState {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<OrchestratorRef>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotOwner>,
 
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub codemaxxing: bool,
@@ -277,6 +281,20 @@ mod tests {
         assert_eq!(loaded.label.as_deref(), Some("developer · sonnet/medium"));
         let pane = loaded.to_agent_pane("main".into(), "wm-test".into());
         assert_eq!(pane.label.as_deref(), Some("developer · sonnet/medium"));
+    }
+
+    #[test]
+    fn bot_round_trips_and_is_omitted_when_absent() {
+        let mut state = legacy_state(Some("working"), Some(100), 200);
+        assert_eq!(state.bot, None, "state files from before bots still load");
+        let json = serde_json::to_value(&state).unwrap();
+        assert!(json.get("bot").is_none());
+
+        state.bot = BotOwner::decode("abc123:direct:w1");
+        let json = serde_json::to_string(&state).unwrap();
+        let loaded: AgentState = serde_json::from_str(&json).unwrap();
+        assert!(loaded.bot.is_some());
+        assert_eq!(loaded.bot, state.bot);
     }
 
     #[test]

@@ -8,12 +8,13 @@ use clap::{ArgAction, ArgGroup, Args, Subcommand};
 use crate::bot_store::{Bot, BotStore, Changes, StartRules};
 use crate::command::bot_chat::{self, ChatStatus};
 use crate::command::bots::{
-    self, AnyBot, ChatBot, ForemanBot, Foremen, Pick, Windows, Work, WorkStatus,
+    self, AnyBot, BotWork, ChatBot, ForemanBot, Foremen, Pick, Windows, Work, WorkByBot, WorkStatus,
 };
 use crate::command::chat::{self, BOT_SESSION, ChatOutcome};
 use crate::command::foreman;
 use crate::config::Config;
-use crate::multiplexer::{Multiplexer, create_backend, detect_backend};
+use crate::multiplexer::{AgentStatus, Multiplexer, create_backend, detect_backend};
+use crate::state::StateStore;
 use crate::ui::confirm::{ConfirmDefault, confirm};
 use crate::xdg;
 
@@ -124,6 +125,7 @@ enum Control {
 pub fn run(args: BotArgs) -> Result<()> {
     let state_dir = xdg::state_dir()?;
     let store = BotStore::new(&state_dir);
+    let agents = StateStore::open_read_only()?;
     let mux = create_backend(detect_backend());
     let found = bots::foremen(&state_dir, &Windows::from_mux(mux.clone()))?;
     match args.action {
@@ -139,9 +141,9 @@ pub fn run(args: BotArgs) -> Result<()> {
             println!("Created bot '{}' ({})", bot.name, bot.id);
             println!("Job file: {}", bot.job_file.display());
         }
-        BotAction::List { json } => list(mux.as_ref(), &store, found, json)?,
+        BotAction::List { json } => list(mux.as_ref(), &agents, &store, found, json)?,
         BotAction::Show { bot, json } => {
-            let selected = load_selected(mux.as_ref(), &store, found.bots, &bot)?;
+            let selected = load_selected(mux.as_ref(), &agents, &store, found.bots, &bot)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&selected)?);
             } else {
@@ -262,12 +264,14 @@ fn old_details_notice(mux: &dyn Multiplexer, bot: &Bot) -> Option<String> {
         .then(|| format!("Its chat is {status}; the change applies when the chat next starts."))
 }
 
-fn with_chats(mux: &dyn Multiplexer, bots: Vec<Bot>) -> Vec<AnyBot> {
+fn with_chats(mux: &dyn Multiplexer, agents: &StateStore, bots: Vec<Bot>) -> Vec<AnyBot> {
     let mut statuses = bot_chat::statuses(mux, &bots);
+    let mut work = WorkByBot::read(mux, agents);
     bots.into_iter()
         .map(|bot| {
             let chat = statuses.remove(&bot.id).unwrap_or(ChatStatus::Unknown);
-            AnyBot::Chat(ChatBot { bot, chat })
+            let work = work.take(&bot.id);
+            AnyBot::Chat(ChatBot { bot, chat, work })
         })
         .collect()
 }
@@ -322,6 +326,7 @@ fn control_foreman(bot: &ForemanBot, action: Control) -> Result<String> {
 
 fn load_selected(
     mux: &dyn Multiplexer,
+    agents: &StateStore,
     store: &BotStore,
     foremen: Vec<ForemanBot>,
     key: &str,
@@ -329,16 +334,20 @@ fn load_selected(
     match bots::pick(store, foremen, key)? {
         Pick::Chat(id) => {
             let bot = store.load(&id)?;
-            let chat = bot_chat::statuses(mux, std::slice::from_ref(&bot))
-                .remove(&id)
-                .unwrap_or(ChatStatus::Unknown);
-            Ok(AnyBot::Chat(ChatBot { bot, chat }))
+            let mut chats = with_chats(mux, agents, vec![bot]);
+            Ok(chats.remove(0))
         }
         Pick::Foreman(bot) => Ok(AnyBot::Foreman(bot)),
     }
 }
 
-fn list(mux: &dyn Multiplexer, store: &BotStore, found: Foremen, json: bool) -> Result<()> {
+fn list(
+    mux: &dyn Multiplexer,
+    agents: &StateStore,
+    store: &BotStore,
+    found: Foremen,
+    json: bool,
+) -> Result<()> {
     let listing = store.list()?;
     listing.damaged.iter().for_each(|damaged| {
         eprintln!(
@@ -354,7 +363,7 @@ fn list(mux: &dyn Multiplexer, store: &BotStore, found: Foremen, json: bool) -> 
             damaged.error
         );
     });
-    let mut bots: Vec<AnyBot> = with_chats(mux, listing.bots)
+    let mut bots: Vec<AnyBot> = with_chats(mux, agents, listing.bots)
         .into_iter()
         .chain(found.bots.into_iter().map(AnyBot::Foreman))
         .collect();
@@ -418,13 +427,13 @@ fn table(bots: &[AnyBot]) -> String {
 
 fn row_fields(bot: &AnyBot) -> [String; 6] {
     match bot {
-        AnyBot::Chat(ChatBot { bot, chat }) => [
+        AnyBot::Chat(ChatBot { bot, chat, work }) => [
             bot.name.clone(),
             "chat".to_string(),
             chat.to_string(),
             bot.id.clone(),
             repo_list(&bot.repos),
-            "-".to_string(),
+            bot_work_list(work.as_deref()),
         ],
         AnyBot::Foreman(bot) => [
             bot.name.clone(),
@@ -459,6 +468,31 @@ fn work_list(work: &[Work]) -> String {
         .join(", ")
 }
 
+fn bot_work_list(work: Option<&[BotWork]>) -> String {
+    let Some(work) = work else {
+        return "can't tell".to_string();
+    };
+    if work.is_empty() {
+        return "-".to_string();
+    }
+    work.iter()
+        .map(|entry| {
+            let state = entry.state.map_or("state unknown", AgentStatus::name);
+            let through = if entry.through_orchestrator {
+                ", through its orchestrator"
+            } else {
+                ""
+            };
+            format!(
+                "{} ({}, {state}{through})",
+                entry.window,
+                entry.kind.as_str()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn describe_any(bot: &AnyBot) -> String {
     match bot {
         AnyBot::Chat(bot) => describe(bot),
@@ -466,16 +500,17 @@ fn describe_any(bot: &AnyBot) -> String {
     }
 }
 
-fn describe(ChatBot { bot, chat }: &ChatBot) -> String {
+fn describe(ChatBot { bot, chat, work }: &ChatBot) -> String {
     format!(
         "Name: {}\nId: {}\nChat: {chat}\nRepositories: {}\nLimit: {} running at once\n\
-         Ask first: {}\nPaused: {}\nJob file: {}\n\n{}\n",
+         Ask first: {}\nPaused: {}\nWorking on: {}\nJob file: {}\n\n{}\n",
         bot.name,
         bot.id,
         repo_list(&bot.repos),
         bot.limit,
         yes_no(bot.ask_first),
         yes_no(bot.paused),
+        bot_work_list(work.as_deref()),
         bot.job_file.display(),
         bot.job.trim_end()
     )
@@ -550,10 +585,13 @@ fn remove(
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
 
     use super::*;
+    use crate::bot_start::{BotOwner, Link};
     use crate::command::foreman_state::ForemanState;
     use crate::command::foreman_store::{ConfigSnapshot, Record, SCHEMA_VERSION, State, Store};
+    use crate::state::AgentState;
     use crate::test_support::init_repo;
     use crate::workflow::create::tests::TestMux;
 
@@ -697,6 +735,7 @@ mod tests {
         let chat = ChatBot {
             bot,
             chat: ChatStatus::NotRunning,
+            work: Some(Vec::new()),
         };
 
         let rendered = table(&[AnyBot::Chat(chat.clone())]);
@@ -751,6 +790,7 @@ mod tests {
             AnyBot::Chat(ChatBot {
                 bot: chat,
                 chat: ChatStatus::NotRunning,
+                work: Some(Vec::new()),
             }),
         ]);
         assert!(rendered.contains("foreman"));
@@ -763,6 +803,46 @@ mod tests {
         assert!(shown.contains("Cycle: 5"));
         assert!(shown.contains("Parked: o/r#9"));
         assert!(shown.contains("Keep moving"));
+    }
+
+    #[test]
+    fn show_lists_the_work_of_the_bot_with_its_state() {
+        let (temp, store, bot) = store_with_bot();
+        let agents = StateStore::with_path(temp.path().join("agent-state")).unwrap();
+        let mux = TestMux::default();
+        let mark = |pane_id: &str, bot_id: &str, link, work_id: &str| {
+            let owner = BotOwner {
+                bot_id: bot_id.to_string(),
+                link,
+                work_id: work_id.to_string(),
+            };
+            mux.set_window_bot_owner(pane_id, &owner).unwrap();
+        };
+        mark("%1", &bot.id, Link::Direct, "a1");
+        mark("%2", &bot.id, Link::Direct, "a1");
+        mark("%3", &bot.id, Link::Direct, "a2");
+        mark("%4", &bot.id, Link::Orchestrator, "a3");
+        mark("%5", "0123456789ab", Link::Direct, "a4");
+        mux.set_window_orchestrator_id("%3", "orch-1").unwrap();
+        let working: AgentState = serde_json::from_value(serde_json::json!({
+            "pane_key": {"backend": "tmux", "instance": mux.instance_id(), "pane_id": "%2"},
+            "workdir": "/repo", "status": "working", "status_ts": 1, "pane_title": null,
+            "pane_pid": 1, "command": "claude", "updated_ts": 1, "boot_id": "boot"
+        }))
+        .unwrap();
+        agents.upsert_agent(&working).unwrap();
+
+        let shown = |mux: &TestMux| {
+            let selected = load_selected(mux, &agents, &store, Vec::new(), "triage").unwrap();
+            describe_any(&selected)
+        };
+        assert!(shown(&mux).contains(
+            "Working on: window-%2 (worker, working), window-%3 (orchestrator, state unknown), \
+             window-%4 (worker, state unknown, through its orchestrator)\n"
+        ));
+
+        mux.fail_bot_query.store(true, Ordering::SeqCst);
+        assert!(shown(&mux).contains("Working on: can't tell\n"));
     }
 
     #[test]
@@ -899,11 +979,14 @@ mod tests {
 
         control(&store, Vec::new(), "triage", Control::Pause).unwrap();
         let paused = store.load(&bot.id).unwrap();
-        assert!(describe(&ChatBot {
-            bot: paused.clone(),
-            chat: ChatStatus::NotRunning,
-        })
-        .contains("Paused: yes"));
+        assert!(
+            describe(&ChatBot {
+                bot: paused.clone(),
+                chat: ChatStatus::NotRunning,
+                work: Some(Vec::new()),
+            })
+            .contains("Paused: yes")
+        );
         assert_eq!(
             paused,
             Bot {
@@ -930,7 +1013,11 @@ mod tests {
 
         assert!(matches!(
             parse(&create),
-            Ok(BotAction::Create { limit: None, ask_first: false, .. })
+            Ok(BotAction::Create {
+                limit: None,
+                ask_first: false,
+                ..
+            })
         ));
         assert!(matches!(
             parse(&[&create[..], &["--limit", "3", "--ask-first", "true"]].concat()),
@@ -938,7 +1025,11 @@ mod tests {
         ));
         assert!(matches!(
             parse(&["edit", "triage", "--ask-first", "false"]),
-            Ok(BotAction::Edit { limit: None, ask_first: Some(false), .. })
+            Ok(BotAction::Edit {
+                limit: None,
+                ask_first: Some(false),
+                ..
+            })
         ));
         assert!(parse(&["edit", "triage", "--limit", "0"]).is_err());
     }

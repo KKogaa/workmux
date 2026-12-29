@@ -201,6 +201,7 @@ fn create_impl(
             );
             let open_options = SetupOptions {
                 parent: None,
+                bot: None,
                 run_hooks: false,
                 run_file_ops: false,
                 run_pane_commands: options.run_pane_commands,
@@ -862,15 +863,18 @@ fn rollback_transfer(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::bot_start::BotOwner;
     use crate::config::Config;
     use crate::multiplexer::types::{
         CreateSessionParams, CreateWindowInSessionParams, CreateWindowParams, LivePaneInfo,
         PaneSetupOptions, PaneSetupResult,
     };
-    use crate::multiplexer::{ChatPane, Multiplexer, OrchestratorRef, PaneHandshake, WindowTarget};
+    use crate::multiplexer::{
+        BotPane, ChatPane, Multiplexer, OrchestratorRef, PaneHandshake, WindowTarget,
+    };
     use crate::test_support;
     use crate::workflow::ChangeTransfer;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{BTreeMap, HashMap, HashSet};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -885,6 +889,8 @@ pub(crate) mod tests {
         pub(crate) pane_codemaxxing: Mutex<HashSet<String>>,
         pub(crate) chat: Mutex<Option<ChatPane>>,
         pub(crate) bot_chats: Mutex<HashMap<String, ChatPane>>,
+        pub(crate) bot_owners: Mutex<BTreeMap<String, String>>,
+        pub(crate) fail_bot_query: AtomicBool,
         pub(crate) opened_panes: AtomicUsize,
         pub(crate) opened_windows: Mutex<Vec<(String, String)>>,
         pub(crate) owned_panes: Mutex<HashSet<String>>,
@@ -1147,6 +1153,32 @@ pub(crate) mod tests {
             Ok(self.bot_chats.lock().unwrap().clone())
         }
 
+        fn set_window_bot_owner(&self, pane_id: &str, owner: &BotOwner) -> Result<()> {
+            self.bot_owners
+                .lock()
+                .unwrap()
+                .insert(pane_id.to_string(), owner.encode());
+            Ok(())
+        }
+
+        fn bot_owned_panes(&self) -> Result<Vec<BotPane>> {
+            if self.fail_bot_query.load(Ordering::SeqCst) {
+                anyhow::bail!("tmux did not answer");
+            }
+            let orchestrators = self.orchestrator_ids.lock().unwrap();
+            let owners = self.bot_owners.lock().unwrap();
+            Ok(owners
+                .iter()
+                .map(|(pane_id, owner)| BotPane {
+                    pane_id: pane_id.clone(),
+                    window: format!("window-{pane_id}"),
+                    dir: PathBuf::from("/repo"),
+                    orchestrator: orchestrators.contains_key(pane_id),
+                    owner: owner.clone(),
+                })
+                .collect())
+        }
+
         fn set_orchestrator_codemaxxing(&self, pane_id: &str, enabled: bool) -> Result<()> {
             let key = self
                 .orchestrator_ids
@@ -1182,6 +1214,7 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .retain(|_, chat| chat.pane_id != pane_id);
+            self.bot_owners.lock().unwrap().remove(pane_id);
             Ok(())
         }
 
