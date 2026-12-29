@@ -47,6 +47,39 @@ the last button fits everything again. A live update never moves the view.
 The bar along the bottom of a card is the part of its orchestrator's life when the agent ran. workmux does
 not record when an orchestrator you started yourself began, so its life starts with its first agent.
 
+## Bots tab
+
+The **Bots** tab (`#tab=bots`) replaces the **Foremen** tab. Old `#tab=foremen` links open **Bots**.
+The tab badge counts the bots that need you.
+
+- Each bot is a card with a 4px left border in its status color (`--error` for `loop died`,
+  `--waiting` for any other bot that needs you, otherwise its state tone). It shows the bot's name,
+  kind and state word (`foreman bot · running`, `chat bot · waiting 4m`), note, and one button at top
+  right when its state calls for **Start** or **Resume**.
+- A foreman bot has a collapsible **Agents row** (`<details>`, at least 44px high) showing counts in
+  order (`waiting`, `working`, `done`, `check`, `idle`, `ended`, `can't tell`, `parked`) and agent
+  names on one truncated line. Opening it shows the first waiting agent's question with a button to
+  open it, its in-flight items with their pull request line and nested agents, parked items, last
+  decisions, details (goal, repository, cycle, quota), and **Pause**, **Resume**, **Stop** or **Start**.
+- **Stop** asks for confirmation before stopping, noting any orchestrators or workers that keep
+  running. **Start** uses the three-step dialog with the codemaxxing warning.
+- If an action fails, the card's note shows the reason in `--error` followed by the latest state from
+  the server (omitted if the follow-up refresh also fails), and the buttons come back.
+- When the connection is lost, the pill reads `offline`, a notice shows how old the last good reply
+  is, and every button in the tab is disabled while the existing cards stay on screen.
+- On screens 701px and wider, bot cards flow in a grid (`repeat(auto-fill, minmax(22rem, 1fr))`).
+- Unreadable records appear as a muted card (`can't read it`) with no buttons and do not count in the
+  badge. Orchestrators without a foreman appear as muted rows with **Start**.
+
+## Bots API
+
+`GET /api/bots` returns the terminal dashboard's bot model joined with foreman metadata, nested
+item titles and pull requests, unreadable records, orphan repositories, `need_you`, and `timeout_ms`.
+It uses the same sign-in gate as every `/api` route (returning `401` with no bot data when unpaired),
+sets an `ETag` (returning `304` on matching `If-None-Match`), and returns `200` with empty lists when
+no bots exist. Actions keep using `POST /api/foreman/{pause,resume,stop,start}` with `{loop_id}`.
+`GET /api/foreman` stays unchanged for already-open pages.
+
 ## Graph API
 
 `GET /api/graph` returns the orchestrators and agents (running and ended) with

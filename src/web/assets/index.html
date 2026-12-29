@@ -21,7 +21,7 @@
   <div id="tabs" role="tablist" aria-label="Views" hidden>
     <button id="tab-agents" type="button" role="tab" data-tab="agents" aria-controls="panel-agents">Agents<span id="badge-agents" class="badge" hidden></span></button>
     <button id="tab-graph" type="button" role="tab" data-tab="graph" aria-controls="panel-graph">Graph</button>
-    <button id="tab-foremen" type="button" role="tab" data-tab="foremen" aria-controls="panel-foremen">Foremen<span id="badge-foremen" class="badge" hidden></span></button>
+    <button id="tab-bots" type="button" role="tab" data-tab="bots" aria-controls="panel-bots">Bots<span id="badge-bots" class="badge" hidden></span></button>
     <button id="tab-quota" type="button" role="tab" data-tab="quota" aria-controls="panel-quota">Quota<span id="badge-quota" class="badge" hidden></span></button>
     <button id="tab-chat" type="button" role="tab" data-tab="chat" aria-controls="panel-chat" hidden>Chat</button>
   </div>
@@ -74,10 +74,11 @@
         </div>
         <aside id="graph-detail" aria-label="Details" hidden></aside>
       </div>
-      <div id="panel-foremen" role="tabpanel" aria-labelledby="tab-foremen" hidden>
-        <button id="new-foreman" type="button">Start foreman</button>
-        <div id="foremen"></div>
-        <p id="foreman-error" class="error" role="alert"></p>
+      <div id="panel-bots" role="tabpanel" aria-labelledby="tab-bots" hidden>
+        <p id="bots-offline" class="reason offline" role="alert" hidden></p>
+        <button id="new-foreman" type="button">Start foreman bot</button>
+        <div id="bots"></div>
+        <p id="bots-error" class="error" role="alert"></p>
       </div>
       <div id="panel-quota" role="tabpanel" aria-labelledby="tab-quota" hidden>
         <div id="quota"></div>
@@ -156,7 +157,7 @@
 
   <dialog id="foreman-start">
     <form id="foreman-start-form" method="dialog">
-      <h2>Start foreman</h2>
+      <h2>Start foreman bot</h2>
       <div id="fs-place" hidden>
         <p class="muted">Repository</p>
         <div id="fs-places"></div>
@@ -164,10 +165,10 @@
       <div id="fs-details" hidden>
         <p id="fs-where" class="muted"></p>
         <p id="fs-recorded" hidden></p>
-        <label id="fs-objective-row">Objective <textarea id="fs-objective" rows="3"></textarea></label>
+        <label id="fs-objective-row">Goal <textarea id="fs-objective" rows="3"></textarea></label>
       </div>
       <div id="fs-confirm" class="reason" hidden>
-        <strong>Start foreman?</strong>
+        <strong>Start foreman bot?</strong>
         <p id="fs-confirm-text"></p>
       </div>
       <p id="fs-error" class="error" role="alert"></p>
@@ -175,6 +176,17 @@
         <button id="fs-cancel" type="button">Cancel</button>
         <button id="fs-back" type="button" hidden>Back</button>
         <button id="fs-go" type="submit" hidden>Continue</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="bot-stop">
+    <form id="bot-stop-form" method="dialog">
+      <h2 id="bot-stop-title">Stop bot?</h2>
+      <p id="bot-stop-text"></p>
+      <div class="controls">
+        <button id="bot-stop-cancel" type="button">Cancel</button>
+        <button id="bot-stop-go" type="submit">Stop</button>
       </div>
     </form>
   </dialog>

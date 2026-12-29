@@ -2,7 +2,7 @@ mod actions;
 pub mod agent;
 mod ansi;
 mod app;
-mod bots;
+pub(crate) mod bots;
 pub(crate) mod diff;
 mod diff_ops;
 mod diff_render;

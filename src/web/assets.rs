@@ -26,7 +26,7 @@ pub fn find(path: &str) -> Option<Asset> {
         "/graph-draw.js" => asset!("text/javascript; charset=utf-8", "graph-draw.js"),
         "/graph-detail.js" => asset!("text/javascript; charset=utf-8", "graph-detail.js"),
         "/graph-view.js" => asset!("text/javascript; charset=utf-8", "graph-view.js"),
-        "/foremen-view.js" => asset!("text/javascript; charset=utf-8", "foremen-view.js"),
+        "/bots-view.js" => asset!("text/javascript; charset=utf-8", "bots-view.js"),
         "/quota-view.js" => asset!("text/javascript; charset=utf-8", "quota-view.js"),
         "/agent-actions.js" => asset!("text/javascript; charset=utf-8", "agent-actions.js"),
         "/agent-detail.js" => asset!("text/javascript; charset=utf-8", "agent-detail.js"),

@@ -44,6 +44,7 @@ const api = (scenario: Scenario, path: string) => {
   if (path === '/api/graph') return scenario.graph;
   if (path === '/api/chat') return scenario.chat;
   if (path === '/api/agents') return { generated_at: 0, agents: scenario.agents };
+  if (path === '/api/bots') return scenario.bots;
   if (path === '/api/foreman') return { foremen: scenario.foremen, rows: scenario.rows, warnings: [], timeout_ms: 5000 };
   if (path.endsWith('/output')) return scenario.output;
   if (path.endsWith('/messages')) return { messages: scenario.messages, cursor: String(scenario.messages.length), source: 'transcript' };
@@ -55,18 +56,28 @@ const reply = (answer: NonNullable<Scenario['sendReply']>) =>
 
 const serve = (scenario: Scenario) => {
   let graphReads = 0;
+  let botsOffline = false;
   return Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
     idleTimeout: 0,
     async fetch(request) {
       const { pathname } = new URL(request.url);
+      if (pathname === '/__shots/offline') {
+        botsOffline = true;
+        return Response.json({ ok: true });
+      }
       if (pathname === '/api/events') {
         return new Response(new ReadableStream({ start: (stream) => stream.enqueue(': connected\n\n') }), {
           headers: { 'Content-Type': 'text/event-stream' },
         });
       }
+      if (pathname === '/api/bots') {
+        if (scenario.foremanError) return Response.json({ error: scenario.foremanError }, { status: 500 });
+        if (botsOffline) return Response.error();
+      }
       if (pathname === '/api/foreman' && scenario.foremanError) return Response.json({ error: scenario.foremanError }, { status: 500 });
+      if (pathname === '/api/foreman/pause' && scenario.pauseReply) return reply(scenario.pauseReply);
       if (pathname === '/api/chat/start') return reply(scenario.chatStart);
       if (pathname.endsWith('/send') && scenario.sendReply) return reply(scenario.sendReply);
       if (pathname === '/api/graph') {
@@ -158,6 +169,11 @@ const capture = async (browser: Awaited<ReturnType<typeof connect>>, shot: (type
     await page('Runtime.evaluate', { expression: `location.hash = '${shot.hash}'` });
     const view = shot.view ?? (shot.hash.startsWith('#agent=') ? 'detail' : 'list');
     await load(view);
+    if (scenarios[shot.scenario]().isBotsLost) {
+      await fetch(new URL('/__shots/offline', server.url).href, { method: 'POST' });
+      await page('Runtime.evaluate', { expression: "document.dispatchEvent(new Event('visibilitychange'))" });
+    }
+    if (shot.isOpen) await page('Runtime.evaluate', { expression: OPEN_FOLDS });
     const click = (selector: string) =>
       poll(`${name} to show ${selector}`, async () => {
         const expression = `(() => { const target = document.querySelector('${selector}'); target?.click(); return Boolean(target); })()`;

@@ -12,6 +12,16 @@ pub struct Request {
 }
 
 impl Request {
+    #[cfg(test)]
+    pub fn new(method: &str, url: &str, headers: Vec<(String, String)>) -> Self {
+        Self {
+            method: method.to_string(),
+            url: url.to_string(),
+            headers,
+            body: Vec::new(),
+        }
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -38,6 +48,11 @@ impl Reply {
     pub fn with_header(mut self, name: &'static str, value: impl Into<String>) -> Self {
         self.headers.push((name, value.into()));
         self
+    }
+
+    #[cfg(test)]
+    pub fn body(&self) -> &[u8] {
+        &self.body
     }
 }
 

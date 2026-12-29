@@ -1,4 +1,4 @@
-const CACHE = "workmux-shell-v6";
+const CACHE = "workmux-shell-v7";
 const SHELL = [
   "/",
   "/app.css",
@@ -12,7 +12,7 @@ const SHELL = [
   "/graph-draw.js",
   "/graph-detail.js",
   "/graph-view.js",
-  "/foremen-view.js",
+  "/bots-view.js",
   "/quota-view.js",
   "/agent-actions.js",
   "/agent-detail.js",

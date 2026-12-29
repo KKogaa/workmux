@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use super::agents::{AgentSource, KeyOutcome, WebKey};
 use super::assets;
 use super::auth::{self, SessionToken};
+use super::bots;
 use super::foreman::{self, Control, ForemanView, Outcome, StartForeman, Target};
 use super::http::{self, Rejected, Reply, Request};
 use super::nesting::{self, TitleSource};
@@ -231,6 +232,7 @@ fn route(app: &App, request: &Request) -> Reply {
             agent_messages(app, path, query)
         }
         ("GET", _) if path.starts_with("/api/agents/") => agent_output(app, request, path, query),
+        ("GET", "/api/bots") => bots_status(app, request),
         ("GET", "/api/foreman") => foreman_status(app, request),
         ("GET", "/api/start-options") => start_options(app),
         ("GET", "/api/chat") => chat_status(app),
@@ -484,6 +486,39 @@ fn unreadable(error: anyhow::Error) -> Reply {
 
 fn no_foreman() -> Reply {
     failure(404, "no foreman has been started")
+}
+
+fn bots_status(app: &App, request: &Request) -> Reply {
+    let found = match app.agents.bots() {
+        Ok(found) => found,
+        Err(error) => return unavailable(error),
+    };
+    let mut foremen = match foreman::readable(&app.state_dir) {
+        Ok(foremen) => foremen,
+        Err(error) => return unreadable(error),
+    };
+    nest(app, &mut foremen);
+    let orphans = app
+        .agents
+        .foreman_rows()
+        .inspect_err(|error| {
+            tracing::warn!(error = %format!("{error:#}"), "web: failed to read foreman rows");
+        })
+        .map(|rows| {
+            rows.into_iter()
+                .filter(|row| row.orchestrator_without_foreman)
+                .map(|row| row.repo)
+                .collect()
+        })
+        .unwrap_or_default();
+    let body = bots::view(
+        &found,
+        foremen,
+        orphans,
+        app.settings.input_timeout_ms(),
+        time::OffsetDateTime::now_utc(),
+    );
+    versioned(request, &body, &body)
 }
 
 fn foreman_status(app: &App, request: &Request) -> Reply {
@@ -945,7 +980,7 @@ mod tests {
             ("/graph-camera.js", "text/javascript"),
             ("/graph-draw.js", "text/javascript"),
             ("/graph-view.js", "text/javascript"),
-            ("/foremen-view.js", "text/javascript"),
+            ("/bots-view.js", "text/javascript"),
             ("/quota-view.js", "text/javascript"),
             ("/agent-detail.js", "text/javascript"),
             ("/chat-view.js", "text/javascript"),
@@ -975,6 +1010,7 @@ mod tests {
         for path in [
             "/api/agents",
             "/api/agents/%2542/output",
+            "/api/bots",
             "/api/events",
             "/api/chat",
             "/api/other",
@@ -984,6 +1020,151 @@ mod tests {
             assert_eq!(status(&reply), "401", "{path}");
         }
         assert_eq!(status(&server.send("POST", "/api/agents", "", "")), "401");
+    }
+
+    #[test]
+    fn bots_route_returns_200_304_and_empty_200() {
+        let server = Running::start();
+        let empty = server.get("/api/bots");
+        assert_eq!(status(&empty), "200");
+        let parsed = body(&empty);
+        assert_eq!(parsed["bots"], serde_json::json!([]));
+        assert_eq!(parsed["unreadable"], serde_json::json!([]));
+        assert_eq!(parsed["orphans"], serde_json::json!([]));
+        assert_eq!(parsed["need_you"], 0);
+
+        let etag = header_value(&empty, "ETag");
+        let cached = server.send(
+            "GET",
+            "/api/bots",
+            &format!(
+                "Authorization: Bearer {}\r\nIf-None-Match: {etag}\r\n",
+                server.token
+            ),
+            "",
+        );
+        assert_eq!(status(&cached), "304");
+    }
+
+    #[test]
+    fn bots_route_refuses_unpaired_without_calling_source() {
+        use crate::command::bots::{AnyBot, ForemanBot};
+        use crate::command::dashboard::bots::{ForemanDetail, Loaded, LoadedBot, build_at};
+        use crate::command::foreman_state::ForemanState;
+
+        struct GuardedBots {
+            called: Arc<Mutex<bool>>,
+        }
+
+        impl AgentSource for GuardedBots {
+            fn list(&self) -> Result<AgentListResponse> {
+                Ok(AgentListResponse {
+                    generated_at: 0,
+                    agents: Vec::new(),
+                })
+            }
+
+            fn output(&self, _pane_id: &str, _lines: u16) -> Result<Option<AgentOutputResponse>> {
+                Ok(None)
+            }
+
+            fn send_prompt(&self, _pane_id: &str, _text: &str) -> Result<bool> {
+                Ok(false)
+            }
+
+            fn send_key(
+                &self,
+                _pane_id: &str,
+                _key: WebKey,
+                _seen: Option<&str>,
+            ) -> Result<KeyOutcome> {
+                Ok(KeyOutcome::NoAgent)
+            }
+
+            fn start_options(&self) -> Result<StartOptions> {
+                anyhow::bail!("unused")
+            }
+
+            fn start_orchestrator(&self, _request: &StartRequest) -> Result<Started, StartError> {
+                Err(StartError::Invalid("unused".to_string()))
+            }
+
+            fn start_foreman(&self, _request: &StartForeman) -> Result<String, StartError> {
+                Err(StartError::Invalid("unused".to_string()))
+            }
+
+            fn bots(&self) -> Result<bots::Found> {
+                *self.called.lock().unwrap() = true;
+                let loaded = Loaded {
+                    bots: vec![LoadedBot {
+                        bot: AnyBot::Foreman(ForemanBot {
+                            id: "secret-loop".to_string(),
+                            name: "secret-bot".to_string(),
+                            job: "secret".to_string(),
+                            repos: [PathBuf::from("/repos/secret")],
+                            dir: PathBuf::from("/state/secret"),
+                            state: ForemanState::Running,
+                            cycle: 1,
+                            work: Vec::new(),
+                            parked: Vec::new(),
+                            last_decision: None,
+                        }),
+                        foreman: Some(ForemanDetail::default()),
+                    }],
+                    damaged: Vec::new(),
+                    chat_agents: Vec::new(),
+                };
+                let nodes = build_at(
+                    &loaded,
+                    &[],
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    1,
+                );
+                Ok(bots::Found {
+                    loaded,
+                    nodes,
+                    questions: HashMap::new(),
+                })
+            }
+        }
+
+        let called = Arc::new(Mutex::new(false));
+        let token = SessionToken::generate().unwrap();
+        let state_dir = tempfile::tempdir().unwrap();
+        let app = App {
+            token,
+            settings: WebConfig::default(),
+            state_dir: state_dir.path().to_path_buf(),
+            agents: Box::new(GuardedBots {
+                called: Arc::clone(&called),
+            }),
+            titles: Box::new(NoTitles),
+            prs: Box::new(NoPrs),
+            event_instance: None,
+        };
+        for auth_header in [None, Some("Bearer wrong")] {
+            let mut headers = Vec::new();
+            if let Some(value) = auth_header {
+                headers.push(("authorization".to_string(), value.to_string()));
+            }
+            let reply = route(&app, &Request::new("GET", "/api/bots", headers));
+            assert_eq!(reply.status, 401);
+            let text = String::from_utf8_lossy(reply.body());
+            assert!(!text.contains("secret-bot"));
+            assert!(!*called.lock().unwrap());
+        }
+
+        let authed_headers = vec![(
+            "authorization".to_string(),
+            format!("Bearer {}", app.token.expose()),
+        )];
+        let ok_reply = route(&app, &Request::new("GET", "/api/bots", authed_headers));
+        assert_eq!(ok_reply.status, 200);
+        let ok_text = String::from_utf8_lossy(ok_reply.body());
+        assert!(ok_text.contains("secret-bot"));
+        assert!(*called.lock().unwrap());
     }
 
     #[test]

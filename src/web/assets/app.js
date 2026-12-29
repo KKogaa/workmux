@@ -2,7 +2,7 @@ import { postAgent, UnpairedError } from "./agent-actions.js";
 import { createAgentDetail } from "./agent-detail.js";
 import { renderAgentsTab } from "./agents-view.js";
 import { chatMeta, newChatWarning, renderStartPanel } from "./chat-view.js";
-import { foremenBadge, renderForemenTab } from "./foremen-view.js";
+import { offlineNotice, renderBotsTab } from "./bots-view.js";
 import { line, needsYou, paneFromHash, TABS, tabFromHash } from "./format.js";
 import { createGraphView } from "./graph-view.js";
 import { quotaBadge, quotaBanner, renderQuotaTab } from "./quota-view.js";
@@ -40,13 +40,16 @@ const state = {
   sending: false,
   input: null,
   draftPane: null,
-  foremen: [],
-  foremanRows: [],
-  foremanTimeoutMs: 0,
+  bots: [],
+  unreadable: [],
+  orphans: [],
+  botsNeedYou: 0,
+  botsTimeoutMs: 0,
+  botsLastGoodAt: 0,
   pending: new Map(),
-  foremanError: "",
-  foremanWarnings: [],
-  foremanNotice: "",
+  failures: new Map(),
+  botsError: "",
+  isOffline: false,
   detail: null,
   offline: "",
   tab: TABS[0],
@@ -144,6 +147,7 @@ const setBadge = (tab, text) => {
 
 class Unpaired extends Error {}
 class Gone extends Error {}
+class ServerError extends Error {}
 
 async function fetchChanged(url) {
   const known = state.etags.get(url);
@@ -156,7 +160,7 @@ async function fetchChanged(url) {
   if (response.status === 404) throw new Gone("This agent has exited.");
   if (response.status === 304) return null;
   const body = await response.json();
-  if (!response.ok) throw new Error(body.error ?? response.statusText);
+  if (!response.ok) throw new ServerError(body.error ?? response.statusText);
   state.etags.set(url, response.headers.get("ETag"));
   return body;
 }
@@ -165,73 +169,173 @@ const openAgent = (agent) => {
   location.hash = `agent=${encodeURIComponent(agent.pane_id)}`;
 };
 
-const renderList = () => {
-  const { foremen, foremanRows: rows, foremanWarnings: warnings, listAt, pending } = state;
-  const agents = state.list?.agents ?? [];
-  renderAgentsTab($("agents"), { agents, listAt, openAgent });
-  renderForemenTab($("foremen"), { foremen, rows, warnings, agents, listAt, pending, controlForeman, startForeman: openForemanStart, openAgent });
-  renderQuotaTab($("quota"), { foremen, error: state.foremanError });
-  $("quota-banner").replaceChildren(...[quotaBanner(foremen, () => openTab("quota"))].filter(Boolean));
-  setBadge("agents", state.list?.agents.filter(needsYou).length || "");
-  setBadge("foremen", foremenBadge(foremen, rows));
-  setBadge("quota", quotaBadge(foremen));
-  $("foreman-error").textContent = state.foremanError || state.foremanNotice;
+const botForemen = () => state.bots.map((bot) => bot.foreman).filter(Boolean);
+
+const stopKeepRunning = (bot) => {
+  const parts = [
+    bot.orchestrator_count > 0 && `${bot.orchestrator_count} ${bot.orchestrator_count === 1 ? "orchestrator" : "orchestrators"}`,
+    bot.worker_count > 0 && `${bot.worker_count} ${bot.worker_count === 1 ? "worker" : "workers"}`,
+  ].filter(Boolean);
+  if (!parts.length) return "";
+  const verb = bot.orchestrator_count + bot.worker_count === 1 ? "keeps" : "keep";
+  return ` Its ${parts.join(" and ")} ${verb} running.`;
 };
 
-async function controlForeman(loopId, action) {
+let stopTarget = null;
+
+const openStopDialog = (bot) => {
+  stopTarget = bot;
+  $("bot-stop-title").textContent = `Stop ${bot.name}?`;
+  $("bot-stop-text").textContent = `It will not start new work until you start it again.${stopKeepRunning(bot)}`;
+  $("bot-stop").showModal();
+};
+
+const controlBot = (bot, action) => {
+  if (state.isOffline) return;
+  if (action === "start") {
+    if (bot.foreman) openForemanStart(bot.foreman.repo);
+    return;
+  }
+  if (action === "stop") {
+    openStopDialog(bot);
+    return;
+  }
+  return postBotAction(bot.id, action);
+};
+
+const renderList = () => {
+  const { bots, unreadable, orphans, botsNeedYou, listAt, pending, failures, isOffline, botsLastGoodAt } = state;
+  const foremen = botForemen();
+  const agents = state.list?.agents ?? [];
+  const ageSecs = botsLastGoodAt ? Math.max(0, Math.floor((Date.now() - botsLastGoodAt) / 1000)) : null;
+  renderAgentsTab($("agents"), { agents, listAt, openAgent });
+  renderBotsTab($("bots"), {
+    bots,
+    unreadable,
+    orphans,
+    needYou: botsNeedYou,
+    agents,
+    listAt,
+    pending,
+    failures,
+    isOffline,
+    controlBot,
+    startForeman: openForemanStart,
+    openAgent,
+  });
+  renderQuotaTab($("quota"), { foremen, error: state.botsError });
+  $("quota-banner").replaceChildren(...[quotaBanner(foremen, () => openTab("quota"))].filter(Boolean));
+  setBadge("agents", state.list?.agents.filter(needsYou).length || "");
+  setBadge("bots", botsNeedYou || "");
+  setBadge("quota", quotaBadge(foremen));
+  $("bots-offline").hidden = !isOffline;
+  $("bots-offline").textContent = isOffline ? offlineNotice(ageSecs) : "";
+  $("new-foreman").disabled = isOffline;
+  $("bots-error").textContent = state.botsError;
+};
+
+const setConnection = (isLost) => {
+  state.isOffline = isLost;
+  if (isLost) setPill("offline", "offline");
+  else if (state.paired) setPill("live", "live");
+  renderList();
+};
+
+const refreshStateTextFor = async (botId) => {
+  try {
+    await refreshBots();
+    if (state.botsError) return null;
+    setConnection(false);
+    const bot = state.bots.find((entry) => entry.id === botId);
+    return bot ? bot.state.text : null;
+  } catch (error) {
+    if (error instanceof Unpaired) throw error;
+    return null;
+  }
+};
+
+async function postBotAction(botId, action) {
   const pending = { action, takenAt: null };
-  state.pending.set(loopId, pending);
-  state.foremanNotice = "";
+  state.failures.delete(botId);
+  state.pending.set(botId, pending);
   renderList();
   try {
     const response = await fetch(`/api/foreman/${action}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ loop_id: loopId }),
-      signal: AbortSignal.timeout(state.foremanTimeoutMs),
+      body: JSON.stringify({ loop_id: botId }),
+      signal: AbortSignal.timeout(state.botsTimeoutMs || FETCH_TIMEOUT_MS),
     });
     if (response.status === 401) {
-      state.pending.delete(loopId);
+      state.pending.delete(botId);
       return unpair();
     }
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error ?? response.statusText);
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new ServerError(body.error ?? response.statusText);
     pending.takenAt = Date.now();
+    await refreshBots().catch((error) => {
+      if (error instanceof Unpaired) throw error;
+      setConnection(true);
+    });
   } catch (error) {
-    state.pending.delete(loopId);
-    state.foremanNotice = error.message;
+    if (error instanceof Unpaired) {
+      state.pending.delete(botId);
+      return unpair();
+    }
+    state.pending.delete(botId);
+    if (!(error instanceof ServerError)) setConnection(true);
+    const stateText = await refreshStateTextFor(botId).catch((refreshError) => {
+      if (refreshError instanceof Unpaired) {
+        unpair();
+        return undefined;
+      }
+      return null;
+    });
+    if (stateText === undefined) return;
+    state.failures.set(botId, { action, message: error.message, stateText });
     renderList();
   }
 }
 
 const settleControlsTakenBefore = (askedAt) => {
-  for (const [loopId, { takenAt }] of state.pending) {
-    if (takenAt !== null && takenAt < askedAt) state.pending.delete(loopId);
+  for (const [botId, { takenAt }] of state.pending) {
+    if (takenAt !== null && takenAt <= askedAt) state.pending.delete(botId);
   }
 };
 
-async function refreshForeman() {
-  const url = "/api/foreman";
+const clearStaleFailures = () => {
+  for (const [botId, failure] of state.failures) {
+    const bot = state.bots.find((entry) => entry.id === botId);
+    if (!bot || (failure.stateText !== null && bot.state.text !== failure.stateText)) {
+      state.failures.delete(botId);
+    }
+  }
+};
+
+async function refreshBots() {
+  const url = "/api/bots";
   const askedAt = Date.now();
   try {
     const body = await fetchChanged(url);
     if (body) {
-      state.foremen = body.foremen;
-      state.foremanRows = body.rows;
-      state.foremanWarnings = body.warnings;
-      state.foremanTimeoutMs = body.timeout_ms;
+      state.bots = body.bots;
+      state.unreadable = body.unreadable;
+      state.orphans = body.orphans;
+      state.botsNeedYou = body.need_you;
+      state.botsTimeoutMs = body.timeout_ms;
     }
-    state.foremanError = "";
+    state.botsLastGoodAt = Date.now();
+    state.botsError = "";
     settleControlsTakenBefore(askedAt);
+    clearStaleFailures();
   } catch (error) {
-    if (error instanceof Unpaired) throw error;
-    state.etags.delete(url);
-    if (error instanceof Gone) {
-      state.foremen = [];
-      state.foremanRows = [];
-      state.foremanWarnings = [];
+    if (error instanceof ServerError) {
+      state.etags.delete(url);
+      state.botsError = `Bots: ${error.message}`;
+      renderList();
+      return;
     }
-    state.foremanError = error instanceof Gone ? "" : `Foreman: ${error.message}`;
+    throw error;
   }
   renderList();
 }
@@ -286,7 +390,7 @@ const chatEnded = () => {
 };
 
 async function refreshChat() {
-  await Promise.all([refreshChatStatus(), refreshList(), refreshForeman()]);
+  await Promise.all([refreshChatStatus(), refreshList(), refreshBots()]);
   if (!onChatTab()) return;
   const pane = currentPane();
   if (!pane) {
@@ -489,20 +593,20 @@ async function flushEventTopics() {
       if (onGraphTab()) tasks.push(refreshGraph());
     }
     if (topics.has("foreman") || topics.has("git-pr")) {
-      tasks.push(refreshForeman());
+      tasks.push(refreshBots());
     }
     if (tasks.length) {
       await Promise.all(tasks);
       if (generation !== state.generation || !state.paired) return;
       show("list");
-      setPill("live", "live");
+      setConnection(false);
       if (hasAgentNews) graphView.setConnection("");
     }
   } catch (error) {
     if (generation !== state.generation || !state.paired) return;
     if (error instanceof Unpaired) return unpair();
-    const link = error instanceof Gone ? "live" : "offline";
-    setPill(link, link);
+    if (error instanceof Gone) setPill("live", "live");
+    else setConnection(true);
     showFailure(pane, error);
   }
 }
@@ -553,7 +657,7 @@ const refreshView = () => {
   const chat = refreshChatStatus().catch((error) => {
     if (error instanceof Unpaired) throw error;
   });
-  return Promise.all([refreshList(), refreshForeman(), chat, onGraphTab() && refreshGraph()]);
+  return Promise.all([refreshList(), refreshBots(), chat, onGraphTab() && refreshGraph()]);
 };
 
 async function poll() {
@@ -566,13 +670,13 @@ async function poll() {
     const pane = currentPane();
     show(pane ? "detail" : "list");
     if (pane) setOffline("");
-    setPill("live", "live");
+    setConnection(false);
     graphView.setConnection("");
   } catch (error) {
     if (generation !== state.generation) return;
     if (error instanceof Unpaired) return unpair();
-    const link = error instanceof Gone ? "live" : "offline";
-    setPill(link, link);
+    if (error instanceof Gone) setPill("live", "live");
+    else setConnection(true);
     const pane = currentPane();
     show(pane ? "detail" : "list");
     showFailure(pane, error);
@@ -793,7 +897,7 @@ async function startOrchestrator() {
 const foremanStart = { places: [], place: null, step: "place" };
 
 const recordedForeman = () =>
-  state.foremen.find((foreman) => foreman.repo === foremanStart.place.dir);
+  botForemen().find((foreman) => foreman.repo === foremanStart.place.dir);
 
 const showForemanStep = (step) => {
   foremanStart.step = step;
@@ -811,7 +915,7 @@ const chooseForemanPlace = (place) => {
   const recorded = recordedForeman();
   $("fs-where").textContent = place.label;
   $("fs-recorded").hidden = !recorded;
-  $("fs-recorded").textContent = recorded ? `Objective: ${recorded.objective}` : "";
+  $("fs-recorded").textContent = recorded ? `Goal: ${recorded.objective}` : "";
   $("fs-objective-row").hidden = Boolean(recorded);
   $("fs-objective").value = "";
   showForemanStep("details");
@@ -870,8 +974,7 @@ async function startForeman() {
     const reply = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(reply.error ?? response.statusText);
     $("foreman-start").close();
-    state.foremanNotice = reply.message ?? "";
-    await refreshForeman();
+    await refreshBots();
     renderList();
   } catch (error) {
     $("fs-error").textContent = error.message;
@@ -888,14 +991,26 @@ $("foreman-start-form").addEventListener("submit", (event) => {
   event.preventDefault();
   if (foremanStart.step === "details") {
     if (!recordedForeman() && !$("fs-objective").value.trim()) {
-      $("fs-error").textContent = "The objective is required.";
+      $("fs-error").textContent = "The goal is required.";
       return;
     }
     $("fs-confirm-text").textContent =
-      `Foreman for ${foremanStart.place.label} dispatches orchestrators in codemaxxing mode inside its run window. Those orchestrators run without permission prompts.`;
+      `The foreman bot for ${foremanStart.place.label} starts orchestrators in codemaxxing mode inside its run window. Those orchestrators run without permission prompts.`;
     return showForemanStep("confirm");
   }
   startForeman();
+});
+
+$("bot-stop-cancel").addEventListener("click", () => {
+  stopTarget = null;
+  $("bot-stop").close();
+});
+$("bot-stop-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const target = stopTarget;
+  stopTarget = null;
+  $("bot-stop").close();
+  if (target) postBotAction(target.id, "stop");
 });
 
 $("new-orchestrator").addEventListener("click", openStart);
@@ -947,6 +1062,11 @@ window.addEventListener("hashchange", (event) => {
   if (!wasTab || paneFromHash() !== null || touchesChat) return openViewFresh();
   showTab();
   if (onGraphTab()) poll();
+});
+window.addEventListener("offline", () => setConnection(true));
+window.addEventListener("online", () => {
+  setConnection(false);
+  poll();
 });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();

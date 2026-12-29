@@ -135,6 +135,10 @@ impl ForemanView {
     pub fn in_flight(&self) -> &[InFlight] {
         &self.in_flight
     }
+
+    pub fn loop_id(&self) -> &str {
+        &self.loop_id
+    }
 }
 
 pub struct Listing {
@@ -185,6 +189,26 @@ pub fn list(state_dir: &Path) -> Result<Listing> {
     let (shown, warnings) = newest_per_repo(found);
     let foremen = shown.into_iter().map(view).collect::<Result<_>>()?;
     Ok(Listing { foremen, warnings })
+}
+
+pub fn readable(state_dir: &Path) -> Result<Vec<ForemanView>> {
+    let mut foremen = Vec::new();
+    for entry in records(state_dir)? {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "web: skipping unreadable foreman");
+                continue;
+            }
+        };
+        match view(entry) {
+            Ok(foreman) => foremen.push(foreman),
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "web: skipping unreadable foreman");
+            }
+        }
+    }
+    Ok(foremen)
 }
 
 pub fn places(state_dir: &Path) -> Result<Vec<(PathBuf, Option<String>)>> {
@@ -388,5 +412,56 @@ mod tests {
 
         assert!(!windows().lines().any(|name| name == "foreman"));
         tmux(&socket, &["kill-server"]);
+    }
+
+    #[test]
+    fn readable_skips_broken_records_and_keeps_two_for_one_repo() {
+        use crate::command::foreman_store::ConfigSnapshot;
+
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path();
+        let repo = PathBuf::from("/src/shared");
+        let make = |folder: &str, loop_id: &str| {
+            let store = Store::at(state_dir.join("foreman").join(folder));
+            store.ensure_writable().unwrap();
+            store
+                .save(&Record {
+                    v: 1,
+                    loop_id: loop_id.to_string(),
+                    repo: repo.clone(),
+                    objective: "ship".to_string(),
+                    config: ConfigSnapshot {
+                        cycle_interval_secs: 600,
+                        boundary_poll_secs: 1,
+                        max_orchestrators: None,
+                    },
+                    cycle: 1,
+                    state: State::Running,
+                    paused_at: None,
+                    started_at: "2026-12-01T10:00:00Z".to_string(),
+                    updated_at: "2026-12-01T10:00:00Z".to_string(),
+                    last_decision: None,
+                    window: None,
+                    policy_state: Default::default(),
+                    attempts: Default::default(),
+                    breaker: Default::default(),
+                    parked: Vec::new(),
+                    in_flight: Vec::new(),
+                    paused_until: None,
+                    logged_window_opening: None,
+                    policy_errors: 0,
+                })
+                .unwrap();
+        };
+        make("shared-111111111111", "loop-1");
+        make("shared-222222222222", "loop-2");
+        let broken = state_dir.join("foreman/broken-333333333333");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join("record.json"), "{not json").unwrap();
+
+        let shown = readable(state_dir).unwrap();
+        let mut ids: Vec<&str> = shown.iter().map(ForemanView::loop_id).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["loop-1", "loop-2"]);
     }
 }

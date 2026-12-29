@@ -274,19 +274,145 @@ const chatMessages = [
 const chatScenario = (fields: object = {}) =>
   scenario({ messages: chatMessages, output: output({ status: 'done', waiting_reason: null }), ...fields });
 
+const botState = (text: string, tone: string) => ({ text, tone });
+
+const agentRow = (name: string, pane_id: string | null, text: string, tone: string) => ({
+  name,
+  pane_id,
+  state: botState(text, tone),
+});
+
+const botView = (name: string, fields: object = {}) => ({
+  id: `bot-${name}`,
+  name,
+  kind: 'foreman',
+  state: botState('running', 'working'),
+  needs_you: false,
+  note: '',
+  asks: null,
+  agents: { counts: [], names: [] },
+  items: [],
+  max_items: null,
+  parked: [],
+  orchestrator_count: 0,
+  worker_count: 0,
+  actions: ['pause', 'stop'],
+  main_action: null,
+  foreman: foreman(name),
+  ...fields,
+});
+
+const chatBotView = (name: string, fields: object = {}) => ({
+  id: `chat-${name}`,
+  name,
+  kind: 'chat',
+  state: botState('working 2m', 'working'),
+  needs_you: false,
+  note: 'Keeping releases moving',
+  asks: null,
+  agents: null,
+  items: [],
+  max_items: null,
+  parked: [],
+  orchestrator_count: 0,
+  worker_count: 0,
+  actions: [],
+  main_action: null,
+  foreman: null,
+  ...fields,
+});
+
+const botsResponse = (bots: object[], fields: object = {}) => ({
+  bots,
+  unreadable: [],
+  orphans: [],
+  need_you: bots.filter((entry: any) => entry.needs_you).length,
+  timeout_ms: 5000,
+  ...fields,
+});
+
+const lanternBot = botView('lantern', {
+  id: 'loop-shop',
+  needs_you: true,
+  note: 'worker coupons asks you, 6m',
+  asks: {
+    who: 'worker coupons',
+    pane_id: '%1',
+    question: 'Which discount wins when two coupons apply?',
+  },
+  agents: {
+    counts: [[1, 'waiting'], [1, 'working'], [1, 'parked']],
+    names: ['coupons', 'feat-3'],
+  },
+  items: [
+    {
+      item: 'acme/shop#1',
+      title: 'Accept a coupon code at checkout',
+      url: 'https://example.com/acme/shop/issues/1',
+      started_at: at(-40 * MINUTE),
+      pr,
+      orchestrator: agentRow('coupons', '%1', 'waiting 6m', 'waiting'),
+      workers: [agentRow('feat-3', '%3', 'working 3m', 'working')],
+    },
+  ],
+  max_items: 2,
+  parked: [{ item: 'acme/shop#7', reason: 'failed 3 times' }],
+  orchestrator_count: 1,
+  worker_count: 1,
+  foreman: foreman('shop', {
+    items: [item(1, '%1', ['%3'], pr)],
+    parked: ['acme/shop#7'],
+  }),
+});
+
+const releaseHelperBot = chatBotView('release helper', {
+  state: botState('waiting 4m', 'waiting'),
+  needs_you: true,
+  note: 'needs you: its chat asks you something',
+});
+
+const tidepoolBot = botView('tidepool', {
+  id: 'loop-tidepool',
+  state: botState('loop died', 'error'),
+  needs_you: true,
+  note: 'It is not picking up new work, and nobody follows its agents.',
+  agents: { counts: [[2, 'working']], names: ['tidepool-5', 'chart-export'] },
+  orchestrator_count: 1,
+  worker_count: 1,
+  actions: ['start', 'stop'],
+  main_action: 'start',
+  foreman: foreman('tidepool', { loop_alive: false }),
+});
+
+const mossworkBot = botView('mosswork', {
+  id: 'loop-mosswork',
+  note: 'Waiting for #31 to finish',
+  agents: { counts: [[2, 'working']], names: ['mosswork-31', 'sync-queue'] },
+  orchestrator_count: 1,
+  worker_count: 1,
+  foreman: foreman('mosswork', { summary: waiting('a free slot (1 of 2 in use); next is #32', '#32') }),
+});
+
+const defaultBots = botsResponse([lanternBot, releaseHelperBot, tidepoolBot, mossworkBot], {
+  orphans: ['/src/site'],
+});
+
 const scenario = (fields: object = {}) => ({
   chat: chatStatus(null),
   chatStart: started(),
   sendReply: null as Reply | null,
+  pauseReply: null as Reply | null,
   agents: fourAgents,
   foremen: threeForemen,
   rows: fourRows,
+  bots: defaultBots,
   output: output(),
   messages: compactedMessages,
   startOptions,
   foremanError: null as string | null,
   graph: graphs.teams() as Graph | 'never',
   isGraphLost: false,
+  isBotsLost: false,
   ...fields,
 });
 
@@ -294,15 +420,41 @@ export type Scenario = ReturnType<typeof scenario>;
 
 export const scenarios: Record<string, () => Scenario> = {
   default: () => scenario(),
-  'quota-blocked': () => scenario({ foremen: threeForemen.map((entry) => ({ ...entry, ...(entry.state === 'running' ? asleep : {}), quota: quota({ blocked: true }) })) }),
-  'quota-stale-divergent': () =>
-    scenario({ foremen: threeForemen.map((entry, index) => ({ ...entry, quota: quota({ used: 30 + index * 15, age: 45 * index }) })) }),
-  empty: () => scenario({ agents: [], foremen: [], rows: [], graph: graphs.empty() }),
+  'quota-blocked': () => {
+    const blockedForeman = (name: string) => foreman(name, { ...asleep, quota: quota({ blocked: true }) });
+    return scenario({
+      foremen: threeForemen.map((entry) => ({ ...entry, ...(entry.state === 'running' ? asleep : {}), quota: quota({ blocked: true }) })),
+      bots: botsResponse([
+        botView('lantern', { id: 'loop-shop', foreman: blockedForeman('shop'), state: botState('sleeping', 'quiet'), note: 'Quota used up until 14:00', actions: ['resume', 'stop'], main_action: null }),
+        botView('mosswork', { id: 'loop-mosswork', foreman: blockedForeman('mosswork'), state: botState('sleeping', 'quiet'), note: 'Quota used up until 14:00', actions: ['resume', 'stop'], main_action: null }),
+      ]),
+    });
+  },
+  'quota-stale-divergent': () => {
+    const foremen = threeForemen.map((entry, index) => ({ ...entry, quota: quota({ used: 30 + index * 15, age: 45 * index }) }));
+    return scenario({
+      foremen,
+      bots: botsResponse(foremen.map((entry, index) => botView(`bot-${index}`, { id: entry.loop_id, foreman: entry }))),
+    });
+  },
+  empty: () => scenario({ agents: [], foremen: [], rows: [], bots: botsResponse([]), graph: graphs.empty() }),
   'many-and-long': () =>
     scenario({
       agents: manyAgents,
       foremen: [...threeForemen, foreman(LONG)],
       rows: [...fourRows, row(LONG, 'running')],
+      bots: botsResponse([
+        lanternBot,
+        releaseHelperBot,
+        tidepoolBot,
+        botView(LONG, { id: `loop-${LONG}`, agents: { counts: [[2, 'working']], names: [LONG, 'retry-uploads'] }, foreman: foreman(LONG) }),
+        mossworkBot,
+        chatBotView('docs tidy', { state: botState('done', 'done'), note: 'Tidy documentation links' }),
+        botView('fernway', { id: 'loop-fernway', state: botState('stopped', 'muted'), note: 'Start it to go on', actions: ['start'], main_action: 'start', foreman: foreman('fernway', { state: 'stopped', loop_alive: false, window: null, decisions: [] }) }),
+      ], {
+        unreadable: [{ name: 'old-broken-bot', error: 'missing field `loop_id`' }],
+        orphans: ['/src/site'],
+      }),
     }),
   'agent-worker-compacted': () => scenario(),
   'agent-dialog': () => scenario({ output: output({ status: 'waiting', waiting_reason: 'permission', dialog }) }),
@@ -310,8 +462,10 @@ export const scenarios: Record<string, () => Scenario> = {
   'shared-worktree': () => scenario({ agents: [...fourAgents, agent(5, { worktree: 'coupons', role: 'reviewer' }), agent(6, { status: 'done' })] }),
   'agent-question': () => scenario({ output: output({ status: 'waiting' }), messages: askingMessages }),
   'agent-approval': () => scenario({ output: output({ status: 'waiting' }), messages: approvalMessages }),
-  'quota-partly-blocked': () =>
-    scenario({ foremen: [foreman('shop', { quota: quota({ blocked: true }) }), foreman(LONG, { quota: quota({ blocked: true }) }), foreman('docs')], rows: [] }),
+  'quota-partly-blocked': () => {
+    const foremen = [foreman('shop', { quota: quota({ blocked: true }) }), foreman(LONG, { quota: quota({ blocked: true }) }), foreman('docs')];
+    return scenario({ foremen, rows: [], bots: botsResponse(foremen.map((entry, index) => botView(`bot-${index}`, { id: entry.loop_id, foreman: entry }))) });
+  },
   'quota-error': () => scenario({ foremanError: 'state file is unreadable' }),
   'chat-none': () => chatScenario(),
   'chat-starting': () => chatScenario({ chatStart: 'never' }),
@@ -328,7 +482,35 @@ export const scenarios: Record<string, () => Scenario> = {
       },
     }),
   'chat-not-resumed': () => chatScenario({ chat: chatStatus(), messages: [], chatStart: started('The last chat could not be resumed, so this is a new one.') }),
-  'foremen-states': () => scenario({ foremen: foremenInEveryState, rows: [] }),
+  'bots-states': () => scenario({
+    bots: botsResponse([
+      lanternBot,
+      releaseHelperBot,
+      tidepoolBot,
+      botView('saffron', { id: 'loop-saffron', state: botState('paused', 'paused'), needs_you: true, note: '5 failures in a row. Nothing new starts until you resume it.', actions: ['resume', 'stop'], main_action: 'resume', foreman: foreman('saffron', { state: 'paused' }) }),
+      chatBotView('bug triage', { state: botState('working 40s', 'working'), note: 'Triage new issues' }),
+      chatBotView('docs tidy', { state: botState('done 20m', 'done'), note: 'Fix broken links' }),
+      chatBotView('notes helper', { state: botState('idle', 'quiet'), note: 'Keep release notes current' }),
+      chatBotView('stopped chat', { state: botState('not running', 'muted'), note: 'Start in terminal' }),
+      botView('harbor', { id: 'loop-harbor', state: botState('sleeping', 'quiet'), note: 'outside its working hours', actions: ['pause', 'stop'], main_action: null, foreman: foreman('harbor', asleep) }),
+      botView('quillpost', { id: 'loop-quillpost', state: botState('paused', 'paused'), note: 'You paused it 2h ago', actions: ['resume', 'stop'], main_action: 'resume', foreman: foreman('quillpost', { state: 'paused' }) }),
+      botView('drain', { id: 'loop-drain', state: botState('stopping', 'muted'), note: 'finishing its last cycle', actions: [], main_action: null, foreman: foreman('drain', { state: 'stopped', loop_alive: true }) }),
+      botView('fernway', { id: 'loop-fernway', state: botState('stopped', 'muted'), note: 'Start it to go on', actions: ['start'], main_action: 'start', foreman: foreman('fernway', { state: 'stopped', loop_alive: false, window: null, decisions: [] }) }),
+    ], {
+      unreadable: [{ name: 'bad-state', error: 'invalid json' }],
+      orphans: ['/src/site'],
+    }),
+  }),
+  'bots-paused': () => scenario({
+    bots: botsResponse([
+      lanternBot,
+      releaseHelperBot,
+      botView('saffron', { id: 'loop-saffron', state: botState('paused', 'paused'), needs_you: true, note: '5 failures in a row. Nothing new starts until you resume it.', actions: ['resume', 'stop'], main_action: 'resume', foreman: foreman('saffron', { state: 'paused' }) }),
+    ]),
+  }),
+  'bots-died': () => scenario({ bots: botsResponse([lanternBot, releaseHelperBot, tidepoolBot]) }),
+  'bots-failed': () => scenario({ pauseReply: { status: 409, body: { error: 'another action is running' } } }),
+  'bots-offline': () => scenario({ isBotsLost: true }),
   'graph-loading': () => scenario({ graph: 'never' }),
   'graph-history-error': () => scenario({ graph: graphs.historyError() }),
   'graph-lost': () => scenario({ isGraphLost: true }),
@@ -350,17 +532,17 @@ type Shot = {
 
 export const shots: Shot[] = [
   { name: 'default-agents', scenario: 'default', hash: '#tab=agents' },
-  { name: 'default-foremen', scenario: 'default', hash: '#tab=foremen' },
+  { name: 'default-bots', scenario: 'default', hash: '#tab=bots' },
   { name: 'default-quota', scenario: 'default', hash: '#tab=quota' },
   { name: 'quota-blocked-agents', scenario: 'quota-blocked', hash: '#tab=agents' },
-  { name: 'quota-blocked-foremen', scenario: 'quota-blocked', hash: '#tab=foremen' },
+  { name: 'quota-blocked-bots', scenario: 'quota-blocked', hash: '#tab=bots' },
   { name: 'quota-blocked-quota', scenario: 'quota-blocked', hash: '#tab=quota' },
   { name: 'quota-stale-divergent-quota', scenario: 'quota-stale-divergent', hash: '#tab=quota' },
   { name: 'empty-agents', scenario: 'empty', hash: '#tab=agents' },
-  { name: 'empty-foremen', scenario: 'empty', hash: '#tab=foremen' },
+  { name: 'empty-bots', scenario: 'empty', hash: '#tab=bots' },
   { name: 'empty-quota', scenario: 'empty', hash: '#tab=quota' },
   { name: 'many-and-long-agents', scenario: 'many-and-long', hash: '#tab=agents' },
-  { name: 'many-and-long-foremen', scenario: 'many-and-long', hash: '#tab=foremen' },
+  { name: 'bots-many', scenario: 'many-and-long', hash: '#tab=bots' },
   { name: 'agent-worker-compacted', scenario: 'agent-worker-compacted', hash: '#agent=%251' },
   { name: 'agent-dialog', scenario: 'agent-dialog', hash: '#agent=%251' },
   { name: 'agent-dialog-long', scenario: 'agent-dialog-long', hash: '#agent=%251' },
@@ -373,9 +555,16 @@ export const shots: Shot[] = [
   { name: 'quota-partly-blocked-agents', scenario: 'quota-partly-blocked', hash: '#tab=agents' },
   { name: 'quota-partly-blocked-quota', scenario: 'quota-partly-blocked', hash: '#tab=quota' },
   { name: 'quota-error-quota', scenario: 'quota-error', hash: '#tab=quota' },
-  { name: 'default-foremen-open', scenario: 'default', hash: '#tab=foremen', isOpen: true },
+  { name: 'bots-open', scenario: 'default', hash: '#tab=bots', isOpen: true },
   { name: 'start-project-codemaxxing', scenario: 'default', hash: '#tab=agents', tap: ['#new-orchestrator', '#start-places button'] },
-  { name: 'foremen-states', scenario: 'foremen-states', hash: '#tab=foremen' },
+  { name: 'bots-states', scenario: 'bots-states', hash: '#tab=bots' },
+  { name: 'bots-paused', scenario: 'bots-paused', hash: '#tab=bots' },
+  { name: 'bots-died', scenario: 'bots-died', hash: '#tab=bots' },
+  { name: 'bots-failed', scenario: 'bots-failed', hash: '#tab=bots', tap: ['.bot-agents-summary', '.controls button'], until: '.bot-note.error' },
+  { name: 'bots-stop', scenario: 'default', hash: '#tab=bots', tap: ['.bot-agents-summary', '.controls button:last-child'], until: '#bot-stop[open]' },
+  { name: 'bots-start', scenario: 'default', hash: '#tab=bots', tap: ['#new-foreman'], until: '#foreman-start[open]' },
+  { name: 'bots-offline', scenario: 'bots-offline', hash: '#tab=bots', until: '#bots-offline:not([hidden])', pill: 'offline' },
+  { name: 'bots-old-link', scenario: 'default', hash: '#tab=foremen', until: '#tab-bots[aria-selected="true"]' },
   { name: 'chat-0-not-running', scenario: 'chat-none', hash: '#tab=chat', until: '#chat-start' },
   { name: 'chat-1-starting', scenario: 'chat-starting', hash: '#tab=chat', tap: ['#chat-start'], until: '#chat-start:disabled' },
   { name: 'chat-2-running', scenario: 'chat-running', hash: '#tab=chat', view: 'detail', until: '.bubble' },
