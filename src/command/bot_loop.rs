@@ -396,6 +396,7 @@ impl<'a> BotLoop<'a> {
     fn watch_agents(&mut self, bot: &Bot, now: u64) -> Result<()> {
         let since = bot.triggers.iter().filter(|trigger| trigger.reads_agents());
         let Some(after) = since.map(|trigger| trigger.since).min() else {
+            self.wake.watch_mut().forget_agents();
             return Ok(());
         };
         let Some(observed) = (self.deps.agents)()? else {

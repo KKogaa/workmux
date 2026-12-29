@@ -330,16 +330,20 @@ fn run_line(run: &TriggerEvent) -> String {
         .map(|name| format!("{}: ", clean_name(&name.to_string_lossy())))
         .unwrap_or_default();
     let name = clean_name(&run.name);
-    match run.stopped.as_ref().map(|stopped| stopped.reason) {
-        Some(reason) => {
-            let why = match reason {
-                Reason::UsageLimit => "usage limit",
-                Reason::Exited => "exited unexpectedly",
-            };
-            let pane = clean_name(run.id.trim_start_matches('%'));
-            format!("  - {project}{name} (pane %{pane}): {why}\n")
-        }
-        None => format!("  - {project}{name} (run {})\n", clean_name(&run.id)),
+    let Some(stopped) = &run.stopped else {
+        return format!("  - {project}{name} (run {})\n", clean_name(&run.id));
+    };
+    let pane = clean_name(run.id.trim_start_matches('%'));
+    format!(
+        "  - {project}{name} (pane %{pane}): {}\n",
+        stop_words(stopped.reason)
+    )
+}
+
+fn stop_words(reason: Reason) -> &'static str {
+    match reason {
+        Reason::UsageLimit => "usage limit",
+        Reason::Exited => "exited unexpectedly",
     }
 }
 

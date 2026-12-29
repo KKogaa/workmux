@@ -801,3 +801,18 @@ fn an_agent_that_keeps_hitting_the_limit_with_nothing_changed_pauses_the_bot() {
     let notes = fx.notes.borrow().join("\n");
     assert!(notes.contains(reason), "{notes}");
 }
+
+#[test]
+fn a_paused_stop_trigger_forgets_the_agents_it_watched() {
+    let fx = Fixture::new();
+    fx.watch_stops();
+    fx.hit_limit(SINCE);
+    fx.pass_after_restart();
+    fx.bots.pause_trigger(&fx.id, "t1").unwrap();
+
+    fx.pass_after_restart();
+
+    let saved = std::fs::read_to_string(fx.bots.dir(&fx.id).join("wake.json")).unwrap();
+    let wake: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(wake["watch"]["agents"], serde_json::json!({}));
+}

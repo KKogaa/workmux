@@ -67,6 +67,7 @@ struct Agent {
     since: u64,
     gone_at: Option<u64>,
     settled: bool,
+    remote: bool,
 }
 
 struct Known {
@@ -77,6 +78,7 @@ struct Known {
     owner: Option<BotOwner>,
     status: Option<String>,
     since: u64,
+    remote: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -89,6 +91,10 @@ enum Pane {
 impl Watch {
     pub fn stops(&self) -> &[Stop] {
         &self.stops
+    }
+
+    pub fn forget_agents(&mut self) {
+        self.agents.clear();
     }
 
     pub fn observe(&mut self, seen: &Observed, after: u64, now: u64, lookup: &Lookup) {
@@ -121,10 +127,12 @@ impl Watch {
         after: u64,
         lookup: &Lookup,
     ) {
-        if let Some(agent) = self.agents.get_mut(&pane_id) {
+        let same = self.agents.get_mut(&pane_id);
+        if let Some(agent) = same.filter(|agent| agent.is_still(&known)) {
             agent.update(known);
             return;
         }
+        self.agents.remove(&pane_id);
         let runs = seen
             .panes
             .get(&pane_id)
@@ -147,14 +155,20 @@ impl Watch {
                 since: known.since,
                 gone_at: None,
                 settled: false,
+                remote: known.remote,
             },
         );
     }
 }
 
 impl Agent {
+    fn is_still(&self, known: &Known) -> bool {
+        self.dir == known.dir || known.since < self.since
+    }
+
     fn update(&mut self, known: Known) {
-        if known.since < self.since {
+        let restated = known.pid.is_none() && known.status == self.status;
+        if known.since < self.since || restated {
             return;
         }
         if (&known.status, known.since) != (&self.status, self.since) {
@@ -163,6 +177,7 @@ impl Agent {
             self.gone_at = None;
             self.settled = false;
         }
+        self.remote |= known.remote;
         self.pid = known.pid.or(self.pid);
         self.command = known.command.or(self.command.take());
         self.owner = known.owner.or(self.owner.take());
@@ -191,7 +206,7 @@ impl Agent {
 
     fn check_exit(&mut self, seen: &Observed, pane_id: &str, now: u64) -> Option<Stop> {
         let pane = self.pane(seen, pane_id);
-        if pane == Pane::Runs {
+        if self.remote || pane == Pane::Runs {
             self.gone_at = None;
             return None;
         }
@@ -267,11 +282,9 @@ fn known(seen: &Observed) -> BTreeMap<String, Known> {
             pid: Some(state.pane_pid),
             command: (state.remote.is_none()).then(|| state.command.clone()),
             owner: state.bot.clone(),
-            status: state
-                .status
-                .filter(|status| state.remote.is_none() || *status == AgentStatus::Check)
-                .map(|status| status.name().to_string()),
+            status: state.status.map(|status| status.name().to_string()),
             since: state.status_ts.unwrap_or_default(),
+            remote: state.remote.is_some(),
         };
         (pane_id, known)
     }));
@@ -295,6 +308,7 @@ fn from_event(event: &EventEnvelope) -> Option<(String, Known)> {
         owner: None,
         status: Some(payload.status),
         since: event_secs(event)?,
+        remote: false,
     };
     Some((payload.pane_key.pane_id, known))
 }

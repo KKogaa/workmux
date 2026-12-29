@@ -223,3 +223,76 @@ fn the_bot_mark_on_the_pane_names_the_owner_when_no_state_does() {
 
     assert_eq!(fx.watch.stops()[0].owner, Some(owner));
 }
+
+fn status_event(fx: &Fx, status: &str) -> EventEnvelope {
+    let payload = json!({
+        "pane_key": {"backend": "tmux", "instance": "test", "pane_id": PANE},
+        "status": status, "previous": null, "token": "t",
+        "workdir": fx.dir.path(), "label": "fixer",
+        "agent_kind": null, "waiting_reason": null
+    });
+    event(Topic::AgentStatus, "changed", payload)
+}
+
+#[test]
+fn a_new_agent_in_a_reused_pane_is_reported_under_its_own_folder() {
+    let mut fx = Fx::new();
+    fx.look(150);
+    fx.save("done", SET + 1);
+    fx.look(160);
+    let next = tempfile::tempdir().unwrap();
+    let old = std::mem::replace(&mut fx.dir, next);
+    fx.save("working", SET + 2);
+    fx.look(170);
+    fx.foreground("zsh", 1);
+    fx.settle();
+
+    assert_eq!(fx.watch.stops()[0].dir, fx.dir.path());
+    assert_ne!(fx.watch.stops()[0].dir, old.path());
+}
+
+#[test]
+fn a_status_event_timed_after_the_saved_state_is_the_same_stop() {
+    let mut fx = Fx::new();
+    fx.save("check", SET + 1);
+    fx.look(150);
+    fx.seen.saved.clear();
+    fx.seen.statuses = vec![status_event(&fx, "check")];
+
+    assert_eq!(fx.look(200).len(), 1);
+}
+
+#[test]
+fn a_remote_agent_is_not_an_exit_even_once_only_events_know_it() {
+    let mut fx = Fx::new();
+    fx.seen.saved[0].remote = Some(
+        serde_json::from_value(json!({"remote": "box", "ws_id": "w", "ex_id": "e", "pane": 1}))
+            .unwrap(),
+    );
+    fx.look(150);
+    fx.seen.saved.clear();
+    fx.seen.statuses = vec![status_event(&fx, "waiting")];
+    fx.foreground("zsh", 1);
+
+    assert_eq!(fx.settle(), []);
+}
+
+#[test]
+fn forgotten_agents_do_not_report_an_exit_from_before() {
+    let mut fx = Fx::new();
+    fx.look(150);
+    fx.watch.forget_agents();
+    fx.seen.saved.clear();
+    fx.seen.panes.clear();
+    fx.seen.statuses = vec![status_event(&fx, "working")];
+    fx.exit_event("pane-exited");
+    let lookup = Lookup {
+        project: &|_| None,
+        owner: &|_| None,
+    };
+
+    fx.watch.observe(&fx.seen, 200, 300, &lookup);
+    fx.watch.observe(&fx.seen, 200, 300 + CONFIRM_SECS, &lookup);
+
+    assert_eq!(fx.watch.stops(), []);
+}
