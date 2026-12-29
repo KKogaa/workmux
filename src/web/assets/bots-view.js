@@ -186,7 +186,8 @@ const chatAsksCard = (bot, ctx) => {
   if (asks.deletes) box.append(deletesLine());
   if (asks.detail.length) box.append(line("pre", asks.deletes ? "error" : "muted", asks.detail.join("\n")));
   box.append(...(asks.is_own ? answerButtons(bot, ctx) : openAsker(asks, ctx)));
-  const failed = ctx.answers.get(bot.id)?.error;
+  const answer = ctx.answers.get(bot.id);
+  const failed = answer?.pane === asks.pane_id ? answer.error : "";
   if (failed) box.append(line("p", "error", failed));
   return box;
 };

@@ -375,7 +375,7 @@ async function answerBot(bot, key) {
   await post(pane, "key", { key, dialog: dialog.id }, (_, message) => {
     failure = message;
   });
-  state.answers.set(bot.id, { isSending: false, error: failure });
+  state.answers.set(bot.id, { isSending: false, error: failure, pane });
   renderList();
 }
 

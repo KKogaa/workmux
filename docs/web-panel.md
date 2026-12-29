@@ -51,7 +51,8 @@ waits, its oldest question with `1 of 2` when more follow. The chat's own permis
 the card with **Allow once** or **Deny**. An agent's question has an **Open** button and is answered on the
 agent's page. A command known to delete shows `This deletes something.`, as in the terminal. The panel
 never offers to allow a command from now on. An answer names the prompt it was shown for, so a prompt that
-changed is refused, and the reason stays on the card.
+changed is refused, and the reason stays on the card. The line about deleting shows wherever the panel shows
+a prompt, also on an agent's page and in the Chat tab.
 
 ## Graph tab
 
