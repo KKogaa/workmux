@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 
+use crate::cmd::Cmd;
 use crate::git;
 use crate::util::{expand_tilde, write_atomic_durable};
 
@@ -254,10 +255,8 @@ fn unique_main_worktree_roots(folders: &[String]) -> Result<Vec<PathBuf>> {
         .iter()
         .map(|folder| {
             let path = expand_tilde(folder);
-            let root = git::get_main_worktree_root_in(Some(&path))
+            let root = repo_root(&path)
                 .with_context(|| format!("{} is not a git repository", path.display()))?;
-            // A submodule's main worktree is listed as its git directory.
-            let root = git::get_repo_root_for(&root).unwrap_or(root);
             fs::canonicalize(&root).with_context(|| format!("Failed to resolve {}", root.display()))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -265,6 +264,19 @@ fn unique_main_worktree_roots(folders: &[String]) -> Result<Vec<PathBuf>> {
         .into_iter()
         .filter(|root| seen.insert(root.clone()))
         .collect())
+}
+
+fn repo_root(path: &Path) -> Result<PathBuf> {
+    let main = git::get_main_worktree_root_in(Some(path))?;
+    let superproject = Cmd::new("git")
+        .args(&["rev-parse", "--show-superproject-working-tree"])
+        .workdir(path)
+        .run_and_capture_stdout()?;
+    if superproject.is_empty() {
+        return Ok(main);
+    }
+    // A submodule's main worktree is listed as its git directory.
+    git::get_repo_root_in(Some(path))
 }
 
 fn new_id() -> Result<String> {
