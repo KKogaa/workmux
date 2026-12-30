@@ -56,3 +56,4 @@ These timers stay by design even when the broker is healthy:
 | Web safety-net reconcile | `src/web/assets/app.js` (`RECONCILE_MS`) | `30s` | Slow reconciliation while SSE is connected (also used while the tab is hidden). |
 | Web post-input refresh | `src/web/assets/app.js` (`refreshSoon`) | `refresh_after_ms` (`300ms` default) | One-shot refresh after sending prompt text or a keystroke. |
 | Web SSE heartbeat | `src/web/server.rs` (`sse_heartbeat`) | `15s` default | Periodic `: keepalive` SSE comment to keep connections alive and detect dead clients via write timeout. |
+| Webhook triggers | `src/web/hooks.rs` | None (event-driven) | Signed `POST /hooks/<trigger-id>` requests on the existing web panel server save durably and publish `webhook` on `costs-runs`; no new listener, polling script or timer. |

@@ -8,6 +8,10 @@ use crate::bot_clock::{ClockTime, Schedule, Weekday, system_offset};
 use crate::bot_news::{Counted, Wake};
 use crate::bot_store::{Bot, BotStore, new_id, unique_main_worktree_roots};
 use crate::bot_trigger::{On, Projects, Start, Trigger, check_instruction};
+use crate::bot_webhook::{
+    self, DYNAMIC_PORT_NOTICE, HEADER_DELIVERY, HEADER_SIGNATURE, HEADER_TIMESTAMP,
+    UNREACHABLE_REASON, WebhookSecret,
+};
 use crate::command::bot::{old_details_notice, repo_list};
 use crate::command::bot_loop::{self, local_day, local_time};
 use crate::command::bots::{self, ForemanBot, Pick};
@@ -17,6 +21,7 @@ use crate::costs::aggregate::format_duration_compact;
 use crate::costs::ledger::{RunLedger, now_unix_secs};
 use crate::multiplexer::Multiplexer;
 use crate::notifications;
+use crate::web::{self, WebServerState};
 
 // lint-allow(hardcoded-limit): updates that haven't looked at a new trigger by then come from an older workmux
 const NOT_WATCHED_AFTER_SECS: u64 = 2 * 60;
@@ -47,6 +52,12 @@ pub enum TriggerAction {
     },
     /// Remove a trigger
     Remove {
+        /// Name or id
+        bot: String,
+        trigger_id: String,
+    },
+    /// Replace a webhook trigger's secret; the old one stops working at once
+    NewSecret {
         /// Name or id
         bot: String,
         trigger_id: String,
@@ -105,6 +116,8 @@ enum Event {
     PrReviewed,
     /// An open issue was assigned to the account signed in to gh
     IssueAssigned,
+    /// A signed HTTP request arrived at the web panel
+    Webhook,
     /// A set local time came
     Time,
 }
@@ -125,10 +138,14 @@ pub fn run(
     let now = now_unix_secs();
     match action {
         TriggerAction::Add(args) => {
-            let (id, trigger_id) = add(store, foremen, &ledger, &args, now)?;
+            let config = Config::load(None)?;
+            let (id, trigger_id, secret) = add(store, foremen, &ledger, &args, now)?;
             println!("Added trigger {trigger_id} to '{}'", args.bot);
+            if let Some(secret) = secret {
+                print_webhook_setup(&trigger_id, &secret, web::running().ok().flatten(), &config);
+            }
             if args.notify
-                && let Some(notice) = no_channel_notice(&Config::load(None)?)
+                && let Some(notice) = no_channel_notice(&config)
             {
                 println!("{notice}");
             }
@@ -154,6 +171,14 @@ pub fn run(
             println!("Removed trigger {trigger_id}");
             print_old_details(mux, store, &id)?;
         }
+        TriggerAction::NewSecret { bot, trigger_id } => {
+            let id = chat_bot(store, foremen, &bot)?;
+            let secret = store.replace_webhook_secret(&id, &trigger_id)?;
+            println!(
+                "Replaced secret for webhook trigger {trigger_id}. The old secret no longer works."
+            );
+            println!("Secret (shown once): {}", secret.expose());
+        }
     }
     Ok(())
 }
@@ -172,16 +197,41 @@ fn chat_bot(store: &BotStore, foremen: Vec<ForemanBot>, key: &str) -> Result<Str
     }
 }
 
+fn print_webhook_setup(
+    trigger_id: &str,
+    secret: &WebhookSecret,
+    panel: Option<WebServerState>,
+    config: &Config,
+) {
+    let address = panel.as_ref().map_or_else(
+        || format!("/hooks/{trigger_id}"),
+        |p| bot_webhook::address(p, trigger_id),
+    );
+    println!("Address: POST {address}");
+    if panel.is_none() {
+        println!("{UNREACHABLE_REASON}");
+    }
+    if config.web.port.is_none() {
+        println!("{DYNAMIC_PORT_NOTICE}");
+    }
+    println!(
+        "Headers: {HEADER_TIMESTAMP}: <unix secs>, {HEADER_DELIVERY}: <unique id>, \
+         {HEADER_SIGNATURE}: sha256=<hex HMAC-SHA256(secret, \"<timestamp>.<delivery>.\" + body)>"
+    );
+    println!("Secret (shown once): {}", secret.expose());
+}
+
 fn add(
     store: &BotStore,
     foremen: Vec<ForemanBot>,
     ledger: &RunLedger,
     args: &AddArgs,
     now: u64,
-) -> Result<(String, String)> {
+) -> Result<(String, String, Option<WebhookSecret>)> {
     let id = chat_bot(store, foremen, &args.bot)?;
     let instruction = check_instruction(&args.instruction)?;
     let on = event(args)?;
+    let is_webhook = matches!(on, On::Webhook { .. });
     let projects = if args.all {
         Projects::All
     } else if args.projects.is_empty() {
@@ -200,8 +250,13 @@ fn add(
         start,
     );
     trigger.notify = args.notify;
-    store.add_trigger(&id, trigger)?;
-    Ok((id, trigger_id))
+    let secret = if is_webhook {
+        Some(store.add_webhook_trigger(&id, trigger)?)
+    } else {
+        store.add_trigger(&id, trigger)?;
+        None
+    };
+    Ok((id, trigger_id, secret))
 }
 
 fn no_channel_notice(config: &Config) -> Option<&'static str> {
@@ -220,6 +275,15 @@ fn event(args: &AddArgs) -> Result<On> {
         Event::PrOpened => On::PrOpened { every },
         Event::PrReviewed => On::PrReviewed { every },
         Event::IssueAssigned => On::IssueAssigned { every },
+        Event::Webhook => {
+            if !args.projects.is_empty() || args.all {
+                bail!("--on webhook takes no --project or --all");
+            }
+            if args.at.is_some() || !args.weekdays.is_empty() || args.min_runs.is_some() {
+                bail!("--at, --weekday and --min-runs need --on time");
+            }
+            return Ok(On::Webhook { every });
+        }
         Event::Time => return time(args),
     };
     if args.at.is_some() || !args.weekdays.is_empty() || args.min_runs.is_some() {
@@ -348,6 +412,12 @@ pub struct TriggerView {
     wakes_per_day: u32,
     held: Option<Held>,
     held_until: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unreachable: Option<String>,
+    #[serde(skip)]
+    port_configured: bool,
 }
 
 pub fn views_or_warn(bot: &Bot, updates: Option<bool>, now: u64) -> Vec<TriggerView> {
@@ -357,11 +427,44 @@ pub fn views_or_warn(bot: &Bot, updates: Option<bool>, now: u64) -> Vec<TriggerV
     let wake = Wake::load(&bot.dir)
         .inspect_err(|error| eprintln!("Can't tell the counts of '{}': {error:#}", bot.name))
         .ok();
-    views(bot, wake.as_ref(), updates, now)
+    let has_webhook = bot.triggers.iter().any(Trigger::is_webhook);
+    let panel = has_webhook.then(|| web::running().ok().flatten()).flatten();
+    let port_configured = !has_webhook
+        || Config::load(None)
+            .ok()
+            .is_some_and(|config| config.web.port.is_some());
+    views_with_panel(
+        bot,
+        wake.as_ref(),
+        updates,
+        now,
+        panel.as_ref(),
+        port_configured,
+    )
 }
 
+#[cfg(test)]
 fn views(bot: &Bot, wake: Option<&Wake>, updates: Option<bool>, now: u64) -> Vec<TriggerView> {
-    views_at(bot, wake, updates, now, &system_offset)
+    views_with_panel(bot, wake, updates, now, None, true)
+}
+
+fn views_with_panel(
+    bot: &Bot,
+    wake: Option<&Wake>,
+    updates: Option<bool>,
+    now: u64,
+    panel: Option<&WebServerState>,
+    port_configured: bool,
+) -> Vec<TriggerView> {
+    views_at(
+        bot,
+        wake,
+        updates,
+        now,
+        &system_offset,
+        panel,
+        port_configured,
+    )
 }
 
 fn next_time(
@@ -385,6 +488,8 @@ fn views_at(
     updates: Option<bool>,
     now: u64,
     offset_of: &dyn Fn(u64) -> i64,
+    panel: Option<&WebServerState>,
+    port_configured: bool,
 ) -> Vec<TriggerView> {
     let wakes_today = wake.map(|wake| wake.wakes_on(&local_day(now)));
     bot.triggers
@@ -395,6 +500,16 @@ fn views_at(
             let last_wake = counted.as_ref().and_then(|counted| counted.last_wake);
             let served = counted.as_ref().and_then(|counted| counted.served_day);
             let time = trigger.time();
+            let (address, unreachable) = if trigger.is_webhook() {
+                let address = panel.map_or_else(
+                    || format!("/hooks/{}", trigger.id),
+                    |panel| bot_webhook::address(panel, &trigger.id),
+                );
+                let unreachable = panel.is_none().then(|| UNREACHABLE_REASON.to_string());
+                (Some(address), unreachable)
+            } else {
+                (None, None)
+            };
             TriggerView {
                 id: trigger.id.clone(),
                 event: trigger.on.name().to_string(),
@@ -417,6 +532,9 @@ fn views_at(
                 held_until: trigger
                     .gap_end(last_wake)
                     .filter(|_| held == Some(Held::Gap)),
+                address,
+                unreachable,
+                port_configured,
             }
         })
         .collect()
@@ -490,6 +608,12 @@ impl TriggerView {
             .unwrap_or_default();
         let what = match self.at {
             Some(at) => self.time_words(at, &projects),
+            None if self.event == "webhook" => format!(
+                "{}, {} of {}",
+                self.event,
+                or_unknown(self.count),
+                or_unknown(self.every),
+            ),
             None => format!(
                 "{} in {projects}, {} of {}",
                 self.event,
@@ -497,13 +621,28 @@ impl TriggerView {
                 or_unknown(self.every),
             ),
         };
+        let address = self
+            .address
+            .as_deref()
+            .map(|addr| format!("  Address: {addr}\n"))
+            .unwrap_or_default();
+        let unreachable = self
+            .unreachable
+            .as_deref()
+            .map(|reason| format!("  Webhook {reason}\n"))
+            .unwrap_or_default();
+        let dynamic_port = if self.event == "webhook" && !self.port_configured {
+            format!("  Note: {DYNAMIC_PORT_NOTICE}\n")
+        } else {
+            String::new()
+        };
         let next = self
             .next
             .map(|next| format!("  Next: {}\n", local_time(next)))
             .unwrap_or_default();
         let notify = if self.notify { ", notifies you" } else { "" };
         format!(
-            "- {}: {what}\n{next}  Last wake: {}, gap: {}{notify}\n{held}  Asks: {}\n",
+            "- {}: {what}\n{address}{unreachable}{dynamic_port}{next}  Last wake: {}, gap: {}{notify}\n{held}  Asks: {}\n",
             self.id,
             self.last_wake.map_or_else(|| never.to_string(), local_time),
             format_duration_compact(self.min_gap_secs),

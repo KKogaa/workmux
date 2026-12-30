@@ -513,7 +513,15 @@ impl Config {
         if project.events == EventsConfig::default() {
             merged.events = self.events;
         }
+        if project.web.webhooks_over_tailscale.is_some() {
+            tracing::warn!(
+                "web.webhooks_over_tailscale in project config (.workmux.yaml) is ignored -- \
+                move it to your global config (~/.config/workmux/config.yaml)"
+            );
+        }
+        let global_webhooks = self.web.webhooks_over_tailscale;
         merged.web = project.web.or(self.web);
+        merged.web.webhooks_over_tailscale = global_webhooks;
         merged.foreman.cycle_interval_secs = project
             .foreman
             .cycle_interval_secs

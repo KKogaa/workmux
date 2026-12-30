@@ -20,7 +20,7 @@ const APPROVABLE_INPUT: [&str; 4] = ["command", "description", "timeout", "run_i
 
 static CHANGES_SETTINGS: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r#"workmux[\s'"\\]+(?:bot[\s'"\\]+(?:create|edit|remove|start|pause|resume|stop|memory|trigger[\s'"\\]+(?:add|pause|resume|remove))\b|codemaxxing\b[^;&|\n]*[\s'"](?:on|off)\b)|@workmux_bot"#,
+        r#"workmux[\s'"\\]+(?:bot[\s'"\\]+(?:create|edit|remove|start|pause|resume|stop|memory|trigger[\s'"\\]+(?:add|pause|resume|remove|new-secret))\b|codemaxxing\b[^;&|\n]*[\s'"](?:on|off)\b)|@workmux_bot"#,
     )
 });
 static MEMORY_VERB: LazyLock<Regex> =

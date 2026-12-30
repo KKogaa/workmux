@@ -432,4 +432,12 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   #   - host_path: ~/data
 #   #     guest_path: /mnt/data
 #   #     writable: true
+#
+# Web panel settings
+# web:
+#   # Fixed localhost port for the web panel and webhook addresses.
+#   # port: 8080
+#   # Allow signed webhook requests arriving over Tailscale (X-Forwarded-* or non-localhost Host).
+#   # GLOBAL-ONLY: ignored in a project .workmux.yaml.
+#   # webhooks_over_tailscale: false
 "#;

@@ -493,3 +493,15 @@ fn non_plain_or_mutating_memory_commands_are_denied_for_bots_with_guidance() {
         &asked.path("state/bots/abc123/memory.md").to_string_lossy()
     )));
 }
+
+#[test]
+fn webhook_new_secret_is_denied_for_bots() {
+    let asked = Asked::by(chat);
+    assert!(is_denied(
+        &asked.before("workmux bot trigger new-secret abc123 wh1")
+    ));
+    assert_eq!(
+        Asked::by(person).before("workmux bot trigger new-secret abc123 wh1"),
+        Guard::Pass
+    );
+}

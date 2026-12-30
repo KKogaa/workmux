@@ -16,6 +16,7 @@ use super::auth::{self, SessionToken};
 use super::bots;
 use super::chat::ChatStarted;
 use super::foreman::{self, Control, ForemanView, Outcome, StartForeman, Target};
+use super::hooks;
 use super::http::{self, Rejected, Reply, Request};
 use super::nesting::{self, TitleSource};
 use super::pr::PrSource;
@@ -218,6 +219,15 @@ fn stream_events(app: &App, mut stream: &TcpStream, sse_open: &AtomicUsize) {
 
 fn route(app: &App, request: &Request) -> Reply {
     let (path, query) = request.url.split_once('?').unwrap_or((&request.url, ""));
+    if path.starts_with("/hooks/") {
+        return hooks::receive(
+            &app.state_dir,
+            app.event_instance.as_deref(),
+            app.settings.webhooks_over_tailscale(),
+            request,
+            crate::costs::ledger::now_unix_secs(),
+        );
+    }
     if path.starts_with("/api/") && !is_authorized(app, request) {
         return failure(401, "missing or invalid token");
     }
@@ -271,7 +281,7 @@ fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value)
 }
 
-fn json<T: Serialize>(status: u16, value: &T) -> Reply {
+pub(super) fn json<T: Serialize>(status: u16, value: &T) -> Reply {
     let body = serde_json::to_vec(value).expect("response types serialize");
     Reply::new(status, body)
         .with_header("Content-Type", "application/json")
@@ -2261,5 +2271,21 @@ mod tests {
         let reply = String::from_utf8_lossy(&reply);
         assert_eq!(status(&reply), "503");
         assert!(body(&reply)["error"].as_str().is_some());
+    }
+
+    #[test]
+    fn webhook_body_over_64kib_is_refused_with_413_before_lookup() {
+        let server = Running::start();
+        let mut stream = server.connect();
+        let len = crate::bot_webhook::MAX_BODY_BYTES + 1;
+        write!(
+            stream,
+            "POST /hooks/unknown HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n",
+            server.port
+        )
+        .unwrap();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).unwrap();
+        assert_eq!(status(&String::from_utf8_lossy(&reply)), "413");
     }
 }

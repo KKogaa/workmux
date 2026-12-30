@@ -28,6 +28,13 @@ impl Request {
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
     }
+
+    pub fn has_header_prefix(&self, prefix: &str) -> bool {
+        let lower = prefix.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .any(|(key, _)| key.to_ascii_lowercase().starts_with(&lower))
+    }
 }
 
 pub struct Reply {
@@ -128,6 +135,9 @@ pub fn read_request(stream: &TcpStream, settings: &WebConfig) -> Result<Request,
 
 fn body_limit(url: &str, settings: &WebConfig) -> u32 {
     let path = url.split_once('?').map_or(url, |(path, _)| path);
+    if path.starts_with("/hooks/") {
+        return crate::bot_webhook::MAX_BODY_BYTES;
+    }
     let takes_text = path.ends_with("/send") || path.ends_with("/key");
     if path.starts_with("/api/agents/") && takes_text {
         settings.max_prompt_bytes()
@@ -181,6 +191,7 @@ pub fn respond(mut stream: &TcpStream, reply: Reply, settings: &WebConfig) -> io
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        202 => "Accepted",
         500 => "Internal Server Error",
         303 => "See Other",
         304 => "Not Modified",
@@ -191,6 +202,7 @@ fn reason(status: u16) -> &'static str {
         409 => "Conflict",
         413 => "Content Too Large",
         422 => "Unprocessable Content",
+        429 => "Too Many Requests",
         503 => "Service Unavailable",
         _ => "",
     }
