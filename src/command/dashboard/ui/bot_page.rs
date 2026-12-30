@@ -448,7 +448,11 @@ fn narrow_rows(
         Span::raw(" ".repeat(gap)),
         Span::styled(right, right_style),
     ]);
-    let about = format!("{} · {}", trigger.projects, trigger.last_wake);
+    // A time trigger that counts no runs has no projects to name.
+    let about = match trigger.projects.as_str() {
+        "-" => trigger.last_wake.clone(),
+        projects => format!("{projects} · {}", trigger.last_wake),
+    };
     let about = fit_width(&about, width.saturating_sub(4));
     vec![first, Line::styled(format!("   {about}"), dimmed)]
 }
