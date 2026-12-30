@@ -436,6 +436,31 @@ fn a_bots_keys_do_nothing_on_the_page() {
     assert!(!app.input_mode);
 }
 
+static STARTED: Mutex<Vec<TriggerJob>> = Mutex::new(Vec::new());
+
+#[test]
+fn opening_a_bot_with_a_running_chat_starts_its_missing_updates() {
+    let mux = TestMux::default();
+    let pane = ChatPane {
+        pane_id: "%9".to_string(),
+        session_id: None,
+    };
+    mux.bot_chats.lock().unwrap().insert("c1".to_string(), pane);
+    let (mut app, events) = test_app_on(Arc::new(mux));
+    let mut row = trigger_row(1);
+    row.retry = true;
+    app.apply_event(AppEvent::Bots(Ok(loaded(vec![row]))));
+    app.bots.control_trigger = |_, _, _, job| {
+        STARTED.lock().unwrap().push(job);
+        Ok(None)
+    };
+
+    super::work_tests::open(&mut app);
+    finish(&mut app, &events);
+
+    assert_eq!(*STARTED.lock().unwrap(), [TriggerJob::StartUpdates]);
+}
+
 /// The opened chat bot's chat asks about its folder, and the other bot's updates are off.
 fn asking_and_asleep() -> Loaded {
     let mut loaded = loaded(triggers(1));

@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
 use super::App;
+use super::TriggerJob;
 use super::bot_page::OpenedView;
 use super::chat::{ChatId, ChatTab, ChatView, capture_keeping_layout};
 use crate::command::chat::check_tmux;
-use crate::command::dashboard::bots::ChatPhase;
+use crate::command::dashboard::bots::{ChatPhase, Need};
 
 fn phase(view: &ChatView) -> Option<ChatPhase> {
     match view {
@@ -40,6 +41,23 @@ impl App {
         self.refresh_chat();
         self.input_mode = type_now && self.input_target().is_some();
         self.show_chat_phases();
+        self.start_missing_updates();
+    }
+
+    /// A running chat is only shown, so opening it doesn't start updates that are off.
+    fn start_missing_updates(&mut self) {
+        let Some(id) = self.bots.opened.clone() else {
+            return;
+        };
+        let cant_wake = self
+            .bots
+            .bot_by_id(&id)
+            .is_some_and(|bot| bot.needs_you.contains(&Need::CantWake));
+        let row = self.bots.page_triggers().iter().find(|row| row.retry);
+        if let Some(row) = row.filter(|_| cant_wake) {
+            let (trigger_id, event) = (row.id.clone(), row.event.clone());
+            self.spawn_trigger_job(id, trigger_id, event, TriggerJob::StartUpdates);
+        }
     }
 
     fn opening_view(&self, id: &str) -> Option<ChatView> {
