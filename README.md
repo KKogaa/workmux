@@ -2180,6 +2180,7 @@ workmux bot memory triage --log                            # Show notes saved th
 workmux bot memory triage --add "Keep summaries short"     # Append a one-line note
 workmux bot memory triage --undo                           # Remove the last note saved through workmux
 workmux bot edit release --limit 3 --ask-first true        # Up to 3 running at once, each start approved by you
+workmux bot rule add release --ask-first "gh pr merge"     # Always ask me before these commands
 workmux bot pause release                                  # It starts no new work and gets no updates; resume undoes both
 workmux bot remove release                                 # Asks first
 workmux bot start my-repo                                  # Start, pause, resume or stop a foreman
@@ -2315,10 +2316,46 @@ The same hook makes the chat ask before it deletes something, such as `rm`,
 A bot and its work can't change bots or codemaxxing. `workmux bot create`, `edit`,
 `remove`, `start`, `pause`, `resume`, `stop` and `memory` (except a plain
 `--add`, `--print` or `--log` in the bot's own chat), `workmux bot trigger add`, `pause`,
-`resume` and `remove`, `workmux codemaxxing on` and `off`, and the codemaxxing flags are
-refused. The hook also refuses to edit the
+`resume` and `remove`, `workmux bot rule add`, `edit` and `remove`, `workmux codemaxxing on`
+and `off`, and the codemaxxing flags are refused. The hook also refuses to edit the
 bots folder, Claude's `settings.json` and `settings.local.json`, and workmux's own
-config. Removing a bot leaves its running work open, but that work can't start more.
+config, with an edit tool or from the shell. Removing a bot leaves its running work open, but that work can't start more.
+
+#### Commands a bot always asks about
+
+An ask-first rule makes a chat bot ask you each time before it runs a command that starts
+with the words you give:
+
+```bash
+workmux bot rule add triage --ask-first "gh pr merge"                      # Everywhere
+workmux bot rule add triage --ask-first "git push" --project ~/code/app    # Only in this repository; repeatable
+workmux bot rule list                                                      # Or one bot; --json for scripts
+workmux bot rule edit triage <rule-id> --command "gh pr close"             # Also --project, or --all for everywhere
+workmux bot rule remove triage <rule-id>
+```
+
+- **What matches:** the words are compared one by one, with no patterns. The command can
+  stand alone or inside a longer one, such as `cd app && gh pr merge 1`. Options between the
+  words don't hide it: `gh -R owner/app pr merge 1` matches too.
+- **What always asks:** once a bot has a rule, a command workmux can't read in full asks as
+  well: one with a variable, a pattern such as `*.rs`, `$(...)`, a subshell or `&`, and a
+  program that runs others, such as `bash -c`, `sudo`, `xargs`, `python` or `tmux`.
+- **Order:** a rule also asks before the starts and memory notes that need no prompt. The
+  [deny list](#deny-list) still refuses.
+- **Projects:** a rule for some repositories also asks when workmux can't tell where the
+  command acts: outside a git repository, after `cd`, or with an option such as `-C` or
+  `--repo`.
+- **Waiting:** the question is Claude's own permission prompt. It stays open until you answer,
+  and nothing runs until then. Codemaxxing doesn't answer it.
+- **Changes:** only you can change rules, from a terminal. They hold from the next command,
+  also in a chat that is open.
+- **Limits:** 20 ask-first rules for each bot and 1,000 characters for each rule.
+
+Rules cover the bot's own chat, not the agents it starts. They need Claude Code with the
+workmux hook (`workmux setup --hooks`); `rule add`, `rule edit` and `workmux bot show` say when
+a rule isn't enforced. They guard against mistakes and don't lock the bot in: it runs as
+your user, so a script file, a `make` target or an alias can still hide a command, and if the
+hook crashes or times out Claude goes on without it.
 
 #### Updates about its work
 
