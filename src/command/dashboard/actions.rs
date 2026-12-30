@@ -713,6 +713,9 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                         Action::Bots(BotsCommand::ToggleWork),
                     );
                 }
+                if app.bots.opened_chat_bot().is_some() {
+                    add("Its triggers", "t", Action::Bots(BotsCommand::TogglePage));
+                }
                 let offers = app.bots.selected_bot().map(bot_offers).unwrap_or_default();
                 if offers.contains(&Offer::Pause) {
                     add("Pause bot", "p", Action::Bots(BotsCommand::Pause));
@@ -989,6 +992,29 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
             ("Edit bot", "e", Action::Bots(BotsCommand::Edit)),
             ("Remove bot", "D", Action::Bots(BotsCommand::Remove)),
             ("Open pull request", "o", Action::Bots(BotsCommand::OpenPr)),
+            ("Cycle theme", "T", Action::CycleColorScheme),
+            ("Toggle web panel", "W", Action::ToggleWebPanel),
+        ]
+        .into_iter()
+        .map(|(label, key_hint, action)| PaletteCommand {
+            label,
+            key_hint,
+            action,
+        })
+        .collect(),
+        Context::BotPageNormal => [
+            ("Show help", "?", Action::ShowHelp),
+            ("Quit", "q", Action::Quit),
+            (
+                switch_label(app.next_tab_from(DashboardTab::Bots)),
+                "Tab",
+                Action::SwitchTab,
+            ),
+            (
+                "Back to the chat",
+                "t",
+                Action::Bots(BotsCommand::TogglePage),
+            ),
             ("Cycle theme", "T", Action::CycleColorScheme),
             ("Toggle web panel", "W", Action::ToggleWebPanel),
         ]

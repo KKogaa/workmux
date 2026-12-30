@@ -148,3 +148,146 @@ fn the_triggers_give_way_to_the_agents() {
 fn press_w(app: &mut App) {
     super::work_tests::press(app, KeyCode::Char('w'));
 }
+
+fn press(app: &mut App, code: KeyCode) {
+    super::work_tests::press(app, code);
+}
+
+fn selected(app: &App) -> Option<&str> {
+    app.bots.page().and_then(|page| page.selected.as_deref())
+}
+
+#[test]
+fn t_opens_the_page_in_place_of_the_chat_and_t_or_esc_gives_the_chat_back() {
+    for (width, height) in [(120, 36), (72, 30)] {
+        for back in [KeyCode::Char('t'), KeyCode::Esc] {
+            let mut app = opened(triggers(4));
+            let chat = render_text(&mut app, width, height);
+
+            press(&mut app, KeyCode::Char('t'));
+            let page = render_text(&mut app, width, height);
+            assert!(page.contains("Triggers 4"), "{page}");
+            assert!(!page.contains("Is lantern ready?"), "{page}");
+            for text in ["Now", "Asks", "Review runs, number 1.", "after 5 runs"] {
+                assert!(page.contains(text), "{page}");
+            }
+
+            press(&mut app, back);
+            assert_eq!(render_text(&mut app, width, height), chat);
+        }
+    }
+}
+
+#[test]
+fn the_wide_page_has_columns_and_the_narrow_one_two_lines_a_trigger() {
+    let mut rows = triggers(2);
+    rows[0].state = TriggerState::Held;
+    rows[0].now = "goes at 14:00".to_string();
+    let mut app = opened(rows);
+    press(&mut app, KeyCode::Char('t'));
+
+    let wide = render_text(&mut app, 120, 36);
+    for text in [
+        "State",
+        "Projects",
+        "Last wake",
+        "2 of 5 wakes today",
+        "1 more bot",
+    ] {
+        assert!(wide.contains(text), "{wide}");
+    }
+    assert!(wide.contains("held: goes at 14:00"), "{wide}");
+
+    let narrow = render_text(&mut app, 72, 30);
+    assert!(
+        line_with(&narrow, "Every 1 ended runs")
+            .unwrap()
+            .contains("‖ held"),
+        "{narrow}"
+    );
+    assert!(
+        line_with(&narrow, "its own projects · woke 2h ago").is_some(),
+        "{narrow}"
+    );
+    assert!(!narrow.contains("more bot"), "{narrow}");
+    assert!(!narrow.contains("wakes today"), "{narrow}");
+}
+
+#[test]
+fn the_selection_moves_and_the_list_follows_it() {
+    let mut app = opened(triggers(14));
+    press(&mut app, KeyCode::Char('t'));
+    render_text(&mut app, 72, 30);
+    assert_eq!(selected(&app), Some("t1"));
+
+    press(&mut app, KeyCode::End);
+    let end = render_text(&mut app, 72, 30);
+    assert_eq!(selected(&app), Some("t14"));
+    assert!(end.contains("Every 14 ended runs"), "{end}");
+    assert!(end.contains("more above"), "{end}");
+    assert!(!end.contains("more below"), "{end}");
+
+    press(&mut app, KeyCode::Home);
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('k'));
+    press(&mut app, KeyCode::Char('k'));
+    let top = render_text(&mut app, 72, 30);
+    assert_eq!(selected(&app), Some("t1"));
+    assert!(top.contains("more below"), "{top}");
+}
+
+#[test]
+fn a_gone_trigger_leaves_the_selection_in_its_place() {
+    let mut app = opened(triggers(3));
+    press(&mut app, KeyCode::Char('t'));
+    press(&mut app, KeyCode::Char('j'));
+
+    let mut rows = triggers(3);
+    rows.remove(1);
+    app.apply_event(AppEvent::Bots(Ok(loaded(rows))));
+
+    assert_eq!(selected(&app), Some("t3"));
+}
+
+#[test]
+fn the_page_closes_with_its_bot() {
+    let mut app = opened(triggers(3));
+    press(&mut app, KeyCode::Char('t'));
+
+    let mut gone = loaded(Vec::new());
+    gone.bots.remove(0);
+    app.apply_event(AppEvent::Bots(Ok(gone)));
+
+    assert!(app.bots.page().is_none());
+    assert!(app.bots.opened.is_none());
+}
+
+#[test]
+fn a_bot_without_triggers_has_an_empty_page() {
+    let mut app = opened(Vec::new());
+    press(&mut app, KeyCode::Char('t'));
+
+    let screen = render_text(&mut app, 120, 36);
+
+    assert!(
+        screen.contains("No triggers. Nothing wakes this bot"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("workmux bot trigger add run reviewer"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn a_row_above_the_chat_opens_the_page_on_its_trigger() {
+    let mut app = opened(triggers(3));
+    let screen = render_text(&mut app, 120, 36);
+    let row = screen
+        .lines()
+        .position(|line| line.contains("Every 2 ended runs"));
+
+    app.bots_click(u16::try_from(row.unwrap()).unwrap(), 10, false);
+
+    assert_eq!(selected(&app), Some("t2"));
+}

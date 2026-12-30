@@ -124,7 +124,7 @@ impl Body {
     }
 }
 
-fn wrap(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
+pub(super) fn wrap(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
     if text.is_empty() {
         return Vec::new();
     }

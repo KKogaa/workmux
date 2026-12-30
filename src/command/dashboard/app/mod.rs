@@ -23,6 +23,7 @@ pub use bot_card::{CardOnScreen, card_on_screen};
 pub use bot_form::{
     BotForm, BotKind, BotPopup, FormField, FormMode, REPO_ROWS, RepoList, RepoPicker, RepoRow,
 };
+pub use bot_page::{BotSection, OpenedView};
 pub use bots::{BotsCommand, BotsState, HitArea, RowKind, bot_offers, stop_agents_sentence};
 pub use chat::{ChatId, ChatTab, ChatView, StartChat};
 pub use graph::{FilterEdit, GraphCommand, GraphState};
@@ -1017,6 +1018,8 @@ impl App {
                 DashboardTab::Bots => {
                     if self.input_mode {
                         Context::DashboardInput
+                    } else if self.bots.page().is_some() {
+                        Context::BotPageNormal
                     } else if self.bots.in_work() {
                         Context::BotWorkNormal
                     } else if self.focused_chat().is_some() {

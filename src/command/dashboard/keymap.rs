@@ -19,6 +19,7 @@ pub enum Context {
     ChatNormal,
     BotChatNormal,
     BotWorkNormal,
+    BotPageNormal,
     DiffNormal,
     Patch,
     Comment,
@@ -39,6 +40,7 @@ pub fn action_for_key(ctx: Context, key: KeyEvent, exit_key: InputExitKey) -> Op
         Context::ChatNormal => chat_normal_key(key),
         Context::BotChatNormal => bot_chat_normal_key(key),
         Context::BotWorkNormal => bot_work_normal_key(key),
+        Context::BotPageNormal => bot_page_normal_key(key),
         Context::DiffNormal => diff_normal_key(key),
         Context::Patch => patch_key(key),
         Context::Comment => comment_key(key),
@@ -317,11 +319,30 @@ fn bot_chat_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('e') => Some(Action::Bots(BotsCommand::Edit)),
         KeyCode::Char('D') => Some(Action::Bots(BotsCommand::Remove)),
         KeyCode::Char('w') => Some(Action::Bots(BotsCommand::ToggleWork)),
+        KeyCode::Char('t') => Some(Action::Bots(BotsCommand::TogglePage)),
         KeyCode::Char('p') => Some(Action::Bots(BotsCommand::Pause)),
         KeyCode::Char('r') => Some(Action::Bots(BotsCommand::Resume)),
         KeyCode::Enter => Some(Action::Bots(BotsCommand::Open)),
         KeyCode::Char('y' | 'n') => card_key(key),
         _ => chat_normal_key(key),
+    }
+}
+
+fn bot_page_normal_key(key: KeyEvent) -> Option<Action> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Char('n' | 'p' | 'd' | 'u' | 'c') if ctrl => bots_normal_key(key),
+        KeyCode::Char('t') => Some(Action::Bots(BotsCommand::TogglePage)),
+        KeyCode::Char('?' | 'q' | 'j' | 'k' | 'T' | 'W' | ':')
+        | KeyCode::Tab
+        | KeyCode::Down
+        | KeyCode::Up
+        | KeyCode::PageDown
+        | KeyCode::PageUp
+        | KeyCode::Home
+        | KeyCode::End
+        | KeyCode::Esc => bots_normal_key(key),
+        _ => None,
     }
 }
 
@@ -614,11 +635,24 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("p", "Pause bot"),
             ("r", "Resume bot, or start a failed or ended chat again"),
             ("w", "Go to its agents"),
+            ("t", "Its triggers"),
             ("j/k", "Scroll line"),
             ("PgUp/PgDn", "Scroll page"),
             ("e", "Edit bot"),
             ("D", "Remove bot"),
             ("Esc", "Back to all bots"),
+            ("Tab", "Switch view"),
+            ("T", "Cycle theme"),
+            ("W", "Web panel"),
+            (":", "Command palette"),
+        ],
+        Context::BotPageNormal => vec![
+            ("?", "Show help"),
+            ("q", "Quit"),
+            ("j/k", "Navigate up/down"),
+            ("^d/^u", "Page down/up"),
+            ("Home/End", "First/last row"),
+            ("t/Esc", "Back to the chat"),
             ("Tab", "Switch view"),
             ("T", "Cycle theme"),
             ("W", "Web panel"),
@@ -914,6 +948,7 @@ mod tests {
             Context::BotsNormal,
             Context::BotChatNormal,
             Context::BotWorkNormal,
+            Context::BotPageNormal,
             Context::DiffNormal,
             Context::Patch,
             Context::Comment,

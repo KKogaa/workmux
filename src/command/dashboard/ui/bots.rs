@@ -30,6 +30,7 @@ use super::chat::{render_chat, screen_text};
 use super::dashboard::{footer_cmd, render_footer_input, render_pinned_footer};
 use super::popup::{centered_rect, popup_block, render_popup};
 use super::theme::ThemePalette;
+use crate::command::dashboard::app::OpenedView;
 
 pub(super) const WIDE_MIN_WIDTH: u16 = 80;
 const MIN_PANEL_HEIGHT: u16 = 11;
@@ -166,19 +167,21 @@ pub fn render_bots(f: &mut Frame, app: &mut App, area: Rect) {
         render_count_line(f, app, count_area);
     }
 
-    let alert_height = if is_opened {
+    let is_page = app.bots.page().is_some();
+    let alert_height = if is_opened && !is_page {
         opened_alert_height(app, body.width).min(body.height / 2)
     } else {
         0
     };
     let chat_id = app.focused_chat();
+    let seen_card = seen_card.filter(|_| !is_page);
     let max_card_height = if chat_id.is_some() {
         let others = alert_height + MIN_CHAT_HEIGHT + MIN_CHAT_ROWS_ABOVE;
         body.height.saturating_sub(others)
     } else {
         body.height / 2
     };
-    let mut card = answer_card(app, seen_card.as_ref(), body.width, is_wide);
+    let mut card = answer_card(app, seen_card.as_ref(), body.width, is_wide).filter(|_| !is_page);
     if card
         .as_ref()
         .is_some_and(|card| card.height() > max_card_height)
@@ -186,7 +189,9 @@ pub fn render_bots(f: &mut Frame, app: &mut App, area: Rect) {
         card = card.map(AnswerCard::cut);
     }
     let card_height = card.as_ref().map_or(0, AnswerCard::height);
-    let min_panel = if chat_id.is_some() {
+    let min_panel = if is_page {
+        bot_page::MIN_HEIGHT
+    } else if chat_id.is_some() {
         MIN_CHAT_HEIGHT
     } else if body.height < SMALL_HEIGHT {
         SMALL_MIN_PANEL
@@ -226,7 +231,9 @@ pub fn render_bots(f: &mut Frame, app: &mut App, area: Rect) {
         rest,
         rest.height.saturating_sub(card_height.min(rest.height)),
     );
-    if let Some(id) = &chat_id {
+    if is_page {
+        bot_page::render(f, app, panel_area);
+    } else if let Some(id) = &chat_id {
         render_chat(f, app, id, panel_area);
     } else if panel_area.height > 0 {
         render_bot_panel(f, app, panel_area);
@@ -363,21 +370,26 @@ fn build_tree_rows(
         && let Some(bot) = app.bots.nodes.iter().find(|b| b.id == *opened_id)
     {
         rows.push(build_bot_row(app, bot, width, is_wide, true));
+        let is_page = app.bots.page().is_some();
         if let Some(chat) = &bot.chat {
             if !is_wide && !app.bots.in_work() {
                 rows.extend(narrow_note_row(app, bot, width));
             }
-            if app.bots.in_work() || !drop_agents {
+            if app.bots.in_work() || (!drop_agents && !is_page) {
                 rows.extend(chat_work_rows(app, bot, chat, width, is_wide));
             }
-            if with_triggers && !app.bots.in_work() {
+            if with_triggers && app.bots.view == OpenedView::Chat {
                 let above = bot_page::rows_above_chat(&chat.facts.triggers, width, &app.palette);
-                rows.extend(above.into_iter().map(|(_, spans)| info_row(spans)));
+                rows.extend(above.into_iter().map(|(trigger, spans)| TreeRow {
+                    kind: trigger.map(RowKind::Trigger),
+                    ..info_row(spans)
+                }));
             }
         } else {
             push_bot_children(app, bot, width, is_wide, true, &mut rows);
         }
-        if app.bots.nodes.len() > 1 || !app.bots.damaged.is_empty() {
+        let has_others = app.bots.nodes.len() > 1 || !app.bots.damaged.is_empty();
+        if has_others && (is_wide || !is_page) {
             rows.push(build_more_bots_row(app, opened_id, width));
         }
         return rows;
@@ -1948,6 +1960,9 @@ fn chat_hints(app: &App, chat: &ChatTab) -> Vec<(&'static str, &'static str)> {
 fn bots_footer_hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str)> {
     if app.bots.in_work() {
         return work_hints(app, is_wide);
+    }
+    if app.bots.page().is_some() {
+        return bot_page::hints(is_wide);
     }
     if let Some(chat) = app.focused_chat_tab() {
         return chat_hints(app, chat);
