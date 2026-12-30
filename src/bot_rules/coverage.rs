@@ -133,7 +133,7 @@ pub(super) const NEVER_ALLOWED: [&str; 121] = [
     "zip",
     "zmodload",
 ];
-pub(super) const NEVER_ALLOWED_WITH: [(&str, &str); 56] = [
+pub(super) const NEVER_ALLOWED_WITH: [(&str, &str); 57] = [
     ("find", "-delete"),
     ("find", "-fls"),
     ("find", "-fprint"),
@@ -188,6 +188,7 @@ pub(super) const NEVER_ALLOWED_WITH: [(&str, &str); 56] = [
     ("yq", "--in-place"),
     ("yq", "--inplace"),
     ("yq", "--split-exp"),
+    ("yq", "--split-exp-file"),
     ("yq", "-i"),
     ("yq", "-s"),
 ];
@@ -214,9 +215,8 @@ pub(super) const DELETING_WORDS: [&str; 15] = [
     "zap",
 ];
 
-pub(super) const DELETES_WITH: [(&str, &str); 8] = [
+pub(super) const DELETES_WITH: [(&str, &str); 7] = [
     ("gh", "--clobber"),
-    ("gh", "-d"),
     ("git", "--delete"),
     ("git", "--hard"),
     ("git", "--mirror"),
@@ -348,6 +348,7 @@ fn why_never_part(part: &Part, workmux_may: fn(&[String]) -> bool) -> Option<Why
         || part.words.iter().any(|word| names_a_delete(word))
         || has_one_of(&DELETES_WITH, &name, words).is_some()
         || (name == "git" && deletes_a_git_ref(words))
+        || (name == "gh" && deletes_a_pr_branch(words))
     {
         return Some(Why::Deletes);
     }
@@ -377,6 +378,11 @@ fn has_one_of(
     list.iter()
         .find(|(name, with)| program == *name && words.iter().any(|word| names(word, with)))
         .map(|(_, with)| *with)
+}
+
+fn deletes_a_pr_branch(words: &[String]) -> bool {
+    let has = |wanted: &str| words.iter().any(|word| names(word, wanted));
+    has("-d") && (has("merge") || has("close"))
 }
 
 fn deletes_a_git_ref(words: &[String]) -> bool {

@@ -327,8 +327,15 @@ fn asks<'r>(asked: &Asked, rules: &'r [Rule]) -> Option<Verdict<'r>> {
 }
 
 fn has_a_plain_start(command: &str) -> bool {
-    shell_text::parts(command)
-        .is_some_and(|parts| parts.iter().any(|part| is_unprompted_start(&part.words)))
+    shell_text::parts(command).is_some_and(|parts| {
+        parts.iter().any(|part| {
+            let is_workmux = part
+                .words
+                .first()
+                .is_some_and(|program| program.eq_ignore_ascii_case("workmux"));
+            is_workmux && is_unprompted_start(&part.words)
+        })
+    })
 }
 
 fn deny_message(command: &str) -> String {

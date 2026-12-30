@@ -827,6 +827,20 @@ fn an_ask_first_bot_asks_before_a_start_that_a_rule_allows() {
 }
 
 #[test]
+fn an_ask_first_bot_adds_files_and_packages_without_a_question() {
+    [chat, || work(false)].into_iter().for_each(|caller| {
+        let mut asked = Asked::by(caller);
+        asked.ask_first = true;
+        ["git add src/main.rs", "cargo add serde"]
+            .iter()
+            .for_each(|command| {
+                assert_eq!(asked.before(command), Guard::Pass, "{command}");
+                assert_eq!(asked.at_prompt(command), Guard::Pass, "{command}");
+            });
+    });
+}
+
+#[test]
 fn an_allow_rule_changes_nothing_for_other_commands() {
     let asked = with_allow_rule(chat, "gh issue view");
     ["echo $HOME", "ls *.rs", "bash -c ls", "cargo test"]

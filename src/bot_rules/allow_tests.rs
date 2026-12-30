@@ -470,6 +470,13 @@ fn only_the_workmux_commands_that_read_or_start_work_may_be_covered() {
 }
 
 #[test]
+fn a_letter_that_deletes_in_one_command_is_covered_in_another() {
+    ["gh pr list -d", "gh issue list -lbug,docs"]
+        .iter()
+        .for_each(|command| assert_eq!(why_never_command(command), None, "{command}"));
+}
+
+#[test]
 fn other_tools_are_covered_only_when_they_read() {
     let never = |tool: &str, input: Value| {
         matches!(
