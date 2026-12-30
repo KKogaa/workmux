@@ -25,6 +25,7 @@ use crate::command::dashboard::layout::FOOTER_HELP_WIDTH;
 use crate::command::foreman_state::ForemanState;
 use crate::util::format_compact_age;
 
+use super::bot_page;
 use super::chat::{render_chat, screen_text};
 use super::dashboard::{footer_cmd, render_footer_input, render_pinned_footer};
 use super::popup::{centered_rect, popup_block, render_popup};
@@ -201,9 +202,13 @@ pub fn render_bots(f: &mut Frame, app: &mut App, area: Rect) {
     let available_for_tree = body
         .height
         .saturating_sub(card_height + alert_height + min_panel);
-    let mut rows = build_tree_rows(app, body.width, is_wide, drop_agents);
-    if chat_id.is_some() && rows.len() > available_for_tree as usize {
-        rows = build_tree_rows(app, body.width, is_wide, true);
+    let fits = |rows: &[TreeRow]| chat_id.is_none() || rows.len() <= available_for_tree as usize;
+    let mut rows = build_tree_rows(app, body.width, is_wide, drop_agents, !drop_agents);
+    if !fits(&rows) {
+        rows = build_tree_rows(app, body.width, is_wide, drop_agents, false);
+    }
+    if !fits(&rows) {
+        rows = build_tree_rows(app, body.width, is_wide, true, false);
     }
     let tree_height = (rows.len() as u16)
         .min(available_for_tree.max(1))
@@ -346,7 +351,13 @@ fn render_count_line(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-fn build_tree_rows(app: &App, width: u16, is_wide: bool, drop_agents: bool) -> Vec<TreeRow> {
+fn build_tree_rows(
+    app: &App,
+    width: u16,
+    is_wide: bool,
+    drop_agents: bool,
+    with_triggers: bool,
+) -> Vec<TreeRow> {
     let mut rows = Vec::new();
     if let Some(opened_id) = &app.bots.opened
         && let Some(bot) = app.bots.nodes.iter().find(|b| b.id == *opened_id)
@@ -358,6 +369,10 @@ fn build_tree_rows(app: &App, width: u16, is_wide: bool, drop_agents: bool) -> V
             }
             if app.bots.in_work() || !drop_agents {
                 rows.extend(chat_work_rows(app, bot, chat, width, is_wide));
+            }
+            if with_triggers && !app.bots.in_work() {
+                let above = bot_page::rows_above_chat(&chat.facts.triggers, width, &app.palette);
+                rows.extend(above.into_iter().map(|(_, spans)| info_row(spans)));
             }
         } else {
             push_bot_children(app, bot, width, is_wide, true, &mut rows);
@@ -1906,6 +1921,12 @@ fn chat_hints(app: &App, chat: &ChatTab) -> Vec<(&'static str, &'static str)> {
         hints.insert(0, ("Enter", "Go to agent"));
     }
     hints.splice(0..0, answer_hint(app));
+    let has_triggers = app
+        .bots
+        .selected_bot()
+        .and_then(|bot| bot.chat.as_ref())
+        .is_some_and(|chat| !chat.facts.triggers.is_empty());
+    hints.extend(has_triggers.then_some(("t", "Triggers")));
     hints.extend(has_work);
     if is_running {
         hints.push(("j/k", "Scroll"));

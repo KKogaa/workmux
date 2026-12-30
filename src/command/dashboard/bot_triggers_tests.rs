@@ -101,12 +101,7 @@ fn what_holds_a_trigger_gives_its_state_and_reason() {
             "held, chat is busy",
             "goes when the chat is free. Nothing is lost.",
         ),
-        (
-            None,
-            Watching,
-            "3 of 5 since its last wake",
-            "3 of 5 since its last wake",
-        ),
+        (None, Watching, "3 of 5", "3 of 5 since its last wake"),
     ];
 
     let mut held_trigger = bot(vec![trigger("t1", 5)]);

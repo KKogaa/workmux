@@ -97,12 +97,12 @@ fn sample_work() -> Option<Vec<BotWork>> {
     ])
 }
 
-fn press(app: &mut App, code: KeyCode) {
+pub(super) fn press(app: &mut App, code: KeyCode) {
     let key = KeyEvent::new(code, KeyModifiers::NONE);
     handle_terminal_event(app, Event::Key(key), Instant::now(), &mut Instant::now());
 }
 
-fn open(app: &mut App) {
+pub(super) fn open(app: &mut App) {
     press(app, KeyCode::Enter);
     render_text(app, 120, 38);
     app.sync_chat();

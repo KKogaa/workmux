@@ -224,12 +224,19 @@ fn status(
             "goes when the chat is free. Nothing is lost.",
         )),
         None => {
-            let told = match (trigger.time(), view.next) {
-                (Some(_), Some(at)) => format!("next at {}", clock.next(at)),
-                (Some(_), None) => "waits for its time".to_string(),
-                (None, _) => format!("{} since its last wake", count_words(trigger, view)),
+            let (short, told) = match (trigger.time(), view.next) {
+                (Some(_), Some(at)) => {
+                    let next = format!("next at {}", clock.next(at));
+                    (next.clone(), next)
+                }
+                (Some(_), None) => ("waiting".to_string(), "waits for its time".to_string()),
+                (None, _) => {
+                    let count = count_words(trigger, view);
+                    let told = format!("{count} since its last wake");
+                    (count, told)
+                }
             };
-            trusted((Watching, told.clone(), told))
+            trusted((Watching, short, told))
         }
     }
 }

@@ -1261,3 +1261,7 @@ pub(super) mod tests;
 #[cfg(test)]
 #[path = "bot_work_tests.rs"]
 mod work_tests;
+
+#[cfg(test)]
+#[path = "bot_page_tests.rs"]
+mod page_tests;
