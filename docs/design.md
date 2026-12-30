@@ -165,7 +165,7 @@ button, in the terminal and on the web, but saves a narrower rule.
 | There were 20 allow rules | Also `The list was full, so your oldest allow rule is gone: <rule>` | The same |
 | An ask-first rule caused the question | No `a`. The card says `Your rule asks first for commands that start with: <words>`, and `t` opens the form with that rule. The question stays open | The same line, with "Allow once", "Deny" and "Edit rule". That opens a small form for this rule only: Command, Covers and Where, with "Cancel", "Remove rule" and "Save". The question stays open |
 | The command deletes | No `a`. `No rule can allow a command that deletes, so it asks every time.` | The same line, without "Always allow" |
-| No rule may cover it for another reason: a file edit, a program that runs other programs or presses keys for a person (a shell, `sudo`, `tmux`, `workmux send`) | No `a`. `No rule can allow this, so it asks every time.` | The same |
+| No rule may cover it for another reason (#308), such as a file edit, a variable, a nested command, writing to a file with a redirect, a change to a bot, its rules or settings, or a program that runs other programs or presses keys for a person (a shell, `sudo`, `tmux`, `workmux send`) | No `a`. `No rule can allow this, so it asks every time.` | The same |
 | Another bot's message started the turn | No `a`. `Another bot's message started this, so you can only allow it once.` | The same |
 | Not a permission request, the folder-trust question, or an agent's question | No `a`, as today | No "Always allow", as today |
 | The question changed, or the rule can't be saved | Nothing is saved or sent, and the card gives the reason | The same |
@@ -178,7 +178,7 @@ button, in the terminal and on the web, but saves a narrower rule.
 - The card sends the chat a one-time yes. The rule is saved with the bot, never in the agent's own settings.
 - The question still stays until it is answered, however long that takes.
 - The terminal lists all rules under Rules, one of the parts of the page that `t` opens on a chat bot. Each
-  rule says `exactly` or `starts with`, where it holds, and who added it and when. On the web only the ask-first
+  rule says `exactly` or `starts with`, where it holds, and how and when it was added. On the web only the ask-first
   rule that raised the question can be edited.
 - Until the Rules part is built (#315), `t` doesn't open a rule. The card says
   `Edit it with: workmux bot rule`, or `Edit or remove it with: workmux bot rule` once a rule is saved.
@@ -228,7 +228,7 @@ The bot's page is the Chat tab's chat under a **Bot bar**, with no tabs. Only th
 | Paused | A "Resume" button and a notice under the bar. The chat still takes messages |
 | Its agents | The bar counts them under the state. Unfolded, it lists each with the workers it leads, and the oldest question of an agent under its row |
 | Unfolded bar | The agents, then Status, Tools, Raw, New chat and the settings |
-| On its card in Bots | The agents row, and the oldest question. The chat's own has "Allow once", "Always allow" and "Deny"; an agent's has a button to open it. `This deletes something.` in `danger` when the command deletes, without "Always allow" |
+| On its card in Bots | The agents row, and the oldest question. The chat's own has "Allow once", "Always allow" and "Deny"; an agent's has a button to open it. `This deletes something.` in `danger` when the command deletes, without "Always allow" (#325, not built yet), see [Always allow](#always-allow-324-325) |
 | Removed bot | Title `Bot`, "This bot no longer exists." |
 
 ## Graph on the web (#221)
