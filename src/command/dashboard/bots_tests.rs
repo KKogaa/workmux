@@ -93,6 +93,7 @@ fn loaded_of(bots: Vec<LoadedBot>) -> Loaded {
         bots,
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }
 }
 
@@ -474,6 +475,7 @@ fn a_loaded_chat_row_follows_the_state_its_hooks_saved() {
                 .collect(),
             damaged: Vec::new(),
             chat_agents,
+            facts: Default::default(),
         };
         let mut nodes = build_at(
             &loaded,
@@ -562,6 +564,7 @@ fn running_chat(work: Option<Vec<BotWork>>) -> ChatBot {
 fn chat_loaded(bot: ChatBot, chat_status: Option<AgentStatus>) -> Loaded {
     Loaded {
         chat_agents: vec![sample_agent("%9", "chat", chat_status)],
+        facts: Default::default(),
         ..loaded_of(vec![LoadedBot {
             bot: AnyBot::Chat(bot),
             foreman: None,

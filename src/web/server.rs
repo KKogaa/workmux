@@ -1213,6 +1213,7 @@ mod tests {
                     }],
                     damaged: Vec::new(),
                     chat_agents: Vec::new(),
+                    facts: Default::default(),
                 };
                 let nodes = build_at(
                     &loaded,

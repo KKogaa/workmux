@@ -71,6 +71,7 @@ fn app_and_events(work_of_bot: Option<Vec<BotWork>>) -> (App, mpsc::Receiver<App
         bots: vec![chat, sample_chat_loaded("c2", "docs keeper")],
         damaged: Vec::new(),
         chat_agents: vec![sample_agent("%9", "chat", AgentStatus::Working, None)],
+        facts: Default::default(),
     }));
     (app, events)
 }
@@ -210,6 +211,7 @@ fn the_branch_closes_when_its_last_agent_is_gone() {
         bots: vec![chat],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
 
     assert!(!app.bots.in_work());

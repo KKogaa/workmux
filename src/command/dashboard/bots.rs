@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use super::bot_triggers::ChatFacts;
 use crate::agent_display::{extract_project_name, sanitize_pane_title};
 use crate::bot_start;
 use crate::bot_store::{Bot, BotStore, Damaged};
@@ -28,6 +29,8 @@ pub struct Loaded {
     pub bots: Vec<LoadedBot>,
     pub damaged: Vec<Damaged>,
     pub chat_agents: Vec<AgentPane>,
+    /// By chat bot id. Only the dashboard's loader fills it.
+    pub facts: HashMap<String, ChatFacts>,
 }
 
 pub struct LoadedBot {
@@ -125,6 +128,7 @@ pub fn load_bots(mux: Arc<dyn Multiplexer>, logs: &Mutex<DecisionLogs>) -> Resul
         bots,
         damaged,
         chat_agents,
+        facts: HashMap::new(),
     })
 }
 
@@ -512,6 +516,7 @@ pub struct ChatDetails {
     pub limit: usize,
     pub ask_first: bool,
     pub paused: bool,
+    pub facts: ChatFacts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -777,6 +782,7 @@ pub fn build_at(
             ),
             AnyBot::Chat(bot) => build_chat(
                 bot,
+                loaded.facts.get(&bot.bot.id).cloned().unwrap_or_default(),
                 &loaded.chat_agents,
                 agents,
                 prs,
@@ -1488,6 +1494,7 @@ fn thinking_note(agent: &AgentPane) -> String {
 
 fn build_chat(
     bot: &ChatBot,
+    facts: ChatFacts,
     chat_agents: &[AgentPane],
     agents: &[AgentPane],
     prs: &HashMap<String, PrInfo>,
@@ -1576,6 +1583,7 @@ fn build_chat(
             limit: bot.bot.limit.get(),
             ask_first: bot.bot.ask_first,
             paused,
+            facts,
         }),
     }
 }

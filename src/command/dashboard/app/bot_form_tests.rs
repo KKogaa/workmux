@@ -83,6 +83,7 @@ fn loaded(bots: Vec<LoadedBot>) -> Loaded {
         bots,
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }
 }
 

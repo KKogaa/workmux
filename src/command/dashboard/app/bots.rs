@@ -7,6 +7,7 @@ use crate::bot_store::BotStore;
 use crate::command::bot::{Control, control_chat_bot};
 use crate::command::bot_chat::ChatStatus;
 use crate::command::bots::{AnyBot, ChatBot};
+use crate::command::dashboard::bot_triggers;
 use crate::command::dashboard::bots::{
     self, Asker, BotNode, ChatPhase, DamagedBot, DecisionLogs, LoadBots, Loaded, Node, NodeContent,
     NodeId, PrInfo, Question,
@@ -156,7 +157,7 @@ impl Default for BotsState {
             card_error: None,
             chat_phases: HashMap::new(),
             chat_preview: None,
-            load_bots: bots::load_bots,
+            load_bots: bot_triggers::load_bots,
             popup: None,
             run_form_job: bot_form::run_form_job,
             list_repos: bot_form::list_repos,

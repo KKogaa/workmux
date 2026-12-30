@@ -78,6 +78,7 @@ fn loaded(bots: Vec<LoadedBot>) -> Loaded {
         bots,
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }
 }
 
@@ -484,6 +485,7 @@ fn another_bot_that_needs_you_does_not_take_the_keys_or_move_the_chat() {
 
     let waiting = Loaded {
         chat_agents: vec![sample_agent("%other", "chat", AgentStatus::Waiting, None)],
+        facts: Default::default(),
         ..loaded(bots())
     };
     bench.app.apply_bots_loaded(Ok(waiting));
