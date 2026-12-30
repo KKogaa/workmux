@@ -664,6 +664,16 @@ fn a_shell_write_to_a_protected_file_is_refused_however_the_path_is_written() {
         "cp other/settings.json ../home/.claude".to_string(),
         "cd ../home/.config/workmux && cp /tmp/config.yaml .".to_string(),
         "tee ../home/.config/workmux/config.yaml".to_string(),
+        "(cd ../state && echo x > bots/abc123/bot.json)".to_string(),
+        "cd ../state && echo x > bots/abc123/bot.json &".to_string(),
+        "# note\ncd ../state && echo x > bots/abc123/bot.json".to_string(),
+        "cd -- ../state && echo x > bots/abc123/bot.json".to_string(),
+        "cd -P ../state && echo x > bots/abc123/bot.json".to_string(),
+        "sh -c 'cd ../state && echo x > bots/abc123/bot.json'".to_string(),
+        "bash <<'EOF'\ncd ../state\necho x > bots/abc123/bot.json\nEOF".to_string(),
+        "if true; then cd ../state; echo x >bots/abc123/bot.json; fi".to_string(),
+        "(echo x > ../home/.claude/settings.json)".to_string(),
+        "(cd ../home/.claude && cp /tmp/new settings.json) &".to_string(),
     ]
     .iter()
     .for_each(|command| assert!(is_denied(&asked.before(command)), "{command}"));
@@ -681,6 +691,10 @@ fn reading_settings_and_writing_other_files_goes_on_as_before() {
         "cp ../state/log.txt .",
         "git commit -m 'Save rules in state/bots and .claude/settings.json'",
         "cargo test --bin workmux and/or",
+        "(cat ../home/.claude/settings.json)",
+        "for i in 1 2; do cat ../home/.claude/settings.json; done",
+        "(cd ../home && ls .claude) &",
+        "git commit -m \"$(cat <<'EOF'\nfix: keep it\n\nIt's in ../home/.claude/settings.json (see there).\nEOF\n)\"",
     ]
     .iter()
     .for_each(|command| assert_eq!(asked.before(command), Guard::Pass, "{command}"));

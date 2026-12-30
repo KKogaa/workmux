@@ -120,6 +120,31 @@ fn the_programs_that_run_others_are_named_as_the_shell_names_them() {
 }
 
 #[test]
+fn a_command_that_another_program_runs_asks() {
+    let rules = vec![rule("gh pr merge", Place::Everywhere)];
+    let judged = |command: &str| judge(command, &rules, || None);
+    ["bash", "dash", "fish", "ksh", "sh", "zsh", "/bin/zsh"]
+        .iter()
+        .for_each(|shell| {
+            let command = format!("{shell} -c 'gh pr merge 1'");
+            assert_eq!(judged(&command), Verdict::AskUnreadable, "{shell}");
+        });
+    [
+        "workmux run x -- gh pr merge 1",
+        "uv run gh pr merge 1",
+        "npm exec -- gh pr merge 1",
+        "direnv exec . gh pr merge 1",
+        "git submodule foreach 'gh pr merge 1'",
+        "git rebase -x 'gh pr merge 1' main",
+    ]
+    .iter()
+    .for_each(|command| assert_eq!(judged(command), Verdict::AskUnreadable, "{command}"));
+    ["workmux status", "uv sync", "npm test", "git rebase main"]
+        .iter()
+        .for_each(|command| assert_eq!(judged(command), Verdict::Pass, "{command}"));
+}
+
+#[test]
 fn a_rule_for_some_projects_holds_only_there() {
     let app = PathBuf::from("/repos/app");
     let rules = vec![rule("gh pr merge", Place::Projects(vec![app.clone()]))];
@@ -135,6 +160,8 @@ fn a_rule_for_some_projects_holds_only_there() {
         "cd /repos/app && gh pr merge 1",
         "gh pr merge 1 -R o/app",
         "gh --repo o/app pr merge 1",
+        "gh pr merge 1 --prefix /repos/app",
+        "gh pr merge 1 --manifest-path=/repos/app/Cargo.toml",
         "gh --repo=o/app pr merge 1",
         "GH_REPO=o/app gh pr merge 1",
         "gh pr merge https://github.com/o/app/pull/1",

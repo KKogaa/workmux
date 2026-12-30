@@ -13,7 +13,7 @@ pub const MAX_ASK_FIRST_RULES: usize = 20;
 // lint-allow(hardcoded-limit): the agreed cap on the text of one rule
 pub const MAX_RULE_CHARS: usize = 1000;
 
-const RUNS_OTHERS: [&str; 73] = [
+const RUNS_OTHERS: [&str; 74] = [
     "-",
     "ash",
     "at",
@@ -87,8 +87,34 @@ const RUNS_OTHERS: [&str; 73] = [
     "xdotool",
     "ydotool",
     "zellij",
+    "zsh",
 ];
-const OTHER_FOLDER_OPTIONS: [&str; 5] = ["--repo", "--dir", "--git-dir", "--work-tree", "--cwd"];
+const RUNS_OTHERS_WITH: [(&str, &str); 15] = [
+    ("direnv", "exec"),
+    ("git", "--exec"),
+    ("git", "-x"),
+    ("git", "bisect"),
+    ("git", "foreach"),
+    ("mise", "exec"),
+    ("mise", "x"),
+    ("npm", "exec"),
+    ("npm", "x"),
+    ("pnpm", "dlx"),
+    ("pnpm", "exec"),
+    ("uv", "run"),
+    ("workmux", "run"),
+    ("yarn", "dlx"),
+    ("yarn", "exec"),
+];
+const OTHER_FOLDER_OPTIONS: [&str; 7] = [
+    "--repo",
+    "--dir",
+    "--git-dir",
+    "--work-tree",
+    "--cwd",
+    "--manifest-path",
+    "--prefix",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
@@ -248,9 +274,21 @@ fn is_readable(part: &Part) -> bool {
         "fd" | "fdfind" => words
             .iter()
             .any(|word| word.starts_with("--exec") || is_fd_exec(word)),
-        _ => false,
+        name => RUNS_OTHERS_WITH
+            .iter()
+            .any(|(runner, with)| name == *runner && words.iter().any(|word| word == with)),
     };
-    part.is_fixed && !shell_text::is_shell_word(program) && !runs_others(program) && !runs_words
+    part.is_fixed && !is_runner(program) && !runs_words
+}
+
+pub(crate) fn runs_shell_text(part: &Part) -> bool {
+    part.words
+        .get(assignments(part))
+        .is_some_and(|program| is_runner(program))
+}
+
+fn is_runner(program: &str) -> bool {
+    shell_text::is_shell_word(program) || runs_others(program)
 }
 
 fn is_fd_exec(word: &str) -> bool {

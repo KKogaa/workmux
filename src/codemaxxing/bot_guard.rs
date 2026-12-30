@@ -370,7 +370,14 @@ impl Protected {
             .filter(|text| text.contains('/'))
             .any(|text| self.is_in_bots(&self.shell_path(cwd, text)));
         names_bots
-            || shell_text::parts(command).is_some_and(|parts| self.is_changed_by(&parts, cwd))
+            || match shell_text::parts(command) {
+                Some(parts) => {
+                    self.is_changed_by(&parts, cwd)
+                        || (parts.iter().any(bot_rules::runs_shell_text)
+                            && self.is_changed_by(&shell_text::rough_parts(command), cwd))
+                }
+                None => self.is_changed_by(&shell_text::rough_parts(command), cwd),
+            }
     }
 
     fn is_changed_by(&self, parts: &[Part], cwd: &Path) -> bool {
@@ -384,15 +391,22 @@ impl Protected {
     }
 
     fn folder_after(&self, part: &Part, folder: PathBuf) -> PathBuf {
-        match part.words.as_slice() {
-            [cd, to, ..] if matches!(cd.as_str(), "cd" | "pushd") => self.shell_path(&folder, to),
-            [cd] if cd == "cd" => self.home.clone().unwrap_or(folder),
+        match part.words.split_first() {
+            Some((cd, [])) if cd == "cd" => self.home.clone().unwrap_or(folder),
+            Some((cd, words)) if matches!(cd.as_str(), "cd" | "pushd") => words
+                .iter()
+                .find(|word| !word.starts_with('-'))
+                .map_or(folder.clone(), |to| self.shell_path(&folder, to)),
             _ => folder,
         }
     }
 
     fn changes(&self, part: &Part, folder: &Path) -> bool {
-        let only_reads = part.words.first().is_some_and(|program| {
+        let mut commands = part
+            .words
+            .iter()
+            .filter(|word| !shell_text::is_shell_word(word));
+        let only_reads = commands.next().is_some_and(|program| {
             Path::new(program)
                 .file_name()
                 .is_some_and(|name| READERS.iter().any(|reader| name == *reader))

@@ -78,6 +78,39 @@ pub(crate) fn parts(source: &str) -> Option<Vec<Part>> {
         .map(|script| script_parts(&script))
 }
 
+/// A guess at the commands in a text that `parts` can't take apart, or that a shell gets as one word.
+pub(crate) fn rough_parts(source: &str) -> Vec<Part> {
+    source
+        .split([';', '|', '&', '(', ')', '`', '\n'])
+        .map(rough_part)
+        .collect()
+}
+
+fn rough_part(text: &str) -> Part {
+    let words: Vec<String> = text
+        .replace('>', " > ")
+        .replace('<', " ")
+        .split_whitespace()
+        .map(|word| word.replace(['\'', '"', '\\'], ""))
+        .skip_while(|word| is_shell_word(word))
+        .collect();
+    let folder_change = words
+        .iter()
+        .position(|word| matches!(word.as_str(), "cd" | "pushd"))
+        .unwrap_or_default();
+    let words = words[folder_change..].to_vec();
+    Part {
+        reads: Vec::new(),
+        writes: words
+            .windows(2)
+            .filter(|pair| pair[0] == ">")
+            .map(|pair| pair[1].clone())
+            .collect(),
+        words,
+        is_fixed: false,
+    }
+}
+
 fn script_parts(script: &Script) -> Vec<Part> {
     script
         .iter()

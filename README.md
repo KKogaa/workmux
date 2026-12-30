@@ -2347,7 +2347,8 @@ workmux bot rule remove triage <rule-id>
   words don't hide it: `gh -R owner/app pr merge 1` matches too.
 - **What always asks:** once a bot has a rule, a command workmux can't read in full asks as
   well: one with a variable, a pattern such as `*.rs`, `$(...)`, a subshell or `&`, and a
-  program that runs others, such as `bash -c`, `sudo`, `xargs`, `python` or `tmux`.
+  program that runs others, such as `bash -c`, `sudo`, `xargs`, `python`, `tmux` or
+  `workmux run`.
 - **Order:** a rule also asks before the starts and memory notes that need no prompt. The
   [deny list](#deny-list) still refuses. A command that your Claude settings allow asks too.
 - **Projects:** a rule for some repositories also asks when workmux can't tell where the
@@ -2362,8 +2363,8 @@ workmux bot rule remove triage <rule-id>
 Rules cover the bot's own chat, not the agents it starts. They need Claude Code with the
 workmux hook (`workmux setup --hooks`); `rule add`, `rule edit` and `workmux bot show` say when
 a rule isn't enforced. They guard against mistakes and don't lock the bot in: it runs as
-your user, so a script file, a `make` target or an alias can still hide a command, and if the
-hook crashes or times out Claude goes on without it.
+your user, so a script file, a `make` target, an alias or a program workmux doesn't know can still
+hide a command, and if the hook crashes or times out Claude goes on without it.
 
 #### Updates about its work
 
