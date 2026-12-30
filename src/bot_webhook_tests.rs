@@ -73,7 +73,25 @@ fn secret_file_and_dirs_are_owner_only_and_removed_with_trigger() {
 
 #[test]
 fn deliveries_reject_duplicates_enforce_per_minute_limit_and_cap_history() {
-    let (_temp, _store, bot) = temp_bot();
+    let (_temp, store, bot) = temp_bot();
+    let add_hook = |id: &str| {
+        let trigger = crate::bot_trigger::Trigger::new(
+            id.to_string(),
+            crate::bot_trigger::On::Webhook {
+                every: std::num::NonZeroU32::MIN,
+            },
+            crate::bot_trigger::Projects::Bot,
+            0,
+            "Handle".to_string(),
+            crate::bot_trigger::Start {
+                since: 1_000,
+                skip: Vec::new(),
+            },
+        );
+        store.add_webhook_trigger(&bot.id, trigger).unwrap();
+    };
+    add_hook("t1");
+    add_hook("t2");
     let d = |id: &str, seen_at: u64| Delivery {
         id: id.to_string(),
         at: seen_at,
@@ -81,31 +99,38 @@ fn deliveries_reject_duplicates_enforce_per_minute_limit_and_cap_history() {
     };
 
     assert_eq!(
-        record_delivery(&bot.dir, "t1", d("d0", 1_000), 1_000).unwrap(),
+        record_delivery(&store, &bot.id, "t1", d("d0", 1_000), 1_000).unwrap(),
         RecordOutcome::Saved
     );
     assert_eq!(
-        record_delivery(&bot.dir, "t1", d("d0", 1_001), 1_001).unwrap(),
+        record_delivery(&store, &bot.id, "t1", d("d0", 1_001), 1_001).unwrap(),
         RecordOutcome::Duplicate
     );
     (1..MAX_PER_MINUTE).for_each(|i| {
         assert_eq!(
-            record_delivery(&bot.dir, "t1", d(&format!("d{i}"), 1_000), 1_000).unwrap(),
+            record_delivery(&store, &bot.id, "t1", d(&format!("d{i}"), 1_000), 1_000).unwrap(),
             RecordOutcome::Saved
         );
     });
     assert_eq!(
-        record_delivery(&bot.dir, "t1", d("over", 1_059), 1_059).unwrap(),
+        record_delivery(&store, &bot.id, "t1", d("over", 1_059), 1_059).unwrap(),
         RecordOutcome::RateLimited
     );
     assert_eq!(
-        record_delivery(&bot.dir, "t2", d("other", 1_059), 1_059).unwrap(),
+        record_delivery(&store, &bot.id, "t2", d("other", 1_059), 1_059).unwrap(),
         RecordOutcome::Saved
     );
     assert_eq!(
-        record_delivery(&bot.dir, "t1", d("after", 1_060), 1_060).unwrap(),
+        record_delivery(&store, &bot.id, "t1", d("after", 1_060), 1_060).unwrap(),
         RecordOutcome::Saved
     );
+
+    store.remove_trigger(&bot.id, "t1").unwrap();
+    assert_eq!(
+        record_delivery(&store, &bot.id, "t1", d("ghost", 1_061), 1_061).unwrap(),
+        RecordOutcome::Removed
+    );
+    assert!(!webhook_dir(&bot.dir, "t1").exists());
 }
 
 #[test]

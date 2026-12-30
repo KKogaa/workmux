@@ -413,14 +413,11 @@ impl BotStore {
     }
 
     pub fn remove_trigger(&self, id: &str, trigger_id: &str) -> Result<()> {
-        let was_webhook = {
-            let _lock = self.lock()?;
-            let mut record = self.record(id)?;
-            let was_webhook = trigger_with_id(&mut record.triggers, trigger_id)?.is_webhook();
-            record.triggers.retain(|trigger| trigger.id != trigger_id);
-            write_record(&self.dir(id), &record)?;
-            was_webhook
-        };
+        let _lock = self.lock()?;
+        let mut record = self.record(id)?;
+        let was_webhook = trigger_with_id(&mut record.triggers, trigger_id)?.is_webhook();
+        record.triggers.retain(|trigger| trigger.id != trigger_id);
+        write_record(&self.dir(id), &record)?;
         if was_webhook {
             bot_webhook::remove(&self.dir(id), trigger_id)?;
         }

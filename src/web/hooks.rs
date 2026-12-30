@@ -46,9 +46,13 @@ pub fn receive(
     }
     let found = bot_webhook::find_trigger(state_dir, trigger_id);
     let secret = found.as_ref().and_then(|(bot, _)| {
-        bot_webhook::read_secret(&bot.dir, trigger_id)
-            .ok()
-            .flatten()
+        match bot_webhook::read_secret(&bot.dir, trigger_id) {
+            Ok(secret) => secret,
+            Err(error) => {
+                tracing::warn!(%error, trigger = trigger_id, "web: failed to read webhook secret");
+                None
+            }
+        }
     });
     let (verified, bot_id) = match (&found, &secret) {
         (Some((bot, _)), Some(secret)) => (
@@ -66,13 +70,13 @@ pub fn receive(
     let Some(bot_id) = bot_id else {
         return not_found();
     };
-    let bot_dir = BotStore::new(state_dir).dir(&bot_id);
+    let store = BotStore::new(state_dir);
     let delivery = Delivery {
         id: delivery_id.to_string(),
         at: timestamp,
         seen_at: now,
     };
-    match bot_webhook::record_delivery(&bot_dir, trigger_id, delivery, now) {
+    match bot_webhook::record_delivery(&store, &bot_id, trigger_id, delivery, now) {
         Ok(RecordOutcome::Saved) => {
             publish_webhook(state_dir, event_instance, &bot_id, trigger_id);
             json(202, &serde_json::json!({"ok": true}))
@@ -83,6 +87,7 @@ pub fn receive(
         Ok(RecordOutcome::RateLimited) => {
             json(429, &serde_json::json!({"error": "too many requests"}))
         }
+        Ok(RecordOutcome::Removed) => not_found(),
         Err(error) => {
             tracing::warn!(%error, trigger = trigger_id, "web: failed to save webhook delivery");
             json(500, &serde_json::json!({"error": "internal error"}))

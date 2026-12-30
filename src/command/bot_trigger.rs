@@ -138,9 +138,9 @@ pub fn run(
     let now = now_unix_secs();
     match action {
         TriggerAction::Add(args) => {
+            let config = Config::load(None)?;
             let (id, trigger_id, secret) = add(store, foremen, &ledger, &args, now)?;
             println!("Added trigger {trigger_id} to '{}'", args.bot);
-            let config = Config::load(None)?;
             if let Some(secret) = secret {
                 print_webhook_setup(&trigger_id, &secret, web::running().ok().flatten(), &config);
             }

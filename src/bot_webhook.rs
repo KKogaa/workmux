@@ -23,6 +23,7 @@ const WEBHOOKS_DIR: &str = "webhooks";
 const SECRET_FILE: &str = "secret";
 const DELIVERIES_FILE: &str = "deliveries.json";
 const SECRET_BYTES: usize = 32;
+const SHA256_BYTES: usize = 32;
 // lint-allow(hardcoded-limit): protocol cap on delivery header length
 const MAX_DELIVERY_ID_LEN: usize = 128;
 // lint-allow(hardcoded-limit): protocol cap on trigger id segment length
@@ -73,7 +74,7 @@ impl fmt::Debug for WebhookSecret {
 pub fn verify_throwaway(timestamp: &str, delivery: &str, body: &[u8], header: &str) {
     let mut key = [0u8; SECRET_BYTES];
     let _ = getrandom::fill(&mut key);
-    let tag = parse_signature(header).unwrap_or([0u8; SECRET_BYTES]);
+    let tag = parse_signature(header).unwrap_or([0u8; SHA256_BYTES]);
     let mac = compute_mac(&key, timestamp, delivery, body);
     let _ = mac.verify_slice(&tag);
 }
@@ -88,12 +89,12 @@ fn compute_mac(key: &[u8], timestamp: &str, delivery: &str, body: &[u8]) -> Hmac
     mac
 }
 
-fn parse_signature(header: &str) -> Option<[u8; SECRET_BYTES]> {
+fn parse_signature(header: &str) -> Option<[u8; SHA256_BYTES]> {
     let hex = header.strip_prefix("sha256=")?;
-    if hex.len() != SECRET_BYTES * 2 || !hex.is_ascii() {
+    if hex.len() != SHA256_BYTES * 2 || !hex.is_ascii() {
         return None;
     }
-    let mut out = [0u8; SECRET_BYTES];
+    let mut out = [0u8; SHA256_BYTES];
     out.iter_mut().enumerate().try_for_each(|(index, byte)| {
         let pair = &hex[index * 2..index * 2 + 2];
         *byte = u8::from_str_radix(pair, 16).ok()?;
@@ -147,6 +148,7 @@ pub enum RecordOutcome {
     Saved,
     Duplicate,
     RateLimited,
+    Removed,
 }
 
 pub fn webhook_dir(bot_dir: &Path, trigger_id: &str) -> PathBuf {
@@ -219,14 +221,25 @@ pub fn load_deliveries(bot_dir: &Path, trigger_id: &str) -> Result<Vec<Delivery>
 }
 
 pub fn record_delivery(
-    bot_dir: &Path,
+    store: &BotStore,
+    bot_id: &str,
     trigger_id: &str,
     delivery: Delivery,
     now: u64,
 ) -> Result<RecordOutcome> {
-    let dir = webhook_dir(bot_dir, trigger_id);
+    let _bot_lock = store.lock()?;
+    let still_exists = store.load(bot_id).is_ok_and(|bot| {
+        bot.triggers
+            .iter()
+            .any(|trigger| trigger.id == trigger_id && trigger.is_webhook())
+    });
+    if !still_exists {
+        return Ok(RecordOutcome::Removed);
+    }
+    let bot_dir = store.dir(bot_id);
+    let dir = webhook_dir(&bot_dir, trigger_id);
     ensure_private_dir(&dir)?;
-    deliveries_store(bot_dir, trigger_id).update(|known| {
+    deliveries_store(&bot_dir, trigger_id).update(|known| {
         if known.iter().any(|old| old.id == delivery.id) {
             return Ok((false, RecordOutcome::Duplicate));
         }
