@@ -2349,7 +2349,7 @@ workmux bot rule remove triage <rule-id>
   well: one with a variable, a pattern such as `*.rs`, `$(...)`, a subshell or `&`, and a
   program that runs others, such as `bash -c`, `sudo`, `xargs`, `python` or `tmux`.
 - **Order:** a rule also asks before the starts and memory notes that need no prompt. The
-  [deny list](#deny-list) still refuses.
+  [deny list](#deny-list) still refuses. A command that your Claude settings allow asks too.
 - **Projects:** a rule for some repositories also asks when workmux can't tell where the
   command acts: outside a git repository, after `cd`, or with an option such as `-C` or
   `--repo`.
