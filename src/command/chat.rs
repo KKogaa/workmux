@@ -68,7 +68,12 @@ pub struct Chat {
     pub session_id: Option<String>,
     pub outcome: ChatOutcome,
     pub not_resumed: Option<NotResumed>,
-    pub warning: Option<&'static str>,
+    pub warning: Option<String>,
+}
+
+pub(crate) fn join_notices(parts: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(". "))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -228,7 +233,7 @@ pub(super) fn report(chat: &Chat, with: &str, session: &str) {
     if let Some(reason) = chat.not_resumed {
         eprintln!("Warning: {}", reason.message());
     }
-    if let Some(warning) = chat.warning {
+    if let Some(warning) = &chat.warning {
         eprintln!("Warning: {warning}");
     }
     println!("{}", summary(chat, with, session));

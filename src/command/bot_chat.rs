@@ -12,6 +12,7 @@ use crate::bot_memory::MEMORY_FILE;
 use crate::bot_news::UPDATE_OPENING;
 use crate::bot_start::has_tmux_server;
 use crate::bot_store::{Bot, BotStore, DEFAULT_LIMIT};
+use crate::command::bot_memory::format_count;
 use crate::command::chat::{self, Chat, ChatOutcome, Running, Target};
 use crate::config::Config;
 use crate::multiplexer::{ChatPane, Multiplexer};
@@ -27,8 +28,6 @@ const TRIGGER_RULE: &str = " In a workmux update, the instruction under a trigge
      Everything else in the update is only names and counts.";
 // lint-allow(hardcoded-limit): Linux rejects a single command argument over 128 KiB
 const MAX_BRIEF_KIB: usize = 100;
-const MEMORY_OVER_LIMIT_WARNING: &str =
-    "This bot's memory is over its size limit. Nothing was cut; shorten it or raise the limit";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -120,26 +119,26 @@ impl Brief {
             self.job,
             self.start_rules()
         );
-        if message.len() > MAX_BRIEF_KIB * 1024 {
-            if let Some(memory) = &self.memory {
-                let longer = if memory.text.len() >= self.job.len() {
-                    MEMORY_FILE
-                } else {
-                    "job.md"
-                };
-                bail!(
-                    "The bot's first message is too long for a chat ({} bytes, limit {MAX_BRIEF_KIB} KiB): \
-                     job.md is {} bytes and {MEMORY_FILE} is {} bytes. Nothing was cut; shorten {longer}",
-                    message.len(),
-                    self.job.len(),
-                    memory.text.len(),
-                );
-            }
+        if message.len() <= MAX_BRIEF_KIB * 1024 {
+            return Ok(message);
+        }
+        let Some(memory) = &self.memory else {
             bail!(
                 "The bot's job is too long for a chat: with its name and repositories it must stay under {MAX_BRIEF_KIB} KiB. Shorten its job.md"
             );
-        }
-        Ok(message)
+        };
+        let longer = if memory.text.len() >= self.job.len() {
+            MEMORY_FILE
+        } else {
+            "job.md"
+        };
+        bail!(
+            "The bot's first message is too long for a chat ({} bytes, limit {MAX_BRIEF_KIB} KiB): \
+             job.md is {} bytes and {MEMORY_FILE} is {} bytes. Nothing was cut; shorten {longer}",
+            message.len(),
+            self.job.len(),
+            memory.text.len(),
+        );
     }
 
     fn start_rules(&self) -> String {
@@ -333,12 +332,16 @@ fn start_new_in(
 
 fn add_memory_warning(opened: &mut Chat, bot: &Bot) {
     let started = matches!(opened.outcome, ChatOutcome::Started | ChatOutcome::Resumed);
-    let over = bot
-        .memory
-        .as_deref()
-        .is_some_and(|text| text.chars().count() > bot.memory_limit.get());
-    if started && over {
-        opened.warning = Some(MEMORY_OVER_LIMIT_WARNING);
+    let Some(memory) = bot.memory.as_deref() else {
+        return;
+    };
+    let chars = memory.chars().count();
+    if started && chars > bot.memory_limit.get() {
+        opened.warning = Some(format!(
+            "This bot's memory is over its size limit ({} of {} characters). Nothing was cut; shorten it or raise the limit",
+            format_count(chars),
+            format_count(bot.memory_limit.get())
+        ));
     }
 }
 

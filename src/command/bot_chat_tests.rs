@@ -515,7 +515,12 @@ fn memory_size_counts_characters_warns_without_cutting_and_names_both_files_when
     fs::write(bot.dir.join(MEMORY_FILE), &over).unwrap();
     let bot = fixture.store.load(&bot.id).unwrap();
     let warned = fixture.start_new(&bot).unwrap();
-    assert_eq!(warned.warning, Some(MEMORY_OVER_LIMIT_WARNING));
+    assert_eq!(
+        warned.warning.as_deref(),
+        Some(
+            "This bot's memory is over its size limit (8,001 of 8,000 characters). Nothing was cut; shorten it or raise the limit"
+        )
+    );
     assert!(brief_file(&bot).contains(&over));
     let still_open = fixture.ensure(&bot).unwrap();
     assert_eq!(still_open.outcome, ChatOutcome::Found);
@@ -532,8 +537,10 @@ fn memory_size_counts_characters_warns_without_cutting_and_names_both_files_when
     fs::write(bot.dir.join(MEMORY_FILE), "123456").unwrap();
     let custom = fixture.store.load(&custom.id).unwrap();
     assert_eq!(
-        fixture.start_new(&custom).unwrap().warning,
-        Some(MEMORY_OVER_LIMIT_WARNING)
+        fixture.start_new(&custom).unwrap().warning.as_deref(),
+        Some(
+            "This bot's memory is over its size limit (6 of 5 characters). Nothing was cut; shorten it or raise the limit"
+        )
     );
 
     fs::write(bot.dir.join(MEMORY_FILE), "x".repeat(105 * 1024)).unwrap();
@@ -580,6 +587,20 @@ fn a_bot_without_a_memory_file_has_the_same_brief_and_chat_record() {
     let old_chat = r#"{"session_id":"s1","harness":"claude","brief":{"name":"triage","job":"Label","repos":["/app"]}}"#;
     fs::write(bot.dir.join("chat.json"), old_chat).unwrap();
     assert!(chat::saved_brief(&bot.dir).unwrap().is_some());
+}
+
+#[test]
+fn chat_notices_are_joined_without_dropping_the_memory_warning() {
+    assert_eq!(chat::join_notices([None, None]), None);
+    assert_eq!(
+        chat::join_notices([
+            Some("Previous chat not found".to_string()),
+            Some("Memory over limit (6 of 5 characters)".to_string()),
+            None,
+        ])
+        .as_deref(),
+        Some("Previous chat not found. Memory over limit (6 of 5 characters)")
+    );
 }
 
 #[test]

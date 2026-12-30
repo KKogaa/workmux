@@ -345,16 +345,6 @@ fn open_chat(
         bot_chat::ensure(mux, &config, store, &id)?
     };
     chat::report(&opened, &with, BOT_SESSION);
-    if opened.warning.is_some()
-        && let Some(memory) = &bot.memory
-    {
-        eprintln!(
-            "Memory: {} of {} characters ({}).",
-            bot_memory::format_count(memory.chars().count()),
-            bot_memory::format_count(bot.memory_limit.get()),
-            bot.dir.join(crate::bot_memory::MEMORY_FILE).display()
-        );
-    }
     bot_loop::ensure_or_warn(mux, store, &id);
     if opened.outcome == ChatOutcome::Found
         && let Some(notice) = old_details_notice(mux, &bot)
