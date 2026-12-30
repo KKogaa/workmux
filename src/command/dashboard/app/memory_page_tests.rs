@@ -198,7 +198,7 @@ fn a_failed_undo_says_why_and_shows_the_real_memory() {
             &screen,
             &[
                 "✗ Couldn't undo it: the memory is open in an editor",
-                "Nothing changed. u tries again.",
+                "This is what the memory holds now. u tries again.",
                 "Changed by hand.",
             ],
         );
@@ -267,4 +267,20 @@ fn the_opened_bot_counts_its_notes_above_the_chat() {
         let line = screen.lines().find(|line| line.contains("2 notes"));
         assert!(line.unwrap().contains("t opens"), "{screen}");
     }
+}
+
+#[test]
+fn a_damaged_log_says_why_and_a_cut_detail_says_how_to_read_it() {
+    for (width, height) in SIZES {
+        let mut view = two_notes();
+        view.log_error = Some("expected a note on line 2".to_string());
+        let mut app = on_memory(view);
+        let screen = render_text(&mut app, width, height);
+        assert_shows(&screen, &["✗ Couldn't read the log: expected a note"]);
+    }
+
+    let long = format!("- {}\n", "word ".repeat(600));
+    let mut app = on_memory(memory(Some(&long), &[]));
+    let screen = render_text(&mut app, 72, 30);
+    assert_shows(&screen, &["… e shows the whole file"]);
 }

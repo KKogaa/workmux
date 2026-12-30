@@ -89,7 +89,16 @@ pub(super) fn render(f: &mut Frame, app: &mut App, area: Rect, title: Line<'stat
 
     let note = place.and_then(|place| memory.rows.get(place));
     let failed = app.bots.memory_failed.as_ref();
-    let detail = detail_lines(note, failed, inner_width, palette);
+    let mut detail = detail_lines(note, failed, inner_width, palette);
+    if let Some(reason) = &memory.log_error {
+        let danger = Style::default().fg(palette.danger);
+        let text = format!("Couldn't read the log: {reason}");
+        let mut lines = hanging(wrap(&text, inner_width.saturating_sub(4), danger), " ✗ ");
+        if !detail.is_empty() {
+            lines.push(Line::raw(""));
+        }
+        detail.splice(0..0, lines);
+    }
     let detail_height = if detail.is_empty() {
         0
     } else {
@@ -170,7 +179,8 @@ pub(super) fn render(f: &mut Frame, app: &mut App, area: Rect, title: Line<'stat
         let mut lines = detail;
         if lines.len() > room {
             lines.truncate(room.saturating_sub(1));
-            lines.push(Line::styled(" …", Style::default().fg(palette.dimmed)));
+            let dimmed = Style::default().fg(palette.dimmed);
+            lines.push(Line::styled(" … e shows the whole file", dimmed));
         }
         f.render_widget(Paragraph::new(lines).block(block), detail_area);
     }

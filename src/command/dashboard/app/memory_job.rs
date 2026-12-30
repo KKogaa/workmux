@@ -25,7 +25,7 @@ impl MemoryJob {
     pub fn after(self) -> &'static str {
         match self {
             Self::Edit => "This is what the memory holds now. e tries again.",
-            Self::Undo => "Nothing changed. u tries again.",
+            Self::Undo => "This is what the memory holds now. u tries again.",
         }
     }
 }
