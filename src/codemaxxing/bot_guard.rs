@@ -7,6 +7,7 @@ use anyhow::Result;
 use regex::Regex;
 use serde_json::Value;
 
+use super::bot_buttons::{self, KEYS_MESSAGE, Tmux, WEB_MESSAGE};
 use super::shell_text::{self, Part};
 use super::{HOOK_ALLOW_JSON, HookAnswer, deny, deny_answer, refusal_reason_for_tool};
 use crate::agent_setup::claude;
@@ -20,11 +21,14 @@ use crate::config::{self, DenyRule};
 use crate::multiplexer::{create_backend, detect_backend};
 use crate::state::StateStore;
 use crate::util::{expand_tilde, normalize_path};
+use crate::web::WEB_STATE_FILE;
 
 const APPROVABLE_INPUT: [&str; 4] = ["command", "description", "timeout", "run_in_background"];
 const READERS: [&str; 11] = [
     "cat", "diff", "grep", "head", "jq", "less", "ls", "rg", "stat", "tail", "wc",
 ];
+
+const LISTERS: [&str; 4] = ["cd", "ls", "pushd", "stat"];
 
 static CHANGES_SETTINGS: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
@@ -113,6 +117,7 @@ pub(crate) fn guard(hook: Option<&HookInput>, cwd: &Path) -> Guard {
         rules: deny::rules_for,
         bot_rules: || BotStore::new(&crate::xdg::state_dir()?).all_rules(),
         log: |bot: &Bot, reason: String| log_allowed(&bot.dir, reason),
+        tmux: || Tmux::read(create_backend(detect_backend()).as_ref()),
     };
     checks.guard(hook, cwd)
 }
@@ -123,16 +128,17 @@ struct SomeRule {
     allows: bool,
 }
 
-struct Checks<P, C, L, R, B, W> {
+struct Checks<P, C, L, R, B, W, T> {
     protected: P,
     caller: C,
     load: L,
     rules: R,
     bot_rules: B,
     log: W,
+    tmux: T,
 }
 
-impl<P, C, L, R, B, W> Checks<P, C, L, R, B, W>
+impl<P, C, L, R, B, W, T> Checks<P, C, L, R, B, W, T>
 where
     P: Fn() -> Result<Protected>,
     C: Fn() -> Result<Caller>,
@@ -140,6 +146,7 @@ where
     R: Fn(&Path) -> Result<Vec<DenyRule>>,
     B: Fn() -> Result<Vec<Rule>>,
     W: Fn(&Bot, String) -> Result<()>,
+    T: Fn() -> Tmux,
 {
     fn guard(&self, hook: Option<&HookInput>, cwd: &Path) -> Guard {
         let Some(hook) = hook else {
@@ -159,6 +166,7 @@ where
             .is_some_and(|words| is_unprompted_note(words));
         let changes_settings =
             !plain_start && !plain_note && self.changes_settings(tool, input, command, cwd);
+        let presses = self.presses_buttons(&asked);
         let starts = plain_start
             || (!plain_note && (STARTS_WORK.is_match(command) || has_a_plain_start(command)));
         let deletes = !plain_start
@@ -170,7 +178,7 @@ where
         } else {
             self.any_rule_answers(&asked, at_prompt)
         };
-        let is_special = changes_settings || starts || deletes || plain_note;
+        let is_special = changes_settings || presses.is_some() || starts || deletes || plain_note;
         if !(is_special || some_rule.asks || some_rule.allows) {
             return Guard::Pass;
         }
@@ -178,7 +186,9 @@ where
         let caller = match (self.caller)() {
             Ok(Caller::Person) => return Guard::Pass,
             Ok(caller) => caller,
-            Err(error) if changes_settings => return Guard::Deny(format!("workmux: {error:#}")),
+            Err(error) if changes_settings || presses.is_some() => {
+                return Guard::Deny(format!("workmux: {error:#}"));
+            }
             Err(error) if some_rule.asks => {
                 tracing::warn!(%error, "could not tell which bot is asking");
                 return Guard::Ask(
@@ -192,6 +202,9 @@ where
         };
         if changes_settings {
             return Guard::Deny(deny_message(command));
+        }
+        if let Some(message) = presses {
+            return Guard::Deny(message.to_string());
         }
         if starts && self.asks_before(&caller, command) {
             return Guard::Ask("This bot asks before it starts work.".into());
@@ -240,6 +253,18 @@ where
             || edited.is_some_and(|file| protected.covers(cwd, file))
     }
 
+    fn presses_buttons(&self, asked: &Asked) -> Option<&'static str> {
+        let command = asked.command().unwrap_or_default();
+        if bot_buttons::presses_keys(command, asked.cwd, &self.tmux) {
+            return Some(KEYS_MESSAGE);
+        }
+        let reads_link = || {
+            let protected = (self.protected)();
+            protected.is_ok_and(|protected| protected.shows_web_link(asked))
+        };
+        (bot_buttons::opens_web_panel(command) || reads_link()).then_some(WEB_MESSAGE)
+    }
+
     fn any_rule_answers(&self, asked: &Asked, at_prompt: bool) -> SomeRule {
         let (ask_first, allow): (Vec<Rule>, Vec<Rule>) = match (self.bot_rules)() {
             Ok(rules) => rules
@@ -263,14 +288,7 @@ where
     }
 
     fn judge<'r>(&self, asked: &Asked, rules: &'r [Rule]) -> Verdict<'r> {
-        let limits = Limits {
-            project: &|| main_repo_root(asked.cwd).ok(),
-            is_refused: &|| {
-                let rules = || (self.rules)(asked.cwd);
-                refusal_reason_for_tool(asked.tool, asked.input, asked.cwd, rules).is_some()
-            },
-        };
-        bot_rules::judge(asked, rules, &limits)
+        judge_with(asked, rules, &self.rules)
     }
 
     fn allows_and_logs(&self, bot_id: &str, asked: &Asked) -> bool {
@@ -320,6 +338,25 @@ where
         ) && !STARTS_ORCHESTRATOR.is_match(command);
         !adds_own_worker && (self.load)(bot_id).map_or(true, |bot| bot.ask_first)
     }
+}
+
+pub(crate) fn judge<'r>(asked: &Asked, rules: &'r [Rule]) -> Verdict<'r> {
+    judge_with(asked, rules, &deny::rules_for)
+}
+
+fn judge_with<'r>(
+    asked: &Asked,
+    rules: &'r [Rule],
+    denied: &impl Fn(&Path) -> Result<Vec<DenyRule>>,
+) -> Verdict<'r> {
+    let limits = Limits {
+        project: &|| main_repo_root(asked.cwd).ok(),
+        is_refused: &|| {
+            let denied = || denied(asked.cwd);
+            refusal_reason_for_tool(asked.tool, asked.input, asked.cwd, denied).is_some()
+        },
+    };
+    bot_rules::judge(asked, rules, &limits)
 }
 
 fn asks<'r>(asked: &Asked, rules: &'r [Rule]) -> Option<Verdict<'r>> {
@@ -372,6 +409,7 @@ pub(crate) fn has_only_approvable_input(input: &Value) -> bool {
 
 struct Protected {
     bots: PathBuf,
+    web_state: PathBuf,
     home: Option<PathBuf>,
     real_bots: PathBuf,
     real_files: Vec<PathBuf>,
@@ -405,6 +443,7 @@ impl Protected {
             .map(|path| real_path(&path).unwrap_or(path))
             .collect();
         Self {
+            web_state: bots.with_file_name(WEB_STATE_FILE),
             real_bots: real_path(&bots).unwrap_or_else(|| bots.clone()),
             bots,
             home,
@@ -414,12 +453,16 @@ impl Protected {
     }
 
     fn is_named_in(&self, command: &str) -> bool {
+        self.names(command, &self.bots)
+    }
+
+    fn names(&self, command: &str, path: &Path) -> bool {
         let in_home = self
             .home
             .as_ref()
-            .and_then(|home| self.bots.strip_prefix(home).ok())
+            .and_then(|home| path.strip_prefix(home).ok())
             .map(|rest| rest.display().to_string());
-        command.contains(&*self.bots.to_string_lossy())
+        command.contains(&*path.to_string_lossy())
             || in_home.is_some_and(|rest| {
                 ["~", "$HOME", "${HOME}"]
                     .iter()
@@ -434,25 +477,70 @@ impl Protected {
             .split(is_edge)
             .filter(|text| text.contains('/'))
             .any(|text| self.is_in_bots(&self.shell_path(cwd, text)));
-        names_bots
-            || match shell_text::parts(command) {
-                Some(parts) => {
-                    self.is_changed_by(&parts, cwd)
-                        || (parts.iter().any(bot_rules::runs_shell_text)
-                            && self.is_changed_by(&shell_text::rough_parts(command), cwd))
-                }
-                None => self.is_changed_by(&shell_text::rough_parts(command), cwd),
-            }
+        names_bots || self.has_part(command, cwd, |part, folder| self.changes(part, folder))
     }
 
-    fn is_changed_by(&self, parts: &[Part], cwd: &Path) -> bool {
+    fn has_part(&self, command: &str, cwd: &Path, test: impl Fn(&Part, &Path) -> bool) -> bool {
+        let parts = shell_text::parts(command);
+        let is_rough = parts
+            .as_ref()
+            .is_none_or(|parts| parts.iter().any(bot_rules::runs_shell_text));
+        self.finds(parts.as_deref().unwrap_or_default(), cwd, &test)
+            || (is_rough && self.finds(&shell_text::rough_parts(command), cwd, &test))
+    }
+
+    fn finds(&self, parts: &[Part], cwd: &Path, test: impl Fn(&Part, &Path) -> bool) -> bool {
         let start = (cwd.to_path_buf(), false);
         let (_, found) = parts.iter().fold(start, |(folder, found), part| {
-            let found =
-                found || self.changes(part, cwd) || (folder != cwd && self.changes(part, &folder));
+            let found = found || test(part, cwd) || (folder != cwd && test(part, &folder));
             (self.folder_after(part, folder), found)
         });
         found
+    }
+
+    fn shows_web_link(&self, asked: &Asked) -> bool {
+        let Some(command) = asked.command() else {
+            return self.opens_web_state(asked);
+        };
+        self.names(command, &self.web_state)
+            || self.has_part(command, asked.cwd, |part, folder| {
+                self.reads_web_state(part, folder)
+            })
+    }
+
+    fn opens_web_state(&self, asked: &Asked) -> bool {
+        let named = |key: &str| asked.input.get(key).and_then(Value::as_str);
+        let resolve = |file: &str| real_path(&asked.cwd.join(expand_tilde(file)));
+        let web_state = real_path(&self.web_state);
+        match asked.tool {
+            "Grep" => resolve(named("path").unwrap_or_default())
+                .zip(web_state)
+                .is_some_and(|(searched, web_state)| web_state.starts_with(searched)),
+            "Read" => named("file_path").is_some_and(|file| resolve(file) == web_state),
+            tool => edited_file(tool, asked.input).is_some_and(|file| resolve(file) == web_state),
+        }
+    }
+
+    fn reads_web_state(&self, part: &Part, folder: &Path) -> bool {
+        let web_state = real_path(&self.web_state);
+        let state_dir = web_state.as_deref().and_then(Path::parent);
+        let program = part.words[bot_rules::assignments(part)..].first();
+        let only_lists =
+            program.is_some_and(|program| LISTERS.contains(&bot_rules::file_name(program)));
+        let is_open = |text: &str| text.contains(['$', '*', '?', '[', '{']);
+        part.words
+            .iter()
+            .chain(&part.reads)
+            .chain(&part.writes)
+            .any(|text| {
+                let path = self.shell_path(folder, text);
+                let real = real_path(&path);
+                let is_all_state = real.as_deref() == state_dir
+                    || (is_open(text) && path.parent().and_then(real_path).as_deref() == state_dir);
+                real == web_state
+                    || (is_open(text) && path.ends_with(WEB_STATE_FILE))
+                    || (is_all_state && !only_lists)
+            })
     }
 
     fn folder_after(&self, part: &Part, folder: PathBuf) -> PathBuf {
@@ -551,7 +639,7 @@ impl Protected {
     }
 }
 
-fn real_path(path: &Path) -> Option<PathBuf> {
+pub(super) fn real_path(path: &Path) -> Option<PathBuf> {
     let leads_nowhere = path.is_symlink() && !path.exists();
     if leads_nowhere {
         return None;

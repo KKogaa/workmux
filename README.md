@@ -2328,7 +2328,10 @@ A bot and its work can't change bots or codemaxxing. `workmux bot create`, `edit
 `resume` and `remove`, `workmux bot rule add`, `edit` and `remove`, `workmux codemaxxing on`
 and `off`, and the codemaxxing flags are refused. The hook also refuses to edit the
 bots folder, Claude's `settings.json` and `settings.local.json`, and workmux's own
-config, with an edit tool or from the shell. Removing a bot leaves its running work open, but that work can't start more.
+config, with an edit tool or from the shell. They can't answer a question for you either: the hook
+refuses to press keys, such as with `tmux send-keys`, in a bot's chat or a pane that runs
+workmux, and to open the file with the web panel's link (a search through a folder above it isn't
+refused). Removing a bot leaves its running work open, but that work can't start more.
 
 #### Commands a bot always asks about
 
@@ -2378,6 +2381,13 @@ workmux bot rule add triage --always-allow "git log" --project ~/code/app      #
 workmux bot rule edit triage <rule-id> --command "gh issue list"               # Also --project, --all and --covers
 workmux bot rule remove triage <rule-id>
 ```
+
+You can also make one from the bot's question. In the dashboard's Bots tab, the card "Needs your
+answer" has `y` allow once, `a` always allow and `n` deny. `a` runs the action and saves a rule for that
+exact command in that folder, and the card shows the rule. For another tool the rule holds for the same tool with the
+same input. With 20 allow rules it replaces the oldest and names it. When no rule can allow the
+action, an ask-first rule asked, or another bot's message started the turn, there is no `a` and the
+card says why.
 
 - **What matches:** one plain command that starts with exactly these words, in this order.
   `gh issue view 5` matches `gh issue view`; `gh -R owner/app issue view 5` doesn't. With a

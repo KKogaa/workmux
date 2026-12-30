@@ -35,6 +35,7 @@ pub enum PromptUpdate {
 pub(crate) enum TurnStart {
     Person,
     Update,
+    Bot,
     Brief,
 }
 
@@ -426,6 +427,7 @@ fn turn_after(start: TurnStart, state: &AgentState) -> Option<TurnFrom> {
     match start {
         TurnStart::Brief => None,
         TurnStart::Update => Some(TurnFrom::Update),
+        TurnStart::Bot => Some(TurnFrom::Bot),
         TurnStart::Person if is_busy => state.turn_from,
         TurnStart::Person => Some(TurnFrom::Person),
     }
@@ -919,9 +921,19 @@ mod tests {
             turn_after_each(
                 &store,
                 &mux,
-                &[TurnStart::Person, TurnStart::Update, TurnStart::Brief]
+                &[
+                    TurnStart::Person,
+                    TurnStart::Update,
+                    TurnStart::Bot,
+                    TurnStart::Brief
+                ]
             ),
-            [Some(TurnFrom::Person), Some(TurnFrom::Update), None]
+            [
+                Some(TurnFrom::Person),
+                Some(TurnFrom::Update),
+                Some(TurnFrom::Bot),
+                None
+            ]
         );
     }
 
@@ -936,9 +948,21 @@ mod tests {
                     turn_after_each(
                         &store,
                         &mux,
-                        &[TurnStart::Person, TurnStart::Update, TurnStart::Person]
+                        &[
+                            TurnStart::Person,
+                            TurnStart::Update,
+                            TurnStart::Person,
+                            TurnStart::Bot,
+                            TurnStart::Person
+                        ]
                     ),
-                    [None, Some(TurnFrom::Update), Some(TurnFrom::Update)]
+                    [
+                        None,
+                        Some(TurnFrom::Update),
+                        Some(TurnFrom::Update),
+                        Some(TurnFrom::Bot),
+                        Some(TurnFrom::Bot)
+                    ]
                 );
             });
     }
@@ -965,6 +989,18 @@ mod tests {
         mux.bot_chats.lock().unwrap().clear();
 
         assert_eq!(turn_after_each(&store, &mux, &[TurnStart::Person]), [None]);
+    }
+
+    #[test]
+    fn an_older_binary_can_still_read_a_chat_that_a_bot_wrote_to() {
+        let (store, _dir) = temp_store();
+        let mux = bot_chat(&store, AgentStatus::Done);
+        turn_after_each(&store, &mux, &[TurnStart::Bot]);
+
+        let saved = serde_json::to_value(chat_state(&store, &mux)).unwrap();
+
+        assert_eq!(saved.get("turn_from"), None);
+        assert_eq!(saved["turn_from_bot"], true);
     }
 
     #[test]

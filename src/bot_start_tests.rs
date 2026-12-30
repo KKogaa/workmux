@@ -666,7 +666,8 @@ impl Starts {
             "boot_id": "boot",
             "command": "claude",
             "updated_ts": 1,
-            "turn_from": turn,
+            "turn_from": turn.filter(|turn| *turn != "bot"),
+            "turn_from_bot": turn == Some("bot"),
         }))
         .unwrap();
         StateStore::with_path(self.store.state_dir().to_path_buf())
@@ -694,6 +695,7 @@ fn work_from_the_chat_remembers_if_a_person_asked_for_it() {
         (Some("update"), r#","last_update_asked":true"#, true),
         (Some("update"), r#","last_update_asked":false"#, false),
         (Some("update"), "", false),
+        (Some("bot"), r#","last_update_asked":true"#, false),
         (None, r#","last_update_asked":true"#, false),
     ]
     .into_iter()

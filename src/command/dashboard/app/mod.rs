@@ -21,7 +21,7 @@ mod types;
 pub(super) mod usage;
 mod worktrees;
 
-pub use bot_card::{CardOnScreen, card_on_screen};
+pub use bot_card::{CardOnScreen, card_on_screen, exact_words, replaced_words};
 pub use bot_form::{
     BotForm, BotKind, BotPopup, FormField, FormMode, REPO_ROWS, RepoList, RepoPicker, RepoRow,
 };

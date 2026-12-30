@@ -245,7 +245,7 @@ fn bots_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Tab => Some(Action::SwitchTab),
         KeyCode::Char('n') if ctrl => bots(BotsCommand::Next),
         KeyCode::Char('p') if ctrl => bots(BotsCommand::Previous),
-        KeyCode::Char('y' | 'n') => card_key(key),
+        KeyCode::Char('y' | 'a' | 'n') => card_key(key),
         KeyCode::Char('d') if ctrl => bots(BotsCommand::PageDown),
         KeyCode::Char('u') if ctrl => bots(BotsCommand::PageUp),
         KeyCode::Char('j') | KeyCode::Down => bots(BotsCommand::Next),
@@ -307,6 +307,7 @@ fn chat_normal_key(key: KeyEvent) -> Option<Action> {
 fn card_key(key: KeyEvent) -> Option<Action> {
     match (key.code, key.modifiers) {
         (KeyCode::Char('y'), KeyModifiers::NONE) => Some(Action::Bots(BotsCommand::AllowOnce)),
+        (KeyCode::Char('a'), KeyModifiers::NONE) => Some(Action::Bots(BotsCommand::AlwaysAllow)),
         (KeyCode::Char('n'), KeyModifiers::NONE) => Some(Action::Bots(BotsCommand::Deny)),
         _ => None,
     }
@@ -323,7 +324,7 @@ fn bot_chat_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('p') => Some(Action::Bots(BotsCommand::Pause)),
         KeyCode::Char('r') => Some(Action::Bots(BotsCommand::Resume)),
         KeyCode::Enter => Some(Action::Bots(BotsCommand::Open)),
-        KeyCode::Char('y' | 'n') => card_key(key),
+        KeyCode::Char('y' | 'a' | 'n') => card_key(key),
         _ => chat_normal_key(key),
     }
 }
@@ -568,7 +569,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("Home/End", "First/last row"),
             ("h/l H/L", "Fold/unfold, all"),
             ("Enter", "Open bot or go to agent"),
-            ("y/n", "Allow once or deny what a chat bot asks"),
+            ("y/a/n", "Allow once, always or deny what a chat bot asks"),
             ("o", "Open the agent's pull request"),
             ("i", "Type to chat bot"),
             ("Esc", "Back to all bots"),
@@ -637,7 +638,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
         Context::BotChatNormal => vec![
             ("?", "Show help"),
             ("q", "Quit"),
-            ("y/n", "Allow once or deny what the bot asks"),
+            ("y/a/n", "Allow once, always or deny what the bot asks"),
             ("i", "Type to the chat"),
             ("Enter", "Type to the chat, or go to the agent that asks"),
             ("N", "New chat"),

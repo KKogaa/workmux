@@ -143,6 +143,16 @@ fn expand_tilde_with_home(path: &str, home: Option<&Path>) -> PathBuf {
     PathBuf::from(path)
 }
 
+pub fn with_tilde(path: &Path) -> String {
+    let home = home::home_dir();
+    let inside = home.and_then(|home| path.strip_prefix(home).ok());
+    match inside {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 pub const PROJECT_PLACEHOLDER: &str = "{project}";
 
 pub fn expand_project_placeholder(template: &str, project_name: &str) -> String {
@@ -289,6 +299,14 @@ pub fn format_elapsed_duration(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tilde_stands_for_the_home_directory() {
+        let home = home::home_dir().unwrap();
+        assert_eq!(with_tilde(&home), "~");
+        assert_eq!(with_tilde(&home.join("code/harbor")), "~/code/harbor");
+        assert_eq!(with_tilde(Path::new("/srv")), "/srv");
+    }
 
     #[test]
     fn worktree_ownership_uses_components_and_ignores_order() {

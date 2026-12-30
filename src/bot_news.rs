@@ -22,6 +22,7 @@ use crate::util::write_atomic_durable;
 const VERSION: u32 = 1;
 const WAKE_FILE: &str = "wake.json";
 pub const UPDATE_OPENING: &str = "workmux update";
+pub const BOT_MESSAGE_OPENING: &str = "workmux message from another bot";
 // lint-allow(hardcoded-limit): how long restored windows may take to come back before their work counts as closed
 const RESTORE_GRACE_SECS: u64 = 600;
 // lint-allow(hardcoded-limit): identical wakes in a row before a bot pauses itself, so it can't spend tokens forever

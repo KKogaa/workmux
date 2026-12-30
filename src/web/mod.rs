@@ -32,6 +32,7 @@ use auth::SessionToken;
 pub use daemon::{Listen, Started, Stopped, clean_stale, running, serve, start, stop};
 pub use qr::render as render_qr;
 pub use settings::WebConfig;
+pub(crate) use state::STATE_FILE as WEB_STATE_FILE;
 pub use state::WebServerState;
 use tailscale::SystemTailscale;
 

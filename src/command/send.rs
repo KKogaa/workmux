@@ -6,6 +6,8 @@ use anyhow::{Context, Result, anyhow};
 use time::OffsetDateTime;
 
 use crate::agent_error::{AgentError, AgentErrorKind};
+use crate::bot_news::BOT_MESSAGE_OPENING;
+use crate::bot_start::{self, Caller};
 use crate::config;
 use crate::dialog;
 use crate::events::{
@@ -72,6 +74,10 @@ pub fn run(name: &str, content: Content<'_>, delivery: Delivery) -> Result<()> {
         Content::Text { text, file } => read_content(text, file)?,
         Content::Skill { name: skill, args } => skill_content(&cfg, &target, skill, args)?,
     };
+    let content = match &target {
+        AgentTarget::Local(agent) => with_sender(mux.as_ref(), &agent.pane_id, content)?,
+        AgentTarget::Remote { .. } => content,
+    };
     let start = Instant::now();
     let deadline = delivery.timeout().map(|timeout| start + timeout);
     let sent = match target {
@@ -88,6 +94,15 @@ pub fn run(name: &str, content: Content<'_>, delivery: Delivery) -> Result<()> {
     let elapsed = util::format_elapsed_duration(start.elapsed());
     eprintln!("{name}: {} ({elapsed})", status.name());
     Ok(())
+}
+
+fn with_sender(mux: &dyn Multiplexer, pane_id: &str, content: String) -> Result<String> {
+    let chats = mux.bot_chat_panes()?;
+    let is_bot_chat = chats.values().any(|chat| chat.pane_id == pane_id);
+    if !is_bot_chat || bot_start::caller(mux)? == Caller::Person {
+        return Ok(content);
+    }
+    Ok(format!("{BOT_MESSAGE_OPENING}:\n{content}"))
 }
 
 pub(crate) fn send_text_now(
@@ -533,6 +548,24 @@ mod tests {
             crate::agent_error::kind_of(&refused),
             Some(AgentErrorKind::Waiting)
         );
+    }
+
+    #[test]
+    fn a_bots_message_to_a_bot_chat_says_that_a_bot_sent_it() {
+        let mux = TestMux::default();
+        mux.set_pane_bot_chat("%1", "abc123", None).unwrap();
+        mux.set_pane_bot_chat("%2", "def456", None).unwrap();
+        let sent_from = |pane: &str, to: &str| {
+            *mux.current_pane.lock().unwrap() = Some(pane.to_string());
+            with_sender(&mux, to, "/merge it".into()).unwrap()
+        };
+
+        assert_eq!(
+            sent_from("%2", "%1"),
+            "workmux message from another bot:\n/merge it"
+        );
+        assert_eq!(sent_from("%9", "%1"), "/merge it");
+        assert_eq!(sent_from("%2", "%9"), "/merge it");
     }
 
     const EMPTY_BOX: &str = "reply\n────────\n❯\u{a0}\n────────\n  ? for shortcuts";

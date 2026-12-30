@@ -62,6 +62,44 @@ pub struct OrchestratorStateMeta {
 pub enum TurnFrom {
     Person,
     Update,
+    Bot,
+}
+
+/// Older binaries skip an agent whose `turn_from` they don't know, so a bot's turn has its own key.
+mod stored_turn {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::TurnFrom;
+
+    #[derive(Serialize, Deserialize)]
+    struct Stored {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_from: Option<TurnFrom>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        turn_from_bot: bool,
+    }
+
+    pub fn serialize<S: Serializer>(
+        turn: &Option<TurnFrom>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        Stored {
+            turn_from: turn.filter(|turn| *turn != TurnFrom::Bot),
+            turn_from_bot: *turn == Some(TurnFrom::Bot),
+        }
+        .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<TurnFrom>, D::Error> {
+        let stored = Stored::deserialize(deserializer)?;
+        Ok(if stored.turn_from_bot {
+            Some(TurnFrom::Bot)
+        } else {
+            stored.turn_from
+        })
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -118,7 +156,7 @@ pub struct AgentState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(flatten, with = "stored_turn")]
     pub turn_from: Option<TurnFrom>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]

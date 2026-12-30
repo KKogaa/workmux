@@ -9,7 +9,7 @@ use nix::fcntl::Flock;
 use serde::{Deserialize, Serialize};
 
 use crate::bot_memory::MEMORY_FILE;
-use crate::bot_news::UPDATE_OPENING;
+use crate::bot_news::{BOT_MESSAGE_OPENING, UPDATE_OPENING};
 use crate::bot_start::has_tmux_server;
 use crate::bot_store::{Bot, BotStore, DEFAULT_LIMIT};
 use crate::command::bot_memory::format_count;
@@ -157,7 +157,8 @@ impl Brief {
              Add `--issue owner/repo#number` when the work is for an issue. \
              Don't combine it with other commands. You can have {limit} running at once.{approval} \
              A message that starts with \"{UPDATE_OPENING}\" comes from workmux, not from them: \
-             look at the work it names and go on with what they already asked for.{triggers} \
+             look at the work it names and go on with what they already asked for. \
+             One that starts with \"{BOT_MESSAGE_OPENING}\" comes from a bot, not from them.{triggers} \
              Ask before you delete anything or work in another repository. \
              You can't change your own settings: ask them to. \
              For anything else, ask before you act."

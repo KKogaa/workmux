@@ -1,7 +1,10 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::bot_answer::{self, CardAnswer, Saved};
+use crate::bot_question;
 use crate::bot_start::refuse_bots;
 use crate::bot_store::BotStore;
 use crate::command::bot::{Control, control_chat_bot};
@@ -16,7 +19,7 @@ use crate::command::dashboard::foreman_panel::{
     ForemanJob, ForemanResult, ForemanTarget, Offer, offers_for,
 };
 use crate::command::foreman_store::Store;
-use crate::dialog::{self, Answer, Dialog};
+use crate::dialog::{self, Dialog};
 use crate::github::{CheckState, CheckSummary, PrSummary};
 use crate::multiplexer::{AgentPane, Multiplexer};
 
@@ -63,6 +66,7 @@ pub enum BotsCommand {
     UndoNote,
     OpenPr,
     AllowOnce,
+    AlwaysAllow,
     Deny,
 }
 
@@ -130,8 +134,10 @@ pub struct BotsState {
     pub scroll: usize,
     pub list_height: usize,
     pub dialogs: HashMap<String, Dialog>,
+    pub offers: HashMap<String, bot_answer::Offer>,
     pub card: Option<CardOnScreen>,
-    /// The dialog whose answer was not sent, and why.
+    pub saved_card: Option<(String, Saved)>,
+    pub state_dir: Option<PathBuf>,
     pub card_error: Option<(String, String)>,
     pub chat_phases: HashMap<String, ChatPhase>,
     pub chat_preview: Option<(String, String)>,
@@ -175,7 +181,10 @@ impl Default for BotsState {
             scroll: 0,
             list_height: 10,
             dialogs: HashMap::new(),
+            offers: HashMap::new(),
             card: None,
+            saved_card: None,
+            state_dir: crate::xdg::state_dir().ok(),
             card_error: None,
             chat_phases: HashMap::new(),
             chat_preview: None,
@@ -826,12 +835,28 @@ impl App {
             return;
         };
         let mux = self.mux.as_ref();
+        let store = self.bots.store();
+        let bot_of = self.bots.asking_chats();
+        let mut offers = HashMap::new();
         self.bots.dialogs = bots::waiting_agents(&self.bots.nodes, loaded, &self.bots.agents)
             .into_iter()
             .filter(|agent| dialog::supports(agent))
-            .filter_map(|agent| Some((agent.pane_id.clone(), dialog::read(mux, agent)?)))
+            .filter_map(|agent| {
+                let pane_id = &agent.pane_id;
+                let dialog = dialog::read(mux, agent)?;
+                if let (Some(store), Some(bot_id)) = (&store, bot_of.get(pane_id)) {
+                    if bot_question::is_answered(store, bot_id, &dialog, bots::now_secs()) {
+                        return None;
+                    }
+                    let offer = bot_answer::offer(mux, store, bot_id, agent, &dialog);
+                    offers.extend(offer.map(|offer| (pane_id.clone(), offer)));
+                }
+                Some((pane_id.clone(), dialog))
+            })
             .collect();
+        self.bots.offers = offers;
         bots::attach_dialogs(&mut self.bots.nodes, &self.bots.dialogs);
+        self.bots.forget_older_saved_card();
         self.notice_answered_card();
     }
 
@@ -939,8 +964,9 @@ impl App {
             BotsCommand::ToggleWork => self.enter_bot_work(),
             BotsCommand::TogglePage => self.toggle_bot_page(),
             BotsCommand::OpenPr => self.open_pr_for_selected(),
-            BotsCommand::AllowOnce => self.answer_card(Answer::AllowOnce),
-            BotsCommand::Deny => self.answer_card(Answer::Deny),
+            BotsCommand::AllowOnce => self.answer_card(CardAnswer::AllowOnce),
+            BotsCommand::AlwaysAllow => self.always_allow_card(),
+            BotsCommand::Deny => self.answer_card(CardAnswer::Deny),
         }
     }
 

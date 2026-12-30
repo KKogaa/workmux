@@ -23,6 +23,7 @@ pub(crate) const RECORD_FILE: &str = "bot.json";
 const JOB_FILE: &str = "job.md";
 const LOCK_FILE: &str = ".lock";
 const START_LOCK_FILE: &str = "bot-start.lock";
+const ANSWER_LOCK_FILE: &str = "answer.lock";
 const ID_BYTES: usize = 6;
 // lint-allow(hardcoded-limit): the default when a bot has no limit of its own; `workmux bot edit --limit` changes it
 pub const DEFAULT_LIMIT: NonZeroUsize = NonZeroUsize::new(2).unwrap();
@@ -165,7 +166,7 @@ impl BotStore {
         self.root.with_file_name(START_LOCK_FILE)
     }
 
-    fn ids(&self) -> Result<Vec<String>> {
+    pub(crate) fn ids(&self) -> Result<Vec<String>> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -263,16 +264,11 @@ impl BotStore {
     pub(crate) fn lock(&self) -> Result<Flock<File>> {
         fs::create_dir_all(&self.root)
             .with_context(|| format!("Failed to create {}", self.root.display()))?;
-        let path = self.root.join(LOCK_FILE);
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .with_context(|| format!("Failed to open {}", path.display()))?;
-        Flock::lock(file, FlockArg::LockExclusive)
-            .map_err(|(_, errno)| errno)
-            .with_context(|| format!("Failed to lock {}", path.display()))
+        lock_file(&self.root.join(LOCK_FILE))
+    }
+
+    pub(crate) fn lock_answers(&self, id: &str) -> Result<Flock<File>> {
+        lock_file(&self.dir(id).join(ANSWER_LOCK_FILE))
     }
 
     pub(crate) fn check_name(&self, name: &str, own_id: Option<&str>) -> Result<String> {
@@ -538,6 +534,18 @@ fn repo_root(path: &Path) -> Result<PathBuf> {
     }
     // A submodule's main worktree is listed as its git directory.
     git::get_repo_root_in(Some(path))
+}
+
+fn lock_file(path: &Path) -> Result<Flock<File>> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("Failed to open {}", path.display()))?;
+    Flock::lock(file, FlockArg::LockExclusive)
+        .map_err(|(_, errno)| errno)
+        .with_context(|| format!("Failed to lock {}", path.display()))
 }
 
 pub(crate) fn new_id() -> Result<String> {

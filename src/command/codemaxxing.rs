@@ -3,14 +3,18 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
-use crate::bot_start::refuse_bots;
+use crate::bot_question::{self, AskedQuestion};
+use crate::bot_start::{self, Caller, refuse_bots};
+use crate::bot_store::BotStore;
 use crate::codemaxxing::{self, ApplyReport, Scope, bot_guard, deny};
 use crate::codemaxxing_audit::{self, Guards, Report, Status, System};
 use crate::codemaxxing_env;
 use crate::command::orchestrator;
 use crate::command::set_window_status::{HookInput, read_hook_input, run_for_status_target};
 use crate::config::{self, Config};
+use crate::costs::ledger::now_unix_secs;
 use crate::multiplexer::{Multiplexer, create_backend, detect_backend};
+use crate::state::{StateStore, turn_in_pane};
 
 const EXIT_REFUSED: i32 = 2;
 
@@ -206,8 +210,45 @@ fn run_hook() -> Result<()> {
         if let Some(message) = answer.denial {
             record_denial(&cwd, &message, hook.as_ref());
         }
+    } else if permission_request
+        && let Some(hook) = &hook
+        && let Err(error) = remember_question(hook, &cwd)
+    {
+        tracing::warn!(%error, "failed to remember the question of a bot's chat");
     }
     Ok(())
+}
+
+fn remember_question(hook: &HookInput, cwd: &Path) -> Result<()> {
+    let mux = create_backend(detect_backend());
+    let store = BotStore::new(&crate::xdg::state_dir()?);
+    remember_question_in(&store, mux.as_ref(), hook, cwd, now_unix_secs())
+}
+
+fn remember_question_in(
+    store: &BotStore,
+    mux: &dyn Multiplexer,
+    hook: &HookInput,
+    cwd: &Path,
+    now: u64,
+) -> Result<()> {
+    let Some((tool, input)) = hook.tool_call() else {
+        return Ok(());
+    };
+    let Caller::Chat { bot_id, pane_id } = bot_start::caller(mux)? else {
+        return Ok(());
+    };
+    let state = StateStore::open_read_only_at(store.state_dir().to_path_buf());
+    let question = AskedQuestion {
+        session_id: hook.session_id().map(str::to_string),
+        asked_at: now,
+        tool: tool.to_string(),
+        input: input.clone(),
+        cwd: cwd.to_path_buf(),
+        turn: turn_in_pane(&state, mux, &pane_id).unwrap_or_default(),
+        pane_id,
+    };
+    bot_question::remember(store, &bot_id, question)
 }
 
 fn record_denial(cwd: &Path, message: &str, hook: Option<&HookInput>) {
@@ -384,6 +425,41 @@ mod tests {
                 assert!(error.starts_with("Only a person can turn codemaxxing on or off"));
             });
         check_caller(&mux, &CodemaxxingAction::Status).unwrap();
+    }
+
+    fn asked(tool: &str) -> HookInput {
+        serde_json::from_value(serde_json::json!({
+            "session_id": "s1",
+            "hook_event_name": "PermissionRequest",
+            "tool_name": tool,
+            "tool_input": {"command": "npm publish"},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_question_is_remembered_only_in_a_bots_own_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let store = BotStore::new(root.path());
+        let mux = TestMux::default();
+        std::fs::create_dir_all(store.dir("abc123")).unwrap();
+        let questions = store.dir("abc123").join("questions.json");
+        let ask = || {
+            remember_question_in(&store, &mux, &asked("Bash"), Path::new("/code/app"), 7).unwrap();
+            std::fs::read_to_string(&questions).ok()
+        };
+        *mux.current_pane.lock().unwrap() = Some("%1".to_string());
+        assert_eq!(ask(), None);
+
+        mux.set_pane_bot_chat("%1", "abc123", None).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&ask().unwrap()).unwrap();
+        let question = &saved["open"][0];
+        assert_eq!(question["pane_id"], "%1");
+        assert_eq!(question["session_id"], "s1");
+        assert_eq!(question["asked_at"], 7);
+        assert_eq!(question["tool"], "Bash");
+        assert_eq!(question["input"]["command"], "npm publish");
+        assert_eq!(question["cwd"], "/code/app");
     }
 
     #[test]

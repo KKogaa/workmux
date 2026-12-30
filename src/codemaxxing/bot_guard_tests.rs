@@ -107,6 +107,10 @@ impl Asked {
                 self.log.borrow_mut().push(format!("{}: {reason}", bot.id));
                 Ok(())
             },
+            tmux: || Tmux {
+                server: PathBuf::from("/tmp/tmux-1000/default"),
+                free_panes: Default::default(),
+            },
         };
         checks.guard(Some(&hook), &self.path("work"))
     }
@@ -360,6 +364,71 @@ fn a_bot_and_its_work_may_not_change_bots_or_codemaxxing() {
             let absolute = format!("sed -i s/2/9/ {}/x", asked.path("state/bots").display());
             assert!(is_denied(&asked.before(&absolute)));
         });
+}
+
+#[test]
+fn a_bot_and_its_work_may_not_press_the_persons_buttons() {
+    [chat as fn() -> _, || work(false), || work(true), unknown]
+        .into_iter()
+        .for_each(|caller| {
+            let asked = Asked::by(caller);
+            let message = |command: &str| match asked.before(command) {
+                Guard::Deny(message) => message,
+                other => panic!("{command}: {other:?}"),
+            };
+            let told = |command: &str, words: &str| {
+                asked.at_prompt(command) == asked.before(command)
+                    && (caller().is_err() || message(command).contains(words))
+            };
+            assert!(told("tmux send-keys -t %1 a", "workmux send"));
+            assert!(told("workmux web --detach", "workmux web status"));
+            assert_eq!(asked.before("tmux -L my-test send-keys a"), Guard::Pass);
+            assert_eq!(asked.before("workmux web stop"), Guard::Pass);
+        });
+    let person = Asked::by(person);
+    assert_eq!(person.before("tmux send-keys -t %1 a"), Guard::Pass);
+    assert_eq!(person.before("workmux web"), Guard::Pass);
+}
+
+#[test]
+fn a_bot_may_not_read_the_link_of_the_web_panel() {
+    let asked = Asked::by(chat);
+    fs::write(asked.path("state/web.json"), "{}").unwrap();
+    let full = format!("cat {}", asked.path("state/web.json").display());
+    [
+        full.as_str(),
+        "cat ../state/web.json",
+        "jq -r .token ~/state/web.json",
+        "jq -r .token < ../state/web.json",
+        "cd ../state && cat web.json",
+        "cat \"$XDG_STATE_HOME/web.json\"",
+        "cat ../state/*.json",
+        "grep -r token ../state",
+        "python3 -c \"open('$HOME/state/web.json')\"",
+        "echo '{}' > ../state/web.json",
+        "bash -c 'cat ../state/web.json'",
+    ]
+    .iter()
+    .for_each(|command| assert!(is_denied(&asked.before(command)), "{command}"));
+    let tool = |tool: &str, input: Value| is_denied(&asked.guard("PreToolUse", tool, input));
+    assert!(tool("Read", json!({"file_path": "../state/web.json"})));
+    assert!(tool("Write", json!({"file_path": "../state/web.json"})));
+    assert!(tool(
+        "Grep",
+        json!({"pattern": "token", "path": "../state"})
+    ));
+
+    fs::write(asked.path("work/web.json"), "{}").unwrap();
+    [
+        "cat web.json",
+        "ls ../state",
+        "cat ../state/log.txt",
+        "rg web.json",
+    ]
+    .iter()
+    .for_each(|command| assert_eq!(asked.before(command), Guard::Pass, "{command}"));
+    assert!(!tool("Read", json!({"file_path": "web.json"})));
+    assert!(!tool("Grep", json!({"pattern": "token"})));
 }
 
 #[test]

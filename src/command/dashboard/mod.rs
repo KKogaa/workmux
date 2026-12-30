@@ -300,6 +300,9 @@ fn handle_terminal_event(
     last_preview_refresh: &mut std::time::Instant,
 ) {
     app.key_read_at = read_at;
+    if matches!(&event, Event::Key(key) if key.kind == KeyEventKind::Press) {
+        app.bots.saved_card = None;
+    }
     route_terminal_event(app, event, last_preview_refresh);
     app.forget_covered_card();
 }

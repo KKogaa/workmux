@@ -13,6 +13,7 @@ use super::super::keymap::{Context, help_rows};
 use super::graph::{SPAWN_ORDER, legend};
 use super::popup::{centered_rect, popup_block, render_popup};
 use super::theme::ThemePalette;
+use crate::util::with_tilde;
 
 fn get_help_context(app: &App) -> Context {
     app.keymap_context()
@@ -1337,18 +1338,13 @@ pub fn render_orchestrator_list(f: &mut Frame, app: &App) {
         return;
     };
     let palette = &app.palette;
-    let home = home::home_dir();
 
     let mut lines: Vec<Line<'static>> = list
         .entries
         .iter()
         .enumerate()
         .map(|(i, entry)| {
-            let dir = home
-                .as_deref()
-                .and_then(|home| entry.dir.strip_prefix(home).ok())
-                .map(|rest| format!("~/{}", rest.display()))
-                .unwrap_or_else(|| entry.dir.display().to_string());
+            let dir = with_tilde(&entry.dir);
             let detail = match &entry.selection {
                 Some(selection) => format!("  {selection}  {dir}"),
                 None => format!("  {dir}"),

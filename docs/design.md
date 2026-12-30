@@ -163,8 +163,8 @@ What matters most: you know what you allow before you allow it.
 
 ### Always allow (#324, #325)
 
-Designed and not built yet: until then the card has only "Allow once" and "Deny". It works like Grok Bot's
-button, in the terminal and on the web, but saves a narrower rule.
+In the terminal. The web is designed and not built yet (#325): until then its card has only "Allow once"
+and "Deny". It works like Grok Bot's button, but saves a narrower rule.
 
 | Moment | In the terminal | On the web |
 |---|---|---|
@@ -184,6 +184,10 @@ button, in the terminal and on the web, but saves a narrower rule.
 - A bot has up to 20 ask-first and 20 allow rules, each up to 1,000 characters. Ask first wins.
 - Only a person's press saves a rule. The bot, its agents and other bots can't press it or change a rule.
 - The card sends the chat a one-time yes. The rule is saved with the bot, never in the agent's own settings.
+- For a tool that isn't a command, the rule holds for the same tool with the same input, and the lines say
+  `exactly this` in place of `this exact command`.
+- workmux knows the tool, the command and the folder from the agent's hook, not from the screen. Without that
+  record, or when the screen shows something else, there is no `a` and no line about a rule.
 - The question still stays until it is answered, however long that takes.
 - The terminal lists all rules under Rules, one of the parts of the page that `t` opens on a chat bot. Each
   rule says `exactly` or `starts with`, where it holds, and how and when it was added. On the web only the ask-first

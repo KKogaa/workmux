@@ -581,6 +581,7 @@ fn dialog(question: &str) -> Dialog {
     Dialog {
         question: question.to_string(),
         detail: vec!["git worktree remove changelog".to_string()],
+        command: None,
         yes_key: "1".to_string(),
         options: Vec::new(),
     }

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use crossterm::event::KeyModifiers;
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +16,7 @@ use super::reflow::join_wrapped;
 use crate::agent_display::{extract_project_name, extract_worktree_name, sanitize_pane_title};
 use crate::agent_error::{AgentError, AgentErrorKind};
 use crate::agent_staleness::is_stale;
+use crate::bot_answer::{self, NotAnswered};
 use crate::bot_store::BotStore;
 use crate::codemaxxing::bot_guard;
 use crate::command::agent_scope::retain_workmux_agents;
@@ -555,18 +556,30 @@ impl AgentSource for LiveAgents {
         let dialog = checked
             .then(|| dialog::read(mux.as_ref(), &agent))
             .flatten();
-        if checked && !may_press(key, dialog.as_ref(), seen) {
-            return Err(AgentError::error(
+        let changed = || {
+            AgentError::error(
                 AgentErrorKind::Waiting,
                 format!("the dialog in pane {pane_id} changed; check it and answer again"),
-            ));
+            )
+        };
+        if checked && !may_press(key, dialog.as_ref(), seen) {
+            return Err(changed());
         }
         let keys = key_sequence(key, dialog.as_ref(), is_blocked(&agent));
         if mux.requires_focus_for_input() {
             mux.switch_to_pane(&agent.pane_id, Some(&agent.window_name))?;
         }
-        keys.iter()
-            .try_for_each(|name| mux.send_key(&agent.pane_id, name))?;
+        let press = || {
+            keys.iter()
+                .try_for_each(|name| mux.send_key(&agent.pane_id, name))
+        };
+        let store = self.bots_store();
+        let sent =
+            bot_answer::press_once_in_chat(mux.as_ref(), &store, pane_id, dialog.as_ref(), press);
+        sent.map_err(|error| match error {
+            NotAnswered::Changed => changed(),
+            other => anyhow!("{other}"),
+        })?;
         Ok(KeyOutcome::Sent(keys))
     }
 

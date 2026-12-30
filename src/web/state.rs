@@ -10,6 +10,8 @@ use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 
+pub const STATE_FILE: &str = "web.json";
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct WebServerState {
     pub pid: u32,
@@ -73,7 +75,7 @@ impl StateDir {
     }
 
     fn state_path(&self) -> PathBuf {
-        self.0.join("web.json")
+        self.0.join(STATE_FILE)
     }
 
     pub fn control_lock(&self) -> Result<Flock<File>> {

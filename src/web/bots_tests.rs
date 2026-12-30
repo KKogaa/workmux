@@ -612,6 +612,7 @@ fn asked(pane_id: &str, question: &str, detail: &[&str]) -> (String, DialogInfo)
     let dialog = Dialog {
         question: question.to_string(),
         detail: detail.iter().map(|line| line.to_string()).collect(),
+        command: None,
         yes_key: "1".to_string(),
         options: vec![Choice {
             key: "1".to_string(),

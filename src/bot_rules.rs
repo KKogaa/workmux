@@ -225,6 +225,10 @@ impl ToolUse {
 }
 
 impl Covers {
+    pub fn is_command(&self) -> bool {
+        !matches!(self, Self::Exactly(saved) if saved.command().is_none())
+    }
+
     pub fn starts_with(text: &str) -> Result<Self> {
         let text = text.trim();
         ensure!(
@@ -360,7 +364,7 @@ impl Place {
 }
 
 impl Rule {
-    fn check(&self, repos: &[PathBuf]) -> Result<()> {
+    pub fn check(&self, repos: &[PathBuf]) -> Result<()> {
         let length = self.covers.to_string().chars().count();
         ensure!(
             length <= MAX_RULE_CHARS,
@@ -548,7 +552,7 @@ fn names_another_folder(part: &Part) -> bool {
         })
 }
 
-fn assignments(part: &Part) -> usize {
+pub(crate) fn assignments(part: &Part) -> usize {
     part.words
         .iter()
         .take_while(|word| is_assignment(word))
@@ -566,7 +570,7 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
-fn file_name(program: &str) -> &str {
+pub(crate) fn file_name(program: &str) -> &str {
     Path::new(program)
         .file_name()
         .and_then(|name| name.to_str())
@@ -575,9 +579,8 @@ fn file_name(program: &str) -> &str {
 
 pub fn add(rules: &mut Vec<Rule>, rule: Rule, repos: &[PathBuf]) -> Result<()> {
     rule.check(repos)?;
-    let same = rules.iter().filter(|saved| saved.answer == rule.answer);
     ensure!(
-        same.count() < MAX_RULES_PER_ANSWER,
+        count(rules, rule.answer) < MAX_RULES_PER_ANSWER,
         "The bot has {MAX_RULES_PER_ANSWER} {} rules, the most a bot can have. Remove or edit one first.",
         match rule.answer {
             RuleAnswer::AskFirst => "ask-first",
@@ -586,6 +589,28 @@ pub fn add(rules: &mut Vec<Rule>, rule: Rule, repos: &[PathBuf]) -> Result<()> {
     );
     rules.push(rule);
     Ok(())
+}
+
+pub fn count(rules: &[Rule], answer: RuleAnswer) -> usize {
+    rules.iter().filter(|rule| rule.answer == answer).count()
+}
+
+pub fn add_in_place_of_oldest(
+    rules: &mut Vec<Rule>,
+    rule: Rule,
+    repos: &[PathBuf],
+) -> Result<Option<Rule>> {
+    rule.check(repos)?;
+    let is_full = count(rules, rule.answer) >= MAX_RULES_PER_ANSWER;
+    let oldest = rules
+        .iter()
+        .enumerate()
+        .filter(|(_, saved)| is_full && saved.answer == rule.answer)
+        .min_by_key(|(_, saved)| saved.added_at)
+        .map(|(at, _)| at);
+    let replaced = oldest.map(|at| rules.remove(at));
+    rules.push(rule);
+    Ok(replaced)
 }
 
 #[derive(Debug, Default)]
