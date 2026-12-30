@@ -302,7 +302,10 @@ impl LiveAgents {
         }
         Ok(ChatStarted {
             pane_id: started.pane_id,
-            notice: started.not_resumed.map(|reason| reason.message()),
+            notice: started
+                .not_resumed
+                .map(|reason| reason.message())
+                .or(started.warning),
         })
     }
 

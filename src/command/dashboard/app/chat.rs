@@ -230,6 +230,7 @@ pub(super) fn start_and_wait(
         notice: started
             .not_resumed
             .map(|why| why.message())
+            .or(started.warning)
             .or(updates_notice),
         take_input: !found,
     })

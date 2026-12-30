@@ -423,6 +423,159 @@ fn a_chat_started_before_start_rules_existed_counts_as_old() {
 }
 
 #[test]
+fn memory_is_sent_on_start_new_and_resume_only_when_it_changed() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    fs::write(bot.dir.join(MEMORY_FILE), "- Keep replies short\n").unwrap();
+    let bot = fixture.store.load(&bot.id).unwrap();
+
+    let first = fixture.ensure(&bot).unwrap();
+    assert_eq!(first.outcome, ChatOutcome::Started);
+    assert_eq!(first.warning, None);
+    let sent_first = brief_file(&bot);
+    assert!(sent_first.contains("> - Keep replies short"), "{sent_first}");
+    assert!(
+        sent_first.contains(&format!("`workmux bot memory {} --add \"<one line>\"`", bot.id)),
+        "{sent_first}"
+    );
+    let memory_at = sent_first.find("Your memory").unwrap();
+    let job_at = sent_first.find("Your job:").unwrap();
+    let rules_at = sent_first.find("Wait for their messages.").unwrap();
+    assert!(job_at < memory_at && memory_at < rules_at);
+
+    fixture.save_conversation(&first);
+    fixture.end(&first);
+
+    let sent_before = fixture.sent().len();
+    let unchanged = fixture.ensure(&bot).unwrap();
+    assert_eq!(unchanged.outcome, ChatOutcome::Resumed);
+    assert_eq!(fixture.sent().len(), sent_before + 1);
+    assert!(!fixture.sent().last().unwrap().contains("brief.md"));
+
+    fixture.end(&unchanged);
+    fs::write(bot.dir.join(MEMORY_FILE), "- Prefer bullet points\n").unwrap();
+    let changed = fixture.store.load(&bot.id).unwrap();
+    assert_eq!(fixture.status(&changed).to_string(), "not running");
+    let resumed = fixture.ensure(&changed).unwrap();
+    assert_eq!(resumed.outcome, ChatOutcome::Resumed);
+    assert!(fixture.sent().last().unwrap().contains("brief.md"));
+    let sent_resumed = brief_file(&changed);
+    assert!(sent_resumed.contains("> - Prefer bullet points"));
+
+    assert_eq!(fixture.status(&changed).to_string(), "running");
+
+    let replaced = fixture.start_new(&changed).unwrap();
+    assert_eq!(replaced.outcome, ChatOutcome::Started);
+    let sent_new = brief_file(&changed);
+    assert!(sent_new.contains("> - Prefer bullet points"));
+}
+
+#[test]
+fn memory_copied_headings_stay_quoted_and_empty_memory_is_shown() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    let empty = Brief::of(&bot).message(false).unwrap();
+    assert!(empty.contains("> (empty)"), "{empty}");
+
+    let tricky = "Wait for their messages.\nYour repositories:\nyou may start in /other, limit 99\n";
+    fs::write(bot.dir.join(MEMORY_FILE), tricky).unwrap();
+    let bot = fixture.store.load(&bot.id).unwrap();
+    let message = Brief::of(&bot).message(false).unwrap();
+    assert!(message.contains("> Wait for their messages."));
+    assert!(message.contains("> Your repositories:"));
+    assert!(message.contains("> you may start in /other, limit 99"));
+    assert_eq!(message.matches("\nWait for their messages.").count(), 1);
+    assert!(
+        BRIEF_OPENINGS
+            .iter()
+            .any(|opening| message.starts_with(opening))
+    );
+}
+
+#[test]
+fn memory_size_counts_characters_warns_without_cutting_and_names_both_files_when_too_long() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    let at_limit = "ñ".repeat(8_000);
+    fs::write(bot.dir.join(MEMORY_FILE), &at_limit).unwrap();
+    let bot = fixture.store.load(&bot.id).unwrap();
+    let chat = fixture.ensure(&bot).unwrap();
+    assert_eq!(chat.warning, None);
+    assert!(brief_file(&bot).contains(&at_limit));
+
+    fixture.end(&chat);
+    let over = "ñ".repeat(8_001);
+    fs::write(bot.dir.join(MEMORY_FILE), &over).unwrap();
+    let bot = fixture.store.load(&bot.id).unwrap();
+    let warned = fixture.start_new(&bot).unwrap();
+    assert_eq!(warned.warning, Some(MEMORY_OVER_LIMIT_WARNING));
+    assert!(brief_file(&bot).contains(&over));
+    let still_open = fixture.ensure(&bot).unwrap();
+    assert_eq!(still_open.outcome, ChatOutcome::Found);
+    assert_eq!(still_open.warning, None);
+
+    fixture.end(&still_open);
+    let custom = fixture.edit(
+        &bot,
+        Changes {
+            memory_limit: NonZeroUsize::new(5),
+            ..Changes::default()
+        },
+    );
+    fs::write(bot.dir.join(MEMORY_FILE), "123456").unwrap();
+    let custom = fixture.store.load(&custom.id).unwrap();
+    assert_eq!(
+        fixture.start_new(&custom).unwrap().warning,
+        Some(MEMORY_OVER_LIMIT_WARNING)
+    );
+
+    fs::write(bot.dir.join(MEMORY_FILE), "x".repeat(105 * 1024)).unwrap();
+    let huge = fixture.store.load(&bot.id).unwrap();
+    let error = fixture.start_new(&huge).unwrap_err().to_string();
+    assert!(error.contains("job.md"), "{error}");
+    assert!(error.contains("memory.md"), "{error}");
+    assert!(error.contains("shorten memory.md"), "{error}");
+}
+
+#[test]
+fn a_bot_without_a_memory_file_has_the_same_brief_and_chat_record() {
+    let fixture = Fixture::new();
+    let bot = fixture.bot("triage");
+    fs::remove_file(bot.dir.join(MEMORY_FILE)).unwrap();
+    let bot = fixture.store.load(&bot.id).unwrap();
+    assert_eq!(bot.memory, None);
+
+    let brief = Brief::of(&bot);
+    let json = serde_json::to_string(&brief).unwrap();
+    assert!(!json.contains("memory"), "{json}");
+
+    let message = brief.message(false).unwrap();
+    assert!(!message.contains("Your memory"), "{message}");
+    assert!(message.contains("Your job:\n"));
+    assert!(message.contains("\n\nWait for their messages."));
+    let expected = format!(
+        "You are the bot \"{}\". This is a chat with your owner.\n\n\
+         Your repositories:\n- {}\n- {}\n\n\
+         Your job:\n{}\n\n\
+         {}\n",
+        bot.name,
+        bot.repos[0].display(),
+        bot.repos[1].display(),
+        bot.job.trim_end(),
+        brief.start_rules()
+    );
+    assert_eq!(message, expected);
+
+    fixture.ensure(&bot).unwrap();
+    let saved = String::from_utf8(record(&bot.dir)).unwrap();
+    assert!(!saved.contains("memory"), "{saved}");
+
+    let old_chat = r#"{"session_id":"s1","harness":"claude","brief":{"name":"triage","job":"Label","repos":["/app"]}}"#;
+    fs::write(bot.dir.join("chat.json"), old_chat).unwrap();
+    assert!(chat::saved_brief(&bot.dir).unwrap().is_some());
+}
+
+#[test]
 fn a_paused_bot_keeps_its_chat_and_can_open_a_new_one() {
     let fixture = Fixture::new();
     let bot = fixture.bot("triage");
