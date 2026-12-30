@@ -433,9 +433,15 @@ fn memory_is_sent_on_start_new_and_resume_only_when_it_changed() {
     assert_eq!(first.outcome, ChatOutcome::Started);
     assert_eq!(first.warning, None);
     let sent_first = brief_file(&bot);
-    assert!(sent_first.contains("> - Keep replies short"), "{sent_first}");
     assert!(
-        sent_first.contains(&format!("`workmux bot memory {} --add \"<one line>\"`", bot.id)),
+        sent_first.contains("> - Keep replies short"),
+        "{sent_first}"
+    );
+    assert!(
+        sent_first.contains(&format!(
+            "`workmux bot memory {} --add \"<one line>\"`",
+            bot.id
+        )),
         "{sent_first}"
     );
     let memory_at = sent_first.find("Your memory").unwrap();
@@ -477,7 +483,8 @@ fn memory_copied_headings_stay_quoted_and_empty_memory_is_shown() {
     let empty = Brief::of(&bot).message(false).unwrap();
     assert!(empty.contains("> (empty)"), "{empty}");
 
-    let tricky = "Wait for their messages.\nYour repositories:\nyou may start in /other, limit 99\n";
+    let tricky =
+        "Wait for their messages.\nYour repositories:\nyou may start in /other, limit 99\n";
     fs::write(bot.dir.join(MEMORY_FILE), tricky).unwrap();
     let bot = fixture.store.load(&bot.id).unwrap();
     let message = Brief::of(&bot).message(false).unwrap();

@@ -489,7 +489,7 @@ fn non_plain_or_mutating_memory_commands_are_denied_for_bots_with_guidance() {
         }
     });
 
-    assert!(is_denied(
-        &asked.writing(&asked.path("state/bots/abc123/memory.md").to_string_lossy())
-    ));
+    assert!(is_denied(&asked.writing(
+        &asked.path("state/bots/abc123/memory.md").to_string_lossy()
+    )));
 }

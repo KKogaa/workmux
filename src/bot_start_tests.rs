@@ -779,17 +779,14 @@ fn memory_text_never_widens_repositories_or_limit() {
     )
     .unwrap();
 
-    let wrong_repo = refusal(starts.begin_in(
-        &starts.chat(),
-        &other,
-        Kind::Worker,
-        1,
-        || true,
-    ));
+    let wrong_repo = refusal(starts.begin_in(&starts.chat(), &other, Kind::Worker, 1, || true));
     assert!(wrong_repo.contains("may not work in"), "{wrong_repo}");
 
     starts.running("%a", Link::Direct);
     starts.running("%b", Link::Direct);
     let over_limit = refusal(starts.begin(&starts.chat(), Kind::Worker, 1));
-    assert!(over_limit.contains("may have 2 running at once"), "{over_limit}");
+    assert!(
+        over_limit.contains("may have 2 running at once"),
+        "{over_limit}"
+    );
 }

@@ -133,7 +133,11 @@ impl BotStore {
         read_notes(&self.dir(id).join(LOG_FILE))
     }
 
-    pub fn edit_memory(&self, id: &str, open: impl FnOnce(&Path) -> Result<()>) -> Result<Vec<Note>> {
+    pub fn edit_memory(
+        &self,
+        id: &str,
+        open: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<Vec<Note>> {
         let dir = self.dir(id);
         let memory_path = dir.join(MEMORY_FILE);
         let log_path = dir.join(LOG_FILE);
@@ -197,9 +201,7 @@ fn lock_editor_nonblock(dir: &Path) -> Result<Flock<File>> {
         Err((_, Errno::EAGAIN)) => {
             bail!("The memory is open in an editor. Close it first")
         }
-        Err((_, errno)) => {
-            Err(errno).with_context(|| format!("Failed to lock {}", path.display()))
-        }
+        Err((_, errno)) => Err(errno).with_context(|| format!("Failed to lock {}", path.display())),
     }
 }
 
@@ -264,7 +266,9 @@ fn read_notes(path: &Path) -> Result<Vec<Note>> {
         let entry: Entry = serde_json::from_value(value)
             .with_context(|| format!("Failed to parse {}:{}", path.display(), line_no))?;
         match entry {
-            Entry::Added { id, at, by, line, .. } => notes.push(Note {
+            Entry::Added {
+                id, at, by, line, ..
+            } => notes.push(Note {
                 id,
                 at,
                 by,

@@ -281,7 +281,10 @@ fn remove_last_line_preserves_surrounding_bytes() {
         remove_last_line("a\n- x\nb\n- x\nc\n", "- x").as_deref(),
         Some("a\n- x\nb\nc\n")
     );
-    assert_eq!(remove_last_line("- a\n- b", "- b").as_deref(), Some("- a\n"));
+    assert_eq!(
+        remove_last_line("- a\n- b", "- b").as_deref(),
+        Some("- a\n")
+    );
     assert_eq!(remove_last_line("- a", "- a").as_deref(), Some(""));
     assert_eq!(remove_last_line("- a\n", "- b"), None);
 }

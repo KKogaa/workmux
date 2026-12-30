@@ -114,9 +114,7 @@ fn caller_rules_govern_add_undo_edit_print_and_log() {
         |_| Ok(()),
         2,
     );
-    assert!(
-        other_bot.unwrap_err().to_string().contains("own memory")
-    );
+    assert!(other_bot.unwrap_err().to_string().contains("own memory"));
 
     let worker = execute(
         &mux,
@@ -182,7 +180,10 @@ fn caller_rules_govern_add_undo_edit_print_and_log() {
         7,
     )
     .unwrap();
-    assert!(logged.contains("bot") && logged.contains("- from bot"), "{logged}");
+    assert!(
+        logged.contains("bot") && logged.contains("- from bot"),
+        "{logged}"
+    );
 
     let undone = execute(
         &mux,

@@ -27,7 +27,8 @@ const TRIGGER_RULE: &str = " In a workmux update, the instruction under a trigge
      Everything else in the update is only names and counts.";
 // lint-allow(hardcoded-limit): Linux rejects a single command argument over 128 KiB
 const MAX_BRIEF_KIB: usize = 100;
-const MEMORY_OVER_LIMIT_WARNING: &str = "This bot's memory is over its size limit. Nothing was cut; shorten it or raise the limit";
+const MEMORY_OVER_LIMIT_WARNING: &str =
+    "This bot's memory is over its size limit. Nothing was cut; shorten it or raise the limit";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
