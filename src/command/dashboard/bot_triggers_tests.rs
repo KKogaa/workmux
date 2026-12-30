@@ -69,7 +69,7 @@ fn what_holds_a_trigger_gives_its_state_and_reason() {
             Some(Held::NotWatched),
             CantRun,
             "can't run",
-            "not watched yet. Window wm-bot-b1 says why.",
+            "not watched yet. Window loop-b1 says why.",
         ),
         (
             Some(Held::TriggerPaused),
