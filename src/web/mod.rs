@@ -9,6 +9,7 @@ mod foreman;
 mod foreman_quota;
 mod foreman_words;
 mod graph;
+mod hooks;
 mod http;
 mod nesting;
 mod pr;
