@@ -139,7 +139,10 @@ pub(super) fn hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str
     }
     hints.push(("Esc", "Chat"));
     if is_wide {
-        hints.extend([("j/k", "Move"), ("q", "Quit")]);
+        if !app.bots.page_triggers().is_empty() {
+            hints.push(("j/k", "Move"));
+        }
+        hints.push(("q", "Quit"));
     }
     hints
 }
