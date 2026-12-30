@@ -69,7 +69,7 @@ fn draw_chat(f: &mut Frame, tab: &mut ChatTab, look: ChatLook, area: Rect) {
         .title_style(title_style)
         .border_style(border_style);
     let can_type = tab.pane_id().is_some() && !look.typing;
-    let corner = match tab.notice {
+    let corner = match tab.notice.as_deref() {
         Some(notice) => Some((
             fitting_notice(notice, title.len(), area.width),
             palette.warning,

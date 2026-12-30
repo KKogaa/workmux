@@ -302,7 +302,12 @@ impl LiveAgents {
         }
         Ok(ChatStarted {
             pane_id: started.pane_id,
-            notice: started.not_resumed.map(|reason| reason.message()),
+            notice: chat::join_notices([
+                started
+                    .not_resumed
+                    .map(|reason| reason.message().to_string()),
+                started.warning,
+            ]),
         })
     }
 
@@ -529,7 +534,7 @@ impl AgentSource for LiveAgents {
         let updates_notice = bot_loop::ensure_or_notice(mux.as_ref(), &store, id);
         let reply = self.started(mux.as_ref(), started)?;
         Ok(ChatStarted {
-            notice: reply.notice.or(updates_notice),
+            notice: chat::join_notices([reply.notice, updates_notice.map(str::to_string)]),
             ..reply
         })
     }

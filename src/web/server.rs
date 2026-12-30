@@ -850,7 +850,7 @@ mod tests {
             }
             Ok(ChatStarted {
                 pane_id: "%4".to_string(),
-                notice: Some("This bot won't hear about its work"),
+                notice: Some("This bot won't hear about its work".to_string()),
             })
         }
 

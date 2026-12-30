@@ -24,7 +24,7 @@ pub struct ChatStatus {
 #[derive(Serialize, Clone)]
 pub struct ChatStarted {
     pub pane_id: String,
-    pub notice: Option<&'static str>,
+    pub notice: Option<String>,
 }
 
 pub fn running_agent(

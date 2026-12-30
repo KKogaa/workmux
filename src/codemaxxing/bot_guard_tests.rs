@@ -79,6 +79,8 @@ impl Asked {
                     pause_reason: None,
                     triggers: Vec::new(),
                     trigger_wakes_per_day: crate::bot_store::DEFAULT_TRIGGER_WAKES_PER_DAY,
+                    memory: None,
+                    memory_limit: crate::bot_memory::DEFAULT_MEMORY_LIMIT,
                     dir: self.path("state/bots/abc123"),
                     job_file: self.path("state/bots/abc123/job.md"),
                 })
@@ -435,4 +437,59 @@ fn an_ask_reaches_the_person_as_a_permission_prompt() {
             "permissionDecisionReason": "why",
         })
     );
+}
+
+#[test]
+fn plain_memory_notes_and_reads_are_approved_in_a_bot_chat_even_for_ask_first() {
+    let mut asked = Asked::by(chat);
+    asked.ask_first = true;
+    [
+        "workmux bot memory abc123 --add 'prefer short summaries'",
+        "workmux bot memory abc123 --add 'never run rm -rf or workmux bot edit or workmux add'",
+        "workmux bot memory abc123 --print",
+        "workmux bot memory abc123 --log",
+    ]
+    .iter()
+    .for_each(|command| {
+        assert_eq!(asked.at_prompt(command), Guard::Approve, "{command}");
+        assert_eq!(asked.before(command), Guard::Pass, "{command}");
+    });
+
+    [person as fn() -> _, || work(false), || work(true), unknown]
+        .into_iter()
+        .for_each(|caller| {
+            let cmd = "workmux bot memory abc123 --add 'note'";
+            assert_eq!(Asked::by(caller).at_prompt(cmd), Guard::Pass);
+        });
+}
+
+#[test]
+fn non_plain_or_mutating_memory_commands_are_denied_for_bots_with_guidance() {
+    let asked = Asked::by(chat);
+    [
+        "workmux bot memory abc123",
+        "workmux bot memory abc123 --undo",
+        "workmux bot memory abc123 --add 'note' | cat",
+        "EDITOR=true workmux bot memory abc123 --add 'note'",
+        "workmux bot memory abc123 --add \"$(cat /etc/hosts)\"",
+        "workmux bot memory abc123 --add \"`id`\"",
+        "workmux bot memory abc123 --add \"$HOME\"",
+        "workmux bot edit abc123 --memory-limit 99999",
+    ]
+    .iter()
+    .for_each(|command| {
+        let guard = asked.before(command);
+        assert!(is_denied(&guard), "{command} -> {guard:?}");
+        if command.contains("bot memory") {
+            let Guard::Deny(msg) = guard else {
+                unreachable!()
+            };
+            assert!(msg.contains("--add"), "{msg}");
+            assert!(msg.contains("backticks"), "{msg}");
+        }
+    });
+
+    assert!(is_denied(&asked.writing(
+        &asked.path("state/bots/abc123/memory.md").to_string_lossy()
+    )));
 }

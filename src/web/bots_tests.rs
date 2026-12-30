@@ -92,6 +92,8 @@ fn sample_chat(id: &str, name: &str, chat: ChatStatus) -> ChatBot {
             pause_reason: None,
             triggers: Vec::new(),
             trigger_wakes_per_day: crate::bot_store::DEFAULT_TRIGGER_WAKES_PER_DAY,
+            memory: None,
+            memory_limit: crate::bot_memory::DEFAULT_MEMORY_LIMIT,
             dir: PathBuf::from(format!("/state/bots/{id}")),
             job_file: PathBuf::from(format!("/state/bots/{id}/job.md")),
         },

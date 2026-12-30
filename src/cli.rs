@@ -1298,6 +1298,23 @@ pub(crate) fn is_unprompted_start(words: &[String]) -> bool {
     })
 }
 
+pub(crate) fn is_unprompted_note(words: &[String]) -> bool {
+    Cli::try_parse_from(words).is_ok_and(|cli| {
+        matches!(
+            cli.command,
+            Commands::Bot(command::bot::BotArgs {
+                action: command::bot::BotAction::Memory(command::bot_memory::MemoryArgs {
+                    print,
+                    log,
+                    add,
+                    undo: false,
+                    ..
+                }),
+            }) if print || log || add.is_some()
+        )
+    })
+}
+
 fn is_plain_add(command: Commands) -> bool {
     let Commands::Add {
         branch_name,

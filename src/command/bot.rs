@@ -10,6 +10,7 @@ use crate::bot_start::refuse_bots;
 use crate::bot_store::{Bot, BotStore, Changes, StartRules, check_job, unique_main_worktree_roots};
 use crate::command::bot_chat::{self, ChatStatus};
 use crate::command::bot_loop;
+use crate::command::bot_memory::{self, MemoryArgs};
 use crate::command::bot_trigger::{self, TriggerAction, TriggerView};
 use crate::command::bots::{
     self, AnyBot, BotWork, ChatBot, ForemanBot, Foremen, Pick, Windows, Work, WorkByBot, WorkStatus,
@@ -85,6 +86,9 @@ pub enum BotAction {
         /// How many times a day its triggers can wake it, together [default: 5]
         #[arg(long, value_name = "N", group = "change")]
         trigger_wakes_per_day: Option<NonZeroU32>,
+        /// Memory size warning limit in characters [default: 8000]
+        #[arg(long, value_name = "N", group = "change")]
+        memory_limit: Option<NonZeroUsize>,
     },
     /// Delete a bot, after asking
     Remove {
@@ -122,6 +126,8 @@ pub enum BotAction {
         /// Name or id
         bot: String,
     },
+    /// Read, edit, add to or undo a chat bot's memory file
+    Memory(MemoryArgs),
     /// Wake a chat bot on its own when something happens
     #[command(subcommand)]
     Trigger(TriggerAction),
@@ -133,7 +139,7 @@ impl BotAction {
     fn changes_a_bot(&self) -> bool {
         match self {
             Self::Trigger(action) => action.changes_a_bot(),
-            Self::List { .. } | Self::Show { .. } | Self::Chat { .. } => false,
+            Self::List { .. } | Self::Show { .. } | Self::Chat { .. } | Self::Memory(_) => false,
             Self::Create { .. }
             | Self::Edit { .. }
             | Self::Remove { .. }
@@ -194,6 +200,7 @@ pub fn run(args: BotArgs) -> Result<()> {
             limit,
             ask_first,
             trigger_wakes_per_day,
+            memory_limit,
         } => {
             let changes = Changes {
                 name,
@@ -202,6 +209,7 @@ pub fn run(args: BotArgs) -> Result<()> {
                 limit,
                 ask_first,
                 trigger_wakes_per_day,
+                memory_limit,
             };
             let bot = edit(&store, found.bots, &bot, changes)?;
             println!("Updated bot '{}' ({})", bot.name, bot.id);
@@ -238,6 +246,7 @@ pub fn run(args: BotArgs) -> Result<()> {
         BotAction::Stop { bot } => {
             println!("{}", control(&store, found.bots, &bot, Control::Stop)?)
         }
+        BotAction::Memory(args) => bot_memory::run(mux.as_ref(), &store, found.bots, args)?,
         BotAction::Trigger(action) => {
             bot_trigger::run(mux.as_ref(), &store, found.bots, action)?;
         }
@@ -720,9 +729,12 @@ fn describe(
     } else {
         chat.to_string()
     };
+    let memory_line = bot_memory::describe_line(bot)
+        .map(|line| format!("{line}\n"))
+        .unwrap_or_default();
     format!(
         "Name: {}\nId: {}\nChat: {chat_line}\nRepositories: {}\nLimit: {} running at once\n\
-         Ask first: {}\nPaused: {}\nUpdates: {}\nWorking on: {}\nJob file: {}\n\n{}\n{}",
+         Ask first: {}\nPaused: {}\nUpdates: {}\nWorking on: {}\nJob file: {}\n{memory_line}\n{}\n{}",
         bot.name,
         bot.id,
         repo_list(&bot.repos),
@@ -785,7 +797,7 @@ fn remove(
     let dir = store.dir(&id);
     println!(
         "Removing bot '{key}' stops its chat if one is running, and deletes {} with its job, \
-         settings and every other file in it. Its repositories are not touched, and work it \
+         memory, settings and every other file in it. Its repositories are not touched, and work it \
          started keeps running.",
         dir.display()
     );

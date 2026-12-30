@@ -53,14 +53,14 @@ pub enum ChatView {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChatReady {
     pub pane_id: String,
-    pub notice: Option<&'static str>,
+    pub notice: Option<String>,
     pub take_input: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct ChatTab {
     pub view: ChatView,
-    pub notice: Option<&'static str>,
+    pub notice: Option<String>,
     pub screen: Option<String>,
     pub scroll: Option<u16>,
     pub line_count: u16,
@@ -227,10 +227,11 @@ pub(super) fn start_and_wait(
     }
     Ok(ChatReady {
         pane_id: started.pane_id,
-        notice: started
-            .not_resumed
-            .map(|why| why.message())
-            .or(updates_notice),
+        notice: chat::join_notices([
+            started.not_resumed.map(|why| why.message().to_string()),
+            started.warning,
+            updates_notice.map(str::to_string),
+        ]),
         take_input: !found,
     })
 }
@@ -645,11 +646,11 @@ mod tests {
 
         tab.started(Ok(ChatReady {
             pane_id: "%1".into(),
-            notice: Some("Previous chat not found"),
+            notice: Some("Previous chat not found".to_string()),
             take_input: true,
         }));
 
-        assert_eq!(tab.notice, Some("Previous chat not found"));
+        assert_eq!(tab.notice.as_deref(), Some("Previous chat not found"));
     }
 
     #[test]

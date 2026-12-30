@@ -2173,7 +2173,12 @@ workmux bot create triage --job "Label new issues" --repo ~/code/app --repo ~/co
 workmux bot list                                           # --json for scripts
 workmux bot show triage                                    # By name or id; --json too
 workmux bot chat triage                                    # Start, find or resume its chat; --new replaces it
-workmux bot edit triage --name release                     # Also --job, --repo, --limit, --ask-first and --trigger-wakes-per-day
+workmux bot edit triage --name release                     # Also --job, --repo, --limit, --ask-first, --trigger-wakes-per-day and --memory-limit
+workmux bot memory triage                                  # Open its memory.md in $VISUAL, $EDITOR or vi
+workmux bot memory triage --print                          # Print the memory text
+workmux bot memory triage --log                            # Show notes saved through workmux
+workmux bot memory triage --add "Keep summaries short"     # Append a one-line note
+workmux bot memory triage --undo                           # Remove the last note saved through workmux
 workmux bot edit release --limit 3 --ask-first true        # Up to 3 running at once, each start approved by you
 workmux bot pause release                                  # It starts no new work and gets no updates; resume undoes both
 workmux bot remove release                                 # Asks first
@@ -2194,7 +2199,14 @@ state (`running`, `paused`, `outside_window`, `paused_by_policy` with
 
 Each chat bot has a folder in `$XDG_STATE_HOME/workmux/bots/<id>/`
 (`~/.local/state` by default). The job is the text file `job.md` in it, which you
-can edit directly. The id stays the same when you rename a bot. Names are unique
+can edit directly. New chat bots also get an empty `memory.md` (older bots get one
+the first time you open it or add a note). Open it with `workmux bot memory <name>`
+using an editor that waits, such as `code --wait`, so notes the bot saves while the
+editor is open are put back if your save drops them. Notes are read when a chat
+starts, resumes (when changed) or restarts with `--new`. A memory over its limit
+(8,000 characters by default; change with `workmux bot edit <name> --memory-limit N`)
+warns on chat start without cutting anything; if the whole first message exceeds
+100 KiB, the start stops naming both files. The id stays the same when you rename a bot. Names are unique
 and cannot match an existing foreman's name; `edit --repo` replaces the whole
 repository list.
 
@@ -2301,7 +2313,8 @@ The same hook makes the chat ask before it deletes something, such as `rm`,
 `git branch -D`, `workmux remove` or `tmux kill-window`.
 
 A bot and its work can't change bots or codemaxxing. `workmux bot create`, `edit`,
-`remove`, `start`, `pause`, `resume` and `stop`, `workmux bot trigger add`, `pause`,
+`remove`, `start`, `pause`, `resume`, `stop` and `memory` (except a plain
+`--add`, `--print` or `--log` in the bot's own chat), `workmux bot trigger add`, `pause`,
 `resume` and `remove`, `workmux codemaxxing on` and `off`, and the codemaxxing flags are
 refused. The hook also refuses to edit the
 bots folder, Claude's `settings.json` and `settings.local.json`, and workmux's own

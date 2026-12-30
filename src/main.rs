@@ -6,6 +6,7 @@ mod agent_staleness;
 mod board_store;
 mod bot_agents;
 mod bot_clock;
+mod bot_memory;
 mod bot_news;
 mod bot_start;
 mod bot_store;

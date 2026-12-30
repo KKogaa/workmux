@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 #[derive(Debug, Args)]
@@ -44,6 +45,10 @@ fn run_edit() -> Result<()> {
         println!("Created {}", config_path.display());
     }
 
+    open_in_editor(&config_path)
+}
+
+pub(crate) fn open_in_editor(path: &Path) -> Result<()> {
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
         .unwrap_or_else(|_| "vi".to_string());
@@ -53,12 +58,12 @@ fn run_edit() -> Result<()> {
 
     let status = Command::new(cmd)
         .args(args)
-        .arg(&config_path)
+        .arg(path)
         .status()
-        .with_context(|| format!("Failed to open editor '{}'", editor))?;
+        .with_context(|| format!("Failed to open editor '{editor}'"))?;
 
     if !status.success() {
-        bail!("Editor '{}' exited with non-zero status", editor);
+        bail!("Editor '{editor}' exited with non-zero status");
     }
 
     Ok(())

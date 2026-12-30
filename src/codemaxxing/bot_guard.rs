@@ -9,7 +9,7 @@ use super::{HOOK_ALLOW_JSON, HookAnswer, deny, deny_answer, refusal_reason_for_t
 use crate::agent_setup::claude;
 use crate::bot_start::{self, Caller};
 use crate::bot_store::{Bot, BotStore};
-use crate::cli::is_unprompted_start;
+use crate::cli::{is_unprompted_note, is_unprompted_start};
 use crate::command::set_window_status::HookInput;
 use crate::config::{self, DenyRule};
 use crate::multiplexer::{create_backend, detect_backend};
@@ -20,9 +20,11 @@ const APPROVABLE_INPUT: [&str; 4] = ["command", "description", "timeout", "run_i
 
 static CHANGES_SETTINGS: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r#"workmux[\s'"\\]+(?:bot[\s'"\\]+(?:create|edit|remove|start|pause|resume|stop|trigger[\s'"\\]+(?:add|pause|resume|remove))\b|codemaxxing\b[^;&|\n]*[\s'"](?:on|off)\b)|@workmux_bot"#,
+        r#"workmux[\s'"\\]+(?:bot[\s'"\\]+(?:create|edit|remove|start|pause|resume|stop|memory|trigger[\s'"\\]+(?:add|pause|resume|remove))\b|codemaxxing\b[^;&|\n]*[\s'"](?:on|off)\b)|@workmux_bot"#,
     )
 });
+static MEMORY_VERB: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r#"workmux[\s'"\\]+bot[\s'"\\]+memory\b"#));
 static STARTS_WORK: LazyLock<Regex> =
     LazyLock::new(|| pattern(r#"workmux[\s'"\\]+(?:add|orchestrator)\b"#));
 static STARTS_ORCHESTRATOR: LazyLock<Regex> =
@@ -127,12 +129,20 @@ where
             return Guard::Pass;
         };
         let command = shell_command(tool, input).unwrap_or_default();
-        let plain_start =
-            shell_text::single_command(command).is_some_and(|words| is_unprompted_start(&words));
-        let changes_settings = !plain_start && self.changes_settings(tool, input, command, cwd);
-        let starts = plain_start || STARTS_WORK.is_match(command);
-        let deletes = !plain_start && (DELETES.is_match(command) || DELETING_TOOL.is_match(tool));
-        if !(changes_settings || starts || deletes) {
+        let plain_command = shell_text::single_command(command);
+        let plain_start = plain_command
+            .as_ref()
+            .is_some_and(|words| is_unprompted_start(words));
+        let plain_note = plain_command
+            .as_ref()
+            .is_some_and(|words| is_unprompted_note(words));
+        let changes_settings =
+            !plain_start && !plain_note && self.changes_settings(tool, input, command, cwd);
+        let starts = plain_start || (!plain_note && STARTS_WORK.is_match(command));
+        let deletes = !plain_start
+            && !plain_note
+            && (DELETES.is_match(command) || DELETING_TOOL.is_match(tool));
+        if !(changes_settings || starts || deletes || plain_note) {
             return Guard::Pass;
         }
 
@@ -146,10 +156,7 @@ where
             }
         };
         if changes_settings {
-            return Guard::Deny(
-                "workmux: only a person can change a bot, its files or its permissions. Read a bot with `workmux bot show`, and ask the person to make changes in their own terminal."
-                    .to_string(),
-            );
+            return Guard::Deny(deny_message(command));
         }
         if starts && self.asks_before(&caller, command) {
             return Guard::Ask("This bot asks before it starts work.");
@@ -158,7 +165,7 @@ where
         if deletes && in_chat {
             return Guard::Ask("A bot asks before it deletes anything.");
         }
-        let approved = plain_start
+        let approved = (plain_start || plain_note)
             && in_chat
             && is_permission_request(hook)
             && tool == "Bash"
@@ -201,6 +208,17 @@ where
         ) && !STARTS_ORCHESTRATOR.is_match(command);
         !adds_own_worker && (self.load)(bot_id).map_or(true, |bot| bot.ask_first)
     }
+}
+
+fn deny_message(command: &str) -> String {
+    if MEMORY_VERB.is_match(command) {
+        return "workmux: only a person can edit, undo or change a bot's memory. \
+                To save a note to your own memory, run one plain command with no `$` or backticks: \
+                `workmux bot memory <id> --add \"<one line>\"`."
+            .to_string();
+    }
+    "workmux: only a person can change a bot, its files or its permissions. Read a bot with `workmux bot show`, and ask the person to make changes in their own terminal."
+        .to_string()
 }
 
 pub(crate) fn is_permission_request(hook: &HookInput) -> bool {

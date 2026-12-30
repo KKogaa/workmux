@@ -68,6 +68,12 @@ pub struct Chat {
     pub session_id: Option<String>,
     pub outcome: ChatOutcome,
     pub not_resumed: Option<NotResumed>,
+    pub warning: Option<String>,
+}
+
+pub(crate) fn join_notices(parts: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(". "))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -226,6 +232,9 @@ pub fn run(new: bool) -> Result<()> {
 pub(super) fn report(chat: &Chat, with: &str, session: &str) {
     if let Some(reason) = chat.not_resumed {
         eprintln!("Warning: {}", reason.message());
+    }
+    if let Some(warning) = &chat.warning {
+        eprintln!("Warning: {warning}");
     }
     println!("{}", summary(chat, with, session));
 }
@@ -444,6 +453,7 @@ pub(super) fn ensure_locked(
             pane_id: pane.pane_id,
             outcome: ChatOutcome::Found,
             not_resumed: None,
+            warning: None,
         });
     }
     let (told, plan) = match read_saved(record_dir)? {
@@ -683,6 +693,7 @@ fn launch_and_save(
         session_id: launch.session_id,
         outcome,
         not_resumed,
+        warning: None,
     })
 }
 

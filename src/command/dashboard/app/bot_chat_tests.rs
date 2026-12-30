@@ -57,7 +57,7 @@ fn start_ok(
     mux.set_pane_bot_chat(&pane_id, &id, None).unwrap();
     Ok(ChatReady {
         pane_id,
-        notice: (!fresh).then_some("Previous chat not found; started a new chat"),
+        notice: (!fresh).then(|| "Previous chat not found; started a new chat".to_string()),
         take_input: true,
     })
 }

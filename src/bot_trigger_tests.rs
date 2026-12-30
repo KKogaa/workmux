@@ -35,6 +35,8 @@ pub(crate) fn bot(triggers: Vec<Trigger>) -> Bot {
         pause_reason: None,
         triggers,
         trigger_wakes_per_day: DEFAULT_TRIGGER_WAKES_PER_DAY,
+        memory: None,
+        memory_limit: crate::bot_memory::DEFAULT_MEMORY_LIMIT,
         dir: PathBuf::from("/state/bots/b1"),
         job_file: PathBuf::from("/state/bots/b1/job.md"),
     }
