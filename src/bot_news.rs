@@ -11,6 +11,7 @@ use crate::bot_start::Kind;
 use crate::bot_store::Bot;
 use crate::bot_trigger::{Found, Position, Trigger, TriggerEvent, is_clock_event};
 use crate::command::bots::BotWork;
+use crate::github_facts::FactKind;
 use crate::issue_ref::IssueRef;
 use crate::multiplexer::AgentStatus;
 use crate::state::sent::TurnFence;
@@ -335,6 +336,12 @@ impl Carried {
 }
 
 fn happened_words(first: Option<&TriggerEvent>, one: bool) -> &'static str {
+    if let Some(news) = first.and_then(|event| event.news.as_ref()) {
+        return match (news.kind, one) {
+            (FactKind::CiFailed, true) => "CI check failed",
+            (FactKind::CiFailed, false) => "CI checks failed",
+        };
+    }
     let stopped = first.is_some_and(|event| event.stopped.is_some());
     let merged = first.is_some_and(|event| event.link.is_some());
     match (stopped, merged, one) {
@@ -355,8 +362,12 @@ fn run_line(run: &TriggerEvent) -> String {
         .map(|name| format!("{}: ", clean_name(&name.to_string_lossy())))
         .unwrap_or_default();
     if let Some(link) = &run.link {
-        let number = clean_name(&run.id);
-        return format!("  - {project}pull request #{number} {}\n", clean_link(link));
+        let target = if run.id.is_empty() {
+            format!("branch {}", clean_name(&run.name))
+        } else {
+            format!("pull request #{}", clean_name(&run.id))
+        };
+        return format!("  - {project}{target} {}\n", clean_link(link));
     }
     let name = clean_name(&run.name);
     let Some(stopped) = &run.stopped else {

@@ -17,7 +17,8 @@ use crate::config::Config;
 use crate::costs::ledger::now_unix_secs;
 use crate::git::GitStatus;
 use crate::github::{BranchQueryOutcome, BranchQueryRequest, CheckSummary, PrSummary};
-use crate::merged_prs::{Merge, MergeWatch, WatchedProject};
+use crate::github_facts::{GithubFact, GithubWatch, WatchedProject};
+use crate::merged_prs::Merge;
 
 use super::super::snapshot::{CheckPathEntry, PrPathEntry};
 
@@ -535,7 +536,10 @@ fn github_requests(
     repo_branches
         .into_iter()
         .map(|(repo_key, (repo_root, branches))| BranchQueryRequest {
-            merged: watched.contains_key(&repo_key),
+            wanted: watched
+                .get(&repo_key)
+                .map(WatchedProject::wanted)
+                .unwrap_or_default(),
             repo_key,
             repo_root,
             branches,
@@ -544,32 +548,40 @@ fn github_requests(
 }
 
 fn watched_projects(
-    merge_watch: Option<&mut MergeWatch>,
+    github_watch: Option<&mut GithubWatch>,
     now: u64,
 ) -> HashMap<PathBuf, WatchedProject> {
-    let Some(merge_watch) = merge_watch else {
+    let Some(github_watch) = github_watch else {
         return HashMap::new();
     };
-    merge_watch.projects(now).unwrap_or_else(|error| {
-        tracing::warn!("can't tell which projects' merges are watched: {error:#}");
+    github_watch.projects(now).unwrap_or_else(|error| {
+        tracing::warn!("can't tell which projects' GitHub events are watched: {error:#}");
         HashMap::new()
     })
 }
 
-fn report_merges(
+fn report_github(
     broker: Option<&crate::events::EventBroker>,
-    merge_watch: &MergeWatch,
+    github_watch: &GithubWatch,
     watched: &HashMap<PathBuf, WatchedProject>,
     outcomes: &mut HashMap<PathBuf, BranchQueryOutcome>,
     now: u64,
 ) {
     for (repo_key, outcome) in outcomes {
-        let Some((project, merged)) = watched.get(repo_key).zip(outcome.merged.take()) else {
+        let Some(project) = watched.get(repo_key) else {
             continue;
         };
-        match merge_watch.note(project, merged, now) {
-            Ok(merges) => merges.iter().for_each(|merge| publish_merge(broker, merge)),
-            Err(error) => tracing::warn!("can't record merged pull requests: {error:#}"),
+        if let Some(merged) = outcome.merged.take() {
+            match github_watch.note_merges(project, merged, now) {
+                Ok(merges) => merges.iter().for_each(|merge| publish_merge(broker, merge)),
+                Err(error) => tracing::warn!("can't record merged pull requests: {error:#}"),
+            }
+        }
+        if let Some(facts) = outcome.facts.take() {
+            match github_watch.note_facts(project, facts, now) {
+                Ok(saved) => saved.iter().for_each(|fact| publish_fact(broker, fact)),
+                Err(error) => tracing::warn!("can't record GitHub events: {error:#}"),
+            }
         }
     }
 }
@@ -588,8 +600,31 @@ fn publish_merge(broker: Option<&crate::events::EventBroker>, merge: &Merge) {
             url: merge.url.clone(),
             merged_at: merge.merged_at,
         }),
+        fact: None,
     };
     publish_git_pr(broker, "pr-merged", payload);
+}
+
+fn publish_fact(broker: Option<&crate::events::EventBroker>, fact: &GithubFact) {
+    let project = fact.project.to_string_lossy().into_owned();
+    let kind = fact.kind.as_str();
+    let payload = crate::events::GitPrPayload {
+        path: project.clone(),
+        branch: fact.branch.clone(),
+        git_changed: false,
+        pr_changed: false,
+        checks_changed: true,
+        merged: None,
+        fact: Some(crate::events::GithubFactPayload {
+            project,
+            kind: kind.to_string(),
+            number: fact.number,
+            branch: fact.branch.clone(),
+            url: fact.url.clone(),
+            at: fact.at,
+        }),
+    };
+    publish_git_pr(broker, kind, payload);
 }
 
 fn github_repo_key(path: &Path) -> Option<PathBuf> {
@@ -660,6 +695,7 @@ fn publish_git_pr_event(
         pr_changed,
         checks_changed,
         merged: None,
+        fact: None,
     };
     publish_git_pr(broker, "git-updated", payload);
 }
@@ -811,8 +847,8 @@ pub(super) fn spawn_github_worker(
         let mut repo_keys: HashMap<PathBuf, PathBuf> = HashMap::new();
         let mut last_key: Vec<(PathBuf, String)> = Vec::new();
         let mut last_fetch = Instant::now() - GITHUB_FETCH_INTERVAL;
-        let mut merge_watch = MergeWatch::open_default()
-            .inspect_err(|error| tracing::warn!("merged pull requests aren't watched: {error:#}"))
+        let mut github_watch = GithubWatch::open_default()
+            .inspect_err(|error| tracing::warn!("GitHub bot events aren't watched: {error:#}"))
             .ok();
 
         while !term.load(Ordering::Relaxed) {
@@ -892,7 +928,7 @@ pub(super) fn spawn_github_worker(
                 continue;
             }
 
-            let watched = watched_projects(merge_watch.as_mut(), now_unix_secs());
+            let watched = watched_projects(github_watch.as_mut(), now_unix_secs());
             let repo_branches = group_github_branches(&active_entries, &repo_keys);
             let requests = github_requests(repo_branches, &watched);
             if requests.is_empty() {
@@ -902,11 +938,11 @@ pub(super) fn spawn_github_worker(
             }
 
             let mut outcomes = crate::github::list_branch_summaries_batch(requests);
-            if let Some(merge_watch) = &merge_watch {
+            if let Some(github_watch) = &github_watch {
                 let broker = event_broker.as_deref();
-                report_merges(
+                report_github(
                     broker,
-                    merge_watch,
+                    github_watch,
                     &watched,
                     &mut outcomes,
                     now_unix_secs(),
@@ -2052,6 +2088,7 @@ mod tests {
                 },
             )]),
             merged: None,
+            facts: None,
         };
 
         let (prs, checks) =
@@ -2803,7 +2840,7 @@ mod tests {
     fn watched(repo_key: &str, root: &str) -> HashMap<PathBuf, WatchedProject> {
         let project = WatchedProject {
             root: PathBuf::from(root),
-            since: 1,
+            since: std::collections::BTreeMap::from([(crate::github_facts::Wanted::Merged, 1)]),
         };
         HashMap::from([(PathBuf::from(repo_key), project)])
     }
@@ -2824,7 +2861,9 @@ mod tests {
                 (
                     request.repo_root.as_path(),
                     request.branches.len(),
-                    request.merged,
+                    request
+                        .wanted
+                        .contains(&crate::github_facts::Wanted::Merged),
                 )
             })
             .collect();
@@ -2846,7 +2885,7 @@ mod tests {
             DEFAULT_MAX_LOG_BYTES,
         )
         .unwrap();
-        let merge_watch = MergeWatch::new(
+        let github_watch = GithubWatch::new(
             crate::bot_store::BotStore::new(state.path()),
             crate::costs::ledger::RunLedger::at(state.path().to_path_buf()),
         );
@@ -2861,10 +2900,11 @@ mod tests {
                 requested: HashSet::new(),
                 answered: HashMap::new(),
                 merged: Some(vec![merged]),
+                facts: None,
             };
             let mut outcomes = HashMap::from([(PathBuf::from("/app/.git"), outcome)]);
             let projects = watched("/app/.git", "/app");
-            report_merges(Some(&broker), &merge_watch, &projects, &mut outcomes, 20);
+            report_github(Some(&broker), &github_watch, &projects, &mut outcomes, 20);
         };
 
         report();

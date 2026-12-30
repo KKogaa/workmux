@@ -97,6 +97,8 @@ enum Event {
     AgentStopped,
     /// A pull request merged on GitHub
     PrMerged,
+    /// Checks failed on an open pull request or the default branch
+    CiFailed,
     /// A set local time came
     Time,
 }
@@ -208,6 +210,7 @@ fn event(args: &AddArgs) -> Result<On> {
         Event::RunEnded => On::RunEnded { every },
         Event::AgentStopped => On::AgentStopped { every },
         Event::PrMerged => On::PrMerged { every },
+        Event::CiFailed => On::CiFailed { every },
         Event::Time => return time(args),
     };
     if args.at.is_some() || !args.weekdays.is_empty() || args.min_runs.is_some() {

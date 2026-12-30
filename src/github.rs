@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
+use crate::github_facts::{FactKind, FoundFact, Wanted};
 use crate::util::write_atomic;
 
 #[derive(Debug, Deserialize)]
@@ -106,13 +107,14 @@ pub struct BranchQueryRequest {
     pub repo_key: PathBuf,
     pub repo_root: PathBuf,
     pub branches: Vec<String>,
-    pub merged: bool,
+    pub wanted: BTreeSet<Wanted>,
 }
 
 pub struct BranchQueryOutcome {
     pub requested: HashSet<String>,
     pub answered: HashMap<String, BranchSummary>,
     pub merged: Option<Vec<MergedPr>>,
+    pub facts: Option<Vec<FoundFact>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -892,11 +894,15 @@ const MAX_BATCH_BRANCHES: usize = 32;
 const MAX_BATCH_BODY_BYTES: usize = 64 * 1024;
 // lint-allow(hardcoded-limit): enough for the merges of a long outage without a second page
 const MERGED_PAGE: usize = 50;
+// lint-allow(hardcoded-limit): matches MERGED_PAGE for open pull requests queried for CI failures
+const FACTS_PR_PAGE: usize = 50;
+// lint-allow(hardcoded-limit): GitHub's GraphQL maximum page size for status check rollup contexts
+const CHECK_CONTEXTS_PAGE: usize = 100;
 
 struct LocalQuery {
     repo_key: PathBuf,
     branches: BTreeSet<String>,
-    merged: bool,
+    wanted: BTreeSet<Wanted>,
 }
 
 struct RemoteQuery {
@@ -908,14 +914,25 @@ struct RemoteQuery {
 }
 
 impl RemoteQuery {
-    fn merged(&self) -> bool {
-        self.locals.iter().any(|local| local.merged)
+    fn wants(&self, wanted: Wanted) -> bool {
+        self.locals
+            .iter()
+            .any(|local| local.wanted.contains(&wanted))
+    }
+
+    fn wants_repo(&self) -> bool {
+        !self.branches.is_empty() || self.wants(Wanted::Merged)
+    }
+
+    fn wants_facts(&self) -> bool {
+        self.wants(Wanted::Fact(FactKind::CiFailed))
     }
 }
 
 struct RemoteQueryOutcome {
     branches: HashMap<String, BranchSummary>,
     merged: Option<Vec<MergedPr>>,
+    facts: Option<Vec<FoundFact>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1002,7 +1019,7 @@ fn fetch_branch_summaries(
         remote.locals.push(LocalQuery {
             repo_key: request.repo_key,
             branches: requested.clone(),
-            merged: request.merged,
+            wanted: request.wanted,
         });
         remote.branches.extend(requested);
     }
@@ -1037,14 +1054,22 @@ fn fetch_branch_summaries(
                         .filter(|(branch, _)| local.branches.contains(*branch))
                         .map(|(branch, summary)| (branch.clone(), summary.clone()))
                         .collect();
-                    let merged = remote_outcome.merged.clone().filter(|_| local.merged);
-                    if !answered.is_empty() || merged.is_some() {
+                    let merged = remote_outcome
+                        .merged
+                        .clone()
+                        .filter(|_| local.wanted.contains(&Wanted::Merged));
+                    let facts = remote_outcome
+                        .facts
+                        .clone()
+                        .filter(|_| local.wanted.contains(&Wanted::Fact(FactKind::CiFailed)));
+                    if !answered.is_empty() || merged.is_some() || facts.is_some() {
                         outcomes.insert(
                             local.repo_key,
                             BranchQueryOutcome {
                                 requested: local.branches.into_iter().collect(),
                                 answered,
                                 merged,
+                                facts,
                             },
                         );
                     }
@@ -1064,7 +1089,9 @@ fn pack_remote_queries(remotes: Vec<RemoteQuery>) -> Vec<Vec<RemoteQuery>> {
     let mut branch_count = 0usize;
 
     for remote in remotes {
-        let remote_branches = remote.branches.len() + usize::from(remote.merged());
+        let remote_branches = remote.branches.len()
+            + usize::from(remote.wants(Wanted::Merged))
+            + usize::from(remote.wants_facts());
         chunk.push(remote);
         let candidate_bytes = build_batch_body(&chunk)
             .map(|body| body.len())
@@ -1124,15 +1151,22 @@ fn build_batch_body(remotes: &[RemoteQuery]) -> Result<Vec<u8>> {
     }}"#
             ));
         }
-        if remote.merged() {
+        if remote.wants(Wanted::Merged) {
             branches.push(format!(
                 "    merged_r{repo_index}: pullRequests(first: {MERGED_PAGE}, states: [MERGED], orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ nodes {{ number url headRefName mergedAt }} }}"
             ));
         }
-        repositories.push(format!(
-            "  repo_{repo_index}: repository(owner: ${owner_var}, name: ${name_var}) {{\n{}\n  }}",
-            branches.join("\n")
-        ));
+        if remote.wants_repo() {
+            repositories.push(format!(
+                "  repo_{repo_index}: repository(owner: ${owner_var}, name: ${name_var}) {{\n{}\n  }}",
+                branches.join("\n")
+            ));
+        }
+        if remote.wants_facts() {
+            repositories.push(facts_repository_selection(
+                repo_index, &owner_var, &name_var,
+            ));
+        }
     }
 
     let query = format!(
@@ -1213,7 +1247,7 @@ fn execute_remote_chunk_once(
     let body = build_batch_body(chunk)?;
     let response = run(&chunk[0].hostname, &body)?;
     let aliases: HashSet<String> = (0..chunk.len())
-        .map(|index| format!("repo_{index}"))
+        .flat_map(|index| [format!("repo_{index}"), format!("facts_{index}")])
         .collect();
     if let Some(error) = response.errors.iter().find(|error| {
         !is_closing_issues_error(error)
@@ -1238,24 +1272,59 @@ fn execute_remote_chunk_once(
         .collect())
 }
 
+fn facts_repository_selection(repo_index: usize, owner_var: &str, name_var: &str) -> String {
+    let rollup = format!(
+        "statusCheckRollup {{ contexts(first: {CHECK_CONTEXTS_PAGE}) {{ checkRunCountsByState {{ state count }} statusContextCountsByState {{ state count }} nodes {{ __typename ... on CheckRun {{ completedAt }} ... on StatusContext {{ createdAt }} }} }} }}"
+    );
+    format!(
+        r#"  facts_{repo_index}: repository(owner: ${owner_var}, name: ${name_var}) {{
+    ci_prs_r{repo_index}: pullRequests(first: {FACTS_PR_PAGE}, states: [OPEN], orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
+      nodes {{ number url headRefName headRefOid commits(last: 1) {{ nodes {{ commit {{ {rollup} }} }} }} }}
+    }}
+    ci_default_r{repo_index}: defaultBranchRef {{
+      name target {{ oid ... on Commit {{ url {rollup} }} }}
+    }}
+  }}"#
+    )
+}
+
+fn has_root_error(errors: &[GraphqlError], alias: &str) -> bool {
+    errors.iter().any(|error| {
+        error.path.len() == 1
+            && error.path.first().and_then(serde_json::Value::as_str) == Some(alias)
+    })
+}
+
 fn parse_remote_query(
     data: &HashMap<String, serde_json::Value>,
     errors: &[GraphqlError],
     repo_index: usize,
     remote: &RemoteQuery,
 ) -> Option<RemoteQueryOutcome> {
-    let repo_alias = format!("repo_{repo_index}");
-    let repo_value = data.get(&repo_alias)?;
-    if repo_value.is_null()
-        || errors.iter().any(|error| {
-            error.path.len() == 1
-                && error.path.first().and_then(serde_json::Value::as_str)
-                    == Some(repo_alias.as_str())
-        })
-    {
+    let repo_outcome = parse_repo_alias(data, errors, repo_index, remote);
+    let facts = parse_facts_alias(data, errors, repo_index);
+    if repo_outcome.is_none() && facts.is_none() {
         return None;
     }
-    let repo = repo_value.as_object()?;
+    let (branches, merged) = repo_outcome.unwrap_or_default();
+    Some(RemoteQueryOutcome {
+        branches,
+        merged,
+        facts,
+    })
+}
+
+fn parse_repo_alias(
+    data: &HashMap<String, serde_json::Value>,
+    errors: &[GraphqlError],
+    repo_index: usize,
+    remote: &RemoteQuery,
+) -> Option<(HashMap<String, BranchSummary>, Option<Vec<MergedPr>>)> {
+    let repo_alias = format!("repo_{repo_index}");
+    let repo = data
+        .get(&repo_alias)
+        .filter(|value| !value.is_null() && !has_root_error(errors, &repo_alias))?
+        .as_object()?;
     let mut answered = HashMap::new();
 
     for (branch_index, branch) in remote.branches.iter().enumerate() {
@@ -1283,10 +1352,204 @@ fn parse_remote_query(
         }
     }
 
-    Some(RemoteQueryOutcome {
-        branches: answered,
-        merged: parse_merged_prs(repo.get(&format!("merged_r{repo_index}"))),
+    Some((
+        answered,
+        parse_merged_prs(repo.get(&format!("merged_r{repo_index}"))),
+    ))
+}
+
+fn has_field_error(errors: &[GraphqlError], root_alias: &str, field_alias: &str) -> bool {
+    errors.iter().any(|error| {
+        error.path.len() >= 2
+            && error.path.first().and_then(serde_json::Value::as_str) == Some(root_alias)
+            && error.path.get(1).and_then(serde_json::Value::as_str) == Some(field_alias)
     })
+}
+
+fn parse_facts_alias(
+    data: &HashMap<String, serde_json::Value>,
+    errors: &[GraphqlError],
+    repo_index: usize,
+) -> Option<Vec<FoundFact>> {
+    let alias = format!("facts_{repo_index}");
+    let repo = data
+        .get(&alias)
+        .filter(|value| !value.is_null() && !has_root_error(errors, &alias))?
+        .as_object()?;
+    let prs_alias = format!("ci_prs_r{repo_index}");
+    let default_alias = format!("ci_default_r{repo_index}");
+    if has_field_error(errors, &alias, &prs_alias)
+        || has_field_error(errors, &alias, &default_alias)
+    {
+        return None;
+    }
+    let prs = parse_ci_prs(repo.get(&prs_alias))?;
+    let default_branch = parse_ci_default(repo.get(&default_alias))?;
+    let mut facts = prs;
+    facts.extend(default_branch);
+    Some(facts)
+}
+
+#[derive(Deserialize)]
+struct GraphqlCiPrConnection {
+    nodes: Vec<Option<GraphqlCiPrNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphqlCiPrNode {
+    number: u64,
+    url: String,
+    head_ref_name: String,
+    head_ref_oid: String,
+    commits: GraphqlCiCommitConnection,
+}
+
+#[derive(Deserialize)]
+struct GraphqlCiCommitConnection {
+    nodes: Vec<Option<GraphqlCiCommitNode>>,
+}
+
+#[derive(Deserialize)]
+struct GraphqlCiCommitNode {
+    commit: GraphqlCiCommit,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphqlCiCommit {
+    status_check_rollup: Option<GraphqlCiRollup>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphqlCiDefaultBranch {
+    name: String,
+    target: Option<GraphqlCiDefaultTarget>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphqlCiDefaultTarget {
+    oid: String,
+    url: Option<String>,
+    status_check_rollup: Option<GraphqlCiRollup>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct GraphqlCiRollup {
+    contexts: GraphqlCiContexts,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphqlCiContexts {
+    #[serde(default)]
+    check_run_counts_by_state: Vec<GraphqlStateCount>,
+    #[serde(default)]
+    status_context_counts_by_state: Vec<GraphqlStateCount>,
+    #[serde(default)]
+    nodes: Vec<Option<GraphqlCiContextNode>>,
+}
+
+#[derive(Deserialize)]
+struct GraphqlStateCount {
+    state: String,
+    count: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphqlCiContextNode {
+    completed_at: Option<String>,
+    created_at: Option<String>,
+}
+
+fn parse_ci_prs(value: Option<&serde_json::Value>) -> Option<Vec<FoundFact>> {
+    let connection = GraphqlCiPrConnection::deserialize(value?).ok()?;
+    let facts = connection
+        .nodes
+        .into_iter()
+        .flatten()
+        .filter_map(|node| {
+            let rollup = node
+                .commits
+                .nodes
+                .into_iter()
+                .flatten()
+                .next()?
+                .commit
+                .status_check_rollup?;
+            let at = ci_failed_at(&rollup)?;
+            Some(FoundFact {
+                kind: FactKind::CiFailed,
+                number: Some(node.number),
+                branch: Some(node.head_ref_name),
+                url: node.url,
+                at,
+                mark: node.head_ref_oid,
+            })
+        })
+        .collect();
+    Some(facts)
+}
+
+fn parse_ci_default(value: Option<&serde_json::Value>) -> Option<Option<FoundFact>> {
+    let value = value?;
+    if value.is_null() {
+        return Some(None);
+    }
+    let default_branch = GraphqlCiDefaultBranch::deserialize(value).ok()?;
+    let Some(target) = default_branch.target else {
+        return Some(None);
+    };
+    let Some(rollup) = target.status_check_rollup else {
+        return Some(None);
+    };
+    let Some(at) = ci_failed_at(&rollup) else {
+        return Some(None);
+    };
+    let Some(url) = target.url else {
+        return Some(None);
+    };
+    Some(Some(FoundFact {
+        kind: FactKind::CiFailed,
+        number: None,
+        branch: Some(default_branch.name),
+        url,
+        at,
+        mark: target.oid,
+    }))
+}
+
+pub(crate) fn ci_failed_at(rollup: &GraphqlCiRollup) -> Option<u64> {
+    let counts = rollup
+        .contexts
+        .check_run_counts_by_state
+        .iter()
+        .chain(&rollup.contexts.status_context_counts_by_state);
+    let mut failed = false;
+    for entry in counts {
+        if entry.count == 0 {
+            continue;
+        }
+        match entry.state.as_str() {
+            "QUEUED" | "IN_PROGRESS" | "PENDING" | "WAITING" | "EXPECTED" => return None,
+            "FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE" | "ERROR" => failed = true,
+            _ => {}
+        }
+    }
+    if !failed {
+        return None;
+    }
+    rollup
+        .contexts
+        .nodes
+        .iter()
+        .flatten()
+        .filter_map(|node| node.completed_at.as_deref().or(node.created_at.as_deref()))
+        .filter_map(parse_github_timestamp)
+        .max()
 }
 
 #[derive(Deserialize)]
@@ -2018,7 +2281,7 @@ mod tests {
             repo_key: PathBuf::from(format!("/{name}/.git")),
             repo_root: PathBuf::from(format!("/{name}")),
             branches: vec!["main".to_string()],
-            merged: false,
+            wanted: BTreeSet::new(),
         }
     }
 
@@ -2409,7 +2672,15 @@ mod tests {
     fn merged_request(name: &str) -> BranchQueryRequest {
         BranchQueryRequest {
             branches: Vec::new(),
-            merged: true,
+            wanted: BTreeSet::from([Wanted::Merged]),
+            ..branch_request(name)
+        }
+    }
+
+    fn ci_request(name: &str, branches: Vec<String>) -> BranchQueryRequest {
+        BranchQueryRequest {
+            branches,
+            wanted: BTreeSet::from([Wanted::Fact(FactKind::CiFailed)]),
             ..branch_request(name)
         }
     }
@@ -2474,6 +2745,140 @@ mod tests {
         let (outcomes, _) = fetch_merged(vec![merged_request("app")], answer);
 
         assert!(outcomes.is_empty());
+    }
+
+    #[test]
+    fn ci_failed_at_ignores_running_cancelled_and_skipped_and_reads_counts() {
+        let rollup = |check_counts: serde_json::Value,
+                      status_counts: serde_json::Value,
+                      nodes: serde_json::Value| {
+            serde_json::from_value::<GraphqlCiRollup>(serde_json::json!({
+                "contexts": {
+                    "checkRunCountsByState": check_counts,
+                    "statusContextCountsByState": status_counts,
+                    "nodes": nodes,
+                }
+            }))
+            .unwrap()
+        };
+        let done_node = serde_json::json!([{ "completedAt": "2026-03-24T14:05:00Z" }]);
+        let running = rollup(
+            serde_json::json!([
+                { "state": "FAILURE", "count": 1 },
+                { "state": "IN_PROGRESS", "count": 1 }
+            ]),
+            serde_json::json!([]),
+            done_node.clone(),
+        );
+        assert_eq!(ci_failed_at(&running), None);
+
+        let waiting = rollup(
+            serde_json::json!([
+                { "state": "FAILURE", "count": 1 },
+                { "state": "WAITING", "count": 1 }
+            ]),
+            serde_json::json!([]),
+            done_node.clone(),
+        );
+        assert_eq!(ci_failed_at(&waiting), None);
+
+        let cancelled = rollup(
+            serde_json::json!([
+                { "state": "CANCELLED", "count": 2 },
+                { "state": "SKIPPED", "count": 1 }
+            ]),
+            serde_json::json!([]),
+            done_node.clone(),
+        );
+        assert_eq!(ci_failed_at(&cancelled), None);
+
+        let failed_past_100 = rollup(
+            serde_json::json!([
+                { "state": "SUCCESS", "count": 120 },
+                { "state": "TIMED_OUT", "count": 1 }
+            ]),
+            serde_json::json!([]),
+            done_node.clone(),
+        );
+        assert_eq!(ci_failed_at(&failed_past_100), Some(1_774_361_100));
+
+        let status_error = rollup(
+            serde_json::json!([]),
+            serde_json::json!([{ "state": "ERROR", "count": 1 }]),
+            serde_json::json!([{ "createdAt": "2026-03-24T14:10:00Z" }]),
+        );
+        assert_eq!(ci_failed_at(&status_error), Some(1_774_361_400));
+
+        let empty = rollup(
+            serde_json::json!([]),
+            serde_json::json!([]),
+            serde_json::json!([]),
+        );
+        assert_eq!(ci_failed_at(&empty), None);
+    }
+
+    #[test]
+    fn facts_error_leaves_repo_badges_intact() {
+        let answer = serde_json::json!({
+            "data": {
+                "repo_0": { "pr_r0_b0": { "nodes": [] }, "ref_r0_b0": null },
+                "facts_0": null
+            },
+            "errors": [{ "message": "boom", "path": ["facts_0"] }]
+        });
+
+        let (outcomes, queries) =
+            fetch_merged(vec![ci_request("app", vec!["main".to_string()])], answer);
+
+        assert_eq!(queries.len(), 1);
+        assert!(queries[0].contains("facts_0: repository"));
+        assert!(queries[0].contains("repo_0: repository"));
+        let app = &outcomes[Path::new("/app/.git")];
+        assert!(app.answered.contains_key("main"));
+        assert_eq!(app.facts, None);
+    }
+
+    #[test]
+    fn ci_facts_parse_pr_and_default_branch_failures() {
+        let rollup = serde_json::json!({
+            "contexts": {
+                "checkRunCountsByState": [{ "state": "FAILURE", "count": 1 }],
+                "statusContextCountsByState": [],
+                "nodes": [{ "completedAt": "2026-03-24T14:05:00Z" }]
+            }
+        });
+        let answer = serde_json::json!({
+            "data": {
+                "facts_0": {
+                    "ci_prs_r0": {
+                        "nodes": [{
+                            "number": 9,
+                            "url": "https://github.com/owner/app/pull/9",
+                            "headRefName": "feat/ci",
+                            "headRefOid": "oid9",
+                            "commits": { "nodes": [{ "commit": { "statusCheckRollup": rollup } }] }
+                        }]
+                    },
+                    "ci_default_r0": {
+                        "name": "main",
+                        "target": {
+                            "oid": "oidmain",
+                            "url": "https://github.com/owner/app/commit/oidmain",
+                            "statusCheckRollup": rollup
+                        }
+                    }
+                }
+            }
+        });
+
+        let (outcomes, _) = fetch_merged(vec![ci_request("app", Vec::new())], answer);
+        let facts = outcomes[Path::new("/app/.git")].facts.as_ref().unwrap();
+        assert_eq!(facts.len(), 2);
+        assert_eq!(facts[0].number, Some(9));
+        assert_eq!(facts[0].mark, "oid9");
+        assert_eq!(facts[1].number, None);
+        assert_eq!(facts[1].branch.as_deref(), Some("main"));
+        assert_eq!(facts[1].mark, "oidmain");
     }
 
     #[test]

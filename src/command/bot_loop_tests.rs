@@ -42,6 +42,7 @@ struct Fixture {
     ended: RefCell<Vec<RunRecord>>,
     ledger_unreadable: Cell<bool>,
     merges: RefCell<Vec<Merge>>,
+    facts: RefCell<Vec<GithubFact>>,
     panes: RefCell<HashMap<String, LivePaneInfo>>,
 }
 
@@ -73,6 +74,7 @@ impl Fixture {
             ended: RefCell::default(),
             ledger_unreadable: Cell::new(false),
             merges: RefCell::default(),
+            facts: RefCell::default(),
             panes: RefCell::default(),
         };
         fixture.show(EMPTY_BOX);
@@ -157,6 +159,7 @@ impl Fixture {
                 }))
             },
             merges: &|| Ok(self.merges.borrow().clone()),
+            facts: &|| Ok(self.facts.borrow().clone()),
         };
         let home = self.root.path();
         let mut bot_loop =
