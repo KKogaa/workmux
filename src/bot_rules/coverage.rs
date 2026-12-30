@@ -10,7 +10,7 @@ use crate::codemaxxing::shell_text::{self, Part};
 
 const READING_TOOLS: [&str; 5] = ["Glob", "Grep", "Read", "WebFetch", "WebSearch"];
 
-pub(super) const NEVER_ALLOWED: [&str; 111] = [
+pub(super) const NEVER_ALLOWED: [&str; 121] = [
     "alacritty",
     "ansible",
     "ansible-playbook",
@@ -21,12 +21,14 @@ pub(super) const NEVER_ALLOWED: [&str; 111] = [
     "chrt",
     "clojure",
     "compgen",
+    "conda",
     "cp",
     "cua-driver",
     "curl",
     "dbus-run-session",
     "dbus-send",
     "dd",
+    "docker-compose",
     "dotool",
     "dtach",
     "ed",
@@ -57,6 +59,7 @@ pub(super) const NEVER_ALLOWED: [&str; 111] = [
     "i3-msg",
     "iex",
     "install",
+    "ipython",
     "irb",
     "java",
     "jshell",
@@ -68,6 +71,7 @@ pub(super) const NEVER_ALLOWED: [&str; 111] = [
     "lldb",
     "ln",
     "ltrace",
+    "luajit",
     "man",
     "mapfile",
     "more",
@@ -75,12 +79,15 @@ pub(super) const NEVER_ALLOWED: [&str; 111] = [
     "mv",
     "mysql",
     "nano",
+    "nawk",
     "nc",
     "ncat",
+    "nerdctl",
     "netcat",
     "niri",
     "nix",
     "nix-shell",
+    "nodejs",
     "nodemon",
     "nsenter",
     "nvim",
@@ -88,12 +95,15 @@ pub(super) const NEVER_ALLOWED: [&str; 111] = [
     "patch",
     "perf",
     "psql",
+    "pyenv",
     "r",
     "racket",
+    "rbenv",
     "readarray",
     "rlwrap",
     "rscript",
     "rsync",
+    "run0",
     "runcon",
     "scp",
     "sftp",
@@ -123,13 +133,15 @@ pub(super) const NEVER_ALLOWED: [&str; 111] = [
     "zip",
     "zmodload",
 ];
-pub(super) const NEVER_ALLOWED_WITH: [(&str, &str); 48] = [
+pub(super) const NEVER_ALLOWED_WITH: [(&str, &str); 56] = [
     ("find", "-delete"),
     ("find", "-fls"),
     ("find", "-fprint"),
+    ("gh", "--clone"),
     ("gh", "alias"),
     ("gh", "api"),
     ("gh", "auth"),
+    ("gh", "clone"),
     ("gh", "codespace"),
     ("gh", "config"),
     ("gh", "copilot"),
@@ -142,6 +154,7 @@ pub(super) const NEVER_ALLOWED_WITH: [(&str, &str); 48] = [
     ("git", "--ext-diff"),
     ("git", "--open-files-in-pager"),
     ("git", "--output"),
+    ("git", "--output-directory"),
     ("git", "--receive-pack"),
     ("git", "--upload-pack"),
     ("git", "-O"),
@@ -156,6 +169,7 @@ pub(super) const NEVER_ALLOWED_WITH: [(&str, &str); 48] = [
     ("git", "filter-branch"),
     ("git", "gui"),
     ("git", "hook"),
+    ("git", "init"),
     ("git", "instaweb"),
     ("git", "mergetool"),
     ("git", "send-email"),
@@ -171,21 +185,28 @@ pub(super) const NEVER_ALLOWED_WITH: [(&str, &str); 48] = [
     ("sort", "-o"),
     ("split", "--filter"),
     ("test", "-v"),
+    ("yq", "--in-place"),
+    ("yq", "--inplace"),
+    ("yq", "--split-exp"),
     ("yq", "-i"),
+    ("yq", "-s"),
 ];
 pub(super) const TASK_RUNNERS: [&str; 29] = [
     "ant", "bazel", "brew", "bundle", "cargo", "cmake", "composer", "dotnet", "gem", "gmake", "go",
     "gradle", "just", "make", "mise", "mix", "mvn", "ninja", "nox", "npm", "pip", "pnpm", "poetry",
     "rake", "task", "tox", "turbo", "uv", "yarn",
 ];
-pub(super) const DELETING_WORDS: [&str; 12] = [
+pub(super) const DELETING_WORDS: [&str; 15] = [
     "clean",
     "drop",
     "mirror",
     "prune",
+    "rimraf",
     "rm",
     "rmdir",
     "shred",
+    "trash",
+    "trash-put",
     "truncate",
     "uninstall",
     "unlink",
@@ -193,7 +214,17 @@ pub(super) const DELETING_WORDS: [&str; 12] = [
     "zap",
 ];
 
-const DELETING_GIT_OPTIONS: [&str; 6] = ["-D", "-d", "--delete", "--hard", "--mirror", "--prune"];
+pub(super) const DELETES_WITH: [(&str, &str); 8] = [
+    ("gh", "--clobber"),
+    ("gh", "-d"),
+    ("git", "--delete"),
+    ("git", "--hard"),
+    ("git", "--mirror"),
+    ("git", "--prune"),
+    ("git", "-D"),
+    ("git", "-d"),
+];
+const PRUNING_COMMANDS: [&str; 3] = ["fetch", "pull", "remote"];
 
 static NAMES_A_DELETE: LazyLock<Regex> = LazyLock::new(|| pattern("delete|remove|destroy|purge"));
 static ACTING_TOOL: LazyLock<Regex> = LazyLock::new(|| {
@@ -313,33 +344,47 @@ fn why_never_part(part: &Part, workmux_may: fn(&[String]) -> bool) -> Option<Why
         return Some(Why::Redirects);
     }
     let name = program.to_ascii_lowercase();
-    let deletes_in_git = || {
-        let mut options = DELETING_GIT_OPTIONS.iter();
-        name == "git" && options.any(|option| words.iter().any(|word| names(word, option)))
-    };
     if deletes(&part.words.join(" "))
         || part.words.iter().any(|word| names_a_delete(word))
-        || deletes_in_git()
+        || has_one_of(&DELETES_WITH, &name, words).is_some()
+        || (name == "git" && deletes_a_git_ref(words))
     {
         return Some(Why::Deletes);
     }
     let runs_any = program.contains('/')
         || shell_text::is_shell_word(program)
         || runs_others(program)
-        || NEVER_ALLOWED.contains(&unversioned(&name));
+        || [name.as_str(), unversioned(&name)]
+            .iter()
+            .any(|name| NEVER_ALLOWED.contains(name));
     if runs_any {
         return Some(Why::RunsOthers(program.clone()));
     }
     if runs_other_words(&name, words) {
         return Some(Why::RunsOthers(part.words.join(" ")));
     }
-    let with = NEVER_ALLOWED_WITH
-        .iter()
-        .find(|(runner, with)| name == *runner && words.iter().any(|word| names(word, with)));
-    if let Some((_, with)) = with {
+    if let Some(with) = has_one_of(&NEVER_ALLOWED_WITH, &name, words) {
         return Some(Why::RunsOthers(format!("{program} {with}")));
     }
     (name == "workmux" && !workmux_may(&part.words)).then_some(Why::Workmux)
+}
+
+fn has_one_of(
+    list: &[(&str, &'static str)],
+    program: &str,
+    words: &[String],
+) -> Option<&'static str> {
+    list.iter()
+        .find(|(name, with)| program == *name && words.iter().any(|word| names(word, with)))
+        .map(|(_, with)| *with)
+}
+
+fn deletes_a_git_ref(words: &[String]) -> bool {
+    let has = |wanted: &str| words.iter().any(|word| names(word, wanted));
+    let empties_a_ref = words
+        .iter()
+        .any(|word| word.trim_start_matches('+').starts_with(':'));
+    (has("push") && empties_a_ref) || (has("-p") && PRUNING_COMMANDS.into_iter().any(has))
 }
 
 fn names_a_delete(word: &str) -> bool {

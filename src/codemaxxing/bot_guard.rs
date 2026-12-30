@@ -159,7 +159,8 @@ where
             .is_some_and(|words| is_unprompted_note(words));
         let changes_settings =
             !plain_start && !plain_note && self.changes_settings(tool, input, command, cwd);
-        let starts = plain_start || (!plain_note && STARTS_WORK.is_match(command));
+        let starts = plain_start
+            || (!plain_note && (STARTS_WORK.is_match(command) || has_a_plain_start(command)));
         let deletes = !plain_start
             && !plain_note
             && (DELETES.is_match(command) || DELETING_TOOL.is_match(tool));
@@ -323,6 +324,11 @@ where
 
 fn asks<'r>(asked: &Asked, rules: &'r [Rule]) -> Option<Verdict<'r>> {
     bot_rules::asks(asked, rules, &|| main_repo_root(asked.cwd).ok())
+}
+
+fn has_a_plain_start(command: &str) -> bool {
+    shell_text::parts(command)
+        .is_some_and(|parts| parts.iter().any(|part| is_unprompted_start(&part.words)))
 }
 
 fn deny_message(command: &str) -> String {

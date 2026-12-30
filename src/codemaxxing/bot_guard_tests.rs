@@ -813,7 +813,17 @@ fn an_allow_rule_never_beats_an_ask_or_a_refusal() {
 fn an_ask_first_bot_asks_before_a_start_that_a_rule_allows() {
     let mut asked = with_allow_rule(chat, "workmux add");
     asked.ask_first = true;
-    assert!(is_asked(&asked.at_prompt(START)));
+    [
+        START,
+        "work\"mux\" add x -b -p hi",
+        "'workmux' add x -b -p hi",
+        "work\\mux add x -b -p hi",
+    ]
+    .iter()
+    .for_each(|command| {
+        assert!(is_asked(&asked.before(command)), "{command}");
+        assert!(is_asked(&asked.at_prompt(command)), "{command}");
+    });
 }
 
 #[test]

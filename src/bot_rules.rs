@@ -541,8 +541,8 @@ fn names_another_folder(part: &Part) -> bool {
         .any(|word| word.starts_with("GIT_") || word.starts_with("GH_"))
         || words.iter().any(|word| {
             let option = word.split_once('=').map_or(word.as_str(), |(name, _)| name);
-            word.starts_with("-C")
-                || word.starts_with("-R")
+            names(word, "-C")
+                || names(word, "-R")
                 || word.contains("://")
                 || OTHER_FOLDER_OPTIONS.contains(&option)
         })

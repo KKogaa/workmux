@@ -1,5 +1,6 @@
 use super::coverage::{
-    DELETING_WORDS, NEVER_ALLOWED, NEVER_ALLOWED_WITH, TASK_RUNNERS, why_never_command,
+    DELETES_WITH, DELETING_WORDS, NEVER_ALLOWED, NEVER_ALLOWED_WITH, TASK_RUNNERS,
+    why_never_command,
 };
 use super::tests::{allow_rule, rule};
 use super::*;
@@ -158,6 +159,8 @@ fn an_allow_rule_for_some_projects_holds_only_when_the_command_is_surely_there()
     [
         "gh issue view 5 -R o/r",
         "gh issue view 5 --repo=o/r",
+        "gh issue view 5 -cR o/r",
+        "gh issue view 5 -cRo/r",
         "gh issue view https://github.com/o/r/issues/5",
     ]
     .iter()
@@ -261,6 +264,7 @@ fn a_program_that_can_run_any_other_is_refused_when_the_rule_is_added() {
     RUNS_OTHERS_WITH
         .iter()
         .chain(&NEVER_ALLOWED_WITH)
+        .chain(&DELETES_WITH)
         .for_each(|(name, with)| {
             refused(&format!("{name} {with}"));
             refused(&format!("{name} a {with} x"));
@@ -297,6 +301,14 @@ fn a_program_that_can_run_any_other_is_refused_when_the_rule_is_added() {
         "git push --dele origin x",
         "git push -fd origin x",
         "git push origin :x",
+        "git push origin +:x",
+        "git fetch -p",
+        "git remote update -p origin",
+        "gh pr merge 5 -sd",
+        "gh pr close 5 -d",
+        "gh repo clone o/r x -- -c core.hooksPath=/tmp/h",
+        "gh repo fork o/r --clone -- -c x=y",
+        "yq --inplace .a=1 x",
         "git push --exec=x /repo",
         "git stash clear",
         "trap ls EXIT",
