@@ -323,6 +323,9 @@ fn no_channel_notice(config: &Config) -> Option<&'static str> {
 }
 
 fn event(args: &AddArgs) -> Result<On> {
+    if args.keep_content && !matches!(args.on, Event::Webhook) {
+        bail!("--keep-content needs --on webhook");
+    }
     let every = args.every.unwrap_or(NonZeroU32::MIN);
     let counted = match args.on {
         Event::RunEnded => On::RunEnded { every },
@@ -346,9 +349,6 @@ fn event(args: &AddArgs) -> Result<On> {
         }
         Event::Time => return time(args),
     };
-    if args.keep_content {
-        bail!("--keep-content needs --on webhook");
-    }
     if args.at.is_some() || !args.weekdays.is_empty() || args.min_runs.is_some() {
         bail!("--at, --weekday and --min-runs need --on time");
     }
@@ -356,9 +356,6 @@ fn event(args: &AddArgs) -> Result<On> {
 }
 
 fn time(args: &AddArgs) -> Result<On> {
-    if args.keep_content {
-        bail!("--keep-content needs --on webhook");
-    }
     let Some(at) = args.at else {
         bail!("--on time needs --at HH:MM");
     };

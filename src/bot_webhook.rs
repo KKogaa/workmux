@@ -137,14 +137,15 @@ pub fn valid_delivery_id(value: &str) -> bool {
 }
 
 pub fn valid_trigger_id(id: &str) -> bool {
-    (1..=MAX_TRIGGER_ID_LEN).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    valid_id(id, MAX_TRIGGER_ID_LEN)
 }
 
 pub fn valid_content_id(id: &str) -> bool {
-    (1..=MAX_CONTENT_ID_LEN).contains(&id.len())
+    valid_id(id, MAX_CONTENT_ID_LEN)
+}
+
+fn valid_id(id: &str, max_len: usize) -> bool {
+    (1..=max_len).contains(&id.len())
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -284,8 +285,8 @@ pub fn record_delivery(
         }
         if keep_content {
             let item = new_content_id()?;
-            write_content(&bot_dir, trigger_id, &item, body)?;
             written_item = Some(item.clone());
+            write_content(&bot_dir, trigger_id, &item, body)?;
             delivery.content = Some(item);
         }
         known.push(delivery);
@@ -437,19 +438,38 @@ fn trim_content_bodies(known: &mut [Delivery], max_bodies: usize) -> Vec<String>
 }
 
 fn remove_orphan_content(dir: &Path, kept: &HashSet<String>) -> usize {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return 0;
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return 0,
+        Err(error) => {
+            tracing::warn!(%error, path = %dir.display(), "failed to read webhook content dir");
+            return 0;
+        }
     };
     let mut deleted = 0;
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(%error, path = %dir.display(), "failed to read webhook content entry");
+                continue;
+            }
+        };
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
         if kept.contains(name_str.as_ref()) {
             continue;
         }
         let path = entry.path();
-        if path.is_file() && fs::remove_file(&path).is_ok() {
-            deleted += 1;
+        if !path.is_file() {
+            continue;
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => deleted += 1,
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "failed to remove orphan webhook content");
+            }
         }
     }
     deleted
