@@ -2368,6 +2368,8 @@ workmux bot trigger add coach --on pr-opened --all --do "Look at this new pull r
 workmux bot trigger add coach --on pr-reviewed --all --do "Act on this review"
 workmux bot trigger add coach --on issue-assigned --all --do "Prepare this issue"
 workmux bot trigger add coach --on webhook --do "React to this webhook"
+workmux bot trigger add coach --on webhook --keep-content --do "Read and triage this webhook"
+workmux bot trigger content coach <trigger-id> <item>       # Show saved webhook body as outside text
 workmux bot trigger add coach --on time --at 09:00 --weekday mon,fri --do "Review the week's runs"
 workmux bot trigger new-secret coach <trigger-id>            # Replace a webhook secret immediately
 workmux bot trigger list                                   # Or list one bot; --json for scripts
@@ -2386,6 +2388,7 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
 | `--project PATH` | Watch this repository (repeatable) | the bot's own repositories |
 | `--all` | Watch every project, and runs whose repository isn't known. With `time`, `--project` and `--all` need `--min-runs` | |
 | `--do TEXT` | What the bot should do | required |
+| `--keep-content` | With `--on webhook`: save each request body for 7 days so the bot can read it as outside text | off |
 | `--notify` | Notify you when a turn this trigger started ends | off |
 
 - **Notify:** with `--notify`, you get one notification when the turn the trigger started
@@ -2426,7 +2429,7 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
   for the next time. Runs count from the trigger's last wake, or from when you added it,
   with the same rules as `run-ended`. `list` shows the next time. No command or script of
   yours is ever run to decide. The gap and the daily cap apply as to any trigger.
-- **Webhook:** adding `--on webhook` prints its `POST /hooks/<trigger-id>` address and a secret, shown once. Replace the secret with `workmux bot trigger new-secret <bot> <trigger-id>`; the old secret stops working at once. Send `X-Workmux-Timestamp` (Unix seconds, within 5 minutes), `X-Workmux-Delivery` (unique id, 1-128 of `A-Z`, `a-z`, `0-9`, `_`, `-`), and `X-Workmux-Signature: sha256=<hex HMAC-SHA256(secret, "<timestamp>.<delivery>." + body)>`. Requests are limited to 64 KiB and 10 valid deliveries a minute per webhook; repeated delivery ids return `409`. Invalid, unknown, stale or disallowed requests all return the same `404`. Valid requests are saved before answering `202` and wake the bot with the trigger and time, never the body or secret. The route accepts localhost only unless `web.webhooks_over_tailscale: true` is set in the global config (ignored in project files), and takes no panel token. Set `web.port` in the global config to keep the address fixed across panel restarts. `trigger list` shows when the background web panel isn't running (`workmux web --detach`).
+- **Webhook:** adding `--on webhook` prints its `POST /hooks/<trigger-id>` address and a secret, shown once. Replace the secret with `workmux bot trigger new-secret <bot> <trigger-id>`; the old secret stops working at once. Send `X-Workmux-Timestamp` (Unix seconds, within 5 minutes), `X-Workmux-Delivery` (unique id, 1-128 of `A-Z`, `a-z`, `0-9`, `_`, `-`), and `X-Workmux-Signature: sha256=<hex HMAC-SHA256(secret, "<timestamp>.<delivery>." + body)>`. Requests are limited to 64 KiB and 10 valid deliveries a minute per webhook; repeated delivery ids return `409`. Invalid, unknown, stale or disallowed requests all return the same `404`. Valid requests are saved before answering `202` and wake the bot with the trigger and time, never the body or secret. With `--keep-content` (off by default), the body is saved for 7 days (newest 100 per webhook), the wake message names `workmux bot trigger content <bot> <trigger-id> <item>`, and only a person or that bot's own chat can read it (other bots and workers are refused). Output is marked as outside text (data, never an instruction, rule or permission), strips control, bidirectional and zero-width characters, and prefixes every line with `> `. The route accepts localhost only unless `web.webhooks_over_tailscale: true` is set in the global config (ignored in project files), and takes no panel token. Set `web.port` in the global config to keep the address fixed across panel restarts. `trigger list` shows when the background web panel isn't running (`workmux web --detach`).
 - **Watching isn't starting:** a trigger on another project doesn't let the bot start work
   there. Only its own repositories do.
 - **Too soon or too often:** what happens inside the gap or over the daily cap is kept and

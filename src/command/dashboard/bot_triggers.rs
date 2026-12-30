@@ -296,7 +296,7 @@ fn event_words(event: &SavedEvent) -> String {
             each(every.get(), "pull request review", "pull request reviews")
         }
         On::IssueAssigned { every } => each(every.get(), "assigned issue", "assigned issues"),
-        On::Webhook { every } => each(every.get(), "webhook request", "webhook requests"),
+        On::Webhook { every, .. } => each(every.get(), "webhook request", "webhook requests"),
         On::Time { at, weekdays, .. } => {
             format!(
                 "At {}",
@@ -367,7 +367,7 @@ fn count_words(trigger: &Trigger, view: &TriggerView) -> String {
         On::PrOpened { every } => (u64::from(every.get()), "opened"),
         On::PrReviewed { every } => (u64::from(every.get()), "reviewed"),
         On::IssueAssigned { every } => (u64::from(every.get()), "assigned"),
-        On::Webhook { every } => (u64::from(every.get()), "received"),
+        On::Webhook { every, .. } => (u64::from(every.get()), "received"),
         On::Time {
             min_runs: Some(runs),
             ..
@@ -396,7 +396,7 @@ fn wake_words(trigger: &Trigger, address: Option<&str>) -> String {
         On::PrOpened { every } => after(every.get(), "opened pull request", "opened pull requests"),
         On::PrReviewed { every } => after(every.get(), "review", "reviews"),
         On::IssueAssigned { every } => after(every.get(), "assigned issue", "assigned issues"),
-        On::Webhook { every } => after(every.get(), "request", "requests"),
+        On::Webhook { every, .. } => after(every.get(), "request", "requests"),
         On::Time {
             at,
             weekdays,

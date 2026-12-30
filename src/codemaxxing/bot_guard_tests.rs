@@ -505,3 +505,15 @@ fn webhook_new_secret_is_denied_for_bots() {
         Guard::Pass
     );
 }
+
+#[test]
+fn webhook_content_is_allowed_and_keep_content_add_is_denied_for_bots() {
+    let asked = Asked::by(chat);
+    assert_eq!(
+        asked.before("workmux bot trigger content abc123 wh1 item1"),
+        Guard::Pass
+    );
+    assert!(is_denied(&asked.before(
+        "workmux bot trigger add abc123 --on webhook --keep-content --do hi"
+    )));
+}

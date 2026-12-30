@@ -358,6 +358,7 @@ impl<'a> BotLoop<'a> {
             return Ok(Next::Exit);
         }
         let bot = self.bots.load(self.id)?;
+        self.expire_webhooks(&bot);
         self.wake.note_paused(bot.paused);
         let works = self.read_works(&bot)?;
         if let Err(error) = self.take_events(&bot) {
@@ -393,6 +394,15 @@ impl<'a> BotLoop<'a> {
             None => {
                 self.open_chat(config);
                 Ok(Next::NewsWaits)
+            }
+        }
+    }
+
+    fn expire_webhooks(&self, bot: &Bot) {
+        let now = (self.deps.now)();
+        for trigger in bot.triggers.iter().filter(|trigger| trigger.is_webhook()) {
+            if let Err(error) = bot_webhook::expire_content(self.bots, self.id, &trigger.id, now) {
+                tracing::warn!(%error, trigger = trigger.id, "failed to expire webhook content");
             }
         }
     }
