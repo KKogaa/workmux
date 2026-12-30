@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::bot_clock::{ClockTime, Schedule, Weekday, system_offset};
 use crate::bot_news::{Counted, Wake};
+use crate::bot_start::{self, Caller};
 use crate::bot_store::{Bot, BotStore, new_id, unique_main_worktree_roots};
 use crate::bot_trigger::{On, Projects, Start, Trigger, check_instruction};
 use crate::bot_webhook::{
@@ -62,6 +63,13 @@ pub enum TriggerAction {
         bot: String,
         trigger_id: String,
     },
+    /// Show the saved body of a webhook request, marked as outside text
+    Content {
+        /// Name or id
+        bot: String,
+        trigger_id: String,
+        item: String,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -98,6 +106,9 @@ pub struct AddArgs {
     /// Notify me when a turn this trigger started ends, through the notifications set up
     #[arg(long)]
     notify: bool,
+    /// With --on webhook: save each request body for 7 days so the bot can read it as outside text
+    #[arg(long)]
+    keep_content: bool,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
@@ -124,7 +135,7 @@ enum Event {
 
 impl TriggerAction {
     pub fn changes_a_bot(&self) -> bool {
-        !matches!(self, Self::List { .. })
+        !matches!(self, Self::List { .. } | Self::Content { .. })
     }
 }
 
@@ -179,8 +190,54 @@ pub fn run(
             );
             println!("Secret (shown once): {}", secret.expose());
         }
+        TriggerAction::Content {
+            bot,
+            trigger_id,
+            item,
+        } => {
+            let text = read_content(store, foremen, &bot, &trigger_id, &item, || {
+                bot_start::caller(mux)
+            })?;
+            print!("{text}");
+        }
     }
     Ok(())
+}
+
+fn read_content(
+    store: &BotStore,
+    foremen: Vec<ForemanBot>,
+    bot_key: &str,
+    trigger_id: &str,
+    item: &str,
+    caller: impl FnOnce() -> Result<Caller>,
+) -> Result<String> {
+    let id = chat_bot(store, foremen, bot_key)?;
+    authorize_content_reader(caller, &id)?;
+    if !bot_webhook::valid_trigger_id(trigger_id) || !bot_webhook::valid_content_id(item) {
+        bail!("Webhook content not found");
+    }
+    let bot = store.load(&id)?;
+    let has_trigger = bot
+        .triggers
+        .iter()
+        .any(|trigger| trigger.id == trigger_id && trigger.is_webhook());
+    if !has_trigger {
+        bail!("Webhook trigger '{trigger_id}' not found");
+    }
+    let Some(raw) = bot_webhook::read_content(&bot.dir, trigger_id, item)? else {
+        bail!("Webhook content '{item}' not found or expired");
+    };
+    Ok(bot_webhook::format_content(&raw))
+}
+
+fn authorize_content_reader(caller: impl FnOnce() -> Result<Caller>, id: &str) -> Result<()> {
+    match caller()? {
+        Caller::Person => Ok(()),
+        Caller::Chat { bot_id, .. } if bot_id == id => Ok(()),
+        Caller::Chat { .. } => bail!("A bot can only read content from its own webhooks"),
+        Caller::Work { .. } => bail!("Work started by a bot can't read webhook content"),
+    }
 }
 
 fn print_old_details(mux: &dyn Multiplexer, store: &BotStore, id: &str) -> Result<()> {
@@ -282,10 +339,16 @@ fn event(args: &AddArgs) -> Result<On> {
             if args.at.is_some() || !args.weekdays.is_empty() || args.min_runs.is_some() {
                 bail!("--at, --weekday and --min-runs need --on time");
             }
-            return Ok(On::Webhook { every });
+            return Ok(On::Webhook {
+                every,
+                keep_content: args.keep_content,
+            });
         }
         Event::Time => return time(args),
     };
+    if args.keep_content {
+        bail!("--keep-content needs --on webhook");
+    }
     if args.at.is_some() || !args.weekdays.is_empty() || args.min_runs.is_some() {
         bail!("--at, --weekday and --min-runs need --on time");
     }
@@ -293,6 +356,9 @@ fn event(args: &AddArgs) -> Result<On> {
 }
 
 fn time(args: &AddArgs) -> Result<On> {
+    if args.keep_content {
+        bail!("--keep-content needs --on webhook");
+    }
     let Some(at) = args.at else {
         bail!("--on time needs --at HH:MM");
     };
