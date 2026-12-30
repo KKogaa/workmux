@@ -1314,12 +1314,14 @@ fn parse_remote_query(
     })
 }
 
+type RepoAliasOutcome = (HashMap<String, BranchSummary>, Option<Vec<MergedPr>>);
+
 fn parse_repo_alias(
     data: &HashMap<String, serde_json::Value>,
     errors: &[GraphqlError],
     repo_index: usize,
     remote: &RemoteQuery,
-) -> Option<(HashMap<String, BranchSummary>, Option<Vec<MergedPr>>)> {
+) -> Option<RepoAliasOutcome> {
     let repo_alias = format!("repo_{repo_index}");
     let repo = data
         .get(&repo_alias)
@@ -1534,7 +1536,9 @@ pub(crate) fn ci_failed_at(rollup: &GraphqlCiRollup) -> Option<u64> {
             continue;
         }
         match entry.state.as_str() {
-            "QUEUED" | "IN_PROGRESS" | "PENDING" | "WAITING" | "EXPECTED" => return None,
+            "QUEUED" | "IN_PROGRESS" | "PENDING" | "REQUESTED" | "WAITING" | "EXPECTED" => {
+                return None;
+            }
             "FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE" | "ERROR" => failed = true,
             _ => {}
         }
@@ -2781,6 +2785,16 @@ mod tests {
             done_node.clone(),
         );
         assert_eq!(ci_failed_at(&waiting), None);
+
+        let requested = rollup(
+            serde_json::json!([
+                { "state": "FAILURE", "count": 1 },
+                { "state": "REQUESTED", "count": 1 }
+            ]),
+            serde_json::json!([]),
+            done_node.clone(),
+        );
+        assert_eq!(ci_failed_at(&requested), None);
 
         let cancelled = rollup(
             serde_json::json!([
