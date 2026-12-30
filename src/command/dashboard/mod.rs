@@ -277,7 +277,6 @@ pub fn run(
     Ok(())
 }
 
-/// Gives the terminal to the editor and takes it back.
 fn edit_memory(app: &mut App, session: &mut TerminalSession, bot_id: &str) -> Result<()> {
     session.restore()?;
     app.run_memory_edit(bot_id);

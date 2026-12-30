@@ -154,7 +154,6 @@ pub(super) fn hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str
     hints
 }
 
-/// The numbered sections with how much each holds, the one on screen in bold.
 fn title(app: &App) -> Line<'static> {
     let palette = &app.palette;
     let section = app.bots.page().map(|page| page.section);
@@ -295,8 +294,6 @@ pub(super) fn render(f: &mut Frame, app: &mut App, area: Rect) {
     app.bots.scroll_page_to(scroll);
 }
 
-/// Draws the rows of a list that fit, between the counts of those above and below, and returns
-/// where each can be clicked.
 pub(super) fn put_rows(
     f: &mut Frame,
     palette: &ThemePalette,
@@ -527,7 +524,6 @@ fn failure_lines(
     lines
 }
 
-/// Puts `lead` before the first line and the same room before the others.
 pub(super) fn hanging(lines: Vec<Line<'static>>, lead: &'static str) -> Vec<Line<'static>> {
     let indented = lines.into_iter().enumerate().map(|(index, mut line)| {
         let lead = if index == 0 { lead } else { "   " };
@@ -537,7 +533,6 @@ pub(super) fn hanging(lines: Vec<Line<'static>>, lead: &'static str) -> Vec<Line
     indented.collect()
 }
 
-/// A value of the detail box beside its label, wrapped under itself.
 pub(super) fn labelled(
     label: &str,
     value: &str,

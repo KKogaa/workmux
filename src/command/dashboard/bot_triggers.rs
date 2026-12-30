@@ -91,7 +91,6 @@ pub fn load_bots(mux: Arc<dyn Multiplexer>, logs: &Mutex<DecisionLogs>) -> Resul
     Ok(loaded)
 }
 
-/// The memory of one bot as the screen shows it, read again after a change to it.
 pub fn read_memory(bot_id: &str) -> Option<MemoryView> {
     let store = BotStore::new(&crate::xdg::state_dir().ok()?);
     let bot = store

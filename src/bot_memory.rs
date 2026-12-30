@@ -122,8 +122,6 @@ impl BotStore {
         })
     }
 
-    /// Undoes `note_id` only while it is still the newest saved note the memory holds, so a note
-    /// saved since the person looked is never removed in its place.
     pub fn undo_shown_note(&self, id: &str, note_id: &str, now: u64) -> Result<Note> {
         let _lock = self.lock()?;
         self.record(id)?;
@@ -194,8 +192,6 @@ pub(crate) fn saved_notes(dir: &Path) -> Result<Vec<Note>> {
     read_notes(&dir.join(LOG_FILE))
 }
 
-/// For each note, the line of the memory that holds it. Newer notes claim the later lines, as undo
-/// removes the last one.
 pub(crate) fn held_lines(notes: &[Note], memory: &str) -> Vec<Option<usize>> {
     let mut free: HashMap<&str, Vec<usize>> = HashMap::new();
     for (index, line) in memory.lines().enumerate() {

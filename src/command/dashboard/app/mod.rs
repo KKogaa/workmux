@@ -184,7 +184,6 @@ pub struct App {
     pub pending_orchestrator_list: Option<super::orchestrator_list::OrchestratorList>,
     pub pending_orchestrator: Option<PendingOrchestrator>,
     pub pending_add_worktree: Option<AddWorktreeState>,
-    /// The bot whose memory the dashboard loop opens in the editor.
     pub pending_memory_edit: Option<String>,
     pub sweep_progress: Option<SweepProgress>,
     pub worktree_project_override: Option<(String, PathBuf)>,

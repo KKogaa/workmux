@@ -34,7 +34,6 @@ fn from_style(row: &NoteRow, palette: &ThemePalette) -> Style {
     Style::default().fg(color)
 }
 
-/// Who saved the note and when, as far as the log says.
 fn source(row: &NoteRow) -> String {
     match (row.origin, &row.at) {
         (Origin::You, Some(at)) => format!("you, {at}"),
@@ -43,7 +42,6 @@ fn source(row: &NoteRow) -> String {
     }
 }
 
-/// The size of the memory against its limit, for the frame of the page.
 pub(super) fn size(memory: &MemoryView, is_wide: bool) -> Option<String> {
     let chars = format_count(memory.chars?);
     let limit = format_count(memory.limit);
@@ -74,7 +72,6 @@ pub(super) fn hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str
     hints
 }
 
-/// The list of notes inside the frame of the page, and the box of the selected one below it.
 pub(super) fn render(f: &mut Frame, app: &mut App, area: Rect, title: Line<'static>) {
     let Some(page) = app.bots.page() else {
         return;

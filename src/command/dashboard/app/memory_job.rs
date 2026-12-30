@@ -30,11 +30,11 @@ impl MemoryJob {
     }
 }
 
-/// What changes a bot's memory, as functions so that tests need no store and no editor.
+type RestoredNotes = Vec<Note>;
+
 #[derive(Clone, Copy)]
 pub struct MemoryControl {
-    /// Returns the notes the bot saved during the edit, which were put back.
-    pub edit: fn(&dyn Multiplexer, &str) -> Result<Vec<Note>>,
+    pub edit: fn(&dyn Multiplexer, &str) -> Result<RestoredNotes>,
     pub undo: fn(&dyn Multiplexer, &str, &str) -> Result<()>,
 }
 
@@ -49,7 +49,7 @@ fn person_store(mux: &dyn Multiplexer) -> Result<BotStore> {
     Ok(BotStore::new(&crate::xdg::state_dir()?))
 }
 
-fn edit(mux: &dyn Multiplexer, bot_id: &str) -> Result<Vec<Note>> {
+fn edit(mux: &dyn Multiplexer, bot_id: &str) -> Result<RestoredNotes> {
     person_store(mux)?.edit_memory(bot_id, open_in_editor)
 }
 
@@ -59,7 +59,6 @@ fn undo(mux: &dyn Multiplexer, bot_id: &str, note_id: &str) -> Result<()> {
 }
 
 impl App {
-    /// Asks the dashboard loop for the editor, which needs the terminal to itself.
     pub(super) fn ask_edit_memory(&mut self) {
         if self.bots.in_memory() {
             self.bots.memory_failed = None;
@@ -109,8 +108,6 @@ impl App {
         self.request_bots();
     }
 
-    /// Reads the opened bot's memory again at once, so the screen never shows the old text while
-    /// the bots load.
     fn reload_memory(&mut self) {
         let Some(bot_id) = self.bots.opened.clone() else {
             return;

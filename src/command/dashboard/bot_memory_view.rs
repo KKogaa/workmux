@@ -6,11 +6,9 @@ use crate::command::bot_loop;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemoryView {
-    /// The size of the memory file, or None for a bot without one.
     pub chars: Option<usize>,
     pub limit: usize,
     pub rows: Vec<NoteRow>,
-    /// The row that undo would remove.
     pub undoable: Option<String>,
     pub log_error: Option<String>,
 }
@@ -28,7 +26,6 @@ pub struct NoteRow {
     pub line: String,
     pub text: String,
     pub origin: Origin,
-    /// When the log says it was saved.
     pub at: Option<String>,
     pub undone: bool,
 }
@@ -52,7 +49,6 @@ pub fn load(bot: &Bot, now: u64) -> MemoryView {
     }
 }
 
-/// The notes of the log, newest first, then the lines the log has no record of, in file order.
 pub fn view(
     memory: Option<&str>,
     limit: usize,
@@ -99,15 +95,12 @@ pub fn view(
     }
 }
 
-/// A line as the screen prints it: without its list mark, and with no control characters, which a
-/// hand-written file can hold.
 fn shown(line: &str) -> String {
     let line = line.strip_prefix("- ").unwrap_or(line);
     let spaced = line.replace('\t', "    ");
     spaced.chars().filter(|ch| !ch.is_control()).collect()
 }
 
-/// `at` and `now` as `<date> <time>`.
 fn when(at: &str, now: &str) -> String {
     let today = now.split_once(' ').map(|(date, _)| date);
     match at.split_once(' ') {

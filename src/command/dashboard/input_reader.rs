@@ -1,5 +1,3 @@
-//! Reads the terminal on its own thread, and steps aside while another program has the terminal.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -8,7 +6,6 @@ use crossterm::event;
 
 use super::app::AppEvent;
 
-/// How often the thread looks whether it was asked to step aside.
 // lint-allow(hardcoded-limit): an internal poll step that nobody would tune
 const WAIT: Duration = Duration::from_millis(50);
 
@@ -46,7 +43,6 @@ impl InputReader {
         Self { reading, paused }
     }
 
-    /// Runs `work` while the thread reads nothing, so that what is typed reaches `work`.
     pub fn paused<T>(&self, work: impl FnOnce() -> T) -> T {
         self.paused.store(true, Ordering::SeqCst);
         let guard = self.reading.lock().unwrap_or_else(PoisonError::into_inner);

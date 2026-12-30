@@ -26,7 +26,6 @@ pub enum BotSection {
 }
 
 impl BotSection {
-    /// In the order of their numbers, from 1.
     pub const BUILT: &'static [Self] = &[Self::Triggers, Self::Memory];
 }
 
@@ -54,7 +53,6 @@ impl BotsState {
             .is_some_and(|page| page.section == BotSection::Memory)
     }
 
-    /// The ids of the rows of the section on screen.
     fn page_ids(&self) -> Vec<&str> {
         if self.in_memory() {
             let rows = self.page_memory().map(|memory| memory.rows.iter());
