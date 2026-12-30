@@ -1,4 +1,5 @@
 mod bot_form;
+mod bot_memory_page;
 mod bot_page;
 mod bots;
 mod chat;

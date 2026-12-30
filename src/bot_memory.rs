@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::num::NonZeroUsize;
@@ -113,12 +113,7 @@ impl BotStore {
         if let Some(updated) = &updated {
             write_atomic_durable(&memory_path, updated.as_bytes())?;
         }
-        let entry = Entry::Undone {
-            id: target.id.clone(),
-            at: now,
-            unknown_fields: Map::new(),
-        };
-        append_entry(&log_path, &entry)?;
+        append_entry(&log_path, &undone_entry(&target.id, now))?;
         target.undone = true;
         Ok(if updated.is_some() {
             Undo::Removed(target)
@@ -127,10 +122,31 @@ impl BotStore {
         })
     }
 
+    pub fn undo_shown_note(&self, id: &str, note_id: &str, now: u64) -> Result<Note> {
+        let _lock = self.lock()?;
+        self.record(id)?;
+        let dir = self.dir(id);
+        let _edit_lock = lock_editor_nonblock(&dir)?;
+        let notes = saved_notes(&dir)?;
+        let memory_path = dir.join(MEMORY_FILE);
+        let current = read_memory(&memory_path)?.unwrap_or_default();
+        let target = newest_held(&notes, &current).filter(|note| note.id == note_id);
+        let Some(mut target) = target.cloned() else {
+            bail!("The memory changed since it was shown. Look again, then undo");
+        };
+        let Some(updated) = remove_last_line(&current, &target.line) else {
+            bail!("The note is no longer in the memory");
+        };
+        write_atomic_durable(&memory_path, updated.as_bytes())?;
+        append_entry(&dir.join(LOG_FILE), &undone_entry(&target.id, now))?;
+        target.undone = true;
+        Ok(target)
+    }
+
     pub fn notes(&self, id: &str) -> Result<Vec<Note>> {
         let _lock = self.lock()?;
         self.record(id)?;
-        read_notes(&self.dir(id).join(LOG_FILE))
+        saved_notes(&self.dir(id))
     }
 
     pub fn edit_memory(
@@ -169,6 +185,41 @@ pub(crate) fn read_memory(path: &Path) -> Result<Option<String>> {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("Failed to read {}", path.display())),
+    }
+}
+
+pub(crate) fn saved_notes(dir: &Path) -> Result<Vec<Note>> {
+    read_notes(&dir.join(LOG_FILE))
+}
+
+pub(crate) fn held_lines(notes: &[Note], memory: &str) -> Vec<Option<usize>> {
+    let mut free: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, line) in memory.lines().enumerate() {
+        free.entry(line).or_default().push(index);
+    }
+    let mut held: Vec<Option<usize>> = notes
+        .iter()
+        .rev()
+        .map(|note| {
+            let lines = free.get_mut(note.line.as_str()).filter(|_| !note.undone);
+            lines.and_then(Vec::pop)
+        })
+        .collect();
+    held.reverse();
+    held
+}
+
+pub(crate) fn newest_held<'a>(notes: &'a [Note], memory: &str) -> Option<&'a Note> {
+    let held = held_lines(notes, memory);
+    let mut newest_first = notes.iter().zip(held).rev();
+    newest_first.find_map(|(note, line)| line.map(|_| note))
+}
+
+fn undone_entry(id: &str, at: u64) -> Entry {
+    Entry::Undone {
+        id: id.to_string(),
+        at,
+        unknown_fields: Map::new(),
     }
 }
 

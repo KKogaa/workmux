@@ -288,3 +288,35 @@ fn remove_last_line_preserves_surrounding_bytes() {
     assert_eq!(remove_last_line("- a", "- a").as_deref(), Some(""));
     assert_eq!(remove_last_line("- a\n", "- b"), None);
 }
+
+#[test]
+fn a_shown_note_is_undone_only_while_it_is_still_the_newest() {
+    let fixture = Fixture::new();
+    let store = &fixture.store;
+    let id = &fixture.bot.id;
+    let first = store.add_note(id, Author::Person, "first", 10).unwrap();
+    let second = store.add_note(id, Author::Bot, "second", 20).unwrap();
+
+    let error = store.undo_shown_note(id, &first.id, 30).unwrap_err();
+    assert!(error.to_string().contains("changed since it was shown"));
+    assert_eq!(fixture.read_memory(), "- first\n- second\n");
+
+    let undone = store.undo_shown_note(id, &second.id, 40).unwrap();
+    assert!(undone.undone);
+    assert_eq!(fixture.read_memory(), "- first\n");
+    assert!(store.notes(id).unwrap()[1].undone);
+}
+
+#[test]
+fn a_note_edited_away_does_not_hold_back_the_one_before_it() {
+    let fixture = Fixture::new();
+    let store = &fixture.store;
+    let id = &fixture.bot.id;
+    let first = store.add_note(id, Author::Person, "first", 10).unwrap();
+    store.add_note(id, Author::Bot, "second", 20).unwrap();
+    fs::write(fixture.memory_path(), "- first\n").unwrap();
+
+    store.undo_shown_note(id, &first.id, 30).unwrap();
+
+    assert_eq!(fixture.read_memory(), "");
+}

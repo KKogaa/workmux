@@ -6,11 +6,13 @@ use super::bots::{self, DecisionLogs, Loaded};
 use crate::bot_clock::{ClockTime, Weekday, system_offset};
 use crate::bot_news::Wake;
 use crate::bot_store::Bot;
+use crate::bot_store::BotStore;
 use crate::bot_trigger::{On, Projects, SavedEvent, Trigger};
 use crate::command::bot_chat::ChatStatus;
 use crate::command::bot_loop;
 use crate::command::bot_trigger::{self, Held, TriggerView};
 use crate::command::bots::AnyBot;
+use crate::command::dashboard::bot_memory_view::{self, MemoryView};
 use crate::costs::ledger::now_unix_secs;
 use crate::dialog;
 use crate::multiplexer::Multiplexer;
@@ -21,6 +23,7 @@ const UNIX_EPOCH_JULIAN_DAY: i64 = 2_440_588;
 
 #[derive(Debug, Clone, Default)]
 pub struct ChatFacts {
+    pub memory: MemoryView,
     pub triggers: Vec<TriggerRow>,
     pub wakes: Option<(u32, u32)>,
     pub waits_for_trust: bool,
@@ -88,6 +91,15 @@ pub fn load_bots(mux: Arc<dyn Multiplexer>, logs: &Mutex<DecisionLogs>) -> Resul
     Ok(loaded)
 }
 
+pub fn read_memory(bot_id: &str) -> Option<MemoryView> {
+    let store = BotStore::new(&crate::xdg::state_dir().ok()?);
+    let bot = store
+        .load(bot_id)
+        .inspect_err(|error| tracing::warn!(bot = bot_id, "{error:#}"))
+        .ok()?;
+    Some(bot_memory_view::load(&bot, now_unix_secs()))
+}
+
 fn chat_record_modified(bot: &Bot) -> Option<u64> {
     let record = bot.dir.join(crate::command::chat::CHAT_STATE_FILE);
     let changed = std::fs::metadata(record).and_then(|meta| meta.modified());
@@ -102,8 +114,10 @@ pub fn facts(
     now: u64,
     offset_of: &dyn Fn(u64) -> i64,
 ) -> ChatFacts {
+    let memory = bot_memory_view::load(bot, now);
     if bot.triggers.is_empty() {
         return ChatFacts {
+            memory,
             waits_for_trust,
             ..ChatFacts::default()
         };
@@ -116,6 +130,7 @@ pub fn facts(
         .first()
         .and_then(|view| view.wakes_today.map(|used| (used, view.wakes_per_day)));
     ChatFacts {
+        memory,
         triggers: rows(bot, &views, waits_for_trust, now, offset_of),
         wakes,
         waits_for_trust,

@@ -2,6 +2,7 @@ mod actions;
 pub mod agent;
 mod ansi;
 mod app;
+mod bot_memory_view;
 mod bot_triggers;
 pub(crate) mod bots;
 pub(crate) mod diff;
@@ -11,6 +12,7 @@ mod events;
 mod foreman_panel;
 pub(crate) mod graph;
 pub(crate) mod grouping;
+mod input_reader;
 pub(crate) mod keymap;
 mod layout;
 mod mouse;
@@ -36,7 +38,7 @@ use anyhow::Result;
 use crossterm::{
     cursor::Show,
     event::{
-        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
         Event, KeyEventKind,
     },
     execute,
@@ -55,6 +57,7 @@ use self::actions::apply_action;
 pub(crate) use self::app::AppEvent;
 use self::app::{App, ViewMode};
 use self::diff_ops::DiffOps;
+use self::input_reader::InputReader;
 use self::keymap::{Context, action_for_key};
 use self::mouse::handle_mouse_event;
 use self::spinner::SPINNER_FRAME_COUNT;
@@ -184,15 +187,7 @@ pub fn run(
 
     let _event_sub = events::spawn_subscriber(app.mux.instance_id(), event_tx.clone());
 
-    let input_tx = event_tx;
-    std::thread::spawn(move || {
-        while let Ok(ev) = event::read() {
-            let read_at = std::time::Instant::now();
-            if input_tx.send(AppEvent::Terminal(ev, read_at)).is_err() {
-                break;
-            }
-        }
-    });
+    let input = InputReader::spawn(event_tx);
 
     let tick_rate = Duration::from_millis(250);
     let mut last_tick = std::time::Instant::now();
@@ -265,6 +260,11 @@ pub fn run(
         if app.should_quit {
             break;
         }
+
+        if let Some(bot_id) = app.pending_memory_edit.take() {
+            input.paused(|| edit_memory(&mut app, &mut terminal_session, &bot_id))?;
+            terminal.clear()?;
+        }
     }
 
     git::save_status_cache(&app.git_statuses);
@@ -274,6 +274,13 @@ pub fn run(
 
     terminal_session.restore()?;
 
+    Ok(())
+}
+
+fn edit_memory(app: &mut App, session: &mut TerminalSession, bot_id: &str) -> Result<()> {
+    session.restore()?;
+    app.run_memory_edit(bot_id);
+    *session = TerminalSession::start()?;
     Ok(())
 }
 
