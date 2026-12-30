@@ -273,6 +273,12 @@ fn event_words(event: &SavedEvent) -> String {
         On::RunEnded { every } => each(every.get(), "ended run", "ended runs"),
         On::AgentStopped { every } => each(every.get(), "stopped agent", "stopped agents"),
         On::PrMerged { every } => each(every.get(), "merged pull request", "merged pull requests"),
+        On::CiFailed { every } => each(every.get(), "CI failure", "CI failures"),
+        On::PrOpened { every } => each(every.get(), "opened pull request", "opened pull requests"),
+        On::PrReviewed { every } => {
+            each(every.get(), "pull request review", "pull request reviews")
+        }
+        On::IssueAssigned { every } => each(every.get(), "assigned issue", "assigned issues"),
         On::Time { at, weekdays, .. } => {
             format!(
                 "At {}",
@@ -337,6 +343,10 @@ fn count_words(trigger: &Trigger, view: &TriggerView) -> String {
         On::RunEnded { every } => (u64::from(every.get()), "ended"),
         On::AgentStopped { every } => (u64::from(every.get()), "stopped"),
         On::PrMerged { every } => (u64::from(every.get()), "merged"),
+        On::CiFailed { every } => (u64::from(every.get()), "failed"),
+        On::PrOpened { every } => (u64::from(every.get()), "opened"),
+        On::PrReviewed { every } => (u64::from(every.get()), "reviewed"),
+        On::IssueAssigned { every } => (u64::from(every.get()), "assigned"),
         On::Time { min_runs, .. } => match min_runs {
             Some(runs) => (u64::from(runs.get()), "ended"),
             None => return "-".to_string(),
@@ -361,6 +371,10 @@ fn wake_words(trigger: &Trigger) -> String {
         On::RunEnded { every } => after(every.get(), "run", "runs"),
         On::AgentStopped { every } => after(every.get(), "stopped agent", "stopped agents"),
         On::PrMerged { every } => after(every.get(), "merge", "merges"),
+        On::CiFailed { every } => after(every.get(), "CI failure", "CI failures"),
+        On::PrOpened { every } => after(every.get(), "opened pull request", "opened pull requests"),
+        On::PrReviewed { every } => after(every.get(), "review", "reviews"),
+        On::IssueAssigned { every } => after(every.get(), "assigned issue", "assigned issues"),
         On::Time {
             at,
             weekdays,

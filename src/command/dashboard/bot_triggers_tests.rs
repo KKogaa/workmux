@@ -157,6 +157,26 @@ fn events_and_projects_are_said_in_words() {
             "after 1 merge",
         ),
         (
+            json!({"event": "ci-failed", "every": 1}),
+            "Each CI failure",
+            "after 1 CI failure",
+        ),
+        (
+            json!({"event": "pr-opened", "every": 2}),
+            "Every 2 opened pull requests",
+            "after 2 opened pull requests",
+        ),
+        (
+            json!({"event": "pr-reviewed", "every": 1}),
+            "Each pull request review",
+            "after 1 review",
+        ),
+        (
+            json!({"event": "issue-assigned", "every": 2}),
+            "Every 2 assigned issues",
+            "after 2 assigned issues",
+        ),
+        (
             json!({"event": "time", "at": "09:00", "weekdays": ["mon", "tue", "wed", "thu", "fri"]}),
             "At 09:00 on mon-fri",
             "at 09:00 on mon-fri",
