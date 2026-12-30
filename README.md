@@ -2355,6 +2355,10 @@ what happened and what you asked it to do.
 workmux bot trigger add coach --on run-ended --every 20 --all --do "Review these runs"
 workmux bot trigger add coach --on agent-stopped --all --do "Find out what stopped it"
 workmux bot trigger add coach --on pr-merged --all --do "Check what this merge needs next"
+workmux bot trigger add coach --on ci-failed --all --do "Find out why CI failed"
+workmux bot trigger add coach --on pr-opened --all --do "Look at this new pull request"
+workmux bot trigger add coach --on pr-reviewed --all --do "Act on this review"
+workmux bot trigger add coach --on issue-assigned --all --do "Prepare this issue"
 workmux bot trigger add coach --on time --at 09:00 --weekday mon,fri --do "Review the week's runs"
 workmux bot trigger list                                   # Or list one bot; --json for scripts
 workmux bot trigger pause coach <trigger-id>               # Also resume and remove
@@ -2363,7 +2367,7 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--on EVENT` | `run-ended`: an agent's run ended, as in the run history of `workmux costs`. `agent-stopped`: an agent stopped at a usage limit or exited unexpectedly (tmux only). `pr-merged`: a pull request merged on GitHub. `time`: a set local time came | required |
+| `--on EVENT` | `run-ended`: an agent's run ended, as in the run history of `workmux costs`. `agent-stopped`: an agent stopped at a usage limit or exited unexpectedly (tmux only). `pr-merged`: a pull request merged on GitHub. `ci-failed`: all checks ended and one failed on an open pull request or the default branch (once per commit). `pr-opened`: a pull request opened on GitHub (drafts wait until ready; reopening isn't reported). `pr-reviewed`: a review was submitted on a pull request (approved, changes requested or commented; thread replies don't wake). `issue-assigned`: an open issue was assigned to the account signed in to `gh`. `time`: a set local time came | required |
 | `--every N` | Wake after this many; not for `time` | 1 |
 | `--at HH:MM` | The local time, on a 24-hour clock; only for `time` | required for `time` |
 | `--weekday DAY` | Only on these days: `mon` to `sun` (repeatable, or `mon,fri`) | every day |

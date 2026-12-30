@@ -11,6 +11,7 @@ use crate::bot_start::Kind;
 use crate::bot_store::Bot;
 use crate::bot_trigger::{Found, Position, Trigger, TriggerEvent, is_clock_event};
 use crate::command::bots::BotWork;
+use crate::github_facts::FactKind;
 use crate::issue_ref::IssueRef;
 use crate::multiplexer::AgentStatus;
 use crate::state::sent::TurnFence;
@@ -335,6 +336,18 @@ impl Carried {
 }
 
 fn happened_words(first: Option<&TriggerEvent>, one: bool) -> &'static str {
+    if let Some(news) = first.and_then(|event| event.news.as_ref()) {
+        return match (news.kind, one) {
+            (FactKind::CiFailed, true) => "CI check failed",
+            (FactKind::CiFailed, false) => "CI checks failed",
+            (FactKind::PrOpened, true) => "pull request opened",
+            (FactKind::PrOpened, false) => "pull requests opened",
+            (FactKind::PrReviewed, true) => "pull request reviewed",
+            (FactKind::PrReviewed, false) => "pull requests reviewed",
+            (FactKind::IssueAssigned, true) => "issue assigned",
+            (FactKind::IssueAssigned, false) => "issues assigned",
+        };
+    }
     let stopped = first.is_some_and(|event| event.stopped.is_some());
     let merged = first.is_some_and(|event| event.link.is_some());
     match (stopped, merged, one) {
@@ -355,8 +368,24 @@ fn run_line(run: &TriggerEvent) -> String {
         .map(|name| format!("{}: ", clean_name(&name.to_string_lossy())))
         .unwrap_or_default();
     if let Some(link) = &run.link {
-        let number = clean_name(&run.id);
-        return format!("  - {project}pull request #{number} {}\n", clean_link(link));
+        let is_issue = run
+            .news
+            .as_ref()
+            .is_some_and(|news| news.kind == FactKind::IssueAssigned);
+        let target = if is_issue {
+            format!("issue #{}", clean_name(&run.id))
+        } else if run.id.is_empty() {
+            format!("branch {}", clean_name(&run.name))
+        } else {
+            format!("pull request #{}", clean_name(&run.id))
+        };
+        let result = run
+            .news
+            .as_ref()
+            .and_then(|news| news.result)
+            .map(|result| format!(" ({})", result.words()))
+            .unwrap_or_default();
+        return format!("  - {project}{target}{result} {}\n", clean_link(link));
     }
     let name = clean_name(&run.name);
     let Some(stopped) = &run.stopped else {

@@ -383,3 +383,51 @@ fn a_merge_of_the_bots_own_unasked_work_does_not_count() {
 
     assert_eq!(found, ["2", "3", "4"]);
 }
+
+#[test]
+fn ci_failed_filters_unasked_pr_work_but_not_default_branch() {
+    use crate::github_facts::tests::ci_trigger;
+    use crate::github_facts::{FactKind, GithubFact};
+
+    let trigger = ci_trigger("t1", json!("all"));
+    let runs = [
+        RunRecord {
+            branch: "feat/unasked".to_string(),
+            ..owned("r1", "b1", Some(false))
+        },
+        RunRecord {
+            branch: "feat/asked".to_string(),
+            ..owned("r2", "b1", Some(true))
+        },
+        RunRecord {
+            branch: "main".to_string(),
+            ..owned("r3", "b1", Some(false))
+        },
+    ];
+    let fact = |number: Option<u64>, branch: &str, oid: &str, at: u64| GithubFact {
+        project: PathBuf::from(OWN_REPO),
+        kind: FactKind::CiFailed,
+        number,
+        branch: Some(branch.to_string()),
+        url: format!("https://github.com/me/app/commit/{oid}"),
+        at,
+        seen_at: at,
+        mark: oid.to_string(),
+        result: None,
+    };
+    let facts = [
+        fact(Some(1), "feat/unasked", "o1", SINCE + 1),
+        fact(Some(2), "feat/asked", "o2", SINCE + 2),
+        fact(None, "main", "o3", SINCE + 3),
+    ];
+
+    let found = github_facts(
+        &trigger,
+        &bot(Vec::new()),
+        &runs,
+        &facts,
+        &Position::starting(&trigger),
+        SINCE + 100,
+    );
+    assert_eq!(ids(&found), ["2", ""]);
+}

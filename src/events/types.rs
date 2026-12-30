@@ -144,6 +144,8 @@ pub struct GitPrPayload {
     pub checks_changed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<MergedPrPayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fact: Option<GithubFactPayload>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -152,6 +154,20 @@ pub struct MergedPrPayload {
     pub number: u64,
     pub url: String,
     pub merged_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GithubFactPayload {
+    pub project: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub url: String,
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

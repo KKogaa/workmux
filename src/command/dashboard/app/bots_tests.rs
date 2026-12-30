@@ -854,6 +854,7 @@ fn github_status_event_updates_bot_pr_metadata() {
             requested: std::collections::HashSet::new(),
             answered: std::collections::HashMap::new(),
             merged: None,
+            facts: None,
         },
     ));
     assert!(!app.bots.prs.contains_key("%1"));

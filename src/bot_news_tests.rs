@@ -570,3 +570,129 @@ fn an_update_counts_as_asked_only_when_a_person_asked_for_all_of_it() {
     assert!(!asked(&[], true));
     assert!(!asked(&[work("2", Some(AgentStatus::Done), 5)], false));
 }
+
+#[test]
+fn old_merge_event_without_news_reads_as_merge_and_ci_failed_formats_pr_or_branch() {
+    let old_merge: TriggerEvent = serde_json::from_value(serde_json::json!({
+        "key": "/repos/app#7",
+        "at": SINCE,
+        "project": "/repos/app",
+        "name": "feat/login",
+        "id": "7",
+        "link": "https://github.com/me/app/pull/7"
+    }))
+    .unwrap();
+    assert_eq!(
+        happened_words(Some(&old_merge), true),
+        "pull request merged"
+    );
+    assert!(run_line(&old_merge).contains("app: pull request #7 https://github.com/me/app/pull/7"));
+
+    let ci_pr = TriggerEvent {
+        key: "ci-failed:/repos/app:9:oid9".to_string(),
+        at: SINCE,
+        project: Some(PathBuf::from("/repos/app")),
+        name: "feat/ci".to_string(),
+        id: "9".to_string(),
+        stopped: None,
+        link: Some("https://github.com/me/app/pull/9".to_string()),
+        news: Some(crate::bot_trigger::GithubNews {
+            kind: crate::github_facts::FactKind::CiFailed,
+            result: None,
+        }),
+    };
+    let ci_branch = TriggerEvent {
+        key: "ci-failed:/repos/app:branch:main:oid1".to_string(),
+        at: SINCE,
+        project: Some(PathBuf::from("/repos/app")),
+        name: "main".to_string(),
+        id: String::new(),
+        stopped: None,
+        link: Some("https://github.com/me/app/commit/oid1".to_string()),
+        news: Some(crate::bot_trigger::GithubNews {
+            kind: crate::github_facts::FactKind::CiFailed,
+            result: None,
+        }),
+    };
+    assert_eq!(happened_words(Some(&ci_pr), true), "CI check failed");
+    assert_eq!(happened_words(Some(&ci_pr), false), "CI checks failed");
+    assert!(run_line(&ci_pr).contains("app: pull request #9 https://github.com/me/app/pull/9"));
+    assert!(
+        run_line(&ci_branch).contains("app: branch main https://github.com/me/app/commit/oid1")
+    );
+
+    let pr_opened = TriggerEvent {
+        key: "pr-opened:/repos/app:10:".to_string(),
+        at: SINCE,
+        project: Some(PathBuf::from("/repos/app")),
+        name: "feat/open".to_string(),
+        id: "10".to_string(),
+        stopped: None,
+        link: Some("https://github.com/me/app/pull/10".to_string()),
+        news: Some(crate::bot_trigger::GithubNews {
+            kind: crate::github_facts::FactKind::PrOpened,
+            result: None,
+        }),
+    };
+    let pr_reviewed = TriggerEvent {
+        key: "pr-reviewed:/repos/app:10:r1".to_string(),
+        at: SINCE,
+        project: Some(PathBuf::from("/repos/app")),
+        name: "feat/open".to_string(),
+        id: "10".to_string(),
+        stopped: None,
+        link: Some("https://github.com/me/app/pull/10".to_string()),
+        news: Some(crate::bot_trigger::GithubNews {
+            kind: crate::github_facts::FactKind::PrReviewed,
+            result: Some(crate::github_facts::ReviewResult::ChangesRequested),
+        }),
+    };
+    let issue_assigned = TriggerEvent {
+        key: "issue-assigned:/repos/app:22:AE_1".to_string(),
+        at: SINCE,
+        project: Some(PathBuf::from("/repos/app")),
+        name: String::new(),
+        id: "22".to_string(),
+        stopped: None,
+        link: Some("https://github.com/me/app/issues/22".to_string()),
+        news: Some(crate::bot_trigger::GithubNews {
+            kind: crate::github_facts::FactKind::IssueAssigned,
+            result: None,
+        }),
+    };
+    assert_eq!(
+        happened_words(Some(&pr_opened), true),
+        "pull request opened"
+    );
+    assert_eq!(
+        happened_words(Some(&pr_opened), false),
+        "pull requests opened"
+    );
+    assert!(
+        run_line(&pr_opened).contains("app: pull request #10 https://github.com/me/app/pull/10")
+    );
+    assert_eq!(
+        happened_words(Some(&pr_reviewed), true),
+        "pull request reviewed"
+    );
+    assert_eq!(
+        happened_words(Some(&pr_reviewed), false),
+        "pull requests reviewed"
+    );
+    assert!(
+        run_line(&pr_reviewed).contains(
+            "app: pull request #10 (changes requested) https://github.com/me/app/pull/10"
+        )
+    );
+    assert_eq!(
+        happened_words(Some(&issue_assigned), true),
+        "issue assigned"
+    );
+    assert_eq!(
+        happened_words(Some(&issue_assigned), false),
+        "issues assigned"
+    );
+    assert!(
+        run_line(&issue_assigned).contains("app: issue #22 https://github.com/me/app/issues/22")
+    );
+}

@@ -11,6 +11,7 @@ use crate::bot_clock::{ClockTime, Schedule, Weekday};
 use crate::bot_start::BotOwner;
 use crate::bot_store::Bot;
 use crate::costs::ledger::{RunLedger, RunRecord};
+use crate::github_facts::{FactKind, GithubFact, ReviewResult, Wanted};
 use crate::merged_prs::{Merge, used_since};
 
 const CLOCK_KEY: &str = "time:";
@@ -76,7 +77,13 @@ impl Trigger {
     pub fn threshold(&self) -> Option<u64> {
         match self.on {
             SavedEvent::Known(
-                On::RunEnded { every } | On::AgentStopped { every } | On::PrMerged { every },
+                On::RunEnded { every }
+                | On::AgentStopped { every }
+                | On::PrMerged { every }
+                | On::CiFailed { every }
+                | On::PrOpened { every }
+                | On::PrReviewed { every }
+                | On::IssueAssigned { every },
             ) => Some(u64::from(every.get())),
             SavedEvent::Known(On::Time { .. }) => Some(1),
             SavedEvent::Unknown(_) => None,
@@ -111,6 +118,30 @@ impl Trigger {
 
     pub fn reads_merges(&self) -> bool {
         !self.paused && matches!(self.on, SavedEvent::Known(On::PrMerged { .. }))
+    }
+
+    pub fn fact_kind(&self) -> Option<FactKind> {
+        if self.paused {
+            return None;
+        }
+        match self.on {
+            SavedEvent::Known(On::CiFailed { .. }) => Some(FactKind::CiFailed),
+            SavedEvent::Known(On::PrOpened { .. }) => Some(FactKind::PrOpened),
+            SavedEvent::Known(On::PrReviewed { .. }) => Some(FactKind::PrReviewed),
+            SavedEvent::Known(On::IssueAssigned { .. }) => Some(FactKind::IssueAssigned),
+            _ => None,
+        }
+    }
+
+    pub fn reads_facts(&self) -> bool {
+        self.fact_kind().is_some()
+    }
+
+    pub fn wanted_github(&self) -> Option<Wanted> {
+        if self.reads_merges() {
+            return Some(Wanted::Merged);
+        }
+        self.fact_kind().map(Wanted::Fact)
     }
 
     pub fn repos<'a>(&'a self, bot: &'a Bot) -> Option<&'a [PathBuf]> {
@@ -169,6 +200,10 @@ impl SavedEvent {
             Self::Known(On::RunEnded { .. }) => "run-ended",
             Self::Known(On::AgentStopped { .. }) => "agent-stopped",
             Self::Known(On::PrMerged { .. }) => "pr-merged",
+            Self::Known(On::CiFailed { .. }) => "ci-failed",
+            Self::Known(On::PrOpened { .. }) => "pr-opened",
+            Self::Known(On::PrReviewed { .. }) => "pr-reviewed",
+            Self::Known(On::IssueAssigned { .. }) => "issue-assigned",
             Self::Known(On::Time { .. }) => "time",
             Self::Unknown(value) => value["event"].as_str().unwrap_or("unknown"),
         }
@@ -185,6 +220,18 @@ pub enum On {
         every: NonZeroU32,
     },
     PrMerged {
+        every: NonZeroU32,
+    },
+    CiFailed {
+        every: NonZeroU32,
+    },
+    PrOpened {
+        every: NonZeroU32,
+    },
+    PrReviewed {
+        every: NonZeroU32,
+    },
+    IssueAssigned {
         every: NonZeroU32,
     },
     Time {
@@ -217,6 +264,15 @@ pub struct TriggerEvent {
     pub stopped: Option<Stopped>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub news: Option<GithubNews>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubNews {
+    pub kind: FactKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ReviewResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -343,6 +399,7 @@ fn stop_event(stop: &Stop) -> TriggerEvent {
             mark: String::new(),
         }),
         link: None,
+        news: None,
     }
 }
 
@@ -394,6 +451,74 @@ fn merge_event(merge: &Merge) -> TriggerEvent {
         id: merge.number.to_string(),
         stopped: None,
         link: Some(merge.url.clone()),
+        news: None,
+    }
+}
+
+pub fn github_facts(
+    trigger: &Trigger,
+    bot: &Bot,
+    runs: &[RunRecord],
+    facts: &[GithubFact],
+    from: &Position,
+    now: u64,
+) -> Found {
+    let Some(kind) = trigger.fact_kind() else {
+        return Found::nothing(from);
+    };
+    let mut watched: Vec<&GithubFact> = facts
+        .iter()
+        .filter(|fact| fact.kind == kind)
+        .filter(|fact| trigger.watches(bot, Some(&fact.project)))
+        .filter(|fact| fact.at >= trigger.watched_since(bot, &fact.project, runs))
+        .collect();
+    watched.sort_by_key(|fact| fact.seen_at);
+    let events = watched
+        .into_iter()
+        .filter(|fact| from.is_new(&fact.key(), fact.seen_at))
+        .filter(|fact| !is_unasked_fact_of(bot, fact, runs))
+        .map(fact_event)
+        .collect();
+    let recorded = facts
+        .iter()
+        .filter(|fact| fact.kind == kind)
+        .map(|fact| (fact.key(), fact.seen_at));
+    Found {
+        events,
+        next: from.past(recorded, now),
+        skipped: None,
+    }
+}
+
+fn is_unasked_fact_of(bot: &Bot, fact: &GithubFact, runs: &[RunRecord]) -> bool {
+    let (Some(_), Some(branch)) = (fact.number, fact.branch.as_deref()) else {
+        return false;
+    };
+    let owner = runs
+        .iter()
+        .rev()
+        .find(|run| {
+            run.repo.as_ref() == Some(&fact.project)
+                && run.branch == branch
+                && run.started_at <= fact.at
+        })
+        .and_then(|run| run.bot.as_ref());
+    is_unasked_work_of(bot, owner)
+}
+
+fn fact_event(fact: &GithubFact) -> TriggerEvent {
+    TriggerEvent {
+        key: fact.key(),
+        at: fact.seen_at,
+        project: Some(fact.project.clone()),
+        name: fact.branch.clone().unwrap_or_default(),
+        id: fact.number.map_or_else(String::new, |n| n.to_string()),
+        stopped: None,
+        link: Some(fact.url.clone()),
+        news: Some(GithubNews {
+            kind: fact.kind,
+            result: fact.result,
+        }),
     }
 }
 
@@ -446,6 +571,7 @@ impl ClockLook<'_> {
             id: self.trigger.id.clone(),
             stopped: None,
             link: None,
+            news: None,
         };
         Found {
             events: skipped.is_none().then_some(event).into_iter().collect(),
@@ -506,6 +632,7 @@ fn run_event(run: &RunRecord, at: u64) -> TriggerEvent {
         id: run.id.clone(),
         stopped: None,
         link: None,
+        news: None,
     }
 }
 
