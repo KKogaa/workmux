@@ -1,5 +1,3 @@
-//! A chat bot's triggers: the rows above its chat and the page behind them.
-
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -13,7 +11,6 @@ use super::theme::ThemePalette;
 use crate::command::dashboard::app::{App, BotSection, HitArea, RowKind, TriggerJob};
 use crate::command::dashboard::bot_triggers::{TriggerRow, TriggerState};
 
-/// How many triggers are listed above the chat.
 // lint-allow(hardcoded-limit): the design lists three and counts the rest
 pub(super) const ROWS_ABOVE_CHAT: usize = 3;
 
@@ -22,11 +19,9 @@ const EVENT_COL: usize = 30;
 const PROJECTS_COL: usize = 27;
 const SHORT_COL: usize = 27;
 const LAST_WAKE_COL: usize = 15;
-/// Below this the projects don't fit beside the other columns.
 const ALL_COLUMNS_WIDTH: usize = 112;
 const OPENS: &str = "t opens";
 
-/// The least the page takes below its bot's row.
 // lint-allow(hardcoded-limit): a border and five rows of the list, as the design keeps
 pub(super) const MIN_HEIGHT: u16 = 7;
 const LABEL_COL: usize = 11;
@@ -42,8 +37,6 @@ pub(super) fn mark(state: TriggerState, palette: &ThemePalette) -> (&'static str
     }
 }
 
-/// The first triggers of an opened bot, then how many more there are. Each row names its
-/// trigger; the count row names none.
 pub(super) fn rows_above_chat(
     triggers: &[TriggerRow],
     width: u16,
@@ -67,7 +60,6 @@ pub(super) fn rows_above_chat(
     rows
 }
 
-/// Right-aligns the hint, or leaves it out when the row has no room for it.
 fn push_opens(spans: &mut Vec<Span<'static>>, width: usize, style: Style) {
     let used: usize = spans.iter().map(|span| span.content.width()).sum();
     let Some(gap) = width.checked_sub(used + OPENS.len() + 2) else {
@@ -121,7 +113,6 @@ fn row(trigger: &TriggerRow, width: usize, palette: &ThemePalette) -> Vec<Span<'
     spans
 }
 
-/// The footer of the page: what the keys do to the selected trigger.
 pub(super) fn hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str)> {
     let mut hints = Vec::new();
     let selected = app.bots.page().and_then(|page| page.selected.as_ref());
@@ -132,7 +123,7 @@ pub(super) fn hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str
         }
         if row.paused {
             hints.push(("r", "Resume"));
-        } else if row.retry {
+        } else if row.updates_off {
             hints.push(("r", "Try again"));
         }
         hints.push(("D", "Remove"));
@@ -147,7 +138,6 @@ pub(super) fn hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str
     hints
 }
 
-/// The page of the opened bot's triggers: the list, and what the selected one is doing.
 pub(super) fn render(f: &mut Frame, app: &mut App, area: Rect) {
     let Some(page) = app.bots.page() else {
         return;
@@ -328,15 +318,12 @@ fn render_empty(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines), area);
 }
 
-/// The rows of the list that are drawn.
 struct Window {
     first: usize,
     count: usize,
 }
 
 impl Window {
-    /// The rows to draw in `height` lines so that `selected` is one of them, moving as little as
-    /// it can from `first`. A line says how many are off each end.
     fn around(selected: usize, first: usize, total: usize, height: usize, per_row: usize) -> Self {
         if total * per_row <= height {
             return Self {
@@ -424,7 +411,6 @@ fn wide_row(
     Line::from(spans)
 }
 
-/// Two lines: the event with its count or what stops it, then its projects and last wake.
 fn narrow_rows(
     trigger: &TriggerRow,
     note: Option<&str>,
@@ -451,7 +437,6 @@ fn narrow_rows(
         Span::raw(" ".repeat(gap)),
         Span::styled(right, right_style),
     ]);
-    // A time trigger that counts no runs has no projects to name.
     let about = match trigger.projects.as_str() {
         "-" => trigger.last_wake.clone(),
         projects => format!("{projects} · {}", trigger.last_wake),
@@ -460,7 +445,6 @@ fn narrow_rows(
     vec![first, Line::styled(format!("   {about}"), dimmed)]
 }
 
-/// What went wrong with the last job on a trigger, shown where its state was.
 fn failure_lines(
     trigger: &TriggerRow,
     (job, reason): &(TriggerJob, String),

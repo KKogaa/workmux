@@ -31,7 +31,6 @@ pub enum AppEvent {
     WebPanel(super::super::web_panel::WebPanelResult),
     Bots(Result<super::super::bots::Loaded, String>),
     BotJob(String, super::super::foreman_panel::ForemanResult),
-    /// A change to a chat bot's trigger ended: the bot's id, the trigger's, and what happened.
     TriggerJob(String, String, Result<Option<&'static str>, String>),
     BotForm(Result<super::bot_form::Saved, super::bot_form::FormError>),
     BotFormRepos(Vec<PathBuf>, Result<Vec<super::bot_form::RepoRow>, String>),

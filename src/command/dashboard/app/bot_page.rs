@@ -1,25 +1,19 @@
-//! What an opened chat bot shows: its chat, the agents above it, or a page of its settings.
-
 use super::App;
 use super::bots::BotsState;
 use crate::command::dashboard::bot_triggers::TriggerRow;
 use crate::command::dashboard::bots::NodeId;
 
-/// What has the keys in an opened chat bot.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum OpenedView {
     #[default]
     Chat,
-    /// The agents it runs, listed above its chat.
     Work,
-    /// A page about it, in place of its chat.
     Page(BotPage),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotPage {
     pub section: BotSection,
-    /// The id of the selected trigger.
     pub selected: Option<String>,
     pub scroll: usize,
 }
@@ -30,7 +24,6 @@ pub enum BotSection {
 }
 
 impl BotSection {
-    /// The sections the page has, in the order its title lists them.
     pub const BUILT: &'static [Self] = &[Self::Triggers];
 }
 
@@ -42,7 +35,6 @@ impl BotsState {
         }
     }
 
-    /// The triggers of the opened chat bot.
     pub fn page_triggers(&self) -> &[TriggerRow] {
         let bot = self.opened.as_deref().and_then(|id| self.bot_by_id(id));
         let chat = bot.and_then(|bot| bot.chat.as_ref());
@@ -55,15 +47,12 @@ impl BotsState {
         }
     }
 
-    /// Where in the list the page's selected trigger is.
     pub(super) fn page_place(&self) -> Option<usize> {
         let selected = self.page()?.selected.as_deref()?;
         let mut rows = self.page_triggers().iter();
         rows.position(|row| row.id == selected)
     }
 
-    /// After a reload: closes the page of a bot that is gone, and when the selected trigger is
-    /// gone, selects the row now in its place.
     pub(super) fn keep_page(&mut self, place: Option<usize>) {
         if self.page().is_none() {
             return;
@@ -93,7 +82,6 @@ impl App {
         }
     }
 
-    /// Opens the opened chat bot's page on `trigger`, or on the first one.
     pub(super) fn open_bot_page(&mut self, trigger: Option<String>) {
         if self.bots.opened_chat_bot().is_none() {
             return;
@@ -119,7 +107,6 @@ impl App {
         self.bot_selection_changed();
     }
 
-    /// Moves the page's selection, stopping at the first and last rows.
     pub(super) fn move_page_selection(&mut self, delta: isize) {
         let place = self.bots.page_place().unwrap_or(0);
         let rows = self.bots.page_triggers();

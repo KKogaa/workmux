@@ -29,7 +29,6 @@ pub struct Loaded {
     pub bots: Vec<LoadedBot>,
     pub damaged: Vec<Damaged>,
     pub chat_agents: Vec<AgentPane>,
-    /// By chat bot id. Only the dashboard's loader fills it.
     pub facts: HashMap<String, ChatFacts>,
 }
 
@@ -421,13 +420,10 @@ impl Word {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Need {
-    AgentWaiting {
-        pane_id: String,
-    },
+    AgentWaiting { pane_id: String },
     LoopDied,
     PausedItself,
     ChatWaiting,
-    /// A chat bot whose triggers aren't watched because its updates are off.
     CantWake,
 }
 
@@ -455,11 +451,9 @@ pub struct Question {
     pub asker: Asker,
     pub asked_at: Option<u64>,
     pub dialog: Option<Dialog>,
-    /// The chat asks to trust its folder, which only the person can answer, in the chat.
     pub trust: bool,
 }
 
-/// The folder every chat starts in: the home folder.
 pub const CHAT_FOLDER: &str = "~";
 
 pub const CANT_WAKE: &str = "can't wake: its updates are off, Enter starts them";
@@ -1580,8 +1574,8 @@ fn build_chat(
         };
         (word, job())
     };
-    // A trigger can be retried only when neither it nor its bot is paused.
-    let cant_wake = questions.is_empty() && facts.triggers.iter().any(|trigger| trigger.retry);
+    let cant_wake =
+        questions.is_empty() && facts.triggers.iter().any(|trigger| trigger.updates_off);
     let own_note = if cant_wake {
         (CANT_WAKE.to_string(), NoteTone::Danger)
     } else {

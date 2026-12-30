@@ -25,7 +25,7 @@ fn trigger_row(number: usize) -> TriggerRow {
         now: "3 of 5 since its last wake".to_string(),
         asks: format!("Review runs, number {number}."),
         wakes: "after 5 runs".to_string(),
-        retry: false,
+        updates_off: false,
         paused: false,
     }
 }
@@ -57,7 +57,6 @@ fn loaded(rows: Vec<TriggerRow>) -> Loaded {
     }
 }
 
-/// The dashboard with the chat bot `c1` opened on its chat.
 fn opened(rows: Vec<TriggerRow>) -> App {
     opened_with_events(rows).0
 }
@@ -312,8 +311,6 @@ fn a_row_above_the_chat_opens_the_page_on_its_trigger() {
 
 static CALLS: Mutex<Vec<(String, String, TriggerJob)>> = Mutex::new(Vec::new());
 
-/// Opens the page of a bot with two triggers, the second paused, with a job function of the
-/// test's own.
 fn page_with(control: ControlTrigger) -> (App, Receiver<AppEvent>) {
     let mut rows = triggers(2);
     rows[1].state = TriggerState::Paused;
@@ -448,7 +445,7 @@ fn opening_a_bot_with_a_running_chat_starts_its_missing_updates() {
     mux.bot_chats.lock().unwrap().insert("c1".to_string(), pane);
     let (mut app, events) = test_app_on(Arc::new(mux));
     let mut row = trigger_row(1);
-    row.retry = true;
+    row.updates_off = true;
     app.apply_event(AppEvent::Bots(Ok(loaded(vec![row]))));
     app.bots.control_trigger = |_, _, _, job| {
         STARTED.lock().unwrap().push(job);
@@ -461,14 +458,13 @@ fn opening_a_bot_with_a_running_chat_starts_its_missing_updates() {
     assert_eq!(*STARTED.lock().unwrap(), [TriggerJob::StartUpdates]);
 }
 
-/// The opened chat bot's chat asks about its folder, and the other bot's updates are off.
 fn asking_and_asleep() -> Loaded {
     let mut loaded = loaded(triggers(1));
     let asking = loaded.facts.get_mut("c1").unwrap();
     asking.waits_for_trust = true;
     asking.chat_started = Some(1);
     let mut row = trigger_row(1);
-    row.retry = true;
+    row.updates_off = true;
     let asleep = ChatFacts {
         triggers: vec![row],
         ..ChatFacts::default()

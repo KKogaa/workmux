@@ -63,21 +63,11 @@ pub enum BotsCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowKind {
     Bot(String),
-    Item {
-        bot_id: String,
-        item: String,
-    },
-    Agent {
-        bot_id: String,
-        pane_id: String,
-    },
-    ParkedItem {
-        bot_id: String,
-        item: String,
-    },
+    Item { bot_id: String, item: String },
+    Agent { bot_id: String, pane_id: String },
+    ParkedItem { bot_id: String, item: String },
     Damaged(String),
     MoreBots,
-    /// A trigger, above its bot's chat or on its page.
     Trigger(String),
 }
 
@@ -204,7 +194,6 @@ impl BotsState {
             .map(|node| node.id.clone())
     }
 
-    /// The agents of the opened chat bot are listed above its chat, and have the keys.
     pub fn in_work(&self) -> bool {
         self.view == OpenedView::Work
     }

@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 use super::*;
 use crate::bot_trigger::tests::{SINCE, bot, trigger};
 
-/// Tue 2026-12-29 13:00 UTC.
 const NOW: u64 = 1_798_549_200;
 
 fn utc(_: u64) -> i64 {
@@ -115,7 +114,7 @@ fn what_holds_a_trigger_gives_its_state_and_reason() {
             (state, short, now),
             "{held:?}"
         );
-        assert_eq!(row.retry, held == Some(Held::UpdatesOff), "{held:?}");
+        assert_eq!(row.updates_off, held == Some(Held::UpdatesOff), "{held:?}");
     }
 }
 

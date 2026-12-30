@@ -1144,7 +1144,6 @@ fn build_more_bots_row(app: &App, opened_id: &str, width: u16, is_wide: bool) ->
     let mut used = 3 + label.width();
     let cant_wake = |bot: &&BotNode| bot.needs_you.contains(&Need::CantWake);
     let asleep = others.iter().copied().filter(cant_wake).count();
-    // A narrow screen only counts the bots that can't wake.
     let counted = !is_wide && asleep > 0;
     let urgent: Vec<&BotNode> = others
         .iter()

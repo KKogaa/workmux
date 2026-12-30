@@ -41,11 +41,10 @@ impl App {
         self.refresh_chat();
         self.input_mode = type_now && self.input_target().is_some();
         self.show_chat_phases();
-        self.start_missing_updates();
+        self.start_updates_for_shown_chat();
     }
 
-    /// A running chat is only shown, so opening it doesn't start updates that are off.
-    fn start_missing_updates(&mut self) {
+    fn start_updates_for_shown_chat(&mut self) {
         let Some(id) = self.bots.opened.clone() else {
             return;
         };
@@ -53,7 +52,7 @@ impl App {
             .bots
             .bot_by_id(&id)
             .is_some_and(|bot| bot.needs_you.contains(&Need::CantWake));
-        let row = self.bots.page_triggers().iter().find(|row| row.retry);
+        let row = self.bots.page_triggers().iter().find(|row| row.updates_off);
         if let Some(row) = row.filter(|_| cant_wake) {
             let (trigger_id, event) = (row.id.clone(), row.event.clone());
             self.spawn_trigger_job(id, trigger_id, event, TriggerJob::StartUpdates);

@@ -1,5 +1,3 @@
-//! What the Bots tab says about a chat bot's triggers, read off the UI thread.
-
 use std::sync::{Arc, Mutex};
 
 use time::Date;
@@ -24,14 +22,11 @@ const UNIX_EPOCH_JULIAN_DAY: i64 = 2_440_588;
 #[derive(Debug, Clone, Default)]
 pub struct ChatFacts {
     pub triggers: Vec<TriggerRow>,
-    /// Wakes used today and allowed in a day.
     pub wakes: Option<(u32, u32)>,
     pub waits_for_trust: bool,
-    /// When the chat that asks about the folder was started.
     pub chat_started: Option<u64>,
 }
 
-/// In the order the rows are listed: what needs a person comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TriggerState {
     CantRun,
@@ -48,14 +43,11 @@ pub struct TriggerRow {
     pub projects: String,
     pub count: String,
     pub last_wake: String,
-    /// What the row above the chat says about it.
     pub short: String,
-    /// The reason the page gives under `Now`.
     pub now: String,
     pub asks: String,
     pub wakes: String,
-    /// Starting the bot's updates would help.
-    pub retry: bool,
+    pub updates_off: bool,
     pub paused: bool,
 }
 
@@ -79,7 +71,9 @@ pub fn load_bots(mux: Arc<dyn Multiplexer>, logs: &Mutex<DecisionLogs>) -> Resul
                     now,
                     &system_offset,
                 );
-                let chat_started = waits_for_trust.then(|| chat_started(&chat.bot)).flatten();
+                let chat_started = waits_for_trust
+                    .then(|| chat_record_modified(&chat.bot))
+                    .flatten();
                 Some((
                     chat.bot.id.clone(),
                     ChatFacts {
@@ -94,8 +88,7 @@ pub fn load_bots(mux: Arc<dyn Multiplexer>, logs: &Mutex<DecisionLogs>) -> Resul
     Ok(loaded)
 }
 
-/// When the chat was last started: its record is written then.
-fn chat_started(bot: &Bot) -> Option<u64> {
+fn chat_record_modified(bot: &Bot) -> Option<u64> {
     let record = bot.dir.join(crate::command::chat::CHAT_STATE_FILE);
     let changed = std::fs::metadata(record).and_then(|meta| meta.modified());
     let since = changed.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
@@ -130,7 +123,6 @@ pub fn facts(
     }
 }
 
-/// One row per trigger, the ones that need a person first. `views` follows `bot.triggers`.
 fn rows(
     bot: &Bot,
     views: &[TriggerView],
@@ -171,7 +163,7 @@ fn row(
         now,
         asks: printable(&trigger.instruction),
         wakes: wake_words(trigger),
-        retry: view.held == Some(Held::UpdatesOff),
+        updates_off: view.held == Some(Held::UpdatesOff),
         paused: trigger.paused,
     }
 }
@@ -288,7 +280,6 @@ fn event_words(event: &SavedEvent) -> String {
     }
 }
 
-/// `09:00 on mon-fri`, or `18:00 every day`. Days that follow each other join into a range.
 fn time_of_week(at: ClockTime, days: Vec<Weekday>) -> String {
     if days.is_empty() || days.len() == 7 {
         return format!("{at} every day");
@@ -359,7 +350,6 @@ fn count_words(trigger: &Trigger, view: &TriggerView) -> String {
     }
 }
 
-/// What it takes to wake the bot, as the page says it under `Wakes`.
 fn wake_words(trigger: &Trigger) -> String {
     let SavedEvent::Known(on) = &trigger.on else {
         return "on an event this workmux doesn't know".to_string();
@@ -414,7 +404,6 @@ fn plural(count: u64, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// A saved string as one line that can't move the cursor or restyle the screen.
 fn printable(text: &str) -> String {
     let spaced: String = text
         .chars()
@@ -423,7 +412,6 @@ fn printable(text: &str) -> String {
     spaced.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Local days and times, told from `now`.
 struct Calendar<'a> {
     now: u64,
     offset_of: &'a dyn Fn(u64) -> i64,
@@ -448,7 +436,6 @@ impl Calendar<'_> {
         ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(self.day(at) % 7) as usize]
     }
 
-    /// A coming time, with its day when that isn't today.
     fn moment(&self, at: u64) -> String {
         if self.day(at) == self.day(self.now) {
             return self.time(at);
@@ -456,7 +443,6 @@ impl Calendar<'_> {
         format!("{} {}", self.weekday(at), self.time(at))
     }
 
-    /// The next occurrence of a time trigger, always with its day.
     fn next(&self, at: u64) -> String {
         format!("{} on {}", self.time(at), self.weekday(at))
     }

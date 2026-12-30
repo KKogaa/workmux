@@ -1,6 +1,3 @@
-//! What the Bots tab does to a chat bot's triggers: the same changes `workmux bot trigger` makes,
-//! off the UI thread.
-
 use std::collections::HashMap;
 
 use anyhow::Result;
@@ -21,12 +18,10 @@ pub enum TriggerJob {
     Pause,
     Resume,
     Remove,
-    /// Starts the bot's updates, without which none of its triggers is watched.
     StartUpdates,
 }
 
 impl TriggerJob {
-    /// What the row says while the job runs.
     pub fn note(self) -> &'static str {
         match self {
             Self::Pause => "pausing...",
@@ -63,17 +58,13 @@ impl TriggerJob {
     }
 }
 
-/// Changes one trigger of a bot. Returns what is still wrong after a change that was made.
 pub type ControlTrigger =
     fn(&dyn Multiplexer, &str, &str, TriggerJob) -> Result<Option<&'static str>>;
 
-/// A trigger, by its bot's id and its own.
 pub type TriggerKey = (String, String);
 
-/// The jobs running on triggers and the ones that failed.
 #[derive(Default)]
 pub struct TriggerJobs {
-    /// The job and the words for its trigger's event.
     pub busy: HashMap<TriggerKey, (TriggerJob, String)>,
     pub failed: HashMap<TriggerKey, (TriggerJob, String)>,
 }
@@ -116,7 +107,6 @@ fn run_job(
 }
 
 impl App {
-    /// The opened chat bot's id and the trigger selected on its page.
     fn selected_trigger(&self) -> Option<(String, TriggerRow)> {
         let selected = self.bots.page()?.selected.as_deref()?;
         let mut rows = self.bots.page_triggers().iter();
@@ -138,7 +128,7 @@ impl App {
         };
         let job = if row.paused {
             TriggerJob::Resume
-        } else if row.retry {
+        } else if row.updates_off {
             TriggerJob::StartUpdates
         } else {
             return;
@@ -167,7 +157,6 @@ impl App {
         });
     }
 
-    /// Runs `job` on a trigger, unless one is running on it.
     pub(super) fn spawn_trigger_job(
         &mut self,
         bot_id: String,
@@ -219,7 +208,6 @@ impl App {
         self.request_bots();
     }
 
-    /// The page open now lists this trigger.
     fn shows_trigger(&self, (bot_id, trigger_id): &TriggerKey) -> bool {
         self.bots.page().is_some()
             && self.bots.opened.as_ref() == Some(bot_id)
