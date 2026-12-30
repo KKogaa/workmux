@@ -86,7 +86,7 @@ impl Trigger {
                 | On::PrOpened { every }
                 | On::PrReviewed { every }
                 | On::IssueAssigned { every }
-                | On::Webhook { every },
+                | On::Webhook { every, .. },
             ) => Some(u64::from(every.get())),
             SavedEvent::Known(On::Time { .. }) => Some(1),
             SavedEvent::Unknown(_) => None,
@@ -125,6 +125,16 @@ impl Trigger {
 
     pub fn is_webhook(&self) -> bool {
         matches!(self.on, SavedEvent::Known(On::Webhook { .. }))
+    }
+
+    pub fn keeps_content(&self) -> bool {
+        matches!(
+            self.on,
+            SavedEvent::Known(On::Webhook {
+                keep_content: true,
+                ..
+            })
+        )
     }
 
     pub fn reads_webhooks(&self) -> bool {
@@ -248,6 +258,8 @@ pub enum On {
     },
     Webhook {
         every: NonZeroU32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_content: bool,
     },
     Time {
         at: ClockTime,
@@ -281,6 +293,8 @@ pub struct TriggerEvent {
     pub link: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub news: Option<GithubNews>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -415,6 +429,7 @@ fn stop_event(stop: &Stop) -> TriggerEvent {
         }),
         link: None,
         news: None,
+        content: None,
     }
 }
 
@@ -467,6 +482,7 @@ fn merge_event(merge: &Merge) -> TriggerEvent {
         stopped: None,
         link: Some(merge.url.clone()),
         news: None,
+        content: None,
     }
 }
 
@@ -534,6 +550,7 @@ fn fact_event(fact: &GithubFact) -> TriggerEvent {
             kind: fact.kind,
             result: fact.result,
         }),
+        content: None,
     }
 }
 
@@ -587,6 +604,7 @@ impl ClockLook<'_> {
             stopped: None,
             link: None,
             news: None,
+            content: None,
         };
         Found {
             events: skipped.is_none().then_some(event).into_iter().collect(),
@@ -637,6 +655,7 @@ pub fn webhook_deliveries(
             stopped: None,
             link: None,
             news: None,
+            content: delivery.content.clone(),
         })
         .collect();
     events.sort_by_key(|event| event.at);
@@ -687,6 +706,7 @@ fn run_event(run: &RunRecord, at: u64) -> TriggerEvent {
         stopped: None,
         link: None,
         news: None,
+        content: None,
     }
 }
 

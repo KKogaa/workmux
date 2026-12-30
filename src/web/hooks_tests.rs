@@ -16,6 +16,14 @@ fn setup_webhook(trigger_id: &str) -> (tempfile::TempDir, String, String) {
 }
 
 fn add_webhook_to(state_dir: &Path, trigger_id: &str) -> anyhow::Result<(String, String)> {
+    add_webhook_with_options(state_dir, trigger_id, false)
+}
+
+fn add_webhook_with_options(
+    state_dir: &Path,
+    trigger_id: &str,
+    keep_content: bool,
+) -> anyhow::Result<(String, String)> {
     let repo = state_dir.join("app");
     if !repo.exists() {
         fs::create_dir_all(&repo)?;
@@ -35,6 +43,7 @@ fn add_webhook_to(state_dir: &Path, trigger_id: &str) -> anyhow::Result<(String,
         trigger_id.to_string(),
         On::Webhook {
             every: NonZeroU32::MIN,
+            keep_content,
         },
         Projects::Bot,
         0,
@@ -92,13 +101,45 @@ fn valid_request_saves_before_answering_and_returns_202() {
     let reply = receive(temp.path(), None, false, &req, NOW);
 
     assert_eq!(reply.status, 202);
-    let deliveries =
-        bot_webhook::load_deliveries(&BotStore::new(temp.path()).dir(&bot_id), &trigger_id)
-            .unwrap();
+    let bot_dir = BotStore::new(temp.path()).dir(&bot_id);
+    let deliveries = bot_webhook::load_deliveries(&bot_dir, &trigger_id).unwrap();
     assert_eq!(deliveries.len(), 1);
     assert_eq!(deliveries[0].id, "d1");
     assert_eq!(deliveries[0].at, NOW);
     assert_eq!(deliveries[0].seen_at, NOW);
+    assert!(deliveries[0].content.is_none());
+    assert!(!bot_webhook::content_dir(&bot_dir, &trigger_id).exists());
+}
+
+#[test]
+fn valid_request_keeps_content_only_when_enabled() {
+    let temp = tempfile::tempdir().unwrap();
+    let (bot_id, secret) = add_webhook_with_options(temp.path(), "hook-keep", true).unwrap();
+    let req = signed_request(
+        "127.0.0.1:4000",
+        "hook-keep",
+        &secret,
+        NOW,
+        "d1",
+        b"hello\nworld",
+        &[],
+    );
+
+    let reply = receive(temp.path(), None, false, &req, NOW);
+
+    assert_eq!(reply.status, 202);
+    let bot_dir = BotStore::new(temp.path()).dir(&bot_id);
+    let deliveries = bot_webhook::load_deliveries(&bot_dir, "hook-keep").unwrap();
+    let item = deliveries[0]
+        .content
+        .as_deref()
+        .expect("saved delivery references content item");
+    assert_eq!(
+        bot_webhook::read_content(&bot_dir, "hook-keep", item)
+            .unwrap()
+            .as_deref(),
+        Some(&b"hello\nworld"[..])
+    );
 }
 
 #[test]
