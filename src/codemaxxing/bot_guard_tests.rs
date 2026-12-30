@@ -79,6 +79,8 @@ impl Asked {
                     pause_reason: None,
                     triggers: Vec::new(),
                     trigger_wakes_per_day: crate::bot_store::DEFAULT_TRIGGER_WAKES_PER_DAY,
+                    memory: None,
+                    memory_limit: crate::bot_memory::DEFAULT_MEMORY_LIMIT,
                     dir: self.path("state/bots/abc123"),
                     job_file: self.path("state/bots/abc123/job.md"),
                 })

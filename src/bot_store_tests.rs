@@ -426,3 +426,38 @@ fn the_daily_cap_is_changed_alone_and_kept_by_other_edits() {
     });
     assert_eq!(renamed.trigger_wakes_per_day, 9);
 }
+
+#[test]
+fn the_memory_limit_is_omitted_when_unset_and_kept_by_other_edits() {
+    let fixture = Fixture::new();
+    let bot = fixture.create("triage");
+    let raw = || fs::read_to_string(bot.dir.join(RECORD_FILE)).unwrap();
+    assert!(!raw().contains("memory_limit"));
+    assert_eq!(bot.memory_limit, DEFAULT_MEMORY_LIMIT);
+
+    let custom = NonZeroUsize::new(12_000).unwrap();
+    let edited = fixture
+        .store
+        .edit(
+            &bot.id,
+            Changes {
+                memory_limit: Some(custom),
+                ..Changes::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(edited.memory_limit, custom);
+    assert!(raw().contains("\"memory_limit\": 12000"));
+
+    let renamed = fixture
+        .store
+        .edit(
+            &bot.id,
+            Changes {
+                name: Some("release".to_string()),
+                ..Changes::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(renamed.memory_limit, custom);
+}

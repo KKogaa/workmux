@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 
+use crate::bot_memory::{DEFAULT_MEMORY_LIMIT, MEMORY_FILE, read_memory};
 use crate::bot_trigger::{Start, Trigger};
 use crate::cmd::Cmd;
 use crate::costs::ledger::now_unix_secs;
@@ -27,9 +28,9 @@ pub const DEFAULT_LIMIT: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 pub const DEFAULT_TRIGGER_WAKES_PER_DAY: u32 = 5;
 
 #[derive(Debug, Serialize, Deserialize)]
-struct Record {
+pub(crate) struct Record {
     v: u32,
-    name: String,
+    pub(crate) name: String,
     repos: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     repos_added: BTreeMap<PathBuf, u64>,
@@ -45,11 +46,17 @@ struct Record {
     triggers: Vec<Trigger>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trigger_wakes_per_day: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    memory_limit: Option<NonZeroUsize>,
     #[serde(flatten)]
     unknown_fields: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Record {
+    pub(crate) fn memory_limit(&self) -> NonZeroUsize {
+        self.memory_limit.unwrap_or(DEFAULT_MEMORY_LIMIT)
+    }
+
     fn set_repos(&mut self, repos: Vec<PathBuf>, now: u64) {
         self.repos_added.retain(|repo, _| repos.contains(repo));
         let added = repos.iter().filter(|repo| !self.repos.contains(repo));
@@ -76,6 +83,10 @@ pub struct Bot {
     pub triggers: Vec<Trigger>,
     #[serde(skip)]
     pub trigger_wakes_per_day: u32,
+    #[serde(skip)]
+    pub memory: Option<String>,
+    #[serde(skip)]
+    pub memory_limit: NonZeroUsize,
     pub dir: PathBuf,
     pub job_file: PathBuf,
 }
@@ -100,6 +111,7 @@ pub struct Changes {
     pub limit: Option<NonZeroUsize>,
     pub ask_first: Option<bool>,
     pub trigger_wakes_per_day: Option<NonZeroU32>,
+    pub memory_limit: Option<NonZeroUsize>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -154,7 +166,7 @@ impl BotStore {
         Ok(ids)
     }
 
-    fn record(&self, id: &str) -> Result<Record> {
+    pub(crate) fn record(&self, id: &str) -> Result<Record> {
         let path = self.dir(id).join(RECORD_FILE);
         let text = fs::read_to_string(&path)
             .with_context(|| format!("Failed to read {}", path.display()))?;
@@ -172,6 +184,8 @@ impl BotStore {
         let job_file = dir.join(JOB_FILE);
         let job = fs::read_to_string(&job_file)
             .with_context(|| format!("Failed to read {}", job_file.display()))?;
+        let memory = read_memory(&dir.join(MEMORY_FILE))?;
+        let memory_limit = record.memory_limit();
         Ok(Bot {
             id: id.to_string(),
             name: record.name,
@@ -186,6 +200,8 @@ impl BotStore {
             trigger_wakes_per_day: record
                 .trigger_wakes_per_day
                 .unwrap_or(DEFAULT_TRIGGER_WAKES_PER_DAY),
+            memory,
+            memory_limit,
             dir,
             job_file,
         })
@@ -224,7 +240,7 @@ impl BotStore {
             .cloned()
     }
 
-    fn lock(&self) -> Result<Flock<File>> {
+    pub(crate) fn lock(&self) -> Result<Flock<File>> {
         fs::create_dir_all(&self.root)
             .with_context(|| format!("Failed to create {}", self.root.display()))?;
         let path = self.root.join(LOCK_FILE);
@@ -273,6 +289,7 @@ impl BotStore {
             pause_reason: None,
             triggers: Vec::new(),
             trigger_wakes_per_day: None,
+            memory_limit: None,
             unknown_fields: Default::default(),
         };
         let id = new_id()?;
@@ -286,6 +303,7 @@ impl BotStore {
             .tempdir_in(&self.root)
             .context("Failed to create a bot folder")?;
         write_atomic_durable(&staging.path().join(JOB_FILE), job.as_bytes())?;
+        write_atomic_durable(&staging.path().join(MEMORY_FILE), b"")?;
         write_record(staging.path(), record)?;
         fs::rename(staging.path(), self.dir(id)).context("Failed to save the bot")
     }
@@ -315,6 +333,7 @@ impl BotStore {
             .trigger_wakes_per_day
             .map(NonZeroU32::get)
             .or(record.trigger_wakes_per_day);
+        record.memory_limit = changes.memory_limit.or(record.memory_limit);
         let dir = self.dir(id);
         if let Some(job) = changes.job {
             write_atomic_durable(&dir.join(JOB_FILE), job.as_bytes())?;

@@ -202,6 +202,7 @@ pub fn run(args: BotArgs) -> Result<()> {
                 limit,
                 ask_first,
                 trigger_wakes_per_day,
+                memory_limit: None,
             };
             let bot = edit(&store, found.bots, &bot, changes)?;
             println!("Updated bot '{}' ({})", bot.name, bot.id);
