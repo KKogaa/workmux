@@ -28,7 +28,12 @@ pub(super) fn exposed_words(command: &str, mentions: &dyn Fn(&str) -> bool) -> O
     Some(analyzer.exposed)
 }
 
-pub(super) fn single_command(source: &str) -> Option<Vec<String>> {
+pub(super) fn one_workmux_command(source: &str) -> Option<Vec<String>> {
+    let is_named_plainly = source.trim_start_matches(' ').starts_with("workmux");
+    one_command(source).filter(|words| is_named_plainly && words[0] == "workmux")
+}
+
+pub(crate) fn one_command(source: &str) -> Option<Vec<String>> {
     if source.contains("\\\n") || source.contains(|ch: char| ch.is_control() && ch != '\n') {
         return None;
     }
@@ -42,7 +47,7 @@ pub(super) fn single_command(source: &str) -> Option<Vec<String>> {
     let plain = command.redirects.is_empty()
         && command.heredocs.is_empty()
         && command.words.iter().all(Word::is_fixed)
-        && command.words.first()?.raw == "workmux"
+        && !command.words.is_empty()
         && is_only_words(source, &command.words);
     plain.then(|| {
         command
@@ -59,13 +64,14 @@ pub(crate) struct Part {
     pub words: Vec<String>,
     pub reads: Vec<String>,
     pub writes: Vec<String>,
+    pub has_here_text: bool,
     /// No word or redirect depends on a variable, a pattern or another command.
     pub is_fixed: bool,
 }
 
 impl Part {
     pub fn is_only_words(&self) -> bool {
-        self.is_fixed && self.reads.is_empty() && self.writes.is_empty()
+        self.is_fixed && self.reads.is_empty() && self.writes.is_empty() && !self.has_here_text
     }
 }
 
@@ -82,11 +88,11 @@ pub(crate) fn parts(source: &str) -> Option<Vec<Part>> {
 pub(crate) fn rough_parts(source: &str) -> Vec<Part> {
     source
         .split([';', '|', '&', '(', ')', '`', '\n'])
-        .map(rough_part)
+        .flat_map(rough_command)
         .collect()
 }
 
-fn rough_part(text: &str) -> Part {
+fn rough_command(text: &str) -> Vec<Part> {
     let words: Vec<String> = text
         .replace('>', " > ")
         .replace('<', " ")
@@ -96,9 +102,17 @@ fn rough_part(text: &str) -> Part {
         .collect();
     let folder_change = words
         .iter()
+        .take_while(|word| !word.starts_with('#'))
         .position(|word| matches!(word.as_str(), "cd" | "pushd"))
-        .unwrap_or_default();
-    let words = words[folder_change..].to_vec();
+        .filter(|at| *at > 0)
+        .map(|at| rough_part(words[at..].to_vec()));
+    [rough_part(words)]
+        .into_iter()
+        .chain(folder_change)
+        .collect()
+}
+
+fn rough_part(words: Vec<String>) -> Part {
     Part {
         reads: Vec::new(),
         writes: words
@@ -107,6 +121,7 @@ fn rough_part(text: &str) -> Part {
             .map(|pair| pair[1].clone())
             .collect(),
         words,
+        has_here_text: false,
         is_fixed: false,
     }
 }
@@ -212,6 +227,13 @@ impl Command {
             words: self.words.iter().map(|word| word.value.clone()).collect(),
             reads: targets(false),
             writes: targets(true),
+            has_here_text: !self.heredocs.is_empty()
+                || self.redirects.iter().any(|redirect| {
+                    matches!(
+                        redirect.kind,
+                        RedirectKind::HereString | RedirectKind::HereDoc
+                    )
+                }),
             is_fixed: self
                 .words
                 .iter()
@@ -1750,7 +1772,7 @@ mod tests {
 
     #[test]
     fn single_command_reads_one_plain_workmux_command() {
-        let words = |command: &str| single_command(command).map(|words| words.join("|"));
+        let words = |command: &str| one_workmux_command(command).map(|words| words.join("|"));
         [
             ("workmux add x", "workmux|add|x"),
             ("  workmux  add x  ", "workmux|add|x"),
@@ -1827,7 +1849,7 @@ mod tests {
             "workmux add x -p 'a\u{1b}b'",
         ]
         .iter()
-        .for_each(|command| assert_eq!(single_command(command), None, "{command:?}"));
+        .for_each(|command| assert_eq!(one_workmux_command(command), None, "{command:?}"));
     }
 
     #[test]

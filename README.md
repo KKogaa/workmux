@@ -2181,6 +2181,7 @@ workmux bot memory triage --add "Keep summaries short"     # Append a one-line n
 workmux bot memory triage --undo                           # Remove the last note saved through workmux
 workmux bot edit release --limit 3 --ask-first true        # Up to 3 running at once, each start approved by you
 workmux bot rule add release --ask-first "gh pr merge"     # Always ask me before these commands
+workmux bot rule add release --always-allow "gh issue view" # Never ask me about these commands
 workmux bot pause release                                  # It starts no new work and gets no updates; resume undoes both
 workmux bot remove release                                 # Asks first
 workmux bot start my-repo                                  # Start, pause, resume or stop a foreman
@@ -2360,11 +2361,53 @@ workmux bot rule remove triage <rule-id>
   also in a chat that is open.
 - **Limits:** 20 ask-first rules for each bot and 1,000 characters for each rule.
 
-Rules cover the bot's own chat, not the agents it starts. They need Claude Code with the
+Rules cover the bot's own chat, not the agents it starts. Ask-first rules need Claude Code with the
 workmux hook (`workmux setup --hooks`); `rule add`, `rule edit` and `workmux bot show` say when
 a rule isn't enforced. They guard against mistakes and don't lock the bot in: it runs as
 your user, so a script file, a `make` target, an alias or a program workmux doesn't know can still
 hide a command, and if the hook crashes or times out Claude goes on without it.
+
+#### Commands a bot may always run
+
+An allow rule makes workmux answer Claude's permission prompt for you, for commands that start
+with the words you give:
+
+```bash
+workmux bot rule add triage --always-allow "gh issue view"                     # Everywhere the chat runs commands
+workmux bot rule add triage --always-allow "git log" --project ~/code/app      # Only in this repository of the bot; repeatable
+workmux bot rule edit triage <rule-id> --command "gh issue list"               # Also --project, --all and --covers
+workmux bot rule remove triage <rule-id>
+```
+
+- **What matches:** one plain command that starts with exactly these words, in this order.
+  `gh issue view 5` matches `gh issue view`; `gh -R owner/app issue view 5` doesn't. With a
+  second command, a pipe, a redirect, a variable, a pattern or `$(...)` it asks as before.
+- **One exact action:** a rule can also hold for one command, word for word, in one folder.
+  `rule add` doesn't make these. `--covers starts-with` with a `--project` or `--all` turns
+  one into a rule for its first words; workmux never widens a rule itself.
+- **Order:** an ask-first rule wins over an allow rule. The [deny list](#deny-list) still refuses,
+  a start still has to be in the bot's repositories and under its limit, and a bot with
+  `--ask-first true` still asks before each start.
+- **What no rule can allow:** `rule add` and `rule edit` refuse these and say why, and the chat
+  asks about them every time:
+  - a command that deletes, or that has a word such as `delete`, `remove`, `rm` or `prune`,
+    also in its text
+  - a program that can run any other, write any file or press keys: shells, `sudo`, `env`,
+    `xargs`, `python`, `tmux`, `docker`, `ssh`, `curl`, `cp`, another agent, `gh api`, `git -c`,
+    `find -exec`, or a program given as a path
+  - `workmux` commands other than those that read or start work, so not `workmux send`
+  - every command of a task runner such as `make`, `npm`, `cargo` or `just`; only a rule for one
+    exact command can name them
+- **Projects:** `--project` takes only the bot's own repositories. Such a rule doesn't hold
+  outside them, or when the command names another place, with `-R`, `-C` or a URL.
+- **Log:** each command that ran because of a rule is in the bot's log, with the rule. If
+  workmux can't write the log, it doesn't answer the prompt.
+- **Limits:** 20 allow rules for each bot, apart from the ask-first ones, and 1,000 characters for
+  each rule. A new rule never replaces another one.
+
+An allow rule trusts the program you name. workmux knows the common programs that run others, not
+all of them, and it can't see what an alias, a git alias or a script of that name does. A rule
+only answers a prompt: a command that your Claude settings allow runs without one, and isn't in the log.
 
 #### Updates about its work
 

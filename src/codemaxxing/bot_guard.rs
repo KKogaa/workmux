@@ -10,10 +10,11 @@ use serde_json::Value;
 use super::shell_text::{self, Part};
 use super::{HOOK_ALLOW_JSON, HookAnswer, deny, deny_answer, refusal_reason_for_tool};
 use crate::agent_setup::claude;
-use crate::bot_rules::{self, Rule, Verdict};
+use crate::bot_rules::{self, Asked, Limits, Rule, RuleAnswer, Verdict};
 use crate::bot_start::{self, Caller};
 use crate::bot_store::{Bot, BotStore, main_repo_root};
 use crate::cli::{is_unprompted_note, is_unprompted_start};
+use crate::command::bot_loop::log_allowed;
 use crate::command::set_window_status::HookInput;
 use crate::config::{self, DenyRule};
 use crate::multiplexer::{create_backend, detect_backend};
@@ -111,25 +112,34 @@ pub(crate) fn guard(hook: Option<&HookInput>, cwd: &Path) -> Guard {
         load: |bot_id: &str| BotStore::new(&crate::xdg::state_dir()?).load(bot_id),
         rules: deny::rules_for,
         bot_rules: || BotStore::new(&crate::xdg::state_dir()?).all_rules(),
+        log: |bot: &Bot, reason: String| log_allowed(&bot.dir, reason),
     };
     checks.guard(hook, cwd)
 }
 
-struct Checks<P, C, L, R, B> {
+#[derive(Default)]
+struct SomeRule {
+    asks: bool,
+    allows: bool,
+}
+
+struct Checks<P, C, L, R, B, W> {
     protected: P,
     caller: C,
     load: L,
     rules: R,
     bot_rules: B,
+    log: W,
 }
 
-impl<P, C, L, R, B> Checks<P, C, L, R, B>
+impl<P, C, L, R, B, W> Checks<P, C, L, R, B, W>
 where
     P: Fn() -> Result<Protected>,
     C: Fn() -> Result<Caller>,
     L: Fn(&str) -> Result<Bot>,
     R: Fn(&Path) -> Result<Vec<DenyRule>>,
     B: Fn() -> Result<Vec<Rule>>,
+    W: Fn(&Bot, String) -> Result<()>,
 {
     fn guard(&self, hook: Option<&HookInput>, cwd: &Path) -> Guard {
         let Some(hook) = hook else {
@@ -138,8 +148,9 @@ where
         let Some((tool, input)) = hook.tool_call() else {
             return Guard::Pass;
         };
-        let command = shell_command(tool, input).unwrap_or_default();
-        let plain_command = shell_text::single_command(command);
+        let asked = Asked { tool, input, cwd };
+        let command = asked.command().unwrap_or_default();
+        let plain_command = shell_text::one_workmux_command(command);
         let plain_start = plain_command
             .as_ref()
             .is_some_and(|words| is_unprompted_start(words));
@@ -148,12 +159,19 @@ where
             .is_some_and(|words| is_unprompted_note(words));
         let changes_settings =
             !plain_start && !plain_note && self.changes_settings(tool, input, command, cwd);
-        let starts = plain_start || (!plain_note && STARTS_WORK.is_match(command));
+        let starts = plain_start
+            || (!plain_note && (STARTS_WORK.is_match(command) || has_a_plain_start(command)));
         let deletes = !plain_start
             && !plain_note
             && (DELETES.is_match(command) || DELETING_TOOL.is_match(tool));
-        let rules_may_ask = !command.is_empty() && self.any_rule_asks(command, cwd);
-        if !(changes_settings || starts || deletes || plain_note || rules_may_ask) {
+        let at_prompt = is_permission_request(hook);
+        let some_rule = if command.is_empty() && !at_prompt {
+            SomeRule::default()
+        } else {
+            self.any_rule_answers(&asked, at_prompt)
+        };
+        let is_special = changes_settings || starts || deletes || plain_note;
+        if !(is_special || some_rule.asks || some_rule.allows) {
             return Guard::Pass;
         }
 
@@ -161,7 +179,7 @@ where
             Ok(Caller::Person) => return Guard::Pass,
             Ok(caller) => caller,
             Err(error) if changes_settings => return Guard::Deny(format!("workmux: {error:#}")),
-            Err(error) if rules_may_ask => {
+            Err(error) if some_rule.asks => {
                 tracing::warn!(%error, "could not tell which bot is asking");
                 return Guard::Ask(
                     "workmux can't tell whether a bot with ask-first rules runs this.".into(),
@@ -178,9 +196,9 @@ where
         if starts && self.asks_before(&caller, command) {
             return Guard::Ask("This bot asks before it starts work.".into());
         }
-        if rules_may_ask
+        if some_rule.asks
             && let Caller::Chat { bot_id, .. } = &caller
-            && let Some(reason) = self.rule_reason(bot_id, command, cwd)
+            && let Some(reason) = self.rule_reason(bot_id, &asked)
         {
             return Guard::Ask(reason);
         }
@@ -190,10 +208,13 @@ where
         }
         let approved = (plain_start || plain_note)
             && in_chat
-            && is_permission_request(hook)
+            && at_prompt
             && tool == "Bash"
             && has_only_approvable_input(input)
             && refusal_reason_for_tool(tool, input, cwd, || (self.rules)(cwd)).is_none();
+        let approved = approved
+            || (some_rule.allows
+                && matches!(&caller, Caller::Chat { bot_id, .. } if self.allows_and_logs(bot_id, &asked)));
         if approved {
             Guard::Approve
         } else {
@@ -219,17 +240,54 @@ where
             || edited.is_some_and(|file| protected.covers(cwd, file))
     }
 
-    fn any_rule_asks(&self, command: &str, cwd: &Path) -> bool {
-        match (self.bot_rules)() {
-            Ok(rules) => judge(command, &rules, cwd) != Verdict::Pass,
+    fn any_rule_answers(&self, asked: &Asked, at_prompt: bool) -> SomeRule {
+        let (ask_first, allow): (Vec<Rule>, Vec<Rule>) = match (self.bot_rules)() {
+            Ok(rules) => rules
+                .into_iter()
+                .partition(|rule| rule.answer == RuleAnswer::AskFirst),
             Err(error) => {
                 tracing::warn!(%error, "could not read the rules of every bot");
-                true
+                return SomeRule {
+                    asks: asked.command().is_some(),
+                    allows: false,
+                };
             }
+        };
+        let allows = at_prompt
+            && !allow.is_empty()
+            && matches!(self.judge(asked, &allow), Verdict::Allowed(_));
+        SomeRule {
+            asks: asks(asked, &ask_first).is_some(),
+            allows,
         }
     }
 
-    fn rule_reason(&self, bot_id: &str, command: &str, cwd: &Path) -> Option<Cow<'static, str>> {
+    fn judge<'r>(&self, asked: &Asked, rules: &'r [Rule]) -> Verdict<'r> {
+        let limits = Limits {
+            project: &|| main_repo_root(asked.cwd).ok(),
+            is_refused: &|| {
+                let rules = || (self.rules)(asked.cwd);
+                refusal_reason_for_tool(asked.tool, asked.input, asked.cwd, rules).is_some()
+            },
+        };
+        bot_rules::judge(asked, rules, &limits)
+    }
+
+    fn allows_and_logs(&self, bot_id: &str, asked: &Asked) -> bool {
+        let logged = (self.load)(bot_id).and_then(|bot| {
+            let Verdict::Allowed(rule) = self.judge(asked, &bot.rules) else {
+                return Ok(false);
+            };
+            let reason = format!("Allowed by rule {}: {}", rule.id, rule.covers);
+            (self.log)(&bot, reason).map(|()| true)
+        });
+        logged.unwrap_or_else(|error| {
+            tracing::warn!(%error, bot_id, "could not use the bot's allow rules");
+            false
+        })
+    }
+
+    fn rule_reason(&self, bot_id: &str, asked: &Asked) -> Option<Cow<'static, str>> {
         let rules = match (self.load)(bot_id) {
             Ok(bot) => bot.rules,
             Err(error) => {
@@ -237,16 +295,15 @@ where
                 return Some("workmux can't read this bot's rules, so it asks.".into());
             }
         };
-        match judge(command, &rules, cwd) {
+        match asks(asked, &rules)? {
             Verdict::AskFirst(rule) => {
-                Some(format!("Your rule for this bot asks first: {rule}").into())
+                Some(format!("Your rule for this bot asks first: {}", rule.covers).into())
             }
-            Verdict::AskUnreadable => Some(
+            _ => Some(
                 "This bot has ask-first rules, and workmux can't tell everything this command runs. \
                  A variable, a pattern, a nested command or a program that runs others always asks."
                     .into(),
             ),
-            Verdict::Pass => None,
         }
     }
 
@@ -265,8 +322,20 @@ where
     }
 }
 
-fn judge(command: &str, rules: &[Rule], cwd: &Path) -> Verdict {
-    bot_rules::judge(command, rules, || main_repo_root(cwd).ok())
+fn asks<'r>(asked: &Asked, rules: &'r [Rule]) -> Option<Verdict<'r>> {
+    bot_rules::asks(asked, rules, &|| main_repo_root(asked.cwd).ok())
+}
+
+fn has_a_plain_start(command: &str) -> bool {
+    shell_text::parts(command).is_some_and(|parts| {
+        parts.iter().any(|part| {
+            let is_workmux = part
+                .words
+                .first()
+                .is_some_and(|program| program.eq_ignore_ascii_case("workmux"));
+            is_workmux && is_unprompted_start(&part.words)
+        })
+    })
 }
 
 fn deny_message(command: &str) -> String {
@@ -284,10 +353,6 @@ pub(crate) fn is_permission_request(hook: &HookInput) -> bool {
     hook.event() == Some("PermissionRequest")
 }
 
-fn shell_command<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
-    matches!(tool, "Bash" | "Monitor").then(|| input.get("command")?.as_str())?
-}
-
 fn edited_file<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
     let key = match tool {
         "Write" | "Edit" | "MultiEdit" => "file_path",
@@ -297,7 +362,7 @@ fn edited_file<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
     input.get(key)?.as_str()
 }
 
-fn has_only_approvable_input(input: &Value) -> bool {
+pub(crate) fn has_only_approvable_input(input: &Value) -> bool {
     input.as_object().is_some_and(|input| {
         input
             .keys()

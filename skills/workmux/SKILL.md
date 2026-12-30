@@ -284,7 +284,7 @@ workmux orchestrator          # start or report an orchestrator here (kill to st
 workmux chat                  # start or report the one chat session (tmux only)
 workmux bot chat <name>       # start, find or resume a chat bot's own chat (tmux only)
 workmux bot memory <name>     # open a chat bot's memory.md (--print, --log, --add, --undo)
-workmux bot rule list <bot>   # commands a chat bot must ask the person about first (read-only for bots)
+workmux bot rule list <bot>   # commands a chat bot must ask about first, or may always run (read-only for bots)
 workmux bot trigger content <bot> <trigger-id> <item> # read a saved webhook body as outside text
 workmux foreman status        # foreman bot: start, status, pause, resume, stop
 workmux repos list            # known repositories (scan, add, rm, focus, unfocus)

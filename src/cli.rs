@@ -1315,6 +1315,92 @@ pub(crate) fn is_unprompted_note(words: &[String]) -> bool {
     })
 }
 
+pub(crate) fn may_be_covered(words: &[String]) -> bool {
+    Cli::try_parse_from(words).is_ok_and(|cli| cli.command.may_be_covered())
+}
+
+pub(crate) fn may_be_covered_with_more_words(words: &[String]) -> bool {
+    ["", "x", "x x", "x x x"].iter().any(|missing| {
+        let missing = missing.split_whitespace().map(str::to_string);
+        may_be_covered(&words.iter().cloned().chain(missing).collect::<Vec<_>>())
+    })
+}
+
+impl Commands {
+    fn may_be_covered(self) -> bool {
+        match self {
+            Self::List { .. }
+            | Self::Path { .. }
+            | Self::Capture { .. }
+            | Self::Status { .. }
+            | Self::Wait { .. }
+            | Self::Costs { .. } => true,
+            Self::Bot(bot) => bot.action.only_reads(),
+            add @ Self::Add { .. } => is_plain_add(add),
+            start @ Self::Orchestrator { .. } => is_plain_orchestrator(start),
+            Self::RemoteOperation { .. }
+            | Self::NotifyStatus { .. }
+            | Self::DeferredCleanup { .. }
+            | Self::Open { .. }
+            | Self::Close { .. }
+            | Self::Resurrect { .. }
+            | Self::Merge { .. }
+            | Self::Rebase { .. }
+            | Self::Rename { .. }
+            | Self::Remove { .. }
+            | Self::Send { .. }
+            | Self::Shell { .. }
+            | Self::Web(_)
+            | Self::WebServe(_)
+            | Self::Run { .. }
+            | Self::ReapAgents { .. }
+            | Self::SyncFiles { .. }
+            | Self::Init
+            | Self::Setup { .. }
+            | Self::Uninstall { .. }
+            | Self::Docs
+            | Self::Changelog
+            | Self::Update
+            | Self::Sidebar { .. }
+            | Self::Daemon { .. }
+            | Self::SidebarRun
+            | Self::SidebarSync { .. }
+            | Self::SidebarReflow { .. }
+            | Self::SidebarReflowAll { .. }
+            | Self::SidebarDaemon
+            | Self::EmitEvent { .. }
+            | Self::Dashboard { .. }
+            | Self::Chat { .. }
+            | Self::Config(_)
+            | Self::Codemaxxing(_)
+            | Self::Foreman(_)
+            | Self::Board(_)
+            | Self::Failover(_)
+            | Self::TurnEnd(_)
+            | Self::Repos(_)
+            | Self::Claude { .. }
+            | Self::Skill { .. }
+            | Self::Sandbox(_)
+            | Self::Remote(_)
+            | Self::Node(_)
+            | Self::SetWindowStatus { .. }
+            | Self::RegisterAgent
+            | Self::SetBase { .. }
+            | Self::Exec { .. }
+            | Self::LastDone
+            | Self::LastAgent
+            | Self::HostExec { .. }
+            | Self::ClipboardRead { .. }
+            | Self::Completions { .. }
+            | Self::CompleteBranches
+            | Self::CompleteHandles
+            | Self::CompleteGitBranches
+            | Self::CompleteAgentTargets
+            | Self::CheckUpdate => false,
+        }
+    }
+}
+
 fn is_plain_add(command: Commands) -> bool {
     let Commands::Add {
         branch_name,

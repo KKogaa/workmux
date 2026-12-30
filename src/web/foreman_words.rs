@@ -39,6 +39,7 @@ fn label(action: Action) -> &'static str {
         Action::Stopped => "stopped",
         Action::Watchdog => "watchdog",
         Action::Failover => "failed over",
+        Action::Allowed => "allowed",
     }
 }
 

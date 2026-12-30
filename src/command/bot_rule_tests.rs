@@ -21,7 +21,11 @@ fn parse(args: &[&str]) -> std::result::Result<RuleAction, clap::Error> {
 }
 
 fn add_rule(store: &BotStore, extra: &[&str]) -> Result<Rule> {
-    match parse(&[&["add", "triage", "--ask-first"], extra].concat()) {
+    add_with(store, "--ask-first", extra)
+}
+
+fn add_with(store: &BotStore, answer: &str, extra: &[&str]) -> Result<Rule> {
+    match parse(&[&["add", "triage", answer], extra].concat()) {
         Ok(RuleAction::Add(args)) => add(store, Vec::new(), &args, 1_000).map(|(_, rule)| rule),
         other => panic!("{other:?}"),
     }
@@ -56,7 +60,7 @@ fn a_rule_is_saved_listed_changed_and_removed() {
         serde_json::json!({
             "bot": "triage", "bot_id": bot.id, "id": rule.id, "answer": "ask_first",
             "covers": {"starts_with": ["gh", "pr", "merge"]}, "place": "everywhere",
-            "added_at": 1_000,
+            "added_at": 1_000, "added_by": "person",
         })
     );
 
@@ -84,10 +88,81 @@ fn a_rule_is_saved_listed_changed_and_removed() {
 }
 
 #[test]
+fn an_allow_rule_is_saved_listed_changed_and_removed() {
+    let (_temp, store, bot) = store_with_bot();
+    let project = bot.repos[0].to_str().unwrap();
+    let allow = |extra: &[&str]| add_with(&store, "--always-allow", extra);
+    let asks = add_rule(&store, &["gh pr merge"]).unwrap();
+    let rule = allow(&["gh issue view", "--project", project]).unwrap();
+    let saved = || store.load(&bot.id).unwrap().rules;
+    assert_eq!(saved(), [asks.clone(), rule.clone()]);
+    assert_eq!(rule.place, Place::Projects(bot.repos.clone()));
+    let text = list(&store, Vec::new(), None, false).unwrap();
+    assert!(
+        text.contains("always allows commands that start with `gh issue view`, in "),
+        "{text}"
+    );
+
+    let changed = edit_rule(&store, &rule.id, &["--command", "gh issue list", "--all"]).unwrap();
+    assert_eq!(changed.place, Place::Everywhere);
+    assert_eq!(saved(), [asks.clone(), changed]);
+    store
+        .change_rules(&bot.id, |rules| bot_rules::remove(rules, &rule.id))
+        .unwrap();
+    assert_eq!(saved(), [asks]);
+}
+
+#[test]
+fn a_refused_allow_rule_says_why_and_leaves_the_saved_ones() {
+    let (temp, store, bot) = store_with_bot();
+    let allow = |extra: &[&str]| add_with(&store, "--always-allow", extra);
+    let first = allow(&["gh issue view"]).unwrap();
+    let record = || fs::read(bot.dir.join("bot.json")).unwrap();
+    let before = record();
+    let other = temp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    crate::test_support::init_repo(&other);
+
+    [
+        "sudo ls",
+        "workmux send",
+        "gh issue delete",
+        "just",
+        "gh && ls",
+    ]
+    .iter()
+    .for_each(|words| {
+        assert!(allow(&[words]).is_err(), "{words}");
+        let edited = edit_rule(&store, &first.id, &["--command", words]);
+        assert!(edited.is_err(), "{words}");
+    });
+    let error = allow(&["gh pr list", "--project", other.to_str().unwrap()]).unwrap_err();
+    assert!(error.to_string().contains("bot's repositories"), "{error}");
+    assert!(edit_rule(&store, &first.id, &["--covers", "exactly"]).is_err());
+    assert_eq!(record(), before);
+}
+
+#[test]
+fn a_rule_says_what_it_covers_and_where() {
+    let exact = Rule {
+        covers: serde_json::from_value(serde_json::json!({
+            "exactly": {"tool": "Bash", "input": {"command": "gh pr list | head"}},
+        }))
+        .unwrap(),
+        place: Place::Folder("/app/docs".into()),
+        ..bot_rules::tests::allow_rule("x", Place::Everywhere)
+    };
+    assert_eq!(
+        line(&exact),
+        "always allows exactly `gh pr list | head`, in the folder /app/docs"
+    );
+}
+
+#[test]
 fn a_refused_rule_leaves_the_saved_ones_as_they_were() {
     let (temp, store, bot) = store_with_bot();
     let first = add_rule(&store, &["gh pr merge"]).unwrap();
-    (1..bot_rules::MAX_ASK_FIRST_RULES).for_each(|n| {
+    (1..bot_rules::MAX_RULES_PER_ANSWER).for_each(|n| {
         add_rule(&store, &[&format!("tool{n}")]).unwrap();
     });
     let record = || fs::read(bot.dir.join("bot.json")).unwrap();
@@ -109,6 +184,7 @@ fn an_edit_needs_a_change_and_one_place() {
     assert!(parse(&["edit", "triage", "r1"]).is_err());
     assert!(parse(&["edit", "triage", "r1", "--all", "--project", "x"]).is_err());
     assert!(parse(&["add", "triage"]).is_err());
+    assert!(parse(&["add", "triage", "--ask-first", "x", "--always-allow", "y"]).is_err());
 }
 
 #[test]

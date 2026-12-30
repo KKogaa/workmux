@@ -8,7 +8,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::bot_rules::Place;
-use crate::bot_rules::tests::rule;
+use crate::bot_rules::tests::{allow_rule, rule};
 use crate::bot_start::{BotOwner, Link};
 
 const START: &str = "workmux add fix-login --repo /app -p 'fix the login'";
@@ -21,6 +21,8 @@ struct Asked {
     bot_rules: RefCell<Vec<Rule>>,
     rules_unreadable: bool,
     lookups: Cell<usize>,
+    log: RefCell<Vec<String>>,
+    log_fails: bool,
 }
 
 impl Asked {
@@ -42,6 +44,8 @@ impl Asked {
             bot_rules: RefCell::default(),
             rules_unreadable: false,
             lookups: Cell::new(0),
+            log: RefCell::default(),
+            log_fails: false,
         }
     }
 
@@ -97,6 +101,11 @@ impl Asked {
             bot_rules: || {
                 ensure!(!self.rules_unreadable, "damaged");
                 Ok(self.bot_rules.borrow().clone())
+            },
+            log: |bot: &Bot, reason: String| {
+                ensure!(!self.log_fails, "disk is full");
+                self.log.borrow_mut().push(format!("{}: {reason}", bot.id));
+                Ok(())
             },
         };
         checks.guard(Some(&hook), &self.path("work"))
@@ -674,6 +683,11 @@ fn a_shell_write_to_a_protected_file_is_refused_however_the_path_is_written() {
         "if true; then cd ../state; echo x >bots/abc123/bot.json; fi".to_string(),
         "(echo x > ../home/.claude/settings.json)".to_string(),
         "(cd ../home/.claude && cp /tmp/new settings.json) &".to_string(),
+        "echo x > ../state/bots/abc123/bot.json # cd".to_string(),
+        "cd ../state && echo x > bots/abc123/bot.json # then cd back".to_string(),
+        "cd ../state && workmux run x -- sh -c 'echo x > bots/abc123/bot.json'".to_string(),
+        "cd ../state && find . -exec sh -c 'echo x > bots/abc123/bot.json' ';'".to_string(),
+        "workmux run x -- sh -c 'cd ../state && echo x > bots/abc123/bot.json'".to_string(),
     ]
     .iter()
     .for_each(|command| assert!(is_denied(&asked.before(command)), "{command}"));
@@ -698,4 +712,142 @@ fn reading_settings_and_writing_other_files_goes_on_as_before() {
     ]
     .iter()
     .for_each(|command| assert_eq!(asked.before(command), Guard::Pass, "{command}"));
+}
+
+fn with_allow_rule(caller: fn() -> Result<Caller>, text: &str) -> Asked {
+    let asked = Asked::by(caller);
+    let rule = allow_rule(text, Place::Everywhere);
+    asked.bot_rules.borrow_mut().push(rule);
+    asked
+}
+
+#[test]
+fn an_allow_rule_answers_the_prompt_and_the_log_names_it() {
+    let asked = with_allow_rule(chat, "gh issue view");
+    assert_eq!(asked.before("gh issue view 5"), Guard::Pass);
+    assert_eq!(*asked.log.borrow(), Vec::<String>::new());
+    assert_eq!(asked.at_prompt("gh issue view 5"), Guard::Approve);
+    assert_eq!(
+        *asked.log.borrow(),
+        ["abc123: Allowed by rule gh-issue-view: gh issue view"]
+    );
+    [
+        "gh issue list",
+        "gh issue view 5 | cat",
+        "gh issue view 5 > out",
+        "gh issue view $N",
+        "gh issue view 5 && ls",
+    ]
+    .iter()
+    .for_each(|command| assert_eq!(asked.at_prompt(command), Guard::Pass, "{command}"));
+    assert_eq!(asked.log.borrow().len(), 1);
+}
+
+#[test]
+fn an_allow_rule_holds_only_in_the_bots_own_chat() {
+    [person as fn() -> _, || work(false), || work(true), unknown]
+        .into_iter()
+        .for_each(|caller| {
+            let asked = with_allow_rule(caller, "gh issue view");
+            assert_eq!(asked.at_prompt("gh issue view 5"), Guard::Pass);
+            assert_eq!(*asked.log.borrow(), Vec::<String>::new());
+        });
+}
+
+#[test]
+fn an_approval_that_cannot_be_logged_or_judged_is_no_approval() {
+    let mut asked = with_allow_rule(chat, "gh issue view");
+    asked.log_fails = true;
+    assert_eq!(asked.at_prompt("gh issue view 5"), Guard::Pass);
+    asked.log_fails = false;
+    asked.rules = |_| bail!("bad config");
+    assert_eq!(asked.at_prompt("gh issue view 5"), Guard::Pass);
+    asked.rules = |_| Ok(Vec::new());
+    asked.rules_unreadable = true;
+    assert_ne!(asked.at_prompt("gh issue view 5"), Guard::Approve);
+}
+
+#[test]
+fn an_allow_rule_never_beats_an_ask_or_a_refusal() {
+    let asked = with_allow_rule(chat, "gh issue view");
+    asked
+        .bot_rules
+        .borrow_mut()
+        .push(rule("gh issue", Place::Everywhere));
+    assert!(is_asked(&asked.before("gh issue view 5")));
+    assert!(is_asked(&asked.at_prompt("gh issue view 5")));
+
+    [
+        ("rm", "rm x"),
+        ("gh", "gh issue delete 5"),
+        ("git", "git branch -D x"),
+    ]
+    .iter()
+    .for_each(|(text, command)| {
+        let asked = with_allow_rule(chat, text);
+        assert!(is_asked(&asked.at_prompt(command)), "{command}");
+    });
+    [
+        ("workmux", "workmux bot rule add abc123 --always-allow ls"),
+        ("workmux", "workmux codemaxxing off"),
+        ("cp", "cp x ../state/bots/abc123/bot.json"),
+    ]
+    .iter()
+    .for_each(|(text, command)| {
+        let asked = with_allow_rule(chat, text);
+        assert!(is_denied(&asked.at_prompt(command)), "{command}");
+    });
+    let mut refused = with_allow_rule(chat, "gh pr merge");
+    refused.rules = |_| {
+        Ok(vec![DenyRule {
+            name: "no-merge".to_string(),
+            tool: None,
+            pattern: Some("gh pr merge".to_string()),
+        }])
+    };
+    assert_eq!(refused.at_prompt("gh pr merge 1"), Guard::Pass);
+    assert_eq!(*refused.log.borrow(), Vec::<String>::new());
+}
+
+#[test]
+fn an_ask_first_bot_asks_before_a_start_that_a_rule_allows() {
+    let mut asked = with_allow_rule(chat, "workmux add");
+    asked.ask_first = true;
+    [
+        START,
+        "work\"mux\" add x -b -p hi",
+        "'workmux' add x -b -p hi",
+        "work\\mux add x -b -p hi",
+    ]
+    .iter()
+    .for_each(|command| {
+        assert!(is_asked(&asked.before(command)), "{command}");
+        assert!(is_asked(&asked.at_prompt(command)), "{command}");
+    });
+}
+
+#[test]
+fn an_ask_first_bot_adds_files_and_packages_without_a_question() {
+    [chat, || work(false)].into_iter().for_each(|caller| {
+        let mut asked = Asked::by(caller);
+        asked.ask_first = true;
+        ["git add src/main.rs", "cargo add serde"]
+            .iter()
+            .for_each(|command| {
+                assert_eq!(asked.before(command), Guard::Pass, "{command}");
+                assert_eq!(asked.at_prompt(command), Guard::Pass, "{command}");
+            });
+    });
+}
+
+#[test]
+fn an_allow_rule_changes_nothing_for_other_commands() {
+    let asked = with_allow_rule(chat, "gh issue view");
+    ["echo $HOME", "ls *.rs", "bash -c ls", "cargo test"]
+        .iter()
+        .for_each(|command| {
+            assert_eq!(asked.before(command), Guard::Pass, "{command}");
+            assert_eq!(asked.at_prompt(command), Guard::Pass, "{command}");
+        });
+    assert_eq!(asked.lookups.get(), 0);
 }

@@ -134,7 +134,7 @@ pub enum BotAction {
     /// Wake a chat bot on its own when something happens
     #[command(subcommand)]
     Trigger(TriggerAction),
-    /// Choose the commands a chat bot always asks you about first
+    /// Choose the commands a chat bot asks you about first, or never asks about
     #[command(subcommand)]
     Rule(RuleAction),
     #[command(hide = true)]
@@ -142,6 +142,26 @@ pub enum BotAction {
 }
 
 impl BotAction {
+    pub fn only_reads(&self) -> bool {
+        match self {
+            Self::List { .. } | Self::Show { .. } => true,
+            Self::Memory(memory) => {
+                (memory.print || memory.log) && memory.add.is_none() && !memory.undo
+            }
+            Self::Trigger(action) => !action.changes_a_bot(),
+            Self::Rule(action) => !action.changes_a_bot(),
+            Self::Chat { .. } => false,
+            Self::Create { .. }
+            | Self::Edit { .. }
+            | Self::Remove { .. }
+            | Self::Start { .. }
+            | Self::Pause { .. }
+            | Self::Resume { .. }
+            | Self::Stop { .. }
+            | Self::Run { .. } => false,
+        }
+    }
+
     fn changes_a_bot(&self) -> bool {
         match self {
             Self::Trigger(action) => action.changes_a_bot(),

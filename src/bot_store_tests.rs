@@ -495,3 +495,25 @@ fn rules_survive_other_changes_and_a_newer_field_survives_a_rule() {
     fs::write(other.dir.join("bot.json"), "{").unwrap();
     assert!(fixture.store.all_rules().is_err());
 }
+
+#[test]
+fn allow_rules_are_saved_where_an_older_workmux_does_not_read_them_as_ask_first() {
+    use crate::bot_rules::{Place, tests};
+    let fixture = Fixture::new();
+    let bot = fixture.create("triage");
+    let asks = tests::rule("gh pr merge", Place::Everywhere);
+    let allows = tests::allow_rule("gh issue view", Place::Everywhere);
+    fixture
+        .store
+        .change_rules(&bot.id, |rules| {
+            rules.extend([allows.clone(), asks.clone()]);
+            Ok(())
+        })
+        .unwrap();
+    let record: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(bot.dir.join("bot.json")).unwrap()).unwrap();
+    let ids = |field: &str| record[field][0]["id"].clone();
+    assert_eq!(ids("rules"), "gh-pr-merge");
+    assert_eq!(ids("allow_rules"), "gh-issue-view");
+    assert_eq!(fixture.store.all_rules().unwrap(), [asks, allows]);
+}

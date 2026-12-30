@@ -8,6 +8,14 @@ pub(crate) fn rule(text: &str, place: Place) -> Rule {
         covers: Covers::starts_with(text).unwrap(),
         place,
         added_at: 5,
+        added_by: AddedBy::Person,
+    }
+}
+
+pub(crate) fn allow_rule(text: &str, place: Place) -> Rule {
+    Rule {
+        answer: RuleAnswer::AlwaysAllow,
+        ..rule(text, place)
     }
 }
 
@@ -15,13 +23,27 @@ fn merge_rule() -> Vec<Rule> {
     vec![rule("gh pr merge", Place::Everywhere)]
 }
 
-fn everywhere(command: &str, rules: &[Rule]) -> Verdict {
-    judge(command, rules, || panic!("no rule is limited to a project"))
+fn asks_about<'r>(
+    command: &str,
+    rules: &'r [Rule],
+    project: impl Fn() -> Option<PathBuf>,
+) -> Option<Verdict<'r>> {
+    let asked = Asked {
+        tool: "Bash",
+        input: &json!({"command": command}),
+        cwd: Path::new("/"),
+    };
+    asks(&asked, rules, &project)
+}
+
+fn everywhere<'r>(command: &str, rules: &'r [Rule]) -> Option<Verdict<'r>> {
+    asks_about(command, rules, || panic!("no rule is limited to a project"))
 }
 
 #[test]
 fn a_command_that_starts_with_the_words_asks_alone_or_inside_a_longer_one() {
-    let asks = Verdict::AskFirst("gh pr merge".to_string());
+    let rules = merge_rule();
+    let asks = Some(Verdict::AskFirst(&rules[0]));
     [
         "gh pr merge",
         "gh pr merge 1 --squash",
@@ -43,7 +65,7 @@ fn a_command_that_starts_with_the_words_asks_alone_or_inside_a_longer_one() {
         "gh pr merge \"$NUMBER\"",
     ]
     .iter()
-    .for_each(|command| assert_eq!(everywhere(command, &merge_rule()), asks, "{command}"));
+    .for_each(|command| assert_eq!(everywhere(command, &rules), asks, "{command}"));
 }
 
 #[test]
@@ -64,11 +86,7 @@ fn a_command_that_only_mentions_the_words_does_not_ask() {
     ]
     .iter()
     .for_each(|command| {
-        assert_eq!(
-            everywhere(command, &merge_rule()),
-            Verdict::Pass,
-            "{command}"
-        );
+        assert_eq!(everywhere(command, &merge_rule()), None, "{command}");
     });
 }
 
@@ -104,10 +122,12 @@ fn a_command_that_cannot_be_taken_apart_asks_when_there_are_rules() {
     .for_each(|command| {
         assert_eq!(
             everywhere(command, &merge_rule()),
-            Verdict::AskUnreadable,
+            Some(Verdict::AskUnreadable),
             "{command}"
         );
-        assert_eq!(everywhere(command, &[]), Verdict::Pass, "{command}");
+        assert_eq!(everywhere(command, &[]), None, "{command}");
+        let allow = [allow_rule("gh pr merge", Place::Everywhere)];
+        assert_eq!(everywhere(command, &allow), None, "{command}");
     });
 }
 
@@ -122,12 +142,12 @@ fn the_programs_that_run_others_are_named_as_the_shell_names_them() {
 #[test]
 fn a_command_that_another_program_runs_asks() {
     let rules = vec![rule("gh pr merge", Place::Everywhere)];
-    let judged = |command: &str| judge(command, &rules, || None);
+    let judged = |command: &str| asks_about(command, &rules, || None);
     ["bash", "dash", "fish", "ksh", "sh", "zsh", "/bin/zsh"]
         .iter()
         .for_each(|shell| {
             let command = format!("{shell} -c 'gh pr merge 1'");
-            assert_eq!(judged(&command), Verdict::AskUnreadable, "{shell}");
+            assert_eq!(judged(&command), Some(Verdict::AskUnreadable), "{shell}");
         });
     [
         "workmux run x -- gh pr merge 1",
@@ -136,12 +156,19 @@ fn a_command_that_another_program_runs_asks() {
         "direnv exec . gh pr merge 1",
         "git submodule foreach 'gh pr merge 1'",
         "git rebase -x 'gh pr merge 1' main",
+        "git rebase --exec 'gh pr merge 1' main",
+        "git rebase --exec='gh pr merge 1' main",
+        "git rebase --exe='gh pr merge 1' main",
+        "git rebase -x'gh pr merge 1' main",
+        "git rebase -ix 'gh pr merge 1' main",
     ]
     .iter()
-    .for_each(|command| assert_eq!(judged(command), Verdict::AskUnreadable, "{command}"));
+    .for_each(|command| {
+        assert_eq!(judged(command), Some(Verdict::AskUnreadable), "{command}");
+    });
     ["workmux status", "uv sync", "npm test", "git rebase main"]
         .iter()
-        .for_each(|command| assert_eq!(judged(command), Verdict::Pass, "{command}"));
+        .for_each(|command| assert_eq!(judged(command), None, "{command}"));
 }
 
 #[test]
@@ -149,7 +176,7 @@ fn a_rule_for_some_projects_holds_only_there() {
     let app = PathBuf::from("/repos/app");
     let rules = vec![rule("gh pr merge", Place::Projects(vec![app.clone()]))];
     let judged_in = |command: &str, project: Option<&str>| {
-        judge(command, &rules, || project.map(PathBuf::from)) != Verdict::Pass
+        asks_about(command, &rules, || project.map(PathBuf::from)).is_some()
     };
 
     assert!(judged_in("gh pr merge 1", Some("/repos/app")));
@@ -179,7 +206,7 @@ fn a_worktree_belongs_to_the_project_of_its_main_worktree() {
     let root = crate::bot_store::main_repo_root(&app).unwrap();
     let rules = vec![rule("gh pr merge", Place::Projects(vec![root]))];
     let inside = || crate::bot_store::main_repo_root(&app.join("src")).ok();
-    assert_ne!(judge("gh pr merge 1", &rules, inside), Verdict::Pass);
+    assert!(asks_about("gh pr merge 1", &rules, inside).is_some());
 }
 
 #[test]
@@ -210,37 +237,67 @@ fn a_rule_is_the_first_words_of_one_plain_command() {
 #[test]
 fn a_rule_has_at_most_a_thousand_characters() {
     let text = |chars: usize| format!("gh {}", "x".repeat(chars - 3));
-    assert!(Covers::starts_with(&text(1000)).is_ok());
-    let error = Covers::starts_with(&text(1001)).unwrap_err();
-    assert!(error.to_string().contains("1000 at most"), "{error}");
+    [rule, allow_rule].iter().for_each(|made| {
+        let mut rules = Vec::new();
+        add(&mut rules, made(&text(1000), Place::Everywhere), &[]).unwrap();
+        let error = add(&mut rules, made(&text(1001), Place::Everywhere), &[]).unwrap_err();
+        assert!(error.to_string().contains("1000 at most"), "{error}");
+        assert_eq!(rules.len(), 1);
+    });
 }
 
 #[test]
-fn a_bot_has_at_most_twenty_ask_first_rules() {
-    let mut rules: Vec<Rule> = (1..MAX_ASK_FIRST_RULES)
-        .map(|n| rule(&format!("tool{n}"), Place::Everywhere))
-        .collect();
-    add(&mut rules, rule("gh", Place::Everywhere)).unwrap();
-    assert_eq!(rules.len(), 20);
-    let error = add(&mut rules, rule("git", Place::Everywhere)).unwrap_err();
-    assert!(error.to_string().contains("20 ask-first rules"), "{error}");
-    assert_eq!(rules.len(), 20);
+fn a_bot_has_at_most_twenty_rules_of_each_kind() {
+    let mut rules = Vec::new();
+    [
+        (rule as fn(&str, Place) -> Rule, "ask-first"),
+        (allow_rule, "allow"),
+    ]
+    .iter()
+    .for_each(|(made, kind)| {
+        (0..20).for_each(|n| {
+            let rule = made(&format!("tool{n}"), Place::Everywhere);
+            add(&mut rules, rule, &[]).unwrap();
+        });
+        let before = rules.clone();
+        let error = add(&mut rules, made("gh", Place::Everywhere), &[]).unwrap_err();
+        assert!(
+            error.to_string().contains(&format!("20 {kind} rules")),
+            "{error}"
+        );
+        assert_eq!(rules, before);
+    });
 }
 
 #[test]
 fn a_changed_rule_keeps_its_id_and_date() {
     let mut rules = merge_rule();
-    let covers = Covers::starts_with("gh pr close").unwrap();
-    let changed = edit(&mut rules, "gh-pr-merge", Some(covers.clone()), None).unwrap();
+    let command = Change {
+        command: Some("gh pr close"),
+        ..Change::default()
+    };
+    let changed = edit(&mut rules, "gh-pr-merge", command, &[]).unwrap();
     assert_eq!(
         changed,
         Rule {
-            covers,
+            covers: Covers::starts_with("gh pr close").unwrap(),
             ..merge_rule().remove(0)
         }
     );
-    assert!(edit(&mut rules, "nope", None, Some(Place::Everywhere)).is_err());
+    let everywhere = Change {
+        place: Some(Place::Everywhere),
+        ..Change::default()
+    };
+    assert!(edit(&mut rules, "nope", everywhere, &[]).is_err());
     assert!(remove(&mut rules, "nope").is_err());
     assert_eq!(remove(&mut rules, "gh-pr-merge").unwrap(), changed);
     assert_eq!(rules, []);
+}
+
+#[test]
+fn a_rule_saved_before_it_said_who_added_it_is_a_persons() {
+    let mut saved = serde_json::to_value(rule("gh pr merge", Place::Everywhere)).unwrap();
+    saved.as_object_mut().unwrap().remove("added_by");
+    let read: Rule = serde_json::from_value(saved).unwrap();
+    assert_eq!(read, rule("gh pr merge", Place::Everywhere));
 }
