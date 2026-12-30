@@ -28,7 +28,9 @@ pub use bot_page::{BotSection, OpenedView};
 pub use bots::{BotsCommand, BotsState, HitArea, RowKind, bot_offers, stop_agents_sentence};
 pub use chat::{ChatId, ChatTab, ChatView, StartChat};
 pub use graph::{FilterEdit, GraphCommand, GraphState};
-pub use trigger_job::{ControlTrigger, TriggerJob};
+#[cfg(test)]
+pub use trigger_job::ControlTrigger;
+pub use trigger_job::TriggerJob;
 pub use types::*;
 
 use anyhow::Result;

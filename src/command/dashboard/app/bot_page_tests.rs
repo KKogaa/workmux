@@ -161,28 +161,38 @@ fn press(app: &mut App, code: KeyCode) {
     super::work_tests::press(app, code);
 }
 
+fn assert_shows(screen: &str, texts: &[&str]) {
+    for text in texts {
+        assert!(screen.contains(text), "{text}\n{screen}");
+    }
+}
+
 fn selected(app: &App) -> Option<&str> {
     app.bots.page().and_then(|page| page.selected.as_deref())
+}
+
+fn assert_page_opens_and_closes(width: u16, height: u16, back: KeyCode) {
+    let mut app = opened(triggers(4));
+    let chat = render_text(&mut app, width, height);
+
+    press(&mut app, KeyCode::Char('t'));
+    let page = render_text(&mut app, width, height);
+    assert!(page.contains("Triggers 4"), "{page}");
+    assert!(!page.contains("Is lantern ready?"), "{page}");
+    assert_shows(
+        &page,
+        &["Now", "Asks", "Review runs, number 1.", "after 5 runs"],
+    );
+
+    press(&mut app, back);
+    assert_eq!(render_text(&mut app, width, height), chat);
 }
 
 #[test]
 fn t_opens_the_page_in_place_of_the_chat_and_t_or_esc_gives_the_chat_back() {
     for (width, height) in [(120, 36), (72, 30)] {
-        for back in [KeyCode::Char('t'), KeyCode::Esc] {
-            let mut app = opened(triggers(4));
-            let chat = render_text(&mut app, width, height);
-
-            press(&mut app, KeyCode::Char('t'));
-            let page = render_text(&mut app, width, height);
-            assert!(page.contains("Triggers 4"), "{page}");
-            assert!(!page.contains("Is lantern ready?"), "{page}");
-            for text in ["Now", "Asks", "Review runs, number 1.", "after 5 runs"] {
-                assert!(page.contains(text), "{page}");
-            }
-
-            press(&mut app, back);
-            assert_eq!(render_text(&mut app, width, height), chat);
-        }
+        assert_page_opens_and_closes(width, height, KeyCode::Char('t'));
+        assert_page_opens_and_closes(width, height, KeyCode::Esc);
     }
 }
 
@@ -458,14 +468,13 @@ fn a_folder_question_is_shown_as_needing_you_and_is_never_answered() {
         app.bots_command(BotsCommand::Previous);
         let screen = render_text(&mut app, width, height);
 
-        for text in [
+        let shown = [
             "asks you to trust the folder ~",
             "can't wake: its updates are off",
             "Trust the folder ~?",
             "answers this for you.",
-        ] {
-            assert!(screen.contains(text), "{text}\n{screen}");
-        }
+        ];
+        assert_shows(&screen, &shown);
         assert!(!screen.contains("allow once"), "{screen}");
         let [asking, asleep] = &app.bots.nodes[..] else {
             panic!("two bots");

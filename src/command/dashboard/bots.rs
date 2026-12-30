@@ -795,12 +795,13 @@ pub fn build_at(
             ),
             AnyBot::Chat(bot) => build_chat(
                 bot,
-                loaded.facts.get(&bot.bot.id).cloned().unwrap_or_default(),
-                &loaded.chat_agents,
+                loaded,
                 agents,
                 prs,
-                busy.get(&bot.bot.id).copied(),
-                failed.get(&bot.bot.id).map(String::as_str),
+                (
+                    busy.get(&bot.bot.id).copied(),
+                    failed.get(&bot.bot.id).map(String::as_str),
+                ),
                 now,
             ),
         })
@@ -1516,14 +1517,14 @@ fn thinking_note(agent: &AgentPane) -> String {
 
 fn build_chat(
     bot: &ChatBot,
-    facts: ChatFacts,
-    chat_agents: &[AgentPane],
+    loaded: &Loaded,
     agents: &[AgentPane],
     prs: &HashMap<String, PrInfo>,
-    busy: Option<&'static str>,
-    failed: Option<&str>,
+    (busy, failed): (Option<&'static str>, Option<&str>),
     now: u64,
 ) -> BotNode {
+    let facts = loaded.facts.get(&bot.bot.id).cloned().unwrap_or_default();
+    let chat_agents = &loaded.chat_agents;
     let chat_agent = match &bot.chat {
         ChatStatus::Running { pane_id, .. } => chat_agents.iter().find(|a| a.pane_id == *pane_id),
         _ => None,
