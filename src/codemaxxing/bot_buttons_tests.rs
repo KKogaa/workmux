@@ -52,6 +52,9 @@ fn keys_for_the_persons_tmux_are_pressed_by_nobody_else() {
         "tmux -L my-test -S /tmp/tmux-1000/main send-keys a",
         "tmux -L my-test send-keys 'tmux -L main send-keys a' Enter",
         "tmux -L my-test ls; tmux send-keys a",
+        "tmux send-keys -t %5 'tmux send-keys -t %9 a' Enter",
+        "tmux send-keys -t %5 'cd /work && tmux send-keys -t %9 a' Enter",
+        "tmux send-keys -t %5 'tmux -L main send-keys a' Enter",
     ]
     .iter()
     .for_each(|text| assert!(presses(text), "{text}"));
@@ -62,6 +65,13 @@ fn a_named_free_pane_and_a_private_server_can_be_typed_in() {
     [
         "tmux send-keys -t %5 'cargo test' Enter",
         "tmux send-keys -t%5 -l 'a b'",
+        "tmux send-keys -t %5 'tmux -L my-test send-keys a' Enter",
+        "python3 - <<'EOF'\npath = \"x\"\nEOF",
+        "sed -n 1,5p f && patch -p1 < x.diff",
+        "bash -c 'pass show mail'",
+        "awk '{print $1}' f | paste -sd,",
+        "for f in *.md; do pandoc $f; done",
+        "bash -c 'tmux list-panes; patch -p1 < x.diff'",
         "tmux paste-buffer -d -t '%5'",
         "tmux -L my-test send-keys -t main 'ls' Enter",
         "tmux -Lmy-test send-keys a",

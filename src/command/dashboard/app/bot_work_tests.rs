@@ -154,6 +154,7 @@ fn w_lists_the_agents_and_starts_at_the_one_that_waits() {
         Dialog {
             question: "Do you want to proceed?".to_string(),
             detail: vec!["npm publish".to_string()],
+            command: None,
             yes_key: "1".to_string(),
             options: Vec::new(),
         },

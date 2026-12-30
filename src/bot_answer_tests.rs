@@ -24,7 +24,7 @@ struct Desk {
 
 fn screen(command: &str) -> String {
     format!(
-        "────────\n Bash command\n {command}\n\n Do you want to proceed?\n   1. Yes\n   \
+        "────────\n Bash command\n╌╌╌\n {command}\n╌╌╌\n\n Do you want to proceed?\n   1. Yes\n   \
          2. Yes, and don't ask again\n   3. No\n\n esc to cancel\n"
     )
 }

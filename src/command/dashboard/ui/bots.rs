@@ -1677,9 +1677,9 @@ fn agent_question(app: &App) -> Option<&Question> {
     (question.asker != Asker::Chat).then_some(question)
 }
 
-/// The question of the selected row, already wrapped, so its height is the height it needs.
 const ASKS: &str = "Needs your answer";
 
+/// The question of the selected row, already wrapped, so its height is the height it needs.
 struct AnswerCard {
     heading: &'static str,
     color: Color,

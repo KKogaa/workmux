@@ -160,7 +160,9 @@ fn forget_questions(pane_id: &str, hook: Option<&HookInput>) {
 fn forget_questions_in(store: &BotStore, pane_id: &str, hook: Option<&HookInput>) -> Result<()> {
     let call = hook.and_then(HookInput::tool_call);
     match hook.and_then(HookInput::event) {
-        Some("PostToolUse") if call.is_some() => bot_question::forget(store, pane_id, call),
+        Some("PostToolUse" | "PostToolUseFailure") if call.is_some() => {
+            bot_question::forget(store, pane_id, call)
+        }
         Some("Stop" | "UserPromptSubmit" | "SessionStart") => {
             bot_question::forget(store, pane_id, None)
         }
@@ -1115,6 +1117,8 @@ mod tests {
         let cases = [
             ("PostToolUse", "ls", false),
             ("PostToolUse", "pwd", true),
+            ("PostToolUseFailure", "ls", false),
+            ("PostToolUseFailure", "pwd", true),
             ("UserPromptSubmit", "", false),
             ("Stop", "", false),
             ("SessionStart", "", false),

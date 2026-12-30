@@ -404,6 +404,12 @@ fn a_bot_may_not_read_the_link_of_the_web_panel() {
         "cat \"$XDG_STATE_HOME/web.json\"",
         "cat ../state/*.json",
         "grep -r token ../state",
+        "grep -r token ..",
+        "cd ../state && grep -r token",
+        "cd ../state && grep -nR -A 3 token",
+        "cd ../state && rg token",
+        "cd ../state && find -name '*.json' -exec cat {} +",
+        "bash -c 'cd ../state && rg token'",
         "python3 -c \"open('$HOME/state/web.json')\"",
         "echo '{}' > ../state/web.json",
         "bash -c 'cat ../state/web.json'",
@@ -419,11 +425,16 @@ fn a_bot_may_not_read_the_link_of_the_web_panel() {
     ));
 
     fs::write(asked.path("work/web.json"), "{}").unwrap();
+    fs::write(asked.path("state/log.txt"), "").unwrap();
     [
         "cat web.json",
         "ls ../state",
         "cat ../state/log.txt",
         "rg web.json",
+        "grep -r token .",
+        "cd ../state && rg token log.txt",
+        "cd ../state && grep token log.txt",
+        "find .. -name '*.md'",
     ]
     .iter()
     .for_each(|command| assert_eq!(asked.before(command), Guard::Pass, "{command}"));

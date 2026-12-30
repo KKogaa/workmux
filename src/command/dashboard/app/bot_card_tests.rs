@@ -35,9 +35,14 @@ const OPTIONS: [&str; 3] = ["Yes", "Yes, and always allow it", "No"];
 fn screen(detail: &[&str], options: &[&str]) -> String {
     let options = options.iter().enumerate();
     let options = options.map(|(at, label)| format!("   {}. {label}\n", at + 1));
+    let detail = match detail {
+        [title @ "Bash command", command @ ..] => {
+            format!("{title}\n╌╌╌\n {}\n╌╌╌", command.join("\n "))
+        }
+        detail => detail.join("\n "),
+    };
     format!(
-        "────────\n {}\n\n Do you want to proceed?\n{}\n esc to cancel\n",
-        detail.join("\n "),
+        "────────\n {detail}\n\n Do you want to proceed?\n{}\n esc to cancel\n",
         options.collect::<String>()
     )
 }
@@ -908,6 +913,19 @@ fn a_card_says_when_its_rule_could_not_be_saved_or_its_answer_not_sent() {
     let saved = "The rule is saved, so this bot won't ask again for this exact command in";
     let not_sent = "But the answer was not sent: send-keys failed";
     assert_shows(&screen, &[saved, not_sent, "y allow once   n deny"]);
+    assert_eq!(desk.rules().len(), 1);
+}
+
+#[test]
+fn a_question_that_closed_still_says_that_its_answer_was_not_sent() {
+    let mut desk = Desk::opened(&delete_screen());
+    desk.ask(LINT);
+    desk.read();
+    desk.mux.fail_send_keys.store(true, Ordering::SeqCst);
+    desk.mux.close_on_failed_key.store(true, Ordering::SeqCst);
+    desk.press(KeyCode::Char('a'));
+    let screen = desk.draw_at((220, 40));
+    assert_shows(&screen, &["But the answer was not sent: send-keys failed"]);
     assert_eq!(desk.rules().len(), 1);
 }
 

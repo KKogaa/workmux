@@ -29,6 +29,8 @@ const READERS: [&str; 11] = [
 ];
 
 const LISTERS: [&str; 4] = ["cd", "ls", "pushd", "stat"];
+const FOLDER_SEARCHERS: [&str; 4] = ["ack", "ag", "rg", "rgrep"];
+const GREPS: [&str; 3] = ["egrep", "fgrep", "grep"];
 
 static CHANGES_SETTINGS: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
@@ -528,7 +530,12 @@ impl Protected {
         let only_lists =
             program.is_some_and(|program| LISTERS.contains(&bot_rules::file_name(program)));
         let is_open = |text: &str| text.contains(['$', '*', '?', '[', '{']);
-        part.words
+        let searches_state = web_state.as_deref().is_some_and(|web_state| {
+            let searched = self.searched_folders(part, folder);
+            searched.iter().any(|folder| web_state.starts_with(folder))
+        });
+        let names_state = part
+            .words
             .iter()
             .chain(&part.reads)
             .chain(&part.writes)
@@ -540,7 +547,22 @@ impl Protected {
                 real == web_state
                     || (is_open(text) && path.ends_with(WEB_STATE_FILE))
                     || (is_all_state && !only_lists)
-            })
+            });
+        searches_state || names_state
+    }
+
+    fn searched_folders(&self, part: &Part, folder: &Path) -> Vec<PathBuf> {
+        let Some(args) = folder_search(&part.words) else {
+            return Vec::new();
+        };
+        let named: Vec<PathBuf> = args
+            .iter()
+            .filter(|word| !word.starts_with('-'))
+            .filter_map(|word| real_path(&self.shell_path(folder, word)))
+            .collect();
+        let names_a_path = named.iter().skip(1).any(|path| path.exists());
+        let current = (!names_a_path).then(|| real_path(folder)).flatten();
+        named.into_iter().chain(current).collect()
     }
 
     fn folder_after(&self, part: &Part, folder: PathBuf) -> PathBuf {
@@ -637,6 +659,23 @@ impl Protected {
         real_path(target)
             .is_none_or(|real| real.starts_with(&self.real_bots) || self.is_real_setting(&real))
     }
+}
+
+fn folder_search(words: &[String]) -> Option<&[String]> {
+    let names = |word: &String, programs: &[&str]| programs.contains(&bot_rules::file_name(word));
+    let at = words.iter().position(|word| {
+        names(word, &FOLDER_SEARCHERS) || names(word, &GREPS) || names(word, &["find"])
+    })?;
+    let (program, args) = (&words[at], &words[at + 1..]);
+    let goes_deep = |word: &String| {
+        word.contains("recurs")
+            || (word.starts_with('-') && !word.starts_with("--") && word.contains(['r', 'R']))
+    };
+    let opens_files = |word: &String| word.starts_with("-exec") || word.starts_with("-ok");
+    let searches = names(program, &FOLDER_SEARCHERS)
+        || (names(program, &GREPS) && args.iter().any(goes_deep))
+        || (names(program, &["find"]) && args.iter().any(opens_files));
+    searches.then_some(args)
 }
 
 pub(super) fn real_path(path: &Path) -> Option<PathBuf> {

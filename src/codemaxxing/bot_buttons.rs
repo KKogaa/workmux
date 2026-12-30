@@ -18,6 +18,7 @@ const DEFAULT_SERVER: &str = "default";
 const PERSONS_PROGRAMS: [&str; 2] = ["workmux", "tmux"];
 /// tmux takes any unambiguous start of a command name, so these are the shortest prefixes to match.
 const PASTES: &str = "pa";
+const PASTE_NAMES: [&str; 2] = ["paste-buffer", "pasteb"];
 const PIPES: &str = "pi";
 const SENDS: &str = "send-k";
 const RUNS_COMMANDS: [&str; 6] = ["bind", "command-p", "conf", "if", "run", "set-h"];
@@ -67,17 +68,18 @@ fn free_panes(mux: &dyn Multiplexer) -> anyhow::Result<HashSet<String>> {
 
 pub(super) fn opens_web_panel(text: &str) -> bool {
     calls(text, "workmux").iter().any(|words| {
-        let mut words = words.iter().map(String::as_str);
-        let opens = match words.find(|word| !word.starts_with('-')) {
-            Some("web") => match words.clone().next() {
-                Some("stop" | "help") => false,
-                Some("status") => words.clone().any(|word| word.starts_with("--qr")),
-                _ => true,
-            },
-            Some("_web-serve") => true,
+        let words: Vec<&str> = words
+            .iter()
+            .map(String::as_str)
+            .skip_while(|word| word.starts_with('-'))
+            .collect();
+        let opens = match words.as_slice() {
+            ["web", "stop" | "help", ..] => false,
+            ["web", "status", options @ ..] => options.iter().any(|word| word.starts_with("--qr")),
+            ["web" | "_web-serve", ..] => true,
             _ => false,
         };
-        opens && !words.any(|word| matches!(word, "-h" | "--help"))
+        opens && !words.iter().any(|word| matches!(*word, "-h" | "--help"))
     })
 }
 
@@ -107,8 +109,12 @@ fn calls(text: &str, program: &str) -> Vec<Vec<String>> {
     } else {
         rough_tmux_parts(text)
     };
+    let names_program = rough
+        .iter()
+        .any(|part| program_call(part, program).is_some());
     let named = rough
         .iter()
+        .filter(|_| names_program)
         .filter_map(|part| call_or_tmux_command(part, program));
     started.chain(named).collect()
 }
@@ -222,9 +228,7 @@ impl Call {
         if is_private {
             return self.commands.iter().any(|command| {
                 presses_client_keys(command)
-                    || command.iter().any(|word| {
-                        word.contains(char::is_whitespace) && presses_keys_as_text(word, cwd, tmux)
-                    })
+                    || types_a_press(command, cwd, tmux, Self::names_server)
             });
         }
         self.options.has('C')
@@ -232,16 +236,33 @@ impl Call {
                 .commands
                 .iter()
                 .filter(|command| may_press(command))
-                .any(|command| presses_client_keys(command) || !is_free(command, text, tmux))
+                .any(|command| {
+                    presses_client_keys(command)
+                        || !is_free(command, text, tmux)
+                        || types_a_press(command, cwd, tmux, |_| true)
+                })
+    }
+
+    fn names_server(&self) -> bool {
+        !self.options.values(&['L', 'S']).is_empty()
     }
 }
 
-fn presses_keys_as_text(text: &str, cwd: &Path, tmux: &Tmux) -> bool {
-    rough_tmux_parts(text)
+fn types_a_press(
+    command: &[String],
+    cwd: &Path,
+    tmux: &Tmux,
+    reaches_person: fn(&Call) -> bool,
+) -> bool {
+    command
         .iter()
-        .filter_map(|part| call_or_tmux_command(part, "tmux"))
-        .map(|words| Call::of(&words))
-        .any(|call| !call.options.values(&['L', 'S']).is_empty() && call.presses(text, cwd, tmux))
+        .filter(|word| word.contains(char::is_whitespace))
+        .any(|word| {
+            calls(word, "tmux")
+                .iter()
+                .map(|words| Call::of(words))
+                .any(|call| reaches_person(&call) && call.presses(word, cwd, tmux))
+        })
 }
 
 fn may_press(command: &[String]) -> bool {
@@ -260,7 +281,9 @@ fn may_press(command: &[String]) -> bool {
 }
 
 fn sends(name: &str) -> bool {
-    name == "send" || name.starts_with(SENDS) || name.starts_with(PASTES)
+    name == "send"
+        || name.starts_with(SENDS)
+        || (name.starts_with(PASTES) && PASTE_NAMES.iter().any(|full| full.starts_with(name)))
 }
 
 /// `send-keys -K` presses keys in the person's own terminal, whatever the pane.

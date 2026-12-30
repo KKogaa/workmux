@@ -15,6 +15,7 @@ use crate::state::TurnFrom;
 use crate::util::write_atomic_durable;
 
 const QUESTIONS_FILE: &str = "questions.json";
+const BASH_TITLE: &str = "Bash command";
 // lint-allow(hardcoded-limit): the agreed cap on the open questions kept for one bot
 const MAX_QUESTIONS: usize = 16;
 // lint-allow(hardcoded-limit): how long an answered question may stay on the screen before it counts as asked again
@@ -51,9 +52,14 @@ impl AskedQuestion {
 
     fn is_shown_by(&self, dialog: &Dialog, is_only_one: bool) -> bool {
         if self.tool == "Bash" {
+            let is_bash = dialog
+                .detail
+                .first()
+                .is_some_and(|title| title.starts_with(BASH_TITLE));
             let command = self.asked().command().map(without_spaces);
-            let shown = without_spaces(&dialog.detail.concat());
-            return command.is_some_and(|command| !command.is_empty() && shown.contains(&command));
+            let shown = dialog.command.as_deref().map(without_spaces);
+            return is_bash
+                && command.is_some_and(|command| !command.is_empty() && shown == Some(command));
         }
         is_only_one && {
             let shown = words(&format!("{} {}", dialog.question, dialog.detail.join(" ")));

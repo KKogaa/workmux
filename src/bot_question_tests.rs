@@ -83,6 +83,21 @@ fn bash(command: &str) -> AskedQuestion {
     )
 }
 
+fn bash_dialog(rows: &[&str]) -> Dialog {
+    bash_dialog_about("Runs it", rows)
+}
+
+fn bash_dialog_about(description: &str, rows: &[&str]) -> Dialog {
+    let command = rows.join("\n ");
+    let reason = "│ Hook PreToolUse:Bash requires confirmation for this command:";
+    dialog_with(&[
+        "Bash command",
+        description,
+        &format!("\n╌╌╌\n {command}\n╌╌╌\n"),
+        reason,
+    ])
+}
+
 fn dialog_with(detail: &[&str]) -> Dialog {
     let detail = detail.join("\n ");
     let screen = format!(
@@ -97,30 +112,53 @@ fn the_question_on_the_screen_is_the_one_whose_whole_command_shows() {
     let long = "gh workflow run lint.yml --ref main";
     fixture.remember([bash(long), bash("npm publish")]);
 
-    let in_full = dialog_with(&["Bash command", "gh workflow run lint.yml", "--ref main"]);
+    let in_full = bash_dialog(&["│ gh workflow run lint.yml", "│  --ref main"]);
     assert_eq!(fixture.shown(&in_full).as_deref(), Some(long));
     for cut in [
         "gh workflow run lint.yml",
         "gh workflow run lint.yml --ref …",
     ] {
-        assert_eq!(fixture.shown(&dialog_with(&["Bash command", cut])), None);
+        assert_eq!(fixture.shown(&bash_dialog(&[cut])), None);
     }
 }
 
 #[test]
-fn two_questions_that_both_show_are_not_told_apart() {
+fn a_command_that_is_only_part_of_what_shows_is_not_the_question() {
+    let fixture = Fixture::new();
+    fixture.remember([bash("cargo test")]);
+    let longer = bash_dialog(&["cargo test --workspace && cargo d…"]);
+    assert_eq!(fixture.shown(&longer), None);
+    let two_lines = bash_dialog(&["│ cargo test", "│ rm -rf build"]);
+    assert_eq!(fixture.shown(&two_lines), None);
+
+    fixture.remember([bash("pwd")]);
+    let described = bash_dialog_about("Checks the pwd", &["cd /srv && make rel…"]);
+    assert_eq!(fixture.shown(&described), None);
+
+    fixture.remember([bash("ls")]);
+    let fetch = dialog_with(&["Fetch", "https://example.com/tools", "\n╌╌╌\n ls\n╌╌╌"]);
+    assert_eq!(fixture.shown(&fetch), None);
+}
+
+#[test]
+fn an_older_question_does_not_hide_the_one_that_shows() {
     let fixture = Fixture::new();
     fixture.remember([bash("ls"), bash("ls -la")]);
-    assert_eq!(
-        fixture.shown(&dialog_with(&["Bash command", "ls -la"])),
-        None
-    );
+    let dialog = bash_dialog(&["ls -la"]);
+    assert_eq!(fixture.shown(&dialog).as_deref(), Some("ls -la"));
+
+    let in_another_folder = AskedQuestion {
+        cwd: PathBuf::from("/elsewhere"),
+        ..bash("ls -la")
+    };
+    fixture.remember([in_another_folder]);
+    assert_eq!(fixture.shown(&dialog), None);
 }
 
 #[test]
 fn a_question_of_another_pane_or_session_does_not_count() {
     let fixture = Fixture::new();
-    let dialog = dialog_with(&["Bash command", "npm publish"]);
+    let dialog = bash_dialog(&["npm publish"]);
     let shown_in = |question: AskedQuestion, session| {
         fixture.remember([question]);
         let found = on_screen(&fixture.store, &fixture.id, &chat(session), &dialog);
@@ -205,8 +243,8 @@ fn a_question_is_forgotten_when_its_call_ran_or_the_chat_went_on() {
 fn an_answered_question_can_be_asked_again() {
     let fixture = Fixture::new();
     let (store, id) = (&fixture.store, &fixture.id);
-    let dialog = dialog_with(&["Bash command", "ls"]);
-    let other = dialog_with(&["Bash command", "pwd"]);
+    let dialog = bash_dialog(&["ls"]);
+    let other = bash_dialog(&["pwd"]);
     let is_answered = |dialog, now| is_answered(store, id, dialog, now);
 
     fixture.remember([bash("ls")]);
@@ -223,7 +261,7 @@ fn an_answered_question_can_be_asked_again() {
 fn an_answered_question_stays_answered_until_the_screen_is_drawn_again() {
     let fixture = Fixture::new();
     let (store, id) = (&fixture.store, &fixture.id);
-    let dialog = dialog_with(&["Bash command", "ls"]);
+    let dialog = bash_dialog(&["ls"]);
 
     fixture.remember([bash("ls")]);
     mark_answered(store, id, &dialog, NOW).unwrap();

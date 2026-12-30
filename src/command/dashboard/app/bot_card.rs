@@ -116,6 +116,14 @@ fn key_of(answer: &CardAnswer) -> char {
     }
 }
 
+fn sent_words(answer: &CardAnswer) -> Option<&'static str> {
+    match answer {
+        CardAnswer::AllowOnce => Some("Allowed once"),
+        CardAnswer::Deny => Some("Denied"),
+        CardAnswer::AlwaysAllow(_) => None,
+    }
+}
+
 pub fn exact_words(rule: &Rule) -> String {
     let what = if rule.covers.is_command() {
         "this exact command"
@@ -269,10 +277,8 @@ impl App {
                 self.bots.offers.remove(pane_id);
                 self.bots.rebuild();
                 self.bots.saved_card = saved.map(|saved| (bot_id, saved));
-                match answer {
-                    CardAnswer::AllowOnce => self.say("Allowed once"),
-                    CardAnswer::Deny => self.say("Denied"),
-                    CardAnswer::AlwaysAllow(_) => {}
+                if let Some(words) = sent_words(answer) {
+                    self.say(words);
                 }
             }
             Err(NotAnswered::Changed) => {
@@ -280,8 +286,12 @@ impl App {
                 self.say("Not sent: the question changed or closed");
             }
             Err(error) => {
-                self.bots.card_error = Some((dialog.id(), error_words(&error)));
+                let words = error_words(&error);
+                self.bots.card_error = Some((dialog.id(), words.clone()));
                 self.read_bot_dialogs();
+                if self.bots.dialogs.get(pane_id) != Some(dialog) {
+                    self.say(words);
+                }
             }
         }
     }

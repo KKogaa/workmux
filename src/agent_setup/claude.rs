@@ -167,6 +167,7 @@ mod tests {
         assert!(obj.contains_key("UserPromptSubmit"));
         assert!(obj.contains_key("Notification"));
         assert!(obj.contains_key("PostToolUse"));
+        assert!(obj.contains_key("PostToolUseFailure"));
         assert!(obj.contains_key("Stop"));
     }
 

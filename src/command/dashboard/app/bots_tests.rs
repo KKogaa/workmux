@@ -712,6 +712,7 @@ fn opened_foreman_shows_failed_action_reason_and_enter_opens_dialog_agent() {
         crate::dialog::Dialog {
             question: "Drop old cookie?".to_string(),
             detail: Vec::new(),
+            command: None,
             yes_key: "y".to_string(),
             options: Vec::new(),
         },
@@ -1062,6 +1063,7 @@ fn narrow_opened_foreman_cards_wrap_full_text_and_keep_panels_usable() {
                 "Option A: backfill online in batches and then flip the feature flag.".to_string(),
                 "Option B: flip the flag now and backfill old rows lazily.".to_string(),
             ],
+            command: None,
             yes_key: "1".to_string(),
             options: Vec::new(),
         },

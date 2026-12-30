@@ -906,6 +906,7 @@ pub(crate) mod tests {
         pub(crate) killed_panes: Mutex<Vec<String>>,
         pub(crate) sent_keys: Mutex<Vec<String>>,
         pub(crate) fail_send_keys: AtomicBool,
+        pub(crate) close_on_failed_key: AtomicBool,
         pub(crate) is_window_hidden: AtomicBool,
         pub(crate) fail_setup_panes: AtomicBool,
         pub(crate) screen: Mutex<Option<String>>,
@@ -1279,6 +1280,9 @@ pub(crate) mod tests {
 
         fn send_key(&self, pane_id: &str, key: &str) -> Result<()> {
             if self.fail_send_keys.load(Ordering::SeqCst) {
+                if self.close_on_failed_key.load(Ordering::SeqCst) {
+                    *self.screen.lock().unwrap() = None;
+                }
                 anyhow::bail!("send-keys failed");
             }
             let typed = (pane_id.to_string(), key.to_string());

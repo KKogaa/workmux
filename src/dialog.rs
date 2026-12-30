@@ -18,6 +18,7 @@ const MAX_REASON_CHARS: usize = 200;
 pub struct Dialog {
     pub question: String,
     pub detail: Vec<String>,
+    pub command: Option<String>,
     pub yes_key: String,
     pub options: Vec<Choice>,
 }
@@ -268,6 +269,7 @@ pub fn parse(pane: &str) -> Option<Dialog> {
         .map(str::to_string)
         .collect();
 
+    let command = framed_command(body);
     let yes_key = yes.number.clone();
     let options = options
         .into_iter()
@@ -280,9 +282,26 @@ pub fn parse(pane: &str) -> Option<Dialog> {
     Some(Dialog {
         question: question.to_string(),
         detail,
+        command,
         yes_key,
         options,
     })
+}
+
+fn framed_command(body: &[&str]) -> Option<String> {
+    let is_frame = |line: &&str| line.starts_with('╌');
+    let first = body.iter().position(is_frame)?;
+    let last = body.iter().rposition(is_frame)?;
+    let rows: Vec<&str> = body
+        .get(first + 1..last)?
+        .iter()
+        .map(|row| row.trim())
+        .collect();
+    let without_bars: Option<Vec<&str>> = rows
+        .iter()
+        .map(|row| row.strip_prefix('│').map(str::trim))
+        .collect();
+    Some(without_bars.unwrap_or(rows).join("\n"))
 }
 
 #[cfg(test)]
@@ -333,8 +352,29 @@ esc to cancel                                                                   
         let dialog = parse(AGY_DIALOG).unwrap();
         assert_eq!(dialog.question, "Run this command?");
         assert_eq!(dialog.detail, ["touch second.txt"]);
+        assert_eq!(dialog.command, None);
         assert_eq!(dialog.yes_key, "1");
         assert_eq!(dialog.reason(), "touch second.txt");
+    }
+
+    #[test]
+    fn the_command_of_a_claude_dialog_is_what_its_frame_holds() {
+        let command_in = |rows: &str| {
+            let screen = CLAUDE_DIALOG.replace(" touch probe-file.txt\n", rows);
+            parse(&screen).unwrap().command
+        };
+        let one = command_in(" touch probe-file.txt\n");
+        assert_eq!(one.as_deref(), Some("touch probe-file.txt"));
+        let several = command_in(" │ mkdir one\n │\n │ mkdir two\n");
+        assert_eq!(several.as_deref(), Some("mkdir one\n\nmkdir two"));
+
+        let reason = " │ Hook PreToolUse:Bash requires confirmation for this command:\n";
+        let asked_by_a_hook = CLAUDE_DIALOG.replace(
+            "\n Do you want to proceed?",
+            &format!("\n{reason}\n Do you want to proceed?"),
+        );
+        let dialog = parse(&asked_by_a_hook).unwrap();
+        assert_eq!(dialog.command.as_deref(), Some("touch probe-file.txt"));
     }
 
     #[test]
