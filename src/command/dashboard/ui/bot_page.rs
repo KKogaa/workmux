@@ -6,9 +6,11 @@ use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use super::bot_form::wrap;
+use super::bot_memory_page;
 use super::bots::{WIDE_MIN_WIDTH, fit_width, pad_to};
 use super::theme::ThemePalette;
 use crate::command::dashboard::app::{App, BotSection, HitArea, RowKind, TriggerJob};
+use crate::command::dashboard::bot_memory_view::MemoryView;
 use crate::command::dashboard::bot_triggers::{TriggerRow, TriggerState};
 
 // lint-allow(hardcoded-limit): the design lists three and counts the rest
@@ -39,6 +41,7 @@ pub(super) fn mark(state: TriggerState, palette: &ThemePalette) -> (&'static str
 
 pub(super) fn rows_above_chat(
     triggers: &[TriggerRow],
+    notes: usize,
     width: u16,
     palette: &ThemePalette,
 ) -> Vec<(Option<String>, Vec<Span<'static>>)> {
@@ -50,8 +53,15 @@ pub(super) fn rows_above_chat(
         .collect();
     let dimmed = Style::default().fg(palette.dimmed);
     let hidden = triggers.len().saturating_sub(ROWS_ABOVE_CHAT);
-    if hidden > 0 {
-        let mut spans = vec![Span::styled(format!("{INDENT}+{hidden} more"), dimmed)];
+    let more = (hidden > 0).then(|| format!("+{hidden} more"));
+    let noted = (notes > 0).then(|| {
+        let plural = if notes == 1 { "" } else { "s" };
+        format!("{notes} note{plural}")
+    });
+    let summary: Vec<String> = more.into_iter().chain(noted).collect();
+    if !summary.is_empty() {
+        let summary = format!("{INDENT}{}", summary.join(" · "));
+        let mut spans = vec![Span::styled(summary, dimmed)];
         push_opens(&mut spans, width, dimmed);
         rows.push((None, spans));
     } else if let Some((_, spans)) = rows.last_mut() {
@@ -114,6 +124,9 @@ fn row(trigger: &TriggerRow, width: usize, palette: &ThemePalette) -> Vec<Span<'
 }
 
 pub(super) fn hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str)> {
+    if app.bots.in_memory() {
+        return bot_memory_page::hints(app, is_wide);
+    }
     let mut hints = Vec::new();
     let selected = app.bots.page().and_then(|page| page.selected.as_ref());
     let mut rows = app.bots.page_triggers().iter();
@@ -128,6 +141,9 @@ pub(super) fn hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str
         }
         hints.push(("D", "Remove"));
     }
+    if is_wide {
+        hints.push(("1-2", "Section"));
+    }
     hints.push(("Esc", "Chat"));
     if is_wide {
         if !app.bots.page_triggers().is_empty() {
@@ -138,7 +154,39 @@ pub(super) fn hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str
     hints
 }
 
+/// The numbered sections with how much each holds, the one on screen in bold.
+fn title(app: &App) -> Line<'static> {
+    let palette = &app.palette;
+    let section = app.bots.page().map(|page| page.section);
+    let notes = app.bots.page_memory().map_or(0, MemoryView::count);
+    let titles = BotSection::BUILT.iter().zip(1..).map(|(built, number)| {
+        let text = match built {
+            BotSection::Triggers => {
+                format!("{number} Triggers {}", app.bots.page_triggers().len())
+            }
+            BotSection::Memory => format!("{number} Memory {notes}"),
+        };
+        let style = if Some(*built) == section {
+            Style::default()
+                .fg(palette.header)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(palette.dimmed)
+        };
+        Span::styled(text, style)
+    });
+    let bar = Span::styled(" │ ", Style::default().fg(palette.border));
+    let mut spans = vec![Span::raw(" ")];
+    spans.extend(titles.flat_map(|title| [bar.clone(), title]).skip(1));
+    spans.push(Span::raw(" "));
+    Line::from(spans)
+}
+
 pub(super) fn render(f: &mut Frame, app: &mut App, area: Rect) {
+    let title = title(app);
+    if app.bots.in_memory() {
+        return bot_memory_page::render(f, app, area, title);
+    }
     let Some(page) = app.bots.page() else {
         return;
     };
@@ -172,11 +220,7 @@ pub(super) fn render(f: &mut Frame, app: &mut App, area: Rect) {
         ..area
     };
 
-    let titles = BotSection::BUILT.iter().map(|section| match section {
-        BotSection::Triggers => format!("Triggers {}", triggers.len()),
-    });
-    let title = titles.collect::<Vec<_>>().join(" │ ");
-    let mut block = framed(palette).title(format!(" {title} "));
+    let mut block = framed(palette).title(title);
     if let Some((used, allowed)) = wakes(app)
         && is_wide
     {
@@ -214,47 +258,18 @@ pub(super) fn render(f: &mut Frame, app: &mut App, area: Rect) {
         );
         scroll = window.first;
         shown = window.count;
-        let mut y = body.y;
-        let dimmed = Style::default().fg(palette.dimmed);
-        let mut put = |line: Line<'static>, id: Option<&String>| {
-            if y >= body.bottom() {
-                return;
-            }
-            f.render_widget(Paragraph::new(line), Rect::new(body.x, y, body.width, 1));
-            if let Some(id) = id {
-                hits.push(HitArea {
-                    y,
-                    node: RowKind::Trigger(id.clone()),
-                    fold_end_x: None,
-                });
-            }
-            y += 1;
-        };
-        if window.first > 0 {
-            put(
-                Line::styled(format!(" {} more above", window.first), dimmed),
-                None,
-            );
-        }
         let visible = triggers.iter().skip(window.first).take(window.count);
-        let lines = visible.flat_map(|trigger| {
+        let rows = visible.map(|trigger| {
             let lines = if is_wide {
                 vec![wide_row(trigger, note(trigger), inner_width, palette)]
             } else {
                 narrow_rows(trigger, note(trigger), inner_width, palette)
             };
-            let style = if Some(&trigger.id) == selected.as_ref() {
-                Style::default().bg(palette.highlight_row_bg)
-            } else {
-                Style::default()
-            };
-            std::iter::repeat((&trigger.id, style)).zip(lines)
+            let is_selected = Some(&trigger.id) == selected.as_ref();
+            (RowKind::Trigger(trigger.id.clone()), is_selected, lines)
         });
-        lines.for_each(|((id, style), line)| put(line.patch_style(style), Some(id)));
         let below = triggers.len().saturating_sub(window.first + window.count);
-        if below > 0 {
-            put(Line::styled(format!(" {below} more below"), dimmed), None);
-        }
+        hits = put_rows(f, palette, body, (window.first, below), rows);
     }
 
     if let Some((trigger, mut lines)) = detail
@@ -280,7 +295,47 @@ pub(super) fn render(f: &mut Frame, app: &mut App, area: Rect) {
     app.bots.scroll_page_to(scroll);
 }
 
-fn framed(palette: &ThemePalette) -> Block<'static> {
+/// Draws the rows of a list that fit, between the counts of those above and below, and returns
+/// where each can be clicked.
+pub(super) fn put_rows(
+    f: &mut Frame,
+    palette: &ThemePalette,
+    body: Rect,
+    (above, below): (usize, usize),
+    rows: impl Iterator<Item = (RowKind, bool, Vec<Line<'static>>)>,
+) -> Vec<HitArea> {
+    let dimmed = Style::default().fg(palette.dimmed);
+    let count = |count: usize, place: &str| {
+        let line = Line::styled(format!(" {count} more {place}"), dimmed);
+        (count > 0).then_some((None, line))
+    };
+    let lines = rows.flat_map(|(node, is_selected, lines)| {
+        let style = if is_selected {
+            Style::default().bg(palette.highlight_row_bg)
+        } else {
+            Style::default()
+        };
+        let lines = lines.into_iter();
+        lines.map(move |line| (Some(node.clone()), line.patch_style(style)))
+    });
+    let all = count(above, "above")
+        .into_iter()
+        .chain(lines)
+        .chain(count(below, "below"));
+    (body.y..body.bottom())
+        .zip(all)
+        .filter_map(|(y, (node, line))| {
+            f.render_widget(Paragraph::new(line), Rect::new(body.x, y, body.width, 1));
+            node.map(|node| HitArea {
+                y,
+                node,
+                fold_end_x: None,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn framed(palette: &ThemePalette) -> Block<'static> {
     Block::bordered()
         .title_style(Style::default().fg(palette.header))
         .border_style(Style::default().fg(palette.border))
@@ -316,13 +371,19 @@ fn render_empty(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines), area);
 }
 
-struct Window {
-    first: usize,
-    count: usize,
+pub(super) struct Window {
+    pub(super) first: usize,
+    pub(super) count: usize,
 }
 
 impl Window {
-    fn around(selected: usize, first: usize, total: usize, height: usize, per_row: usize) -> Self {
+    pub(super) fn around(
+        selected: usize,
+        first: usize,
+        total: usize,
+        height: usize,
+        per_row: usize,
+    ) -> Self {
         if total * per_row <= height {
             return Self {
                 first: 0,
@@ -461,12 +522,48 @@ fn failure_lines(
     let danger = Style::default().fg(palette.danger);
     let mut lines = wrap(&format!("{}: {reason}", job.failure()), room, danger);
     lines.extend(wrap(&after, room, Style::default().fg(palette.text)));
+    let mut lines = hanging(lines, " ✗ ");
+    lines.push(Line::raw(""));
+    lines
+}
+
+/// Puts `lead` before the first line and the same room before the others.
+pub(super) fn hanging(lines: Vec<Line<'static>>, lead: &'static str) -> Vec<Line<'static>> {
     let indented = lines.into_iter().enumerate().map(|(index, mut line)| {
-        let lead = if index == 0 { " ✗ " } else { "   " };
+        let lead = if index == 0 { lead } else { "   " };
         line.spans.insert(0, Span::raw(lead));
         line
     });
-    indented.chain([Line::raw("")]).collect()
+    indented.collect()
+}
+
+/// A value of the detail box beside its label, wrapped under itself.
+pub(super) fn labelled(
+    label: &str,
+    value: &str,
+    style: Style,
+    width: usize,
+    palette: &ThemePalette,
+) -> Vec<Line<'static>> {
+    let label_style = Style::default()
+        .fg(palette.dimmed)
+        .add_modifier(Modifier::BOLD);
+    let room = width.saturating_sub(LABEL_COL + 2);
+    let wrapped = wrap(value, room, style).into_iter().enumerate();
+    let lines = wrapped.map(|(index, line)| {
+        let label = if index == 0 { label } else { "" };
+        let mut spans = vec![Span::styled(
+            format!(" {}", pad_to(label, LABEL_COL)),
+            label_style,
+        )];
+        spans.extend(
+            line.spans
+                .into_iter()
+                .map(|span| span.patch_style(line.style)),
+        );
+        Line::from(spans)
+    });
+    lines.collect()
 }
 
 fn detail_lines(
@@ -488,10 +585,6 @@ fn detail_lines(
         }
         TriggerState::Paused | TriggerState::Watching => text,
     };
-    let label_style = Style::default()
-        .fg(palette.dimmed)
-        .add_modifier(Modifier::BOLD);
-    let room = width.saturating_sub(LABEL_COL + 2);
     let now_part = failed.is_none().then_some(("Now", now.as_str(), now_style));
     let parts = [
         ("Asks", trigger.asks.as_str(), text),
@@ -500,26 +593,9 @@ fn detail_lines(
     let mut lines = failed.map_or_else(Vec::new, |failed| {
         failure_lines(trigger, failed, width, palette)
     });
+    let parts = now_part.into_iter().chain(parts);
     lines.extend(
-        now_part
-            .into_iter()
-            .chain(parts)
-            .flat_map(|(label, value, style)| {
-                let wrapped = wrap(value, room, style).into_iter().enumerate();
-                wrapped.map(move |(index, line)| {
-                    let label = if index == 0 { label } else { "" };
-                    let mut spans = vec![Span::styled(
-                        format!(" {}", pad_to(label, LABEL_COL)),
-                        label_style,
-                    )];
-                    spans.extend(
-                        line.spans
-                            .into_iter()
-                            .map(|span| span.patch_style(line.style)),
-                    );
-                    Line::from(spans)
-                })
-            }),
+        parts.flat_map(|(label, value, style)| labelled(label, value, style, width, palette)),
     );
     lines
 }

@@ -12,6 +12,7 @@ mod chat;
 pub(super) mod costs;
 mod events;
 mod graph;
+mod memory_job;
 mod preview;
 pub(super) mod quota;
 mod resurrect;
@@ -28,6 +29,9 @@ pub use bot_page::{BotSection, OpenedView};
 pub use bots::{BotsCommand, BotsState, HitArea, RowKind, bot_offers, stop_agents_sentence};
 pub use chat::{ChatId, ChatTab, ChatView, StartChat};
 pub use graph::{FilterEdit, GraphCommand, GraphState};
+#[cfg(test)]
+pub use memory_job::MemoryControl;
+pub use memory_job::MemoryJob;
 #[cfg(test)]
 pub use trigger_job::ControlTrigger;
 pub use trigger_job::TriggerJob;
@@ -180,6 +184,8 @@ pub struct App {
     pub pending_orchestrator_list: Option<super::orchestrator_list::OrchestratorList>,
     pub pending_orchestrator: Option<PendingOrchestrator>,
     pub pending_add_worktree: Option<AddWorktreeState>,
+    /// The bot whose memory the dashboard loop opens in the editor.
+    pub pending_memory_edit: Option<String>,
     pub sweep_progress: Option<SweepProgress>,
     pub worktree_project_override: Option<(String, PathBuf)>,
     is_worktree_fetching: Arc<AtomicBool>,
@@ -360,6 +366,7 @@ impl App {
             pending_orchestrator_list: None,
             pending_orchestrator: None,
             pending_add_worktree: None,
+            pending_memory_edit: None,
             worktree_project_override: None,
             is_worktree_fetching: Arc::new(AtomicBool::new(false)),
             last_worktree_fetch: std::time::Instant::now() - Duration::from_secs(60),

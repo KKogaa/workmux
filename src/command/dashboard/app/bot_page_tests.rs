@@ -8,6 +8,7 @@ use super::tests::{render_text, sample_chat_loaded, test_app_on};
 use crate::command::bot_chat::ChatStatus;
 use crate::command::bots::AnyBot;
 use crate::command::dashboard::app::{App, AppEvent, BotsCommand, ControlTrigger, TriggerJob};
+use crate::command::dashboard::bot_memory_view::MemoryView;
 use crate::command::dashboard::bot_triggers::{ChatFacts, TriggerRow, TriggerState};
 use crate::command::dashboard::bots::{Loaded, Need};
 use crate::multiplexer::types::ChatPane;
@@ -44,6 +45,7 @@ fn loaded(rows: Vec<TriggerRow>) -> Loaded {
         bot.work = Some(Vec::new());
     }
     let facts = ChatFacts {
+        memory: MemoryView::default(),
         triggers: rows,
         wakes: Some((2, 5)),
         waits_for_trust: false,

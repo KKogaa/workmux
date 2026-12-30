@@ -23,10 +23,13 @@ use crate::multiplexer::{AgentPane, Multiplexer};
 use super::App;
 use super::bot_card::CardOnScreen;
 use super::bot_form::{self, BotPopup, ListRepos, RunFormJob, Select};
+use super::bot_page::BotSection;
 use super::bot_page::OpenedView;
 use super::chat::ChatTab;
+use super::memory_job::{MemoryControl, MemoryJob};
 use super::trigger_job::{ControlTrigger, TriggerJobs, control_trigger};
 use super::types::AppEvent;
+use crate::command::dashboard::bot_memory_view::MemoryView;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BotsCommand {
@@ -55,6 +58,9 @@ pub enum BotsCommand {
     Remove,
     ToggleWork,
     TogglePage,
+    Section(BotSection),
+    EditMemory,
+    UndoNote,
     OpenPr,
     AllowOnce,
     Deny,
@@ -69,6 +75,7 @@ pub enum RowKind {
     Damaged(String),
     MoreBots,
     Trigger(String),
+    Note(String),
 }
 
 impl RowKind {
@@ -81,7 +88,7 @@ impl RowKind {
                 Some(NodeId::ParkedItem(bot_id.clone(), item.clone()))
             }
             Self::Damaged(id) => Some(NodeId::Damaged(id.clone())),
-            Self::MoreBots | Self::Trigger(_) => None,
+            Self::MoreBots | Self::Trigger(_) | Self::Note(_) => None,
         }
     }
 }
@@ -92,6 +99,8 @@ pub struct HitArea {
     pub node: RowKind,
     pub fold_end_x: Option<u16>,
 }
+
+pub type ReadMemory = fn(&str) -> Option<MemoryView>;
 
 pub struct BotsState {
     pub loaded: Option<Loaded>,
@@ -113,6 +122,9 @@ pub struct BotsState {
     pub control_chat: ControlChat,
     pub control_trigger: ControlTrigger,
     pub trigger_jobs: TriggerJobs,
+    pub memory_control: MemoryControl,
+    pub memory_failed: Option<(MemoryJob, String)>,
+    pub read_memory: ReadMemory,
     pub confirm_stop: Option<String>,
     pub hits: Vec<HitArea>,
     pub scroll: usize,
@@ -155,6 +167,9 @@ impl Default for BotsState {
             control_chat,
             control_trigger,
             trigger_jobs: TriggerJobs::default(),
+            memory_control: MemoryControl::default(),
+            memory_failed: None,
+            read_memory: bot_triggers::read_memory,
             confirm_stop: None,
             hits: Vec::new(),
             scroll: 0,
@@ -828,6 +843,9 @@ impl App {
 
     pub fn bots_command(&mut self, command: BotsCommand) {
         match command {
+            BotsCommand::Section(section) => self.show_bot_section(section),
+            BotsCommand::EditMemory => self.ask_edit_memory(),
+            BotsCommand::UndoNote => self.undo_selected_note(),
             BotsCommand::Pause if self.bots.page().is_some() => self.pause_selected_trigger(),
             BotsCommand::Resume if self.bots.page().is_some() => self.resume_selected_trigger(),
             BotsCommand::Remove if self.bots.page().is_some() => self.ask_remove_trigger(),
@@ -967,6 +985,10 @@ impl App {
         }
         if let RowKind::Trigger(trigger) = hit.node {
             self.open_bot_page(Some(trigger));
+            return;
+        }
+        if let RowKind::Note(note) = hit.node {
+            self.select_page_row(note);
             return;
         }
         let Some(id) = hit.node.node_id() else {
@@ -1297,3 +1319,7 @@ mod work_tests;
 #[cfg(test)]
 #[path = "bot_page_tests.rs"]
 mod page_tests;
+
+#[cfg(test)]
+#[path = "memory_page_tests.rs"]
+mod memory_page_tests;

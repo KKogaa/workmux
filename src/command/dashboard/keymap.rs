@@ -1,7 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::actions::Action;
-use super::app::{BotsCommand, GraphCommand};
+use super::app::{BotSection, BotsCommand, GraphCommand};
 use crate::config::InputExitKey;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -333,6 +333,9 @@ fn bot_page_normal_key(key: KeyEvent) -> Option<Action> {
     match key.code {
         KeyCode::Char('n' | 'p' | 'd' | 'u' | 'c') if ctrl => bots_normal_key(key),
         KeyCode::Char('t') => Some(Action::Bots(BotsCommand::TogglePage)),
+        KeyCode::Char('e') => Some(Action::Bots(BotsCommand::EditMemory)),
+        KeyCode::Char('u') => Some(Action::Bots(BotsCommand::UndoNote)),
+        KeyCode::Char(number @ '1'..='9') => bot_section_key(number),
         KeyCode::Char('?' | 'q' | 'j' | 'k' | 'p' | 'r' | 'D' | 'T' | 'W' | ':')
         | KeyCode::Tab
         | KeyCode::Down
@@ -344,6 +347,12 @@ fn bot_page_normal_key(key: KeyEvent) -> Option<Action> {
         | KeyCode::Esc => bots_normal_key(key),
         _ => None,
     }
+}
+
+fn bot_section_key(number: char) -> Option<Action> {
+    let place = number.to_digit(10)?.checked_sub(1)?;
+    let section = BotSection::BUILT.get(usize::try_from(place).ok()?)?;
+    Some(Action::Bots(BotsCommand::Section(*section)))
 }
 
 fn bot_work_normal_key(key: KeyEvent) -> Option<Action> {
@@ -652,6 +661,9 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("j/k", "Navigate up/down"),
             ("^d/^u", "Page down/up"),
             ("Home/End", "First/last row"),
+            ("1/2", "Triggers or memory"),
+            ("e", "Edit the memory file"),
+            ("u", "Undo the newest note"),
             ("p", "Pause the trigger"),
             ("r", "Resume the trigger, or start the bot's updates"),
             ("D", "Remove the trigger"),
