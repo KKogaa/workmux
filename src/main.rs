@@ -8,6 +8,7 @@ mod bot_agents;
 mod bot_clock;
 mod bot_memory;
 mod bot_news;
+mod bot_rules;
 mod bot_start;
 mod bot_store;
 mod bot_trigger;

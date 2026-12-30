@@ -407,7 +407,7 @@ fn list(
         .collect())
 }
 
-fn all_bots(store: &BotStore) -> Result<Vec<Bot>> {
+pub(super) fn all_bots(store: &BotStore) -> Result<Vec<Bot>> {
     let listing = store.list()?;
     listing.damaged.iter().for_each(|damaged| {
         eprintln!(

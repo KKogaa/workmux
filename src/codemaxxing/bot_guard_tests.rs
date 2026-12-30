@@ -1,12 +1,14 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use anyhow::bail;
+use anyhow::{bail, ensure};
 use serde_json::json;
 use tempfile::TempDir;
 
 use super::*;
+use crate::bot_rules::Place;
+use crate::bot_rules::tests::rule;
 use crate::bot_start::{BotOwner, Link};
 
 const START: &str = "workmux add fix-login --repo /app -p 'fix the login'";
@@ -16,6 +18,8 @@ struct Asked {
     caller: fn() -> Result<Caller>,
     ask_first: bool,
     rules: fn(&Path) -> Result<Vec<DenyRule>>,
+    bot_rules: RefCell<Vec<Rule>>,
+    rules_unreadable: bool,
     lookups: Cell<usize>,
 }
 
@@ -35,6 +39,8 @@ impl Asked {
             caller,
             ask_first: false,
             rules: |_| Ok(deny::default_rules(&["main".to_string()])),
+            bot_rules: RefCell::default(),
+            rules_unreadable: false,
             lookups: Cell::new(0),
         }
     }
@@ -67,6 +73,7 @@ impl Asked {
                 (self.caller)()
             },
             load: |bot_id: &str| {
+                ensure!(!self.rules_unreadable, "damaged");
                 Ok(Bot {
                     id: bot_id.to_string(),
                     name: "Reviews".to_string(),
@@ -78,6 +85,7 @@ impl Asked {
                     paused: false,
                     pause_reason: None,
                     triggers: Vec::new(),
+                    rules: self.bot_rules.borrow().clone(),
                     trigger_wakes_per_day: crate::bot_store::DEFAULT_TRIGGER_WAKES_PER_DAY,
                     memory: None,
                     memory_limit: crate::bot_memory::DEFAULT_MEMORY_LIMIT,
@@ -86,6 +94,10 @@ impl Asked {
                 })
             },
             rules: self.rules,
+            bot_rules: || {
+                ensure!(!self.rules_unreadable, "damaged");
+                Ok(self.bot_rules.borrow().clone())
+            },
         };
         checks.guard(Some(&hook), &self.path("work"))
     }
@@ -416,18 +428,18 @@ fn a_refusal_beats_an_ask_or_an_approval() {
             denial: None,
         })
     };
-    assert_eq!(Guard::Ask("why").answer(false, refusal()), refusal());
+    assert_eq!(Guard::Ask("why".into()).answer(false, refusal()), refusal());
     assert_eq!(Guard::Approve.answer(true, refusal()), refusal());
     assert_eq!(Guard::Pass.answer(true, approval()), approval());
     assert_eq!(Guard::Approve.answer(true, None), approval());
-    assert_eq!(Guard::Ask("why").answer(true, approval()), None);
+    assert_eq!(Guard::Ask("why".into()).answer(true, approval()), None);
     let denied = Guard::Deny("no".to_string()).answer(true, approval());
     assert_eq!(denied, Some(deny_answer(true, "no".to_string())));
 }
 
 #[test]
 fn an_ask_reaches_the_person_as_a_permission_prompt() {
-    let answer = Guard::Ask("why").answer(false, None).unwrap();
+    let answer = Guard::Ask("why".into()).answer(false, None).unwrap();
     let json: Value = serde_json::from_str(&answer.json).unwrap();
     assert_eq!(
         json["hookSpecificOutput"],
@@ -516,4 +528,160 @@ fn webhook_content_is_allowed_and_keep_content_add_is_denied_for_bots() {
     assert!(is_denied(&asked.before(
         "workmux bot trigger add abc123 --on webhook --keep-content --do hi"
     )));
+}
+
+fn with_rule(caller: fn() -> Result<Caller>, text: &str) -> Asked {
+    let asked = Asked::by(caller);
+    asked
+        .bot_rules
+        .borrow_mut()
+        .push(rule(text, Place::Everywhere));
+    asked
+}
+
+#[test]
+fn a_rule_asks_in_the_bot_chat_and_names_itself() {
+    let asked = with_rule(chat, "gh pr merge");
+    let Guard::Ask(reason) = asked.before("git status && gh pr merge 1") else {
+        panic!("the rule matches");
+    };
+    assert!(reason.contains("gh pr merge"), "{reason}");
+    assert!(is_asked(&asked.guard(
+        "PreToolUse",
+        "Monitor",
+        json!({"command": "gh pr merge 1"})
+    )));
+    assert!(is_asked(&asked.before("gh pr $VERB")));
+    assert_eq!(asked.before("gh pr list"), Guard::Pass);
+}
+
+#[test]
+fn a_rule_leaves_people_and_the_agents_a_bot_started_alone() {
+    [person as fn() -> _, || work(false), || work(true)]
+        .into_iter()
+        .for_each(|caller| {
+            let asked = with_rule(caller, "gh pr merge");
+            assert_eq!(asked.before("gh pr merge 1"), Guard::Pass);
+            assert_eq!(asked.before("echo $HOME"), Guard::Pass);
+        });
+}
+
+#[test]
+fn a_rule_beats_the_start_and_the_note_a_bot_may_do_unasked() {
+    [
+        ("workmux add", START),
+        (
+            "workmux bot memory",
+            "workmux bot memory abc123 --add 'note'",
+        ),
+    ]
+    .iter()
+    .for_each(|(text, command)| {
+        assert_eq!(Asked::by(chat).at_prompt(command), Guard::Approve);
+        let asked = with_rule(chat, text);
+        assert!(is_asked(&asked.before(command)), "{command}");
+        let at_prompt = asked.at_prompt(command);
+        assert!(is_asked(&at_prompt), "{command}");
+        let codemaxxing = HookAnswer {
+            json: HOOK_ALLOW_JSON.to_string(),
+            denial: None,
+        };
+        assert_eq!(at_prompt.answer(true, Some(codemaxxing)), None);
+    });
+}
+
+#[test]
+fn a_rule_saved_while_the_chat_is_open_holds_for_the_next_command() {
+    let asked = with_rule(chat, "gh pr close");
+    assert_eq!(asked.before("gh pr merge 1"), Guard::Pass);
+    *asked.bot_rules.borrow_mut() = vec![rule("gh pr merge", Place::Everywhere)];
+    assert!(is_asked(&asked.before("gh pr merge 1")));
+}
+
+#[test]
+fn doubt_about_the_rules_or_the_caller_asks() {
+    let unknown_caller = with_rule(unknown, "gh pr merge");
+    assert!(is_asked(&unknown_caller.before("gh pr merge 1")));
+    assert_eq!(unknown_caller.before("gh pr list"), Guard::Pass);
+
+    let mut damaged = Asked::by(chat);
+    damaged.rules_unreadable = true;
+    assert!(is_asked(&damaged.before("gh pr list")));
+    let mut damaged = Asked::by(person);
+    damaged.rules_unreadable = true;
+    assert_eq!(damaged.before("gh pr list"), Guard::Pass);
+}
+
+#[test]
+fn only_a_person_may_change_rules() {
+    let changes = [
+        "workmux bot rule add abc123 --ask-first 'gh pr merge'",
+        "workmux bot rule edit abc123 r1 --all",
+        "workmux bot rule remove abc123 r1",
+        "workmux 'bot' \"rule\" remove abc123 r1",
+        "cd x && workmux bot rule remove other r1",
+    ];
+    [chat as fn() -> _, || work(false), || work(true), unknown]
+        .into_iter()
+        .for_each(|caller| {
+            let asked = Asked::by(caller);
+            changes
+                .iter()
+                .for_each(|command| assert!(is_denied(&asked.before(command)), "{command}"));
+        });
+    assert_eq!(
+        Asked::by(chat).before("workmux bot rule list abc123"),
+        Guard::Pass
+    );
+}
+
+#[test]
+fn a_shell_write_to_a_protected_file_is_refused_however_the_path_is_written() {
+    let asked = Asked::by(chat);
+    [
+        "home/.claude/settings.json",
+        "home/.config/workmux/config.yaml",
+        "state/bots/abc123/bot.json",
+    ]
+    .iter()
+    .for_each(|file| fs::write(asked.path(file), "{}").unwrap());
+    let written = asked.path("state/bots/abc123/bot.json");
+    [
+        format!("echo x > {}", written.display()),
+        "echo x > ../state/bots/abc123/bot.json".to_string(),
+        "echo x >> ~/state/bots/abc123/bot.json".to_string(),
+        "echo x > \"$HOME/state/bots/abc123/bot.json\"".to_string(),
+        "echo x > ${HOME}/state/../state/bots/abc123/bot.json".to_string(),
+        "cd ../state && echo x > bots/abc123/bot.json".to_string(),
+        "cd .. && cd state/bots && echo x > abc123/bot.json".to_string(),
+        "cp new.json ../state/bots/abc123/bot.json".to_string(),
+        "dd if=new.json of=../state/bots/abc123/bot.json".to_string(),
+        "python3 -c \"open('../state/bots/abc123/bot.json', 'w')\"".to_string(),
+        "(cp new.json ../state/bots/abc123/bot.json)".to_string(),
+        "sed -i s/a/b/ ../home/.claude/settings.json".to_string(),
+        "echo '{}' > ~/home/.claude/settings.json".to_string(),
+        "cat new.json > ../home/.claude/settings.local.json".to_string(),
+        "cp other/settings.json ../home/.claude".to_string(),
+        "cd ../home/.config/workmux && cp /tmp/config.yaml .".to_string(),
+        "tee ../home/.config/workmux/config.yaml".to_string(),
+    ]
+    .iter()
+    .for_each(|command| assert!(is_denied(&asked.before(command)), "{command}"));
+}
+
+#[test]
+fn reading_settings_and_writing_other_files_goes_on_as_before() {
+    let asked = Asked::by(chat);
+    fs::write(asked.path("home/.claude/settings.json"), "{}").unwrap();
+    [
+        "cat ../home/.claude/settings.json",
+        "jq .hooks ~/home/.claude/settings.json > hooks.json",
+        "ls ../home/.claude",
+        "echo x > settings.json",
+        "cp ../state/log.txt .",
+        "git commit -m 'Save rules in state/bots and .claude/settings.json'",
+        "cargo test --bin workmux and/or",
+    ]
+    .iter()
+    .for_each(|command| assert_eq!(asked.before(command), Guard::Pass, "{command}"));
 }

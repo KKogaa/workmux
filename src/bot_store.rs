@@ -9,6 +9,7 @@ use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 
 use crate::bot_memory::{DEFAULT_MEMORY_LIMIT, MEMORY_FILE, read_memory};
+use crate::bot_rules::Rule;
 use crate::bot_trigger::{Start, Trigger};
 use crate::bot_webhook::{self, WebhookSecret};
 use crate::cmd::Cmd;
@@ -45,6 +46,8 @@ pub(crate) struct Record {
     pause_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     triggers: Vec<Trigger>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<Rule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trigger_wakes_per_day: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,6 +85,8 @@ pub struct Bot {
     pub pause_reason: Option<String>,
     #[serde(skip)]
     pub triggers: Vec<Trigger>,
+    #[serde(skip)]
+    pub rules: Vec<Rule>,
     #[serde(skip)]
     pub trigger_wakes_per_day: u32,
     #[serde(skip)]
@@ -198,6 +203,7 @@ impl BotStore {
             paused: record.paused,
             pause_reason: record.pause_reason,
             triggers: record.triggers,
+            rules: record.rules,
             trigger_wakes_per_day: record
                 .trigger_wakes_per_day
                 .unwrap_or(DEFAULT_TRIGGER_WAKES_PER_DAY),
@@ -289,6 +295,7 @@ impl BotStore {
             paused: false,
             pause_reason: None,
             triggers: Vec::new(),
+            rules: Vec::new(),
             trigger_wakes_per_day: None,
             memory_limit: None,
             unknown_fields: Default::default(),
@@ -433,6 +440,28 @@ impl BotStore {
         let mut record = self.record(id)?;
         change(&mut record.triggers)?;
         write_record(&self.dir(id), &record)
+    }
+
+    pub fn change_rules<T>(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Vec<Rule>) -> Result<T>,
+    ) -> Result<T> {
+        let _lock = self.lock()?;
+        let mut record = self.record(id)?;
+        let changed = change(&mut record.rules)?;
+        write_record(&self.dir(id), &record)?;
+        Ok(changed)
+    }
+
+    /// The rules of every bot together.
+    pub fn all_rules(&self) -> Result<Vec<Rule>> {
+        let rules = self
+            .ids()?
+            .iter()
+            .map(|id| Ok(self.record(id)?.rules))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(rules.concat())
     }
 
     pub fn remove(&self, id: &str) -> Result<()> {

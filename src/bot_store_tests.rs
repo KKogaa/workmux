@@ -461,3 +461,37 @@ fn the_memory_limit_is_omitted_when_unset_and_kept_by_other_edits() {
         .unwrap();
     assert_eq!(renamed.memory_limit, custom);
 }
+
+#[test]
+fn rules_survive_other_changes_and_a_newer_field_survives_a_rule() {
+    let fixture = Fixture::new();
+    let bot = fixture.create("triage");
+    let file = bot.dir.join("bot.json");
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap()
+    };
+    let mut newer = read();
+    newer["from_later"] = serde_json::json!(true);
+    fs::write(&file, newer.to_string()).unwrap();
+
+    let rule = crate::bot_rules::tests::rule("gh pr merge", crate::bot_rules::Place::Everywhere);
+    fixture
+        .store
+        .change_rules(&bot.id, |rules| {
+            rules.push(rule.clone());
+            Ok(())
+        })
+        .unwrap();
+    fixture.store.set_paused(&bot.id, true).unwrap();
+
+    assert_eq!(
+        fixture.store.load(&bot.id).unwrap().rules,
+        std::slice::from_ref(&rule)
+    );
+    assert_eq!(read()["from_later"], true);
+
+    let other = fixture.create("other");
+    assert_eq!(fixture.store.all_rules().unwrap(), [rule]);
+    fs::write(other.dir.join("bot.json"), "{").unwrap();
+    assert!(fixture.store.all_rules().is_err());
+}

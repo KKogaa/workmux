@@ -790,3 +790,11 @@ fn memory_text_never_widens_repositories_or_limit() {
         "{over_limit}"
     );
 }
+
+#[test]
+fn a_program_without_a_terminal_is_not_taken_for_a_person() {
+    let temp = tempfile::NamedTempFile::new().unwrap();
+    assert!(refuse_detached("change a bot's rules", File::open(temp.path())).is_ok());
+    let error = refuse_detached("change a bot's rules", File::open("/nowhere/tty")).unwrap_err();
+    assert!(error.to_string().contains("Only a person"), "{error}");
+}

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -5,10 +7,12 @@ use anyhow::Result;
 use regex::Regex;
 use serde_json::Value;
 
-use super::{HOOK_ALLOW_JSON, HookAnswer, deny, deny_answer, refusal_reason_for_tool, shell_text};
+use super::shell_text::{self, Part};
+use super::{HOOK_ALLOW_JSON, HookAnswer, deny, deny_answer, refusal_reason_for_tool};
 use crate::agent_setup::claude;
+use crate::bot_rules::{self, Rule, Verdict};
 use crate::bot_start::{self, Caller};
-use crate::bot_store::{Bot, BotStore};
+use crate::bot_store::{Bot, BotStore, main_repo_root};
 use crate::cli::{is_unprompted_note, is_unprompted_start};
 use crate::command::set_window_status::HookInput;
 use crate::config::{self, DenyRule};
@@ -17,10 +21,13 @@ use crate::state::StateStore;
 use crate::util::{expand_tilde, normalize_path};
 
 const APPROVABLE_INPUT: [&str; 4] = ["command", "description", "timeout", "run_in_background"];
+const READERS: [&str; 11] = [
+    "cat", "diff", "grep", "head", "jq", "less", "ls", "rg", "stat", "tail", "wc",
+];
 
 static CHANGES_SETTINGS: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r#"workmux[\s'"\\]+(?:bot[\s'"\\]+(?:create|edit|remove|start|pause|resume|stop|memory|trigger[\s'"\\]+(?:add|pause|resume|remove|new-secret))\b|codemaxxing\b[^;&|\n]*[\s'"](?:on|off)\b)|@workmux_bot"#,
+        r#"workmux[\s'"\\]+(?:bot[\s'"\\]+(?:create|edit|remove|start|pause|resume|stop|memory|rule[\s'"\\]+(?:add|edit|remove)|trigger[\s'"\\]+(?:add|pause|resume|remove|new-secret))\b|codemaxxing\b[^;&|\n]*[\s'"](?:on|off)\b)|@workmux_bot"#,
     )
 });
 static MEMORY_VERB: LazyLock<Regex> =
@@ -57,7 +64,7 @@ fn pattern(source: &str) -> Regex {
 pub(crate) enum Guard {
     Pass,
     Deny(String),
-    Ask(&'static str),
+    Ask(Cow<'static, str>),
     Approve,
 }
 
@@ -74,7 +81,7 @@ impl Guard {
             Self::Deny(message) => Some(deny_answer(permission_request, message)),
             _ if refused => codemaxxing,
             Self::Pass => codemaxxing,
-            Self::Ask(reason) => (!permission_request).then(|| ask_answer(reason)),
+            Self::Ask(reason) => (!permission_request).then(|| ask_answer(&reason)),
             Self::Approve => Some(HookAnswer {
                 json: HOOK_ALLOW_JSON.to_string(),
                 denial: None,
@@ -103,23 +110,26 @@ pub(crate) fn guard(hook: Option<&HookInput>, cwd: &Path) -> Guard {
         caller: || bot_start::caller(create_backend(detect_backend()).as_ref()),
         load: |bot_id: &str| BotStore::new(&crate::xdg::state_dir()?).load(bot_id),
         rules: deny::rules_for,
+        bot_rules: || BotStore::new(&crate::xdg::state_dir()?).all_rules(),
     };
     checks.guard(hook, cwd)
 }
 
-struct Checks<P, C, L, R> {
+struct Checks<P, C, L, R, B> {
     protected: P,
     caller: C,
     load: L,
     rules: R,
+    bot_rules: B,
 }
 
-impl<P, C, L, R> Checks<P, C, L, R>
+impl<P, C, L, R, B> Checks<P, C, L, R, B>
 where
     P: Fn() -> Result<Protected>,
     C: Fn() -> Result<Caller>,
     L: Fn(&str) -> Result<Bot>,
     R: Fn(&Path) -> Result<Vec<DenyRule>>,
+    B: Fn() -> Result<Vec<Rule>>,
 {
     fn guard(&self, hook: Option<&HookInput>, cwd: &Path) -> Guard {
         let Some(hook) = hook else {
@@ -142,7 +152,8 @@ where
         let deletes = !plain_start
             && !plain_note
             && (DELETES.is_match(command) || DELETING_TOOL.is_match(tool));
-        if !(changes_settings || starts || deletes || plain_note) {
+        let rules_may_ask = !command.is_empty() && self.any_rule_asks(command, cwd);
+        if !(changes_settings || starts || deletes || plain_note || rules_may_ask) {
             return Guard::Pass;
         }
 
@@ -150,6 +161,12 @@ where
             Ok(Caller::Person) => return Guard::Pass,
             Ok(caller) => caller,
             Err(error) if changes_settings => return Guard::Deny(format!("workmux: {error:#}")),
+            Err(error) if rules_may_ask => {
+                tracing::warn!(%error, "could not tell which bot is asking");
+                return Guard::Ask(
+                    "workmux can't tell whether a bot with ask-first rules runs this.".into(),
+                );
+            }
             Err(error) => {
                 tracing::warn!(%error, "could not tell whether a bot is asking");
                 return Guard::Pass;
@@ -159,11 +176,17 @@ where
             return Guard::Deny(deny_message(command));
         }
         if starts && self.asks_before(&caller, command) {
-            return Guard::Ask("This bot asks before it starts work.");
+            return Guard::Ask("This bot asks before it starts work.".into());
+        }
+        if rules_may_ask
+            && let Caller::Chat { bot_id, .. } = &caller
+            && let Some(reason) = self.rule_reason(bot_id, command, cwd)
+        {
+            return Guard::Ask(reason);
         }
         let in_chat = matches!(caller, Caller::Chat { .. });
         if deletes && in_chat {
-            return Guard::Ask("A bot asks before it deletes anything.");
+            return Guard::Ask("A bot asks before it deletes anything.".into());
         }
         let approved = (plain_start || plain_note)
             && in_chat
@@ -192,7 +215,39 @@ where
         };
         CHANGES_SETTINGS.is_match(command)
             || protected.is_named_in(command)
+            || protected.is_reached_by(command, cwd)
             || edited.is_some_and(|file| protected.covers(cwd, file))
+    }
+
+    fn any_rule_asks(&self, command: &str, cwd: &Path) -> bool {
+        match (self.bot_rules)() {
+            Ok(rules) => judge(command, &rules, cwd) != Verdict::Pass,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the rules of every bot");
+                true
+            }
+        }
+    }
+
+    fn rule_reason(&self, bot_id: &str, command: &str, cwd: &Path) -> Option<Cow<'static, str>> {
+        let rules = match (self.load)(bot_id) {
+            Ok(bot) => bot.rules,
+            Err(error) => {
+                tracing::warn!(%error, bot_id, "could not read the bot's rules");
+                return Some("workmux can't read this bot's rules, so it asks.".into());
+            }
+        };
+        match judge(command, &rules, cwd) {
+            Verdict::AskFirst(rule) => {
+                Some(format!("Your rule for this bot asks first: {rule}").into())
+            }
+            Verdict::AskUnreadable => Some(
+                "This bot has ask-first rules, and workmux can't tell everything this command runs. \
+                 A variable, a pattern, a nested command or a program that runs others always asks."
+                    .into(),
+            ),
+            Verdict::Pass => None,
+        }
     }
 
     fn asks_before(&self, caller: &Caller, command: &str) -> bool {
@@ -208,6 +263,10 @@ where
         ) && !STARTS_ORCHESTRATOR.is_match(command);
         !adds_own_worker && (self.load)(bot_id).map_or(true, |bot| bot.ask_first)
     }
+}
+
+fn judge(command: &str, rules: &[Rule], cwd: &Path) -> Verdict {
+    bot_rules::judge(command, rules, || main_repo_root(cwd).ok())
 }
 
 fn deny_message(command: &str) -> String {
@@ -249,7 +308,9 @@ fn has_only_approvable_input(input: &Value) -> bool {
 struct Protected {
     bots: PathBuf,
     home: Option<PathBuf>,
-    real_paths: Vec<PathBuf>,
+    real_bots: PathBuf,
+    real_files: Vec<PathBuf>,
+    names: Vec<OsString>,
 }
 
 impl Protected {
@@ -268,15 +329,22 @@ impl Protected {
     }
 
     fn new(bots: PathBuf, home: Option<PathBuf>, files: Vec<PathBuf>) -> Self {
-        let real_paths = files
+        let names = files
+            .iter()
+            .chain([&bots])
+            .filter_map(|path| path.file_name())
+            .map(OsString::from)
+            .collect();
+        let real_files = files
             .into_iter()
-            .chain([bots.clone()])
             .map(|path| real_path(&path).unwrap_or(path))
             .collect();
         Self {
+            real_bots: real_path(&bots).unwrap_or_else(|| bots.clone()),
             bots,
             home,
-            real_paths,
+            real_files,
+            names,
         }
     }
 
@@ -294,17 +362,113 @@ impl Protected {
             })
     }
 
+    /// A command that reaches a protected file by a path that isn't written out in full.
+    fn is_reached_by(&self, command: &str, cwd: &Path) -> bool {
+        let is_edge = |ch: char| ch.is_whitespace() || "'\"`;|&()<>=,".contains(ch);
+        let names_bots = command
+            .split(is_edge)
+            .filter(|text| text.contains('/'))
+            .any(|text| self.is_in_bots(&self.shell_path(cwd, text)));
+        names_bots
+            || shell_text::parts(command).is_some_and(|parts| self.is_changed_by(&parts, cwd))
+    }
+
+    fn is_changed_by(&self, parts: &[Part], cwd: &Path) -> bool {
+        let start = (cwd.to_path_buf(), false);
+        let (_, found) = parts.iter().fold(start, |(folder, found), part| {
+            let found =
+                found || self.changes(part, cwd) || (folder != cwd && self.changes(part, &folder));
+            (self.folder_after(part, folder), found)
+        });
+        found
+    }
+
+    fn folder_after(&self, part: &Part, folder: PathBuf) -> PathBuf {
+        match part.words.as_slice() {
+            [cd, to, ..] if matches!(cd.as_str(), "cd" | "pushd") => self.shell_path(&folder, to),
+            [cd] if cd == "cd" => self.home.clone().unwrap_or(folder),
+            _ => folder,
+        }
+    }
+
+    fn changes(&self, part: &Part, folder: &Path) -> bool {
+        let only_reads = part.words.first().is_some_and(|program| {
+            Path::new(program)
+                .file_name()
+                .is_some_and(|name| READERS.iter().any(|reader| name == *reader))
+        });
+        let named: Vec<PathBuf> = part
+            .words
+            .iter()
+            .flat_map(|word| [Some(word.as_str()), word.split_once('=').map(|(_, to)| to)])
+            .flatten()
+            .map(|text| self.shell_path(folder, text))
+            .collect();
+        let real: Vec<PathBuf> = named.iter().filter_map(|path| real_path(path)).collect();
+        let written = part
+            .writes
+            .iter()
+            .map(|text| self.shell_path(folder, text))
+            .any(|path| self.is_in_bots(&path) || self.is_setting(&path));
+        written
+            || real.iter().any(|path| path.starts_with(&self.real_bots))
+            || (!only_reads
+                && (real.iter().any(|path| self.is_real_setting(path))
+                    || self.is_copied_over(&named)))
+    }
+
+    /// `cp other/settings.json ~/.claude` names the folder, not the file it replaces.
+    fn is_copied_over(&self, named: &[PathBuf]) -> bool {
+        let names: Vec<&OsString> = self
+            .names
+            .iter()
+            .filter(|name| {
+                named
+                    .iter()
+                    .any(|path| path.file_name() == Some(name.as_os_str()))
+            })
+            .collect();
+        !names.is_empty()
+            && named.iter().filter(|path| path.is_dir()).any(|folder| {
+                names.iter().any(|name| {
+                    let target = folder.join(name);
+                    self.is_in_bots(&target) || self.is_setting(&target)
+                })
+            })
+    }
+
+    fn shell_path(&self, folder: &Path, text: &str) -> PathBuf {
+        let in_home = ["~", "$HOME", "${HOME}"]
+            .iter()
+            .filter_map(|home| text.strip_prefix(home))
+            .find(|rest| rest.is_empty() || rest.starts_with('/'));
+        let path = match (in_home, &self.home) {
+            (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')),
+            _ => folder.join(text),
+        };
+        normalize_path(&path)
+    }
+
+    fn is_in_bots(&self, path: &Path) -> bool {
+        real_path(path).is_some_and(|real| real.starts_with(&self.real_bots))
+    }
+
+    fn is_setting(&self, path: &Path) -> bool {
+        real_path(path).is_some_and(|real| self.is_real_setting(&real))
+    }
+
+    fn is_real_setting(&self, real: &Path) -> bool {
+        self.real_files.iter().any(|file| real.starts_with(file))
+    }
+
     fn covers(&self, cwd: &Path, file: &str) -> bool {
         let target = cwd.join(expand_tilde(file));
         self.covers_real(&normalize_path(&target)) || self.covers_real(&target)
     }
 
     fn covers_real(&self, target: &Path) -> bool {
-        real_path(target).is_none_or(|real| {
-            self.real_paths
-                .iter()
-                .any(|protected| real.starts_with(protected))
-        })
+        real_path(target)
+            .is_none_or(|real| real.starts_with(&self.real_bots) || self.is_real_setting(&real))
     }
 }
 
