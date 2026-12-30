@@ -19,12 +19,44 @@ const FACTS_FILE: &str = "github-events.json";
 #[serde(rename_all = "kebab-case")]
 pub enum FactKind {
     CiFailed,
+    PrOpened,
+    PrReviewed,
+    IssueAssigned,
 }
 
 impl FactKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::CiFailed => "ci-failed",
+            Self::PrOpened => "pr-opened",
+            Self::PrReviewed => "pr-reviewed",
+            Self::IssueAssigned => "issue-assigned",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewResult {
+    Approved,
+    ChangesRequested,
+    Commented,
+}
+
+impl ReviewResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approved => "approved",
+            Self::ChangesRequested => "changes-requested",
+            Self::Commented => "commented",
+        }
+    }
+
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Approved => "approved",
+            Self::ChangesRequested => "changes requested",
+            Self::Commented => "commented",
         }
     }
 }
@@ -47,6 +79,8 @@ pub struct GithubFact {
     pub at: u64,
     pub seen_at: u64,
     pub mark: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ReviewResult>,
 }
 
 impl GithubFact {
@@ -81,6 +115,7 @@ pub struct FoundFact {
     pub url: String,
     pub at: u64,
     pub mark: String,
+    pub result: Option<ReviewResult>,
 }
 
 pub struct FactStore {
@@ -96,6 +131,15 @@ impl FactStore {
 
     pub fn load(&self) -> Result<Vec<GithubFact>> {
         self.store.load()
+    }
+
+    pub fn known_review_marks(&self) -> Result<BTreeSet<String>> {
+        Ok(self
+            .load()?
+            .into_iter()
+            .filter(|fact| fact.kind == FactKind::PrReviewed)
+            .map(|fact| fact.mark)
+            .collect())
     }
 
     pub fn record(&self, found: Vec<GithubFact>, now: u64) -> Result<Vec<GithubFact>> {
@@ -191,6 +235,10 @@ impl GithubWatch {
         self.merges.record(found, now)
     }
 
+    pub fn known_review_marks(&self) -> Result<BTreeSet<String>> {
+        self.facts.known_review_marks()
+    }
+
     pub fn note_facts(
         &self,
         project: &WatchedProject,
@@ -215,6 +263,7 @@ impl GithubWatch {
                 at: fact.at,
                 seen_at: now.max(fact.at),
                 mark: fact.mark,
+                result: fact.result,
             })
             .collect();
         self.facts.record(found, now)

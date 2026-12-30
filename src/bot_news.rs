@@ -340,6 +340,12 @@ fn happened_words(first: Option<&TriggerEvent>, one: bool) -> &'static str {
         return match (news.kind, one) {
             (FactKind::CiFailed, true) => "CI check failed",
             (FactKind::CiFailed, false) => "CI checks failed",
+            (FactKind::PrOpened, true) => "pull request opened",
+            (FactKind::PrOpened, false) => "pull requests opened",
+            (FactKind::PrReviewed, true) => "pull request reviewed",
+            (FactKind::PrReviewed, false) => "pull requests reviewed",
+            (FactKind::IssueAssigned, true) => "issue assigned",
+            (FactKind::IssueAssigned, false) => "issues assigned",
         };
     }
     let stopped = first.is_some_and(|event| event.stopped.is_some());
@@ -362,12 +368,24 @@ fn run_line(run: &TriggerEvent) -> String {
         .map(|name| format!("{}: ", clean_name(&name.to_string_lossy())))
         .unwrap_or_default();
     if let Some(link) = &run.link {
-        let target = if run.id.is_empty() {
+        let is_issue = run
+            .news
+            .as_ref()
+            .is_some_and(|news| news.kind == FactKind::IssueAssigned);
+        let target = if is_issue {
+            format!("issue #{}", clean_name(&run.id))
+        } else if run.id.is_empty() {
             format!("branch {}", clean_name(&run.name))
         } else {
             format!("pull request #{}", clean_name(&run.id))
         };
-        return format!("  - {project}{target} {}\n", clean_link(link));
+        let result = run
+            .news
+            .as_ref()
+            .and_then(|news| news.result)
+            .map(|result| format!(" ({})", result.words()))
+            .unwrap_or_default();
+        return format!("  - {project}{target}{result} {}\n", clean_link(link));
     }
     let name = clean_name(&run.name);
     let Some(stopped) = &run.stopped else {

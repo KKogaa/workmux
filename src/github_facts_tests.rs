@@ -63,6 +63,7 @@ fn ci_fact(number: Option<u64>, branch: &str, oid: &str, at: u64) -> FoundFact {
         url,
         at,
         mark: oid.to_string(),
+        result: None,
     }
 }
 
@@ -290,4 +291,101 @@ fn a_bot_without_a_github_trigger_asks_for_nothing() {
         since: BTreeMap::from([(Wanted::Fact(FactKind::CiFailed), SINCE)]),
     };
     assert_eq!(watched, [expected]);
+}
+
+#[test]
+fn pr_opened_is_noted_once_even_if_reopened_or_after_restart() {
+    let state = tempfile::tempdir().unwrap();
+    let project = WatchedProject {
+        root: PathBuf::from(OWN_REPO),
+        since: BTreeMap::from([(Wanted::Fact(FactKind::PrOpened), SINCE)]),
+    };
+    let fact = |at: u64| FoundFact {
+        kind: FactKind::PrOpened,
+        number: Some(12),
+        branch: Some("feat/new".to_string()),
+        url: "https://github.com/me/app/pull/12".to_string(),
+        at,
+        mark: String::new(),
+        result: None,
+    };
+
+    let first = watch(state.path())
+        .note_facts(&project, vec![fact(SINCE + 10)], NOW)
+        .unwrap();
+    let reopened = watch(state.path())
+        .note_facts(&project, vec![fact(SINCE + 50)], NOW + 60)
+        .unwrap();
+
+    assert_eq!(first.len(), 1);
+    assert!(reopened.is_empty());
+}
+
+#[test]
+fn pr_reviewed_keeps_multiple_reviews_and_tracks_known_marks() {
+    let state = tempfile::tempdir().unwrap();
+    let project = WatchedProject {
+        root: PathBuf::from(OWN_REPO),
+        since: BTreeMap::from([(Wanted::Fact(FactKind::PrReviewed), SINCE)]),
+    };
+    let review = |mark: &str, result: ReviewResult, at: u64| FoundFact {
+        kind: FactKind::PrReviewed,
+        number: Some(12),
+        branch: Some("feat/new".to_string()),
+        url: "https://github.com/me/app/pull/12".to_string(),
+        at,
+        mark: mark.to_string(),
+        result: Some(result),
+    };
+
+    let saved = watch(state.path())
+        .note_facts(
+            &project,
+            vec![
+                review("101", ReviewResult::Approved, SINCE + 10),
+                review("102", ReviewResult::ChangesRequested, SINCE + 20),
+            ],
+            NOW,
+        )
+        .unwrap();
+
+    assert_eq!(saved.len(), 2);
+    let marks = watch(state.path()).known_review_marks().unwrap();
+    assert_eq!(
+        marks,
+        BTreeSet::from(["101".to_string(), "102".to_string()])
+    );
+}
+
+#[test]
+fn issue_assigned_is_reported_again_on_new_event_id() {
+    let state = tempfile::tempdir().unwrap();
+    let project = WatchedProject {
+        root: PathBuf::from(OWN_REPO),
+        since: BTreeMap::from([(Wanted::Fact(FactKind::IssueAssigned), SINCE)]),
+    };
+    let assigned = |event_id: &str, at: u64| FoundFact {
+        kind: FactKind::IssueAssigned,
+        number: Some(55),
+        branch: None,
+        url: "https://github.com/me/app/issues/55".to_string(),
+        at,
+        mark: event_id.to_string(),
+        result: None,
+    };
+
+    let first = watch(state.path())
+        .note_facts(&project, vec![assigned("AE_1", SINCE + 10)], NOW)
+        .unwrap();
+    let same = watch(state.path())
+        .note_facts(&project, vec![assigned("AE_1", SINCE + 10)], NOW + 30)
+        .unwrap();
+    let reassigned = watch(state.path())
+        .note_facts(&project, vec![assigned("AE_2", SINCE + 40)], NOW + 60)
+        .unwrap();
+
+    assert_eq!(first.len(), 1);
+    assert!(same.is_empty());
+    assert_eq!(reassigned.len(), 1);
+    assert_eq!(reassigned[0].mark, "AE_2");
 }

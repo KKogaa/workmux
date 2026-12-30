@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
-use crate::github_facts::{FactKind, FoundFact, Wanted};
+use crate::github_facts::{FactKind, FoundFact, ReviewResult, Wanted};
 use crate::util::write_atomic;
 
 #[derive(Debug, Deserialize)]
@@ -894,10 +894,25 @@ const MAX_BATCH_BRANCHES: usize = 32;
 const MAX_BATCH_BODY_BYTES: usize = 64 * 1024;
 // lint-allow(hardcoded-limit): enough for the merges of a long outage without a second page
 const MERGED_PAGE: usize = 50;
-// lint-allow(hardcoded-limit): matches MERGED_PAGE for open pull requests queried for CI failures
+// lint-allow(hardcoded-limit): matches MERGED_PAGE for pull requests queried for bot events
 const FACTS_PR_PAGE: usize = 50;
+// lint-allow(hardcoded-limit): matches MERGED_PAGE for open issues assigned to the viewer
+const FACTS_ISSUE_PAGE: usize = 50;
+// lint-allow(hardcoded-limit): enough PR review events to cover a burst between polls
+const FACTS_REVIEWS_PAGE: usize = 20;
+// lint-allow(hardcoded-limit): enough issue assignment events to cover a burst between polls
+const FACTS_ASSIGNED_PAGE: usize = 20;
 // lint-allow(hardcoded-limit): GitHub's GraphQL maximum page size for status check rollup contexts
 const CHECK_CONTEXTS_PAGE: usize = 100;
+// lint-allow(hardcoded-limit): GitHub's GraphQL maximum node count per nodes(ids:) lookup
+const REPLY_CHECK_CHUNK: usize = 100;
+
+#[derive(Default)]
+pub struct FactQueryContext {
+    pub viewer_logins: HashMap<String, String>,
+    pub known_review_marks: BTreeSet<String>,
+    pub pr_reviewed_since: Option<u64>,
+}
 
 struct LocalQuery {
     repo_key: PathBuf,
@@ -924,15 +939,31 @@ impl RemoteQuery {
         !self.branches.is_empty() || self.wants(Wanted::Merged)
     }
 
-    fn wants_facts(&self) -> bool {
+    fn wants_ci(&self) -> bool {
         self.wants(Wanted::Fact(FactKind::CiFailed))
     }
+
+    fn wants_prs(&self) -> bool {
+        self.wants(Wanted::Fact(FactKind::PrOpened))
+            || self.wants(Wanted::Fact(FactKind::PrReviewed))
+    }
+
+    fn wants_issues(&self) -> bool {
+        self.wants(Wanted::Fact(FactKind::IssueAssigned))
+    }
+}
+
+struct ParsedFact {
+    fact: FoundFact,
+    review_node_id: Option<String>,
 }
 
 struct RemoteQueryOutcome {
     branches: HashMap<String, BranchSummary>,
     merged: Option<Vec<MergedPr>>,
-    facts: Option<Vec<FoundFact>>,
+    facts: Option<Vec<ParsedFact>>,
+    viewer_login: Option<String>,
+    queried_login: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -950,10 +981,18 @@ struct BatchFetch {
 pub fn list_branch_summaries_batch(
     requests: Vec<BranchQueryRequest>,
 ) -> HashMap<PathBuf, BranchQueryOutcome> {
+    list_branch_summaries_with_facts(requests, &mut FactQueryContext::default())
+}
+
+pub fn list_branch_summaries_with_facts(
+    requests: Vec<BranchQueryRequest>,
+    context: &mut FactQueryContext,
+) -> HashMap<PathBuf, BranchQueryOutcome> {
     fetch_unless_backing_off(
         &RATE_LIMIT_BACKOFF,
         Instant::now(),
         requests,
+        context,
         &mut get_repo_context,
         &mut run_graphql,
     )
@@ -963,13 +1002,14 @@ fn fetch_unless_backing_off(
     backoff: &Mutex<RateLimitBackoff>,
     now: Instant,
     requests: Vec<BranchQueryRequest>,
+    context: &mut FactQueryContext,
     resolve: &mut impl FnMut(&Path) -> Result<ResolvedRepoContext>,
     run: &mut impl FnMut(&str, &[u8]) -> Result<BatchGraphqlResponse>,
 ) -> HashMap<PathBuf, BranchQueryOutcome> {
     if lock_ignoring_poison(backoff).is_waiting(now) {
         return HashMap::new();
     }
-    let fetch = fetch_branch_summaries(requests, resolve, run);
+    let fetch = fetch_branch_summaries(requests, context, resolve, run);
     if fetch.rate_limited {
         lock_ignoring_poison(backoff).record_rate_limit(now);
     } else if !fetch.outcomes.is_empty() {
@@ -984,6 +1024,7 @@ fn lock_ignoring_poison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn fetch_branch_summaries(
     requests: Vec<BranchQueryRequest>,
+    context: &mut FactQueryContext,
     resolve: &mut impl FnMut(&Path) -> Result<ResolvedRepoContext>,
     run: &mut impl FnMut(&str, &[u8]) -> Result<BatchGraphqlResponse>,
 ) -> BatchFetch {
@@ -1035,46 +1076,12 @@ fn fetch_branch_summaries(
     }
 
     let mut outcomes = HashMap::new();
-    for remotes in by_host.into_values() {
-        for chunk in pack_remote_queries(remotes) {
-            let Ok(remote_outcomes) = execute_remote_chunk(&chunk, run) else {
-                return BatchFetch {
-                    outcomes,
-                    rate_limited: true,
-                };
+    for (host_key, remotes) in by_host {
+        if fetch_host_remotes(&host_key, remotes, context, run, &mut outcomes).is_err() {
+            return BatchFetch {
+                outcomes,
+                rate_limited: true,
             };
-            for (remote, remote_outcome) in chunk.into_iter().zip(remote_outcomes) {
-                let Some(remote_outcome) = remote_outcome else {
-                    continue;
-                };
-                for local in remote.locals {
-                    let answered: HashMap<String, BranchSummary> = remote_outcome
-                        .branches
-                        .iter()
-                        .filter(|(branch, _)| local.branches.contains(*branch))
-                        .map(|(branch, summary)| (branch.clone(), summary.clone()))
-                        .collect();
-                    let merged = remote_outcome
-                        .merged
-                        .clone()
-                        .filter(|_| local.wanted.contains(&Wanted::Merged));
-                    let facts = remote_outcome
-                        .facts
-                        .clone()
-                        .filter(|_| local.wanted.contains(&Wanted::Fact(FactKind::CiFailed)));
-                    if !answered.is_empty() || merged.is_some() || facts.is_some() {
-                        outcomes.insert(
-                            local.repo_key,
-                            BranchQueryOutcome {
-                                requested: local.branches.into_iter().collect(),
-                                answered,
-                                merged,
-                                facts,
-                            },
-                        );
-                    }
-                }
-            }
         }
     }
     BatchFetch {
@@ -1083,7 +1090,223 @@ fn fetch_branch_summaries(
     }
 }
 
-fn pack_remote_queries(remotes: Vec<RemoteQuery>) -> Vec<Vec<RemoteQuery>> {
+fn fetch_host_remotes(
+    host_key: &str,
+    remotes: Vec<RemoteQuery>,
+    context: &mut FactQueryContext,
+    run: &mut impl FnMut(&str, &[u8]) -> Result<BatchGraphqlResponse>,
+    outcomes: &mut HashMap<PathBuf, BranchQueryOutcome>,
+) -> std::result::Result<(), RateLimited> {
+    let mut queried_login = context.viewer_logins.get(host_key).cloned();
+    for chunk in pack_remote_queries(remotes, queried_login.as_deref()) {
+        let remote_outcomes = execute_remote_chunk(&chunk, queried_login.as_deref(), run)?;
+        let learned_login = remote_outcomes
+            .iter()
+            .flatten()
+            .find_map(|outcome| outcome.viewer_login.clone());
+        if let Some(login) = learned_login.as_deref()
+            && queried_login.as_deref() != Some(login)
+        {
+            context
+                .viewer_logins
+                .insert(host_key.to_string(), login.to_string());
+            queried_login = Some(login.to_string());
+        }
+        record_chunk_outcomes(chunk, remote_outcomes, context, run, outcomes)?;
+    }
+    Ok(())
+}
+
+fn record_chunk_outcomes(
+    chunk: Vec<RemoteQuery>,
+    remote_outcomes: Vec<Option<RemoteQueryOutcome>>,
+    context: &FactQueryContext,
+    run: &mut impl FnMut(&str, &[u8]) -> Result<BatchGraphqlResponse>,
+    outcomes: &mut HashMap<PathBuf, BranchQueryOutcome>,
+) -> std::result::Result<(), RateLimited> {
+    for (remote, remote_outcome) in chunk.into_iter().zip(remote_outcomes) {
+        let Some(remote_outcome) = remote_outcome else {
+            continue;
+        };
+        record_remote_outcomes(remote, remote_outcome, context, run, outcomes)?;
+    }
+    Ok(())
+}
+
+fn record_remote_outcomes(
+    remote: RemoteQuery,
+    remote_outcome: RemoteQueryOutcome,
+    context: &FactQueryContext,
+    run: &mut impl FnMut(&str, &[u8]) -> Result<BatchGraphqlResponse>,
+    outcomes: &mut HashMap<PathBuf, BranchQueryOutcome>,
+) -> std::result::Result<(), RateLimited> {
+    let resolved_facts = remote_outcome
+        .facts
+        .map(|facts| {
+            resolve_remote_facts(
+                &remote,
+                facts,
+                remote_outcome.queried_login.as_deref(),
+                remote_outcome.viewer_login.as_deref(),
+                context,
+                run,
+            )
+        })
+        .transpose()?;
+    for local in remote.locals {
+        let answered: HashMap<String, BranchSummary> = remote_outcome
+            .branches
+            .iter()
+            .filter(|(branch, _)| local.branches.contains(*branch))
+            .map(|(branch, summary)| (branch.clone(), summary.clone()))
+            .collect();
+        let merged = remote_outcome
+            .merged
+            .clone()
+            .filter(|_| local.wanted.contains(&Wanted::Merged));
+        let facts = resolved_facts.as_ref().map(|all| {
+            all.iter()
+                .filter(|fact| local.wanted.contains(&Wanted::Fact(fact.kind)))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        if !answered.is_empty() || merged.is_some() || facts.is_some() {
+            outcomes.insert(
+                local.repo_key,
+                BranchQueryOutcome {
+                    requested: local.branches.into_iter().collect(),
+                    answered,
+                    merged,
+                    facts,
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+fn resolve_remote_facts(
+    remote: &RemoteQuery,
+    facts: Vec<ParsedFact>,
+    queried_login: Option<&str>,
+    viewer_login: Option<&str>,
+    context: &FactQueryContext,
+    run: &mut impl FnMut(&str, &[u8]) -> Result<BatchGraphqlResponse>,
+) -> std::result::Result<Vec<FoundFact>, RateLimited> {
+    let login_matches = queried_login.is_some()
+        && viewer_login.is_some_and(|actual| {
+            queried_login.is_some_and(|queried| actual.eq_ignore_ascii_case(queried))
+        });
+    let mut kept: Vec<ParsedFact> = facts
+        .into_iter()
+        .filter(|parsed| parsed.fact.kind != FactKind::IssueAssigned || login_matches)
+        .collect();
+
+    let min_since = context.pr_reviewed_since.unwrap_or(0);
+    let pending_reply_ids: Vec<String> = kept
+        .iter()
+        .filter(|parsed| {
+            parsed.fact.kind == FactKind::PrReviewed
+                && parsed.fact.result == Some(ReviewResult::Commented)
+                && parsed.fact.at >= min_since
+                && !context.known_review_marks.contains(&parsed.fact.mark)
+        })
+        .filter_map(|parsed| parsed.review_node_id.clone())
+        .collect();
+
+    if !pending_reply_ids.is_empty() {
+        match fetch_reply_only_reviews(&remote.hostname, &pending_reply_ids, run) {
+            Ok(reply_only) => {
+                kept.retain(|parsed| {
+                    parsed
+                        .review_node_id
+                        .as_deref()
+                        .is_none_or(|id| !reply_only.contains(id))
+                });
+            }
+            Err(error) if error.is::<RateLimited>() => return Err(RateLimited),
+            Err(error) => {
+                warn!(%error, "github:graphql review reply check failed; retrying next round");
+                kept.retain(|parsed| parsed.fact.kind != FactKind::PrReviewed);
+            }
+        }
+    }
+
+    Ok(kept.into_iter().map(|parsed| parsed.fact).collect())
+}
+
+fn fetch_reply_only_reviews(
+    hostname: &str,
+    ids: &[String],
+    run: &mut impl FnMut(&str, &[u8]) -> Result<BatchGraphqlResponse>,
+) -> Result<HashSet<String>> {
+    let mut reply_only = HashSet::new();
+    for chunk in ids.chunks(REPLY_CHECK_CHUNK) {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "query": "query($ids: [ID!]!) { nodes(ids: $ids) { ... on PullRequestReview { id comments(first: 100) { totalCount nodes { replyTo { id } } } } } }",
+            "variables": { "ids": chunk },
+        }))
+        .context("JSON serialize")?;
+        let response = run(hostname, &body)?;
+        if let Some(error) = response.errors.first() {
+            return Err(anyhow!("GraphQL reply check failed: {}", error.message));
+        }
+        let nodes = response
+            .data
+            .as_ref()
+            .and_then(|data| data.get("nodes"))
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| anyhow!("No nodes in GraphQL reply check response"))?;
+        collect_reply_only_ids(nodes, &mut reply_only);
+    }
+    Ok(reply_only)
+}
+
+#[derive(Deserialize)]
+struct GraphqlReviewReplyNode {
+    id: Option<String>,
+    comments: Option<GraphqlReviewComments>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphqlReviewComments {
+    total_count: usize,
+    #[serde(default)]
+    nodes: Vec<Option<GraphqlReviewCommentNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphqlReviewCommentNode {
+    reply_to: Option<serde_json::Value>,
+}
+
+fn collect_reply_only_ids(nodes: &[serde_json::Value], out: &mut HashSet<String>) {
+    for value in nodes {
+        let Ok(node) = GraphqlReviewReplyNode::deserialize(value) else {
+            continue;
+        };
+        let (Some(id), Some(comments)) = (node.id, node.comments) else {
+            continue;
+        };
+        if comments.total_count > 0
+            && comments.nodes.len() == comments.total_count
+            && comments
+                .nodes
+                .iter()
+                .flatten()
+                .all(|comment| comment.reply_to.is_some())
+        {
+            out.insert(id);
+        }
+    }
+}
+
+fn pack_remote_queries(
+    remotes: Vec<RemoteQuery>,
+    viewer_login: Option<&str>,
+) -> Vec<Vec<RemoteQuery>> {
     let mut chunks = Vec::new();
     let mut chunk = Vec::new();
     let mut branch_count = 0usize;
@@ -1091,9 +1314,11 @@ fn pack_remote_queries(remotes: Vec<RemoteQuery>) -> Vec<Vec<RemoteQuery>> {
     for remote in remotes {
         let remote_branches = remote.branches.len()
             + usize::from(remote.wants(Wanted::Merged))
-            + usize::from(remote.wants_facts());
+            + usize::from(remote.wants_ci())
+            + usize::from(remote.wants_prs())
+            + usize::from(remote.wants_issues());
         chunk.push(remote);
-        let candidate_bytes = build_batch_body(&chunk)
+        let candidate_bytes = build_batch_body(&chunk, viewer_login)
             .map(|body| body.len())
             .unwrap_or(usize::MAX);
         if chunk.len() > 1
@@ -1113,18 +1338,29 @@ fn pack_remote_queries(remotes: Vec<RemoteQuery>) -> Vec<Vec<RemoteQuery>> {
     chunks
 }
 
-fn build_batch_body(remotes: &[RemoteQuery]) -> Result<Vec<u8>> {
+fn build_batch_body(remotes: &[RemoteQuery], viewer_login: Option<&str>) -> Result<Vec<u8>> {
     let mut declarations = Vec::new();
     let mut repositories = Vec::new();
     let mut variables = serde_json::Map::new();
+    let any_wants_issues = remotes.iter().any(RemoteQuery::wants_issues);
+
+    if any_wants_issues {
+        repositories.push("  viewer { login }".to_string());
+    }
 
     for (repo_index, remote) in remotes.iter().enumerate() {
         let owner_var = format!("owner_{repo_index}");
         let name_var = format!("name_{repo_index}");
-        declarations.push(format!("${owner_var}: String!"));
-        declarations.push(format!("${name_var}: String!"));
-        variables.insert(owner_var.clone(), remote.owner.clone().into());
-        variables.insert(name_var.clone(), remote.name.clone().into());
+        let need_repo_vars = remote.wants_repo()
+            || remote.wants_ci()
+            || remote.wants_prs()
+            || (remote.wants_issues() && viewer_login.is_some());
+        if need_repo_vars {
+            declarations.push(format!("${owner_var}: String!"));
+            declarations.push(format!("${name_var}: String!"));
+            variables.insert(owner_var.clone(), remote.owner.clone().into());
+            variables.insert(name_var.clone(), remote.name.clone().into());
+        }
 
         let mut branches = Vec::new();
         for (branch_index, branch) in remote.branches.iter().enumerate() {
@@ -1162,18 +1398,36 @@ fn build_batch_body(remotes: &[RemoteQuery]) -> Result<Vec<u8>> {
                 branches.join("\n")
             ));
         }
-        if remote.wants_facts() {
-            repositories.push(facts_repository_selection(
-                repo_index, &owner_var, &name_var,
-            ));
+        let assignee_var = if remote.wants_issues() {
+            viewer_login.map(|login| {
+                let var = format!("assignee_{repo_index}");
+                declarations.push(format!("${var}: String!"));
+                variables.insert(var.clone(), login.to_string().into());
+                var
+            })
+        } else {
+            None
+        };
+        if let Some(selection) = facts_repository_selection(
+            repo_index,
+            &owner_var,
+            &name_var,
+            remote,
+            assignee_var.as_deref(),
+        ) {
+            repositories.push(selection);
         }
     }
 
-    let query = format!(
-        "query({}) {{\n{}\n}}",
-        declarations.join(", "),
-        repositories.join("\n")
-    );
+    let query = if declarations.is_empty() {
+        format!("query {{\n{}\n}}", repositories.join("\n"))
+    } else {
+        format!(
+            "query({}) {{\n{}\n}}",
+            declarations.join(", "),
+            repositories.join("\n")
+        )
+    };
     serde_json::to_vec(&serde_json::json!({
         "query": query,
         "variables": variables,
@@ -1215,9 +1469,10 @@ fn run_graphql(hostname: &str, body: &[u8]) -> Result<BatchGraphqlResponse> {
 
 fn execute_remote_chunk(
     chunk: &[RemoteQuery],
+    viewer_login: Option<&str>,
     run: &mut impl FnMut(&str, &[u8]) -> Result<BatchGraphqlResponse>,
 ) -> std::result::Result<Vec<Option<RemoteQueryOutcome>>, RateLimited> {
-    let error = match execute_remote_chunk_once(chunk, run) {
+    let error = match execute_remote_chunk_once(chunk, viewer_login, run) {
         Ok(outcomes) => return Ok(outcomes),
         Err(error) => error.downcast::<RateLimited>(),
     };
@@ -1228,7 +1483,7 @@ fn execute_remote_chunk(
             chunk
                 .iter()
                 .map(|remote| {
-                    execute_remote_chunk(std::slice::from_ref(remote), run)
+                    execute_remote_chunk(std::slice::from_ref(remote), viewer_login, run)
                         .map(|mut outcomes| outcomes.pop().flatten())
                 })
                 .collect()
@@ -1242,13 +1497,15 @@ fn execute_remote_chunk(
 
 fn execute_remote_chunk_once(
     chunk: &[RemoteQuery],
+    viewer_login: Option<&str>,
     run: &mut impl FnMut(&str, &[u8]) -> Result<BatchGraphqlResponse>,
 ) -> Result<Vec<Option<RemoteQueryOutcome>>> {
-    let body = build_batch_body(chunk)?;
+    let body = build_batch_body(chunk, viewer_login)?;
     let response = run(&chunk[0].hostname, &body)?;
-    let aliases: HashSet<String> = (0..chunk.len())
+    let mut aliases: HashSet<String> = (0..chunk.len())
         .flat_map(|index| [format!("repo_{index}"), format!("facts_{index}")])
         .collect();
+    aliases.insert("viewer".to_string());
     if let Some(error) = response.errors.iter().find(|error| {
         !is_closing_issues_error(error)
             && error
@@ -1265,27 +1522,63 @@ fn execute_remote_chunk_once(
     let data = response
         .data
         .ok_or_else(|| anyhow!("No data in GraphQL response"))?;
+    let actual_login = data
+        .get("viewer")
+        .and_then(|viewer| viewer.get("login"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
     Ok(chunk
         .iter()
         .enumerate()
-        .map(|(repo_index, remote)| parse_remote_query(&data, &response.errors, repo_index, remote))
+        .map(|(repo_index, remote)| {
+            parse_remote_query(
+                &data,
+                &response.errors,
+                repo_index,
+                remote,
+                viewer_login,
+                actual_login.as_deref(),
+            )
+        })
         .collect())
 }
 
-fn facts_repository_selection(repo_index: usize, owner_var: &str, name_var: &str) -> String {
-    let rollup = format!(
-        "statusCheckRollup {{ contexts(first: {CHECK_CONTEXTS_PAGE}) {{ checkRunCountsByState {{ state count }} statusContextCountsByState {{ state count }} nodes {{ __typename ... on CheckRun {{ completedAt }} ... on StatusContext {{ createdAt }} }} }} }}"
-    );
-    format!(
-        r#"  facts_{repo_index}: repository(owner: ${owner_var}, name: ${name_var}) {{
-    ci_prs_r{repo_index}: pullRequests(first: {FACTS_PR_PAGE}, states: [OPEN], orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
-      nodes {{ number url headRefName headRefOid commits(last: 1) {{ nodes {{ commit {{ {rollup} }} }} }} }}
-    }}
-    ci_default_r{repo_index}: defaultBranchRef {{
-      name target {{ oid ... on Commit {{ url {rollup} }} }}
-    }}
-  }}"#
-    )
+fn facts_repository_selection(
+    repo_index: usize,
+    owner_var: &str,
+    name_var: &str,
+    remote: &RemoteQuery,
+    assignee_var: Option<&str>,
+) -> Option<String> {
+    let mut fields = Vec::new();
+    if remote.wants_ci() {
+        let rollup = format!(
+            "statusCheckRollup {{ contexts(first: {CHECK_CONTEXTS_PAGE}) {{ checkRunCountsByState {{ state count }} statusContextCountsByState {{ state count }} nodes {{ __typename ... on CheckRun {{ completedAt }} ... on StatusContext {{ createdAt }} }} }} }}"
+        );
+        fields.push(format!(
+            "    ci_prs_r{repo_index}: pullRequests(first: {FACTS_PR_PAGE}, states: [OPEN], orderBy: {{field: UPDATED_AT, direction: DESC}}) {{\n      nodes {{ number url headRefName headRefOid commits(last: 1) {{ nodes {{ commit {{ {rollup} }} }} }} }}\n    }}"
+        ));
+        fields.push(format!(
+            "    ci_default_r{repo_index}: defaultBranchRef {{\n      name target {{ oid ... on Commit {{ url {rollup} }} }}\n    }}"
+        ));
+    }
+    if remote.wants_prs() {
+        fields.push(format!(
+            "    prs_r{repo_index}: pullRequests(first: {FACTS_PR_PAGE}, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{\n      nodes {{\n        number url headRefName isDraft createdAt closedAt\n        timelineItems(first: 1, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) {{\n          nodes {{ __typename ... on ReadyForReviewEvent {{ createdAt }} ... on ConvertToDraftEvent {{ createdAt }} }}\n        }}\n        reviews(last: {FACTS_REVIEWS_PAGE}) {{\n          nodes {{ id fullDatabaseId state submittedAt }}\n        }}\n      }}\n    }}"
+        ));
+    }
+    if let Some(assignee_var) = assignee_var {
+        fields.push(format!(
+            "    issues_r{repo_index}: issues(first: {FACTS_ISSUE_PAGE}, states: [OPEN], filterBy: {{ assignee: ${assignee_var} }}, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{\n      nodes {{\n        number url\n        timelineItems(last: {FACTS_ASSIGNED_PAGE}, itemTypes: [ASSIGNED_EVENT]) {{\n          nodes {{ __typename ... on AssignedEvent {{ id createdAt assignee {{ ... on User {{ login }} }} }} }}\n        }}\n      }}\n    }}"
+        ));
+    }
+    if fields.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "  facts_{repo_index}: repository(owner: ${owner_var}, name: ${name_var}) {{\n{}\n  }}",
+        fields.join("\n")
+    ))
 }
 
 fn has_root_error(errors: &[GraphqlError], alias: &str) -> bool {
@@ -1300,10 +1593,12 @@ fn parse_remote_query(
     errors: &[GraphqlError],
     repo_index: usize,
     remote: &RemoteQuery,
+    queried_login: Option<&str>,
+    actual_login: Option<&str>,
 ) -> Option<RemoteQueryOutcome> {
     let repo_outcome = parse_repo_alias(data, errors, repo_index, remote);
-    let facts = parse_facts_alias(data, errors, repo_index);
-    if repo_outcome.is_none() && facts.is_none() {
+    let facts = parse_facts_alias(data, errors, repo_index, remote, actual_login);
+    if repo_outcome.is_none() && facts.is_none() && actual_login.is_none() {
         return None;
     }
     let (branches, merged) = repo_outcome.unwrap_or_default();
@@ -1311,6 +1606,8 @@ fn parse_remote_query(
         branches,
         merged,
         facts,
+        viewer_login: actual_login.map(str::to_string),
+        queried_login: queried_login.map(str::to_string),
     })
 }
 
@@ -1372,24 +1669,274 @@ fn parse_facts_alias(
     data: &HashMap<String, serde_json::Value>,
     errors: &[GraphqlError],
     repo_index: usize,
-) -> Option<Vec<FoundFact>> {
+    remote: &RemoteQuery,
+    viewer_login: Option<&str>,
+) -> Option<Vec<ParsedFact>> {
     let alias = format!("facts_{repo_index}");
     let repo = data
         .get(&alias)
         .filter(|value| !value.is_null() && !has_root_error(errors, &alias))?
         .as_object()?;
-    let prs_alias = format!("ci_prs_r{repo_index}");
-    let default_alias = format!("ci_default_r{repo_index}");
-    if has_field_error(errors, &alias, &prs_alias)
-        || has_field_error(errors, &alias, &default_alias)
-    {
-        return None;
+    let mut facts = Vec::new();
+    let mut any_answered = false;
+
+    if remote.wants_ci() {
+        let prs_alias = format!("ci_prs_r{repo_index}");
+        let default_alias = format!("ci_default_r{repo_index}");
+        if !has_field_error(errors, &alias, &prs_alias)
+            && !has_field_error(errors, &alias, &default_alias)
+            && let (Some(prs), Some(default_branch)) = (
+                parse_ci_prs(repo.get(&prs_alias)),
+                parse_ci_default(repo.get(&default_alias)),
+            )
+        {
+            any_answered = true;
+            facts.extend(prs.into_iter().map(|fact| ParsedFact {
+                fact,
+                review_node_id: None,
+            }));
+            if let Some(default_branch) = default_branch {
+                facts.push(ParsedFact {
+                    fact: default_branch,
+                    review_node_id: None,
+                });
+            }
+        }
     }
-    let prs = parse_ci_prs(repo.get(&prs_alias))?;
-    let default_branch = parse_ci_default(repo.get(&default_alias))?;
-    let mut facts = prs;
-    facts.extend(default_branch);
+
+    if remote.wants_prs() {
+        let prs_alias = format!("prs_r{repo_index}");
+        if !has_field_error(errors, &alias, &prs_alias)
+            && let Some(parsed) = parse_pr_events(repo.get(&prs_alias), remote)
+        {
+            any_answered = true;
+            facts.extend(parsed);
+        }
+    }
+
+    if remote.wants_issues()
+        && let Some(login) = viewer_login
+    {
+        let issues_alias = format!("issues_r{repo_index}");
+        if !has_field_error(errors, &alias, &issues_alias)
+            && let Some(parsed) = parse_issue_assigned(repo.get(&issues_alias), login)
+        {
+            any_answered = true;
+            facts.extend(parsed.into_iter().map(|fact| ParsedFact {
+                fact,
+                review_node_id: None,
+            }));
+        }
+    }
+
+    any_answered.then_some(facts)
+}
+
+#[derive(Deserialize)]
+struct GraphqlEventPrConnection {
+    nodes: Vec<Option<GraphqlEventPrNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphqlEventPrNode {
+    number: u64,
+    url: String,
+    head_ref_name: String,
+    is_draft: bool,
+    created_at: String,
+    closed_at: Option<String>,
+    timeline_items: Option<GraphqlPrTimelineConnection>,
+    reviews: Option<GraphqlReviewConnection>,
+}
+
+#[derive(Deserialize)]
+struct GraphqlPrTimelineConnection {
+    nodes: Vec<Option<GraphqlPrTimelineNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphqlPrTimelineNode {
+    #[serde(rename = "__typename")]
+    kind: String,
+    created_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GraphqlReviewConnection {
+    nodes: Vec<Option<GraphqlReviewNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphqlReviewNode {
+    id: String,
+    full_database_id: Option<String>,
+    state: String,
+    submitted_at: Option<String>,
+}
+
+fn parse_pr_events(
+    value: Option<&serde_json::Value>,
+    remote: &RemoteQuery,
+) -> Option<Vec<ParsedFact>> {
+    let connection = GraphqlEventPrConnection::deserialize(value?).ok()?;
+    let wants_opened = remote.wants(Wanted::Fact(FactKind::PrOpened));
+    let wants_reviewed = remote.wants(Wanted::Fact(FactKind::PrReviewed));
+    let mut facts = Vec::new();
+    for node in connection.nodes.into_iter().flatten() {
+        if wants_opened && let Some(fact) = parse_pr_opened(&node) {
+            facts.push(ParsedFact {
+                fact,
+                review_node_id: None,
+            });
+        }
+        if wants_reviewed {
+            parse_pr_reviews(&node, &mut facts);
+        }
+    }
     Some(facts)
+}
+
+fn parse_pr_opened(node: &GraphqlEventPrNode) -> Option<FoundFact> {
+    let first_item = node
+        .timeline_items
+        .as_ref()
+        .and_then(|timeline| timeline.nodes.first())
+        .and_then(Option::as_ref);
+    let at = match first_item {
+        Some(item) if item.kind == "ReadyForReviewEvent" => {
+            parse_github_timestamp(item.created_at.as_deref()?)?
+        }
+        None if node.is_draft => return None,
+        _ => parse_github_timestamp(&node.created_at)?,
+    };
+    Some(FoundFact {
+        kind: FactKind::PrOpened,
+        number: Some(node.number),
+        branch: Some(node.head_ref_name.clone()),
+        url: node.url.clone(),
+        at,
+        mark: String::new(),
+        result: None,
+    })
+}
+
+fn parse_pr_reviews(node: &GraphqlEventPrNode, out: &mut Vec<ParsedFact>) {
+    let closed_at = node.closed_at.as_deref().and_then(parse_github_timestamp);
+    let Some(reviews) = node.reviews.as_ref() else {
+        return;
+    };
+    for review in reviews.nodes.iter().flatten() {
+        let result = match review.state.as_str() {
+            "APPROVED" => ReviewResult::Approved,
+            "CHANGES_REQUESTED" => ReviewResult::ChangesRequested,
+            "COMMENTED" => ReviewResult::Commented,
+            _ => continue,
+        };
+        let Some(at) = review
+            .submitted_at
+            .as_deref()
+            .and_then(parse_github_timestamp)
+        else {
+            continue;
+        };
+        if closed_at.is_some_and(|closed| at > closed) {
+            continue;
+        }
+        let mark = review
+            .full_database_id
+            .clone()
+            .unwrap_or_else(|| review.id.clone());
+        let review_node_id = (result == ReviewResult::Commented).then(|| review.id.clone());
+        out.push(ParsedFact {
+            fact: FoundFact {
+                kind: FactKind::PrReviewed,
+                number: Some(node.number),
+                branch: Some(node.head_ref_name.clone()),
+                url: node.url.clone(),
+                at,
+                mark,
+                result: Some(result),
+            },
+            review_node_id,
+        });
+    }
+}
+
+#[derive(Deserialize)]
+struct GraphqlIssueConnection {
+    nodes: Vec<Option<GraphqlIssueNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphqlIssueNode {
+    number: u64,
+    url: String,
+    timeline_items: Option<GraphqlAssignedConnection>,
+}
+
+#[derive(Deserialize)]
+struct GraphqlAssignedConnection {
+    nodes: Vec<Option<GraphqlAssignedNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphqlAssignedNode {
+    id: Option<String>,
+    created_at: Option<String>,
+    assignee: Option<GraphqlAssignee>,
+}
+
+#[derive(Deserialize)]
+struct GraphqlAssignee {
+    login: Option<String>,
+}
+
+fn parse_issue_assigned(
+    value: Option<&serde_json::Value>,
+    viewer_login: &str,
+) -> Option<Vec<FoundFact>> {
+    let connection = GraphqlIssueConnection::deserialize(value?).ok()?;
+    let mut facts = Vec::new();
+    for issue in connection.nodes.into_iter().flatten() {
+        parse_issue_assigned_events(issue, viewer_login, &mut facts);
+    }
+    Some(facts)
+}
+
+fn parse_issue_assigned_events(
+    issue: GraphqlIssueNode,
+    viewer_login: &str,
+    out: &mut Vec<FoundFact>,
+) {
+    let Some(timeline) = issue.timeline_items else {
+        return;
+    };
+    for item in timeline.nodes.into_iter().flatten() {
+        let assignee_login = item.assignee.as_ref().and_then(|a| a.login.as_deref());
+        if !assignee_login.is_some_and(|login| login.eq_ignore_ascii_case(viewer_login)) {
+            continue;
+        }
+        let (Some(id), Some(created_at)) = (item.id, item.created_at) else {
+            continue;
+        };
+        let Some(at) = parse_github_timestamp(&created_at) else {
+            continue;
+        };
+        out.push(FoundFact {
+            kind: FactKind::IssueAssigned,
+            number: Some(issue.number),
+            branch: None,
+            url: issue.url.clone(),
+            at,
+            mark: id,
+            result: None,
+        });
+    }
 }
 
 #[derive(Deserialize)]
@@ -1490,6 +2037,7 @@ fn parse_ci_prs(value: Option<&serde_json::Value>) -> Option<Vec<FoundFact>> {
                 url: node.url,
                 at,
                 mark: node.head_ref_oid,
+                result: None,
             })
         })
         .collect();
@@ -1521,6 +2069,7 @@ fn parse_ci_default(value: Option<&serde_json::Value>) -> Option<Option<FoundFac
         url,
         at,
         mark: target.oid,
+        result: None,
     }))
 }
 
@@ -2091,7 +2640,7 @@ mod tests {
             ],
         }];
 
-        let outcome = parse_remote_query(&data, &errors, 0, &remote).unwrap();
+        let outcome = parse_remote_query(&data, &errors, 0, &remote, None, None).unwrap();
         assert_eq!(outcome.branches["feature"].pr.as_ref().unwrap().number, 42);
         assert!(
             outcome.branches["feature"]
@@ -2226,7 +2775,7 @@ mod tests {
     #[test]
     fn batch_query_uses_variables_for_repository_and_branch_values() {
         let branch = "feat/quote-\"-line\n-unicode-雪".to_string();
-        let body = build_batch_body(&[remote_query("repo", vec![branch.clone()])]).unwrap();
+        let body = build_batch_body(&[remote_query("repo", vec![branch.clone()])], None).unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let query = body["query"].as_str().unwrap();
 
@@ -2244,7 +2793,7 @@ mod tests {
         let remotes = (0..33)
             .map(|index| remote_query(&format!("repo-{index}"), vec!["main".to_string()]))
             .collect();
-        let chunks = pack_remote_queries(remotes);
+        let chunks = pack_remote_queries(remotes, None);
 
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks[0].len(), 32);
@@ -2256,10 +2805,13 @@ mod tests {
         let branches = (0..(MAX_BATCH_BRANCHES + 8))
             .map(|index| format!("branch-{index}"))
             .collect();
-        let chunks = pack_remote_queries(vec![
-            remote_query("large", branches),
-            remote_query("next", vec!["main".to_string()]),
-        ]);
+        let chunks = pack_remote_queries(
+            vec![
+                remote_query("large", branches),
+                remote_query("next", vec!["main".to_string()]),
+            ],
+            None,
+        );
 
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks[0].len(), 1);
@@ -2270,10 +2822,13 @@ mod tests {
     #[test]
     fn batch_packing_limits_serialized_body_size() {
         let long_branch = "x".repeat(MAX_BATCH_BODY_BYTES);
-        let chunks = pack_remote_queries(vec![
-            remote_query("first", vec![long_branch.clone()]),
-            remote_query("second", vec![long_branch]),
-        ]);
+        let chunks = pack_remote_queries(
+            vec![
+                remote_query("first", vec![long_branch.clone()]),
+                remote_query("second", vec![long_branch]),
+            ],
+            None,
+        );
 
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks[0].len(), 1);
@@ -2328,6 +2883,7 @@ mod tests {
             &Mutex::new(RateLimitBackoff::new()),
             Instant::now(),
             vec![branch_request("one"), branch_request("two")],
+            &mut FactQueryContext::default(),
             &mut resolve_by_directory,
             &mut |_, body| {
                 calls += 1;
@@ -2350,6 +2906,7 @@ mod tests {
                 &backoff,
                 start + Duration::from_secs(seconds),
                 vec![branch_request("one"), branch_request("two")],
+                &mut FactQueryContext::default(),
                 &mut resolve_by_directory,
                 &mut |_, body| {
                     calls.set(calls.get() + 1);
@@ -2395,6 +2952,7 @@ mod tests {
             &backoff,
             now,
             vec![branch_request("one"), branch_request("two")],
+            &mut FactQueryContext::default(),
             &mut |_| {
                 lookups += 1;
                 Err(RateLimited.into())
@@ -2459,7 +3017,7 @@ mod tests {
     fn rate_limit_during_repository_retries_stops_the_rest() {
         let remotes = ["one", "two", "three"].map(|name| remote_query(name, vec!["main".into()]));
         let mut calls = 0;
-        let result = execute_remote_chunk(&remotes, &mut |_, _| {
+        let result = execute_remote_chunk(&remotes, None, &mut |_, _| {
             calls += 1;
             if calls == 1 {
                 Err(anyhow!("HTTP 502"))
@@ -2493,7 +3051,7 @@ mod tests {
             remote_query("three", vec!["main".to_string()]),
         ];
         let mut calls = 0;
-        let outcomes = execute_remote_chunk(&remotes, &mut |_hostname, body| {
+        let outcomes = execute_remote_chunk(&remotes, None, &mut |_hostname, body| {
             calls += 1;
             if calls == 1 {
                 return Ok(BatchGraphqlResponse {
@@ -2554,7 +3112,7 @@ mod tests {
             remote_query("visible", vec!["feature".to_string()]),
         ];
         let mut response = Some(response);
-        let outcomes = execute_remote_chunk(&remotes, &mut |_hostname, _body| {
+        let outcomes = execute_remote_chunk(&remotes, None, &mut |_hostname, _body| {
             Ok(response.take().unwrap())
         })
         .unwrap();
@@ -2638,7 +3196,8 @@ mod tests {
             ];
             let mut response = Some(response);
             let outcomes =
-                execute_remote_chunk(&remotes, &mut |_, _| Ok(response.take().unwrap())).unwrap();
+                execute_remote_chunk(&remotes, None, &mut |_, _| Ok(response.take().unwrap()))
+                    .unwrap();
 
             let first = &outcomes[0].as_ref().unwrap().branches;
             assert!(!first.contains_key("failed"), "{failed_alias}: {first:?}");
@@ -2667,8 +3226,15 @@ mod tests {
         }))
         .unwrap();
         let remote = remote_query("repo", vec!["feature".to_string()]);
-        let outcome =
-            parse_remote_query(&response.data.unwrap(), &response.errors, 0, &remote).unwrap();
+        let outcome = parse_remote_query(
+            &response.data.unwrap(),
+            &response.errors,
+            0,
+            &remote,
+            None,
+            None,
+        )
+        .unwrap();
 
         assert!(outcome.branches.is_empty());
     }
@@ -2698,6 +3264,7 @@ mod tests {
             &Mutex::new(RateLimitBackoff::new()),
             Instant::now(),
             requests,
+            &mut FactQueryContext::default(),
             &mut resolve_by_directory,
             &mut |_, body| {
                 let body: serde_json::Value = serde_json::from_slice(body).unwrap();
@@ -2893,6 +3460,313 @@ mod tests {
         assert_eq!(facts[1].number, None);
         assert_eq!(facts[1].branch.as_deref(), Some("main"));
         assert_eq!(facts[1].mark, "oidmain");
+    }
+
+    fn fact_request(name: &str, kinds: &[FactKind]) -> BranchQueryRequest {
+        BranchQueryRequest {
+            branches: Vec::new(),
+            wanted: kinds.iter().copied().map(Wanted::Fact).collect(),
+            ..branch_request(name)
+        }
+    }
+
+    #[test]
+    fn pr_opened_handles_ready_draft_and_converted_prs() {
+        let answer = serde_json::json!({
+            "data": {
+                "facts_0": {
+                    "prs_r0": {
+                        "nodes": [
+                            {
+                                "number": 1,
+                                "url": "https://github.com/owner/app/pull/1",
+                                "headRefName": "feat/ready",
+                                "isDraft": false,
+                                "createdAt": "2026-03-24T14:00:00Z",
+                                "closedAt": null,
+                                "timelineItems": { "nodes": [] },
+                                "reviews": { "nodes": [] }
+                            },
+                            {
+                                "number": 2,
+                                "url": "https://github.com/owner/app/pull/2",
+                                "headRefName": "feat/draft",
+                                "isDraft": true,
+                                "createdAt": "2026-03-24T14:01:00Z",
+                                "closedAt": null,
+                                "timelineItems": { "nodes": [] },
+                                "reviews": { "nodes": [] }
+                            },
+                            {
+                                "number": 3,
+                                "url": "https://github.com/owner/app/pull/3",
+                                "headRefName": "feat/was-draft",
+                                "isDraft": false,
+                                "createdAt": "2026-03-24T14:02:00Z",
+                                "closedAt": null,
+                                "timelineItems": {
+                                    "nodes": [{
+                                        "__typename": "ReadyForReviewEvent",
+                                        "createdAt": "2026-03-24T14:10:00Z"
+                                    }]
+                                },
+                                "reviews": { "nodes": [] }
+                            },
+                            {
+                                "number": 4,
+                                "url": "https://github.com/owner/app/pull/4",
+                                "headRefName": "feat/converted",
+                                "isDraft": true,
+                                "createdAt": "2026-03-24T14:03:00Z",
+                                "closedAt": null,
+                                "timelineItems": {
+                                    "nodes": [{
+                                        "__typename": "ConvertToDraftEvent",
+                                        "createdAt": "2026-03-24T14:12:00Z"
+                                    }]
+                                },
+                                "reviews": { "nodes": [] }
+                            }
+                        ]
+                    }
+                }
+            }
+        });
+
+        let (outcomes, _) = fetch_merged(vec![fact_request("app", &[FactKind::PrOpened])], answer);
+        let facts = outcomes[Path::new("/app/.git")].facts.as_ref().unwrap();
+        let summary: Vec<(Option<u64>, u64)> = facts.iter().map(|f| (f.number, f.at)).collect();
+        assert_eq!(
+            summary,
+            vec![
+                (Some(1), 1_774_360_800),
+                (Some(3), 1_774_361_400),
+                (Some(4), 1_774_360_980),
+            ]
+        );
+    }
+
+    #[test]
+    fn pr_reviewed_filters_pending_dismissed_post_close_and_thread_replies() {
+        let primary = serde_json::json!({
+            "data": {
+                "facts_0": {
+                    "prs_r0": {
+                        "nodes": [{
+                            "number": 11,
+                            "url": "https://github.com/owner/app/pull/11",
+                            "headRefName": "feat/rev",
+                            "isDraft": false,
+                            "createdAt": "2026-03-24T14:00:00Z",
+                            "closedAt": "2026-03-24T14:20:00Z",
+                            "timelineItems": { "nodes": [] },
+                            "reviews": {
+                                "nodes": [
+                                    { "id": "R1", "fullDatabaseId": "101", "state": "APPROVED", "submittedAt": "2026-03-24T14:05:00Z" },
+                                    { "id": "R2", "fullDatabaseId": "102", "state": "CHANGES_REQUESTED", "submittedAt": "2026-03-24T14:06:00Z" },
+                                    { "id": "R3", "fullDatabaseId": "103", "state": "PENDING", "submittedAt": null },
+                                    { "id": "R4", "fullDatabaseId": "104", "state": "DISMISSED", "submittedAt": "2026-03-24T14:07:00Z" },
+                                    { "id": "R5", "fullDatabaseId": "105", "state": "APPROVED", "submittedAt": "2026-03-24T14:25:00Z" },
+                                    { "id": "R6", "fullDatabaseId": "106", "state": "COMMENTED", "submittedAt": "2026-03-24T14:08:00Z" },
+                                    { "id": "R7", "fullDatabaseId": "107", "state": "COMMENTED", "submittedAt": "2026-03-24T14:09:00Z" }
+                                ]
+                            }
+                        }]
+                    }
+                }
+            }
+        });
+        let replies = serde_json::json!({
+            "data": {
+                "nodes": [
+                    {
+                        "id": "R6",
+                        "comments": { "totalCount": 1, "nodes": [{ "replyTo": { "id": "C0" } }] }
+                    },
+                    {
+                        "id": "R7",
+                        "comments": { "totalCount": 0, "nodes": [] }
+                    }
+                ]
+            }
+        });
+        let mut calls = 0;
+        let mut context = FactQueryContext::default();
+        let outcomes = fetch_unless_backing_off(
+            &Mutex::new(RateLimitBackoff::new()),
+            Instant::now(),
+            vec![fact_request("app", &[FactKind::PrReviewed])],
+            &mut context,
+            &mut resolve_by_directory,
+            &mut |_, _| {
+                calls += 1;
+                let value = if calls == 1 {
+                    primary.clone()
+                } else {
+                    replies.clone()
+                };
+                Ok(serde_json::from_value(value).unwrap())
+            },
+        );
+        assert_eq!(calls, 2);
+        let facts = outcomes[Path::new("/app/.git")].facts.as_ref().unwrap();
+        let marks: Vec<(&str, Option<ReviewResult>)> =
+            facts.iter().map(|f| (f.mark.as_str(), f.result)).collect();
+        assert_eq!(
+            marks,
+            vec![
+                ("101", Some(ReviewResult::Approved)),
+                ("102", Some(ReviewResult::ChangesRequested)),
+                ("107", Some(ReviewResult::Commented)),
+            ]
+        );
+    }
+
+    #[test]
+    fn pr_reviewed_reply_check_failure_drops_reviews_but_keeps_pr_opened() {
+        let primary = serde_json::json!({
+            "data": {
+                "facts_0": {
+                    "prs_r0": {
+                        "nodes": [{
+                            "number": 11,
+                            "url": "https://github.com/owner/app/pull/11",
+                            "headRefName": "feat/rev",
+                            "isDraft": false,
+                            "createdAt": "2026-03-24T14:00:00Z",
+                            "closedAt": null,
+                            "timelineItems": { "nodes": [] },
+                            "reviews": {
+                                "nodes": [
+                                    { "id": "R6", "fullDatabaseId": "106", "state": "COMMENTED", "submittedAt": "2026-03-24T14:08:00Z" }
+                                ]
+                            }
+                        }]
+                    }
+                }
+            }
+        });
+        let failed_replies = serde_json::json!({
+            "errors": [{ "message": "temporary error" }]
+        });
+        let mut calls = 0;
+        let mut context = FactQueryContext::default();
+        let outcomes = fetch_unless_backing_off(
+            &Mutex::new(RateLimitBackoff::new()),
+            Instant::now(),
+            vec![fact_request(
+                "app",
+                &[FactKind::PrOpened, FactKind::PrReviewed],
+            )],
+            &mut context,
+            &mut resolve_by_directory,
+            &mut |_, _| {
+                calls += 1;
+                let value = if calls == 1 {
+                    primary.clone()
+                } else {
+                    failed_replies.clone()
+                };
+                Ok(serde_json::from_value(value).unwrap())
+            },
+        );
+        let facts = outcomes[Path::new("/app/.git")].facts.as_ref().unwrap();
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].kind, FactKind::PrOpened);
+    }
+
+    #[test]
+    fn issue_assigned_learns_viewer_login_and_drops_mismatched_login() {
+        let mut context = FactQueryContext::default();
+        let first_answer = serde_json::json!({
+            "data": { "viewer": { "login": "octocat" } }
+        });
+        let mut queries = Vec::new();
+        let outcomes = fetch_unless_backing_off(
+            &Mutex::new(RateLimitBackoff::new()),
+            Instant::now(),
+            vec![fact_request("app", &[FactKind::IssueAssigned])],
+            &mut context,
+            &mut resolve_by_directory,
+            &mut |_, body| {
+                let body: serde_json::Value = serde_json::from_slice(body).unwrap();
+                queries.push(body["query"].as_str().unwrap().to_string());
+                Ok(serde_json::from_value(first_answer.clone()).unwrap())
+            },
+        );
+        assert!(outcomes.is_empty());
+        assert!(queries[0].contains("viewer { login }"));
+        assert!(!queries[0].contains("issues_r0"));
+        assert_eq!(
+            context.viewer_logins.get("github.com").map(String::as_str),
+            Some("octocat")
+        );
+
+        let second_answer = serde_json::json!({
+            "data": {
+                "viewer": { "login": "octocat" },
+                "facts_0": {
+                    "issues_r0": {
+                        "nodes": [{
+                            "number": 22,
+                            "url": "https://github.com/owner/app/issues/22",
+                            "timelineItems": {
+                                "nodes": [
+                                    { "id": "AE_other", "createdAt": "2026-03-24T14:00:00Z", "assignee": { "login": "someone-else" } },
+                                    { "id": "AE_me_1", "createdAt": "2026-03-24T14:05:00Z", "assignee": { "login": "OctoCat" } },
+                                    { "id": "AE_me_2", "createdAt": "2026-03-24T14:10:00Z", "assignee": { "login": "octocat" } }
+                                ]
+                            }
+                        }]
+                    }
+                }
+            }
+        });
+        let outcomes = fetch_unless_backing_off(
+            &Mutex::new(RateLimitBackoff::new()),
+            Instant::now(),
+            vec![fact_request("app", &[FactKind::IssueAssigned])],
+            &mut context,
+            &mut resolve_by_directory,
+            &mut |_, _| Ok(serde_json::from_value(second_answer.clone()).unwrap()),
+        );
+        let facts = outcomes[Path::new("/app/.git")].facts.as_ref().unwrap();
+        let marks: Vec<&str> = facts.iter().map(|f| f.mark.as_str()).collect();
+        assert_eq!(marks, vec!["AE_me_1", "AE_me_2"]);
+        assert!(facts.iter().all(|f| f.branch.is_none()));
+
+        let changed_login_answer = serde_json::json!({
+            "data": {
+                "viewer": { "login": "other-user" },
+                "facts_0": {
+                    "issues_r0": {
+                        "nodes": [{
+                            "number": 22,
+                            "url": "https://github.com/owner/app/issues/22",
+                            "timelineItems": {
+                                "nodes": [
+                                    { "id": "AE_me_3", "createdAt": "2026-03-24T14:15:00Z", "assignee": { "login": "other-user" } }
+                                ]
+                            }
+                        }]
+                    }
+                }
+            }
+        });
+        let outcomes = fetch_unless_backing_off(
+            &Mutex::new(RateLimitBackoff::new()),
+            Instant::now(),
+            vec![fact_request("app", &[FactKind::IssueAssigned])],
+            &mut context,
+            &mut resolve_by_directory,
+            &mut |_, _| Ok(serde_json::from_value(changed_login_answer.clone()).unwrap()),
+        );
+        let facts = outcomes[Path::new("/app/.git")].facts.as_ref().unwrap();
+        assert!(facts.is_empty());
+        assert_eq!(
+            context.viewer_logins.get("github.com").map(String::as_str),
+            Some("other-user")
+        );
     }
 
     #[test]

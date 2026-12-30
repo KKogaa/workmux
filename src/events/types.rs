@@ -166,6 +166,8 @@ pub struct GithubFactPayload {
     pub branch: Option<String>,
     pub url: String,
     pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
