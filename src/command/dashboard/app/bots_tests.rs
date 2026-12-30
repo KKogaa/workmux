@@ -49,6 +49,7 @@ fn fake_load_empty(
         bots: Vec::new(),
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     })
 }
 
@@ -268,6 +269,7 @@ fn both_decision_panels_show_the_count_of_a_repeated_run_only() {
         bots: vec![loaded],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
 
     app.bots_command(BotsCommand::Open);
@@ -295,6 +297,7 @@ fn loading_and_empty_states_render_distinctly() {
         bots: Vec::new(),
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     let empty = render_text(&mut app, 120, 30);
     assert!(empty.contains("No bots yet"));
@@ -342,6 +345,7 @@ fn wide_and_narrow_screens_keep_name_and_state_readable() {
             error: "expected value at line 1".to_string(),
         }],
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
 
     let wide = render_text(&mut app, 120, 30);
@@ -408,6 +412,7 @@ fn foreman_actions_stop_confirm_unpark_and_go_to_agent() {
         ],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
 
     app.bots.selected = Some(NodeId::Bot("f-dead".to_string()));
@@ -500,6 +505,7 @@ fn failed_action_keeps_real_state_and_popup_closed_until_next_action() {
         )],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
 
     app.bots_command(BotsCommand::Pause);
@@ -529,6 +535,7 @@ fn failed_load_keeps_last_list_and_shows_error() {
         )],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     app.bots.apply_loaded(Err("tmux is down".to_string()));
     assert_eq!(app.bots.nodes.len(), 1);
@@ -563,6 +570,7 @@ fn selection_survives_reorder_and_removed_child_falls_back_to_parent() {
         )],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     app.bots_command(BotsCommand::Unfold);
     let worker_id = NodeId::Agent("f-1".to_string(), "%2".to_string());
@@ -606,6 +614,7 @@ fn opened_dead_foreman_shows_alert_and_about_panel() {
         ],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     app.bots_command(BotsCommand::Open);
     assert_eq!(app.bots.opened.as_deref(), Some("f-dead"));
@@ -683,6 +692,7 @@ fn opened_foreman_shows_failed_action_reason_and_enter_opens_dialog_agent() {
         )],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
 
     app.bots_command(BotsCommand::Open);
@@ -738,6 +748,7 @@ fn item_default_open_matches_children_and_folds_on_h() {
         )],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     let item_id = NodeId::Item("f-1".to_string(), "acme/lantern#88".to_string());
     assert!(app.bots.is_open(&item_id));
@@ -767,6 +778,7 @@ fn scrolled_tree_keeps_selected_row_visible_and_counts_hidden_rows() {
         bots,
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     app.bots.scroll = 4;
     app.bots.selected = Some(NodeId::Bot("f-08".to_string()));
@@ -796,6 +808,7 @@ fn damaged_only_load_omits_zero_bots_count() {
             error: "bad json".to_string(),
         }],
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     let screen = render_text(&mut app, 120, 24);
     assert!(screen.contains("1 unreadable"));
@@ -825,6 +838,7 @@ fn github_status_event_updates_bot_pr_metadata() {
         )],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     app.bots.prs.insert(
         "%1".to_string(),
@@ -859,6 +873,7 @@ fn long_failure_reason_wraps_so_its_cause_stays_visible() {
         )],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     let reason = format!(
         "Failed to write /state/{}/record.json: permission-denied",
@@ -900,6 +915,7 @@ fn waiting_chat_is_counted_and_opens_with_enter() {
         bots: vec![chat],
         damaged: Vec::new(),
         chat_agents: vec![sample_agent("%9", "chat", AgentStatus::Waiting, None)],
+        facts: Default::default(),
     }));
 
     let screen = render_text(&mut app, 120, 30);
@@ -940,6 +956,7 @@ fn narrow_opened_foreman_cards_wrap_full_text_and_keep_panels_usable() {
         )],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     dead_app.bots_command(BotsCommand::Open);
     for width in widths {
@@ -985,6 +1002,7 @@ fn narrow_opened_foreman_cards_wrap_full_text_and_keep_panels_usable() {
         bots: vec![paused],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     paused_app.bots_command(BotsCommand::Open);
     for width in widths {
@@ -1029,6 +1047,7 @@ fn narrow_opened_foreman_cards_wrap_full_text_and_keep_panels_usable() {
         )],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     dialog_app.bots_command(BotsCommand::Open);
     show_dialog(
@@ -1101,6 +1120,7 @@ fn go_to_bots_prefers_project_foreman_then_first_needing_you() {
         bots: vec![waiting, own],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     app.go_to_bots();
     assert_eq!(app.active_tab, DashboardTab::Bots);
@@ -1158,6 +1178,7 @@ fn go_to_bots_waits_for_first_load_and_cancels_on_move() {
         bots: vec![other, own],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     assert!(!app.bots.select_on_load);
     assert_eq!(app.bots.selected, Some(NodeId::Bot("f-own".to_string())));
@@ -1176,6 +1197,7 @@ fn go_to_bots_waits_for_first_load_and_cancels_on_move() {
         bots: vec![running_only],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     app.bots.selected = Some(NodeId::Bot("f-ok".to_string()));
     app.go_to_bots();
@@ -1197,6 +1219,7 @@ fn agents_tab_shows_bots_waiting_count() {
         bots: vec![waiting],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
     let screen = render_text(&mut app, 100, 24);
     assert!(screen.contains("Bots 1"), "expected Bots 1 tab:\n{screen}");

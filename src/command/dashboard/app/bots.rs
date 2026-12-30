@@ -7,6 +7,7 @@ use crate::bot_store::BotStore;
 use crate::command::bot::{Control, control_chat_bot};
 use crate::command::bot_chat::ChatStatus;
 use crate::command::bots::{AnyBot, ChatBot};
+use crate::command::dashboard::bot_triggers;
 use crate::command::dashboard::bots::{
     self, Asker, BotNode, ChatPhase, DamagedBot, DecisionLogs, LoadBots, Loaded, Node, NodeContent,
     NodeId, PrInfo, Question,
@@ -22,7 +23,9 @@ use crate::multiplexer::{AgentPane, Multiplexer};
 use super::App;
 use super::bot_card::CardOnScreen;
 use super::bot_form::{self, BotPopup, ListRepos, RunFormJob, Select};
+use super::bot_page::OpenedView;
 use super::chat::ChatTab;
+use super::trigger_job::{ControlTrigger, TriggerJobs, control_trigger};
 use super::types::AppEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +54,7 @@ pub enum BotsCommand {
     Edit,
     Remove,
     ToggleWork,
+    TogglePage,
     OpenPr,
     AllowOnce,
     Deny,
@@ -64,6 +68,7 @@ pub enum RowKind {
     ParkedItem { bot_id: String, item: String },
     Damaged(String),
     MoreBots,
+    Trigger(String),
 }
 
 impl RowKind {
@@ -76,7 +81,7 @@ impl RowKind {
                 Some(NodeId::ParkedItem(bot_id.clone(), item.clone()))
             }
             Self::Damaged(id) => Some(NodeId::Damaged(id.clone())),
-            Self::MoreBots => None,
+            Self::MoreBots | Self::Trigger(_) => None,
         }
     }
 }
@@ -97,8 +102,7 @@ pub struct BotsState {
     pub prs: HashMap<String, PrInfo>,
     pub selected: Option<NodeId>,
     pub opened: Option<String>,
-    /// The agents of the opened chat bot are listed above its chat, and have the keys.
-    pub in_work: bool,
+    pub view: OpenedView,
     pub folds: HashMap<NodeId, bool>,
     pub busy: HashMap<String, &'static str>,
     pub failed: HashMap<String, String>,
@@ -107,6 +111,8 @@ pub struct BotsState {
     /// The chat bots being paused (`true`) or resumed.
     pausing: HashMap<String, bool>,
     pub control_chat: ControlChat,
+    pub control_trigger: ControlTrigger,
+    pub trigger_jobs: TriggerJobs,
     pub confirm_stop: Option<String>,
     pub hits: Vec<HitArea>,
     pub scroll: usize,
@@ -139,7 +145,7 @@ impl Default for BotsState {
             prs: HashMap::new(),
             selected: None,
             opened: None,
-            in_work: false,
+            view: OpenedView::Chat,
             folds: HashMap::new(),
             busy: HashMap::new(),
             failed: HashMap::new(),
@@ -147,6 +153,8 @@ impl Default for BotsState {
             failed_retry: HashMap::new(),
             pausing: HashMap::new(),
             control_chat,
+            control_trigger,
+            trigger_jobs: TriggerJobs::default(),
             confirm_stop: None,
             hits: Vec::new(),
             scroll: 0,
@@ -156,7 +164,7 @@ impl Default for BotsState {
             card_error: None,
             chat_phases: HashMap::new(),
             chat_preview: None,
-            load_bots: bots::load_bots,
+            load_bots: bot_triggers::load_bots,
             popup: None,
             run_form_job: bot_form::run_form_job,
             list_repos: bot_form::list_repos,
@@ -186,11 +194,15 @@ impl BotsState {
             .map(|node| node.id.clone())
     }
 
+    pub fn in_work(&self) -> bool {
+        self.view == OpenedView::Work
+    }
+
     pub fn is_open(&self, id: &NodeId) -> bool {
         if let NodeId::Bot(bot_id) = id
             && self.opened.as_deref() == Some(bot_id.as_str())
         {
-            return self.in_work || self.opened_chat_bot().is_none();
+            return self.in_work() || self.opened_chat_bot().is_none();
         }
         let default = matches!(id, NodeId::Item(_, _));
         self.folds.get(id).copied().unwrap_or(default)
@@ -211,6 +223,7 @@ impl BotsState {
         };
         let prev_parents = self.parent_map();
         let prev_opened = self.opened.clone();
+        let page_place = self.page_place();
         self.nodes = bots::build_at(
             loaded,
             &self.agents,
@@ -227,7 +240,10 @@ impl BotsState {
         {
             self.opened = None;
         }
-        self.in_work = self.in_work && self.opened_bot_has_work();
+        if self.in_work() && !self.opened_bot_has_work() {
+            self.view = OpenedView::Chat;
+        }
+        self.keep_page(page_place);
         bots::apply_chat_phases(
             &mut self.nodes,
             &self.chat_phases,
@@ -261,7 +277,7 @@ impl BotsState {
             && let Some(bot) = self.nodes.iter().find(|n| n.id == *opened_id)
         {
             rows.push(RowKind::Bot(bot.id.clone()));
-            if bot.chat.is_none() || self.in_work {
+            if bot.chat.is_none() || self.in_work() {
                 push_children_rows(&bot.children, &self.folds, true, &mut rows);
             }
             if self.nodes.len() > 1 || !self.damaged.is_empty() {
@@ -285,7 +301,7 @@ impl BotsState {
     pub fn selectable_ids(&self) -> Vec<NodeId> {
         self.selectable_rows()
             .into_iter()
-            .filter(|row| !(self.in_work && matches!(row, RowKind::Bot(_))))
+            .filter(|row| !(self.in_work() && matches!(row, RowKind::Bot(_))))
             .filter_map(|row| row.node_id())
             .collect()
     }
@@ -334,7 +350,9 @@ impl BotsState {
         let shows_oldest = is_opened_foreman || matches!(self.selected, Some(NodeId::Bot(_)));
         on_row
             .or_else(|| bot.questions.first().filter(|_| shows_oldest))
-            .filter(|question| question.asker != Asker::Chat || question.dialog.is_some())
+            .filter(|question| {
+                question.asker != Asker::Chat || question.dialog.is_some() || question.trust
+            })
     }
 
     pub fn selected_parked_item(&self) -> Option<(String, String)> {
@@ -802,7 +820,7 @@ impl App {
         self.notice_answered_card();
     }
 
-    fn bot_selection_changed(&mut self) {
+    pub(super) fn bot_selection_changed(&mut self) {
         self.bots.card = None;
         self.read_bot_dialogs();
         self.refresh_bot_preview();
@@ -810,6 +828,9 @@ impl App {
 
     pub fn bots_command(&mut self, command: BotsCommand) {
         match command {
+            BotsCommand::Pause if self.bots.page().is_some() => self.pause_selected_trigger(),
+            BotsCommand::Resume if self.bots.page().is_some() => self.resume_selected_trigger(),
+            BotsCommand::Remove if self.bots.page().is_some() => self.ask_remove_trigger(),
             BotsCommand::Next => self.move_bot_selection(1),
             BotsCommand::Previous => self.move_bot_selection(-1),
             BotsCommand::PageDown => {
@@ -819,6 +840,12 @@ impl App {
             BotsCommand::PageUp => {
                 let step = self.bots.list_height.saturating_sub(1).max(1) as isize;
                 self.move_bot_selection(-step);
+            }
+            BotsCommand::First if self.bots.page().is_some() => {
+                self.move_page_selection(isize::MIN);
+            }
+            BotsCommand::Last if self.bots.page().is_some() => {
+                self.move_page_selection(isize::MAX);
             }
             BotsCommand::First => {
                 self.bots.select_on_load = false;
@@ -858,7 +885,8 @@ impl App {
             }
             BotsCommand::Open => self.open_selected_bot(),
             BotsCommand::OpenAndType => self.type_to_selected_bot(),
-            BotsCommand::Back if self.bots.in_work => self.leave_bot_work(),
+            BotsCommand::Back if self.bots.page().is_some() => self.close_bot_page(),
+            BotsCommand::Back if self.bots.in_work() => self.leave_bot_work(),
             BotsCommand::Back => {
                 self.bots.select_on_load = false;
                 if let Some(opened) = self.bots.opened.take() {
@@ -889,8 +917,9 @@ impl App {
             BotsCommand::New => self.open_new_bot(),
             BotsCommand::Edit => self.edit_selected_bot(),
             BotsCommand::Remove => self.ask_remove_bot(),
-            BotsCommand::ToggleWork if self.bots.in_work => self.leave_bot_work(),
+            BotsCommand::ToggleWork if self.bots.in_work() => self.leave_bot_work(),
             BotsCommand::ToggleWork => self.enter_bot_work(),
+            BotsCommand::TogglePage => self.toggle_bot_page(),
             BotsCommand::OpenPr => self.open_pr_for_selected(),
             BotsCommand::AllowOnce => self.answer_card(Answer::AllowOnce),
             BotsCommand::Deny => self.answer_card(Answer::Deny),
@@ -908,7 +937,7 @@ impl App {
         });
         let waiting = waiting.map(|question| question.pane_id.clone());
         self.input_mode = false;
-        self.bots.in_work = true;
+        self.bots.view = OpenedView::Work;
         let ids = self.bots.selectable_ids();
         self.bots.selected = ids.first().cloned();
         if let Some(pane_id) = waiting {
@@ -921,7 +950,7 @@ impl App {
     }
 
     fn leave_bot_work(&mut self) {
-        self.bots.in_work = false;
+        self.bots.view = OpenedView::Chat;
         self.bots.selected = self.bots.opened.clone().map(NodeId::Bot);
         self.bots.scroll = 0;
         self.bot_selection_changed();
@@ -932,18 +961,25 @@ impl App {
             return;
         };
         if hit.node == RowKind::MoreBots {
-            self.bots.in_work = false;
+            self.bots.view = OpenedView::Chat;
             self.bots_command(BotsCommand::Back);
+            return;
+        }
+        if let RowKind::Trigger(trigger) = hit.node {
+            self.open_bot_page(Some(trigger));
             return;
         }
         let Some(id) = hit.node.node_id() else {
             return;
         };
         self.bots.select_on_load = false;
+        if self.bots.page().is_some() {
+            self.close_bot_page();
+        }
         let on_fold = hit.fold_end_x.is_some_and(|fold_end| x <= fold_end);
         let is_opened_chat =
             matches!(&id, NodeId::Bot(id) if self.bots.opened_chat_bot().as_ref() == Some(id));
-        if is_opened_chat && (on_fold || self.bots.in_work) {
+        if is_opened_chat && (on_fold || self.bots.in_work()) {
             self.bots_command(BotsCommand::ToggleWork);
             return;
         }
@@ -961,6 +997,10 @@ impl App {
 
     fn move_bot_selection(&mut self, delta: isize) {
         self.bots.select_on_load = false;
+        if self.bots.page().is_some() {
+            self.move_page_selection(delta);
+            return;
+        }
         let ids = self.bots.selectable_ids();
         if ids.is_empty() {
             return;
@@ -1253,3 +1293,7 @@ pub(super) mod tests;
 #[cfg(test)]
 #[path = "bot_work_tests.rs"]
 mod work_tests;
+
+#[cfg(test)]
+#[path = "bot_page_tests.rs"]
+mod page_tests;

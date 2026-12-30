@@ -6,8 +6,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::actions::{Action, apply_action, kill_label};
 use super::app::{
-    App, DashboardTab, GraphCommand, MouseRowClick, MouseRowId, PaletteCommand, RowContextKind,
-    RowContextMenu, ViewMode,
+    App, DashboardTab, GraphCommand, MouseRowClick, MouseRowId, OpenedView, PaletteCommand,
+    RowContextKind, RowContextMenu, ViewMode,
 };
 use super::layout::{
     AgentFooterHint, FOOTER_HELP_WIDTH, REMOTE_TIP_GUIDE_COLUMNS, REMOTE_TIP_HIDE_COLUMNS,
@@ -429,7 +429,9 @@ fn scroll_target(app: &mut App, target: MouseTarget, down: bool) -> bool {
                     }
                 }
                 DashboardTab::Graph => step_graph(app, down),
-                DashboardTab::Bots if app.focused_chat().is_some() && !app.bots.in_work => {
+                DashboardTab::Bots
+                    if app.focused_chat().is_some() && app.bots.view == OpenedView::Chat =>
+                {
                     app.scroll_preview_lines(if down {
                         SCROLL_LINES as isize
                     } else {

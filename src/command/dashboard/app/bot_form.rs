@@ -7,6 +7,7 @@ use anyhow::Context;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::App;
+use super::trigger_job::TriggerJob;
 use super::types::AppEvent;
 use crate::bot_start::{Kind as WorkKind, refuse_bots};
 use crate::bot_store::{Bot, BotStore, Changes, StartRules};
@@ -158,6 +159,13 @@ pub enum BotPopup {
         id: String,
         name: String,
         kept: String,
+    },
+    ConfirmRemoveTrigger {
+        bot_id: String,
+        trigger_id: String,
+        event: String,
+        projects: String,
+        count: String,
     },
 }
 
@@ -815,6 +823,26 @@ impl App {
                 let (id, name) = (id.clone(), name.clone());
                 self.remove_key(key.code, id, name);
             }
+            Some(BotPopup::ConfirmRemoveTrigger {
+                bot_id,
+                trigger_id,
+                event,
+                ..
+            }) => {
+                let trigger = (bot_id.clone(), trigger_id.clone(), event.clone());
+                self.remove_trigger_key(key.code, trigger);
+            }
+        }
+    }
+
+    fn remove_trigger_key(&mut self, code: KeyCode, (bot_id, id, event): (String, String, String)) {
+        match code {
+            KeyCode::Char('y') => {
+                self.bots.popup = None;
+                self.spawn_trigger_job(bot_id, id, event, TriggerJob::Remove);
+            }
+            KeyCode::Char('n') | KeyCode::Esc => self.bots.popup = None,
+            _ => {}
         }
     }
 

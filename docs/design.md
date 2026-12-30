@@ -122,6 +122,13 @@ An opened chat bot has the same chat as the Chat tab. Only this differs:
 | Opening the bot | With its chat not running, it starts or resumes it. Keys go to the chat when it is ready, unless you left the bot first. A failed or ended chat starts again when you open the bot again, not when you come back to the tab |
 | Dashboard keys | The title line ends with `i to type`. Footer: `i Type`, `N New chat`, `j/k Scroll`, `Esc All bots`, `q Quit` |
 | Its updates can't start | The chat works, with the notice `This bot won't hear about its work` where the Chat tab says that the last chat was not resumed |
+| Its triggers | Up to three rows above the chat, the ones that need a person first, then how many more. `t`, or a click on a row, opens the page. A bot without triggers looks as before |
+| `t` | The triggers page takes the chat's place: a list with state, event, projects, count and last wake, and the selected trigger's state, instruction and rule below. `t` or `Esc` goes back to the chat. Under 80 columns each trigger takes two lines |
+| A trigger's state | `◌ watching`, `‖ held` with why, `‖ paused`, or `✗ can't run` |
+| `p`, `r`, `D` on the page | Pause, resume (or start the bot's updates when they are off), and remove after asking. They do what `workmux bot trigger` does. The row says what is running, and changes only once it is saved |
+| A change that fails | The reason, and the key that tries again, replace the trigger's state until the next try or until the page closes |
+| Its chat asks to trust a folder | The bot needs you, and its note says `asks you to trust the folder ~`. The card has no `y` or `n`: only you answer it, in the chat. Its triggers are held until then |
+| Its updates are off | The note says `can't wake` and the bot needs you. Opening the bot starts them |
 | New chat | `N`, with the same popup. `n` stays free, because on Bots it only means deny or cancel |
 | Another bot needs you | Typing stays with the opened bot, and its chat keeps its place and size. Only the summary line and the count on the tab change |
 | The opened bot is removed | Back to all bots, with a message. Keys typed for it go nowhere until you leave input mode |
@@ -137,6 +144,7 @@ An opened chat bot has the same chat as the Chat tab. Only this differs:
 | One of its agents asks | The same card with `Enter go to it and answer there`, without `y` or `n` |
 | The question doesn't fit | `Too long to show here`, without `y`, `a` or `n`. `i` answers it in the chat |
 | The question can't be read | No card for a chat's question; the chat shows it. It still counts as needing you |
+| Its chat asks to trust a folder | A card without `y` or `n`: `i` answers it in the chat, or `Enter` opens the chat from the list |
 | Pause and resume | `p` and `r`, as for a foreman bot. The chat stays open and still takes messages |
 
 A key can approve a deletion, so a key meant for something else must never answer:

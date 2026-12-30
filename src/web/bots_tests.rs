@@ -114,6 +114,7 @@ fn build_found(
         bots,
         damaged,
         chat_agents,
+        facts: Default::default(),
     };
     let nodes = build_at(
         &loaded,

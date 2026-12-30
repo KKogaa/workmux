@@ -33,6 +33,7 @@ impl Default for Found {
                 bots: Vec::new(),
                 damaged: Vec::new(),
                 chat_agents: Vec::new(),
+                facts: Default::default(),
             },
             nodes: Vec::new(),
             questions: HashMap::new(),
