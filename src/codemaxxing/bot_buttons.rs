@@ -103,7 +103,7 @@ fn calls(text: &str, program: &str) -> Vec<Vec<String>> {
     let started = parts
         .iter()
         .flatten()
-        .filter_map(|part| program_call(part, program));
+        .filter_map(|part| program_call(part, program).or_else(|| looked_up_call(part, program)));
     let rough = if is_plain {
         Vec::new()
     } else {
@@ -111,11 +111,14 @@ fn calls(text: &str, program: &str) -> Vec<Vec<String>> {
     };
     let names_program = rough
         .iter()
-        .any(|part| program_call(part, program).is_some());
-    let named = rough
-        .iter()
-        .filter(|_| names_program)
-        .filter_map(|part| call_or_tmux_command(part, program));
+        .flat_map(|part| &part.words)
+        .any(|word| file_name(word) == program);
+    let named = rough.iter().filter_map(|part| {
+        names_program
+            .then(|| call_or_tmux_command(part, program))
+            .flatten()
+            .or_else(|| looked_up_call(part, program))
+    });
     started.chain(named).collect()
 }
 
@@ -132,6 +135,16 @@ fn program_call(part: &Part, program: &str) -> Option<Vec<String>> {
     let words = &part.words[assignments(part)..];
     let at = words.iter().position(|word| file_name(word) == program)?;
     (at == 0 || runs_shell_text(part)).then(|| words[at + 1..].to_vec())
+}
+
+/// `$(which tmux) send-keys`, or a program kept in a variable.
+fn looked_up_call(part: &Part, program: &str) -> Option<Vec<String>> {
+    let (first, words) = part.words[assignments(part)..].split_first()?;
+    let names_a_send = words
+        .iter()
+        .any(|word| word.starts_with(SENDS) || word.starts_with(PASTE_NAMES[0]));
+    let is_likely = program == "tmux" && first.starts_with(['$', '`']) && names_a_send;
+    is_likely.then(|| words.to_vec())
 }
 
 fn call_or_tmux_command(part: &Part, program: &str) -> Option<Vec<String>> {

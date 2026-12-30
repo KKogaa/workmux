@@ -23,6 +23,7 @@ struct Asked {
     lookups: Cell<usize>,
     log: RefCell<Vec<String>>,
     log_fails: bool,
+    folder: &'static str,
 }
 
 impl Asked {
@@ -46,6 +47,7 @@ impl Asked {
             lookups: Cell::new(0),
             log: RefCell::default(),
             log_fails: false,
+            folder: "work",
         }
     }
 
@@ -112,7 +114,7 @@ impl Asked {
                 free_panes: Default::default(),
             },
         };
-        checks.guard(Some(&hook), &self.path("work"))
+        checks.guard(Some(&hook), &self.path(self.folder))
     }
 
     fn before(&self, command: &str) -> Guard {
@@ -440,6 +442,59 @@ fn a_bot_may_not_read_the_link_of_the_web_panel() {
     .for_each(|command| assert_eq!(asked.before(command), Guard::Pass, "{command}"));
     assert!(!tool("Read", json!({"file_path": "web.json"})));
     assert!(!tool("Grep", json!({"pattern": "token"})));
+}
+
+#[test]
+fn a_search_is_judged_by_the_folder_it_runs_in() {
+    let mut asked = Asked::by(chat);
+    asked.folder = "";
+    fs::write(asked.path("state/web.json"), "{}").unwrap();
+    fs::create_dir_all(asked.path("work/src")).unwrap();
+    [
+        "cd work && rg TODO",
+        "cd ~/work && rg TODO src",
+        "cd work && grep -rn TODO .",
+        "cd ~/work && find . -name '*.rs' -exec wc -l {} +",
+        "cd \"$REPO\" && rg TODO",
+        "gh pr list | rg fix",
+        "bash -c 'gh pr list | rg fix'",
+        "rg fix < work/notes.md",
+        "git ls-files | xargs grep -rn TODO",
+        "rg TODO work",
+        "for dir in a b; do rg TODO ~/code/$dir; done",
+        "rg / work",
+        "grep -rn '$HOME' work",
+        "rg -e '~/' work",
+        "rg --regexp '~/' work",
+        "rg -e'~/' work",
+        "rg --files",
+        "rg TODO work/*",
+        "which rg",
+        "command -v rg",
+        "git commit -m 'fix grep -r'",
+    ]
+    .iter()
+    .for_each(|command| assert_eq!(asked.before(command), Guard::Pass, "{command}"));
+    [
+        "rg token",
+        "rg token ~",
+        "timeout 5 rg token",
+        "grep -r token",
+        "echo x | grep -r token",
+        "grep -r --regexp=token state",
+        "grep -re token state",
+        "rg token *",
+        "grep -r token ~/st*",
+        "grep -r token ~/st*/",
+        "cd work && rg token ..",
+        "cd work && cd ../state && rg token | head",
+        "find state -name '*.json' -exec cat {} +",
+        "find -L state -exec cat {} +",
+        "false || rg token",
+        "bash -c 'false || rg token'",
+    ]
+    .iter()
+    .for_each(|command| assert!(is_denied(&asked.before(command)), "{command}"));
 }
 
 #[test]

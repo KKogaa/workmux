@@ -55,6 +55,12 @@ fn keys_for_the_persons_tmux_are_pressed_by_nobody_else() {
         "tmux send-keys -t %5 'tmux send-keys -t %9 a' Enter",
         "tmux send-keys -t %5 'cd /work && tmux send-keys -t %9 a' Enter",
         "tmux send-keys -t %5 'tmux -L main send-keys a' Enter",
+        "`which tmux` send-keys -t %9 a",
+        "$(which tmux) send-keys -t %9 a",
+        "\"$(command -v tmux)\" send-keys -t %9 a",
+        "bash -c '$(command -v tmux) send-keys -t %9 a'",
+        "T=tmux; $T send-keys -t %9 a",
+        "bash -c 'T=tmux; $T send-keys -t %9 a'",
     ]
     .iter()
     .for_each(|text| assert!(presses(text), "{text}"));
@@ -73,6 +79,8 @@ fn a_named_free_pane_and_a_private_server_can_be_typed_in() {
         "for f in *.md; do pandoc $f; done",
         "bash -c 'tmux list-panes; patch -p1 < x.diff'",
         "tmux paste-buffer -d -t '%5'",
+        "$(which tmux) -L my-test send-keys a",
+        "$CLI send fix-login 'go on'",
         "tmux -L my-test send-keys -t main 'ls' Enter",
         "tmux -Lmy-test send-keys a",
         "tmux -f /dev/null -S /tmp/mine/socket send-keys \"$KEY\"",
