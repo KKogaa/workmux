@@ -75,8 +75,9 @@ pub fn receive(
         id: delivery_id.to_string(),
         at: timestamp,
         seen_at: now,
+        content: None,
     };
-    match bot_webhook::record_delivery(&store, &bot_id, trigger_id, delivery, now) {
+    match bot_webhook::record_delivery(&store, &bot_id, trigger_id, delivery, &request.body, now) {
         Ok(RecordOutcome::Saved) => {
             publish_webhook(state_dir, event_instance, &bot_id, trigger_id);
             json(202, &serde_json::json!({"ok": true}))
