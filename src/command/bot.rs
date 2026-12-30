@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::io::IsTerminal;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::PathBuf;
@@ -6,11 +7,13 @@ use anyhow::{Result, bail};
 use clap::{ArgAction, ArgGroup, Args, Subcommand};
 use serde::Serialize;
 
-use crate::bot_start::refuse_bots;
+use crate::bot_rules::Rule;
+use crate::bot_start::{refuse_bots, refuse_detached};
 use crate::bot_store::{Bot, BotStore, Changes, StartRules, check_job, unique_main_worktree_roots};
 use crate::command::bot_chat::{self, ChatStatus};
 use crate::command::bot_loop;
 use crate::command::bot_memory::{self, MemoryArgs};
+use crate::command::bot_rule::{self, RuleAction};
 use crate::command::bot_trigger::{self, TriggerAction, TriggerView};
 use crate::command::bots::{
     self, AnyBot, BotWork, ChatBot, ForemanBot, Foremen, Pick, Windows, Work, WorkByBot, WorkStatus,
@@ -131,6 +134,9 @@ pub enum BotAction {
     /// Wake a chat bot on its own when something happens
     #[command(subcommand)]
     Trigger(TriggerAction),
+    /// Choose the commands a chat bot always asks you about first
+    #[command(subcommand)]
+    Rule(RuleAction),
     #[command(hide = true)]
     Run { id: String },
 }
@@ -139,6 +145,7 @@ impl BotAction {
     fn changes_a_bot(&self) -> bool {
         match self {
             Self::Trigger(action) => action.changes_a_bot(),
+            Self::Rule(action) => action.changes_a_bot(),
             Self::List { .. } | Self::Show { .. } | Self::Chat { .. } | Self::Memory(_) => false,
             Self::Create { .. }
             | Self::Edit { .. }
@@ -183,13 +190,23 @@ pub fn run(args: BotArgs) -> Result<()> {
         BotAction::List { json } => list(mux.as_ref(), &agents, &store, found, json)?,
         BotAction::Show { bot, json } => {
             let selected = load_selected(mux.as_ref(), &agents, &store, found.bots, &bot)?;
+            let not_enforced = match &selected {
+                AnyBot::Chat(chat) => bot_rule::not_enforced(mux.as_ref(), &chat.bot, &chat.chat),
+                AnyBot::Foreman(_) => None,
+            };
             if json {
-                let selected = WithTriggers::of(&selected);
+                let selected = Shown {
+                    rules_not_enforced: not_enforced,
+                    ..Shown::of(&selected)
+                };
                 println!("{}", serde_json::to_string_pretty(&selected)?);
             } else {
                 let waiting_for_trust =
                     !trust_waiters(mux.as_ref(), std::slice::from_ref(&selected)).is_empty();
                 print!("{}", describe_any(&selected, waiting_for_trust));
+                if let AnyBot::Chat(chat) = &selected {
+                    print!("{}", bot_rule::section(&chat.bot, not_enforced.as_deref()));
+                }
             }
         }
         BotAction::Edit {
@@ -250,6 +267,7 @@ pub fn run(args: BotArgs) -> Result<()> {
         BotAction::Trigger(action) => {
             bot_trigger::run(mux.as_ref(), &store, found.bots, action)?;
         }
+        BotAction::Rule(action) => bot_rule::run(mux.as_ref(), &store, found.bots, action)?,
         BotAction::Run { id } => bot_loop::run(&id)?,
     }
     Ok(())
@@ -258,6 +276,9 @@ pub fn run(args: BotArgs) -> Result<()> {
 fn check_caller(mux: &dyn Multiplexer, action: &BotAction) -> Result<()> {
     if action.changes_a_bot() {
         refuse_bots(mux, "change bots")?;
+    }
+    if matches!(action, BotAction::Rule(rule) if rule.changes_a_bot()) {
+        refuse_detached("change a bot's rules", File::open("/dev/tty"))?;
     }
     Ok(())
 }
@@ -486,7 +507,7 @@ fn list(
         .collect();
     bots.sort_by(|a, b| a.name().cmp(b.name()).then_with(|| a.id().cmp(b.id())));
     if json {
-        let bots: Vec<WithTriggers> = bots.iter().map(WithTriggers::of).collect();
+        let bots: Vec<Shown> = bots.iter().map(Shown::of).collect();
         println!("{}", serde_json::to_string_pretty(&bots)?);
     } else if bots.is_empty() {
         println!("No bots.");
@@ -503,22 +524,32 @@ fn list(
 }
 
 #[derive(Serialize)]
-struct WithTriggers<'a> {
+struct Shown<'a> {
     #[serde(flatten)]
     bot: &'a AnyBot,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     triggers: Vec<TriggerView>,
+    #[serde(skip_serializing_if = "<[Rule]>::is_empty")]
+    rules: &'a [Rule],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rules_not_enforced: Option<String>,
 }
 
-impl<'a> WithTriggers<'a> {
+impl<'a> Shown<'a> {
     fn of(bot: &'a AnyBot) -> Self {
-        let triggers = match bot {
-            AnyBot::Chat(chat) => {
-                bot_trigger::views_or_warn(&chat.bot, chat.updates, now_unix_secs())
-            }
-            AnyBot::Foreman(_) => Vec::new(),
+        let (triggers, rules) = match bot {
+            AnyBot::Chat(chat) => (
+                bot_trigger::views_or_warn(&chat.bot, chat.updates, now_unix_secs()),
+                chat.bot.rules.as_slice(),
+            ),
+            AnyBot::Foreman(_) => (Vec::new(), [].as_slice()),
         };
-        Self { bot, triggers }
+        Self {
+            bot,
+            triggers,
+            rules,
+            rules_not_enforced: None,
+        }
     }
 }
 
@@ -1305,7 +1336,7 @@ pub(crate) mod tests {
                 work: Some(Vec::new()),
                 updates: Some(true),
             });
-            let json = serde_json::to_string(&WithTriggers::of(&bot)).unwrap();
+            let json = serde_json::to_string(&Shown::of(&bot)).unwrap();
             (describe_any(&bot, false), json, serde_json::to_string(&bot))
         };
 

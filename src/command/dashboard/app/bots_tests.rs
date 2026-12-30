@@ -225,6 +225,7 @@ pub fn sample_chat_loaded(id: &str, name: &str) -> LoadedBot {
                 paused: false,
                 pause_reason: None,
                 triggers: Vec::new(),
+                rules: Vec::new(),
                 trigger_wakes_per_day: crate::bot_store::DEFAULT_TRIGGER_WAKES_PER_DAY,
                 memory: None,
                 memory_limit: crate::bot_memory::DEFAULT_MEMORY_LIMIT,

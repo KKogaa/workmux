@@ -34,6 +34,7 @@ pub(crate) fn bot(triggers: Vec<Trigger>) -> Bot {
         paused: false,
         pause_reason: None,
         triggers,
+        rules: Vec::new(),
         trigger_wakes_per_day: DEFAULT_TRIGGER_WAKES_PER_DAY,
         memory: None,
         memory_limit: crate::bot_memory::DEFAULT_MEMORY_LIMIT,

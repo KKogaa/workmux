@@ -53,6 +53,81 @@ pub(super) fn single_command(source: &str) -> Option<Vec<String>> {
     })
 }
 
+/// One command that a shell text runs, also one inside `$(...)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Part {
+    pub words: Vec<String>,
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
+    /// No word or redirect depends on a variable, a pattern or another command.
+    pub is_fixed: bool,
+}
+
+impl Part {
+    pub fn is_only_words(&self) -> bool {
+        self.is_fixed && self.reads.is_empty() && self.writes.is_empty()
+    }
+}
+
+/// `None` when the text can't be taken apart.
+pub(crate) fn parts(source: &str) -> Option<Vec<Part>> {
+    let is_odd = |ch: char| ch.is_control() && !matches!(ch, '\n' | '\t');
+    (!source.contains(is_odd))
+        .then(|| parse_script(source))
+        .flatten()
+        .map(|script| script_parts(&script))
+}
+
+/// A guess at the commands in a text that `parts` can't take apart, or that a shell gets as one word.
+pub(crate) fn rough_parts(source: &str) -> Vec<Part> {
+    source
+        .split([';', '|', '&', '(', ')', '`', '\n'])
+        .map(rough_part)
+        .collect()
+}
+
+fn rough_part(text: &str) -> Part {
+    let words: Vec<String> = text
+        .replace('>', " > ")
+        .replace('<', " ")
+        .split_whitespace()
+        .map(|word| word.replace(['\'', '"', '\\'], ""))
+        .skip_while(|word| is_shell_word(word))
+        .collect();
+    let folder_change = words
+        .iter()
+        .position(|word| matches!(word.as_str(), "cd" | "pushd"))
+        .unwrap_or_default();
+    let words = words[folder_change..].to_vec();
+    Part {
+        reads: Vec::new(),
+        writes: words
+            .windows(2)
+            .filter(|pair| pair[0] == ">")
+            .map(|pair| pair[1].clone())
+            .collect(),
+        words,
+        is_fixed: false,
+    }
+}
+
+fn script_parts(script: &Script) -> Vec<Part> {
+    script
+        .iter()
+        .flat_map(|pipeline| &pipeline.commands)
+        .flat_map(|command| {
+            let nested = command
+                .words
+                .iter()
+                .chain(command.redirects.iter().map(|redirect| &redirect.target))
+                .chain(&command.heredocs)
+                .flat_map(|word| &word.substitutions)
+                .flat_map(script_parts);
+            [command.part()].into_iter().chain(nested)
+        })
+        .collect()
+}
+
 fn is_only_words(source: &str, words: &[Word]) -> bool {
     words
         .iter()
@@ -82,6 +157,10 @@ impl Word {
             && self.raw == self.value
             && !self.starts_with_expansion
     }
+
+    fn is_in_home(&self) -> bool {
+        self.raw.starts_with("~/") && !self.raw.contains(['$', '`', '*', '?', '[', ']', '{', '}'])
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +175,17 @@ enum RedirectKind {
     HereDoc,
 }
 
+impl RedirectKind {
+    /// `None` when the target isn't a file.
+    fn writes(self) -> Option<bool> {
+        match self {
+            Self::Output | Self::Append | Self::OutputBoth | Self::AppendBoth => Some(true),
+            Self::Input => Some(false),
+            Self::DupFd | Self::HereString | Self::HereDoc => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Redirect {
     kind: RedirectKind,
@@ -107,6 +197,29 @@ struct Command {
     words: Vec<Word>,
     redirects: Vec<Redirect>,
     heredocs: Vec<Word>,
+}
+
+impl Command {
+    fn part(&self) -> Part {
+        let targets = |writes: bool| {
+            self.redirects
+                .iter()
+                .filter(|redirect| redirect.kind.writes() == Some(writes))
+                .map(|redirect| redirect.target.value.clone())
+                .collect()
+        };
+        Part {
+            words: self.words.iter().map(|word| word.value.clone()).collect(),
+            reads: targets(false),
+            writes: targets(true),
+            is_fixed: self
+                .words
+                .iter()
+                .chain(self.redirects.iter().map(|redirect| &redirect.target))
+                .all(|word| word.is_fixed() || word.is_in_home())
+                && self.heredocs.iter().all(|doc| doc.substitutions.is_empty()),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1343,11 +1456,15 @@ fn has_redirect_substitution(cmd: &Command) -> bool {
 }
 
 fn has_refused_command_name(cmd: &Command) -> bool {
-    let Some(first) = cmd.words.first() else {
-        return false;
-    };
+    cmd.words
+        .first()
+        .is_some_and(|first| is_shell_word(&first.value))
+}
+
+/// Shell keywords and builtins that run, name or change other commands.
+pub(crate) fn is_shell_word(name: &str) -> bool {
     matches!(
-        first.value.as_str(),
+        name,
         "if" | "then"
             | "elif"
             | "else"

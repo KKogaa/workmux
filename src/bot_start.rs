@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
+use std::io;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -287,6 +288,13 @@ pub fn refuse_bots(mux: &dyn Multiplexer, action: &str) -> Result<()> {
         return Ok(());
     }
     bail!("Only a person can {action}. Ask them to run this in their own terminal.")
+}
+
+/// A program a bot leaves behind has no window to tell it by, and no terminal either.
+pub fn refuse_detached(action: &str, terminal: io::Result<File>) -> Result<()> {
+    terminal.map(drop).with_context(|| {
+        format!("Only a person can {action}, in a terminal, and this command has none")
+    })
 }
 
 pub struct Request<'a> {
