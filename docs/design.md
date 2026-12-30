@@ -161,11 +161,12 @@ button, in the terminal and on the web, but saves a narrower rule.
 | Moment | In the terminal | On the web |
 |---|---|---|
 | Its chat asks permission | `y allow once`, `a always allow`, `n deny`. The line above them says `Always allow saves a rule for this exact command in <folder>.` | The same line, and the buttons "Allow once", "Always allow" and "Deny" |
-| The rule is saved | `✓ Allowed, and saved as a rule`, the command, and `This bot won't ask again for this exact command in <folder>.` `t` opens the rule. The card stays until the next key or the bot's next question | The same text, with "Edit rule", "Remove rule" and "Close" |
+| The rule is saved | `✓ Allowed, and saved as a rule`, the command, and `This bot won't ask again for this exact command in <folder>.` `t` opens the rule. The card stays until the next key or the bot's next question | The same text, `Edit or remove it in the terminal, with workmux bot rule.` and "Close" |
 | There were 20 allow rules | Also `The list was full, so your oldest allow rule is gone: <rule>` | The same |
-| An ask-first rule caused the question | No `a`. The card says `Your rule asks first for commands that start with: <words>`, and `t` opens the form with that rule. The question stays open | The same line, with "Allow once", "Deny" and "Edit rule" |
+| An ask-first rule caused the question | No `a`. The card says `Your rule asks first for commands that start with: <words>`, and `t` opens the form with that rule. The question stays open | The same line, with "Allow once", "Deny" and "Edit rule". That opens a small form for this rule only: Command, Covers and Where, with "Cancel", "Remove rule" and "Save". The question stays open |
 | The command deletes | No `a`. `No rule can allow a command that deletes, so it asks every time.` | The same line, without "Always allow" |
-| No rule may cover it for another reason | No `a`. `No rule can allow this, so it asks every time.` | The same |
+| No rule may cover it for another reason: a file edit, a program that runs other programs or presses keys for a person (a shell, `sudo`, `tmux`, `workmux send`) | No `a`. `No rule can allow this, so it asks every time.` | The same |
+| Another bot's message started the turn | No `a`. `Another bot's message started this, so you can only allow it once.` | The same |
 | Not a permission request, the folder-trust question, or an agent's question | No `a`, as today | No "Always allow", as today |
 | The question changed, or the rule can't be saved | Nothing is saved or sent, and the card gives the reason | The same |
 | The rule is saved, but the answer can't be sent | The card says both | The same |
@@ -177,8 +178,10 @@ button, in the terminal and on the web, but saves a narrower rule.
 - The card sends the chat a one-time yes. The rule is saved with the bot, never in the agent's own settings.
 - The question still stays until it is answered, however long that takes.
 - The terminal lists all rules under Rules, one of the parts of the page that `t` opens on a chat bot. Each
-  rule says `exactly` or `starts with`, where it holds, and who added it and when. The web edits only the
-  rule on the card.
+  rule says `exactly` or `starts with`, where it holds, and who added it and when. On the web only the ask-first
+  rule that raised the question can be edited.
+- Until the Rules part is built (#315), `t` doesn't open a rule. The card says
+  `Edit it with: workmux bot rule`, or `Edit or remove it with: workmux bot rule` once a rule is saved.
 
 What matters most: "Always allow" never allows more than the command you just read.
 
