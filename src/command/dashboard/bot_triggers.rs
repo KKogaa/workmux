@@ -27,6 +27,8 @@ pub struct ChatFacts {
     /// Wakes used today and allowed in a day.
     pub wakes: Option<(u32, u32)>,
     pub waits_for_trust: bool,
+    /// When the chat that asks about the folder was started.
+    pub chat_started: Option<u64>,
 }
 
 /// In the order the rows are listed: what needs a person comes first.
@@ -77,12 +79,27 @@ pub fn load_bots(mux: Arc<dyn Multiplexer>, logs: &Mutex<DecisionLogs>) -> Resul
                     now,
                     &system_offset,
                 );
-                Some((chat.bot.id.clone(), facts))
+                let chat_started = waits_for_trust.then(|| chat_started(&chat.bot)).flatten();
+                Some((
+                    chat.bot.id.clone(),
+                    ChatFacts {
+                        chat_started,
+                        ..facts
+                    },
+                ))
             }
             AnyBot::Foreman(_) => None,
         })
         .collect();
     Ok(loaded)
+}
+
+/// When the chat was last started: its record is written then.
+fn chat_started(bot: &Bot) -> Option<u64> {
+    let record = bot.dir.join(crate::command::chat::CHAT_STATE_FILE);
+    let changed = std::fs::metadata(record).and_then(|meta| meta.modified());
+    let since = changed.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(since.as_secs())
 }
 
 pub fn facts(
@@ -109,6 +126,7 @@ pub fn facts(
         triggers: rows(bot, &views, waits_for_trust, now, offset_of),
         wakes,
         waits_for_trust,
+        chat_started: None,
     }
 }
 

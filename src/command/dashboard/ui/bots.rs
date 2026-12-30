@@ -18,7 +18,7 @@ use crate::command::dashboard::app::{
 };
 use crate::command::dashboard::bots::{
     self, AgentChip, Asker, BotNode, ChatDetails, ChatPhase, DamagedBot, DecisionRun, ForemanView,
-    Node, NodeContent, NodeId, NoteTone, Question, Tone, Word,
+    Need, Node, NodeContent, NodeId, NoteTone, Question, Tone, Word,
 };
 use crate::command::dashboard::foreman_panel::Offer;
 use crate::command::dashboard::layout::FOOTER_HELP_WIDTH;
@@ -390,7 +390,7 @@ fn build_tree_rows(
         }
         let has_others = app.bots.nodes.len() > 1 || !app.bots.damaged.is_empty();
         if has_others && (is_wide || !is_page) {
-            rows.push(build_more_bots_row(app, opened_id, width));
+            rows.push(build_more_bots_row(app, opened_id, width, is_wide));
         }
         return rows;
     }
@@ -1123,7 +1123,7 @@ fn build_damaged_row(app: &App, dmg: &DamagedBot, width: u16, is_wide: bool) -> 
     }
 }
 
-fn build_more_bots_row(app: &App, opened_id: &str, width: u16) -> TreeRow {
+fn build_more_bots_row(app: &App, opened_id: &str, width: u16, is_wide: bool) -> TreeRow {
     let palette = &app.palette;
     let others: Vec<&BotNode> = app
         .bots
@@ -1142,16 +1142,32 @@ fn build_more_bots_row(app: &App, opened_id: &str, width: u16) -> TreeRow {
         Span::styled(label.clone(), Style::default().fg(palette.dimmed)),
     ];
     let mut used = 3 + label.width();
-    let urgent: Vec<&BotNode> = others.iter().copied().filter(|b| b.needs_you()).collect();
-    for (shown, bot) in urgent.iter().enumerate() {
-        let text = if bot.state.tone == Tone::Danger {
-            format!("{} {}", bot.name, bot.state.text)
+    let cant_wake = |bot: &&BotNode| bot.needs_you.contains(&Need::CantWake);
+    let asleep = others.iter().copied().filter(cant_wake).count();
+    // A narrow screen only counts the bots that can't wake.
+    let counted = !is_wide && asleep > 0;
+    let urgent: Vec<&BotNode> = others
+        .iter()
+        .copied()
+        .filter(|b| b.needs_you() && !(counted && cant_wake(b)))
+        .collect();
+    let counted = counted.then(|| (format!("{asleep} can't wake"), "✗", Tone::Danger));
+    let named = urgent.iter().map(|bot| {
+        if cant_wake(bot) {
+            (format!("{} can't wake", bot.name), "✗", Tone::Danger)
+        } else if bot.state.tone == Tone::Danger {
+            let text = format!("{} {}", bot.name, bot.state.text);
+            (text, bot.state.shape, bot.state.tone)
         } else {
-            format!("{} asks you", bot.name)
-        };
+            let text = format!("{} asks you", bot.name);
+            (text, bot.state.shape, bot.state.tone)
+        }
+    });
+    let pieces: Vec<_> = counted.into_iter().chain(named).collect();
+    for (shown, (text, shape, tone)) in pieces.iter().enumerate() {
         let piece_w = 5 + text.width();
         if used + piece_w > width as usize && shown > 0 {
-            let left = urgent.len() - shown;
+            let left = pieces.len() - shown;
             spans.push(Span::styled(
                 format!("  +{left}"),
                 Style::default().fg(palette.dimmed),
@@ -1160,10 +1176,13 @@ fn build_more_bots_row(app: &App, opened_id: &str, width: u16) -> TreeRow {
         }
         spans.push(Span::raw("   "));
         spans.push(Span::styled(
-            format!("{} ", bot.state.shape),
-            Style::default().fg(tone_color(bot.state.tone, palette)),
+            format!("{shape} "),
+            Style::default().fg(tone_color(*tone, palette)),
         ));
-        spans.push(Span::styled(text, Style::default().fg(palette.dimmed)));
+        spans.push(Span::styled(
+            text.clone(),
+            Style::default().fg(palette.dimmed),
+        ));
         used += piece_w;
     }
     TreeRow {
@@ -1741,6 +1760,40 @@ fn answer_card(
         let mut lines = ask;
         lines.extend(detail.flat_map(|row| wrapped(row, text, width)));
         lines.extend([Line::raw(""), hint]);
+        return Some(AnswerCard {
+            title,
+            lines,
+            short,
+            on_screen: None,
+        });
+    }
+
+    if question.trust {
+        let ask = format!("Trust the folder {}?", bots::CHAT_FOLDER);
+        let has_triggers = bot
+            .chat
+            .as_ref()
+            .is_some_and(|chat| !chat.facts.triggers.is_empty());
+        let held =
+            has_triggers.then_some("Its triggers are held until you answer, and nothing is lost.");
+        let never = "workmux never answers this for you.";
+        let why: Vec<&str> = held.into_iter().chain([never]).collect();
+        let hint = if app.bots.opened.is_some() {
+            ("i", " answer it in the chat")
+        } else {
+            ("Enter", " opens its chat")
+        };
+        let hint = Line::from(vec![
+            Span::styled(hint.0, bold),
+            Span::styled(hint.1, dimmed),
+        ]);
+        let ask = wrapped(&ask, bold, width);
+        let mut short = ask.clone();
+        short.truncate(1);
+        short.push(hint.clone());
+        let mut lines = ask;
+        lines.extend(wrapped(&why.join(" "), text, width));
+        lines.push(hint);
         return Some(AnswerCard {
             title,
             lines,

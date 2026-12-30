@@ -7,9 +7,9 @@ use crossterm::event::KeyCode;
 use super::tests::{render_text, sample_chat_loaded, test_app_on};
 use crate::command::bot_chat::ChatStatus;
 use crate::command::bots::AnyBot;
-use crate::command::dashboard::app::{App, AppEvent, ControlTrigger, TriggerJob};
+use crate::command::dashboard::app::{App, AppEvent, BotsCommand, ControlTrigger, TriggerJob};
 use crate::command::dashboard::bot_triggers::{ChatFacts, TriggerRow, TriggerState};
-use crate::command::dashboard::bots::Loaded;
+use crate::command::dashboard::bots::{Loaded, Need};
 use crate::multiplexer::types::ChatPane;
 use crate::workflow::create::tests::TestMux;
 
@@ -47,6 +47,7 @@ fn loaded(rows: Vec<TriggerRow>) -> Loaded {
         triggers: rows,
         wakes: Some((2, 5)),
         waits_for_trust: false,
+        chat_started: None,
     };
     Loaded {
         bots: vec![chat, sample_chat_loaded("c2", "docs keeper")],
@@ -423,4 +424,63 @@ fn a_bots_keys_do_nothing_on_the_page() {
 
     assert_eq!(render_text(&mut app, 120, 36), page);
     assert!(!app.input_mode);
+}
+
+/// The opened chat bot's chat asks about its folder, and the other bot's updates are off.
+fn asking_and_asleep() -> Loaded {
+    let mut loaded = loaded(triggers(1));
+    let asking = loaded.facts.get_mut("c1").unwrap();
+    asking.waits_for_trust = true;
+    asking.chat_started = Some(1);
+    let mut row = trigger_row(1);
+    row.retry = true;
+    let asleep = ChatFacts {
+        triggers: vec![row],
+        ..ChatFacts::default()
+    };
+    loaded.facts.insert("c2".to_string(), asleep);
+    loaded
+}
+
+#[test]
+fn a_folder_question_is_shown_as_needing_you_and_is_never_answered() {
+    for (width, height) in [(120, 36), (72, 30)] {
+        let (mut app, _events) = test_app_on(Arc::new(TestMux::default()));
+        let mut loaded = asking_and_asleep();
+        if let AnyBot::Chat(bot) = &mut loaded.bots[0].bot {
+            bot.chat = ChatStatus::Running {
+                pane_id: "%9".to_string(),
+                old: Vec::new(),
+            };
+        }
+        app.apply_event(AppEvent::Bots(Ok(loaded)));
+        app.bots_command(BotsCommand::Next);
+        app.bots_command(BotsCommand::Previous);
+        let screen = render_text(&mut app, width, height);
+
+        for text in [
+            "asks you to trust the folder ~",
+            "can't wake: its updates are off",
+            "Trust the folder ~?",
+            "answers this for you.",
+        ] {
+            assert!(screen.contains(text), "{text}\n{screen}");
+        }
+        assert!(!screen.contains("allow once"), "{screen}");
+        let [asking, asleep] = &app.bots.nodes[..] else {
+            panic!("two bots");
+        };
+        assert_eq!(asking.questions.len(), 1);
+        assert_eq!(asking.needs_you, [Need::ChatWaiting]);
+        assert_eq!(asleep.needs_you, [Need::CantWake]);
+    }
+}
+
+#[test]
+fn an_opened_bot_counts_the_bots_that_cant_wake() {
+    let mut app = opened(triggers(1));
+    app.apply_event(AppEvent::Bots(Ok(asking_and_asleep())));
+
+    assert!(render_text(&mut app, 120, 36).contains("✗ docs keeper can't wake"));
+    assert!(render_text(&mut app, 72, 30).contains("✗ 1 can't wake"));
 }

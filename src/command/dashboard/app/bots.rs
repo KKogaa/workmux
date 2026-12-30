@@ -361,7 +361,9 @@ impl BotsState {
         let shows_oldest = is_opened_foreman || matches!(self.selected, Some(NodeId::Bot(_)));
         on_row
             .or_else(|| bot.questions.first().filter(|_| shows_oldest))
-            .filter(|question| question.asker != Asker::Chat || question.dialog.is_some())
+            .filter(|question| {
+                question.asker != Asker::Chat || question.dialog.is_some() || question.trust
+            })
     }
 
     pub fn selected_parked_item(&self) -> Option<(String, String)> {

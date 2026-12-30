@@ -421,10 +421,14 @@ impl Word {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Need {
-    AgentWaiting { pane_id: String },
+    AgentWaiting {
+        pane_id: String,
+    },
     LoopDied,
     PausedItself,
     ChatWaiting,
+    /// A chat bot whose triggers aren't watched because its updates are off.
+    CantWake,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -451,7 +455,15 @@ pub struct Question {
     pub asker: Asker,
     pub asked_at: Option<u64>,
     pub dialog: Option<Dialog>,
+    /// The chat asks to trust its folder, which only the person can answer, in the chat.
+    pub trust: bool,
 }
+
+/// The folder every chat starts in: the home folder.
+pub const CHAT_FOLDER: &str = "~";
+
+pub const CANT_WAKE: &str = "can't wake: its updates are off, Enter starts them";
+const CANT_WAKE_OPENED: &str = "can't wake: its updates are off, t then r starts them";
 
 impl Question {
     fn of(agent: &AgentPane, asker: Asker) -> Option<Self> {
@@ -460,6 +472,7 @@ impl Question {
             asker,
             asked_at: agent.status_ts,
             dialog: None,
+            trust: false,
         })
     }
 
@@ -1280,6 +1293,10 @@ pub fn more_questions(questions: &[Question]) -> String {
 fn question_note(questions: &[Question]) -> Option<(String, NoteTone)> {
     let first = questions.first()?;
     let more = more_questions(questions);
+    if first.trust {
+        let note = format!("asks you to trust the folder {CHAT_FOLDER}{more}");
+        return Some((note, NoteTone::NeedsYou));
+    }
     Some(match (&first.asker, &first.dialog) {
         (Asker::Chat, Some(dialog)) => (
             format!("asks you: {}{more}", dialog.reason()),
@@ -1335,7 +1352,11 @@ pub fn apply_chat_phases(
     now: u64,
 ) {
     for node in nodes {
-        let Some(phase) = phases.get(&node.id) else {
+        if opened == Some(node.id.as_str()) && node.note == CANT_WAKE {
+            node.note = CANT_WAKE_OPENED.to_string();
+        }
+        let asks_trust = node.questions.iter().any(|question| question.trust);
+        let Some(phase) = phases.get(&node.id).filter(|_| !asks_trust) else {
             continue;
         };
         let key = if opened == Some(node.id.as_str()) {
@@ -1410,6 +1431,7 @@ fn build_chat_work(
                 asker,
                 asked_at: agent.map_or(work.since, |agent| agent.status_ts),
                 dialog: None,
+                trust: false,
             });
         }
         let leader = live
@@ -1509,7 +1531,19 @@ fn build_chat(
     let work = bot.work.as_deref().unwrap_or_default();
     let built = build_chat_work(&bot.bot.id, work, agents, prs, now);
     let mut questions = built.questions;
-    questions.extend(chat_agent.and_then(|agent| Question::of(agent, Asker::Chat)));
+    let trust = match &bot.chat {
+        ChatStatus::Running { pane_id, .. } if facts.waits_for_trust => Some(Question {
+            pane_id: pane_id.clone(),
+            asker: Asker::Chat,
+            asked_at: facts.chat_started,
+            dialog: None,
+            trust: true,
+        }),
+        _ => None,
+    };
+    let asks_in_chat =
+        trust.or_else(|| chat_agent.and_then(|agent| Question::of(agent, Asker::Chat)));
+    questions.extend(asks_in_chat);
     sort_oldest_first(&mut questions);
 
     let chat_works = chat_agent.filter(|agent| agent.status == Some(AgentStatus::Working));
@@ -1545,6 +1579,13 @@ fn build_chat(
         };
         (word, job())
     };
+    // A trigger can be retried only when neither it nor its bot is paused.
+    let cant_wake = questions.is_empty() && facts.triggers.iter().any(|trigger| trigger.retry);
+    let own_note = if cant_wake {
+        (CANT_WAKE.to_string(), NoteTone::Danger)
+    } else {
+        own_note
+    };
     let (note, note_tone) = if let Some(label) = busy {
         (label.to_string(), NoteTone::Normal)
     } else if let Some(reason) = failed {
@@ -1555,6 +1596,9 @@ fn build_chat(
     let mut needs_you: Vec<Need> = questions.iter().map(Question::need).collect();
     if pause_reason.is_some() {
         needs_you.push(Need::PausedItself);
+    }
+    if cant_wake {
+        needs_you.push(Need::CantWake);
     }
 
     BotNode {
