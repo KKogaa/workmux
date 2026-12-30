@@ -25,6 +25,7 @@ use super::bot_card::CardOnScreen;
 use super::bot_form::{self, BotPopup, ListRepos, RunFormJob, Select};
 use super::bot_page::OpenedView;
 use super::chat::ChatTab;
+use super::trigger_job::{ControlTrigger, TriggerJobs, control_trigger};
 use super::types::AppEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +121,8 @@ pub struct BotsState {
     /// The chat bots being paused (`true`) or resumed.
     pausing: HashMap<String, bool>,
     pub control_chat: ControlChat,
+    pub control_trigger: ControlTrigger,
+    pub trigger_jobs: TriggerJobs,
     pub confirm_stop: Option<String>,
     pub hits: Vec<HitArea>,
     pub scroll: usize,
@@ -160,6 +163,8 @@ impl Default for BotsState {
             failed_retry: HashMap::new(),
             pausing: HashMap::new(),
             control_chat,
+            control_trigger,
+            trigger_jobs: TriggerJobs::default(),
             confirm_stop: None,
             hits: Vec::new(),
             scroll: 0,
@@ -832,6 +837,9 @@ impl App {
 
     pub fn bots_command(&mut self, command: BotsCommand) {
         match command {
+            BotsCommand::Pause if self.bots.page().is_some() => self.pause_selected_trigger(),
+            BotsCommand::Resume if self.bots.page().is_some() => self.resume_selected_trigger(),
+            BotsCommand::Remove if self.bots.page().is_some() => self.ask_remove_trigger(),
             BotsCommand::Next => self.move_bot_selection(1),
             BotsCommand::Previous => self.move_bot_selection(-1),
             BotsCommand::PageDown => {

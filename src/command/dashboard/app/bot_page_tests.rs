@@ -1,11 +1,13 @@
-use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crossterm::event::KeyCode;
 
 use super::tests::{render_text, sample_chat_loaded, test_app_on};
 use crate::command::bot_chat::ChatStatus;
 use crate::command::bots::AnyBot;
-use crate::command::dashboard::app::{App, AppEvent};
+use crate::command::dashboard::app::{App, AppEvent, ControlTrigger, TriggerJob};
 use crate::command::dashboard::bot_triggers::{ChatFacts, TriggerRow, TriggerState};
 use crate::command::dashboard::bots::Loaded;
 use crate::multiplexer::types::ChatPane;
@@ -24,6 +26,7 @@ fn trigger_row(number: usize) -> TriggerRow {
         asks: format!("Review runs, number {number}."),
         wakes: "after 5 runs".to_string(),
         retry: false,
+        paused: false,
     }
 }
 
@@ -55,6 +58,10 @@ fn loaded(rows: Vec<TriggerRow>) -> Loaded {
 
 /// The dashboard with the chat bot `c1` opened on its chat.
 fn opened(rows: Vec<TriggerRow>) -> App {
+    opened_with_events(rows).0
+}
+
+fn opened_with_events(rows: Vec<TriggerRow>) -> (App, Receiver<AppEvent>) {
     let mux = TestMux::default();
     *mux.screen.lock().unwrap() = Some("Is lantern ready?\n".to_string());
     let pane = ChatPane {
@@ -62,10 +69,10 @@ fn opened(rows: Vec<TriggerRow>) -> App {
         session_id: None,
     };
     mux.bot_chats.lock().unwrap().insert("c1".to_string(), pane);
-    let (mut app, _events) = test_app_on(Arc::new(mux));
+    let (mut app, events) = test_app_on(Arc::new(mux));
     app.apply_event(AppEvent::Bots(Ok(loaded(rows))));
     super::work_tests::open(&mut app);
-    app
+    (app, events)
 }
 
 fn line_with<'a>(screen: &'a str, text: &str) -> Option<&'a str> {
@@ -290,4 +297,130 @@ fn a_row_above_the_chat_opens_the_page_on_its_trigger() {
     app.bots_click(u16::try_from(row.unwrap()).unwrap(), 10, false);
 
     assert_eq!(selected(&app), Some("t2"));
+}
+
+static CALLS: Mutex<Vec<(String, String, TriggerJob)>> = Mutex::new(Vec::new());
+
+/// Opens the page of a bot with two triggers, the second paused, with a job function of the
+/// test's own.
+fn page_with(control: ControlTrigger) -> (App, Receiver<AppEvent>) {
+    let mut rows = triggers(2);
+    rows[1].state = TriggerState::Paused;
+    rows[1].paused = true;
+    let (mut app, events) = opened_with_events(rows);
+    app.bots.control_trigger = control;
+    press(&mut app, KeyCode::Char('t'));
+    (app, events)
+}
+
+fn finish(app: &mut App, events: &Receiver<AppEvent>) {
+    let event = std::iter::from_fn(|| events.recv_timeout(Duration::from_secs(5)).ok())
+        .find(|event| matches!(event, AppEvent::TriggerJob(..)))
+        .expect("the job ends");
+    app.apply_event(event);
+}
+
+fn footer_message(app: &App) -> &str {
+    app.status_message.as_ref().map_or("", |(text, _)| text)
+}
+
+#[test]
+fn the_page_keys_change_the_selected_trigger_and_remove_asks_first() {
+    let (mut app, events) = page_with(|_, bot, trigger, job| {
+        CALLS
+            .lock()
+            .unwrap()
+            .push((bot.to_string(), trigger.to_string(), job));
+        Ok(None)
+    });
+
+    press(&mut app, KeyCode::Char('r'));
+    press(&mut app, KeyCode::Char('p'));
+    assert!(render_text(&mut app, 120, 36).contains("pausing..."));
+    press(&mut app, KeyCode::Char('p'));
+    finish(&mut app, &events);
+    assert_eq!(footer_message(&app), "Paused: every 1 ended runs");
+
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('p'));
+    press(&mut app, KeyCode::Char('r'));
+    finish(&mut app, &events);
+
+    press(&mut app, KeyCode::Char('D'));
+    let popup = render_text(&mut app, 120, 36);
+    for text in [
+        "Remove this trigger?",
+        "Every 2 ended runs, its own projects",
+        "Deleted: its instruction and its count, 3 of 5.",
+    ] {
+        assert!(popup.contains(text), "{popup}");
+    }
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Char('n'));
+    assert!(app.bots.popup.is_none());
+    press(&mut app, KeyCode::Char('D'));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(CALLS.lock().unwrap().len(), 2);
+    press(&mut app, KeyCode::Char('D'));
+    press(&mut app, KeyCode::Char('y'));
+    finish(&mut app, &events);
+
+    let calls = [
+        ("c1", "t1", TriggerJob::Pause),
+        ("c1", "t2", TriggerJob::Resume),
+        ("c1", "t2", TriggerJob::Remove),
+    ]
+    .map(|(bot, trigger, job)| (bot.to_string(), trigger.to_string(), job));
+    assert_eq!(*CALLS.lock().unwrap(), calls);
+}
+
+#[test]
+fn a_failed_job_says_why_until_it_is_tried_again() {
+    let (mut app, events) = page_with(|_, _, _, _| anyhow::bail!("disk is full"));
+
+    press(&mut app, KeyCode::Char('p'));
+    finish(&mut app, &events);
+
+    for (width, height) in [(120, 36), (72, 30)] {
+        let screen = render_text(&mut app, width, height);
+        assert!(
+            screen.contains("✗ Couldn't pause it: disk is full"),
+            "{screen}"
+        );
+        assert!(screen.contains("it is still watching. p tries"), "{screen}");
+    }
+    press(&mut app, KeyCode::Char('p'));
+    assert!(!render_text(&mut app, 120, 36).contains("disk is full"));
+    finish(&mut app, &events);
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('t'));
+    assert!(!render_text(&mut app, 120, 36).contains("disk is full"));
+}
+
+#[test]
+fn a_failure_after_the_page_closed_goes_to_the_footer() {
+    let (mut app, events) = page_with(|_, _, _, _| anyhow::bail!("disk is full"));
+
+    press(&mut app, KeyCode::Char('p'));
+    press(&mut app, KeyCode::Esc);
+    finish(&mut app, &events);
+
+    assert_eq!(
+        footer_message(&app),
+        "Couldn't pause it (every 1 ended runs): disk is full"
+    );
+}
+
+#[test]
+fn a_bots_keys_do_nothing_on_the_page() {
+    let (mut app, _events) = page_with(|_, _, _, _| panic!("no job was asked for"));
+    let page = render_text(&mut app, 120, 36);
+
+    for key in ['i', 'w', 'e', 'N', 'o', 'y', 'n'] {
+        press(&mut app, KeyCode::Char(key));
+    }
+    press(&mut app, KeyCode::Enter);
+
+    assert_eq!(render_text(&mut app, 120, 36), page);
+    assert!(!app.input_mode);
 }

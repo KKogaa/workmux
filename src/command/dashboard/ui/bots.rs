@@ -1962,7 +1962,7 @@ fn bots_footer_hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static st
         return work_hints(app, is_wide);
     }
     if app.bots.page().is_some() {
-        return bot_page::hints(is_wide);
+        return bot_page::hints(app, is_wide);
     }
     if let Some(chat) = app.focused_chat_tab() {
         return chat_hints(app, chat);

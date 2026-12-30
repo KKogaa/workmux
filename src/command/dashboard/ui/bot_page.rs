@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 use super::bot_form::wrap;
 use super::bots::{WIDE_MIN_WIDTH, fit_width, pad_to};
 use super::theme::ThemePalette;
-use crate::command::dashboard::app::{App, BotSection, HitArea, RowKind};
+use crate::command::dashboard::app::{App, BotSection, HitArea, RowKind, TriggerJob};
 use crate::command::dashboard::bot_triggers::{TriggerRow, TriggerState};
 
 /// How many triggers are listed above the chat.
@@ -121,8 +121,27 @@ fn row(trigger: &TriggerRow, width: usize, palette: &ThemePalette) -> Vec<Span<'
     spans
 }
 
-pub(super) fn hints(_is_wide: bool) -> Vec<(&'static str, &'static str)> {
-    vec![("Esc", "Chat"), ("j/k", "Move"), ("q", "Quit")]
+/// The footer of the page: what the keys do to the selected trigger.
+pub(super) fn hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str)> {
+    let mut hints = Vec::new();
+    let selected = app.bots.page().and_then(|page| page.selected.as_ref());
+    let mut rows = app.bots.page_triggers().iter();
+    if let Some(row) = rows.find(|row| Some(&row.id) == selected) {
+        if !row.paused {
+            hints.push(("p", "Pause"));
+        }
+        if row.paused {
+            hints.push(("r", "Resume"));
+        } else if row.retry {
+            hints.push(("r", "Try again"));
+        }
+        hints.push(("D", "Remove"));
+    }
+    hints.push(("Esc", "Chat"));
+    if is_wide {
+        hints.extend([("j/k", "Move"), ("q", "Quit")]);
+    }
+    hints
 }
 
 /// The page of the opened bot's triggers: the list, and what the selected one is doing.
@@ -139,9 +158,16 @@ pub(super) fn render(f: &mut Frame, app: &mut App, area: Rect) {
         .position(|row| Some(&row.id) == selected.as_ref());
     let inner_width = usize::from(area.width.saturating_sub(2));
 
-    let detail = place
-        .and_then(|place| triggers.get(place))
-        .map(|trigger| (trigger, detail_lines(trigger, inner_width, palette)));
+    let bot_id = app.bots.opened.clone().unwrap_or_default();
+    let jobs = &app.bots.trigger_jobs;
+    let key = |trigger: &TriggerRow| (bot_id.clone(), trigger.id.clone());
+    let note = |trigger: &TriggerRow| jobs.busy.get(&key(trigger)).map(|(job, _)| job.note());
+
+    let detail = place.and_then(|place| triggers.get(place)).map(|trigger| {
+        let failed = jobs.failed.get(&key(trigger));
+        let lines = detail_lines(trigger, failed, inner_width, palette);
+        (trigger, lines)
+    });
     let detail_height = detail.as_ref().map_or(0, |(_, lines)| {
         let wanted = u16::try_from(lines.len())
             .unwrap_or(u16::MAX)
@@ -221,9 +247,9 @@ pub(super) fn render(f: &mut Frame, app: &mut App, area: Rect) {
         visible.for_each(|trigger| {
             let is_selected = Some(&trigger.id) == selected.as_ref();
             let lines = if is_wide {
-                vec![wide_row(trigger, inner_width, palette)]
+                vec![wide_row(trigger, note(trigger), inner_width, palette)]
             } else {
-                narrow_rows(trigger, inner_width, palette)
+                narrow_rows(trigger, note(trigger), inner_width, palette)
             };
             lines.into_iter().for_each(|line| {
                 let line = if is_selected {
@@ -363,12 +389,18 @@ fn header(width: usize) -> String {
     text
 }
 
-fn wide_row(trigger: &TriggerRow, width: usize, palette: &ThemePalette) -> Line<'static> {
+fn wide_row(
+    trigger: &TriggerRow,
+    note: Option<&str>,
+    width: usize,
+    palette: &ThemePalette,
+) -> Line<'static> {
     let (glyph, color) = mark(trigger.state, palette);
     let text = Style::default().fg(palette.text);
     let dimmed = Style::default().fg(palette.dimmed);
     let column = |value: &str, col: usize| pad_to(&fit_width(value, col - 2), col);
-    let state = format!("{glyph} {}", state_words(trigger.state));
+    let words = note.unwrap_or(state_words(trigger.state));
+    let state = format!("{glyph} {words}");
     let mut spans = vec![
         Span::raw(" "),
         Span::styled(column(&state, STATE_COL), Style::default().fg(color)),
@@ -390,13 +422,19 @@ fn wide_row(trigger: &TriggerRow, width: usize, palette: &ThemePalette) -> Line<
 }
 
 /// Two lines: the event with its count or what stops it, then its projects and last wake.
-fn narrow_rows(trigger: &TriggerRow, width: usize, palette: &ThemePalette) -> Vec<Line<'static>> {
+fn narrow_rows(
+    trigger: &TriggerRow,
+    note: Option<&str>,
+    width: usize,
+    palette: &ThemePalette,
+) -> Vec<Line<'static>> {
     let (glyph, color) = mark(trigger.state, palette);
     let text = Style::default().fg(palette.text);
     let dimmed = Style::default().fg(palette.dimmed);
-    let (right, right_style) = match trigger.state {
-        TriggerState::Watching => (trigger.count.clone(), text),
-        state => (
+    let (right, right_style) = match (note, trigger.state) {
+        (Some(note), _) => (note.to_string(), dimmed),
+        (None, TriggerState::Watching) => (trigger.count.clone(), text),
+        (None, state) => (
             format!("{glyph} {}", state_words(state)),
             Style::default().fg(color),
         ),
@@ -415,7 +453,39 @@ fn narrow_rows(trigger: &TriggerRow, width: usize, palette: &ThemePalette) -> Ve
     vec![first, Line::styled(format!("   {about}"), dimmed)]
 }
 
-fn detail_lines(trigger: &TriggerRow, width: usize, palette: &ThemePalette) -> Vec<Line<'static>> {
+/// What went wrong with the last job on a trigger, shown where its state was.
+fn failure_lines(
+    trigger: &TriggerRow,
+    (job, reason): &(TriggerJob, String),
+    width: usize,
+    palette: &ThemePalette,
+) -> Vec<Line<'static>> {
+    let after = match job {
+        TriggerJob::StartUpdates => format!("{} tries again.", job.retry_key()),
+        _ => format!(
+            "Nothing changed, it is still {}. {} tries again.",
+            state_words(trigger.state),
+            job.retry_key()
+        ),
+    };
+    let room = width.saturating_sub(4);
+    let danger = Style::default().fg(palette.danger);
+    let mut lines = wrap(&format!("{}: {reason}", job.failure()), room, danger);
+    lines.extend(wrap(&after, room, Style::default().fg(palette.text)));
+    let indented = lines.into_iter().enumerate().map(|(index, mut line)| {
+        let lead = if index == 0 { " ✗ " } else { "   " };
+        line.spans.insert(0, Span::raw(lead));
+        line
+    });
+    indented.chain([Line::raw("")]).collect()
+}
+
+fn detail_lines(
+    trigger: &TriggerRow,
+    failed: Option<&(TriggerJob, String)>,
+    width: usize,
+    palette: &ThemePalette,
+) -> Vec<Line<'static>> {
     let now = match trigger.state {
         TriggerState::CantRun | TriggerState::Held => {
             format!("{}: {}", state_words(trigger.state), trigger.now)
@@ -433,28 +503,34 @@ fn detail_lines(trigger: &TriggerRow, width: usize, palette: &ThemePalette) -> V
         .fg(palette.dimmed)
         .add_modifier(Modifier::BOLD);
     let room = width.saturating_sub(LABEL_COL + 2);
+    let now_part = failed.is_none().then_some(("Now", now.as_str(), now_style));
     let parts = [
-        ("Now", now.as_str(), now_style),
         ("Asks", trigger.asks.as_str(), text),
         ("Wakes", trigger.wakes.as_str(), text),
     ];
-    parts
-        .into_iter()
-        .flat_map(|(label, value, style)| {
-            let wrapped = wrap(value, room, style).into_iter().enumerate();
-            wrapped.map(move |(index, line)| {
-                let label = if index == 0 { label } else { "" };
-                let mut spans = vec![Span::styled(
-                    format!(" {}", pad_to(label, LABEL_COL)),
-                    label_style,
-                )];
-                spans.extend(
-                    line.spans
-                        .into_iter()
-                        .map(|span| span.patch_style(line.style)),
-                );
-                Line::from(spans)
-            })
-        })
-        .collect()
+    let mut lines = failed.map_or_else(Vec::new, |failed| {
+        failure_lines(trigger, failed, width, palette)
+    });
+    lines.extend(
+        now_part
+            .into_iter()
+            .chain(parts)
+            .flat_map(|(label, value, style)| {
+                let wrapped = wrap(value, room, style).into_iter().enumerate();
+                wrapped.map(move |(index, line)| {
+                    let label = if index == 0 { label } else { "" };
+                    let mut spans = vec![Span::styled(
+                        format!(" {}", pad_to(label, LABEL_COL)),
+                        label_style,
+                    )];
+                    spans.extend(
+                        line.spans
+                            .into_iter()
+                            .map(|span| span.patch_style(line.style)),
+                    );
+                    Line::from(spans)
+                })
+            }),
+    );
+    lines
 }

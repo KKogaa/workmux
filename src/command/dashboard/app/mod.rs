@@ -15,6 +15,7 @@ mod graph;
 mod preview;
 pub(super) mod quota;
 mod resurrect;
+mod trigger_job;
 mod types;
 pub(super) mod usage;
 mod worktrees;
@@ -27,6 +28,7 @@ pub use bot_page::{BotSection, OpenedView};
 pub use bots::{BotsCommand, BotsState, HitArea, RowKind, bot_offers, stop_agents_sentence};
 pub use chat::{ChatId, ChatTab, ChatView, StartChat};
 pub use graph::{FilterEdit, GraphCommand, GraphState};
+pub use trigger_job::{ControlTrigger, TriggerJob};
 pub use types::*;
 
 use anyhow::Result;

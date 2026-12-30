@@ -54,6 +54,7 @@ pub struct TriggerRow {
     pub wakes: String,
     /// Starting the bot's updates would help.
     pub retry: bool,
+    pub paused: bool,
 }
 
 pub fn load_bots(mux: Arc<dyn Multiplexer>, logs: &Mutex<DecisionLogs>) -> Result<Loaded, String> {
@@ -153,6 +154,7 @@ fn row(
         asks: printable(&trigger.instruction),
         wakes: wake_words(trigger),
         retry: view.held == Some(Held::UpdatesOff),
+        paused: trigger.paused,
     }
 }
 

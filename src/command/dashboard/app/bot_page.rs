@@ -101,6 +101,7 @@ impl App {
         let first = || self.bots.page_triggers().first().map(|row| row.id.clone());
         let selected = trigger.or_else(first);
         self.input_mode = false;
+        self.bots.trigger_jobs.failed.clear();
         self.bots.view = OpenedView::Page(BotPage {
             section: BotSection::Triggers,
             selected,
@@ -112,6 +113,7 @@ impl App {
     }
 
     pub(super) fn close_bot_page(&mut self) {
+        self.bots.trigger_jobs.failed.clear();
         self.bots.view = OpenedView::Chat;
         self.bots.scroll = 0;
         self.bot_selection_changed();

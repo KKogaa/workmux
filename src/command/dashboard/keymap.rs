@@ -333,7 +333,7 @@ fn bot_page_normal_key(key: KeyEvent) -> Option<Action> {
     match key.code {
         KeyCode::Char('n' | 'p' | 'd' | 'u' | 'c') if ctrl => bots_normal_key(key),
         KeyCode::Char('t') => Some(Action::Bots(BotsCommand::TogglePage)),
-        KeyCode::Char('?' | 'q' | 'j' | 'k' | 'T' | 'W' | ':')
+        KeyCode::Char('?' | 'q' | 'j' | 'k' | 'p' | 'r' | 'D' | 'T' | 'W' | ':')
         | KeyCode::Tab
         | KeyCode::Down
         | KeyCode::Up
@@ -652,6 +652,9 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("j/k", "Navigate up/down"),
             ("^d/^u", "Page down/up"),
             ("Home/End", "First/last row"),
+            ("p", "Pause the trigger"),
+            ("r", "Resume the trigger, or start the bot's updates"),
+            ("D", "Remove the trigger"),
             ("t/Esc", "Back to the chat"),
             ("Tab", "Switch view"),
             ("T", "Cycle theme"),

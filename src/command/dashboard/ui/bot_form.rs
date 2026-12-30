@@ -501,6 +501,22 @@ fn remove_lines(look: &Look, kept: &str) -> Vec<Line<'static>> {
     lines
 }
 
+fn remove_trigger_lines(look: &Look, about: &str, count: &str) -> Vec<Line<'static>> {
+    let lost = match count {
+        "-" | "?" => "Deleted: its instruction and its count.".to_string(),
+        count => format!("Deleted: its instruction and its count, {count}."),
+    };
+    let mut lines = wrap("Remove this trigger?", look.width, look.text());
+    lines.push(Line::raw(""));
+    lines.extend(wrap(about, look.width, look.text()));
+    lines.push(Line::raw(""));
+    lines.extend(wrap(&lost, look.width, look.danger()));
+    lines.extend(wrap("Kept: what the bot learned.", look.width, look.dim()));
+    lines.push(Line::raw(""));
+    lines.push(keys(look, &[("y", "remove"), ("n", "cancel")]));
+    lines
+}
+
 pub fn render_bot_popup(f: &mut Frame, app: &mut App) {
     let chat = &app.config.chat;
     let agent = [Some(chat.harness()), chat.model()];
@@ -526,6 +542,17 @@ pub fn render_bot_popup(f: &mut Frame, app: &mut App) {
             look.width = text_width(REMOVE_WIDTH);
             let lines = remove_lines(&look, kept);
             message_popup(f, &look, &format!("Remove {name}"), lines);
+        }
+        Some(BotPopup::ConfirmRemoveTrigger {
+            event,
+            projects,
+            count,
+            ..
+        }) => {
+            look.width = text_width(REMOVE_WIDTH);
+            let about = format!("{event}, {projects}");
+            let lines = remove_trigger_lines(&look, &about, count);
+            message_popup(f, &look, "Remove trigger", lines);
         }
     }
 }

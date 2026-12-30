@@ -1010,6 +1010,13 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 "Tab",
                 Action::SwitchTab,
             ),
+            ("Pause trigger", "p", Action::Bots(BotsCommand::Pause)),
+            (
+                "Resume trigger / start updates",
+                "r",
+                Action::Bots(BotsCommand::Resume),
+            ),
+            ("Remove trigger", "D", Action::Bots(BotsCommand::Remove)),
             (
                 "Back to the chat",
                 "t",
