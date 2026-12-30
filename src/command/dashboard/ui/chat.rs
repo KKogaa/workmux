@@ -31,7 +31,7 @@ pub(super) fn render_chat(f: &mut Frame, app: &mut App, id: &ChatId, area: Rect)
         typing: app.input_mode,
         hint: match id {
             ChatId::Main => None,
-            ChatId::Bot(_) if app.bots.in_work => Some("w to the chat"),
+            ChatId::Bot(_) if app.bots.in_work() => Some("w to the chat"),
             ChatId::Bot(_) => Some("i to type"),
         },
         failure_advice: match id {

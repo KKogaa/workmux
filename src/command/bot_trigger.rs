@@ -439,7 +439,7 @@ impl<'a> Row<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Held {
+pub(crate) enum Held {
     UnknownEvent,
     TriggerPaused,
     BotPaused,
@@ -453,7 +453,7 @@ enum Held {
 
 #[derive(Debug, Serialize)]
 pub struct TriggerView {
-    id: String,
+    pub(crate) id: String,
     event: String,
     every: Option<u64>,
     projects: Projects,
@@ -467,18 +467,18 @@ pub struct TriggerView {
     min_runs: Option<NonZeroU32>,
     /// When a time trigger comes next.
     #[serde(skip_serializing_if = "Option::is_none")]
-    next: Option<u64>,
-    count: Option<u64>,
-    last_wake: Option<u64>,
-    min_gap_secs: u64,
-    wakes_today: Option<u32>,
-    wakes_per_day: u32,
-    held: Option<Held>,
-    held_until: Option<u64>,
+    pub(crate) next: Option<u64>,
+    pub(crate) count: Option<u64>,
+    pub(crate) last_wake: Option<u64>,
+    pub(crate) min_gap_secs: u64,
+    pub(crate) wakes_today: Option<u32>,
+    pub(crate) wakes_per_day: u32,
+    pub(crate) held: Option<Held>,
+    pub(crate) held_until: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    address: Option<String>,
+    pub(crate) address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    unreachable: Option<String>,
+    pub(crate) unreachable: Option<String>,
     #[serde(skip)]
     port_configured: bool,
 }
@@ -490,24 +490,31 @@ pub fn views_or_warn(bot: &Bot, updates: Option<bool>, now: u64) -> Vec<TriggerV
     let wake = Wake::load(&bot.dir)
         .inspect_err(|error| eprintln!("Can't tell the counts of '{}': {error:#}", bot.name))
         .ok();
+    views_with_web_panel(bot, wake.as_ref(), updates, now)
+}
+
+pub(crate) fn views_with_web_panel(
+    bot: &Bot,
+    wake: Option<&Wake>,
+    updates: Option<bool>,
+    now: u64,
+) -> Vec<TriggerView> {
     let has_webhook = bot.triggers.iter().any(Trigger::is_webhook);
     let panel = has_webhook.then(|| web::running().ok().flatten()).flatten();
     let port_configured = !has_webhook
         || Config::load(None)
             .ok()
             .is_some_and(|config| config.web.port.is_some());
-    views_with_panel(
-        bot,
-        wake.as_ref(),
-        updates,
-        now,
-        panel.as_ref(),
-        port_configured,
-    )
+    views_with_panel(bot, wake, updates, now, panel.as_ref(), port_configured)
 }
 
 #[cfg(test)]
-fn views(bot: &Bot, wake: Option<&Wake>, updates: Option<bool>, now: u64) -> Vec<TriggerView> {
+pub(crate) fn views(
+    bot: &Bot,
+    wake: Option<&Wake>,
+    updates: Option<bool>,
+    now: u64,
+) -> Vec<TriggerView> {
     views_with_panel(bot, wake, updates, now, None, true)
 }
 

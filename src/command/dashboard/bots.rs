@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use super::bot_triggers::ChatFacts;
 use crate::agent_display::{extract_project_name, sanitize_pane_title};
 use crate::bot_start;
 use crate::bot_store::{Bot, BotStore, Damaged};
@@ -28,6 +29,7 @@ pub struct Loaded {
     pub bots: Vec<LoadedBot>,
     pub damaged: Vec<Damaged>,
     pub chat_agents: Vec<AgentPane>,
+    pub facts: HashMap<String, ChatFacts>,
 }
 
 pub struct LoadedBot {
@@ -125,6 +127,7 @@ pub fn load_bots(mux: Arc<dyn Multiplexer>, logs: &Mutex<DecisionLogs>) -> Resul
         bots,
         damaged,
         chat_agents,
+        facts: HashMap::new(),
     })
 }
 
@@ -421,6 +424,7 @@ pub enum Need {
     LoopDied,
     PausedItself,
     ChatWaiting,
+    CantWake,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -447,7 +451,13 @@ pub struct Question {
     pub asker: Asker,
     pub asked_at: Option<u64>,
     pub dialog: Option<Dialog>,
+    pub trust: bool,
 }
+
+pub const CHAT_FOLDER: &str = "~";
+
+pub const CANT_WAKE: &str = "can't wake: its updates are off, Enter starts them";
+const CANT_WAKE_OPENED: &str = "can't wake: its updates are off, t then r starts them";
 
 impl Question {
     fn of(agent: &AgentPane, asker: Asker) -> Option<Self> {
@@ -456,6 +466,7 @@ impl Question {
             asker,
             asked_at: agent.status_ts,
             dialog: None,
+            trust: false,
         })
     }
 
@@ -512,6 +523,7 @@ pub struct ChatDetails {
     pub limit: usize,
     pub ask_first: bool,
     pub paused: bool,
+    pub facts: ChatFacts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -777,11 +789,13 @@ pub fn build_at(
             ),
             AnyBot::Chat(bot) => build_chat(
                 bot,
-                &loaded.chat_agents,
+                loaded,
                 agents,
                 prs,
-                busy.get(&bot.bot.id).copied(),
-                failed.get(&bot.bot.id).map(String::as_str),
+                (
+                    busy.get(&bot.bot.id).copied(),
+                    failed.get(&bot.bot.id).map(String::as_str),
+                ),
                 now,
             ),
         })
@@ -1274,6 +1288,10 @@ pub fn more_questions(questions: &[Question]) -> String {
 fn question_note(questions: &[Question]) -> Option<(String, NoteTone)> {
     let first = questions.first()?;
     let more = more_questions(questions);
+    if first.trust {
+        let note = format!("asks you to trust the folder {CHAT_FOLDER}{more}");
+        return Some((note, NoteTone::NeedsYou));
+    }
     Some(match (&first.asker, &first.dialog) {
         (Asker::Chat, Some(dialog)) => (
             format!("asks you: {}{more}", dialog.reason()),
@@ -1329,7 +1347,11 @@ pub fn apply_chat_phases(
     now: u64,
 ) {
     for node in nodes {
-        let Some(phase) = phases.get(&node.id) else {
+        if opened == Some(node.id.as_str()) && node.note == CANT_WAKE {
+            node.note = CANT_WAKE_OPENED.to_string();
+        }
+        let asks_trust = node.questions.iter().any(|question| question.trust);
+        let Some(phase) = phases.get(&node.id).filter(|_| !asks_trust) else {
             continue;
         };
         let key = if opened == Some(node.id.as_str()) {
@@ -1404,6 +1426,7 @@ fn build_chat_work(
                 asker,
                 asked_at: agent.map_or(work.since, |agent| agent.status_ts),
                 dialog: None,
+                trust: false,
             });
         }
         let leader = live
@@ -1488,13 +1511,14 @@ fn thinking_note(agent: &AgentPane) -> String {
 
 fn build_chat(
     bot: &ChatBot,
-    chat_agents: &[AgentPane],
+    loaded: &Loaded,
     agents: &[AgentPane],
     prs: &HashMap<String, PrInfo>,
-    busy: Option<&'static str>,
-    failed: Option<&str>,
+    (busy, failed): (Option<&'static str>, Option<&str>),
     now: u64,
 ) -> BotNode {
+    let facts = loaded.facts.get(&bot.bot.id).cloned().unwrap_or_default();
+    let chat_agents = &loaded.chat_agents;
     let chat_agent = match &bot.chat {
         ChatStatus::Running { pane_id, .. } => chat_agents.iter().find(|a| a.pane_id == *pane_id),
         _ => None,
@@ -1502,7 +1526,19 @@ fn build_chat(
     let work = bot.work.as_deref().unwrap_or_default();
     let built = build_chat_work(&bot.bot.id, work, agents, prs, now);
     let mut questions = built.questions;
-    questions.extend(chat_agent.and_then(|agent| Question::of(agent, Asker::Chat)));
+    let trust = match &bot.chat {
+        ChatStatus::Running { pane_id, .. } if facts.waits_for_trust => Some(Question {
+            pane_id: pane_id.clone(),
+            asker: Asker::Chat,
+            asked_at: facts.chat_started,
+            dialog: None,
+            trust: true,
+        }),
+        _ => None,
+    };
+    let asks_in_chat =
+        trust.or_else(|| chat_agent.and_then(|agent| Question::of(agent, Asker::Chat)));
+    questions.extend(asks_in_chat);
     sort_oldest_first(&mut questions);
 
     let chat_works = chat_agent.filter(|agent| agent.status == Some(AgentStatus::Working));
@@ -1538,6 +1574,13 @@ fn build_chat(
         };
         (word, job())
     };
+    let cant_wake =
+        questions.is_empty() && facts.triggers.iter().any(|trigger| trigger.updates_off);
+    let own_note = if cant_wake {
+        (CANT_WAKE.to_string(), NoteTone::Danger)
+    } else {
+        own_note
+    };
     let (note, note_tone) = if let Some(label) = busy {
         (label.to_string(), NoteTone::Normal)
     } else if let Some(reason) = failed {
@@ -1548,6 +1591,9 @@ fn build_chat(
     let mut needs_you: Vec<Need> = questions.iter().map(Question::need).collect();
     if pause_reason.is_some() {
         needs_you.push(Need::PausedItself);
+    }
+    if cant_wake {
+        needs_you.push(Need::CantWake);
     }
 
     BotNode {
@@ -1576,6 +1622,7 @@ fn build_chat(
             limit: bot.bot.limit.get(),
             ask_first: bot.bot.ask_first,
             paused,
+            facts,
         }),
     }
 }

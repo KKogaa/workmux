@@ -1,3 +1,4 @@
+use super::bot_page::OpenedView;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -371,7 +372,7 @@ impl App {
         }
         self.update_chat_phases();
         if self.focused_chat() == Some(id) {
-            self.input_mode = take_input && !self.bots.in_work;
+            self.input_mode = take_input && self.bots.view == OpenedView::Chat;
             self.refresh_chat();
         }
     }

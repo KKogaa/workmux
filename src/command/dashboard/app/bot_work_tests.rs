@@ -71,6 +71,7 @@ fn app_and_events(work_of_bot: Option<Vec<BotWork>>) -> (App, mpsc::Receiver<App
         bots: vec![chat, sample_chat_loaded("c2", "docs keeper")],
         damaged: Vec::new(),
         chat_agents: vec![sample_agent("%9", "chat", AgentStatus::Working, None)],
+        facts: Default::default(),
     }));
     (app, events)
 }
@@ -96,12 +97,12 @@ fn sample_work() -> Option<Vec<BotWork>> {
     ])
 }
 
-fn press(app: &mut App, code: KeyCode) {
+pub(super) fn press(app: &mut App, code: KeyCode) {
     let key = KeyEvent::new(code, KeyModifiers::NONE);
     handle_terminal_event(app, Event::Key(key), Instant::now(), &mut Instant::now());
 }
 
-fn open(app: &mut App) {
+pub(super) fn open(app: &mut App) {
     press(app, KeyCode::Enter);
     render_text(app, 120, 38);
     app.sync_chat();
@@ -157,7 +158,7 @@ fn w_lists_the_agents_and_starts_at_the_one_that_waits() {
             options: Vec::new(),
         },
     );
-    assert!(!app.bots.in_work);
+    assert!(!app.bots.in_work());
 
     press(&mut app, KeyCode::Char('w'));
 
@@ -175,11 +176,11 @@ fn w_and_esc_go_back_to_the_chat_and_a_second_esc_to_the_list() {
     for back in [KeyCode::Char('w'), KeyCode::Esc] {
         let mut app = opened_app();
         press(&mut app, KeyCode::Char('w'));
-        assert!(app.bots.in_work);
+        assert!(app.bots.in_work());
 
         press(&mut app, back);
 
-        assert!(!app.bots.in_work);
+        assert!(!app.bots.in_work());
         assert_eq!(app.bots.opened.as_deref(), Some("c1"));
         assert_eq!(app.bots.selected, Some(NodeId::Bot("c1".to_string())));
         press(&mut app, KeyCode::Esc);
@@ -193,7 +194,7 @@ fn w_does_nothing_without_agents() {
         let mut app = app_with_work(no_work);
         open(&mut app);
         press(&mut app, KeyCode::Char('w'));
-        assert!(!app.bots.in_work);
+        assert!(!app.bots.in_work());
     }
 }
 
@@ -210,9 +211,10 @@ fn the_branch_closes_when_its_last_agent_is_gone() {
         bots: vec![chat],
         damaged: Vec::new(),
         chat_agents: Vec::new(),
+        facts: Default::default(),
     }));
 
-    assert!(!app.bots.in_work);
+    assert!(!app.bots.in_work());
     assert_eq!(app.bots.selected, Some(NodeId::Bot("c1".to_string())));
 }
 
@@ -240,7 +242,7 @@ fn a_click_on_the_bots_row_returns_to_the_chat() {
 
     app.bots_click(row, 10, false);
 
-    assert!(!app.bots.in_work);
+    assert!(!app.bots.in_work());
     assert_eq!(app.bots.opened.as_deref(), Some("c1"));
 }
 

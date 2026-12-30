@@ -2440,6 +2440,10 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
 
 There is no `trigger edit`: remove the trigger and add it again.
 
+In the dashboard, open a chat bot in the Bots tab and press `t` to see its triggers, what each
+is waiting for and what it asks the bot to do. There `p` pauses the selected trigger, `r`
+resumes it, `D` removes it and `Esc` goes back to the chat.
+
 #### Limits of these rules
 
 These rules stop mistakes and direct attempts, not a determined program:

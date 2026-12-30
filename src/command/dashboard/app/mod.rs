@@ -6,6 +6,7 @@ mod background;
 mod bot_card;
 mod bot_chat;
 mod bot_form;
+mod bot_page;
 mod bots;
 mod chat;
 pub(super) mod costs;
@@ -14,6 +15,7 @@ mod graph;
 mod preview;
 pub(super) mod quota;
 mod resurrect;
+mod trigger_job;
 mod types;
 pub(super) mod usage;
 mod worktrees;
@@ -22,9 +24,13 @@ pub use bot_card::{CardOnScreen, card_on_screen};
 pub use bot_form::{
     BotForm, BotKind, BotPopup, FormField, FormMode, REPO_ROWS, RepoList, RepoPicker, RepoRow,
 };
+pub use bot_page::{BotSection, OpenedView};
 pub use bots::{BotsCommand, BotsState, HitArea, RowKind, bot_offers, stop_agents_sentence};
 pub use chat::{ChatId, ChatTab, ChatView, StartChat};
 pub use graph::{FilterEdit, GraphCommand, GraphState};
+#[cfg(test)]
+pub use trigger_job::ControlTrigger;
+pub use trigger_job::TriggerJob;
 pub use types::*;
 
 use anyhow::Result;
@@ -1016,7 +1022,9 @@ impl App {
                 DashboardTab::Bots => {
                     if self.input_mode {
                         Context::DashboardInput
-                    } else if self.bots.in_work {
+                    } else if self.bots.page().is_some() {
+                        Context::BotPageNormal
+                    } else if self.bots.in_work() {
                         Context::BotWorkNormal
                     } else if self.focused_chat().is_some() {
                         Context::BotChatNormal

@@ -88,6 +88,7 @@ impl Desk {
             bots: vec![asking, sample_chat_loaded("c2", "docs keeper")],
             damaged: Vec::new(),
             chat_agents: vec![self.chat.clone()],
+            facts: Default::default(),
         }));
     }
 

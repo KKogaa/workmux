@@ -20,6 +20,9 @@ impl App {
             AppEvent::WebPanel(result) => self.apply_web_panel_result(result),
             AppEvent::Bots(result) => self.apply_bots_loaded(result),
             AppEvent::BotJob(bot_id, result) => self.apply_bot_job_result(bot_id, result),
+            AppEvent::TriggerJob(bot_id, trigger_id, result) => {
+                self.apply_trigger_job(bot_id, trigger_id, result)
+            }
             AppEvent::BotForm(result) => self.apply_bot_form(result),
             AppEvent::BotFormRepos(own, listed) => self.apply_form_repos(&own, listed),
             AppEvent::BotRemoved(bot_id, result) => self.apply_bot_removed(bot_id, result),
