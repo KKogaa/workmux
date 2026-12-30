@@ -237,22 +237,20 @@ pub(super) fn render(f: &mut Frame, app: &mut App, area: Rect) {
             );
         }
         let visible = triggers.iter().skip(window.first).take(window.count);
-        visible.for_each(|trigger| {
-            let is_selected = Some(&trigger.id) == selected.as_ref();
+        let lines = visible.flat_map(|trigger| {
             let lines = if is_wide {
                 vec![wide_row(trigger, note(trigger), inner_width, palette)]
             } else {
                 narrow_rows(trigger, note(trigger), inner_width, palette)
             };
-            lines.into_iter().for_each(|line| {
-                let line = if is_selected {
-                    line.style(Style::default().bg(palette.highlight_row_bg))
-                } else {
-                    line
-                };
-                put(line, Some(&trigger.id));
-            });
+            let style = if Some(&trigger.id) == selected.as_ref() {
+                Style::default().bg(palette.highlight_row_bg)
+            } else {
+                Style::default()
+            };
+            std::iter::repeat((&trigger.id, style)).zip(lines)
         });
+        lines.for_each(|((id, style), line)| put(line.patch_style(style), Some(id)));
         let below = triggers.len().saturating_sub(window.first + window.count);
         if below > 0 {
             put(Line::styled(format!(" {below} more below"), dimmed), None);

@@ -240,19 +240,24 @@ fn status(
                 .to_string(),
         ),
         None => {
-            let (short, told) = match (trigger.time(), view.next) {
-                (Some(_), Some(at)) => {
-                    let next = format!("next at {}", clock.next(at));
-                    (next.clone(), next)
-                }
-                (Some(_), None) => ("waiting".to_string(), "waits for its time".to_string()),
-                (None, _) => {
-                    let count = count_words(trigger, view);
-                    let told = format!("{count} since its last wake");
-                    (count, told)
-                }
-            };
+            let (short, told) = watching_words(trigger, view, clock);
             trusted((Watching, short, told))
+        }
+    }
+}
+
+/// The state column of a watching trigger, and what the selected row says about it.
+fn watching_words(trigger: &Trigger, view: &TriggerView, clock: &Calendar) -> (String, String) {
+    match (trigger.time(), view.next) {
+        (Some(_), Some(at)) => {
+            let next = format!("next at {}", clock.next(at));
+            (next.clone(), next)
+        }
+        (Some(_), None) => ("waiting".to_string(), "waits for its time".to_string()),
+        (None, _) => {
+            let count = count_words(trigger, view);
+            let told = format!("{count} since its last wake");
+            (count, told)
         }
     }
 }
@@ -347,10 +352,11 @@ fn count_words(trigger: &Trigger, view: &TriggerView) -> String {
         On::PrReviewed { every } => (u64::from(every.get()), "reviewed"),
         On::IssueAssigned { every } => (u64::from(every.get()), "assigned"),
         On::Webhook { every } => (u64::from(every.get()), "received"),
-        On::Time { min_runs, .. } => match min_runs {
-            Some(runs) => (u64::from(runs.get()), "ended"),
-            None => return "-".to_string(),
-        },
+        On::Time {
+            min_runs: Some(runs),
+            ..
+        } => (u64::from(runs.get()), "ended"),
+        On::Time { .. } => return "-".to_string(),
     };
     match view.count {
         None => "?".to_string(),

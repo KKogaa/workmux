@@ -195,10 +195,8 @@ impl App {
         match result {
             Ok(notice) => {
                 let done = format!("{}: {event}", job.done());
-                match notice {
-                    Some(notice) => self.say(format!("{done}. {notice}")),
-                    None => self.say(done),
-                }
+                let said = notice.map(|notice| format!("{done}. {notice}"));
+                self.say(said.unwrap_or(done));
             }
             Err(reason) if self.shows_trigger(&key) => {
                 self.bots.trigger_jobs.failed.insert(key, (job, reason));
