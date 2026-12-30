@@ -11,7 +11,7 @@ use crate::bot_clock::{ClockTime, Schedule, Weekday};
 use crate::bot_start::BotOwner;
 use crate::bot_store::Bot;
 use crate::costs::ledger::{RunLedger, RunRecord};
-use crate::github_facts::{FactKind, GithubFact, Wanted};
+use crate::github_facts::{FactKind, GithubFact, ReviewResult, Wanted};
 use crate::merged_prs::{Merge, used_since};
 
 const CLOCK_KEY: &str = "time:";
@@ -80,7 +80,10 @@ impl Trigger {
                 On::RunEnded { every }
                 | On::AgentStopped { every }
                 | On::PrMerged { every }
-                | On::CiFailed { every },
+                | On::CiFailed { every }
+                | On::PrOpened { every }
+                | On::PrReviewed { every }
+                | On::IssueAssigned { every },
             ) => Some(u64::from(every.get())),
             SavedEvent::Known(On::Time { .. }) => Some(1),
             SavedEvent::Unknown(_) => None,
@@ -123,6 +126,9 @@ impl Trigger {
         }
         match self.on {
             SavedEvent::Known(On::CiFailed { .. }) => Some(FactKind::CiFailed),
+            SavedEvent::Known(On::PrOpened { .. }) => Some(FactKind::PrOpened),
+            SavedEvent::Known(On::PrReviewed { .. }) => Some(FactKind::PrReviewed),
+            SavedEvent::Known(On::IssueAssigned { .. }) => Some(FactKind::IssueAssigned),
             _ => None,
         }
     }
@@ -195,6 +201,9 @@ impl SavedEvent {
             Self::Known(On::AgentStopped { .. }) => "agent-stopped",
             Self::Known(On::PrMerged { .. }) => "pr-merged",
             Self::Known(On::CiFailed { .. }) => "ci-failed",
+            Self::Known(On::PrOpened { .. }) => "pr-opened",
+            Self::Known(On::PrReviewed { .. }) => "pr-reviewed",
+            Self::Known(On::IssueAssigned { .. }) => "issue-assigned",
             Self::Known(On::Time { .. }) => "time",
             Self::Unknown(value) => value["event"].as_str().unwrap_or("unknown"),
         }
@@ -214,6 +223,15 @@ pub enum On {
         every: NonZeroU32,
     },
     CiFailed {
+        every: NonZeroU32,
+    },
+    PrOpened {
+        every: NonZeroU32,
+    },
+    PrReviewed {
+        every: NonZeroU32,
+    },
+    IssueAssigned {
         every: NonZeroU32,
     },
     Time {
@@ -253,6 +271,8 @@ pub struct TriggerEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GithubNews {
     pub kind: FactKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ReviewResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -495,7 +515,10 @@ fn fact_event(fact: &GithubFact) -> TriggerEvent {
         id: fact.number.map_or_else(String::new, |n| n.to_string()),
         stopped: None,
         link: Some(fact.url.clone()),
-        news: Some(GithubNews { kind: fact.kind }),
+        news: Some(GithubNews {
+            kind: fact.kind,
+            result: fact.result,
+        }),
     }
 }
 

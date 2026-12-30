@@ -413,6 +413,7 @@ fn ci_failed_filters_unasked_pr_work_but_not_default_branch() {
         at,
         seen_at: at,
         mark: oid.to_string(),
+        result: None,
     };
     let facts = [
         fact(Some(1), "feat/unasked", "o1", SINCE + 1),

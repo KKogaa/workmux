@@ -17,7 +17,7 @@ use crate::config::Config;
 use crate::costs::ledger::now_unix_secs;
 use crate::git::GitStatus;
 use crate::github::{BranchQueryOutcome, BranchQueryRequest, CheckSummary, PrSummary};
-use crate::github_facts::{GithubFact, GithubWatch, WatchedProject};
+use crate::github_facts::{FactKind, GithubFact, GithubWatch, Wanted, WatchedProject};
 use crate::merged_prs::Merge;
 
 use super::super::snapshot::{CheckPathEntry, PrPathEntry};
@@ -608,12 +608,13 @@ fn publish_merge(broker: Option<&crate::events::EventBroker>, merge: &Merge) {
 fn publish_fact(broker: Option<&crate::events::EventBroker>, fact: &GithubFact) {
     let project = fact.project.to_string_lossy().into_owned();
     let kind = fact.kind.as_str();
+    let is_ci = fact.kind == FactKind::CiFailed;
     let payload = crate::events::GitPrPayload {
         path: project.clone(),
         branch: fact.branch.clone(),
         git_changed: false,
-        pr_changed: false,
-        checks_changed: true,
+        pr_changed: !is_ci,
+        checks_changed: is_ci,
         merged: None,
         fact: Some(crate::events::GithubFactPayload {
             project,
@@ -622,6 +623,7 @@ fn publish_fact(broker: Option<&crate::events::EventBroker>, fact: &GithubFact) 
             branch: fact.branch.clone(),
             url: fact.url.clone(),
             at: fact.at,
+            result: fact.result.map(|result| result.as_str().to_string()),
         }),
     };
     publish_git_pr(broker, kind, payload);
@@ -850,6 +852,7 @@ pub(super) fn spawn_github_worker(
         let mut github_watch = GithubWatch::open_default()
             .inspect_err(|error| tracing::warn!("GitHub bot events aren't watched: {error:#}"))
             .ok();
+        let mut viewer_logins: HashMap<String, String> = HashMap::new();
 
         while !term.load(Ordering::Relaxed) {
             let mut paths_changed = false;
@@ -937,7 +940,28 @@ pub(super) fn spawn_github_worker(
                 continue;
             }
 
-            let mut outcomes = crate::github::list_branch_summaries_batch(requests);
+            let mut fact_context = crate::github::FactQueryContext {
+                viewer_logins: std::mem::take(&mut viewer_logins),
+                ..Default::default()
+            };
+            if let Some(github_watch) = &github_watch {
+                let pr_reviewed_since = watched
+                    .values()
+                    .filter_map(|project| project.since.get(&Wanted::Fact(FactKind::PrReviewed)))
+                    .min()
+                    .copied();
+                if let Some(since) = pr_reviewed_since {
+                    fact_context.pr_reviewed_since = Some(since);
+                    fact_context.known_review_marks =
+                        github_watch.known_review_marks().unwrap_or_else(|error| {
+                            tracing::warn!("can't read known GitHub review events: {error:#}");
+                            Default::default()
+                        });
+                }
+            }
+            let mut outcomes =
+                crate::github::list_branch_summaries_with_facts(requests, &mut fact_context);
+            viewer_logins = fact_context.viewer_logins;
             if let Some(github_watch) = &github_watch {
                 let broker = event_broker.as_deref();
                 report_github(
