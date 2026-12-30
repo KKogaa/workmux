@@ -132,16 +132,16 @@ An opened chat bot has the same chat as the Chat tab. Only this differs:
 | Moment | What happens |
 |---|---|
 | Its agents | `w` on an opened chat bot lists them above the chat and moves the keys there, first to the one that waits. The line below says how many run, its limit, its repositories and whether it starts work on its own or asks first. `Enter` goes to an agent, `o` opens its pull request, `w` or `Esc` goes back to the chat |
-| Its chat asks permission | The card shows the whole question, and `This deletes something.` in `danger` when the command deletes. `y` allows it once and `n` denies it, both sent to the chat |
-| "Always allow", or two ways to say no | Never on the card. The chat above still offers them, with `i` |
+| Its chat asks permission | The card shows the whole question, and `This deletes something.` in `danger` when the command deletes. `y` allows it once and `n` denies it, both sent to the chat. `a` always allows it, see [Always allow](#always-allow-324-325) |
+| The agent's own "don't ask again", or two ways to say no | Never on the card. The chat above still offers them, with `i` |
 | One of its agents asks | The same card with `Enter go to it and answer there`, without `y` or `n` |
-| The question doesn't fit | `Too long to show here`, without `y` or `n`. `i` answers it in the chat |
+| The question doesn't fit | `Too long to show here`, without `y`, `a` or `n`. `i` answers it in the chat |
 | The question can't be read | No card for a chat's question; the chat shows it. It still counts as needing you |
 | Pause and resume | `p` and `r`, as for a foreman bot. The chat stays open and still takes messages |
 
 A key can approve a deletion, so a key meant for something else must never answer:
 
-- `y` and `n` work only after the whole card was in view, with nothing over it, for one second. Before
+- `y`, `a` and `n` work only after the whole card was in view, with nothing over it, for one second. Before
   that they send nothing and the second starts again, so a held key never answers.
 - Only a key pressed after the card showed its keys as working counts. One that waited while the
   dashboard was busy does not.
@@ -149,9 +149,41 @@ A key can approve a deletion, so a key meant for something else must never answe
 - A popup, typing, the list of agents, another tab, another selection or another question takes the
   card away, and the second starts again.
 - Before the key is sent, the question is read again. When it changed or closed, nothing is sent.
-- `Y`, `Enter`, a paste, a click and the command palette never answer.
+- `Y`, `A`, `Enter`, a paste, a click and the command palette never answer.
 
 What matters most: you know what you allow before you allow it.
+
+### Always allow (#324, #325)
+
+Designed and not built yet: until then the card has only "Allow once" and "Deny". It works like Grok Bot's
+button, in the terminal and on the web, but saves a narrower rule.
+
+| Moment | In the terminal | On the web |
+|---|---|---|
+| Its chat asks permission | `y allow once`, `a always allow`, `n deny`. The line above them says `Always allow saves a rule for this exact command in <folder>.` | The same line, and the buttons "Allow once", "Always allow" and "Deny" |
+| The rule is saved | `✓ Allowed, and saved as a rule`, the command, and `This bot won't ask again for this exact command in <folder>.` `t` opens the rule. The card stays until the next key or the bot's next question | The same text, `Edit or remove it in the terminal, with workmux bot rule.` and "Close" |
+| There were 20 allow rules | Also `The list was full, so your oldest allow rule is gone: <rule>` | The same |
+| An ask-first rule caused the question | No `a`. The card says `Your rule asks first for commands that start with: <words>`, and `t` opens the form with that rule. The question stays open | The same line, with "Allow once", "Deny" and "Edit rule". That opens a small form for this rule only: Command, Covers and Where, with "Cancel", "Remove rule" and "Save". The question stays open |
+| The command deletes | No `a`. `No rule can allow a command that deletes, so it asks every time.` | The same line, without "Always allow" |
+| No rule may cover it for another reason (#308), such as a file edit, a variable, a nested command, writing to a file with a redirect, a change to a bot, its rules or settings, or a program that runs other programs or presses keys for a person (a shell, `sudo`, `tmux`, `workmux send`) | No `a`. `No rule can allow this, so it asks every time.` | The same |
+| Another bot's message started the turn | No `a`. `Another bot's message started this, so you can only allow it once.` | The same |
+| Not a permission request, the folder-trust question, or an agent's question | No `a`, as today | No "Always allow", as today |
+| The question changed, or the rule can't be saved | Nothing is saved or sent, and the card gives the reason | The same |
+| The rule is saved, but the answer can't be sent | The card says both | The same |
+
+- The saved rule holds for the same tool, the same exact command and the same folder. The person can edit it
+  to cover commands that start with the same words, or more of the bot's projects. workmux never widens it.
+- A bot has up to 20 ask-first and 20 allow rules, each up to 1,000 characters. Ask first wins.
+- Only a person's press saves a rule. The bot, its agents and other bots can't press it or change a rule.
+- The card sends the chat a one-time yes. The rule is saved with the bot, never in the agent's own settings.
+- The question still stays until it is answered, however long that takes.
+- The terminal lists all rules under Rules, one of the parts of the page that `t` opens on a chat bot. Each
+  rule says `exactly` or `starts with`, where it holds, and how and when it was added. On the web only the ask-first
+  rule that raised the question can be edited.
+- Until the Rules part is built (#315), `t` doesn't open a rule. The card says
+  `Edit it with: workmux bot rule`, or `Edit or remove it with: workmux bot rule` once a rule is saved.
+
+What matters most: "Always allow" never allows more than the command you just read.
 
 ### Create, edit and remove a bot (#252)
 
@@ -192,11 +224,11 @@ The bot's page is the Chat tab's chat under a **Bot bar**, with no tabs. Only th
 | Loading | The bot's name in the bar, `Loading...` below |
 | Chat not running | `not running` in the bar, a "Start chat" button and "It goes on with the last conversation, if there is one. Its agents keep running either way." Opening the page does not start it |
 | Starting, failed, ended | The bar reads `starting`, `not started` or `chat ended 8m`, with the Chat tab's button and reason below |
-| Waiting on you | `waiting 4m · needs your answer`, and the question below the conversation in an orange card. A permission prompt has "Allow once" and "Deny" |
+| Waiting on you | `waiting 4m · needs your answer`, and the question below the conversation in an orange card. A permission prompt has "Allow once", "Always allow" and "Deny", see [Always allow](#always-allow-324-325) |
 | Paused | A "Resume" button and a notice under the bar. The chat still takes messages |
 | Its agents | The bar counts them under the state. Unfolded, it lists each with the workers it leads, and the oldest question of an agent under its row |
 | Unfolded bar | The agents, then Status, Tools, Raw, New chat and the settings |
-| On its card in Bots | The agents row, and the oldest question. The chat's own has "Allow once" and "Deny"; an agent's has a button to open it. `This deletes something.` in `danger` when the command deletes. No "Always allow" |
+| On its card in Bots | The agents row, and the oldest question. The chat's own has "Allow once", "Always allow" and "Deny"; an agent's has a button to open it. `This deletes something.` in `danger` when the command deletes, without "Always allow" (#325, not built yet), see [Always allow](#always-allow-324-325) |
 | Removed bot | Title `Bot`, "This bot no longer exists." |
 
 ## Graph on the web (#221)
