@@ -16,7 +16,9 @@ use crate::bot_start::{BotOwner, Kind, has_tmux_server};
 use crate::bot_store::{Bot, BotStore};
 use crate::bot_trigger::{
     ClockLook, Found, Trigger, ended_runs, github_facts, merged_prs, stopped_agents,
+    webhook_deliveries,
 };
+use crate::bot_webhook::{self, Delivery};
 use crate::cmd::Cmd;
 use crate::command::bots::{BotWork, WorkByBot};
 use crate::command::chat::{self, BOT_SESSION, Running};
@@ -77,6 +79,7 @@ struct Deps<'a> {
     agents: &'a dyn Fn() -> Result<Option<Observed>>,
     merges: &'a dyn Fn() -> Result<Vec<Merge>>,
     facts: &'a dyn Fn() -> Result<Vec<GithubFact>>,
+    webhooks: &'a dyn Fn(&str) -> Result<Vec<Delivery>>,
 }
 
 type LedgerStamp = Option<(u64, SystemTime)>;
@@ -187,6 +190,7 @@ pub fn run(id: &str) -> Result<()> {
         agents: &|| observed(mux.as_ref(), &state),
         merges: &|| merges.load(),
         facts: &|| facts.load(),
+        webhooks: &|trigger_id| bot_webhook::load_deliveries(&bots.dir(id), trigger_id),
     };
     let mut events = EventWaiter::new(Some(mux.instance_id()), SUBSCRIBED_TOPICS);
     let mut bot_loop = BotLoop::new(mux.as_ref(), &bots, &state, &home, id, deps)?;
@@ -414,6 +418,15 @@ impl<'a> BotLoop<'a> {
         } else {
             Vec::new()
         };
+        let webhooks: HashMap<&str, Vec<Delivery>> = bot
+            .triggers
+            .iter()
+            .filter(|trigger| trigger.reads_webhooks())
+            .map(|trigger| {
+                let loaded = (self.deps.webhooks)(&trigger.id)?;
+                Ok((trigger.id.as_str(), loaded))
+            })
+            .collect::<Result<_>>()?;
         let now = (self.deps.now)();
         let chat_dir = canonical_ledger_path(self.home);
         let watched = self.watch_agents(bot, now);
@@ -446,6 +459,11 @@ impl<'a> BotLoop<'a> {
                 merged_prs(trigger, bot, &runs, &merges, from, now)
             } else if trigger.reads_facts() {
                 github_facts(trigger, bot, &runs, &facts, from, now)
+            } else if trigger.reads_webhooks() {
+                let list = webhooks
+                    .get(trigger.id.as_str())
+                    .map_or(&[][..], Vec::as_slice);
+                webhook_deliveries(trigger, list, from, now)
             } else {
                 Found::nothing(from)
             }

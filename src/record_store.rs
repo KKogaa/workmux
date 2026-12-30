@@ -43,16 +43,25 @@ impl<T: Clone + Serialize + DeserializeOwned> RecordStore<T> {
         if found.is_empty() {
             return Ok(found);
         }
+        self.update(|known| {
+            found.retain(|item| !known.iter().any(|old| is_same(old, item)));
+            if found.is_empty() {
+                return Ok((false, found));
+            }
+            known.retain(|item| now.saturating_sub(seen_at(item)) <= self.kept_secs);
+            known.extend(found.iter().cloned());
+            Ok((true, found))
+        })
+    }
+
+    pub fn update<R>(&self, change: impl FnOnce(&mut Vec<T>) -> Result<(bool, R)>) -> Result<R> {
         let _lock = self.lock()?;
         let mut known = self.load()?;
-        found.retain(|item| !known.iter().any(|old| is_same(old, item)));
-        if found.is_empty() {
-            return Ok(found);
+        let (changed, result) = change(&mut known)?;
+        if changed {
+            write_atomic_durable(&self.path, &serde_json::to_vec(&known)?)?;
         }
-        known.retain(|item| now.saturating_sub(seen_at(item)) <= self.kept_secs);
-        known.extend(found.iter().cloned());
-        write_atomic_durable(&self.path, &serde_json::to_vec(&known)?)?;
-        Ok(found)
+        Ok(result)
     }
 
     fn unreadable(&self) -> String {

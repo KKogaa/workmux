@@ -10,11 +10,13 @@ use crate::bot_agents::{Reason, Stop};
 use crate::bot_clock::{ClockTime, Schedule, Weekday};
 use crate::bot_start::BotOwner;
 use crate::bot_store::Bot;
+use crate::bot_webhook::Delivery;
 use crate::costs::ledger::{RunLedger, RunRecord};
 use crate::github_facts::{FactKind, GithubFact, ReviewResult, Wanted};
 use crate::merged_prs::{Merge, used_since};
 
 const CLOCK_KEY: &str = "time:";
+const WEBHOOK_KEY: &str = "webhook:";
 // lint-allow(hardcoded-limit): how late a source may write a record that still counts
 const LATE_RECORD_SECS: u64 = 24 * 60 * 60;
 // lint-allow(hardcoded-limit): moving the position in steps saves an idle trigger from a write on every look
@@ -83,7 +85,8 @@ impl Trigger {
                 | On::CiFailed { every }
                 | On::PrOpened { every }
                 | On::PrReviewed { every }
-                | On::IssueAssigned { every },
+                | On::IssueAssigned { every }
+                | On::Webhook { every },
             ) => Some(u64::from(every.get())),
             SavedEvent::Known(On::Time { .. }) => Some(1),
             SavedEvent::Unknown(_) => None,
@@ -118,6 +121,14 @@ impl Trigger {
 
     pub fn reads_merges(&self) -> bool {
         !self.paused && matches!(self.on, SavedEvent::Known(On::PrMerged { .. }))
+    }
+
+    pub fn is_webhook(&self) -> bool {
+        matches!(self.on, SavedEvent::Known(On::Webhook { .. }))
+    }
+
+    pub fn reads_webhooks(&self) -> bool {
+        !self.paused && self.is_webhook()
     }
 
     pub fn fact_kind(&self) -> Option<FactKind> {
@@ -204,6 +215,7 @@ impl SavedEvent {
             Self::Known(On::PrOpened { .. }) => "pr-opened",
             Self::Known(On::PrReviewed { .. }) => "pr-reviewed",
             Self::Known(On::IssueAssigned { .. }) => "issue-assigned",
+            Self::Known(On::Webhook { .. }) => "webhook",
             Self::Known(On::Time { .. }) => "time",
             Self::Unknown(value) => value["event"].as_str().unwrap_or("unknown"),
         }
@@ -232,6 +244,9 @@ pub enum On {
         every: NonZeroU32,
     },
     IssueAssigned {
+        every: NonZeroU32,
+    },
+    Webhook {
         every: NonZeroU32,
     },
     Time {
@@ -600,8 +615,47 @@ impl ClockLook<'_> {
     }
 }
 
+pub fn webhook_deliveries(
+    trigger: &Trigger,
+    deliveries: &[Delivery],
+    from: &Position,
+    now: u64,
+) -> Found {
+    if !trigger.reads_webhooks() {
+        return Found::nothing(from);
+    }
+    let key_of = |id: &str| format!("{WEBHOOK_KEY}{id}");
+    let mut events: Vec<TriggerEvent> = deliveries
+        .iter()
+        .filter(|delivery| from.is_new(&key_of(&delivery.id), delivery.seen_at))
+        .map(|delivery| TriggerEvent {
+            key: key_of(&delivery.id),
+            at: delivery.at,
+            project: None,
+            name: String::new(),
+            id: delivery.id.clone(),
+            stopped: None,
+            link: None,
+            news: None,
+        })
+        .collect();
+    events.sort_by_key(|event| event.at);
+    let recorded = deliveries
+        .iter()
+        .map(|delivery| (key_of(&delivery.id), delivery.seen_at));
+    Found {
+        events,
+        next: from.past(recorded, now),
+        skipped: None,
+    }
+}
+
 pub fn is_clock_event(event: &TriggerEvent) -> bool {
     event.key.starts_with(CLOCK_KEY)
+}
+
+pub fn is_webhook_event(event: &TriggerEvent) -> bool {
+    event.key.starts_with(WEBHOOK_KEY)
 }
 
 pub fn check_instruction(text: &str) -> Result<String> {

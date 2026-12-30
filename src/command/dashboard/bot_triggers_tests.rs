@@ -42,6 +42,24 @@ fn row_of(held: Option<Held>, waits_for_trust: bool) -> TriggerRow {
 }
 
 #[test]
+fn a_webhook_trigger_says_where_to_send_and_when_it_cant_be_reached() {
+    let mut hook = saved("t1", json!({"event": "webhook", "every": 1}));
+    hook.min_gap_secs = 0;
+    assert_eq!(project_words(&hook), "-");
+    assert_eq!(
+        wake_words(&hook, Some("http://127.0.0.1:3000/hooks/t1")),
+        "after 1 request. Send to http://127.0.0.1:3000/hooks/t1"
+    );
+
+    let bot = bot(vec![hook]);
+    let mut view = view_of(&bot, None);
+    view.unreachable = Some("down".to_string());
+    let row = rows(&bot, &[view], false, NOW, &utc).remove(0);
+    assert_eq!(row.state, TriggerState::CantRun);
+    assert!(row.now.contains("workmux web --detach"), "{}", row.now);
+}
+
+#[test]
 fn what_holds_a_trigger_gives_its_state_and_reason() {
     use TriggerState::{CantRun, Held as Waiting, Paused, Watching};
 
@@ -176,6 +194,11 @@ fn events_and_projects_are_said_in_words() {
             "after 2 assigned issues",
         ),
         (
+            json!({"event": "webhook", "every": 1}),
+            "Each webhook request",
+            "after 1 request",
+        ),
+        (
             json!({"event": "time", "at": "09:00", "weekdays": ["mon", "tue", "wed", "thu", "fri"]}),
             "At 09:00 on mon-fri",
             "at 09:00 on mon-fri",
@@ -194,7 +217,7 @@ fn events_and_projects_are_said_in_words() {
     for (on, event, wakes) in cases {
         let trigger = saved("t1", on);
         assert_eq!(event_words(&trigger.on), event);
-        assert_eq!(wake_words(&trigger), wakes);
+        assert_eq!(wake_words(&trigger, None), wakes);
     }
 
     let mut named = trigger("t1", 1);

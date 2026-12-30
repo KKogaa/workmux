@@ -145,3 +145,18 @@ fn github_accounts_is_global_only() {
         Some("example-login")
     );
 }
+
+#[test]
+fn webhooks_over_tailscale_is_global_only() {
+    let global: Config = serde_yaml::from_str("web: {port: 4000}").unwrap();
+    let project: Config = serde_yaml::from_str("web: {webhooks_over_tailscale: true}").unwrap();
+
+    let merged = global.merge(project);
+    assert!(!merged.web.webhooks_over_tailscale());
+    assert_eq!(merged.web.port, Some(4000));
+
+    let global_on: Config = serde_yaml::from_str("web: {webhooks_over_tailscale: true}").unwrap();
+    let project_off: Config =
+        serde_yaml::from_str("web: {webhooks_over_tailscale: false}").unwrap();
+    assert!(global_on.merge(project_off).web.webhooks_over_tailscale());
+}

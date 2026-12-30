@@ -2359,7 +2359,9 @@ workmux bot trigger add coach --on ci-failed --all --do "Find out why CI failed"
 workmux bot trigger add coach --on pr-opened --all --do "Look at this new pull request"
 workmux bot trigger add coach --on pr-reviewed --all --do "Act on this review"
 workmux bot trigger add coach --on issue-assigned --all --do "Prepare this issue"
+workmux bot trigger add coach --on webhook --do "React to this webhook"
 workmux bot trigger add coach --on time --at 09:00 --weekday mon,fri --do "Review the week's runs"
+workmux bot trigger new-secret coach <trigger-id>            # Replace a webhook secret immediately
 workmux bot trigger list                                   # Or list one bot; --json for scripts
 workmux bot trigger pause coach <trigger-id>               # Also resume and remove
 workmux bot edit coach --trigger-wakes-per-day 10          # For all its triggers together; 5 by default
@@ -2367,7 +2369,7 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--on EVENT` | `run-ended`: an agent's run ended, as in the run history of `workmux costs`. `agent-stopped`: an agent stopped at a usage limit or exited unexpectedly (tmux only). `pr-merged`: a pull request merged on GitHub. `ci-failed`: all checks ended and one failed on an open pull request or the default branch (once per commit). `pr-opened`: a pull request opened on GitHub (drafts wait until ready; reopening isn't reported). `pr-reviewed`: a review was submitted on a pull request (approved, changes requested or commented; thread replies don't wake). `issue-assigned`: an open issue was assigned to the account signed in to `gh`. `time`: a set local time came | required |
+| `--on EVENT` | `run-ended`: an agent's run ended, as in the run history of `workmux costs`. `agent-stopped`: an agent stopped at a usage limit or exited unexpectedly (tmux only). `pr-merged`: a pull request merged on GitHub. `ci-failed`: all checks ended and one failed on an open pull request or the default branch (once per commit). `pr-opened`: a pull request opened on GitHub (drafts wait until ready; reopening isn't reported). `pr-reviewed`: a review was submitted on a pull request (approved, changes requested or commented; thread replies don't wake). `issue-assigned`: an open issue was assigned to the account signed in to `gh`. `webhook`: a signed HTTP request arrived at the web panel. `time`: a set local time came | required |
 | `--every N` | Wake after this many; not for `time` | 1 |
 | `--at HH:MM` | The local time, on a 24-hour clock; only for `time` | required for `time` |
 | `--weekday DAY` | Only on these days: `mon` to `sun` (repeatable, or `mon,fri`) | every day |
@@ -2416,6 +2418,7 @@ workmux bot edit coach --trigger-wakes-per-day 10          # For all its trigger
   for the next time. Runs count from the trigger's last wake, or from when you added it,
   with the same rules as `run-ended`. `list` shows the next time. No command or script of
   yours is ever run to decide. The gap and the daily cap apply as to any trigger.
+- **Webhook:** adding `--on webhook` prints its `POST /hooks/<trigger-id>` address and a secret, shown once. Replace the secret with `workmux bot trigger new-secret <bot> <trigger-id>`; the old secret stops working at once. Send `X-Workmux-Timestamp` (Unix seconds, within 5 minutes), `X-Workmux-Delivery` (unique id, 1-128 of `A-Z`, `a-z`, `0-9`, `_`, `-`), and `X-Workmux-Signature: sha256=<hex HMAC-SHA256(secret, "<timestamp>.<delivery>." + body)>`. Requests are limited to 64 KiB and 10 valid deliveries a minute per webhook; repeated delivery ids return `409`. Invalid, unknown, stale or disallowed requests all return the same `404`. Valid requests are saved before answering `202` and wake the bot with the trigger and time, never the body or secret. The route accepts localhost only unless `web.webhooks_over_tailscale: true` is set in the global config (ignored in project files), and takes no panel token. Set `web.port` in the global config to keep the address fixed across panel restarts. `trigger list` shows when the background web panel isn't running (`workmux web --detach`).
 - **Watching isn't starting:** a trigger on another project doesn't let the bot start work
   there. Only its own repositories do.
 - **Too soon or too often:** what happens inside the gap or over the daily cap is kept and

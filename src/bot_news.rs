@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use crate::bot_agents::{Reason, Watch};
 use crate::bot_start::Kind;
 use crate::bot_store::Bot;
-use crate::bot_trigger::{Found, Position, Trigger, TriggerEvent, is_clock_event};
+use crate::bot_trigger::{
+    Found, Position, Trigger, TriggerEvent, is_clock_event, is_webhook_event,
+};
 use crate::command::bots::BotWork;
 use crate::github_facts::FactKind;
 use crate::issue_ref::IssueRef;
@@ -336,6 +338,13 @@ impl Carried {
 }
 
 fn happened_words(first: Option<&TriggerEvent>, one: bool) -> &'static str {
+    if first.is_some_and(is_webhook_event) {
+        return if one {
+            "webhook request"
+        } else {
+            "webhook requests"
+        };
+    }
     if let Some(news) = first.and_then(|event| event.news.as_ref()) {
         return match (news.kind, one) {
             (FactKind::CiFailed, true) => "CI check failed",
@@ -361,6 +370,9 @@ fn happened_words(first: Option<&TriggerEvent>, one: bool) -> &'static str {
 }
 
 fn run_line(run: &TriggerEvent) -> String {
+    if is_webhook_event(run) {
+        return format!("  - {}\n", crate::command::bot_loop::local_time(run.at));
+    }
     let project = run
         .project
         .as_deref()

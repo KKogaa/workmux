@@ -160,6 +160,7 @@ impl Fixture {
             },
             merges: &|| Ok(self.merges.borrow().clone()),
             facts: &|| Ok(self.facts.borrow().clone()),
+            webhooks: &|_| Ok(Vec::new()),
         };
         let home = self.root.path();
         let mut bot_loop =
@@ -1056,4 +1057,82 @@ fn a_bot_paused_during_a_triggered_turn_still_gets_its_updates_restarted() {
     fx.pass_after_restart();
     assert_eq!(fx.turn_ends().len(), 1);
     assert!(stopped_with_work(&fx.bots).unwrap().is_empty());
+}
+
+#[test]
+fn webhook_requests_join_under_gap_and_omit_content() {
+    let fx = Fixture::new();
+    let trigger = serde_json::json!({
+        "id": "wh1",
+        "on": {"event": "webhook", "every": 1},
+        "projects": "bot",
+        "min_gap_secs": 3600,
+        "instruction": "Check hook",
+        "round": 0,
+        "since": 1_000,
+    });
+    let path = fx.bots.dir(&fx.id).join("bot.json");
+    let mut record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    record["triggers"] = serde_json::json!([trigger]);
+    std::fs::write(&path, record.to_string()).unwrap();
+
+    let deliveries = RefCell::new(vec![Delivery {
+        id: "del-secret-id".to_string(),
+        at: 1_000,
+        seen_at: 1_000,
+    }]);
+    let deps = Deps {
+        now: &|| fx.now.get(),
+        folder_mark: &|_| Ok("m".to_string()),
+        open_chat: &|_| Ok(()),
+        send: &|_, _, text| {
+            fx.sent.borrow_mut().push(text.to_string());
+            Ok(())
+        },
+        notify: &|_, _, _| {},
+        notify_turn_end: &|_, _, _| {},
+        local_day: &|at| format!("day {}", at / 86_400),
+        offset_of: &|_| 0,
+        runs: &|| Ok(Rc::default()),
+        agents: &|| Ok(None),
+        merges: &|| Ok(Vec::new()),
+        facts: &|| Ok(Vec::new()),
+        webhooks: &|_| Ok(deliveries.borrow().clone()),
+    };
+    let mut bot_loop =
+        BotLoop::new(&fx.mux, &fx.bots, &fx.state, fx.root.path(), &fx.id, deps).unwrap();
+    let config = Config::default();
+
+    bot_loop.pass(&config).unwrap();
+    assert_eq!(fx.sent.borrow().len(), 1);
+    let first = fx.sent.borrow()[0].clone();
+    assert!(
+        first.contains("trigger wh1: 1 webhook request since its last wake"),
+        "{first}"
+    );
+    assert!(!first.contains("del-secret-id"), "{first}");
+
+    fx.now.set(1_100);
+    deliveries.borrow_mut().push(Delivery {
+        id: "del-2".to_string(),
+        at: 1_100,
+        seen_at: 1_100,
+    });
+    deliveries.borrow_mut().push(Delivery {
+        id: "del-3".to_string(),
+        at: 1_200,
+        seen_at: 1_200,
+    });
+    bot_loop.pass(&config).unwrap();
+    assert_eq!(fx.sent.borrow().len(), 1);
+
+    fx.now.set(4_600);
+    bot_loop.pass(&config).unwrap();
+    assert_eq!(fx.sent.borrow().len(), 2);
+    let second = fx.sent.borrow()[1].clone();
+    assert!(
+        second.contains("trigger wh1: 2 webhook requests since its last wake"),
+        "{second}"
+    );
 }

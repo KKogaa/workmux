@@ -111,7 +111,7 @@ pub fn facts(
     let wake = Wake::load(&bot.dir)
         .inspect_err(|error| tracing::warn!(bot = bot.id, "{error:#}"))
         .ok();
-    let views = bot_trigger::views(bot, wake.as_ref(), updates, now);
+    let views = bot_trigger::views_with_web_panel(bot, wake.as_ref(), updates, now);
     let wakes = views
         .first()
         .and_then(|view| view.wakes_today.map(|used| (used, view.wakes_per_day)));
@@ -162,7 +162,7 @@ fn row(
         short,
         now,
         asks: printable(&trigger.instruction),
-        wakes: wake_words(trigger),
+        wakes: wake_words(trigger, view.address.as_deref()),
         updates_off: view.held == Some(Held::UpdatesOff),
         paused: trigger.paused,
     }
@@ -235,6 +235,10 @@ fn status(
             "held, chat is busy",
             "goes when the chat is free. Nothing is lost.",
         )),
+        None if view.unreachable.is_some() => cant(
+            "the web panel isn't running in the background. Start it with: workmux web --detach"
+                .to_string(),
+        ),
         None => {
             let (short, told) = match (trigger.time(), view.next) {
                 (Some(_), Some(at)) => {
@@ -271,6 +275,7 @@ fn event_words(event: &SavedEvent) -> String {
             each(every.get(), "pull request review", "pull request reviews")
         }
         On::IssueAssigned { every } => each(every.get(), "assigned issue", "assigned issues"),
+        On::Webhook { every } => each(every.get(), "webhook request", "webhook requests"),
         On::Time { at, weekdays, .. } => {
             format!(
                 "At {}",
@@ -299,6 +304,9 @@ fn time_of_week(at: ClockTime, days: Vec<Weekday>) -> String {
 }
 
 fn project_words(trigger: &Trigger) -> String {
+    if trigger.is_webhook() {
+        return "-".to_string();
+    }
     let projects = match &trigger.projects {
         Projects::Bot => "its own projects".to_string(),
         Projects::All => "all projects".to_string(),
@@ -338,6 +346,7 @@ fn count_words(trigger: &Trigger, view: &TriggerView) -> String {
         On::PrOpened { every } => (u64::from(every.get()), "opened"),
         On::PrReviewed { every } => (u64::from(every.get()), "reviewed"),
         On::IssueAssigned { every } => (u64::from(every.get()), "assigned"),
+        On::Webhook { every } => (u64::from(every.get()), "received"),
         On::Time { min_runs, .. } => match min_runs {
             Some(runs) => (u64::from(runs.get()), "ended"),
             None => return "-".to_string(),
@@ -350,7 +359,7 @@ fn count_words(trigger: &Trigger, view: &TriggerView) -> String {
     }
 }
 
-fn wake_words(trigger: &Trigger) -> String {
+fn wake_words(trigger: &Trigger, address: Option<&str>) -> String {
     let SavedEvent::Known(on) = &trigger.on else {
         return "on an event this workmux doesn't know".to_string();
     };
@@ -365,6 +374,7 @@ fn wake_words(trigger: &Trigger) -> String {
         On::PrOpened { every } => after(every.get(), "opened pull request", "opened pull requests"),
         On::PrReviewed { every } => after(every.get(), "review", "reviews"),
         On::IssueAssigned { every } => after(every.get(), "assigned issue", "assigned issues"),
+        On::Webhook { every } => after(every.get(), "request", "requests"),
         On::Time {
             at,
             weekdays,
@@ -383,6 +393,9 @@ fn wake_words(trigger: &Trigger) -> String {
     };
     if trigger.min_gap_secs > 0 {
         words.push_str(&format!(", at most {}", once_every(trigger.min_gap_secs)));
+    }
+    if let Some(address) = address {
+        words.push_str(&format!(". Send to {address}"));
     }
     if trigger.notify {
         words.push_str(". Notifies you when it is done.");

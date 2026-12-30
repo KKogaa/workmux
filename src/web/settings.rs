@@ -23,6 +23,7 @@ pub struct WebConfig {
     pub max_blank_lines: Option<usize>,
     pub sse_max_clients: Option<usize>,
     pub sse_heartbeat_secs: Option<u64>,
+    pub webhooks_over_tailscale: Option<bool>,
 }
 
 impl WebConfig {
@@ -48,6 +49,9 @@ impl WebConfig {
             max_blank_lines: self.max_blank_lines.or(fallback.max_blank_lines),
             sse_max_clients: self.sse_max_clients.or(fallback.sse_max_clients),
             sse_heartbeat_secs: self.sse_heartbeat_secs.or(fallback.sse_heartbeat_secs),
+            webhooks_over_tailscale: self
+                .webhooks_over_tailscale
+                .or(fallback.webhooks_over_tailscale),
         }
     }
 
@@ -121,5 +125,9 @@ impl WebConfig {
 
     pub fn sse_heartbeat(&self) -> Duration {
         Duration::from_secs(self.sse_heartbeat_secs.unwrap_or(15).max(1))
+    }
+
+    pub fn webhooks_over_tailscale(&self) -> bool {
+        self.webhooks_over_tailscale.unwrap_or(false)
     }
 }

@@ -196,6 +196,13 @@ pub struct ClockPayload {
     pub due: u64,
 }
 
+/// Kind `webhook` on the `costs-runs` topic: a signed webhook request arrived.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WebhookPayload {
+    pub bot_id: String,
+    pub trigger_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunEndedPayload {
     pub run_id: String,
