@@ -73,7 +73,7 @@ fn a_trigger_can_be_added_listed_paused_resumed_and_removed() {
     let (temp, store, bot) = store_with_bot();
     let ledger = RunLedger::at(temp.path().join("runs"));
 
-    let (id, trigger_id) = add(
+    let (id, trigger_id, _) = add(
         &store,
         Vec::new(),
         &ledger,
@@ -108,7 +108,7 @@ fn the_json_list_has_the_same_facts_and_a_code_for_what_holds_the_trigger() {
     let (temp, store, bot) = store_with_bot();
     let ledger = RunLedger::at(temp.path().join("runs"));
     let args = add_args(&["--all", "--min-gap", "0"]);
-    let (_, trigger_id) = add(&store, Vec::new(), &ledger, &args, SINCE).unwrap();
+    let (_, trigger_id, _) = add(&store, Vec::new(), &ledger, &args, SINCE).unwrap();
 
     let json = list(&store, Vec::new(), None, true, SINCE).unwrap();
 
@@ -149,7 +149,7 @@ fn a_trigger_does_not_count_runs_that_were_already_over() {
         ],
     );
 
-    let (id, trigger_id) = add(&store, Vec::new(), &ledger, &add_args(&[]), SINCE).unwrap();
+    let (id, trigger_id, _) = add(&store, Vec::new(), &ledger, &add_args(&[]), SINCE).unwrap();
 
     let added = store.load(&id).unwrap().triggers.remove(0);
     assert_eq!(added.since, SINCE);
@@ -334,7 +334,7 @@ fn updates_that_never_look_at_a_trigger_are_reported_with_what_to_do() {
 fn triggers_are_listed_when_their_counts_cannot_be_read() {
     let (temp, store, bot) = store_with_bot();
     let ledger = RunLedger::at(temp.path().join("runs"));
-    let (_, trigger_id) = add(&store, Vec::new(), &ledger, &add_args(&[]), SINCE).unwrap();
+    let (_, trigger_id, _) = add(&store, Vec::new(), &ledger, &add_args(&[]), SINCE).unwrap();
     let wake_file = Wake::path(&bot.dir);
     fs::write(&wake_file, "{").unwrap();
 
@@ -435,11 +435,20 @@ fn a_time_trigger_is_listed_with_its_next_time() {
     let ledger = RunLedger::at(temp.path().join("runs"));
     let options = ["--at", "09:00", "--weekday", "mon,fri", "--min-runs", "3"];
     let args = time_args(&options).unwrap();
-    let (id, _) = add(&store, Vec::new(), &ledger, &args, SINCE).unwrap();
+    let (id, _, _) = add(&store, Vec::new(), &ledger, &args, SINCE).unwrap();
     let bot = store.load(&id).unwrap();
 
     // 1 January 1970 was a Thursday.
-    let view = views_at(&bot, Some(&Wake::default()), Some(true), SINCE, &|_| 0).remove(0);
+    let view = views_at(
+        &bot,
+        Some(&Wake::default()),
+        Some(true),
+        SINCE,
+        &|_| 0,
+        None,
+        true,
+    )
+    .remove(0);
 
     assert_eq!(view.next, Some(86_400 + 9 * 3_600));
     let lines = view.lines(&bot);
@@ -461,4 +470,93 @@ fn notifications_are_off_unless_asked_for_and_a_missing_channel_is_said() {
     assert!(no_channel_notice(&config).is_some());
     config.notifications.desktop = vec![crate::notifications::DesktopEvent::Done];
     assert!(no_channel_notice(&config).is_none());
+}
+
+#[test]
+fn webhook_trigger_shows_address_and_unreachable_without_secret() {
+    let (temp, store, _) = store_with_bot();
+    let ledger = RunLedger::at(temp.path().join("runs"));
+    let args = match parse(&["add", "triage", "--on", "webhook", "--do", "Handle it"]) {
+        Ok(TriggerAction::Add(args)) => args,
+        other => panic!("{other:?}"),
+    };
+    let (id, trigger_id, secret) = add(&store, Vec::new(), &ledger, &args, SINCE).unwrap();
+    let secret = secret.expect("webhook add returns a secret");
+    let bot = store.load(&id).unwrap();
+
+    let down =
+        views_with_panel(&bot, Some(&Wake::default()), Some(true), SINCE, None, false).remove(0);
+    assert_eq!(
+        down.address.as_deref(),
+        Some(format!("/hooks/{trigger_id}").as_str())
+    );
+    assert_eq!(down.unreachable.as_deref(), Some(UNREACHABLE_REASON));
+    let json = serde_json::to_string(&down).unwrap();
+    assert!(!json.contains(secret.expose()));
+    assert!(!json.contains("port_configured"));
+    let text = down.lines(&bot);
+    assert!(text.contains(UNREACHABLE_REASON), "{text}");
+    assert!(text.contains(DYNAMIC_PORT_NOTICE), "{text}");
+    assert!(!text.contains(secret.expose()));
+
+    let panel = WebServerState {
+        pid: 1,
+        local_port: 4000,
+        local_url: "http://127.0.0.1:4000".to_string(),
+        public_url: None,
+        tailscale_port: None,
+        token: "tok".to_string(),
+        started_at: 1,
+        ready: true,
+        notice: None,
+    };
+    let up = views_with_panel(
+        &bot,
+        Some(&Wake::default()),
+        Some(true),
+        SINCE,
+        Some(&panel),
+        true,
+    )
+    .remove(0);
+    assert_eq!(
+        up.address.as_deref(),
+        Some(format!("http://127.0.0.1:4000/hooks/{trigger_id}").as_str())
+    );
+    assert!(up.unreachable.is_none());
+
+    let replaced = store.replace_webhook_secret(&id, &trigger_id).unwrap();
+    assert_ne!(replaced.expose(), secret.expose());
+    assert_eq!(
+        bot_webhook::read_secret(&bot.dir, &trigger_id)
+            .unwrap()
+            .unwrap()
+            .expose(),
+        replaced.expose()
+    );
+
+    let saved = fs::read_to_string(bot.dir.join("bot.json")).unwrap();
+    assert!(!saved.contains(secret.expose()));
+    assert!(!saved.contains(replaced.expose()));
+
+    store.remove_trigger(&id, &trigger_id).unwrap();
+    assert!(!bot_webhook::webhook_dir(&bot.dir, &trigger_id).exists());
+}
+
+#[test]
+fn webhook_refuses_project_all_and_time_options() {
+    for extra in [
+        &["--project", "/repo"][..],
+        &["--all"][..],
+        &["--at", "09:00"][..],
+        &["--weekday", "mon"][..],
+        &["--min-runs", "2"][..],
+    ] {
+        let base = ["add", "triage", "--on", "webhook", "--do", "Handle it"];
+        let args = match parse(&[&base, extra].concat()) {
+            Ok(TriggerAction::Add(args)) => args,
+            other => panic!("{other:?}"),
+        };
+        assert!(event(&args).is_err(), "{extra:?}");
+    }
 }

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bot_memory::{DEFAULT_MEMORY_LIMIT, MEMORY_FILE, read_memory};
 use crate::bot_trigger::{Start, Trigger};
+use crate::bot_webhook::{self, WebhookSecret};
 use crate::cmd::Cmd;
 use crate::costs::ledger::now_unix_secs;
 use crate::git;
@@ -365,6 +366,30 @@ impl BotStore {
         })
     }
 
+    pub fn add_webhook_trigger(&self, id: &str, trigger: Trigger) -> Result<WebhookSecret> {
+        let _lock = self.lock()?;
+        let mut record = self.record(id)?;
+        let dir = self.dir(id);
+        let trigger_id = trigger.id.clone();
+        let secret = bot_webhook::write_secret(&dir, &trigger_id)?;
+        record.triggers.push(trigger);
+        if let Err(error) = write_record(&dir, &record) {
+            let _ = bot_webhook::remove(&dir, &trigger_id);
+            return Err(error);
+        }
+        Ok(secret)
+    }
+
+    pub fn replace_webhook_secret(&self, id: &str, trigger_id: &str) -> Result<WebhookSecret> {
+        let _lock = self.lock()?;
+        let mut record = self.record(id)?;
+        let trigger = trigger_with_id(&mut record.triggers, trigger_id)?;
+        if !trigger.is_webhook() {
+            bail!("Trigger '{trigger_id}' is not a webhook trigger");
+        }
+        bot_webhook::write_secret(&self.dir(id), trigger_id)
+    }
+
     pub fn pause_trigger(&self, id: &str, trigger_id: &str) -> Result<()> {
         self.change_triggers(id, |triggers| {
             let trigger = trigger_with_id(triggers, trigger_id)?;
@@ -388,11 +413,18 @@ impl BotStore {
     }
 
     pub fn remove_trigger(&self, id: &str, trigger_id: &str) -> Result<()> {
-        self.change_triggers(id, |triggers| {
-            trigger_with_id(triggers, trigger_id)?;
-            triggers.retain(|trigger| trigger.id != trigger_id);
-            Ok(())
-        })
+        let was_webhook = {
+            let _lock = self.lock()?;
+            let mut record = self.record(id)?;
+            let was_webhook = trigger_with_id(&mut record.triggers, trigger_id)?.is_webhook();
+            record.triggers.retain(|trigger| trigger.id != trigger_id);
+            write_record(&self.dir(id), &record)?;
+            was_webhook
+        };
+        if was_webhook {
+            bot_webhook::remove(&self.dir(id), trigger_id)?;
+        }
+        Ok(())
     }
 
     fn change_triggers(
