@@ -353,10 +353,10 @@ fn build_tree_rows(app: &App, width: u16, is_wide: bool, drop_agents: bool) -> V
     {
         rows.push(build_bot_row(app, bot, width, is_wide, true));
         if let Some(chat) = &bot.chat {
-            if !is_wide && !app.bots.in_work {
+            if !is_wide && !app.bots.in_work() {
                 rows.extend(narrow_note_row(app, bot, width));
             }
-            if app.bots.in_work || !drop_agents {
+            if app.bots.in_work() || !drop_agents {
                 rows.extend(chat_work_rows(app, bot, chat, width, is_wide));
             }
         } else {
@@ -983,7 +983,7 @@ fn chat_work_rows(
 ) -> Vec<TreeRow> {
     let mut rows = Vec::new();
     let summary = bot.agent_summary();
-    if app.bots.in_work {
+    if app.bots.in_work() {
         push_bot_children(app, bot, width, is_wide, true, &mut rows);
         if is_wide {
             rows.push(work_info_row(app, chat, width));
@@ -1925,7 +1925,7 @@ fn chat_hints(app: &App, chat: &ChatTab) -> Vec<(&'static str, &'static str)> {
 }
 
 fn bots_footer_hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str)> {
-    if app.bots.in_work {
+    if app.bots.in_work() {
         return work_hints(app, is_wide);
     }
     if let Some(chat) = app.focused_chat_tab() {

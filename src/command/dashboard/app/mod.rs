@@ -6,6 +6,7 @@ mod background;
 mod bot_card;
 mod bot_chat;
 mod bot_form;
+mod bot_page;
 mod bots;
 mod chat;
 pub(super) mod costs;
@@ -1016,7 +1017,7 @@ impl App {
                 DashboardTab::Bots => {
                     if self.input_mode {
                         Context::DashboardInput
-                    } else if self.bots.in_work {
+                    } else if self.bots.in_work() {
                         Context::BotWorkNormal
                     } else if self.focused_chat().is_some() {
                         Context::BotChatNormal

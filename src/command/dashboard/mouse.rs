@@ -429,7 +429,7 @@ fn scroll_target(app: &mut App, target: MouseTarget, down: bool) -> bool {
                     }
                 }
                 DashboardTab::Graph => step_graph(app, down),
-                DashboardTab::Bots if app.focused_chat().is_some() && !app.bots.in_work => {
+                DashboardTab::Bots if app.focused_chat().is_some() && !app.bots.in_work() => {
                     app.scroll_preview_lines(if down {
                         SCROLL_LINES as isize
                     } else {

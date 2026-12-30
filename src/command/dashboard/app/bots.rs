@@ -22,6 +22,7 @@ use crate::multiplexer::{AgentPane, Multiplexer};
 use super::App;
 use super::bot_card::CardOnScreen;
 use super::bot_form::{self, BotPopup, ListRepos, RunFormJob, Select};
+use super::bot_page::OpenedView;
 use super::chat::ChatTab;
 use super::types::AppEvent;
 
@@ -97,8 +98,7 @@ pub struct BotsState {
     pub prs: HashMap<String, PrInfo>,
     pub selected: Option<NodeId>,
     pub opened: Option<String>,
-    /// The agents of the opened chat bot are listed above its chat, and have the keys.
-    pub in_work: bool,
+    pub view: OpenedView,
     pub folds: HashMap<NodeId, bool>,
     pub busy: HashMap<String, &'static str>,
     pub failed: HashMap<String, String>,
@@ -139,7 +139,7 @@ impl Default for BotsState {
             prs: HashMap::new(),
             selected: None,
             opened: None,
-            in_work: false,
+            view: OpenedView::Chat,
             folds: HashMap::new(),
             busy: HashMap::new(),
             failed: HashMap::new(),
@@ -186,11 +186,16 @@ impl BotsState {
             .map(|node| node.id.clone())
     }
 
+    /// The agents of the opened chat bot are listed above its chat, and have the keys.
+    pub fn in_work(&self) -> bool {
+        self.view == OpenedView::Work
+    }
+
     pub fn is_open(&self, id: &NodeId) -> bool {
         if let NodeId::Bot(bot_id) = id
             && self.opened.as_deref() == Some(bot_id.as_str())
         {
-            return self.in_work || self.opened_chat_bot().is_none();
+            return self.in_work() || self.opened_chat_bot().is_none();
         }
         let default = matches!(id, NodeId::Item(_, _));
         self.folds.get(id).copied().unwrap_or(default)
@@ -227,7 +232,9 @@ impl BotsState {
         {
             self.opened = None;
         }
-        self.in_work = self.in_work && self.opened_bot_has_work();
+        if self.in_work() && !self.opened_bot_has_work() {
+            self.view = OpenedView::Chat;
+        }
         bots::apply_chat_phases(
             &mut self.nodes,
             &self.chat_phases,
@@ -261,7 +268,7 @@ impl BotsState {
             && let Some(bot) = self.nodes.iter().find(|n| n.id == *opened_id)
         {
             rows.push(RowKind::Bot(bot.id.clone()));
-            if bot.chat.is_none() || self.in_work {
+            if bot.chat.is_none() || self.in_work() {
                 push_children_rows(&bot.children, &self.folds, true, &mut rows);
             }
             if self.nodes.len() > 1 || !self.damaged.is_empty() {
@@ -285,7 +292,7 @@ impl BotsState {
     pub fn selectable_ids(&self) -> Vec<NodeId> {
         self.selectable_rows()
             .into_iter()
-            .filter(|row| !(self.in_work && matches!(row, RowKind::Bot(_))))
+            .filter(|row| !(self.in_work() && matches!(row, RowKind::Bot(_))))
             .filter_map(|row| row.node_id())
             .collect()
     }
@@ -858,7 +865,7 @@ impl App {
             }
             BotsCommand::Open => self.open_selected_bot(),
             BotsCommand::OpenAndType => self.type_to_selected_bot(),
-            BotsCommand::Back if self.bots.in_work => self.leave_bot_work(),
+            BotsCommand::Back if self.bots.in_work() => self.leave_bot_work(),
             BotsCommand::Back => {
                 self.bots.select_on_load = false;
                 if let Some(opened) = self.bots.opened.take() {
@@ -889,7 +896,7 @@ impl App {
             BotsCommand::New => self.open_new_bot(),
             BotsCommand::Edit => self.edit_selected_bot(),
             BotsCommand::Remove => self.ask_remove_bot(),
-            BotsCommand::ToggleWork if self.bots.in_work => self.leave_bot_work(),
+            BotsCommand::ToggleWork if self.bots.in_work() => self.leave_bot_work(),
             BotsCommand::ToggleWork => self.enter_bot_work(),
             BotsCommand::OpenPr => self.open_pr_for_selected(),
             BotsCommand::AllowOnce => self.answer_card(Answer::AllowOnce),
@@ -908,7 +915,7 @@ impl App {
         });
         let waiting = waiting.map(|question| question.pane_id.clone());
         self.input_mode = false;
-        self.bots.in_work = true;
+        self.bots.view = OpenedView::Work;
         let ids = self.bots.selectable_ids();
         self.bots.selected = ids.first().cloned();
         if let Some(pane_id) = waiting {
@@ -921,7 +928,7 @@ impl App {
     }
 
     fn leave_bot_work(&mut self) {
-        self.bots.in_work = false;
+        self.bots.view = OpenedView::Chat;
         self.bots.selected = self.bots.opened.clone().map(NodeId::Bot);
         self.bots.scroll = 0;
         self.bot_selection_changed();
@@ -932,7 +939,7 @@ impl App {
             return;
         };
         if hit.node == RowKind::MoreBots {
-            self.bots.in_work = false;
+            self.bots.view = OpenedView::Chat;
             self.bots_command(BotsCommand::Back);
             return;
         }
@@ -943,7 +950,7 @@ impl App {
         let on_fold = hit.fold_end_x.is_some_and(|fold_end| x <= fold_end);
         let is_opened_chat =
             matches!(&id, NodeId::Bot(id) if self.bots.opened_chat_bot().as_ref() == Some(id));
-        if is_opened_chat && (on_fold || self.bots.in_work) {
+        if is_opened_chat && (on_fold || self.bots.in_work()) {
             self.bots_command(BotsCommand::ToggleWork);
             return;
         }
