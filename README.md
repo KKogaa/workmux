@@ -2330,7 +2330,8 @@ and `off`, and the codemaxxing flags are refused. The hook also refuses to edit 
 bots folder, Claude's `settings.json` and `settings.local.json`, and workmux's own
 config, with an edit tool or from the shell. They can't answer a question for you either: the hook
 refuses to press keys, such as with `tmux send-keys`, in a bot's chat or a pane that runs
-workmux, and to read the web panel's link. Removing a bot leaves its running work open, but that work can't start more.
+workmux, and to open the file with the web panel's link (a search through a folder above it isn't
+refused). Removing a bot leaves its running work open, but that work can't start more.
 
 #### Commands a bot always asks about
 

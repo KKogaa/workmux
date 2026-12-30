@@ -12,7 +12,6 @@ use crate::state::StateStore;
 mod bot_buttons;
 pub(crate) mod bot_guard;
 pub mod deny;
-mod folder_search;
 pub(crate) mod shell_text;
 
 pub const HOOK_ALLOW_JSON: &str = r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#;

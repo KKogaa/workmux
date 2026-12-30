@@ -65,7 +65,6 @@ pub(crate) struct Part {
     pub reads: Vec<String>,
     pub writes: Vec<String>,
     pub has_here_text: bool,
-    pub takes_pipe: bool,
     /// No word or redirect depends on a variable, a pattern or another command.
     pub is_fixed: bool,
 }
@@ -85,22 +84,15 @@ pub(crate) fn parts(source: &str) -> Option<Vec<Part>> {
         .map(|script| script_parts(&script))
 }
 
-const ROUGH_ENDS: [char; 7] = [';', '|', '&', '(', ')', '`', '\n'];
-
 /// A guess at the commands in a text that `parts` can't take apart, or that a shell gets as one word.
 pub(crate) fn rough_parts(source: &str) -> Vec<Part> {
-    let pieces = source.split_inclusive(ROUGH_ENDS);
-    let before = [""].into_iter().chain(pieces.clone());
-    pieces
-        .zip(before)
-        .flat_map(|(piece, before)| {
-            let takes_pipe = before.len() > 1 && before.ends_with('|');
-            rough_command(piece.trim_end_matches(ROUGH_ENDS), takes_pipe)
-        })
+    source
+        .split([';', '|', '&', '(', ')', '`', '\n'])
+        .flat_map(rough_command)
         .collect()
 }
 
-fn rough_command(text: &str, takes_pipe: bool) -> Vec<Part> {
+fn rough_command(text: &str) -> Vec<Part> {
     let words: Vec<String> = text
         .replace('>', " > ")
         .replace('<', " ")
@@ -113,14 +105,14 @@ fn rough_command(text: &str, takes_pipe: bool) -> Vec<Part> {
         .take_while(|word| !word.starts_with('#'))
         .position(|word| matches!(word.as_str(), "cd" | "pushd"))
         .filter(|at| *at > 0)
-        .map(|at| rough_part(words[at..].to_vec(), takes_pipe));
-    [rough_part(words, takes_pipe)]
+        .map(|at| rough_part(words[at..].to_vec()));
+    [rough_part(words)]
         .into_iter()
         .chain(folder_change)
         .collect()
 }
 
-fn rough_part(words: Vec<String>, takes_pipe: bool) -> Part {
+fn rough_part(words: Vec<String>) -> Part {
     Part {
         reads: Vec::new(),
         writes: words
@@ -130,7 +122,6 @@ fn rough_part(words: Vec<String>, takes_pipe: bool) -> Part {
             .collect(),
         words,
         has_here_text: false,
-        takes_pipe,
         is_fixed: false,
     }
 }
@@ -138,8 +129,8 @@ fn rough_part(words: Vec<String>, takes_pipe: bool) -> Part {
 fn script_parts(script: &Script) -> Vec<Part> {
     script
         .iter()
-        .flat_map(|pipeline| pipeline.commands.iter().enumerate())
-        .flat_map(|(at, command)| {
+        .flat_map(|pipeline| &pipeline.commands)
+        .flat_map(|command| {
             let nested = command
                 .words
                 .iter()
@@ -147,7 +138,7 @@ fn script_parts(script: &Script) -> Vec<Part> {
                 .chain(&command.heredocs)
                 .flat_map(|word| &word.substitutions)
                 .flat_map(script_parts);
-            [command.part(at > 0)].into_iter().chain(nested)
+            [command.part()].into_iter().chain(nested)
         })
         .collect()
 }
@@ -224,7 +215,7 @@ struct Command {
 }
 
 impl Command {
-    fn part(&self, takes_pipe: bool) -> Part {
+    fn part(&self) -> Part {
         let targets = |writes: bool| {
             self.redirects
                 .iter()
@@ -243,7 +234,6 @@ impl Command {
                         RedirectKind::HereString | RedirectKind::HereDoc
                     )
                 }),
-            takes_pipe,
             is_fixed: self
                 .words
                 .iter()

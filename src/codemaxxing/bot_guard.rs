@@ -8,7 +8,6 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::bot_buttons::{self, KEYS_MESSAGE, Tmux, WEB_MESSAGE};
-use super::folder_search::{FolderSearch, folder_search};
 use super::shell_text::{self, Part};
 use super::{HOOK_ALLOW_JSON, HookAnswer, deny, deny_answer, refusal_reason_for_tool};
 use crate::agent_setup::claude;
@@ -30,13 +29,6 @@ const READERS: [&str; 11] = [
 ];
 
 const LISTERS: [&str; 4] = ["cd", "ls", "pushd", "stat"];
-
-/// A shell's `*` stays in one folder and skips hidden names.
-const SHELL_PATTERN: glob::MatchOptions = glob::MatchOptions {
-    case_sensitive: true,
-    require_literal_separator: true,
-    require_literal_leading_dot: true,
-};
 
 static CHANGES_SETTINGS: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
@@ -489,28 +481,21 @@ impl Protected {
     }
 
     fn has_part(&self, command: &str, cwd: &Path, test: impl Fn(&Part, &Path) -> bool) -> bool {
-        self.placed_parts(command, cwd)
-            .iter()
-            .any(|(part, folder)| test(part, cwd) || (folder != cwd && test(part, folder)))
+        let parts = shell_text::parts(command);
+        let is_rough = parts
+            .as_ref()
+            .is_none_or(|parts| parts.iter().any(bot_rules::runs_shell_text));
+        self.finds(parts.as_deref().unwrap_or_default(), cwd, &test)
+            || (is_rough && self.finds(&shell_text::rough_parts(command), cwd, &test))
     }
 
-    /// Each command with the folder it runs in.
-    fn placed_parts(&self, command: &str, cwd: &Path) -> Vec<(Part, PathBuf)> {
-        let parts = shell_text::parts(command);
-        let rough = parts
-            .as_ref()
-            .is_none_or(|parts| parts.iter().any(bot_rules::runs_shell_text))
-            .then(|| shell_text::rough_parts(command));
-        [parts, rough]
-            .into_iter()
-            .flatten()
-            .flat_map(|parts| {
-                parts.into_iter().scan(cwd.to_path_buf(), |folder, part| {
-                    let next = self.folder_after(&part, folder.clone());
-                    Some((part, std::mem::replace(folder, next)))
-                })
-            })
-            .collect()
+    fn finds(&self, parts: &[Part], cwd: &Path, test: impl Fn(&Part, &Path) -> bool) -> bool {
+        let start = (cwd.to_path_buf(), false);
+        let (_, found) = parts.iter().fold(start, |(folder, found), part| {
+            let found = found || test(part, cwd) || (folder != cwd && test(part, &folder));
+            (self.folder_after(part, folder), found)
+        });
+        found
     }
 
     fn shows_web_link(&self, asked: &Asked) -> bool {
@@ -521,34 +506,6 @@ impl Protected {
             || self.has_part(command, asked.cwd, |part, folder| {
                 self.reads_web_state(part, folder)
             })
-            || self.searches_web_state(command, asked.cwd)
-    }
-
-    fn searches_web_state(&self, command: &str, cwd: &Path) -> bool {
-        real_path(&self.web_state).is_some_and(|web_state| {
-            self.placed_parts(command, cwd)
-                .iter()
-                .any(|(part, folder)| {
-                    folder_search(part)
-                        .iter()
-                        .flat_map(|search| self.searched_paths(search, folder))
-                        .any(|path| leads_to(&path, &web_state))
-                })
-        })
-    }
-
-    fn searched_paths(&self, search: &FolderSearch, folder: &Path) -> Vec<PathBuf> {
-        let named: Vec<PathBuf> = search
-            .operands
-            .iter()
-            .map(|text| (is_open(text), self.shell_path(folder, text)))
-            .filter(|(is_open, path)| *is_open || path.exists())
-            .map(|(_, path)| path)
-            .collect();
-        if named.is_empty() && !search.reads_input {
-            return vec![folder.to_path_buf()];
-        }
-        named
     }
 
     fn opens_web_state(&self, asked: &Asked) -> bool {
@@ -570,6 +527,7 @@ impl Protected {
         let program = part.words[bot_rules::assignments(part)..].first();
         let only_lists =
             program.is_some_and(|program| LISTERS.contains(&bot_rules::file_name(program)));
+        let is_open = |text: &str| text.contains(['$', '*', '?', '[', '{']);
         part.words
             .iter()
             .chain(&part.reads)
@@ -679,20 +637,6 @@ impl Protected {
         real_path(target)
             .is_none_or(|real| real.starts_with(&self.real_bots) || self.is_real_setting(&real))
     }
-}
-
-fn is_open(text: &str) -> bool {
-    text.contains(['$', '*', '?', '[', '{'])
-}
-
-fn leads_to(path: &Path, file: &Path) -> bool {
-    real_path(path).is_some_and(|path| {
-        file.starts_with(&path)
-            || glob::Pattern::new(&path.to_string_lossy()).is_ok_and(|pattern| {
-                file.ancestors()
-                    .any(|folder| pattern.matches_path_with(folder, SHELL_PATTERN))
-            })
-    })
 }
 
 pub(super) fn real_path(path: &Path) -> Option<PathBuf> {

@@ -502,7 +502,7 @@ fn runs_other_words(program: &str, words: &[String]) -> bool {
     }
 }
 
-pub(crate) fn names(word: &str, wanted: &str) -> bool {
+fn names(word: &str, wanted: &str) -> bool {
     let name = word.split_once('=').map_or(word, |(name, _)| name);
     let letter = wanted
         .strip_prefix('-')

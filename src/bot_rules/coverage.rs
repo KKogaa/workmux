@@ -319,7 +319,6 @@ pub(super) fn why_never_first_words(words: &[String]) -> Option<Why> {
         reads: Vec::new(),
         writes: Vec::new(),
         has_here_text: false,
-        takes_pipe: false,
         is_fixed: true,
     };
     why_never_part(&part, may_be_covered_with_more_words).or_else(|| {
