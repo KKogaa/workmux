@@ -3,13 +3,18 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::agent_identity::AgentKind;
 use crate::codemaxxing::shell_text::{self, Part};
 use crate::shell::shell_quote;
 
-// lint-allow(hardcoded-limit): the agreed cap on the ask-first rules of one bot
-pub const MAX_ASK_FIRST_RULES: usize = 20;
+mod coverage;
+
+pub use coverage::Why;
+
+// lint-allow(hardcoded-limit): the agreed cap on the ask-first rules of one bot, and on its allow rules
+pub const MAX_RULES_PER_ANSWER: usize = 20;
 // lint-allow(hardcoded-limit): the agreed cap on the text of one rule
 pub const MAX_RULE_CHARS: usize = 1000;
 
@@ -123,18 +128,44 @@ pub struct Rule {
     pub covers: Covers,
     pub place: Place,
     pub added_at: u64,
+    #[serde(default)]
+    pub added_by: AddedBy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleAnswer {
     AskFirst,
+    AlwaysAllow,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AddedBy {
+    #[default]
+    Person,
+    Button,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Covers {
     StartsWith(Vec<String>),
+    Exactly(ToolUse),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Extent {
+    /// Every command that starts with the words
+    StartsWith,
+    /// The one command, word for word
+    Exactly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolUse {
+    tool: String,
+    input: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,14 +174,54 @@ pub enum Place {
     Everywhere,
     /// Main worktree roots, with links resolved.
     Projects(Vec<PathBuf>),
+    Folder(PathBuf),
+}
+
+#[derive(Clone, Copy)]
+pub struct Asked<'a> {
+    pub tool: &'a str,
+    pub input: &'a Value,
+    pub cwd: &'a Path,
+}
+
+impl<'a> Asked<'a> {
+    pub fn command(&self) -> Option<&'a str> {
+        matches!(self.tool, "Bash" | "Monitor").then(|| self.input.get("command")?.as_str())?
+    }
+}
+
+pub struct Limits<'a> {
+    pub project: &'a dyn Fn() -> Option<PathBuf>,
+    pub is_refused: &'a dyn Fn() -> bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Verdict {
-    /// The text of the rule that matches.
-    AskFirst(String),
+pub enum Verdict<'r> {
+    AskFirst(&'r Rule),
     AskUnreadable,
-    Pass,
+    Allowed(&'r Rule),
+    Coverable,
+    Never(Why),
+}
+
+impl ToolUse {
+    pub fn of(tool: &str, input: &Value) -> Self {
+        let input = match input.get("command") {
+            Some(command) if tool == "Bash" => json!({"command": command}),
+            _ => input.clone(),
+        };
+        Self {
+            tool: tool.to_string(),
+            input,
+        }
+    }
+
+    fn command(&self) -> Option<&str> {
+        self.input
+            .get("command")
+            .filter(|_| self.tool == "Bash")?
+            .as_str()
+    }
 }
 
 impl Covers {
@@ -173,17 +244,42 @@ impl Covers {
             !first.starts_with('-') && !is_assignment(first),
             "A rule starts with the name of a program, such as \"gh pr merge\"; '{first}' isn't one."
         );
-        let covers = Self::StartsWith(words);
-        let length = covers.to_string().chars().count();
-        ensure!(
-            length <= MAX_RULE_CHARS,
-            "The rule has {length} characters, and a rule can have {MAX_RULE_CHARS} at most."
-        );
-        Ok(covers)
+        Ok(Self::StartsWith(words))
     }
 
-    fn matches(&self, part: &Part) -> bool {
-        let Self::StartsWith(rule) = self;
+    fn edited(&self, command: Option<&str>, extent: Option<Extent>) -> Result<Self> {
+        match (self, extent) {
+            (Self::StartsWith(_), Some(Extent::Exactly)) => bail!(
+                "Only a rule saved from a chat's question can hold for one exact command; this \
+                 one has no folder to hold in."
+            ),
+            (Self::StartsWith(_), _) => command.map_or_else(|| Ok(self.clone()), Self::starts_with),
+            (Self::Exactly(saved), Some(Extent::StartsWith)) => {
+                let saved = saved
+                    .command()
+                    .context("Only a rule about a command can hold for its first words.")?;
+                Self::starts_with(command.unwrap_or(saved))
+            }
+            (Self::Exactly(saved), _) => {
+                let Some(command) = command else {
+                    return Ok(self.clone());
+                };
+                ensure!(
+                    saved.command().is_some(),
+                    "This rule isn't about a command, so it can't get a new one."
+                );
+                Ok(Self::Exactly(ToolUse::of(
+                    "Bash",
+                    &json!({"command": command}),
+                )))
+            }
+        }
+    }
+
+    fn asks_before(&self, part: &Part) -> bool {
+        let Self::StartsWith(rule) = self else {
+            return false;
+        };
         let words = &part.words[assignments(part)..];
         let (Some((wanted, rest)), Some((program, words))) =
             (rule.split_first(), words.split_first())
@@ -192,49 +288,161 @@ impl Covers {
         };
         file_name(program).eq_ignore_ascii_case(file_name(wanted)) && follows(rest, words)
     }
+
+    fn allows(&self, asked: &Asked) -> bool {
+        match self {
+            Self::StartsWith(rule) => {
+                let words = asked.command().and_then(shell_text::one_command);
+                rule.first()
+                    .is_some_and(|program| !coverage::is_task_runner(program))
+                    && words.is_some_and(|words| words.starts_with(rule))
+            }
+            Self::Exactly(saved) => *saved == ToolUse::of(asked.tool, asked.input),
+        }
+    }
+
+    fn parts(&self) -> Vec<Part> {
+        match self {
+            Self::StartsWith(_) => shell_text::parts(&self.to_string()),
+            Self::Exactly(saved) => saved.command().and_then(shell_text::parts),
+        }
+        .unwrap_or_default()
+    }
+
+    fn why_never(&self) -> Option<Why> {
+        match self {
+            Self::StartsWith(words) => coverage::why_never_first_words(words),
+            Self::Exactly(saved) => coverage::why_never(&saved.tool, &saved.input),
+        }
+    }
 }
 
 impl std::fmt::Display for Covers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self::StartsWith(words) = self;
-        let words: Vec<String> = words.iter().map(|word| shell_quote(word)).collect();
-        f.write_str(&words.join(" "))
+        match self {
+            Self::StartsWith(words) => {
+                let words: Vec<String> = words.iter().map(|word| shell_quote(word)).collect();
+                f.write_str(&words.join(" "))
+            }
+            Self::Exactly(saved) => match saved.command() {
+                Some(command) => f.write_str(command),
+                None => write!(f, "{} {}", saved.tool, saved.input),
+            },
+        }
     }
 }
 
 impl Place {
-    fn may_hold(&self, elsewhere: bool, project: &impl Fn() -> Option<PathBuf>) -> bool {
+    fn may_hold(&self, elsewhere: bool, project: &dyn Fn() -> Option<PathBuf>) -> bool {
         match self {
-            Self::Everywhere => true,
+            Self::Everywhere | Self::Folder(_) => true,
             Self::Projects(projects) => {
                 elsewhere || project().is_none_or(|project| projects.contains(&project))
             }
         }
     }
+
+    fn surely_holds(
+        &self,
+        parts: &[Part],
+        cwd: &Path,
+        project: &dyn Fn() -> Option<PathBuf>,
+    ) -> bool {
+        match self {
+            Self::Everywhere => true,
+            Self::Projects(projects) => {
+                !parts.iter().any(acts_elsewhere)
+                    && project().is_some_and(|project| projects.contains(&project))
+            }
+            Self::Folder(folder) => cwd.canonicalize().is_ok_and(|cwd| cwd == *folder),
+        }
+    }
 }
 
-pub fn judge(command: &str, rules: &[Rule], project: impl Fn() -> Option<PathBuf>) -> Verdict {
-    if rules.is_empty() {
-        return Verdict::Pass;
+impl Rule {
+    fn check(&self, repos: &[PathBuf]) -> Result<()> {
+        let length = self.covers.to_string().chars().count();
+        ensure!(
+            length <= MAX_RULE_CHARS,
+            "The rule has {length} characters, and a rule can have {MAX_RULE_CHARS} at most."
+        );
+        let is_exact = matches!(self.covers, Covers::Exactly(_));
+        ensure!(
+            is_exact || !matches!(self.place, Place::Folder(_)),
+            "A rule about the first words of a command can't hold in one folder. Say where it \
+             holds with --project or --all."
+        );
+        if self.answer == RuleAnswer::AskFirst {
+            return Ok(());
+        }
+        if let Some(why) = self.covers.why_never() {
+            bail!("{why}");
+        }
+        let Place::Projects(projects) = &self.place else {
+            return Ok(());
+        };
+        if let Some(other) = projects.iter().find(|project| !repos.contains(project)) {
+            bail!(
+                "{} isn't one of the bot's repositories. An allow rule holds only in those.",
+                other.display()
+            );
+        }
+        ensure!(
+            !self.covers.parts().iter().any(acts_elsewhere),
+            "This command names the folder or repository it acts on, so a rule for some \
+             repositories would never allow it."
+        );
+        Ok(())
     }
+}
+
+pub fn judge<'r>(asked: &Asked, rules: &'r [Rule], limits: &Limits) -> Verdict<'r> {
+    if let Some(asks) = asks(asked, rules, limits.project) {
+        return asks;
+    }
+    if let Some(why) = coverage::why_never(asked.tool, asked.input) {
+        return Verdict::Never(why);
+    }
+    if (limits.is_refused)() {
+        return Verdict::Never(Why::Refused);
+    }
+    let parts = asked
+        .command()
+        .and_then(shell_text::parts)
+        .unwrap_or_default();
+    rules
+        .iter()
+        .filter(|rule| rule.answer == RuleAnswer::AlwaysAllow && rule.covers.allows(asked))
+        .find(|rule| rule.place.surely_holds(&parts, asked.cwd, limits.project))
+        .map_or(Verdict::Coverable, Verdict::Allowed)
+}
+
+pub fn asks<'r>(
+    asked: &Asked,
+    rules: &'r [Rule],
+    project: &dyn Fn() -> Option<PathBuf>,
+) -> Option<Verdict<'r>> {
+    let command = asked.command()?;
+    let mut rules = rules
+        .iter()
+        .filter(|rule| rule.answer == RuleAnswer::AskFirst)
+        .peekable();
+    rules.peek()?;
     let taken_apart = shell_text::parts(command);
     let parts = taken_apart.as_deref().unwrap_or_default();
     let moves = parts.iter().any(changes_folder);
-    let matching = rules.iter().find(|rule| {
+    let matching = rules.find(|rule| {
         parts.iter().any(|part| {
-            rule.covers.matches(part)
+            rule.covers.asks_before(part)
                 && rule
                     .place
-                    .may_hold(moves || names_another_folder(part), &project)
+                    .may_hold(moves || names_another_folder(part), project)
         })
     });
     if let Some(rule) = matching {
-        return Verdict::AskFirst(rule.covers.to_string());
+        return Some(Verdict::AskFirst(rule));
     }
-    if taken_apart.is_none() || !parts.iter().all(is_readable) {
-        return Verdict::AskUnreadable;
-    }
-    Verdict::Pass
+    (taken_apart.is_none() || !parts.iter().all(is_readable)).then_some(Verdict::AskUnreadable)
 }
 
 /// The rule's words come in this order, with only options and their values between them.
@@ -263,11 +471,21 @@ fn follows(rule: &[String], words: &[String]) -> bool {
 }
 
 fn is_readable(part: &Part) -> bool {
-    let words = &part.words[assignments(part)..];
-    let Some((program, words)) = words.split_first() else {
-        return part.is_fixed;
-    };
-    let runs_words = match file_name(program) {
+    part.is_fixed && !runs_shell_text(part)
+}
+
+pub(crate) fn runs_shell_text(part: &Part) -> bool {
+    part.words[assignments(part)..]
+        .split_first()
+        .is_some_and(|(program, words)| {
+            shell_text::is_shell_word(program)
+                || runs_others(program)
+                || runs_other_words(file_name(program), words)
+        })
+}
+
+fn runs_other_words(program: &str, words: &[String]) -> bool {
+    match program {
         "find" => words
             .iter()
             .any(|word| word.starts_with("-exec") || word.starts_with("-ok")),
@@ -276,19 +494,21 @@ fn is_readable(part: &Part) -> bool {
             .any(|word| word.starts_with("--exec") || is_fd_exec(word)),
         name => RUNS_OTHERS_WITH
             .iter()
-            .any(|(runner, with)| name == *runner && words.iter().any(|word| word == with)),
-    };
-    part.is_fixed && !is_runner(program) && !runs_words
+            .any(|(runner, with)| name == *runner && words.iter().any(|word| names(word, with))),
+    }
 }
 
-pub(crate) fn runs_shell_text(part: &Part) -> bool {
-    part.words
-        .get(assignments(part))
-        .is_some_and(|program| is_runner(program))
-}
-
-fn is_runner(program: &str) -> bool {
-    shell_text::is_shell_word(program) || runs_others(program)
+fn names(word: &str, wanted: &str) -> bool {
+    let name = word.split_once('=').map_or(word, |(name, _)| name);
+    let letter = wanted
+        .strip_prefix('-')
+        .filter(|letter| letter.chars().count() == 1);
+    match letter {
+        Some(letter) => !word.starts_with("--") && word.starts_with('-') && word.contains(letter),
+        None if wanted.starts_with("--") => name.len() > 2 && wanted.starts_with(name),
+        None if wanted.starts_with('-') => word.starts_with(wanted),
+        None => word == wanted,
+    }
 }
 
 fn is_fd_exec(word: &str) -> bool {
@@ -297,8 +517,15 @@ fn is_fd_exec(word: &str) -> bool {
 
 fn runs_others(program: &str) -> bool {
     let name = file_name(program).to_ascii_lowercase();
-    let unversioned = name.trim_end_matches(|ch: char| ch.is_ascii_digit() || ch == '.');
-    AgentKind::from_str(&name).is_some() || RUNS_OTHERS.contains(&unversioned)
+    AgentKind::from_str(&name).is_some() || RUNS_OTHERS.contains(&unversioned(&name))
+}
+
+fn unversioned(name: &str) -> &str {
+    name.trim_end_matches(|ch: char| ch.is_ascii_digit() || ch == '.')
+}
+
+fn acts_elsewhere(part: &Part) -> bool {
+    changes_folder(part) || names_another_folder(part)
 }
 
 fn changes_folder(part: &Part) -> bool {
@@ -346,32 +573,41 @@ fn file_name(program: &str) -> &str {
         .unwrap_or(program)
 }
 
-pub fn add(rules: &mut Vec<Rule>, rule: Rule) -> Result<()> {
+pub fn add(rules: &mut Vec<Rule>, rule: Rule, repos: &[PathBuf]) -> Result<()> {
+    rule.check(repos)?;
+    let same = rules.iter().filter(|saved| saved.answer == rule.answer);
     ensure!(
-        rules.len() < MAX_ASK_FIRST_RULES,
-        "The bot has {MAX_ASK_FIRST_RULES} ask-first rules, the most a bot can have. Remove or edit one first."
+        same.count() < MAX_RULES_PER_ANSWER,
+        "The bot has {MAX_RULES_PER_ANSWER} {} rules, the most a bot can have. Remove or edit one first.",
+        match rule.answer {
+            RuleAnswer::AskFirst => "ask-first",
+            RuleAnswer::AlwaysAllow => "allow",
+        }
     );
     rules.push(rule);
     Ok(())
 }
 
-pub fn edit(
-    rules: &mut [Rule],
-    id: &str,
-    covers: Option<Covers>,
-    place: Option<Place>,
-) -> Result<Rule> {
+#[derive(Debug, Default)]
+pub struct Change<'a> {
+    pub command: Option<&'a str>,
+    pub extent: Option<Extent>,
+    pub place: Option<Place>,
+}
+
+pub fn edit(rules: &mut [Rule], id: &str, change: Change, repos: &[PathBuf]) -> Result<Rule> {
     let rule = rules
         .iter_mut()
         .find(|rule| rule.id == id)
         .with_context(|| no_rule(id))?;
-    if let Some(covers) = covers {
-        rule.covers = covers;
-    }
-    if let Some(place) = place {
-        rule.place = place;
-    }
-    Ok(rule.clone())
+    let edited = Rule {
+        covers: rule.covers.edited(change.command, change.extent)?,
+        place: change.place.unwrap_or_else(|| rule.place.clone()),
+        ..rule.clone()
+    };
+    edited.check(repos)?;
+    *rule = edited.clone();
+    Ok(edited)
 }
 
 pub fn remove(rules: &mut Vec<Rule>, id: &str) -> Result<Rule> {
@@ -386,6 +622,8 @@ fn no_rule(id: &str) -> String {
     format!("The bot has no rule with the id '{id}'")
 }
 
+#[cfg(test)]
+mod allow_tests;
 #[cfg(test)]
 #[path = "bot_rules_tests.rs"]
 pub(crate) mod tests;

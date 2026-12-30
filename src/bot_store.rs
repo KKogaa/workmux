@@ -9,7 +9,7 @@ use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 
 use crate::bot_memory::{DEFAULT_MEMORY_LIMIT, MEMORY_FILE, read_memory};
-use crate::bot_rules::Rule;
+use crate::bot_rules::{Rule, RuleAnswer};
 use crate::bot_trigger::{Start, Trigger};
 use crate::bot_webhook::{self, WebhookSecret};
 use crate::cmd::Cmd;
@@ -48,6 +48,8 @@ pub(crate) struct Record {
     triggers: Vec<Trigger>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rules: Vec<Rule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    allow_rules: Vec<Rule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trigger_wakes_per_day: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,6 +61,16 @@ pub(crate) struct Record {
 impl Record {
     pub(crate) fn memory_limit(&self) -> NonZeroUsize {
         self.memory_limit.unwrap_or(DEFAULT_MEMORY_LIMIT)
+    }
+
+    fn all_rules(&self) -> Vec<Rule> {
+        [self.rules.as_slice(), &self.allow_rules].concat()
+    }
+
+    fn set_rules(&mut self, rules: Vec<Rule>) {
+        (self.allow_rules, self.rules) = rules
+            .into_iter()
+            .partition(|rule| rule.answer == RuleAnswer::AlwaysAllow);
     }
 
     fn set_repos(&mut self, repos: Vec<PathBuf>, now: u64) {
@@ -192,6 +204,7 @@ impl BotStore {
             .with_context(|| format!("Failed to read {}", job_file.display()))?;
         let memory = read_memory(&dir.join(MEMORY_FILE))?;
         let memory_limit = record.memory_limit();
+        let rules = record.all_rules();
         Ok(Bot {
             id: id.to_string(),
             name: record.name,
@@ -203,7 +216,7 @@ impl BotStore {
             paused: record.paused,
             pause_reason: record.pause_reason,
             triggers: record.triggers,
-            rules: record.rules,
+            rules,
             trigger_wakes_per_day: record
                 .trigger_wakes_per_day
                 .unwrap_or(DEFAULT_TRIGGER_WAKES_PER_DAY),
@@ -296,6 +309,7 @@ impl BotStore {
             pause_reason: None,
             triggers: Vec::new(),
             rules: Vec::new(),
+            allow_rules: Vec::new(),
             trigger_wakes_per_day: None,
             memory_limit: None,
             unknown_fields: Default::default(),
@@ -449,7 +463,9 @@ impl BotStore {
     ) -> Result<T> {
         let _lock = self.lock()?;
         let mut record = self.record(id)?;
-        let changed = change(&mut record.rules)?;
+        let mut rules = record.all_rules();
+        let changed = change(&mut rules)?;
+        record.set_rules(rules);
         write_record(&self.dir(id), &record)?;
         Ok(changed)
     }
@@ -459,7 +475,7 @@ impl BotStore {
         let rules = self
             .ids()?
             .iter()
-            .map(|id| Ok(self.record(id)?.rules))
+            .map(|id| Ok(self.record(id)?.all_rules()))
             .collect::<Result<Vec<_>>>()?;
         Ok(rules.concat())
     }

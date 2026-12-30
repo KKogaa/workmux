@@ -80,6 +80,8 @@ pub enum Action {
     Watchdog,
     #[serde(rename = "failover")]
     Failover,
+    #[serde(rename = "allowed")]
+    Allowed,
 }
 
 impl std::fmt::Display for Action {

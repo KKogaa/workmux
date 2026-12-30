@@ -742,6 +742,15 @@ impl<'a> BotLoop<'a> {
     }
 }
 
+pub(crate) fn log_allowed(bot_dir: &Path, reason: String) -> Result<()> {
+    record(
+        &Store::at(bot_dir.to_path_buf()),
+        State::Running,
+        Action::Allowed,
+        reason,
+    )
+}
+
 fn record(log: &Store, state: State, action: Action, reason: String) -> Result<()> {
     log.append(&Decision {
         time: foreman_store::now()?,

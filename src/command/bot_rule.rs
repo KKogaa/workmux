@@ -5,7 +5,7 @@ use clap::{ArgGroup, Args, Subcommand};
 use serde::Serialize;
 
 use crate::agent_identity::classify_agent_kind;
-use crate::bot_rules::{self, Covers, Place, Rule, RuleAnswer};
+use crate::bot_rules::{self, AddedBy, Change, Covers, Extent, Place, Rule, RuleAnswer};
 use crate::bot_store::{Bot, BotStore, new_id, unique_main_worktree_roots};
 use crate::codemaxxing;
 use crate::command::bot::repo_list;
@@ -22,7 +22,7 @@ use crate::multiplexer::agent::resolve_profile_with_type;
 
 #[derive(Subcommand, Debug)]
 pub enum RuleAction {
-    /// Make a chat bot ask you before it runs commands that start with these words
+    /// Make a chat bot ask you before commands that start with these words, or never ask about them
     Add(AddArgs),
     /// List rules
     List {
@@ -43,13 +43,17 @@ pub enum RuleAction {
 }
 
 #[derive(Args, Debug)]
+#[command(group = ArgGroup::new("words").required(true))]
 pub struct AddArgs {
     /// Name or id
     bot: String,
     /// First words of the commands to ask about, such as "gh pr merge"
-    #[arg(long, value_name = "WORDS")]
-    ask_first: String,
-    /// Git repository where the rule holds (repeatable) [default: everywhere]
+    #[arg(long, value_name = "WORDS", group = "words")]
+    ask_first: Option<String>,
+    /// First words of the commands to run without a question, such as "gh issue view"
+    #[arg(long, value_name = "WORDS", group = "words")]
+    always_allow: Option<String>,
+    /// Git repository where the rule holds (repeatable); for --always-allow, one of the bot's [default: everywhere]
     #[arg(long = "project", value_name = "PATH")]
     projects: Vec<String>,
 }
@@ -60,9 +64,12 @@ pub struct EditArgs {
     /// Name or id
     bot: String,
     rule_id: String,
-    /// New first words of the commands to ask about
+    /// New first words of the commands, or the new command of a rule for one exact command
     #[arg(long, value_name = "WORDS", group = "change")]
     command: Option<String>,
+    /// Whether the rule holds for every command that starts with its words, or for one exact command
+    #[arg(long, value_enum, group = "change")]
+    covers: Option<Extent>,
     /// Git repository where the rule holds, instead of the saved ones (repeatable)
     #[arg(
         long = "project",
@@ -125,31 +132,38 @@ fn add(
     now: u64,
 ) -> Result<(String, Rule)> {
     let id = chat_bot(store, foremen, &args.bot)?;
+    let (answer, words) = match (&args.always_allow, &args.ask_first) {
+        (Some(words), _) => (RuleAnswer::AlwaysAllow, words.as_str()),
+        (None, words) => (RuleAnswer::AskFirst, words.as_deref().unwrap_or_default()),
+    };
     let rule = Rule {
         id: new_id()?,
-        answer: RuleAnswer::AskFirst,
-        covers: Covers::starts_with(&args.ask_first)?,
+        answer,
+        covers: Covers::starts_with(words)?,
         place: place(&args.projects)?.unwrap_or(Place::Everywhere),
         added_at: now,
+        added_by: AddedBy::Person,
     };
-    store.change_rules(&id, |rules| bot_rules::add(rules, rule.clone()))?;
+    let repos = store.load(&id)?.repos;
+    store.change_rules(&id, |rules| bot_rules::add(rules, rule.clone(), &repos))?;
     Ok((id, rule))
 }
 
 fn edit(store: &BotStore, foremen: Vec<ForemanBot>, args: &EditArgs) -> Result<(String, Rule)> {
     let id = chat_bot(store, foremen, &args.bot)?;
-    let covers = args
-        .command
-        .as_deref()
-        .map(Covers::starts_with)
-        .transpose()?;
     let place = if args.all {
         Some(Place::Everywhere)
     } else {
         place(&args.projects)?
     };
+    let change = Change {
+        command: args.command.as_deref(),
+        extent: args.covers,
+        place,
+    };
+    let repos = store.load(&id)?.repos;
     let rule = store.change_rules(&id, |rules| {
-        bot_rules::edit(rules, &args.rule_id, covers, place)
+        bot_rules::edit(rules, &args.rule_id, change, &repos)
     })?;
     Ok((id, rule))
 }
@@ -223,12 +237,12 @@ fn lines(bot: &Bot) -> String {
     bot.rules
         .iter()
         .map(|rule| {
-            format!(
-                "- {}: {}, added {}\n",
-                rule.id,
-                line(rule),
-                local_time(rule.added_at)
-            )
+            let how = match rule.added_by {
+                AddedBy::Person => "added",
+                AddedBy::Button => "added from a question",
+            };
+            let when = local_time(rule.added_at);
+            format!("- {}: {}, {how} {when}\n", rule.id, line(rule))
         })
         .collect()
 }
@@ -237,9 +251,17 @@ fn line(rule: &Rule) -> String {
     let place = match &rule.place {
         Place::Everywhere => "everywhere".to_string(),
         Place::Projects(projects) => format!("in {}", repo_list(projects)),
+        Place::Folder(folder) => format!("in the folder {}", folder.display()),
     };
-    match rule.answer {
-        RuleAnswer::AskFirst => format!("asks before `{}`, {place}", rule.covers),
+    match (rule.answer, &rule.covers) {
+        (RuleAnswer::AskFirst, covers) => format!("asks before `{covers}`, {place}"),
+        (RuleAnswer::AlwaysAllow, Covers::StartsWith(_)) => format!(
+            "always allows commands that start with `{}`, {place}",
+            rule.covers
+        ),
+        (RuleAnswer::AlwaysAllow, Covers::Exactly(_)) => {
+            format!("always allows exactly `{}`, {place}", rule.covers)
+        }
     }
 }
 
@@ -250,7 +272,7 @@ fn print_not_enforced(mux: &dyn Multiplexer, bot: &Bot) {
     }
 }
 
-/// Why nothing asks in this bot's chat, for a bot with rules.
+/// Why the rules do nothing in this bot's chat, for a bot with rules.
 pub fn not_enforced(mux: &dyn Multiplexer, bot: &Bot, chat: &ChatStatus) -> Option<String> {
     if bot.rules.is_empty() {
         return None;
@@ -270,7 +292,7 @@ fn reason(agent: Option<&str>, hook_installed: impl Fn() -> bool) -> Option<Stri
                 .to_string()
         }
         Some(agent) => format!(
-            "its chat runs {}, and only Claude Code can ask",
+            "its chat runs {}, and only Claude Code follows rules",
             harness_display_name(agent)
         ),
         None => "workmux can't tell that its chat runs Claude Code".to_string(),
