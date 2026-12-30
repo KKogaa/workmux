@@ -11,7 +11,9 @@ use std::sync::mpsc;
 use std::time::Duration;
 use tracing::warn;
 
-use crate::bot_news::UPDATE_OPENING;
+use crate::bot_news::{BOT_MESSAGE_OPENING, UPDATE_OPENING};
+use crate::bot_question;
+use crate::bot_store::BotStore;
 use crate::command::bot_chat::BRIEF_OPENINGS;
 use crate::config::Config;
 use crate::multiplexer::{
@@ -95,6 +97,7 @@ pub fn run(cmd: SetWindowStatusCommand) -> Result<()> {
     let config = Config::load(None)?;
     let hook = read_hook_input();
     run_for_status_target(hook.as_ref(), |mux, pane_id| {
+        forget_questions(pane_id, hook.as_ref());
         if skips_unowned_pane(config.workmux_only_agents(), mux, pane_id) {
             return Ok(());
         }
@@ -127,6 +130,7 @@ pub fn register_agent() -> Result<()> {
         None => PromptUpdate::Clear,
     };
     run_for_status_target(hook.as_ref(), |mux, pane_id| {
+        forget_questions(pane_id, hook.as_ref());
         let workmux_only = Config::load(None).is_ok_and(|config| config.workmux_only_agents());
         if skips_unowned_pane(workmux_only, mux, pane_id) {
             return Ok(());
@@ -143,6 +147,25 @@ pub fn register_agent() -> Result<()> {
         crate::command::sidebar::request_refresh_for(mux);
         Ok(())
     })
+}
+
+fn forget_questions(pane_id: &str, hook: Option<&HookInput>) {
+    let forgotten = crate::xdg::state_dir()
+        .and_then(|state| forget_questions_in(&BotStore::new(&state), pane_id, hook));
+    if let Err(error) = forgotten {
+        warn!(%error, pane_id, "failed to forget the questions of a bot's chat");
+    }
+}
+
+fn forget_questions_in(store: &BotStore, pane_id: &str, hook: Option<&HookInput>) -> Result<()> {
+    let call = hook.and_then(HookInput::tool_call);
+    match hook.and_then(HookInput::event) {
+        Some("PostToolUse") if call.is_some() => bot_question::forget(store, pane_id, call),
+        Some("Stop" | "UserPromptSubmit" | "SessionStart") => {
+            bot_question::forget(store, pane_id, None)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// With `track_agents: workmux-only`, hooks ignore panes whose window workmux did
@@ -587,7 +610,7 @@ impl HookInput {
         self.cwd.as_deref().filter(|value| !value.is_empty())
     }
 
-    fn session_id(&self) -> Option<&str> {
+    pub(crate) fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref().filter(|value| !value.is_empty())
     }
 
@@ -713,6 +736,9 @@ fn turn_start(prompt: &str) -> Option<TurnStart> {
     }
     if text.starts_with(UPDATE_OPENING) {
         return Some(TurnStart::Update);
+    }
+    if text.starts_with(BOT_MESSAGE_OPENING) {
+        return Some(TurnStart::Bot);
     }
     if BRIEF_OPENINGS
         .iter()
@@ -1082,6 +1108,42 @@ mod tests {
 
     fn hook(payload: serde_json::Value) -> HookInput {
         parse_hook_input(&payload.to_string()).unwrap()
+    }
+
+    #[test]
+    fn a_question_is_forgotten_when_the_chat_goes_on() {
+        let cases = [
+            ("PostToolUse", "ls", false),
+            ("PostToolUse", "pwd", true),
+            ("UserPromptSubmit", "", false),
+            ("Stop", "", false),
+            ("SessionStart", "", false),
+            ("Notification", "", true),
+        ];
+        for (event, command, stays) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let store = BotStore::new(root.path());
+            let dir = store.dir("abc123");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("bot.json"), "{}").unwrap();
+            let question = bot_question::AskedQuestion {
+                pane_id: "%1".to_string(),
+                session_id: None,
+                asked_at: 1,
+                tool: "Bash".to_string(),
+                input: serde_json::json!({"command": "ls"}),
+                cwd: "/code/app".into(),
+                turn: None,
+            };
+            bot_question::remember(&store, "abc123", question).unwrap();
+            let mut payload = serde_json::json!({"hook_event_name": event});
+            if !command.is_empty() {
+                payload["tool_name"] = "Bash".into();
+                payload["tool_input"] = serde_json::json!({"command": command});
+            }
+            forget_questions_in(&store, "%1", Some(&hook(payload))).unwrap();
+            assert_eq!(dir.join("questions.json").exists(), stays, "{event}");
+        }
     }
 
     fn assistant(text: &str) -> serde_json::Value {
@@ -1545,6 +1607,10 @@ mod tests {
             (
                 "workmux update, sent by workmux and not by a person:\n- fix-login",
                 Some(TurnStart::Update),
+            ),
+            (
+                "workmux message from another bot:\nmerge it",
+                Some(TurnStart::Bot),
             ),
             (
                 "You are the bot \"triage\". This is a chat",

@@ -519,7 +519,7 @@ Enter to confirm · Esc to cancel
         assert!(!is_trust_prompt(AGY_DIALOG));
     }
 
-    fn agent() -> AgentPane {
+    pub(crate) fn agent() -> AgentPane {
         serde_json::from_value(serde_json::json!({
             "session": "main",
             "window_name": "release",

@@ -11,10 +11,12 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::agent_display::extract_project_name;
+use crate::bot_answer::{Offer as RuleOffer, Saved};
+use crate::bot_rules::{Covers, MAX_RULES_PER_ANSWER};
 use crate::codemaxxing::bot_guard;
 use crate::command::dashboard::app::{
     App, CardOnScreen, ChatTab, ChatView, HitArea, RowKind, bot_offers, card_on_screen,
-    stop_agents_sentence,
+    exact_words, replaced_words, stop_agents_sentence,
 };
 use crate::command::dashboard::bots::{
     self, AgentChip, Asker, BotNode, ChatDetails, ChatPhase, DamagedBot, DecisionRun, ForemanView,
@@ -1676,7 +1678,11 @@ fn agent_question(app: &App) -> Option<&Question> {
 }
 
 /// The question of the selected row, already wrapped, so its height is the height it needs.
+const ASKS: &str = "Needs your answer";
+
 struct AnswerCard {
+    heading: &'static str,
+    color: Color,
     title: String,
     lines: Vec<Line<'static>>,
     /// What stays on the screen when `lines` don't fit.
@@ -1713,9 +1719,12 @@ fn answer_card(
     is_wide: bool,
 ) -> Option<AnswerCard> {
     let palette = &app.palette;
+    let width = area_width.saturating_sub(4) as usize;
+    if let Some(saved) = app.bots.saved_card() {
+        return Some(saved_card(palette, saved, width));
+    }
     let bot = app.bots.selected_bot()?;
     let question = app.bots.card_question()?;
-    let width = area_width.saturating_sub(4) as usize;
     let text = Style::default().fg(palette.text);
     let bold = text.add_modifier(Modifier::BOLD);
     let dimmed = Style::default().fg(palette.dimmed);
@@ -1762,6 +1771,8 @@ fn answer_card(
         lines.extend(detail.flat_map(|row| wrapped(row, text, width)));
         lines.extend([Line::raw(""), hint]);
         return Some(AnswerCard {
+            heading: ASKS,
+            color: palette.accent,
             title,
             lines,
             short,
@@ -1796,6 +1807,8 @@ fn answer_card(
         lines.extend(wrapped(&why.join(" "), text, width));
         lines.push(hint);
         return Some(AnswerCard {
+            heading: ASKS,
+            color: palette.accent,
             title,
             lines,
             short,
@@ -1804,7 +1817,8 @@ fn answer_card(
     }
 
     let dialog = question.dialog.as_ref()?;
-    let on_screen = card_on_screen(question, seen);
+    let offer = app.bots.offer(question);
+    let on_screen = card_on_screen(question, offer, seen);
     let deletes = bot_guard::deletes(&dialog.detail.join(" "));
     let mut lines = wrapped(&dialog.question, bold, width);
     if deletes {
@@ -1813,8 +1827,11 @@ fn answer_card(
     let detail_style = if deletes { danger } else { text };
     lines.extend(detail.flat_map(|row| wrapped(row, detail_style, width)));
     if let Some(reason) = app.bots.card_error(question) {
-        lines.extend(wrapped(&format!("Not sent: {reason}"), danger, width));
+        lines.extend(wrapped(reason, danger, width));
     }
+    lines.push(Line::raw(""));
+    let rule_lines = offer.into_iter().flat_map(offer_lines);
+    lines.extend(rule_lines.flat_map(|line| wrapped(&line, text, width)));
     let is_ready = on_screen
         .as_ref()
         .is_some_and(CardOnScreen::has_working_keys);
@@ -1824,10 +1841,16 @@ fn answer_card(
         dimmed
     };
     let mut keys = vec![Span::styled(" y", key), Span::styled(" allow once", dimmed)];
+    if matches!(offer, Some(RuleOffer::Always(_))) {
+        keys.extend([
+            Span::styled("   a", key),
+            Span::styled(" always allow", dimmed),
+        ]);
+    }
     if dialog.deny_key().is_some() {
         keys.extend([Span::styled("   n", key), Span::styled(" deny", dimmed)]);
     }
-    lines.extend([Line::raw(""), Line::from(keys)]);
+    lines.push(Line::from(keys));
     let is_opened = app.bots.opened.is_some();
     let too_long = if is_opened {
         "Too long to show here. Press i to read and answer it in the chat."
@@ -1836,12 +1859,64 @@ fn answer_card(
     };
     let fits_across = lines.iter().all(|line| line.width() <= width);
     let card = AnswerCard {
+        heading: ASKS,
+        color: palette.accent,
         title,
         lines,
         short: wrapped(too_long, text, width),
         on_screen,
     };
     Some(if fits_across { card } else { card.cut() })
+}
+
+fn offer_lines(offer: &RuleOffer) -> Vec<String> {
+    let line = match offer {
+        RuleOffer::Always(rule) => {
+            format!("Always allow saves a rule for {}.", exact_words(rule))
+        }
+        RuleOffer::AsksFirst(rule) => {
+            let what = match rule.covers {
+                Covers::StartsWith(_) => "commands that start with",
+                Covers::Exactly(_) => "this exact command",
+            };
+            return vec![
+                format!("Your rule asks first for {what}: {}", rule.covers),
+                "Edit it with: workmux bot rule".to_string(),
+            ];
+        }
+        RuleOffer::Deletes => {
+            "No rule can allow a command that deletes, so it asks every time.".to_string()
+        }
+        RuleOffer::NoRule => "No rule can allow this, so it asks every time.".to_string(),
+        RuleOffer::BotMessage => {
+            "Another bot's message started this, so you can only allow it once.".to_string()
+        }
+    };
+    vec![line]
+}
+
+fn saved_card(palette: &ThemePalette, saved: &Saved, width: usize) -> AnswerCard {
+    let text = Style::default().fg(palette.text);
+    let rule = &saved.rule;
+    let edit = wrapped("Edit or remove it with: workmux bot rule", text, width);
+    let wont_ask = format!("This bot won't ask again for {}.", exact_words(rule));
+    let mut lines = wrapped(&rule.covers.to_string(), text, width);
+    lines.extend(wrapped(&wont_ask, text, width));
+    lines.extend(
+        replaced_words(saved)
+            .iter()
+            .flat_map(|gone| wrapped(gone, text, width)),
+    );
+    lines.push(Line::raw(""));
+    lines.extend(edit.clone());
+    AnswerCard {
+        heading: "✓ Allowed, and saved as a rule",
+        color: palette.success,
+        title: format!("{} of {MAX_RULES_PER_ANSWER} allow rules", saved.count),
+        lines,
+        short: edit,
+        on_screen: None,
+    }
 }
 
 fn render_answer_card(f: &mut Frame, app: &mut App, card: AnswerCard, area: Rect) {
@@ -1851,14 +1926,14 @@ fn render_answer_card(f: &mut Frame, app: &mut App, card: AnswerCard, area: Rect
         card
     };
     let palette = &app.palette;
-    let accent = Style::default().fg(palette.accent);
+    let color = Style::default().fg(card.color);
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .padding(Padding::horizontal(1))
-        .border_style(accent)
+        .border_style(color)
         .title(Line::from(vec![
             Span::raw(" "),
-            Span::styled("Needs your answer", accent.add_modifier(Modifier::BOLD)),
+            Span::styled(card.heading, color.add_modifier(Modifier::BOLD)),
             Span::raw(" "),
         ]));
     if !card.title.is_empty() {
@@ -1969,7 +2044,14 @@ fn work_hints(app: &App, is_wide: bool) -> Vec<(&'static str, &'static str)> {
 fn answer_hint(app: &App) -> Option<(&'static str, &'static str)> {
     let question = app.bots.card.as_ref().and(app.bots.card_question())?;
     let can_deny = question.dialog.as_ref()?.deny_key().is_some();
-    Some((if can_deny { "y/n" } else { "y" }, "Answer"))
+    let can_save = matches!(app.bots.offer(question), Some(RuleOffer::Always(_)));
+    let keys = match (can_save, can_deny) {
+        (true, true) => "y/a/n",
+        (true, false) => "y/a",
+        (false, true) => "y/n",
+        (false, false) => "y",
+    };
+    Some((keys, "Answer"))
 }
 
 fn chat_hints(app: &App, chat: &ChatTab) -> Vec<(&'static str, &'static str)> {

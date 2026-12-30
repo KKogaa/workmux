@@ -85,7 +85,7 @@ Bold marks what is active or what to press. The `DIM` modifier covers everything
 | Bot line and agents line | Bot line: fold mark (`▸`/`▾`/space), shape, name, dimmed kind (`foreman` or `chat`), state word (15 cells), note. Cut the note first, then the name, never the state. Under 80 columns, drop the kind word and put an urgent note on its own line. Agents line: `╰─ ` rail in `help_border`, waiting chips first, `orch` and `#pr` dimmed, failing counts in `danger`, overflow as `+N`, parked count at the end. Not selectable; clicking it selects its bot |
 | Bot page | A framed list in place of the bot's chat, titled with the numbered parts and their counts, the part on screen in bold and the others `dimmed`, and a framed detail below it titled with the selected row. Memory rows: where the note came from (`you wrote` in `success`, `it noticed` in `text`, `undone` dimmed, `-` when the log has no record), then the note; the frame's right title holds the size against the limit. States are a shape and a word: `◌ watching`, `‖ held`, `‖ paused`, `✗ can't run` in `danger`. Under 80 columns a row takes two lines. A failed change shows `✗ Couldn't ...` in `danger` at the top of the detail, with the key that tries again |
 | Web: chat bot question card | A `--waiting` border. Title in bold, `1 of 2 · 4m ago` in `--muted` at its right, `This deletes something.` and the command in `--error` when it deletes, then "Allow once", "Always allow" and "Deny" side by side, or one "Open &lt;name&gt;" button for an agent's question. A line above the buttons says what "Always allow" saves, or why it isn't there ("Always allow" is #325, not built yet). Once the rule is saved, the border and `✓ Allowed, and saved as a rule` are in `--done`, with "Close". Button labels never wrap |
-| Card "Needs your answer" | Rounded frame in `accent`, always last above the footer. Title `Needs your answer` in `accent` bold, right title `asked <age> ago, stays until you answer` (narrow: `asked <age> ago`), question in `text` bold, then its text, in `danger` when it deletes something. A chat bot's own question ends with ` y allow once   a always allow   n deny`, the keys in `dimmed` until they work, under a line in `text` that says what `a` saves or why it isn't there (`a` is #324, not built yet); an agent's ends with `Enter go to it and answer there`. With more than one question the right title starts with `1 of 2`. Once a rule is saved, the frame is in `success`, with `✓ Allowed, and saved as a rule` in `success` bold as its title and `3 of 20 allow rules` in `dimmed` at the right |
+| Card "Needs your answer" | Rounded frame in `accent`, always last above the footer. Title `Needs your answer` in `accent` bold, right title `asked <age> ago, stays until you answer` (narrow: `asked <age> ago`), question in `text` bold, then its text, in `danger` when it deletes something. A chat bot's own question ends with ` y allow once   a always allow   n deny`, the keys in `dimmed` until they work, under a line in `text` that says what `a` saves or why it isn't there; an agent's ends with `Enter go to it and answer there`. With more than one question the right title starts with `1 of 2`. Once a rule is saved, the frame is in `success`, with `✓ Allowed, and saved as a rule` in `success` bold as its title and `3 of 20 allow rules` in `dimmed` at the right |
 
 Square corners mean part of the screen. Rounded corners mean on top of it.
 
@@ -109,7 +109,7 @@ selected agent in Agents, `i` opens a chat bot and types to it, `Esc` returns to
 removes a chat bot after asking. In a form, `Tab` and `Shift+Tab` change the field, `Space` marks,
 `Ctrl+s` saves and `Esc` cancels; letters are text.
 An opened chat bot has the keys of Chat, except that `N` starts a new chat. `n` only means deny or
-cancel on Bots: with `y` and `a` (#324, not built yet) it answers the "Needs your answer" card of a
+cancel on Bots: with `y` and `a` it answers the "Needs your answer" card of a
 chat bot, and without that card all three do nothing. `w` moves the keys between the chat and the bot's
 agents, and `o` opens the pull request of the selected agent. `t` opens a chat bot's page on its triggers, where
 `j`/`k` select, `p` pauses, `r` resumes or starts the bot's updates, `D` removes after asking, and
@@ -281,5 +281,5 @@ What new work follows where the code has two ways. Nothing here asks for a chang
 - Don't redraw what an agent already draws in its own pane.
 - Do say on the card what "Always allow" saves, before the key or button is pressed.
 - Don't let "Always allow" save more than the same command in the same folder, and don't offer it for a
-  command that deletes. It is designed and not built yet, see [Always allow](design.md#always-allow-324-325).
+  command that deletes. The web part is #325, not built yet, see [Always allow](design.md#always-allow-324-325).
 - Don't use color as the only sign, or an animation without a still version.

@@ -69,6 +69,7 @@ pub fn test_app_on(mux: std::sync::Arc<TestMux>) -> (App, mpsc::Receiver<AppEven
     app.agents.clear();
     app.active_tab = DashboardTab::Bots;
     app.bots = super::BotsState::default();
+    app.bots.state_dir = None;
     app.bots.load_bots = fake_load_empty;
     app.bots.control_chat = |_, _, _, _| panic!("a test must bring its own answer");
     app.foreman_perform = record_ok;

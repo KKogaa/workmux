@@ -438,7 +438,7 @@ fn is_chat_asked(
     match state::turn_in_pane(&state, mux, pane_id)? {
         Some(TurnFrom::Person) => Ok(true),
         Some(TurnFrom::Update) => Ok(Wake::load(&store.dir(bot_id))?.last_update_asked()),
-        None => Ok(false),
+        Some(TurnFrom::Bot) | None => Ok(false),
     }
 }
 

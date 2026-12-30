@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::{Arc, atomic::Ordering};
 use std::time::{Duration, Instant};
 
@@ -5,8 +6,13 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
+use tempfile::TempDir;
+
 use super::super::bots::tests::{render_text, sample_agent, sample_chat_loaded, test_app_on};
 use super::*;
+use crate::bot_question::{self, AskedQuestion};
+use crate::bot_rules::{AddedBy, Covers, MAX_RULES_PER_ANSWER, RuleAnswer};
+use crate::bot_store::StartRules;
 use crate::command::bot_chat::ChatStatus;
 use crate::command::bots::AnyBot;
 use crate::command::dashboard::actions::Action;
@@ -16,11 +22,13 @@ use crate::command::dashboard::handle_terminal_event;
 use crate::dialog::tests::CLAUDE_DIALOG;
 use crate::multiplexer::AgentPane;
 use crate::multiplexer::types::ChatPane;
+use crate::state::TurnFrom;
 use crate::workflow::create::tests::TestMux;
 
 const WIDE: (u16, u16) = (120, 38);
 const CHAT: &str = "%9";
 const WORKER: &str = "%2";
+const LINT: &str = "gh workflow run lint.yml";
 const DELETE: [&str; 2] = ["Bash command", "workmux remove retry-login"];
 const OPTIONS: [&str; 3] = ["Yes", "Yes, and always allow it", "No"];
 
@@ -42,31 +50,85 @@ struct Desk {
     app: App,
     mux: Arc<TestMux>,
     chat: AgentPane,
+    root: TempDir,
+    store: BotStore,
+    id: String,
 }
 
 impl Desk {
     fn new(screen: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("harbor");
+        std::fs::create_dir(&repo).unwrap();
+        crate::test_support::init_repo(&repo);
+        let store = BotStore::new(&root.path().join("state"));
+        let repos = [repo.to_str().unwrap().to_string()];
+        let bot = store.create("release helper", "Release", &repos, StartRules::default());
+        let id = bot.unwrap().id;
         let mux = Arc::new(TestMux::default());
         let pane = ChatPane {
             pane_id: CHAT.to_string(),
             session_id: None,
         };
         let mut panes = mux.bot_chats.lock().unwrap();
-        panes.insert("c1".to_string(), pane);
+        panes.insert(id.clone(), pane);
         drop(panes);
         let (mut app, _) = test_app_on(mux.clone());
         app.bots.run_form_job = |_, _| panic!("no test here changes a bot");
+        app.bots.state_dir = Some(store.state_dir().to_path_buf());
         let chat = sample_agent(CHAT, "chat", AgentStatus::Waiting, None);
-        let mut desk = Self { app, mux, chat };
+        let mut desk = Self {
+            app,
+            mux,
+            chat,
+            root,
+            store,
+            id,
+        };
         desk.show(screen);
         desk
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.root.path().join("harbor").canonicalize().unwrap()
+    }
+
+    fn ask_from(&mut self, command: &str, turn: Option<TurnFrom>) {
+        let question = AskedQuestion {
+            pane_id: CHAT.to_string(),
+            session_id: None,
+            asked_at: 1,
+            tool: "Bash".to_string(),
+            input: serde_json::json!({"command": command}),
+            cwd: self.folder(),
+            turn,
+        };
+        bot_question::forget(&self.store, CHAT, None).unwrap();
+        bot_question::remember(&self.store, &self.id, question).unwrap();
+        self.show(&screen(&["Bash command", command], &OPTIONS));
+    }
+
+    fn ask(&mut self, command: &str) {
+        self.ask_from(command, None);
+    }
+
+    fn rules(&self) -> Vec<Rule> {
+        self.store.load(&self.id).unwrap().rules
+    }
+
+    fn add_rules(&self, rules: impl IntoIterator<Item = Rule>) {
+        let change = |saved: &mut Vec<Rule>| {
+            saved.extend(rules);
+            Ok(())
+        };
+        self.store.change_rules(&self.id, change).unwrap();
     }
 
     fn opened(screen: &str) -> Self {
         let mut desk = Self::new(screen);
         desk.press(KeyCode::Enter);
         desk.app.input_mode = false;
-        assert_eq!(desk.app.bots.opened.as_deref(), Some("c1"));
+        assert_eq!(desk.app.bots.opened.as_deref(), Some(desk.id.as_str()));
         desk
     }
 
@@ -76,7 +138,7 @@ impl Desk {
     }
 
     fn load(&mut self) {
-        let mut asking = sample_chat_loaded("c1", "release helper");
+        let mut asking = sample_chat_loaded(&self.id, "release helper");
         if let AnyBot::Chat(bot) = &mut asking.bot {
             bot.chat = ChatStatus::Running {
                 pane_id: CHAT.to_string(),
@@ -268,6 +330,9 @@ const STRAYS: [Stray; 15] = [
 
 fn sends_nothing(open: fn(&str) -> Desk, code: char, (doing, stray): Stray) {
     let mut desk = open(&delete_screen());
+    if code == 'a' {
+        desk.ask(LINT);
+    }
     desk.read();
     assert!(desk.has_working_keys());
     stray(&mut desk);
@@ -280,14 +345,18 @@ fn a_stray_key_never_answers() {
     for stray in STRAYS {
         sends_nothing(Desk::new, 'y', stray);
         sends_nothing(Desk::new, 'n', stray);
+        sends_nothing(Desk::new, 'a', stray);
         sends_nothing(Desk::opened, 'y', stray);
         sends_nothing(Desk::opened, 'n', stray);
+        sends_nothing(Desk::opened, 'a', stray);
     }
 }
 
 fn only_plain_keys_answer(open: fn(&str) -> Desk) {
     let mut desk = open(&delete_screen());
+    desk.ask(LINT);
     let screen = desk.read();
+    assert!(screen.contains("a always allow"), "{screen}");
     let keys_row = screen.lines().position(|row| row.contains("y allow once"));
     let click = |kind| {
         Event::Mouse(MouseEvent {
@@ -299,6 +368,7 @@ fn only_plain_keys_answer(open: fn(&str) -> Desk) {
     };
 
     desk.event(Event::Paste("y".to_string()));
+    desk.event(Event::Paste("a".to_string()));
     desk.event(click(MouseEventKind::Down(MouseButton::Left)));
     desk.event(click(MouseEventKind::Up(MouseButton::Left)));
     for (code, modifiers) in [
@@ -307,6 +377,10 @@ fn only_plain_keys_answer(open: fn(&str) -> Desk) {
         (KeyCode::Char('y'), KeyModifiers::CONTROL),
         (KeyCode::Char('y'), KeyModifiers::ALT),
         (KeyCode::Char('n'), KeyModifiers::ALT),
+        (KeyCode::Char('A'), KeyModifiers::SHIFT),
+        (KeyCode::Char('A'), KeyModifiers::NONE),
+        (KeyCode::Char('a'), KeyModifiers::CONTROL),
+        (KeyCode::Char('a'), KeyModifiers::ALT),
         (KeyCode::Enter, KeyModifiers::NONE),
     ] {
         desk.event(Event::Key(KeyEvent::new(code, modifiers)));
@@ -328,7 +402,12 @@ fn the_command_palette_does_not_offer_an_answer() {
         desk.read();
         desk.press(KeyCode::Char(':'));
         let palette = desk.app.pending_command_palette.as_ref().unwrap();
-        let answers = [BotsCommand::AllowOnce, BotsCommand::Deny].map(Action::Bots);
+        let answers = [
+            BotsCommand::AllowOnce,
+            BotsCommand::AlwaysAllow,
+            BotsCommand::Deny,
+        ]
+        .map(Action::Bots);
         let mut offered = palette.commands.iter().map(|command| &command.action);
         assert!(!offered.any(|action| answers.contains(action)));
     }
@@ -648,7 +727,7 @@ fn enter_types_when_the_chat_asks_and_the_agents_list_has_no_answer_keys() {
     desk.press(KeyCode::Char('w'));
     assert_eq!(
         desk.app.bots.selected,
-        Some(NodeId::Agent("c1".to_string(), WORKER.to_string()))
+        Some(NodeId::Agent(desk.id.clone(), WORKER.to_string()))
     );
     desk.press(KeyCode::Char('y'));
     desk.read();
@@ -673,4 +752,198 @@ fn a_long_question_does_not_hide_how_many_more_wait() {
         let row = row.unwrap_or_else(|| panic!("{screen}"));
         assert!(row.contains("…  +1"), "{screen}");
     }
+}
+
+fn rule(words: &str, answer: RuleAnswer, added_at: u64) -> Rule {
+    Rule {
+        id: format!("r{added_at}"),
+        answer,
+        covers: Covers::starts_with(words).unwrap(),
+        place: Place::Everywhere,
+        added_at,
+        added_by: AddedBy::Person,
+    }
+}
+
+fn words(screen: &str) -> String {
+    let words = screen.split_whitespace().filter(|word| *word != "│");
+    words.collect::<Vec<_>>().join(" ")
+}
+
+fn assert_shows(screen: &str, expected: &[&str]) {
+    let words = words(screen);
+    expected
+        .iter()
+        .for_each(|text| assert!(words.contains(&self::words(text)), "{text}\n{screen}"));
+}
+
+#[test]
+fn a_saves_a_rule_answers_once_and_shows_the_rule() {
+    for open in [Desk::new, Desk::opened] {
+        let mut desk = open(&delete_screen());
+        desk.ask(LINT);
+        let place = format!("this exact command in {}.", with_tilde(&desk.folder()));
+        let screen = desk.read();
+        let offer = format!("Always allow saves a rule for {place}");
+        let keys = "y allow once   a always allow   n deny";
+        assert_shows(&screen, &[LINT, &offer, keys, "y/a/n Answer"]);
+
+        desk.press(KeyCode::Char('a'));
+
+        assert_eq!(desk.typed(), to_chat("1"));
+        assert_eq!(desk.rules().len(), 1);
+        desk.load();
+        let screen = desk.draw();
+        let kept = format!("This bot won't ask again for {place}");
+        let title = "✓ Allowed, and saved as a rule";
+        let edit = "Edit or remove it with: workmux bot rule";
+        assert_shows(&screen, &[title, "1 of 20 allow rules", LINT, &kept, edit]);
+        assert!(!screen.contains("Needs your answer"), "{screen}");
+        assert!(!screen.contains("Answer │"), "{screen}");
+
+        desk.press(KeyCode::Char('j'));
+        let screen = desk.draw();
+        assert!(!screen.contains("saved as a rule"), "{screen}");
+    }
+}
+
+#[test]
+fn the_saved_rule_leaves_for_the_bots_next_question() {
+    let mut desk = Desk::opened(&delete_screen());
+    desk.ask(LINT);
+    desk.read();
+    desk.press(KeyCode::Char('a'));
+    desk.ask("npm publish");
+    let screen = desk.read();
+    assert_shows(&screen, &["Needs your answer", "npm publish"]);
+    desk.press(KeyCode::Char('y'));
+    let screen = desk.draw();
+    assert!(!screen.contains("saved as a rule"), "{screen}");
+}
+
+#[test]
+fn a_full_list_names_the_rule_that_went() {
+    let mut desk = Desk::opened(&delete_screen());
+    let full = (0..MAX_RULES_PER_ANSWER as u64)
+        .map(|at| rule(&format!("gh run view {at}"), RuleAnswer::AlwaysAllow, at));
+    desk.add_rules(full);
+    desk.ask(LINT);
+    desk.read();
+    desk.press(KeyCode::Char('a'));
+    let screen = desk.draw();
+    let gone = "The list was full, so your oldest allow rule is gone: gh run view 0 everywhere.";
+    assert_shows(&screen, &[gone, "20 of 20 allow rules"]);
+    assert_eq!(desk.rules().len(), MAX_RULES_PER_ANSWER);
+}
+
+#[test]
+fn a_question_no_rule_can_answer_says_why_and_has_no_a() {
+    let deletes = "No rule can allow a command that deletes, so it asks every time.";
+    let asks_first = "Your rule asks first for commands that start with: gh pr merge \
+                      Edit it with: workmux bot rule y allow once";
+    let from_bot = "Another bot's message started this, so you can only allow it once.";
+    let cases = [
+        ("rm -rf build", None, deletes),
+        ("gh pr merge 214 --squash", None, asks_first),
+        (
+            "sudo ls",
+            None,
+            "No rule can allow this, so it asks every time.",
+        ),
+        (LINT, Some(TurnFrom::Bot), from_bot),
+    ];
+    for (command, turn, why) in cases {
+        let mut desk = Desk::opened(&delete_screen());
+        desk.add_rules([rule("gh pr merge", RuleAnswer::AskFirst, 1)]);
+        desk.ask_from(command, turn);
+        let screen = desk.read();
+        assert_shows(
+            &screen,
+            &[command, why, "y allow once   n deny", "y/n Answer"],
+        );
+
+        let kept = desk.rules();
+        desk.press(KeyCode::Char('a'));
+        assert!(desk.typed().is_empty(), "{command}");
+        assert_eq!(desk.rules(), kept);
+        desk.read();
+        desk.press(KeyCode::Char('y'));
+        assert_eq!(desk.typed(), to_chat("1"));
+    }
+}
+
+#[test]
+fn an_offer_that_comes_later_has_to_be_read_too() {
+    let mut desk = Desk::opened(&screen(&["Bash command", LINT], &OPTIONS));
+    let screen = desk.read();
+    assert!(!screen.contains("a always allow"), "{screen}");
+    desk.press(KeyCode::Char('a'));
+    desk.ask(LINT);
+    desk.draw();
+    assert!(!desk.has_working_keys());
+    desk.press(KeyCode::Char('a'));
+    assert!(desk.typed().is_empty());
+}
+
+#[test]
+fn a_card_says_when_its_rule_could_not_be_saved_or_its_answer_not_sent() {
+    let mut desk = Desk::opened(&delete_screen());
+    desk.ask(LINT);
+    desk.read();
+    let record = desk.store.dir(&desk.id).join("bot.json");
+    let kept = std::fs::read_to_string(&record).unwrap();
+    std::fs::write(&record, "{").unwrap();
+    desk.press(KeyCode::Char('a'));
+    let screen = desk.draw();
+    assert_shows(&screen, &["Not sent: the rule could not be saved:"]);
+    assert!(desk.typed().is_empty());
+
+    std::fs::write(&record, kept).unwrap();
+    assert!(desk.rules().is_empty());
+    desk.load();
+    desk.read();
+    desk.mux.fail_send_keys.store(true, Ordering::SeqCst);
+    desk.press(KeyCode::Char('a'));
+    let screen = desk.draw();
+    let saved = "The rule is saved, so this bot won't ask again for this exact command in";
+    let not_sent = "But the answer was not sent: send-keys failed";
+    assert_shows(&screen, &[saved, not_sent, "y allow once   n deny"]);
+    assert_eq!(desk.rules().len(), 1);
+}
+
+#[test]
+fn a_dashboard_that_a_bot_opened_answers_nothing() {
+    for code in ['y', 'a', 'n'] {
+        let mut desk = Desk::opened(&delete_screen());
+        desk.ask(LINT);
+        *desk.mux.current_pane.lock().unwrap() = Some(CHAT.to_string());
+        desk.read();
+        desk.press(KeyCode::Char(code));
+        let screen = desk.draw();
+        assert_shows(
+            &screen,
+            &["Not sent: Only a person can answer a bot's question."],
+        );
+        assert!(desk.typed().is_empty(), "{code}");
+        assert!(desk.rules().is_empty(), "{code}");
+    }
+}
+
+#[test]
+fn a_narrow_screen_shows_the_same_words() {
+    let mut desk = Desk::opened(&delete_screen());
+    desk.ask(LINT);
+    let screen = desk.draw_at((72, 30));
+    let keys = "y allow once   a always allow   n deny";
+    assert_shows(
+        &screen,
+        &[keys, "y/a/n Answer", "Always allow saves a rule for"],
+    );
+    desk.read();
+    desk.press(KeyCode::Char('a'));
+    let screen = desk.draw_at((72, 30));
+    assert_shows(
+        &screen,
+        &["✓ Allowed, and saved as a rule", "1 of 20 allow rules"],
+    );
 }
