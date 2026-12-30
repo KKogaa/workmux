@@ -1,6 +1,6 @@
 use super::app::{
-    App, BotsCommand, ChatTab, CommandPaletteState, DashboardTab, FilterEdit, GraphCommand,
-    PaletteCommand, ViewMode, bot_offers,
+    App, BotSection, BotsCommand, ChatTab, CommandPaletteState, DashboardTab, FilterEdit,
+    GraphCommand, PaletteCommand, ViewMode, bot_offers,
 };
 use super::diff_ops::DiffOps;
 use super::foreman_panel::Offer;
@@ -671,6 +671,60 @@ pub(super) fn kill_label(is_orchestrator: bool) -> &'static str {
     }
 }
 
+fn bot_page_commands(app: &App) -> Vec<PaletteCommand> {
+    let bots = |command| Action::Bots(command);
+    let section = if app.bots.in_memory() {
+        vec![
+            (
+                "Show its triggers",
+                "1",
+                bots(BotsCommand::Section(BotSection::Triggers)),
+            ),
+            ("Edit the memory file", "e", bots(BotsCommand::EditMemory)),
+            ("Undo the newest note", "u", bots(BotsCommand::UndoNote)),
+        ]
+    } else {
+        vec![
+            (
+                "Show its memory",
+                "2",
+                bots(BotsCommand::Section(BotSection::Memory)),
+            ),
+            ("Pause trigger", "p", bots(BotsCommand::Pause)),
+            (
+                "Resume trigger / start updates",
+                "r",
+                bots(BotsCommand::Resume),
+            ),
+            ("Remove trigger", "D", bots(BotsCommand::Remove)),
+        ]
+    };
+    let first = [
+        ("Show help", "?", Action::ShowHelp),
+        ("Quit", "q", Action::Quit),
+        (
+            switch_label(app.next_tab_from(DashboardTab::Bots)),
+            "Tab",
+            Action::SwitchTab,
+        ),
+    ];
+    let last = [
+        ("Back to the chat", "t", bots(BotsCommand::TogglePage)),
+        ("Cycle theme", "T", Action::CycleColorScheme),
+        ("Toggle web panel", "W", Action::ToggleWebPanel),
+    ];
+    first
+        .into_iter()
+        .chain(section)
+        .chain(last)
+        .map(|(label, key_hint, action)| PaletteCommand {
+            label,
+            key_hint,
+            action,
+        })
+        .collect()
+}
+
 fn switch_label(next: DashboardTab) -> &'static str {
     match next {
         DashboardTab::Agents => "Switch to agents",
@@ -714,7 +768,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                     );
                 }
                 if app.bots.opened_chat_bot().is_some() {
-                    add("Its triggers", "t", Action::Bots(BotsCommand::TogglePage));
+                    add(
+                        "Its triggers and memory",
+                        "t",
+                        Action::Bots(BotsCommand::TogglePage),
+                    );
                 }
                 let offers = app.bots.selected_bot().map(bot_offers).unwrap_or_default();
                 if offers.contains(&Offer::Pause) {
@@ -1002,36 +1060,7 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
             action,
         })
         .collect(),
-        Context::BotPageNormal => [
-            ("Show help", "?", Action::ShowHelp),
-            ("Quit", "q", Action::Quit),
-            (
-                switch_label(app.next_tab_from(DashboardTab::Bots)),
-                "Tab",
-                Action::SwitchTab,
-            ),
-            ("Pause trigger", "p", Action::Bots(BotsCommand::Pause)),
-            (
-                "Resume trigger / start updates",
-                "r",
-                Action::Bots(BotsCommand::Resume),
-            ),
-            ("Remove trigger", "D", Action::Bots(BotsCommand::Remove)),
-            (
-                "Back to the chat",
-                "t",
-                Action::Bots(BotsCommand::TogglePage),
-            ),
-            ("Cycle theme", "T", Action::CycleColorScheme),
-            ("Toggle web panel", "W", Action::ToggleWebPanel),
-        ]
-        .into_iter()
-        .map(|(label, key_hint, action)| PaletteCommand {
-            label,
-            key_hint,
-            action,
-        })
-        .collect(),
+        Context::BotPageNormal => bot_page_commands(app),
         Context::BotWorkNormal => [
             ("Show help", "?", Action::ShowHelp),
             ("Quit", "q", Action::Quit),

@@ -2211,6 +2211,14 @@ warns on chat start without cutting anything; if the whole first message exceeds
 and cannot match an existing foreman's name; `edit --repo` replaces the whole
 repository list.
 
+On the dashboard, open a chat bot and press `t`, then `2` for its memory (`1` goes
+back to its triggers). It lists the notes, newest first, with who saved each one,
+and the size of the file against its limit. Lines the log has no record of, such as
+ones you typed in the file, follow the logged notes. `u` undoes the newest note
+while it is selected, and `e` opens the file in your editor and returns to the same
+bot, also to start a memory for a bot without one. Only a person can edit or undo
+there, and a failed edit or undo shows why, with the memory as it is now.
+
 `workmux bot chat <name>` starts the bot's agent in the background, in window
 `bot-<id>` of the detached tmux session `workmux-bots`, and tells it the bot's name,
 job, repositories and start rules. It needs tmux, runs in your home folder and uses the harness

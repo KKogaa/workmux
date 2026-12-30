@@ -31,7 +31,7 @@ fn context_title(ctx: Context) -> &'static str {
         Context::ChatNormal => "Chat",
         Context::BotChatNormal => "Bot chat",
         Context::BotWorkNormal => "Bot agents",
-        Context::BotPageNormal => "Bot triggers",
+        Context::BotPageNormal => "Bot page",
         Context::DiffNormal => "Diff View",
         Context::Patch => "Patch Mode",
         Context::Comment => "Comment",

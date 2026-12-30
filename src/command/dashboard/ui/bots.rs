@@ -379,7 +379,9 @@ fn build_tree_rows(
                 rows.extend(chat_work_rows(app, bot, chat, width, is_wide));
             }
             if with_triggers && app.bots.view == OpenedView::Chat {
-                let above = bot_page::rows_above_chat(&chat.facts.triggers, width, &app.palette);
+                let facts = &chat.facts;
+                let notes = facts.memory.count();
+                let above = bot_page::rows_above_chat(&facts.triggers, notes, width, &app.palette);
                 rows.extend(above.into_iter().map(|(trigger, spans)| TreeRow {
                     kind: trigger.map(RowKind::Trigger),
                     ..info_row(spans)
